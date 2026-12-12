@@ -1,0 +1,756 @@
+[
+  {
+    "number": 1283,
+    "patches": [
+      {
+        "path": "src/curve_nodes.rs",
+        "chars": 700,
+        "hunks": [
+          {
+            "old_start": 688,
+            "old_count": 6,
+            "new_start": 688,
+            "new_count": 15,
+            "context": "fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {"
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "tests/curve_division_contracts.rs",
+        "chars": 6482,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 205,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn geometry_value(g: CurveGeometry) -> Value {",
+          "+fn line(length: f64) -> Value {",
+          "+fn marks(k: K, c: &Value, input: f64) -> Vec<[f64; 3]> {",
+          "+fn expect(actual: &[[f64; 3]], expected: &[[f64; 3]]) {",
+          "+fn open_line_endpoints_remainder_and_direction() {",
+          "+fn nonuniform_rational_polyline_divides_by_length_not_parameter() {",
+          "+fn circular_arc_and_closed_circle_follow_analytic_angles() {",
+          "+fn closed_square_fixed_length_omits_only_terminal_seam() {",
+          "+fn positive_short_curve_keeps_both_endpoints_even_when_ratio_underflows() {",
+          "+fn native_division_budget_invalid_inputs_and_cancellation() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1284,
+    "patches": [
+      {
+        "path": "tests/planar_curve_offset_contract.rs",
+        "chars": 7232,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 185,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn near(actual: [f64; 3], expected: [f64; 3], tolerance: f64) {",
+          "+fn preview(points: &[[f64; 3]], closed: bool, distance: f64) -> Result<Arc<Curve>, String> {",
+          "+fn check_preview(curve: &Curve, expected: &[[f64; 3]], closed: bool) {",
+          "+fn preview_oblique_line_signed_distance_and_reversal() {",
+          "+fn preview_open_right_angle_uses_intersection_of_shifted_lines() {",
+          "+fn preview_rectangle_preserves_closed_seam_and_winding() {",
+          "+fn preview_rejects_non_xy_and_undefined_reversal_corner() {",
+          "+fn preview_rejects_collapsed_and_over_eroded_rectangle() {",
+          "+fn exact_oblique_line_has_analytic_right_normal() {",
+          "+fn tilted_circle() -> CurveGeometry {",
+          "+fn exact_tilted_circle_signed_radius_plane_and_seam() {",
+          "+fn exact_tilted_circle_rejects_collapse_and_past_collapse() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1285,
+    "patches": [
+      {
+        "path": "tests/curve_closest_global_oracles_dec08.rs",
+        "chars": 8580,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 237,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn exact(g: &CurveGeometry) -> Value {",
+          "+fn projection(g: &CurveGeometry, q: [f64; 3]) -> ([f64; 3], f64) {",
+          "+fn near(actual: f64, expected: f64, tol: f64) {",
+          "+fn near_point(actual: [f64; 3], expected: [f64; 3], tol: f64) {",
+          "+fn distance(p: [f64; 3], q: [f64; 3]) -> f64 {",
+          "+fn check(g: &CurveGeometry, q: [f64; 3], expected: [f64; 3], parameter: f64, d: f64, tol: f64) {",
+          "+fn parabola() -> CurveGeometry {",
+          "+fn circle() -> CurveGeometry {",
+          "+fn u_shape() -> CurveGeometry {",
+          "+fn smooth_unequal_local_minima_choose_the_global_one() {",
+          "+fn smooth_equal_minima_allow_either_consistent_candidate() {",
+          "+fn constrained_minimum_at_open_and_trimmed_endpoints() {",
+          "+fn closed_circle_seam_and_axis_ties() {",
+          "+fn far_circle_query_has_analytic_rational_parameter() {",
+          "+fn later_polyline_span_wins_despite_earlier_local_candidates() {",
+          "+fn very_far_circle_query_must_not_return_the_wrong_location() {",
+          "+fn very_far_polyline_query_must_compare_spans_without_rounded_ties() {",
+          "+fn narrow_interior_quadratic_span_can_hide_the_global_minimum() {",
+          "+fn unrepresentable_distance_must_not_publish_a_spurious_success() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1286,
+    "patches": [
+      {
+        "path": "src/gh_curve_surface.rs",
+        "chars": 527,
+        "hunks": [
+          {
+            "old_start": 966,
+            "old_count": 7,
+            "new_start": 966,
+            "new_count": 9,
+            "context": "fn locate_in_xy(path: &[P], p: P) -> u8 {"
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "tests/point_in_curve_xy_dec08.rs",
+        "chars": 5003,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 166,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn closed_curve(points: Vec<[f64; 3]>) -> Value {",
+          "+fn locate(curve: &Value, point: [f64; 3]) -> f64 {",
+          "+fn assert_variants(vertices: &[[f64; 3]], probes: &[([f64; 3], f64)]) {",
+          "+fn concave_l_shape_and_reflex_vertex() {",
+          "+fn retraced_bridge_hole_is_a_single_contour_not_a_region_api() {",
+          "+fn short_nonzero_edges_are_not_points() {",
+          "+fn separate_outer_and_inner_contours_have_individual_relations() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1287,
+    "patches": [
+      {
+        "path": "src/curve_geometry.rs",
+        "chars": 2497,
+        "hunks": [
+          {
+            "old_start": 118,
+            "old_count": 6,
+            "new_start": 118,
+            "new_count": 14,
+            "context": "fn clamped_knots(count: usize, p: usize) -> Vec<f64> {"
+          },
+          {
+            "old_start": 381,
+            "old_count": 9,
+            "new_start": 389,
+            "new_count": 24,
+            "context": "impl NurbsCurve {"
+          },
+          {
+            "old_start": 399,
+            "old_count": 7,
+            "new_start": 422,
+            "new_count": 12,
+            "context": "impl NurbsCurve {"
+          },
+          {
+            "old_start": 408,
+            "old_count": 6,
+            "new_start": 436,
+            "new_count": 9,
+            "context": "impl NurbsCurve {"
+          }
+        ],
+        "symbols": [
+          "+pub enum InterpolationParameterization {",
+          "+    pub fn interpolate_with_parameterization("
+        ]
+      },
+      {
+        "path": "src/curve_nodes.rs",
+        "chars": 2663,
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_count": 7,
+            "new_start": 1,
+            "new_count": 9,
+            "context": ""
+          },
+          {
+            "old_start": 200,
+            "old_count": 10,
+            "new_start": 202,
+            "new_count": 10,
+            "context": "pub fn spec(k: NodeKind) -> &'static NodeSpec {"
+          },
+          {
+            "old_start": 539,
+            "old_count": 15,
+            "new_start": 541,
+            "new_count": 29,
+            "context": "pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec"
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "tests/curve_interpolation_styles.rs",
+        "chars": 5483,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 145,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn near(actual: Point3, expected: Point3) {",
+          "+fn all_styles_hit_interpolation_sites_not_control_points() {",
+          "+fn reversed_input_hits_reversed_sites_and_equal_chords_agree() {",
+          "+fn kernel_boundaries_and_cancellation() {",
+          "+fn node_modes_use_native_geometry_and_preserve_legacy_inputs() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1288,
+    "patches": [
+      {
+        "path": "src/kernel_ops.rs",
+        "chars": 4754,
+        "hunks": [
+          {
+            "old_start": 761,
+            "old_count": 27,
+            "new_start": 761,
+            "new_count": 107,
+            "context": "fn frame(g: &CurveGeometry, t: f64) -> R<(P3, P3, P3)> {"
+          }
+        ],
+        "symbols": [
+          "+fn continuity_norm(v: P3) -> f64 {",
+          "+fn continuity_arc_jet(",
+          "+fn continuity_residual(a: P3, b: P3) -> R<(f64, bool)> {"
+        ]
+      },
+      {
+        "path": "src/nurbs_nodes.rs",
+        "chars": 563,
+        "hunks": [
+          {
+            "old_start": 563,
+            "old_count": 8,
+            "new_start": 563,
+            "new_count": 8,
+            "context": "pub fn spec(kind: K) -> &'static NodeSpec {"
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "tests/curve_join_continuity.rs",
+        "chars": 4083,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 119,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn exact(g: CurveGeometry) -> Curve {",
+          "+fn bezier(points: Vec<[f64; 3]>) -> Curve {",
+          "+fn incoming() -> Curve {",
+          "+fn polynomial_joins_distinguish_every_grade() {",
+          "+fn disconnected_and_opposed_tangents_are_not_smooth() {",
+          "+fn nonlinear_rational_parameterization_of_line_is_g4() {",
+          "+fn split_circle_with_unequal_intervals_and_reversal_is_g4() {",
+          "+fn trim_at_kink_uses_inward_one_sided_tangents() {",
+          "+fn zero_speed_is_not_a_fabricated_g4() {",
+          "+fn fourth_derivative_detects_out_of_plane_break() {"
+        ]
+      },
+      {
+        "path": "tests/nurbs_kernel.rs",
+        "chars": 1295,
+        "hunks": [
+          {
+            "old_start": 431,
+            "old_count": 12,
+            "new_start": 431,
+            "new_count": 12,
+            "context": "fn match_and_blend_curves_reach_g2() {"
+          },
+          {
+            "old_start": 448,
+            "old_count": 7,
+            "new_start": 448,
+            "new_count": 7,
+            "context": "fn continuity_join_does_not_depend_on_world_origin() {"
+          }
+        ],
+        "symbols": []
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1289,
+    "patches": [
+      {
+        "path": "tests/iso_curve_node_oracles_dec08.rs",
+        "chars": 5983,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 174,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn near(actual: [f64; 3], expected: [f64; 3]) {",
+          "+fn value(s: Surface) -> Value {",
+          "+fn extract(s: &Value, axis: f64, fixed: f64, steps: f64) -> Arc<Curve> {",
+          "+fn rational_patch() -> Surface {",
+          "+fn oracle(u: f64, v: f64) -> [f64; 3] {",
+          "+fn weighted_nonunit_multispan_node_preserves_both_axes_and_direction() {",
+          "+fn frustum_generators_and_latitudes_keep_orientation_and_locus() {",
+          "+fn normalized_fixed_input_is_not_silently_interpreted_as_native_uv() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1290,
+    "patches": [
+      {
+        "path": "src/gh_gaps2.rs",
+        "chars": 7059,
+        "hunks": [
+          {
+            "old_start": 575,
+            "old_count": 8,
+            "new_start": 575,
+            "new_count": 60,
+            "context": "fn douglas_peucker("
+          },
+          {
+            "old_start": 597,
+            "old_count": 69,
+            "new_start": 649,
+            "new_count": 72,
+            "context": "fn join_curves("
+          }
+        ],
+        "symbols": [
+          "+fn join_endpoint_links(",
+          "+fn join_end_order(pieces: &[&Arc<Curve>], a: usize, b: usize) -> Ordering {"
+        ]
+      },
+      {
+        "path": "tests/polyline_join_endpoint_contract.rs",
+        "chars": 7406,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 232,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn p(x: f64, y: f64) -> Point {",
+          "+fn polyline(points: &[Point], closed: bool) -> Value {",
+          "+fn join(inputs: &[Value], tolerance: f64) -> Vec<Value> {",
+          "+fn signatures(values: &[Value]) -> Vec<Signature> {",
+          "+fn permutations(count: usize) -> Vec<Vec<usize>> {",
+          "+    fn visit(order: &mut [usize], at: usize, result: &mut Vec<Vec<usize>>) {",
+          "+fn assert_all_orientations(edges: &[[Point; 2]], expected: &[Signature]) {",
+          "+fn two_disjoint_chains_are_independent_of_order_and_orientation() {",
+          "+fn square_loop_has_one_canonical_seam_and_no_repeated_closing_vertex() {",
+          "+fn t_junction_does_not_choose_an_arbitrary_continuation() {",
+          "+fn loop_with_a_tail_stops_at_the_ambiguous_junction() {",
+          "+fn tolerance_uses_direct_unique_matches_not_transitive_clustering() {",
+          "+fn untouched_curves_keep_identity_and_short_backtracks_do_not_close() {",
+          "+fn empty_wrong_type_and_cancelled_inputs_are_explicit() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1291,
+    "patches": [
+      {
+        "path": "docs/development/POLYNOMIAL_REAL_ROOTS.md",
+        "chars": 3538,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 21,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "src/lib.rs",
+        "chars": 200,
+        "hunks": [
+          {
+            "old_start": 68,
+            "old_count": 6,
+            "new_start": 68,
+            "new_count": 7,
+            "context": "pub mod physics;"
+          }
+        ],
+        "symbols": [
+          "+pub mod polynomial_roots;"
+        ]
+      },
+      {
+        "path": "src/polynomial_roots.rs",
+        "chars": 13509,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 395,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+pub struct RealRoot {",
+          "+pub enum RealRoots {",
+          "+pub enum RootError {",
+          "+struct Term {",
+          "+    fn product(factors: &[f64]) -> Self {",
+          "+    fn multiply(&mut self, factor: f64) {",
+          "+fn add_shifted(dst: &mut Vec<u32>, words: &[u32], shift: usize) {",
+          "+fn sum_sign(terms: &[Term]) -> Ordering {",
+          "+fn term(factors: &[f64], power: usize) -> (Term, usize) {",
+          "+fn polynomial(coefficients: &[f64]) -> Vec<(Term, usize)> {",
+          "+fn terms_at(expression: &Expression, x: f64) -> Vec<Term> {",
+          "+fn sign_at(expression: &Expression, x: f64) -> Ordering {",
+          "+fn sign_of_products(products: &[&[f64]]) -> Ordering {",
+          "+fn ordered_key(x: f64) -> u64 {",
+          "+fn from_ordered_key(key: u64) -> f64 {",
+          "+fn canonical_zero(x: f64) -> f64 {",
+          "+fn isolate(",
+          "+fn isolate_full(expression: &Expression) -> Result<f64, RootError> {",
+          "+fn interior(expression: &Expression, center: f64, required: Ordering) -> Result<f64, RootError> {",
+          "+fn distinct_quadratic("
+        ]
+      },
+      {
+        "path": "tests/polynomial_real_roots.rs",
+        "chars": 6749,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 174,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn finite(coefficients: [f64; 4]) -> Vec<RealRoot> {",
+          "+fn residual(coefficients: [f64; 4], x: f64) -> f64 {",
+          "+fn check(coefficients: [f64; 4], expected: &[(f64, u8)]) {",
+          "+fn exact_degree_reduction_and_constants() {",
+          "+fn quadratics_cancellation_and_discriminant() {",
+          "+fn cubic_analytic_and_multiple_roots() {",
+          "+fn coefficient_scale_and_degree_are_not_tolerance_based() {",
+          "+fn discriminant_sign_on_both_sides_of_repeated_root() {",
+          "+fn nonfinite_and_nonrepresentable_are_not_no_root_results() {",
+          "+fn factored_integer_cubics_independent_oracle() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1292,
+    "patches": [
+      {
+        "path": "tests/closed_curve_local_ops_fixtures.rs",
+        "chars": 10508,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 320,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn near(a: P, b: P) {",
+          "+fn length(g: &CurveGeometry, expected: f64) {",
+          "+fn circle() -> Value {",
+          "+fn rect() -> Value {",
+          "+fn curve(v: &Value) -> &Arc<Curve> {",
+          "+fn geom(v: &Value) -> CurveGeometry {",
+          "+fn one(mut values: Vec<Value>) -> Value {",
+          "+fn reverse(v: &Value) -> Value {",
+          "+fn seam(v: &Value, t: f64) -> Value {",
+          "+fn trim_ends(v: &Value, start: f64, end: f64) -> Value {",
+          "+fn path(v: &Value, expected: &[P], closed: bool) {",
+          "+fn closed_rectangle_plane_split_rejoins_across_original_seam_in_both_directions() {",
+          "+fn rectangle_seam_moves_by_arc_length_and_keeps_oriented_boundary() {",
+          "+fn rectangle_trim_ends_preserves_orientation_and_length() {",
+          "+fn exact_circle_seam_aliases_do_not_replace_the_curve() {",
+          "+fn closed_circle_shatter_is_seam_anchored_and_keeps_tangent_continuity() {",
+          "+fn decreasing_subcurve_interval_is_reverse_not_forward_wrap() {",
+          "+fn exact_circle_seam_preserves_locus_length_and_tangent() {",
+          "+fn exact_closed_circle_trim_ends_retains_the_half_circle() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1293,
+    "patches": [
+      {
+        "path": "src/gh_curve_surface.rs",
+        "chars": 6274,
+        "hunks": [
+          {
+            "old_start": 261,
+            "old_count": 7,
+            "new_start": 261,
+            "new_count": 7,
+            "context": "pub fn spec(kind: K) -> Option<&'static NodeSpec> {"
+          },
+          {
+            "old_start": 624,
+            "old_count": 6,
+            "new_start": 624,
+            "new_count": 122,
+            "context": "fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {"
+          },
+          {
+            "old_start": 1541,
+            "old_count": 19,
+            "new_start": 1657,
+            "new_count": 13,
+            "context": "pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>"
+          }
+        ],
+        "symbols": [
+          "+fn extend_curve_line(c: &Curve, start: f64, end: f64, stop: &dyn Fn() -> bool) -> R<Value> {"
+        ]
+      },
+      {
+        "path": "tests/curve_extend_exact_regressions.rs",
+        "chars": 5630,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 168,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn exact(geometry: CurveGeometry) -> Value {",
+          "+fn extend(input: &Value, start: f64, end: f64) -> Result<Vec<Value>, String> {",
+          "+fn result_curve(values: &[Value]) -> &Curve {",
+          "+fn near(actual: Point, expected: Point, tolerance: f64) {",
+          "+fn normalized_delta(a: Point, b: Point) -> Point {",
+          "+fn quarter() -> CurveGeometry {",
+          "+fn quarter_point(t: f64) -> Point {",
+          "+fn rational_arc_retains_its_native_interval_and_g1_joins() {",
+          "+fn single_ended_extension_keeps_the_other_end_and_circle_interior() {",
+          "+fn legacy_three_dimensional_polyline_keeps_every_original_vertex() {",
+          "+fn zero_extension_preserves_exact_trimmed_value_and_invalid_lengths_are_rejected() {",
+          "+fn closed_curve_cannot_be_extended() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1294,
+    "patches": [
+      {
+        "path": "src/surface_projection.rs",
+        "chars": 9979,
+        "hunks": [
+          {
+            "old_start": 17,
+            "old_count": 8,
+            "new_start": 17,
+            "new_count": 15,
+            "context": "fn length(v: Point3) -> f64 {"
+          },
+          {
+            "old_start": 57,
+            "old_count": 7,
+            "new_start": 64,
+            "new_count": 23,
+            "context": "struct Seed {"
+          },
+          {
+            "old_start": 153,
+            "old_count": 7,
+            "new_start": 176,
+            "new_count": 7,
+            "context": "fn improve("
+          },
+          {
+            "old_start": 167,
+            "old_count": 27,
+            "new_start": 190,
+            "new_count": 21,
+            "context": "fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool"
+          },
+          {
+            "old_start": 369,
+            "old_count": 6,
+            "new_start": 386,
+            "new_count": 209,
+            "context": "mod tests {"
+          }
+        ],
+        "symbols": [
+          "+fn retain_seed(seeds: &mut Vec<Seed>, seed: Seed, target: Point3, limit: usize) {",
+          "+    fn check_projection(",
+          "+    fn distant_queries_preserve_the_correct_knot_cell() {",
+          "+    fn parabola_strip_with_two_local_minima() {",
+          "+    fn rational_quarter_cylinder_interior_and_rim() {",
+          "+    fn rational_sphere_octant_radial_projection() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1295,
+    "patches": [
+      {
+        "path": "tests/curve_surface_integration.rs",
+        "chars": 6745,
+        "hunks": [
+          {
+            "old_start": 295,
+            "old_count": 3,
+            "new_start": 295,
+            "new_count": 186,
+            "context": "fn surface_tessellation_preserves_nonuniform_polyline_corners() {"
+          }
+        ],
+        "symbols": [
+          "+fn pull_sample(surface: &Value, point: [f64; 3]) -> [f64; 2] {",
+          "+fn roundtrip_distance(a: [f64; 3], b: [f64; 3]) -> f64 {",
+          "+fn check_uv_path(",
+          "+fn uv_curve_roundtrip_skew_plane_and_native_nurbs() {",
+          "+fn uv_curve_roundtrip_cylinder_and_sphere() {",
+          "+fn uv_curve_roundtrip_distinguishes_projection_from_invalid_pushup_domain() {",
+          "+fn uv_curve_pushup_chord_error_is_not_zero_even_with_exact_vertices() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1296,
+    "patches": [
+      {
+        "path": "src/kernel_bridge.rs",
+        "chars": 2502,
+        "hunks": [
+          {
+            "old_start": 1157,
+            "old_count": 9,
+            "new_start": 1157,
+            "new_count": 57,
+            "context": "pub fn loft_sheet(curves: &[&Curve], stop: Stop) -> R<BrepValue> {"
+          }
+        ],
+        "symbols": [
+          "+fn sample_sweep1_rail(rail: &Curve, stop: Stop) -> R<Vec<P3>> {"
+        ]
+      },
+      {
+        "path": "tests/sweep1_frame_tests.rs",
+        "chars": 4879,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 149,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn go() -> bool {",
+          "+fn add(a: P, b: P) -> P {",
+          "+fn mul(a: P, k: f64) -> P {",
+          "+fn distance(a: P, b: P) -> f64 {",
+          "+fn corners(at: P, u: P, v: P) -> Vec<P> {",
+          "+fn polyline(points: Vec<P>, closed: bool) -> Curve {",
+          "+fn assert_sections(body: &BrepValue, expected: &[P], tolerance: f64) {",
+          "+fn straight_rail_preserves_asymmetric_offset_section() {",
+          "+fn quarter_circle_transports_section_without_spurious_tilt() {",
+          "+fn almost_straight_inflection_does_not_flip_the_section() {",
+          "+fn helical_rail_matches_bishop_frame_at_end() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  }
+]
