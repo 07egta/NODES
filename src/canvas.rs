@@ -1,3 +1,6 @@
+#[path = "canvas_midpoint_insert.rs"]
+mod midpoint_insert;
+
 use crate::data_view;
 use crate::melt;
 use crate::theme;
@@ -1506,6 +1509,7 @@ impl GraphCanvas {
         // Count every connection, including hidden and off-screen wires.
         let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
+        let mut to_insert_node = None;
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
         let any_selected = !self.selected.is_empty();
@@ -1598,6 +1602,29 @@ impl GraphCanvas {
                                     to_disconnect_wire = Some((n.id, key.clone()));
                                     ui.close();
                                 }
+                                ui.menu_button("ノードを途中に挿入", |ui| {
+                                    let edge = midpoint_insert::Edge {
+                                        from: *from,
+                                        to: n.id,
+                                        input: key.clone(),
+                                    };
+                                    let candidates = midpoint_insert::candidates(&p.graph, &edge);
+                                    if candidates.is_empty() {
+                                        ui.label("型に対応する候補がありません。");
+                                    }
+                                    for candidate in candidates {
+                                        let label = format!(
+                                            "{} / 入力 {}",
+                                            candidate.kind.spec().label,
+                                            candidate.label
+                                        );
+                                        if ui.button(label).clicked() {
+                                            to_insert_node = Some((edge.clone(), candidate, mid));
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.label("型候補です。演算結果は挿入後に確認してください。");
+                                });
                             });
                             if hit.context_menu_opened() {
                                 self.wire_menu = Some(id);
@@ -2531,6 +2558,14 @@ impl GraphCanvas {
             let world = to_world(at, rect, p.pan, p.zoom);
             let position = [world[0] - DOT_W / 2., world[1] - DOT_H / 2.];
             match insert_reroute(&mut p.graph, from, to, &key, position) {
+                Ok(id) => self.select_only(id),
+                Err(e) => out.error = Some(e),
+            }
+        }
+        if let Some((edge, candidate, at)) = to_insert_node {
+            let world = to_world(at, rect, p.pan, p.zoom);
+            let position = [world[0] - WIDTH / 2., world[1] - HEADER / 2.];
+            match midpoint_insert::commit(&mut p.graph, &edge, candidate, position) {
                 Ok(id) => self.select_only(id),
                 Err(e) => out.error = Some(e),
             }
@@ -5462,6 +5497,37 @@ mod premium_tests {
             shift,
         );
         (canvas, project, from, to)
+    }
+
+    #[test]
+    fn midpoint_insert_menu_can_be_dismissed_without_an_edit() {
+        fn has_label(shape: &Shape) -> bool {
+            match shape {
+                Shape::Text(text) => text.galley.text().contains("ノードを途中に挿入"),
+                Shape::Vec(shapes) => shapes.iter().any(has_label),
+                _ => false,
+            }
+        }
+
+        let (ctx, mut canvas, mut project, _, _, midpoint) = wire_midpoint_fixture();
+        let before = project.graph.clone();
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            midpoint,
+            egui::PointerButton::Secondary,
+            false,
+        );
+        let menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        assert!(menu.shapes.iter().any(|s| has_label(&s.shape)));
+        assert_eq!(project.graph, before);
+        // Opening a menu and clicking outside it must never create a node.
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            egui::pos2(60., 450.),
+            egui::PointerButton::Primary,
+            false,
+        );
+        assert_eq!(project.graph, before);
     }
 
     #[test]
