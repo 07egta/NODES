@@ -133,6 +133,8 @@ impl LibraryPurpose {
             | MeshSelfContact
             | MeshThicknessSample
             | MeshBedFit
+            | PrintPreflight
+            | PrintRiskFaces
             | MeshNonManifold
             | OverhangCheck
             | CurveSegmentLengths

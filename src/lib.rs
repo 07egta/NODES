@@ -94,6 +94,7 @@ pub mod point_cloud_advanced;
 pub mod polygon_triangulation;
 pub mod polynomial_roots;
 pub mod print_info;
+pub mod print_preflight;
 pub mod project_catalog;
 pub mod project_diff;
 pub mod quad_remesh;

@@ -1072,6 +1072,9 @@ pub enum NodeKind {
     // Surface parameter editing, appended to preserve saved node IDs.
     SurfaceReverseUv,
     SurfaceReparameterize,
+    // Read-only manufacturing diagnostics (append-only).
+    PrintPreflight,
+    PrintRiskFaces,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -1988,6 +1991,8 @@ impl NodeKind {
             Self::ExactTrimByCurve,
             Self::SurfaceReverseUv,
             Self::SurfaceReparameterize,
+            Self::PrintPreflight,
+            Self::PrintRiskFaces,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
@@ -2693,6 +2698,7 @@ impl NodeKind {
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
             | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            Self::PrintPreflight | Self::PrintRiskFaces => crate::print_preflight::spec(self),
             other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             Self::MeshVertexNeighbours
