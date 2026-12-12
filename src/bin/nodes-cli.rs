@@ -583,10 +583,8 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" | "vector-add" | "cad-preview" => 2,
+        | "migration-ghx" | "unpack-part" | "vector-add" | "cad-preview" => 2,
         "apply" | "pack-part" | "cad-apply" => 3,
-        | "migration-ghx" | "unpack-part" | "vector-add" => 2,
-        "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
