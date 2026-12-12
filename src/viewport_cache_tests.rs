@@ -860,6 +860,8 @@ fn node_preview_toggle_history_tracks_presentation_without_recalculation() {
     assert_eq!(test.app.revision, revision);
     assert_eq!(test.app.evaluation_serial, serial);
     assert!(Arc::ptr_eq(&mesh, &test.mesh()));
+}
+
 #[test]
 fn viewport_display_mode_header_and_command_preserve_selection() {
     fn visible_label(output: &egui::FullOutput, caption: &str) -> Option<egui::Pos2> {
