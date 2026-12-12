@@ -1039,19 +1039,13 @@ impl NodesApp {
                             Err(e) => self.notify(e, true),
                         }
                     }
-                    FileTask::Export3dm => {
-                        let result = self.result_trees().and_then(|trees| {
-                            nodes::export_3dm::SceneSelection::from_trees(&trees)
-                        });
-                        match result {
-                            Ok(scene) => {
-                                self.pending_3dm_export = Some((path, scene));
-                                self.notify("3DM を書き出しています…", false);
-                                ctx.request_repaint();
-                            }
-                            Err(error) => self.notify(error, true),
+                    FileTask::Export3dm => match self.stage_3dm_export(path) {
+                        Ok(()) => {
+                            self.notify("3DM を書き出しています…", false);
+                            ctx.request_repaint();
                         }
-                    }
+                        Err(error) => self.notify(error, true),
+                    },
                     FileTask::ExportGcode if self.gcode_node.is_some() => {
                         let id = self.gcode_node.take();
                         let result = id
@@ -1103,6 +1097,19 @@ impl NodesApp {
             }
         }
     }
+    fn stage_3dm_export(&mut self, path: PathBuf) -> Result<(), String> {
+        // A drop or widget edit can change the graph before the end-of-frame
+        // edit tracker queues its revision. Do not capture earlier geometry.
+        if !same_calculation(&self.edits.previous.graph, &self.project.graph) {
+            return Err("形状を更新中です。更新が終わってから書き出してください。".into());
+        }
+        let scene = self
+            .result_trees()
+            .and_then(|trees| nodes::export_3dm::SceneSelection::from_trees(&trees))?;
+        self.pending_3dm_export = Some((path, scene));
+        Ok(())
+    }
+
     fn finish_pending_3dm_export(&mut self) {
         let Some((path, scene)) = self.pending_3dm_export.take() else {
             return;
@@ -5606,6 +5613,77 @@ mod export_3dm_project_drop_tests {
         frame(&mut app, None);
         assert!(app.pending_3dm_export.is_none());
         assert_eq!(std::fs::read(target).unwrap().as_slice(), sentinel);
+    }
+
+    #[test]
+    fn accepting_3dm_destination_waits_for_same_frame_geometry_edits() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-3dm-edit-{}-{stamp}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        let input = root.0.join("Current.morph");
+        let target = root.0.join("Existing.3dm");
+        let mut graph = Graph::default();
+        let body = graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        let output = graph.add(NodeKind::Output, [210., 0.]).unwrap();
+        graph.connect(body, output, "geometry").unwrap();
+        persistence::save(&input, &Project::new("Current", graph)).unwrap();
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = NodesApp::new(&ctx, Some(input), Some(root.0.join("unused.png")));
+        let settle = |app: &mut NodesApp| {
+            app.edits = EditTracker::new(&app.project);
+            app.evaluation = Some(Evaluator::default().evaluate(&app.project.graph, &|| false));
+            app.in_flight = None;
+            app.pending_compute = false;
+            app.result_revision = app.revision;
+        };
+
+        settle(&mut app);
+        app.project.graph.node_mut(body).unwrap().position = [95., 60.];
+        app.stage_3dm_export(target.clone()).unwrap();
+        app.finish_pending_3dm_export();
+        let before = std::fs::read(&target).unwrap();
+        assert!(before.starts_with(b"3D Geometry File Format "));
+
+        app.project
+            .graph
+            .node_mut(body)
+            .unwrap()
+            .params
+            .insert("width".into(), 80.);
+        assert!(!app.stale(), "the tracked revision has not changed yet");
+        let error = app.stage_3dm_export(target.clone()).unwrap_err();
+        assert!(error.contains("更新中"), "{error}");
+        assert!(app.pending_3dm_export.is_none());
+        app.finish_pending_3dm_export();
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+
+        settle(&mut app);
+        app.stage_3dm_export(target.clone()).unwrap();
+        let trees = app.result_trees().unwrap();
+        let meshes = nodes::export_3dm::meshes_from_trees(&trees);
+        let (lo, hi) = meshes[0]
+            .vertices
+            .iter()
+            .map(|p| p[0])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        assert!((hi - lo - 80.).abs() < 1e-9);
+        app.finish_pending_3dm_export();
+        assert_ne!(std::fs::read(target).unwrap(), before);
     }
 }
 
