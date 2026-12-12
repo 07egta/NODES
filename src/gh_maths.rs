@@ -223,7 +223,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MathTriangle => node_spec!(
             "三角形の計算",
             "数値",
-            "三角形の 3 つの角と 3 つの辺のうち、3 つ（辺を 1 つ以上）を入れると残りを求めます。0 は未指定です。角 A の向かいが辺 a。結果は [A, B, C, a, b, c]（角は度）。2 辺と、その向かいの角（SSA）は 2 通りありうるので、短いほうの辺の向かいが鋭角の場合だけ解きます。",
+            "三角形の 3 つの角と 3 つの辺のうち、3 つ（辺を 1 つ以上）を入れると残りを求めます。0 は未指定です。角 A の向かいが辺 a。結果は [A, B, C, a, b, c]（角は度）。2 辺と、その向かいの角（SSA）は指定角の向かいの辺が他方以上のときに限って解きます（曖昧な場合を避けるため）。極端な寸法でも二乗のオーバーフローや桁落ちを抑えます。",
             "triangle trigonometry law of sines cosines sss sas asa 三角形 正弦定理 余弦定理",
             DataType::Number,
             [
@@ -488,6 +488,14 @@ fn between(x: f64, p: f64, q: f64) -> bool {
 
 // ---------------------------------------------------------------- triangles
 
+/// Compute the missing leg without squaring either input or subtracting
+/// nearly equal squares. The caller has checked 0 < leg < hypotenuse.
+fn missing_leg(hypotenuse: f64, leg: f64) -> f64 {
+    let difference = (hypotenuse - leg) / hypotenuse;
+    let ratio = leg / hypotenuse;
+    hypotenuse * (difference * (1. + ratio)).min(1.).sqrt()
+}
+
 /// Right triangle from two of (alpha, beta, a, b, c); 0 means "not given".
 /// The right angle is at C, `a` is opposite alpha, `b` opposite beta, `c` the hypotenuse.
 fn right_triangle(v: [f64; 5]) -> Result<Vec<f64>, String> {
@@ -509,17 +517,22 @@ fn right_triangle(v: [f64; 5]) -> Result<Vec<f64>, String> {
     let (a, b, c) = if al && be {
         return Err("角度 2 つだけでは大きさが決まりません。辺を 1 つ指定してください。".into());
     } else if al || be {
-        let alpha = if al {
-            angle(v[0])?
+        // For a supplied beta, use its sine directly rather than taking
+        // cos(pi/2 - beta), which loses very small complementary angles.
+        let (sin_alpha, cos_alpha) = if al {
+            angle(v[0])?.sin_cos()
         } else {
-            (PI / 2.) - angle(v[1])?
+            let (sin_beta, cos_beta) = angle(v[1])?.sin_cos();
+            (cos_beta, sin_beta)
         };
         if sa {
-            (v[2], v[2] / alpha.tan(), v[2] / alpha.sin())
+            let hypotenuse = v[2] / sin_alpha;
+            (v[2], hypotenuse * cos_alpha, hypotenuse)
         } else if sb {
-            (v[3] * alpha.tan(), v[3], v[3] / alpha.cos())
+            let hypotenuse = v[3] / cos_alpha;
+            (hypotenuse * sin_alpha, v[3], hypotenuse)
         } else {
-            (v[4] * alpha.sin(), v[4] * alpha.cos(), v[4])
+            (v[4] * sin_alpha, v[4] * cos_alpha, v[4])
         }
     } else if sa && sb {
         (v[2], v[3], v[2].hypot(v[3]))
@@ -527,24 +540,37 @@ fn right_triangle(v: [f64; 5]) -> Result<Vec<f64>, String> {
         if v[2] >= v[4] {
             return Err("斜辺 c は辺 a より長くしてください。".into());
         }
-        (v[2], (v[4] * v[4] - v[2] * v[2]).sqrt(), v[4])
+        (v[2], missing_leg(v[4], v[2]), v[4])
     } else if sb && sc {
         if v[3] >= v[4] {
             return Err("斜辺 c は辺 b より長くしてください。".into());
         }
-        ((v[4] * v[4] - v[3] * v[3]).sqrt(), v[3], v[4])
+        (missing_leg(v[4], v[3]), v[3], v[4])
     } else {
         return Err("指定の組み合わせから求められません。".into());
     };
+    if [a, b, c]
+        .iter()
+        .any(|side| !side.is_finite() || *side <= 0.)
+    {
+        return Err("辺の長さを正の有限値で表現できません。".into());
+    }
     let alpha = a.atan2(b).to_degrees();
-    Ok(vec![alpha, 90. - alpha, a, b, c])
+    let beta = b.atan2(a).to_degrees();
+    Ok(vec![alpha, beta, a, b, c])
 }
 
-/// Angle opposite side `opposite` given the two other sides (law of cosines).
+/// Angle opposite a side, using the half-angle identity. Scale all sides
+/// before forming products; avoid acos close to 1 or -1.
 fn angle_from_sides(opposite: f64, s1: f64, s2: f64) -> f64 {
-    ((s1 * s1 + s2 * s2 - opposite * opposite) / (2. * s1 * s2))
-        .clamp(-1., 1.)
-        .acos()
+    let scale = opposite.max(s1).max(s2);
+    let (a, b, c) = (opposite / scale, s1 / scale, s2 / scale);
+    // Form each triangle-inequality gap with the larger addend first.
+    // Otherwise, a small side can disappear when two large sides coincide.
+    let gap = |x: f64, y: f64, z: f64| ((x.max(y) - z) + x.min(y)).max(0.);
+    let numerator = gap(a, b, c).sqrt() * gap(a, c, b).sqrt();
+    let denominator = (a + b + c).sqrt() * gap(b, c, a).sqrt();
+    2. * numerator.atan2(denominator)
 }
 
 /// General triangle from three of (A, B, C, a, b, c); 0 means "not given".
@@ -626,7 +652,11 @@ fn triangle(v: [f64; 6]) -> Result<Vec<f64>, String> {
                 side[(k + 1) % 3].ok_or("辺が足りません。")?,
                 side[(k + 2) % 3].ok_or("辺が足りません。")?,
             );
-            side[k] = Some((y * y + z * z - 2. * y * z * x.cos()).sqrt());
+            // Equivalent to the cosine law, but stable for small included
+            // angles and very large or very small sides.
+            let scale = y.max(z);
+            let chord = 2. * (y / scale).sqrt() * (z / scale).sqrt() * (x / 2.).sin();
+            side[k] = Some(scale * ((y - z) / scale).hypot(chord));
         }
         _ => {}
     }
@@ -636,7 +666,14 @@ fn triangle(v: [f64; 6]) -> Result<Vec<f64>, String> {
         side[2].ok_or("辺が足りません。")?,
     ];
     let [p, q, r] = sides;
-    if p >= q + r || q >= p + r || r >= p + q {
+    if sides.iter().any(|side| !side.is_finite() || *side <= 0.) {
+        return Err("辺の長さを正の有限値で表現できません。".into());
+    }
+    let mut sorted = sides;
+    sorted.sort_by(f64::total_cmp);
+    // Subtract the largest two instead of adding the shorter sides:
+    // this also retains the small side of a very skinny isosceles triangle.
+    if sorted[0] <= sorted[2] - sorted[1] {
         return Err("この辺の長さでは三角形ができません。".into());
     }
     let angles = [
@@ -644,6 +681,12 @@ fn triangle(v: [f64; 6]) -> Result<Vec<f64>, String> {
         angle_from_sides(q, p, r),
         angle_from_sides(r, p, q),
     ];
+    if angles
+        .iter()
+        .any(|angle| !angle.is_finite() || *angle <= 0. || *angle >= PI)
+    {
+        return Err("三角形の角を有効な浮動小数点数で表現できません。".into());
+    }
     Ok(triangle_output(angles, sides))
 }
 
@@ -742,6 +785,49 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
 
 // ---------------------------------------------------------------- list nodes
 
+/// Keep the normal multiplication path. When a nonzero prefix rounds to a
+/// subnormal or zero, keep its scale separately so a later factor can recover it.
+fn cumulative_products(list: &[Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+    let values = numbers(list)?;
+    if values.len() > MAX_ITEMS {
+        return Err("結果の個数が上限を超えました。".into());
+    }
+    let mut out = Vec::with_capacity(values.len());
+    let mut prefix: f64 = 1.;
+    let mut tiny = None;
+    for factor in values {
+        cancelled(stop)?;
+        let product = prefix * factor;
+        if factor != 0. && (tiny.is_some() || (prefix != 0. && product.abs() < f64::MIN_POSITIVE)) {
+            let (mut mantissa, mut exponent) =
+                tiny.unwrap_or_else(|| crate::math_nodes::binary_parts(prefix.abs()));
+            let (m, e) = crate::math_nodes::binary_parts(factor.abs());
+            mantissa *= m;
+            exponent += e; // Bounded by MAX_ITEMS finite f64 factors.
+            if mantissa >= 2. {
+                mantissa *= 0.5;
+                exponent += 1;
+            }
+            let magnitude = match exponent {
+                ..=-1076 => 0.,
+                -1075..=-1023 => {
+                    (mantissa * f64::MIN_POSITIVE)
+                        * f64::from_bits(((exponent + 2045) as u64) << 52)
+                }
+                -1022..=1023 => mantissa * f64::from_bits(((exponent + 1023) as u64) << 52),
+                _ => return Err("計算結果が大きすぎます。".into()),
+            };
+            prefix = magnitude.copysign(product);
+            tiny = (magnitude < f64::MIN_POSITIVE).then_some((mantissa, exponent));
+        } else {
+            prefix = product;
+            tiny = None; // An actual zero must never recover.
+        }
+        out.push(prefix);
+    }
+    many(out)
+}
+
 pub fn run_list(
     kind: K,
     lists: &[&[Value]],
@@ -750,19 +836,11 @@ pub fn run_list(
     cancelled(stop)?;
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     match kind {
+        K::MathMassMultiplication => cumulative_products(list, stop),
         K::MathMassAddition => many(crate::number_aggregates::prefix_sums(
             &numbers(list)?,
             stop,
         )?),
-        K::MathMassMultiplication => {
-            let mut total = 1.;
-            let mut out = Vec::with_capacity(list.len());
-            for v in numbers(list)? {
-                total *= v;
-                out.push(total);
-            }
-            many(out)
-        }
         K::MathRelativeDifferences => {
             let v = numbers(list)?;
             many(v.windows(2).map(|w| w[1] - w[0]).collect())
@@ -783,7 +861,9 @@ pub fn run_list(
                 return Err("割合は 0〜1 にしてください。".into());
             }
             v.sort_by(f64::total_cmp);
-            let cut = (v.len() as f64 * factor / 2.).round() as usize;
+            // Each cut removes a pair. Odd lists cannot remove their center
+            // while taking the same number from both ends.
+            let cut = ((v.len() as f64 * factor / 2.).round() as usize).min(v.len() / 2);
             if v.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1162,6 +1242,47 @@ mod tests {
         assert!(item(K::MathTriangle, &[0., 0., 0., 3., 4., 0.]).is_err());
         assert!(item(K::MathTriangle, &[60., 60., 60., 0., 0., 0.]).is_err());
         assert!(item(K::MathTriangle, &[100., 90., 0., 5., 0., 0.]).is_err());
+    }
+
+    #[test]
+    fn triangle_solvers_are_scale_invariant() {
+        for scale in [1e-200, 1e200] {
+            let (a, b, c) = (3. * scale, 4. * scale, 5. * scale);
+            for args in [[0., 0., a, 0., c], [0., 0., 0., b, c]] {
+                let got = item(K::MathRightTriangle, &args).unwrap();
+                close(&got[..2], &[36.869_897_645_844_02, 53.130_102_354_155_98]);
+                close(
+                    &[got[2] / scale, got[3] / scale, got[4] / scale],
+                    &[3., 4., 5.],
+                );
+            }
+            for args in [[0., 0., 0., a, b, c], [0., 0., 90., a, b, 0.]] {
+                let got = item(K::MathTriangle, &args).unwrap();
+                close(
+                    &got[..3],
+                    &[36.869_897_645_844_02, 53.130_102_354_155_98, 90.],
+                );
+                close(
+                    &[got[3] / scale, got[4] / scale, got[5] / scale],
+                    &[3., 4., 5.],
+                );
+            }
+        }
+        let tiny_beta = 1e-10;
+        let got = item(K::MathRightTriangle, &[0., tiny_beta, 0., 0., 10.]).unwrap();
+        assert!((got[1] / tiny_beta - 1.).abs() < 1e-12);
+
+        let hypotenuse: f64 = 1e200;
+        let leg = f64::from_bits(hypotenuse.to_bits() - 1);
+        let got = item(K::MathRightTriangle, &[0., 0., leg, 0., hypotenuse]).unwrap();
+        assert!(got[3].is_finite() && got[3] > 0.);
+        let normalized = got[3] / hypotenuse;
+        let expected = ((hypotenuse - leg) / hypotenuse * (1. + leg / hypotenuse)).sqrt();
+        assert!((normalized / expected - 1.).abs() < 1e-12);
+        let skinny = item(K::MathTriangle, &[0., 0., 0., 1e-20, 1., 1.]).unwrap();
+        assert!((skinny[0].to_radians() / 1e-20 - 1.).abs() < 1e-12);
+        close(&skinny[1..3], &[90., 90.]);
+        assert!(item(K::MathTriangle, &[0., 0., 0., 1e200, 1e200, 2e200]).is_err());
     }
 
     #[test]

@@ -6,6 +6,61 @@ fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs().max(1e-9)
 }
 
+fn conic_ellipse_fixture(conic: &str, from: [f64; 2], to: [f64; 2], full: bool) -> String {
+    let plane = (108, 0, "0.,0.,1.,0.,0,0.,0.,0.,0.".into());
+    let ellipse = (104, 1, format!("{conic},0.,{},{},{},{}", from[0], from[1], to[0], to[1]));
+    let mut items = vec![plane, ellipse];
+    let boundary = if full {
+        3
+    } else {
+        items.push((110, 0, format!("{},{},0.,{},{},0.", to[0], to[1], from[0], from[1])));
+        items.push((102, 0, "2,3,5".into()));
+        7
+    };
+    let cos = 2 * items.len() + 1;
+    items.push((142, 0, format!("0,1,0,{boundary},2")));
+    items.push((144, 0, format!("1,1,0,{cos}")));
+    iges_file(&items)
+}
+
+#[test]
+fn rotated_and_translated_conic_coefficients_make_an_exact_iges_ellipse() {
+    const ROTATED: &str = "52.,-72.,73.,-240.,-3680.,76300.";
+    const NEGATED: &str = "-52.,72.,-73.,240.,3680.,-76300.";
+    let major = [34.8, 43.6];
+    let minor = [28.2, 42.4];
+    let cases = [
+        ("canonical full", "1.,0.,4.,0.,0.,-36.", [6., 0.], [6., 0.], true, 18.0 * std::f64::consts::PI),
+        ("oblique full", ROTATED, major, major, true, 18.0 * std::f64::consts::PI),
+        ("oblique half", ROTATED, major, [25.2, 36.4], false, 9.0 * std::f64::consts::PI),
+        ("oblique quarter (counterclockwise)", ROTATED, major, minor, false, 9.0 * (std::f64::consts::FRAC_PI_2 - 1.0)),
+        ("negated coefficients, same quarter", NEGATED, major, minor, false, 9.0 * (std::f64::consts::FRAC_PI_2 - 1.0)),
+    ];
+    for (label, co, start, end, full, want) in cases {
+        let source = conic_ellipse_fixture(co, start, end, full);
+        let parsed = iges_import(&source).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let [body] = parsed.bodies.as_slice() else { panic!("{label}: {:?}", parsed.warnings) };
+        assert!(!body.closed && body.file_faces == 1);
+        let m = measure(&body.body).unwrap();
+        assert!(rel(m.area, want) < 1e-3, "{label}: {} vs {want}", m.area);
+        if label == "oblique full" {
+            let x = 5.126402247;
+            let y = 4.326661531;
+            assert!((m.bbox.min.x - (30.0 - x)).abs() < 0.015);
+            assert!((m.bbox.max.y - (40.0 + y)).abs() < 0.015);
+        }
+        eprintln!("{label}: area={:.8}, analytic={want:.8}; bounds={:?}", m.area, m.bbox);
+    }
+}
+
+#[test]
+fn conic_ellipse_does_not_invent_geometry_for_nonelliptical_coefficients() {
+    for co in ["1.,0.,-1.,0.,0.,-1.", "1.,2.,1.,0.,0.,-1.", "1.,0.,1.,0.,0.,1."] {
+        let input = conic_ellipse_fixture(co, [1., 0.], [1., 0.], true);
+        assert!(iges_import(&input).is_err(), "{co}");
+    }
+}
+
 /// Export a body to IGES and read it back: same volume and area, its name and colour.
 fn round_trip(b: &Body) -> crate::StepImport {
     let body = ExportBody { name: "Bracket left 1".into(), body: b, color: Some([1.0, 0.5, 0.0]) };
@@ -112,6 +167,72 @@ fn iges_file_placed(ents: &[(i64, i64, String, i64)]) -> String {
     }
     out.push(format!("{:<72}T{:>7}", "", 1));
     out.join("\n")
+}
+
+fn transformed_circular_sector(matrices: &[(i64, &str, i64)], start: [f64; 2], end: [f64; 2]) -> String {
+    let mut ents: Vec<(i64, i64, String, i64)> = matrices.iter().map(|(form, p, xf)| (124, *form, (*p).into(), *xf)).collect();
+    let plane = 2 * ents.len() + 1;
+    let arc = plane + 2;
+    let last = arc + 2;
+    let first = last + 2;
+    let loop_id = first + 2;
+    let cos = loop_id + 2;
+    ents.extend([
+        (108, 0, "0.,0.,1.,0.,0,0.,0.,0.,0.".into(), 0),
+        (100, 0, "0.,0.,0.,10.,0.,0.,10.".into(), 2 * matrices.len() as i64 - 1),
+        (110, 0, format!("{},{},0.,30.,40.,0.", end[0], end[1]), 0),
+        (110, 0, format!("30.,40.,0.,{},{},0.", start[0], start[1]), 0),
+        (102, 0, format!("3,{arc},{last},{first}"), 0),
+        (142, 0, format!("0,{plane},0,{loop_id},2"), 0),
+        (144, 0, format!("{plane},1,0,{cos}"), 0),
+    ]);
+    let file = iges_file_placed(&ents);
+    let lines = file.lines().collect::<Vec<_>>();
+    let p = lines.iter().filter(|l| l.as_bytes().get(72) == Some(&b'P')).count();
+    let term = format!("S{:>7}G{:>7}D{:>7}P{:>7}", 1, 1, ents.len() * 2, p);
+    format!("{}\n{term:<72}T{:>7}\n", lines[..lines.len() - 1].join("\n"), 1)
+}
+
+#[test]
+fn mirror_circular_sector_keeps_iges_arc_interval() {
+    // IGES 124 form 0 is right-handed; form 1 is left-handed.
+    // The local arc keeps its +X→+Y interval despite either matrix's handedness.
+    let rotation = (0, "0.,-1.,0.,30.,1.,0.,0.,40.,0.,0.,1.,0.", 0);
+    let reflection = (1, "1.,0.,0.,30.,0.,-1.,0.,40.,0.,0.,1.,0.", 0);
+    let child_reflection = (1, "1.,0.,0.,0.,0.,-1.,0.,0.,0.,0.,1.,0.", 1);
+    for (case, matrices, start, end, min, max) in [
+        ("proper rotation", vec![rotation], [30.0, 50.0], [20.0, 40.0], [20.0, 40.0], [30.0, 50.0]),
+        ("one reflection", vec![reflection], [40.0, 40.0], [30.0, 30.0], [30.0, 30.0], [40.0, 40.0]),
+        ("two reflections", vec![reflection, child_reflection], [40.0, 40.0], [30.0, 50.0], [30.0, 40.0], [40.0, 50.0]),
+    ] {
+        let input = transformed_circular_sector(&matrices, start, end);
+        let imp = iges_import(&input).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let [body] = imp.bodies.as_slice() else {
+            panic!("{case}: {:?}", imp.warnings);
+        };
+        let m = measure(&body.body).unwrap();
+        eprintln!("{case}: area={:.8}, bounds={:?}, warnings={:?}", m.area, m.bbox, imp.warnings);
+        assert!(!body.closed && body.file_faces == 1, "{case}: {:?}", imp.warnings);
+        assert!(rel(m.area, 25.0 * std::f64::consts::PI) < 1e-3, "{case}: area={}", m.area);
+        assert!((m.bbox.min.x - min[0]).abs() < 1e-4 && (m.bbox.min.y - min[1]).abs() < 1e-4, "{case}");
+        assert!((m.bbox.max.x - max[0]).abs() < 1e-4 && (m.bbox.max.y - max[1]).abs() < 1e-4, "{case}");
+    }
+}
+
+#[test]
+fn mirror_circular_sector_solid_keeps_volume() {
+    for (case, input) in
+        [("control", include_str!("fixtures/control-quarter-solid.igs")), ("reflected", include_str!("fixtures/mirrored-quarter-solid.igs"))]
+    {
+        let imp = iges_import(input).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let [body] = imp.bodies.as_slice() else {
+            panic!("{case}: {:?}", imp.warnings);
+        };
+        let m = measure(&body.body).unwrap();
+        eprintln!("{case}: volume={}, closed={}, faces={}, warnings={:?}", m.volume, body.closed, body.file_faces, imp.warnings);
+        assert!(body.closed && body.file_faces == 5 && imp.warnings.is_empty(), "{case}: {:?}", imp.warnings);
+        assert!(rel(m.volume, 125.0 * std::f64::consts::PI) < 2e-3, "{case}: volume={}", m.volume);
+    }
 }
 
 /// A spherical cap written the way analytic IGES exports write one: a surface of revolution
