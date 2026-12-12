@@ -4446,32 +4446,7 @@ impl NodesApp {
         if self.recovery.is_empty() {
             return;
         }
-        let mut selected = None;
-        let mut skip = false;
-        egui::Modal::new(egui::Id::new("recovery")).show(ctx, |ui| {
-            ui.set_width(480.);
-            ui.heading("前回の作業が残っています");
-            ui.label("復旧ファイルを選んでください（新しい順）。");
-            ui.label("元のファイルは変更せず、別の作品として開きます。");
-            ui.add_space(12.);
-            egui::ScrollArea::vertical()
-                .max_height(260.)
-                .show(ui, |ui| {
-                    for (index, path) in self.recovery.iter().enumerate() {
-                        if ui
-                            .button(format!("復旧ファイル {} を開く", index + 1))
-                            .on_hover_text(path.display().to_string())
-                            .clicked()
-                        {
-                            selected = Some(path.clone());
-                        }
-                        ui.label(theme::small(path.display().to_string()));
-                    }
-                });
-            if ui.button("今回は開かない（復旧ファイルを保持）").clicked() {
-                skip = true;
-            }
-        });
+        let (selected, skip) = recovery_modal_choice(ctx, &self.recovery);
         if skip {
             self.recovery.clear();
         } else if let Some(path) = selected {
@@ -5174,6 +5149,44 @@ impl EditTracker {
             history.commit_edit(before, project);
         }
         (edited, recalculate)
+    }
+}
+
+fn recovery_modal_choice(ctx: &egui::Context, recovery: &[PathBuf]) -> (Option<PathBuf>, bool) {
+    let mut selected = None;
+    let mut skip = false;
+    let modal = egui::Modal::new(egui::Id::new("recovery")).show(ctx, |ui| {
+        ui.set_width(480.);
+        ui.heading("前回の作業が残っています");
+        ui.label("復旧ファイルを選んでください（新しい順）。");
+        ui.label("元のファイルは変更せず、別の作品として開きます。");
+        ui.add_space(12.);
+        egui::ScrollArea::vertical()
+            .max_height(260.)
+            .show(ui, |ui| {
+                for (index, path) in recovery.iter().enumerate() {
+                    if ui
+                        .button(format!("復旧ファイル {} を開く", index + 1))
+                        .on_hover_text(path.display().to_string())
+                        .clicked()
+                    {
+                        selected = Some(path.clone());
+                    }
+                    ui.label(theme::small(path.display().to_string()));
+                }
+            });
+        if ui.button("今回は開かない（復旧ファイルを保持）").clicked() {
+            skip = true;
+        }
+    });
+    let escape = modal.is_top_modal
+        && !modal.any_popup_open
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if escape {
+        // Match the explicit Skip action, without opening a queued row.
+        (None, true)
+    } else {
+        (selected, skip)
     }
 }
 
@@ -7620,6 +7633,130 @@ mod tests {
 }
 
 #[cfg(test)]
+mod recovery_prompt_tests {
+    use super::*;
+    use egui::{Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+
+    const OPEN: &str = "復旧ファイル 1 を開く";
+    const SKIP: &str = "今回は開かない（復旧ファイルを保持）";
+
+    struct RecoveryFixture {
+        ctx: egui::Context,
+        paths: Vec<PathBuf>,
+    }
+
+    impl RecoveryFixture {
+        fn new() -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                paths: vec![PathBuf::from("synthetic-recovery.morph")],
+            }
+        }
+
+        fn frame(&self, events: Vec<Event>) -> (FullOutput, Option<PathBuf>, bool) {
+            let mut chosen = (None, false);
+            let output = self.ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 700.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| chosen = recovery_modal_choice(ctx, &self.paths),
+            );
+            (output, chosen.0, chosen.1)
+        }
+
+        fn button_pos(&self, label: &str) -> Pos2 {
+            fn find(s: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+                match s {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let p = text.visual_bounding_rect().center();
+                        clip.contains(p).then_some(p)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, label)),
+                    _ => None,
+                }
+            }
+            self.frame(vec![]);
+            let frame = self.frame(vec![]).0;
+            frame
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, s.clip_rect, label))
+                .expect("actual recovery prompt button")
+        }
+
+        fn press(&self, label: &str) -> Pos2 {
+            let pos = self.button_pos(label);
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![mouse(pos, true)]);
+            pos
+        }
+    }
+
+    fn mouse(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    fn escape() -> Event {
+        Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn recovery_escape_matches_skip_without_selecting_a_file() {
+        let fixture = RecoveryFixture::new();
+        fixture.frame(vec![]);
+        let (_, selected, skip) = fixture.frame(vec![escape()]);
+        assert_eq!(selected, None);
+        assert!(
+            skip,
+            "keyboard Escape should dismiss the prompt without deleting anything"
+        );
+        assert_eq!(fixture.paths, [PathBuf::from("synthetic-recovery.morph")]);
+    }
+
+    #[test]
+    fn escape_takes_precedence_over_a_batched_recovery_row_release() {
+        let fixture = RecoveryFixture::new();
+        let pos = fixture.press(OPEN);
+        let (_, selected, skip) = fixture.frame(vec![mouse(pos, false), escape()]);
+        assert!(skip, "Escape must win over the clicked row {selected:?}");
+        assert_eq!(selected, None, "safe cancel should not dispatch Open");
+    }
+
+    #[test]
+    fn recovery_mouse_actions_still_select_or_skip() {
+        let fixture = RecoveryFixture::new();
+        let pos = fixture.press(OPEN);
+        let (_, selected, skip) = fixture.frame(vec![mouse(pos, false)]);
+        assert_eq!(selected.as_deref(), Some(fixture.paths[0].as_path()));
+        assert!(!skip);
+        let fixture = RecoveryFixture::new();
+        let pos = fixture.press(SKIP);
+        let (_, selected, skip) = fixture.frame(vec![mouse(pos, false)]);
+        assert_eq!(selected, None);
+        assert!(skip);
+    }
+
+    #[test]
+    fn recovery_does_not_take_escape_from_an_open_popup() {
+        let fixture = RecoveryFixture::new();
+        fixture.frame(vec![]);
+        egui::Popup::open_id(&fixture.ctx, egui::Id::new("higher-popup"));
+        assert!(egui::Popup::is_any_open(&fixture.ctx));
+        let (_, selected, skip) = fixture.frame(vec![escape()]);
+        assert_eq!(selected, None);
+        assert!(!skip);
 mod checked_canvas_delete_tests {
     use super::*;
 
@@ -7661,6 +7798,13 @@ mod checked_canvas_delete_tests {
 }
 
 #[cfg(test)]
+#[path = "signed_zero_tests.rs"]
+mod signed_zero_tests;
+
+#[cfg(test)]
+fn matches_search(kind: NodeKind, query: &str) -> bool {
+    ui_polish::query_score(kind, query).is_some()
+}
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
 
