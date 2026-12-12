@@ -1582,7 +1582,7 @@ impl GraphCanvas {
         }
         let mut to_connect = None;
         let mut to_disconnect = None;
-        let mut to_disconnect_wire: Option<(NodeId, String)> = None;
+        let mut to_edit_input = None;
         let mut to_disconnect_all = None;
         // Count every connection, including hidden and off-screen wires.
         let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
@@ -1677,7 +1677,9 @@ impl GraphCanvas {
                                     ui.close();
                                 }
                                 if ui.button("このワイヤを切断").clicked() {
-                                    to_disconnect_wire = Some((n.id, key.clone()));
+                                    to_edit_input = Some(accessibility::InputWireEdit::legacy_cut(
+                                        n.id, key, *from,
+                                    ));
                                     ui.close();
                                 }
                             });
@@ -2259,7 +2261,7 @@ impl GraphCanvas {
                             },
                         ),
                     ),
-                    Id::new(("in", n.id, spec.key)),
+                    Id::new(("in", self.wire_menu_epoch, n.id, spec.key)),
                     Sense::click_and_drag(),
                 );
                 if !over_map
@@ -2274,15 +2276,16 @@ impl GraphCanvas {
                         out.error = Some(status.message().into());
                     }
                 }
-                if !over_map {
-                    // Right-click menu, like Grasshopper's parameter menu.
-                    let mut cut = false;
+                if !over_map || pr.context_menu_opened() {
+                    // Parameter settings and exact endpoint edits share the ordinary socket menu.
                     pr.context_menu(|ui| {
-                        cut = port_menu(ui, &mut p.graph.nodes[*node_index], spec.key, linked);
+                        port_menu(ui, &mut p.graph.nodes[*node_index], spec.key);
+                        if let Some(edit) =
+                            accessibility::input_wire_menu(ui, &p.graph, n.id, spec.key)
+                        {
+                            to_edit_input = Some(edit);
+                        }
                     });
-                    if cut {
-                        to_disconnect = Some((n.id, spec.key));
-                    }
                 }
                 pr.on_hover_ui(|ui| {
                     ui.label(format!(
@@ -2647,8 +2650,10 @@ impl GraphCanvas {
         if let Some((to, key)) = to_disconnect {
             p.graph.disconnect(to, key);
         }
-        if let Some((to, key)) = to_disconnect_wire {
-            p.graph.disconnect(to, &key);
+        if let Some(edit) = to_edit_input
+            && let Err(error) = edit.apply(&mut p.graph)
+        {
+            out.error = Some(error);
         }
         if let Some(source) = to_disconnect_all {
             disconnect_output(&mut p.graph, source);
@@ -3537,10 +3542,9 @@ pub(crate) fn input_transform_label(value: f64) -> &'static str {
 }
 
 /// Right-click menu of an input port: set the input transform and wire display.
-/// Returns `true` to disconnect.
-fn port_menu(ui: &mut egui::Ui, node: &mut Node, key: &str, linked: bool) -> bool {
+/// Exact connection edits are presented separately by the PortAccess adapter.
+fn port_menu(ui: &mut egui::Ui, node: &mut Node, key: &str) {
     use nodes::data_tree::{PORT_PREFIX, WIRE_PREFIX};
-    let mut cut = false;
     if nodes::data_tree_nodes::supports_transform(node.kind) {
         ui.label(theme::small("データの扱い"));
         let tkey = format!("{PORT_PREFIX}{key}");
@@ -3574,14 +3578,6 @@ fn port_menu(ui: &mut egui::Ui, node: &mut Node, key: &str, linked: bool) -> boo
             ui.close();
         }
     }
-    if linked {
-        ui.separator();
-        if ui.button("切断").clicked() {
-            cut = true;
-            ui.close();
-        }
-    }
-    cut
 }
 
 /// The wire only needs a category, not exact item counts. In particular,
@@ -6517,6 +6513,57 @@ mod output_port_menu_tests {
             project.pan, pan,
             "menu interaction must not pan the minimap"
         );
+    }
+
+    #[test]
+    fn normal_canvas_input_menu_cuts_only_the_clicked_input() {
+        use egui::{Event::PointerMoved, PointerButton};
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let target = graph.add(NodeKind::Add, [320., 40.]).unwrap();
+        graph.connect(source, target, "a").unwrap();
+        graph.connect(source, target, "b").unwrap();
+        let mut project = Project::new("input menu", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        frame(&ctx, &mut canvas, &mut project, vec![]);
+        let input = display_input(
+            project.graph.node(target).unwrap(),
+            0,
+            canvas.last_rect.unwrap(),
+            project.pan,
+            project.zoom,
+            false,
+        );
+        frame(&ctx, &mut canvas, &mut project, vec![PointerMoved(input)]);
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                vec![button(input, PointerButton::Secondary, pressed)],
+            );
+        }
+        let painted = frame(&ctx, &mut canvas, &mut project, vec![]);
+        let cut = find_text(&painted, "この接続を切断").expect("ordinary input socket menu");
+        assert!(find_text(&painted, "上へ").is_none());
+        assert!(find_text(&painted, "下へ").is_none());
+        frame(&ctx, &mut canvas, &mut project, vec![PointerMoved(cut)]);
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                vec![button(cut, PointerButton::Primary, pressed)],
+            );
+        }
+        let node = project.graph.node(target).unwrap();
+        assert!(!node.inputs.contains_key("a"));
+        assert_eq!(node.inputs.get("b"), Some(&source));
+        assert!(project.graph.node(source).is_some());
     }
 
     #[test]

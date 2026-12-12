@@ -231,6 +231,164 @@ fn move_source(
     graph.replace_inputs(to, key, expected, &next)
 }
 
+/// Remove exactly the chosen endpoint from the observed sequence. The backend
+/// checks the entire sequence before publication, including a changed order.
+fn cut_source(
+    graph: &mut impl PortAccess,
+    to: NodeId,
+    key: &str,
+    expected: &[PortRef],
+    source: PortRef,
+) -> Result<(), String> {
+    let index = expected
+        .iter()
+        .position(|port| *port == source)
+        .ok_or("選択した接続は変更されました。")?;
+    let mut next = expected.to_vec();
+    next.remove(index);
+    graph.replace_inputs(to, key, expected, &next)
+}
+
+#[derive(Clone, Copy)]
+enum InputWireAction {
+    Earlier,
+    Later,
+    Cut,
+}
+
+/// A deferred pointer edit, addressed by endpoint rather than a row index.
+/// It owns the observed order so a competing edit cannot cut a replacement.
+pub(super) struct InputWireEdit {
+    to: NodeId,
+    key: String,
+    expected: Vec<PortRef>,
+    source: PortRef,
+    action: InputWireAction,
+}
+
+impl InputWireEdit {
+    fn apply_to(&self, graph: &mut impl PortAccess) -> Result<(), String> {
+        let index = self
+            .expected
+            .iter()
+            .position(|port| *port == self.source)
+            .ok_or("選択した接続は変更されました。")?;
+        match self.action {
+            InputWireAction::Cut => {
+                cut_source(graph, self.to, &self.key, &self.expected, self.source)
+            }
+            InputWireAction::Earlier | InputWireAction::Later => {
+                let target = match self.action {
+                    InputWireAction::Earlier => index.checked_sub(1),
+                    _ => index.checked_add(1),
+                }
+                .filter(|target| *target < self.expected.len())
+                .ok_or("入力の接続順序が範囲外です。")?;
+                move_source(
+                    graph,
+                    self.to,
+                    &self.key,
+                    &self.expected,
+                    self.source,
+                    target,
+                )
+            }
+        }
+    }
+
+    pub(super) fn apply(self, graph: &mut Graph) -> Result<(), String> {
+        self.apply_to(graph)
+    }
+
+    /// The current wire midpoint renderer represents one primary connection.
+    /// Keep its exact observed source instead of disconnecting by target alone.
+    pub(super) fn legacy_cut(to: NodeId, key: &str, from: NodeId) -> Self {
+        let source = PortRef::primary(from);
+        Self {
+            to,
+            key: key.into(),
+            expected: vec![source],
+            source,
+            action: InputWireAction::Cut,
+        }
+    }
+}
+
+fn wire_menu_for(
+    ui: &mut egui::Ui,
+    graph: &impl PortAccess,
+    to: NodeId,
+    key: &str,
+) -> Option<InputWireEdit> {
+    let expected = graph.incoming(to, key);
+    if expected.is_empty() {
+        return None;
+    }
+    ui.separator();
+    ui.label(format!("接続元（{} 本）", expected.len()));
+    let mut chosen = None;
+    egui::ScrollArea::vertical()
+        .max_height(216.)
+        .show(ui, |ui| {
+            for (index, &source) in expected.iter().enumerate() {
+                ui.push_id((source.node, source.port), |ui| {
+                    let name = graph
+                        .graph()
+                        .node(source.node)
+                        .map_or("不明な出力元", |node| node.name.as_str());
+                    let caption = output_port(graph, source)
+                        .map_or_else(|| "不明な出力".into(), |(_, port)| output_caption(port));
+                    ui.label(format!(
+                        "{}: {name} · {caption} (#{:?}/{})",
+                        index + 1,
+                        source.node,
+                        source.port
+                    ));
+                    ui.horizontal(|ui| {
+                        if expected.len() > 1 {
+                            if ui
+                                .add_enabled(index > 0, egui::Button::new("上へ"))
+                                .clicked()
+                            {
+                                chosen = Some((source, InputWireAction::Earlier));
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(index + 1 < expected.len(), egui::Button::new("下へ"))
+                                .clicked()
+                            {
+                                chosen = Some((source, InputWireAction::Later));
+                                ui.close();
+                            }
+                        }
+                        if ui.button("この接続を切断").clicked() {
+                            chosen = Some((source, InputWireAction::Cut));
+                            ui.close();
+                        }
+                    });
+                });
+            }
+        });
+    chosen.map(|(source, action)| InputWireEdit {
+        to,
+        key: key.into(),
+        expected,
+        source,
+        action,
+    })
+}
+
+/// The ordinary canvas calls this with its real Graph; ordered controls only
+/// appear when the backend actually reports more than one incoming endpoint.
+pub(super) fn input_wire_menu(
+    ui: &mut egui::Ui,
+    graph: &Graph,
+    to: NodeId,
+    key: &str,
+) -> Option<InputWireEdit> {
+    wire_menu_for(ui, graph, to, key)
+}
+
 /// Present the identity and position of the selected incoming connection.
 fn incoming_label(
     graph: &impl PortAccess,
@@ -390,13 +548,7 @@ impl KeyboardPorts {
                 Some(Socket::Input(to, key)) => {
                     let expected = graph.incoming(to, key);
                     if let Some(source) = self.selected_wire.or_else(|| expected.first().copied()) {
-                        let index = expected
-                            .iter()
-                            .position(|port| *port == source)
-                            .ok_or("選択した接続は変更されました。")?;
-                        let mut next = expected.clone();
-                        next.remove(index);
-                        graph.replace_inputs(to, key, &expected, &next)?;
+                        cut_source(graph, to, key, &expected, source)?;
                     }
                     self.source = None;
                     self.selected_wire = None;
@@ -917,6 +1069,70 @@ mod tests {
                 .is_err()
         );
         assert_eq!(backend.sources, [a, c]);
+    }
+
+    #[test]
+    fn pointer_input_edit_reorders_and_cuts_exact_endpoint() {
+        let (mut graph, from, to) = fixture();
+        let other = graph.add(NodeKind::Number, [30., 100.]).unwrap();
+        let a = PortRef::primary(from);
+        let b = PortRef::primary(other);
+        let c = PortRef {
+            node: from,
+            port: 7,
+        };
+        let mut backend = OrderedFixture {
+            graph,
+            to,
+            sources: vec![a, b, c],
+            extra_outputs: Vec::new(),
+        };
+        let edit = |expected: Vec<PortRef>, source, action| InputWireEdit {
+            to,
+            key: "a".into(),
+            expected,
+            source,
+            action,
+        };
+        edit(vec![a, b, c], c, InputWireAction::Earlier)
+            .apply_to(&mut backend)
+            .unwrap();
+        assert_eq!(backend.sources, [a, c, b]);
+        assert!(
+            edit(vec![a, b, c], b, InputWireAction::Cut)
+                .apply_to(&mut backend)
+                .is_err()
+        );
+        assert!(
+            edit(vec![a, c, b], a, InputWireAction::Earlier)
+                .apply_to(&mut backend)
+                .is_err()
+        );
+        assert_eq!(backend.sources, [a, c, b]);
+        edit(vec![a, c, b], a, InputWireAction::Later)
+            .apply_to(&mut backend)
+            .unwrap();
+        edit(vec![c, a, b], c, InputWireAction::Cut)
+            .apply_to(&mut backend)
+            .unwrap();
+        assert_eq!(backend.sources, [a, b]);
+    }
+
+    #[test]
+    fn pointer_cut_preserves_replacement_and_other_input() {
+        let (mut graph, from, to) = fixture();
+        let other = graph.add(NodeKind::Number, [30., 100.]).unwrap();
+        graph.connect(from, to, "a").unwrap();
+        graph.connect(from, to, "b").unwrap();
+        let stale = InputWireEdit::legacy_cut(to, "a", from);
+        graph.connect(other, to, "a").unwrap();
+        assert!(stale.apply(&mut graph).is_err());
+        assert_eq!(graph.node(to).unwrap().inputs.get("a"), Some(&other));
+        InputWireEdit::legacy_cut(to, "a", other)
+            .apply(&mut graph)
+            .unwrap();
+        assert!(!graph.node(to).unwrap().inputs.contains_key("a"));
+        assert_eq!(graph.node(to).unwrap().inputs.get("b"), Some(&from));
     }
 
     #[test]
