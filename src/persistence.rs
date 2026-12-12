@@ -121,7 +121,17 @@ impl Project {
         if self.controls.len() > MAX_CONTROLS {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
-        self.graph.validate_with_cancel(cancel)
+        self.graph.validate_with_cancel(cancel)?;
+        // Cluster validation checks its topology and exposed ports but does not
+        // validate embedded fixed values or annotations. Do not call full
+        // Graph::validate on a definition: its nested cluster references are
+        // resolved in the outer project, not in the definition's empty table.
+        for definition in &self.graph.clusters {
+            crate::annotations::validate(&definition.graph)
+                .and_then(|()| crate::baked::validate_payloads(&definition.graph, cancel))
+                .map_err(|error| format!("部品「{}」: {error}", definition.name))?;
+        }
+        Ok(())
     }
 }
 
