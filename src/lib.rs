@@ -73,6 +73,7 @@ pub mod object_snap;
 pub mod optimization_nodes;
 mod origami;
 pub mod parameters;
+pub mod path_null;
 pub mod persistence;
 pub mod physics;
 pub mod physics_nodes;
