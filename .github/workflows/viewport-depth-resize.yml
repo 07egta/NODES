@@ -1,0 +1,44 @@
+name: Viewport depth resize regression
+
+on:
+  pull_request:
+    paths:
+      - 'src/raster.rs'
+      - '.github/workflows/viewport-depth-resize.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: viewport-depth-resize-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  raster-depth:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Standalone release raster regression and paired benchmark
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          echo "HEAD=$EXPECTED_SHA"
+          rustc --version --verbose
+          rustc --edition=2024 --test -O src/raster.rs -o raster-depth-test.exe
+          ./raster-depth-test.exe --test-threads=1
+          ./raster-depth-test.exe --ignored --nocapture --test-threads=1 benchmark_depth_resize_scratch
