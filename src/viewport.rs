@@ -1794,78 +1794,140 @@ impl Viewport {
         let size = print_info::size_of(min, max);
         let volume_cm3 = print_info::mm3_to_cm3(report.signed_volume_mm3.abs());
         let weight = print_info::pla_weight_g(volume_cm3);
-        let ok = if dark {
-            Color32::from_rgb(132, 214, 186)
-        } else {
-            Color32::from_rgb(28, 120, 98)
-        };
         let warn = if dark {
             Color32::from_rgb(255, 98, 86)
         } else {
             Color32::from_rgb(200, 36, 28)
         };
-        let mut lines = vec![
-            (
-                format!(
-                    "寸法  X {:.1} × Y {:.1} × Z {:.1} mm",
-                    size[0], size[1], size[2]
-                ),
-                ink,
-            ),
-            if report.is_closed() {
+        let visible = rect.intersect(painter.clip_rect());
+        let footer = if self.scene.reduced || self.scene.invalid != 0 {
+            40.0
+        } else {
+            24.0
+        };
+        let allowed = Rect::from_min_max(
+            Pos2::new(visible.min.x, visible.min.y),
+            Pos2::new(visible.max.x - 8.0, visible.max.y.min(rect.max.y - footer)),
+        );
+        let x = rect.min.x + 14.0;
+        let mut y = rect.min.y + 30.0;
+        if allowed.width() <= 0.0 || allowed.max.y - y < 11.0 {
+            return;
+        }
+        let mut row = |variants: &[String], color| {
+            let at = Pos2::new(x, y);
+            for text in variants {
+                let galley =
+                    painter.layout_no_wrap(text.clone(), FontId::proportional(11.0), color);
+                if !allowed.contains_rect(galley.mesh_bounds.translate(at.to_vec2())) {
+                    continue;
+                }
+                painter.galley(at, galley, color);
+                y += 16.0;
+                break;
+            }
+        };
+        let volume = |v: f64| {
+            if v.abs() >= 1.0e6 || (v != 0.0 && v.abs() < 0.01) {
+                format!("{v:.2e}")
+            } else {
+                format!("{v:.2}")
+            }
+        };
+        let shown_volume = volume(volume_cm3);
+        let (mass, mass_color) =
+            if report.is_closed() && volume_cm3.is_finite() && weight.is_finite() {
                 (
-                    format!(
-                        "体積  {:.2} cm³  ・  重さ（PLA 中実の目安）約 {:.1} g",
-                        volume_cm3, weight
-                    ),
+                    vec![
+                        format!(
+                            "メッシュの概算体積 {shown_volume} cm³ ・ PLA中実 約 {:.1} g",
+                            weight
+                        ),
+                        format!("メッシュ概算 {shown_volume} cm³"),
+                    ],
                     ink,
                 )
             } else {
-                ("体積・重量は未判定（閉じた多様体が必要です）".into(), warn)
-            },
-            (
-                format!("三角形 {} 枚  ・  {}", report.triangles, mesh_state(report)),
-                ink,
-            ),
-            ("自己交差・殻の内外・肉厚は未検査".into(), muted),
-        ];
-        if let Some(plan) = self.bed_plan() {
+                (
+                    vec![
+                        "体積・重量は未判定（有効な閉じたメッシュが必要です）".into(),
+                        "体積・重量は未判定".into(),
+                    ],
+                    warn,
+                )
+            };
+        let bed = self.bed_plan();
+        // An out-of-bed warning should survive restricted height and width
+        // before informational rows. This only describes the preview mesh.
+        if let Some(plan) = bed.as_ref().filter(|p| !p.fits) {
+            let axes: Vec<&str> = ["X", "Y", "Z"]
+                .into_iter()
+                .zip(plan.exceeding)
+                .filter(|(_, over)| *over)
+                .map(|(axis, _)| axis)
+                .collect();
+            let axes = axes.join("・");
+            row(
+                &[
+                    format!("表示メッシュは造形台の範囲外: {axes}"),
+                    format!("表示メッシュは台外: {axes}"),
+                    "表示メッシュは台外".into(),
+                    "表示は台外".into(),
+                ],
+                warn,
+            );
+        }
+        row(&mass, mass_color);
+        if report.skipped_values > 0 {
+            row(
+                &[
+                    format!("表示中に計測対象外が{}件", report.skipped_values),
+                    "計測対象外あり".into(),
+                ],
+                muted,
+            );
+        }
+        row(
+            &[format!(
+                "表示メッシュ寸法  X {:.1} × Y {:.1} × Z {:.1} mm",
+                size[0], size[1], size[2]
+            )],
+            ink,
+        );
+        row(
+            &[format!(
+                "三角形 {} 枚  ・  {}",
+                report.triangles,
+                mesh_state(report)
+            )],
+            ink,
+        );
+        row(
+            &[
+                "印刷可否は未判定（重なり・自己交差・殻の内外・肉厚は未検査）".into(),
+                "印刷可否は未判定".into(),
+            ],
+            muted,
+        );
+        if let Some(plan) = bed.filter(|p| p.fits) {
             let [w, d, h] = plan.volume;
             let name = format!("{} {:.0}×{:.0}×{:.0} mm", self.printer.name(), w, d, h);
-            if plan.fits {
-                lines.push((format!("造形台（{name}）に収まります"), ok));
-            } else {
-                let axes: Vec<&str> = ["X", "Y", "Z"]
-                    .into_iter()
-                    .zip(plan.exceeding)
-                    .filter(|(_, over)| *over)
-                    .map(|(axis, _)| axis)
-                    .collect();
-                lines.push((
-                    format!("造形台（{name}）より大きい軸: {}", axes.join("・")),
-                    warn,
-                ));
-            }
+            row(
+                &[
+                    format!("表示メッシュの外形寸法は造形台（{name}）内"),
+                    "表示メッシュ寸法は台内".into(),
+                ],
+                muted,
+            );
         }
         if self.overhang_preview {
-            lines.push((
-                format!(
+            row(
+                &[format!(
                     "張り出し: {:.0}° より下向きに急な面をオレンジで表示",
                     self.overhang_limit_deg
-                ),
+                )],
                 muted,
-            ));
-        }
-        let mut y = rect.min.y + 30.0;
-        for (text, color) in lines {
-            painter.text(
-                Pos2::new(rect.min.x + 14.0, y),
-                Align2::LEFT_TOP,
-                text,
-                FontId::proportional(11.0),
-                color,
             );
-            y += 16.0;
         }
     }
 
@@ -4094,6 +4156,340 @@ mod box_select_gesture_tests {
 #[cfg(test)]
 mod rendering_tests {
     use super::*;
+
+    #[test]
+    fn oversized_display_warning_survives_a_narrow_high_dpi_pane() {
+        for (dims, suffix) in [([200., 10., 10.], Some("X")), ([200., 200., 200.], None)] {
+            let b = nodes::kernel_bridge::box_solid(dims[0], dims[1], dims[2], &|| false).unwrap();
+            let mut v = Viewport {
+                printer: Printer::BambuA1Mini,
+                ..Default::default()
+            };
+            v.ensure_scene(&[PreviewItem {
+                node_id: 1,
+                tree: Tree::single(Value::Brep(Arc::new(b))),
+                selected: false,
+            }]);
+            assert!(!v.bed_plan().unwrap().fits);
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 94.));
+            let mut r = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            r.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(2.);
+            let out = ctx.run(r, |c| {
+                let painter = c
+                    .layer_painter(egui::LayerId::background())
+                    .with_clip_rect(rect);
+                v.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY);
+            });
+            let lines: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let Shape::Text(t) = &s.shape {
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert!(
+                lines.iter().any(|s| s.contains("表示メッシュは台外")),
+                "{lines:?}"
+            );
+            assert!(!lines.iter().any(|s| s.contains("は台内")));
+            if let Some(expected) = suffix {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|s| s.contains(&format!("台外: {expected}"))),
+                    "{lines:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn out_of_bed_warning_beats_mass_when_only_one_line_fits() {
+        let solid = nodes::kernel_bridge::box_solid(200., 10., 10., &|| false).unwrap();
+        let mut v = Viewport {
+            printer: Printer::BambuA1Mini,
+            ..Default::default()
+        };
+        v.ensure_scene(&[PreviewItem {
+            node_id: 1,
+            tree: Tree::single(Value::Brep(Arc::new(solid))),
+            selected: false,
+        }]);
+        assert!(!v.bed_plan().unwrap().fits);
+        for (width, height, reduced) in [
+            (160., 70., false),
+            (160., 94., true),
+            (320. / 3., 70., false),
+            (320. / 3., 94., true),
+        ] {
+            v.scene.reduced = reduced;
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
+            let mut input = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(3.);
+            let out = ctx.run(input, |c| {
+                let painter = c
+                    .layer_painter(egui::LayerId::background())
+                    .with_clip_rect(rect);
+                v.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY);
+            });
+            let lines: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let Shape::Text(t) = &s.shape {
+                        assert!(
+                            rect.contains_rect(t.galley.mesh_bounds.translate(t.pos.to_vec2()))
+                        );
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert!(
+                lines.iter().any(|label| label.contains("台外")),
+                "{width}x{height}: {lines:?}"
+            );
+            assert!(
+                !lines
+                    .iter()
+                    .any(|label| label.contains("概算") || label.contains("台内")),
+                "{lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bed_report_does_not_measure_preview_values_outside_export() {
+        let box_mesh = nodes::kernel_bridge::box_solid(10., 10., 10., &|| false).unwrap();
+        let visible_only =
+            nodes::surface_kernel::ClosedSolid::box_bounds([0.; 3], [300., 10., 10.]).unwrap();
+        let input = [
+            PreviewItem {
+                node_id: 1,
+                tree: Tree::single(Value::Brep(Arc::new(box_mesh))),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: 2,
+                tree: Tree::single(Value::Solid(Arc::new(visible_only))),
+                selected: false,
+            },
+        ];
+        let mut view = Viewport {
+            printer: Printer::BambuA1Mini,
+            ..Default::default()
+        };
+        view.ensure_scene(&input);
+        let b = view.scene.bounds.unwrap();
+        assert!(b.max[0] - b.min[0] >= 300.);
+        assert_eq!(view.scene.report.as_ref().unwrap().skipped_values, 1);
+        let ([xmin, _, _], [xmax, _, _]) = view.model_box().unwrap();
+        assert!((xmax - xmin - 10.).abs() < 1e-7);
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 170.));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(2.);
+        let f = ctx.run(raw, |ctx| {
+            let painter = ctx
+                .layer_painter(egui::LayerId::background())
+                .with_clip_rect(rect);
+            view.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY)
+        });
+        let seen: Vec<_> = f
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let Shape::Text(t) = &s.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            seen.iter()
+                .any(|s| s.contains("計測対象外あり") || s.contains("表示中に計測対象外"))
+        );
+        assert!(
+            seen.iter().any(|s| s.contains("表示メッシュ寸法は台内")),
+            "{seen:?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|s| s.contains("全体") || s.contains("印刷可能"))
+        );
+    }
+
+    #[test]
+    fn real_overlapping_boxes_show_mesh_estimate_without_print_approval() {
+        let go = || false;
+        let a = nodes::kernel_bridge::box_solid(10., 10., 10., &go).unwrap();
+        let b = nodes::kernel_bridge::translate(&a, [5., 0., 0.], &go).unwrap();
+        let inputs = [
+            PreviewItem {
+                node_id: 1,
+                tree: Tree::single(Value::Brep(Arc::new(a))),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: 2,
+                tree: Tree::single(Value::Brep(Arc::new(b))),
+                selected: false,
+            },
+        ];
+        let mut view = Viewport {
+            printer: Printer::BambuA1,
+            ..Default::default()
+        };
+        view.ensure_scene(&inputs);
+        let r = view.scene.report.as_ref().unwrap();
+        assert!(r.is_closed());
+        assert!((r.signed_volume_mm3.abs() - 2000.).abs() < 1e-8);
+        // These bodies overlap by 500 mm³. The preview aggregate is not material union.
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 160.));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(2.);
+        let f = ctx.run(raw, |ctx| {
+            let p = ctx
+                .layer_painter(egui::LayerId::background())
+                .with_clip_rect(rect);
+            view.paint_print_info(&p, rect, true, Color32::WHITE, Color32::GRAY);
+        });
+        let texts: Vec<_> = f
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let Shape::Text(t) = &s.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|s| s.contains("メッシュ概算 2.00 cm³")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|s| s.contains("印刷可否は未判定")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|s| s.contains("表示メッシュ寸法は台内")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|s| s.contains("印刷可能") || s.contains("に収まります"))
+        );
+    }
+
+    #[test]
+    fn print_volume_label_fits_clip_and_never_invents_closed_volume() {
+        for dpi in [1.5, 2.0] {
+            for (width, clip_width) in [
+                (400.0, 400.0),
+                (320.0 / dpi, 320.0 / dpi),
+                (400.0, 320.0 / dpi),
+            ] {
+                for (h, open, vol) in [
+                    (48., false, 1000.),
+                    (92., false, 1000.),
+                    (160., false, 1.0e13),
+                    (160., true, 1000.),
+                ] {
+                    let mut view = Viewport::default();
+                    view.scene.report = Some(ExportReport {
+                        bounds: Some([[0.; 3], [10.; 3]]),
+                        triangles: 12,
+                        open_edges: usize::from(open),
+                        signed_volume_mm3: vol,
+                        ..Default::default()
+                    });
+                    let ctx = egui::Context::default();
+                    crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+                    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, h));
+                    let clip = Rect::from_min_size(Pos2::ZERO, Vec2::new(clip_width, h));
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(rect),
+                        ..Default::default()
+                    };
+                    raw.viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(dpi);
+                    let output = ctx.run(raw, |ctx| {
+                        assert_eq!(ctx.pixels_per_point(), dpi);
+                        let painter = ctx
+                            .layer_painter(egui::LayerId::background())
+                            .with_clip_rect(clip);
+                        view.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY)
+                    });
+                    let mut text = Vec::new();
+                    for clipped in &output.shapes {
+                        if let Shape::Text(t) = &clipped.shape {
+                            let ink = t.visual_bounding_rect();
+                            assert!(clip.contains_rect(ink), "{dpi},{clip_width},{h}: {ink:?}");
+                            assert!(ink.max.y <= h - 24.0);
+                            text.push(t.galley.text());
+                        }
+                    }
+                    if h == 48. {
+                        assert!(text.is_empty());
+                    } else if open {
+                        assert!(text.iter().any(|s| s.contains("体積・重量は未判定")));
+                        assert!(!text.iter().any(|s| s.contains("cm³")));
+                    } else {
+                        assert!(
+                            text.iter().any(|s| s.contains("メッシュ")
+                                && s.contains("概算")
+                                && s.contains("cm³")),
+                            "{dpi},{clip_width},{h}: {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     fn render_input(
         view: &mut Viewport,
