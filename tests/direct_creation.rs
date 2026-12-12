@@ -366,8 +366,14 @@ fn sheet_loft_between_two_lines_preserves_order_and_exact_surface() {
     }) else {
         panic!("expected exact ruled surface");
     };
-    point_close(s.geometry().evaluate(1., 0.).unwrap().point, [14., 23., 33.]);
-    point_close(s.geometry().evaluate(1., 1.).unwrap().point, [10., 26., 33.]);
+    point_close(
+        s.geometry().evaluate(1., 0.).unwrap().point,
+        [14., 23., 33.],
+    );
+    point_close(
+        s.geometry().evaluate(1., 1.).unwrap().point,
+        [10., 26., 33.],
+    );
 
     assert!(
         CreateRequest::Loft {
