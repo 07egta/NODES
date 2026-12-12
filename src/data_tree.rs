@@ -528,6 +528,25 @@ pub(crate) fn branch_matches<'a>(inputs: &[&'a Tree]) -> Result<BranchMatches<'a
     })
 }
 
+/// Check the existing Cross combination budget as the product grows. An empty
+/// lane anywhere means zero tuples, even if preceding lengths exceed the budget.
+fn cross_cardinality(lists: &[&[Value]], remaining: usize) -> Result<usize, String> {
+    if lists.is_empty() || lists.iter().any(|list| list.is_empty()) {
+        return Ok(0);
+    }
+    let limit = remaining.min(MAX_ITEMS);
+    let mut count = 1usize;
+    for list in lists {
+        count = count
+            .checked_mul(list.len())
+            .ok_or("クロス参照の件数が大きすぎます。")?;
+        if count > limit {
+            return Err("データ照合の件数が上限を超えました。".into());
+        }
+    }
+    Ok(count)
+}
+
 /// Cardinality is checked before any combination is emitted. No Cartesian matrix
 /// is materialised. For Cross, the last port varies fastest (NODES policy).
 pub struct ItemMatches<'a> {
@@ -547,10 +566,7 @@ impl<'a> ItemMatches<'a> {
             match mode {
                 MatchMode::Longest => lists.iter().map(|l| l.len()).max().unwrap_or(0),
                 MatchMode::Shortest => lists.iter().map(|l| l.len()).min().unwrap_or(0),
-                MatchMode::Cross => lists.iter().try_fold(1usize, |n, l| {
-                    n.checked_mul(l.len())
-                        .ok_or("クロス参照の件数が大きすぎます。")
-                })?,
+                MatchMode::Cross => cross_cardinality(lists, remaining)?,
             }
         };
         if count > remaining.min(MAX_ITEMS) {
@@ -628,7 +644,14 @@ pub fn match_reference(
     // Consume one alignment at a time so cancellation or a rejected first
     // branch never builds the full matrix of borrowed branch references.
     let inputs: Vec<_> = inputs.iter().collect();
-    for m in branch_matches(&inputs)? {
+    let branches = branch_matches(&inputs)?;
+    // A later Cross branch may exceed the shared budget even if each preceding
+    // branch fits. Check all matched branches before cloning any output values.
+    // Single-branch Cross already has the complete preflight in the loop below.
+    if mode == MatchMode::Cross && branches.size_hint().0 > 1 {
+        preflight_cross_reference(branch_matches(&inputs)?, inputs.len(), cancel)?;
+    }
+    for m in branches {
         check_reference_cancel(cancel)?;
         let mut matches = ItemMatches::new(&m.lists, mode, remaining)?;
         remaining -= matches.cardinality();
@@ -664,6 +687,39 @@ pub fn match_reference(
     }
     check_reference_cancel(cancel)?;
     Ok(builders.into_iter().map(Builder::finish).collect())
+}
+
+/// Cross-only, bounded-memory preflight: retain one counter per output stream
+/// and the current borrowed branch, not the Cartesian product or a branch plan.
+fn preflight_cross_reference(
+    branches: BranchMatches<'_>,
+    streams: usize,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let mut remaining = MAX_ITEMS;
+    let mut stream_weights = vec![0usize; streams];
+    let mut total_weight = 0usize;
+    for m in branches {
+        check_reference_cancel(cancel)?;
+        let cardinality = cross_cardinality(&m.lists, remaining)?;
+        remaining -= cardinality;
+        for (stream_weight, list) in stream_weights.iter_mut().zip(&m.lists) {
+            let weight = (m.path.len() + 1).saturating_add(reference_weight(
+                list,
+                MatchMode::Cross,
+                cardinality,
+            ));
+            *stream_weight = stream_weight.saturating_add(weight);
+            if *stream_weight > MAX_TOTAL_WEIGHT / 2 {
+                return Err("データツリーが容量の上限を超えました。".into());
+            }
+            total_weight = total_weight.saturating_add(weight);
+            if total_weight > MAX_TOTAL_WEIGHT {
+                return Err("クロス参照が大きすぎます。".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Logical item weight of one expanded stream without enumerating tuples.
@@ -872,6 +928,126 @@ mod reference_stream_tests {
 
     fn values(items: &[f64]) -> Vec<Value> {
         items.iter().copied().map(Value::Number).collect()
+    }
+
+    #[test]
+    fn cross_cardinality_respects_limit_and_trailing_empty_lane() {
+        let pair = values(&[1., 2.]);
+        let mut lanes = vec![pair.as_slice(); usize::BITS as usize];
+        assert!(ItemMatches::new(&lanes, MatchMode::Cross, MAX_ITEMS).is_err());
+        *lanes.last_mut().unwrap() = &[];
+        assert_eq!(
+            ItemMatches::new(&lanes, MatchMode::Cross, 0)
+                .unwrap()
+                .cardinality(),
+            0
+        );
+
+        let half = vec![Value::Number(3.); MAX_ITEMS / 2];
+        let lanes = [half.as_slice(), pair.as_slice()];
+        assert_eq!(
+            ItemMatches::new(&lanes, MatchMode::Cross, MAX_ITEMS)
+                .unwrap()
+                .cardinality(),
+            MAX_ITEMS
+        );
+        assert!(ItemMatches::new(&lanes, MatchMode::Cross, MAX_ITEMS - 1).is_err());
+        assert!(ItemMatches::new(&lanes, MatchMode::Cross, 0).is_err());
+    }
+
+    #[test]
+    fn cross_reference_rejects_late_combination_limit_without_expanding_prefix() {
+        use std::cell::Cell;
+
+        let mut inputs = [
+            Tree {
+                branches: [
+                    (vec![0], vec![Value::Number(1.); MAX_ITEMS / 4]),
+                    (vec![3], vec![Value::Number(2.); MAX_ITEMS / 4 + 1]),
+                ]
+                .into(),
+            },
+            Tree {
+                branches: [(vec![9], values(&[10., 20.]))].into(),
+            },
+        ];
+        let calls = Cell::new(0);
+        let error = match_reference(&inputs, MatchMode::Cross, &|| {
+            calls.set(calls.get() + 1);
+            false
+        })
+        .unwrap_err();
+        assert_eq!(error, "データ照合の件数が上限を超えました。");
+        // Cancellation is polled per emitted tuple; the rejected prefix must
+        // never enter that loop, despite having thousands of valid tuples.
+        assert!(calls.get() <= 4, "unexpected tuple expansion");
+
+        assert!(
+            inputs[0]
+                .branches
+                .get_mut(&[3][..])
+                .unwrap()
+                .pop()
+                .is_some()
+        );
+        let aligned = cross_reference(&inputs).unwrap();
+        assert_eq!(aligned[0].item_count(), MAX_ITEMS);
+        assert_eq!(aligned[1].item_count(), MAX_ITEMS);
+        assert_eq!(
+            aligned[1].branches[&vec![0]][..4],
+            values(&[10., 20., 10., 20.])
+        );
+        assert_eq!(aligned[0].branches[&vec![3]][0], Value::Number(2.));
+
+        calls.set(0);
+        let error = match_reference(&inputs, MatchMode::Cross, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        })
+        .unwrap_err();
+        assert_eq!(error, "データ照合を中断しました。");
+    }
+
+    #[test]
+    fn cross_reference_rejects_late_weight_limits_without_expanding_prefix() {
+        use crate::model::Curve;
+        use std::cell::Cell;
+        use std::sync::Arc;
+
+        let shape = Tree::single(Value::Curve(Arc::new(Curve {
+            points: vec![[0.; 3]; 1_000],
+            ..Curve::default()
+        })));
+        for (mut inputs, first, second, expected) in [
+            (
+                vec![shape.clone()],
+                1_000,
+                500,
+                "データツリーが容量の上限を超えました。",
+            ),
+            (
+                vec![shape.clone(), shape.clone(), shape],
+                600,
+                500,
+                "クロス参照が大きすぎます。",
+            ),
+        ] {
+            inputs.push(Tree {
+                branches: [
+                    (vec![0], vec![Value::Number(1.); first]),
+                    (vec![3], vec![Value::Number(2.); second]),
+                ]
+                .into(),
+            });
+            let calls = Cell::new(0);
+            let error = match_reference(&inputs, MatchMode::Cross, &|| {
+                calls.set(calls.get() + 1);
+                false
+            })
+            .unwrap_err();
+            assert_eq!(error, expected);
+            assert!(calls.get() <= 4, "unexpected tuple expansion");
+        }
     }
 
     #[test]
