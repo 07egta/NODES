@@ -660,6 +660,37 @@ fn check_path(path: Vec<P>) -> R<Vec<P>> {
     Ok(path)
 }
 
+/// Curve–Plane needs all distinct sampled vertices: a short edge can cross
+/// the plane even when its length is below dense_path's cleanup threshold.
+/// Keep the legacy sampling density and bounds, but only remove exact repeats
+/// (including a repeated closing vertex). No plane distance tolerance is added.
+fn curve_plane_sample_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
+    let curved = c
+        .geometry
+        .as_ref()
+        .filter(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1));
+    let (mut path, closed) = if let Some(gm) = curved {
+        (gm.preview(DENSE, stop)?, gm.closed()?)
+    } else {
+        let mut count = c.points.len();
+        if c.closed && count > 1 && c.points.first() == c.points.last() {
+            count -= 1;
+        }
+        if count < 2 {
+            return Err("曲線の点が足りません。".into());
+        }
+        if count > MAX_POINTS * 2 {
+            return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
+        }
+        (c.points[..count].to_vec(), c.closed)
+    };
+    if closed && let Some(&first) = path.first() {
+        path.push(first);
+    }
+    path.dedup();
+    check_path(path)
+}
+
 fn cumulative(path: &[P]) -> Vec<f64> {
     let mut out = Vec::with_capacity(path.len());
     let mut total = 0.;
@@ -1808,6 +1839,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         }
         K::CurvePlaneIntersect => {
             let axis = axis_of(a, 1)?;
+            let path = curve_plane_sample_path(curve_at(a, 0)?, stop)?;
+            plane_hits(&path, axis, num(a, 2)?)
             let c = curve_at(a, 0)?;
             let path = curve_plane_path(c, stop)?;
             plane_contact_points(&path, c.closed, axis, num(a, 2)?)
