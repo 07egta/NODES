@@ -57,6 +57,7 @@ pub mod laser_nesting;
 pub mod latest_channel;
 pub mod lighting;
 pub mod mass_outputs;
+pub mod material;
 mod mathematical_surfaces;
 pub mod matter;
 pub mod mechanism_nodes;
