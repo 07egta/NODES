@@ -146,6 +146,8 @@ example_cases! {
     (loom_vase, "loom-vase.morph", 0, "value", 2.0, 6, Mesh, false),
     (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
     (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
+    (display_curvature_colors, "display/01-curvature-colors.morph", 0, "major", 40.0, 6, Curve, false),
+    (display_point_indices, "display/02-point-indices.morph", 0, "step", 12.0, 2, Curve, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
