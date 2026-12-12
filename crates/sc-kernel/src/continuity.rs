@@ -246,6 +246,43 @@ fn measure(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityT
     Ok(ContinuityReport { seams, skipped, unmeasured })
 }
 
+/// One measurement on the actual edge. Both projections and both
+/// curvatures must be available before accepting a station.
+#[derive(Clone, Copy)]
+struct Station {
+    at: Vec3,
+    values: [f64; 3],
+}
+
+fn station(curve: &mt::Curve, t: f64, on_a: &mut FaceSurface, on_b: &mut FaceSurface) -> Option<Station> {
+    use mt::ParametricCurve;
+    let at = from_p3(curve.subs(t));
+    if !at.is_finite() {
+        return None;
+    }
+    let (qa, na, uv_a) = on_a.project(at)?;
+    let (qb, nb, uv_b) = on_b.project(at)?;
+    let tangent = curve.der(t);
+    let tangent = Vec3::new(tangent.x, tangent.y, tangent.z).normalized()?;
+    let ka = on_a.normal_curvature(uv_a, na, across(na, tangent))?;
+    let kb = on_b.normal_curvature(uv_b, nb, across(nb, tangent))?;
+    // Compare both normal curvatures in the same frame on a knife edge.
+    let signed = if na.dot(nb) < 0.0 { ka + kb } else { ka - kb };
+    Some(Station { at, values: [qa.dist(qb), normal_angle_deg(na, nb), signed.abs()] })
+}
+
+fn verdict([gap, angle, jump]: [f64; 3], tolerances: ContinuityTolerances) -> SeamVerdict {
+    if gap > tolerances.gap_mm {
+        SeamVerdict::Gap
+    } else if angle > tolerances.angle_deg {
+        SeamVerdict::Sharp
+    } else if jump > tolerances.curvature_per_mm {
+        SeamVerdict::CurvatureJump
+    } else {
+        SeamVerdict::Smooth
+    }
+}
+
 /// One edge's worst gap, normal angle and curvature jump.
 fn seam(index: usize, edge: &mt::Edge, face_a: &mt::Face, face_b: &mt::Face, samples: usize, tolerances: ContinuityTolerances) -> Option<SeamReport> {
     use mt::ParametricCurve;
@@ -262,38 +299,14 @@ fn seam(index: usize, edge: &mt::Edge, face_a: &mt::Face, face_b: &mt::Face, sam
     let mut points = Vec::with_capacity(samples);
     for k in 0..samples {
         let f = fraction(k);
-        let at = from_p3(curve.subs(t0 + (t1 - t0) * f));
-        if !at.is_finite() {
-            continue;
-        }
-        // Both projections and both curvatures, or the station says nothing.
-        let (Some((qa, na, uv_a)), Some((qb, nb, uv_b))) = (on_a.project(at), on_b.project(at)) else { continue };
-        let tangent = curve.der(t0 + (t1 - t0) * f);
-        let Some(tangent) = Vec3::new(tangent.x, tangent.y, tangent.z).normalized() else { continue };
-        // The normal sections square to the seam: one direction per face, in its tangent plane.
-        let (Some(ka), Some(kb)) = (on_a.normal_curvature(uv_a, na, across(na, tangent)), on_b.normal_curvature(uv_b, nb, across(nb, tangent)))
-        else {
-            continue;
-        };
-        // The faces' outward normals agree on a smooth seam; where they are opposed (a knife
-        // edge) the curvatures are compared in one frame, since bending away from one face is
-        // bending towards the other.
-        let signed = if na.dot(nb) < 0.0 { ka + kb } else { ka - kb };
+        let Some(Station { at, values: [g, a, j] }) = station(&curve, t0 + (t1 - t0) * f, &mut on_a, &mut on_b) else { continue };
         points.push(at);
-        keep(&mut gap, qa.dist(qb), at, f);
-        keep(&mut angle, normal_angle_deg(na, nb), at, f);
-        keep(&mut jump, signed.abs(), at, f);
+        keep(&mut gap, g, at, f);
+        keep(&mut angle, a, at, f);
+        keep(&mut jump, j, at, f);
     }
     let (gap, angle, jump) = (gap?, angle?, jump?);
-    let verdict = if gap.value > tolerances.gap_mm {
-        SeamVerdict::Gap
-    } else if angle.value > tolerances.angle_deg {
-        SeamVerdict::Sharp
-    } else if jump.value > tolerances.curvature_per_mm {
-        SeamVerdict::CurvatureJump
-    } else {
-        SeamVerdict::Smooth
-    };
+    let verdict = verdict([gap.value, angle.value, jump.value], tolerances);
     let length = points.windows(2).map(|w| w.first().zip(w.get(1)).map_or(0.0, |(a, b)| a.dist(*b))).sum();
     Some(SeamReport {
         edge: index,
