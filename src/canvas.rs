@@ -54,6 +54,12 @@ pub struct GraphCanvas {
     pub connecting: Option<NodeId>,
     pub fit_requested: bool,
     pub fit_selection_requested: bool,
+    /// The rect and camera of the last automatic fit. If the canvas rect
+    /// changes on a later frame before anyone moves the camera (a window
+    /// still settling its size or DPI right after opening), fit again so
+    /// the whole graph stays in view instead of keeping a camera computed
+    /// for a size the canvas never kept.
+    fitted_view: Option<(Rect, [f32; 2], f32, bool)>,
     pub last_rect: Option<Rect>,
     /// 格子に吸着: nodes snap to the grid when a drag ends.
     pub snap: bool,
@@ -1230,13 +1236,28 @@ impl GraphCanvas {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
         self.last_rect = Some(rect);
+        if let Some((fitted_rect, pan, zoom, selected_only)) = self.fitted_view.take()
+            && !self.fit_requested
+            && !self.fit_selection_requested
+            && p.pan == pan
+            && p.zoom == zoom
+            && (fitted_rect.size() - rect.size()).abs().max_elem() > 0.5
+        {
+            if selected_only {
+                self.fit_selection_requested = true;
+            } else {
+                self.fit_requested = true;
+            }
+        }
         if self.fit_selection_requested {
             self.fit_nodes(p, rect, true);
             self.fit_selection_requested = false;
             self.fit_requested = false;
+            self.fitted_view = Some((rect, p.pan, p.zoom, true));
         } else if self.fit_requested {
             self.fit(p, rect);
             self.fit_requested = false;
+            self.fitted_view = Some((rect, p.pan, p.zoom, false));
         } else if keyboard_idle
             && keyboard_zoom_focus_free
             && self.keyboard_output_popup.is_none()
