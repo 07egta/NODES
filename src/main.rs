@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod app;
+mod cad_multi_properties;
 mod cage_edit;
 mod canvas;
 mod command_palette;
@@ -15,7 +16,9 @@ mod melt;
 mod node_icons;
 mod node_icons_pm;
 mod node_shelf;
+mod operation_manual;
 mod port_inspector;
+mod recent_projects_ui;
 mod script_ui;
 mod sketch_ui;
 mod startup;
@@ -25,6 +28,9 @@ mod tutorial;
 mod typed_port_editor;
 mod ui_polish;
 mod ui_profile;
+#[cfg(test)]
+#[path = "ui_resource_fixture_tests.rs"]
+mod ui_resource_fixture_tests;
 mod viewport;
 
 use nodes::{engine::Evaluator, model::NodeKind, persistence, templates};

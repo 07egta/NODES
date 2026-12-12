@@ -1060,8 +1060,12 @@ pub fn format_theme(mode: theme::Mode) -> String {
 /// Settings file beside the autosave file (same folder rules as `recovery.morph`).
 pub fn settings_path() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
+        // Missing, empty, drive-relative or root-relative values must not
+        // redirect implicit writes into the executable/working directory.
         std::env::var_os("LOCALAPPDATA")
-            .map(|p| PathBuf::from(p).join("NODES").join("settings.txt"))
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("NODES").join("settings.txt"))
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
