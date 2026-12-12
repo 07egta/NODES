@@ -364,7 +364,11 @@ fn same_node(a: &Node, b: &Node) -> bool {
             .zip(&b.params)
             .all(|((ak, av), (bk, bv))| ak == bk && av.to_bits() == bv.to_bits())
         && match (&a.baked, &b.baked) {
-            (Some(a), Some(b)) => same_json(&a.data, &b.data),
+            // A shared fixed tree is the same allocation, so it is bit-exact
+            // without walking it (every frame compares the whole document).
+            (Some(a), Some(b)) => {
+                std::sync::Arc::ptr_eq(&a.data, &b.data) || same_json(&a.data, &b.data)
+            }
             _ => true,
         }
 }
