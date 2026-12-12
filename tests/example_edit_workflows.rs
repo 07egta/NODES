@@ -144,6 +144,7 @@ example_cases! {
     (loom_vase, "loom-vase.morph", 0, "value", 2.0, 6, Mesh, false),
     (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
     (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
+    (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 4, Mesh, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
