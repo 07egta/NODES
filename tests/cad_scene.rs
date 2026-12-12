@@ -484,7 +484,9 @@ fn duplicate_retains_exact_shape_metadata_and_placement_without_links() {
 fn manually_changed_reference_has_no_impossible_refresh_dependency() {
     let mut p = project();
     let upstream = p.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
-    p.graph.bake_node(upstream, &Tree::single(mesh(0.))).unwrap();
+    p.graph
+        .bake_node(upstream, &Tree::single(mesh(0.)))
+        .unwrap();
     let source = p.graph.add(NodeKind::Reroute, [50., 0.]).unwrap();
     p.graph.connect(upstream, source, "value").unwrap();
     let id = p
@@ -523,4 +525,121 @@ fn manually_changed_reference_has_no_impossible_refresh_dependency() {
     p.cad_remove(id).unwrap();
     let evaluation = Evaluator::default().evaluate(&p.graph, &|| false);
     assert_eq!(evaluation.outputs[&source], Ok(Tree::single(mesh(9.))));
+}
+
+#[test]
+fn batch_duplicate_preserves_metadata_edit_isolation_and_single_step_undo() {
+    let mut p = project();
+    let original_meta = CadMetadata {
+        name: "外装A".into(),
+        layer: "製品/外装".into(),
+        color: [12, 34, 56, 78],
+        attributes: BTreeMap::from([("材質".into(), "樹脂".into())]),
+    };
+    let second_meta = CadMetadata {
+        name: "内装B".into(),
+        layer: "製品/内装".into(),
+        color: [90, 80, 70, 255],
+        attributes: BTreeMap::from([("part".into(), "B-02".into())]),
+    };
+    let a = p
+        .cad_insert(&mesh(1.), original_meta.clone(), &|| false)
+        .unwrap();
+    let b = p
+        .cad_insert(&mesh(20.), second_meta.clone(), &|| false)
+        .unwrap();
+    let mut placed = IDENTITY_TRANSFORM;
+    placed[1][3] = 8.;
+    p.cad_set_transform(b, placed, &|| false).unwrap();
+    let original = p.clone();
+    let mut history = History::default();
+    history.checkpoint(&p);
+    let copies = p.cad_duplicate_many(&[b, a], &|| false).unwrap();
+    assert_eq!(copies.len(), 2);
+    assert!(copies[0] > b && copies[1] > copies[0]);
+    assert_eq!(p.cad_scene.objects().len(), 4);
+    assert_eq!(p.graph, original.graph);
+    assert_eq!(p.cad_scene.get(a), original.cad_scene.get(a));
+    assert_eq!(p.cad_scene.get(b), original.cad_scene.get(b));
+    for (copy, expected_meta, expected_transform, expected_value) in [
+        (copies[0], &second_meta, placed, mesh(20.)),
+        (copies[1], &original_meta, IDENTITY_TRANSFORM, mesh(1.)),
+    ] {
+        let object = p.cad_scene.get(copy).unwrap();
+        assert_eq!(object.metadata(), expected_meta);
+        assert_eq!(object.transform(), expected_transform);
+        assert_eq!(object.local_value(&|| false).unwrap(), expected_value);
+        assert_eq!(object.revision(), 0);
+        assert!(object.source().is_none());
+    }
+    let after = p.clone();
+    assert!(history.undo(&mut p));
+    assert_eq!(p.cad_scene.objects(), original.cad_scene.objects());
+    assert_eq!(p.graph, original.graph);
+    assert!(history.redo(&mut p));
+    assert_eq!(p, after);
+
+    p.cad_replace_geometry(copies[1], &mesh(99.), &|| false)
+        .unwrap();
+    p.cad_set_metadata(copies[0], CadMetadata::default())
+        .unwrap();
+    p.cad_set_transform(copies[0], IDENTITY_TRANSFORM, &|| false)
+        .unwrap();
+    assert_eq!(p.cad_scene.get(a), original.cad_scene.get(a));
+    assert_eq!(p.cad_scene.get(b), original.cad_scene.get(b));
+    assert_eq!(
+        p.cad_scene
+            .get(copies[1])
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
+        mesh(99.)
+    );
+    assert_eq!(
+        p.cad_scene
+            .get(copies[0])
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
+        mesh(20.)
+    );
+    let restored =
+        persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
+    assert_eq!(restored, p);
+}
+
+#[test]
+fn batch_duplicate_rejects_invalid_selection_and_cancellation_atomically() {
+    let mut p = project();
+    let a = p
+        .cad_insert(&mesh(1.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let b = p
+        .cad_insert(&mesh(2.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let before = p.clone();
+    assert!(p.cad_duplicate_many(&[a, a], &|| false).is_err());
+    assert_eq!(p, before);
+    assert!(
+        p.cad_duplicate_many(&[a, nodes::cad_scene::ObjectId(u64::MAX)], &|| false)
+            .is_err()
+    );
+    assert_eq!(p, before);
+    assert!(p.cad_duplicate_many(&[a, b], &|| true).is_err());
+    assert_eq!(p, before);
+    let calls = std::cell::Cell::new(0);
+    assert!(
+        p.cad_duplicate_many(&[a, b], &|| {
+            calls.set(calls.get() + 1);
+            calls.get() >= 3
+        })
+        .is_err()
+    );
+    assert_eq!(p, before);
+    assert!(p.cad_duplicate_many(&[], &|| false).unwrap().is_empty());
+    assert_eq!(p, before);
+    let next = p.cad_duplicate_many(&[a], &|| false).unwrap();
+    assert_eq!(next.len(), 1);
+    assert!(next[0] > b);
+    assert_eq!(p.cad_scene.objects().len(), 3);
 }
