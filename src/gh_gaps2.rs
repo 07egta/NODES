@@ -14,11 +14,13 @@ use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+mod polyline_join;
+
 const BIG: f64 = 1e12;
 const EPS: f64 = 1e-12;
 /// Largest Fibonacci count whose terms stay exact in an f64 when the seeds are 0 and 1.
 const MAX_FIBONACCI: f64 = 78.;
-/// Joining is quadratic in the number of curves, so it is bounded.
+/// The general-curve fallback is quadratic, so it is bounded.
 const MAX_JOIN: usize = 512;
 
 const ITEM_KINDS: &[K] = &[
@@ -251,7 +253,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveJoin => node_spec!(
             "曲線をつなぐ",
             "曲線",
-            "端点どうしが許容距離以内にある曲線をつないで長い折れ線にします。向きが逆でも自動でそろえ、一周すれば閉じた曲線にします。つながらず閉じない曲線は元の形のまま返します。曲線は 512 本まで。",
+            "端点どうしが許容距離以内にある曲線をつないで長い折れ線にします。向きが逆でも自動でそろえ、一周すれば閉じた曲線にします。つながらず閉じない曲線は元の形のまま返します。有効な折れ線のみ最大 16384 本、それ以外は 512 本まで。",
             "join curves connect polyline 結合 つなぐ 曲線",
             DataType::Curve,
             [
@@ -1277,7 +1279,13 @@ pub fn run_list(
         }
         K::CurveJoin => {
             let tolerance = setting(lists, 1)?;
-            join_curves(list, tolerance, stop)
+            if list.len() >= 32
+                && let Some(result) = polyline_join::try_join(list, tolerance, stop)?
+            {
+                Ok(result)
+            } else {
+                join_curves(list, tolerance, stop)
+            }
         }
         _ => Err("このノードは未対応です。".into()),
     }
