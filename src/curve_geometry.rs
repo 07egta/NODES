@@ -12,6 +12,7 @@ mod evaluation;
 mod high_order;
 mod scalar_length_fast;
 mod scalar_quadratic_length;
+mod scalar_quadrature;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
 pub type Point3 = [f64; 3];
@@ -1378,6 +1379,10 @@ impl CurveGeometry {
         if let Some(value) = scalar_length_fast::try_length(self) {
             stopped(cancel)?;
             return Ok(value);
+        }
+        let mut work = 0;
+        if let Some(length) = self.try_scalar_quadrature(cancel, &mut work)? {
+            return Ok(length);
         }
         let previous = self.length_table(cancel).map(|table| table.total());
         stopped(cancel)?;
