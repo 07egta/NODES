@@ -1059,6 +1059,8 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Equal circles packed inside a rectangle on a hex lattice, appended.
+    CirclePack,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1941,6 +1943,7 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::CirclePack,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
