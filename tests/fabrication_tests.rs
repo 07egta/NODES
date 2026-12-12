@@ -337,6 +337,159 @@ fn exact_contact_node_roundtrip_and_catalog() {
     );
 }
 
+/// Closed box with corners `lo`..`hi`; `inward` flips it into a cavity wall.
+fn box_shell(lo: f64, hi: f64, inward: bool) -> Mesh {
+    let corner = |k: usize| {
+        [
+            if k & 1 == 0 { lo } else { hi },
+            if k & 2 == 0 { lo } else { hi },
+            if k & 4 == 0 { lo } else { hi },
+        ]
+    };
+    // Outward-oriented triangles of a cube with corners numbered by bit (x, y, z).
+    let faces: [[u32; 3]; 12] = [
+        [0, 2, 3],
+        [0, 3, 1],
+        [4, 5, 7],
+        [4, 7, 6],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+        [1, 3, 7],
+        [1, 7, 5],
+        [0, 4, 6],
+        [0, 6, 2],
+    ];
+    let mut m = Mesh {
+        vertices: (0..8).map(corner).collect(),
+        triangles: faces.to_vec(),
+    };
+    if inward {
+        for t in &mut m.triangles {
+            t.swap(1, 2);
+        }
+    }
+    m
+}
+
+/// 20 mm slab with a 0.6 mm floor in the centre and 2 mm elsewhere (closed, outward).
+fn thin_centre_slab() -> Mesh {
+    const N: usize = 20;
+    let height = |i: usize, j: usize| {
+        if (8..=12).contains(&i) && (8..=12).contains(&j) {
+            0.6
+        } else {
+            2.0
+        }
+    };
+    let mut m = Mesh::default();
+    for i in 0..=N {
+        for j in 0..=N {
+            m.vertices.push([i as f64, j as f64, height(i, j)]);
+        }
+    }
+    let bottom = m.vertices.len() as u32;
+    for i in 0..=N {
+        for j in 0..=N {
+            m.vertices.push([i as f64, j as f64, 0.]);
+        }
+    }
+    let top = |i: usize, j: usize| (i * (N + 1) + j) as u32;
+    let bot = |i: usize, j: usize| bottom + (i * (N + 1) + j) as u32;
+    for i in 0..N {
+        for j in 0..N {
+            let (a, b, c, d) = (top(i, j), top(i + 1, j), top(i + 1, j + 1), top(i, j + 1));
+            m.triangles.extend([[a, b, c], [a, c, d]]);
+            let (a, b, c, d) = (bot(i, j), bot(i + 1, j), bot(i + 1, j + 1), bot(i, j + 1));
+            m.triangles.extend([[a, c, b], [a, d, c]]);
+        }
+    }
+    // Side walls around the boundary, walked counter-clockwise seen from above.
+    let mut ring: Vec<(usize, usize)> = Vec::new();
+    ring.extend((0..N).map(|i| (i, 0)));
+    ring.extend((0..N).map(|j| (N, j)));
+    ring.extend((1..=N).rev().map(|i| (i, N)));
+    ring.extend((1..=N).rev().map(|j| (0, j)));
+    for (k, &(i0, j0)) in ring.iter().enumerate() {
+        let (i1, j1) = ring[(k + 1) % ring.len()];
+        let (bs, be, ts, te) = (bot(i0, j0), bot(i1, j1), top(i0, j0), top(i1, j1));
+        m.triangles.extend([[bs, be, te], [bs, te, ts]]);
+    }
+    m
+}
+
+fn min_thickness_codes(m: &Mesh, limit: f64) -> Vec<f64> {
+    let arg = Value::Mesh(Arc::new(m.clone()));
+    let lim = Value::Number(limit);
+    nodes::mesh_fabrication::run_item(NodeKind::MeshMinThickness, &[&arg, &lim], &no)
+        .unwrap()
+        .iter()
+        .map(|v| v.number().unwrap())
+        .collect()
+}
+
+#[test]
+fn hollow_box_wall_distance_is_exact_and_colours_each_face() {
+    let mut m = box_shell(0., 20., false);
+    let inner = box_shell(2., 18., true);
+    let offset = m.vertices.len() as u32;
+    m.vertices.extend(inner.vertices.iter().copied());
+    m.triangles
+        .extend(inner.triangles.iter().map(|t| t.map(|v| v + offset)));
+    assert!(audit(&m, &no).unwrap().closed_oriented());
+    let distances = nodes::mesh_geometry_checks::wall_distances(&m, &no).unwrap();
+    assert_eq!(distances.len(), m.triangles.len());
+    for d in distances.iter().flatten() {
+        assert!((d - 2.).abs() < 0.01, "distance {d}");
+    }
+    let codes = min_thickness_codes(&m, 1.5);
+    assert_eq!(codes.len(), m.triangles.len());
+    assert!(codes.iter().all(|c| *c == 0.));
+    let codes = min_thickness_codes(&m, 2.5);
+    assert_eq!(codes.len(), m.triangles.len());
+    assert!(codes.iter().all(|c| *c == 1.));
+}
+
+#[test]
+fn thin_centre_slab_reports_point_six_millimetres_and_flags_only_that_area() {
+    let m = thin_centre_slab();
+    assert!(audit(&m, &no).unwrap().closed_oriented());
+    let distances = nodes::mesh_geometry_checks::wall_distances(&m, &no).unwrap();
+    let minimum = distances
+        .iter()
+        .flatten()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    assert!((minimum - 0.6).abs() < 0.01, "minimum {minimum}");
+    let codes = min_thickness_codes(&m, 0.8);
+    assert_eq!(codes.len(), m.triangles.len());
+    let thin = codes.iter().filter(|c| **c == 1.).count();
+    assert!(thin > 0 && thin < codes.len());
+    assert!(min_thickness_codes(&m, 0.5).iter().all(|c| *c != 1.));
+}
+
+#[test]
+fn min_thickness_refuses_open_mesh_and_bad_limit() {
+    let mut m = box_shell(0., 20., false);
+    m.triangles.pop();
+    let arg = Value::Mesh(Arc::new(m));
+    let lim = Value::Number(0.8);
+    let err = nodes::mesh_fabrication::run_item(NodeKind::MeshMinThickness, &[&arg, &lim], &no)
+        .unwrap_err();
+    assert!(err.contains("閉じて"));
+    let closed = Value::Mesh(Arc::new(box_shell(0., 20., false)));
+    let zero = Value::Number(0.);
+    assert!(
+        nodes::mesh_fabrication::run_item(NodeKind::MeshMinThickness, &[&closed, &zero], &no)
+            .is_err()
+    );
+    assert!(
+        nodes::graph_api::catalog()
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::MeshMinThickness)
+    );
 /// Regression tests moved from live_fabrication_bounds.rs.
 mod live_fabrication_bounds {
     use nodes::engine::Evaluator;
