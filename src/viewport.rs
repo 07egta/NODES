@@ -30,6 +30,7 @@ use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
 
+mod precision_measure;
 mod snap_adapter;
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -475,6 +476,7 @@ pub struct Viewport {
     /// The app clears this while a newer evaluation is pending. A stale scene
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
+    precision_measure: precision_measure::PrecisionMeasure,
     /// Set by the app before painting; search and modal controls take priority.
     pub keyboard_orbit_enabled: bool,
     #[cfg(test)]
@@ -518,6 +520,7 @@ impl Default for Viewport {
             box_drag: None,
             pending_box_selection: None,
             box_select_enabled: true,
+            precision_measure: precision_measure::PrecisionMeasure::default(),
             keyboard_orbit_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
@@ -1124,8 +1127,11 @@ impl Viewport {
                 i.pointer.primary_down(),
             )
         });
+        let was_capturing = self.precision_measure.capturing();
         let box_available =
             focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
+        self.precision_measure
+            .validate_capture(self.generation, box_available);
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -1359,6 +1365,15 @@ impl Viewport {
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
+        if items.is_some() && self.box_select_enabled {
+            if response.hovered()
+                && !ui.ctx().wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.precision_measure.clear();
+            }
+            self.precision_measure.paint(&painter, rect, camera, ink);
+        }
 
         if self.scene.bounds.is_none() {
             let center = rect.center();
@@ -1466,7 +1481,30 @@ impl Viewport {
         // Snap hints are a separate opt-in query, never a replacement for
         // element_at/pick, or a source of graph edits. Do not advertise stale
         // geometry while an evaluation, a drag or camera motion is in flight.
-        if self.snap.enabled_for(ctrl)
+        let mut measurement_hit = None;
+        let measuring = self.precision_measure.capturing();
+        let snap_cursor = if measuring && response.clicked() {
+            response.interact_pointer_pos()
+        } else {
+            pointer
+        };
+        let snap_ctrl = if measuring && response.clicked() {
+            ui.input(|i| {
+                i.events.iter().rev().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                        ..
+                    } => Some(modifiers.ctrl || modifiers.command),
+                    _ => None,
+                })
+            })
+            .unwrap_or(ctrl)
+        } else {
+            ctrl
+        };
+        if self.snap.enabled_for(snap_ctrl)
             && focused
             && response.hovered()
             && !response.dragged()
@@ -1474,7 +1512,7 @@ impl Viewport {
             && !self.auto_rotate
             && self.cage_overlay.is_none()
             && let Some(items) = items
-            && let Some(cursor) = pointer
+            && let Some(cursor) = snap_cursor
         {
             let grid = snap_adapter::grid_for(self, camera);
             if let Some(hit) = self.snap.resolve(snap_adapter::SnapFrame {
@@ -1487,6 +1525,7 @@ impl Viewport {
             }) {
                 let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
                 if rect.contains(pos) {
+                    measurement_hit = Some((hit.position, hit.approximate));
                     let color = ui.visuals().selection.stroke.color;
                     painter.circle_stroke(pos, 5.0, Stroke::new(1.5_f32, color));
                     theme::paint_hover_label(
@@ -1522,6 +1561,15 @@ impl Viewport {
         if cage_used {
             return None;
         }
+        // Explicit measurement mode consumes only primary click gestures; a
+        // missing, stale or disabled snap never falls through into selection.
+        if was_capturing && response.clicked() {
+            if !response.double_clicked() && !alt && measuring {
+                self.precision_measure
+                    .capture_hit(measurement_hit, self.generation);
+            }
+            return None;
+        }
         if response.clicked()
             && !response.double_clicked()
             && let Some(p) = response.interact_pointer_pos()
@@ -1543,6 +1591,7 @@ impl Viewport {
 
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
+        self.precision_measure.clear();
         self.empty_box_press = None;
         self.ensure_scene(&[]);
     }
@@ -1607,6 +1656,8 @@ impl Viewport {
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         self.snap.controls(ui);
+        egui::CollapsingHeader::new("精密計測（世界XYZ）")
+            .show(ui, |ui| self.precision_measure.controls(ui));
         ui.horizontal_wrapped(|ui| {
             let before = ui_polish::nav_preset();
             let mut preset = before;
@@ -3592,6 +3643,39 @@ mod box_select_gesture_tests {
         view: Viewport,
         items: Vec<PreviewItem>,
         point: Pos2,
+        picked: Option<u64>,
+    }
+
+    #[test]
+    fn measurement_clicks_use_snap_candidates_without_selecting_nodes() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.snap.enable_for_test();
+        fixture.view.precision_measure.begin_capture();
+        let first = fixture.point;
+        let second = fixture.view.test_project([60., 0., 0.]).unwrap();
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        fixture.press(second, ctrl);
+        fixture.release(second, ctrl);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.view.precision_measure.captured_value().is_none());
+        assert!(fixture.picked.is_none());
+        fixture.press(first, egui::Modifiers::NONE);
+        fixture.release(first, egui::Modifiers::NONE);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        fixture.press(second, egui::Modifiers::NONE);
+        fixture.release(second, egui::Modifiers::NONE);
+        assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.0));
+        assert!(!fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        assert!(fixture.view.pending_box_selection.is_none());
+        fixture.press(first, egui::Modifiers::NONE);
+        fixture.release(first, egui::Modifiers::NONE);
+        assert_eq!(fixture.picked, Some(POINT_NODE));
     }
 
     impl BoxGestureFixture {
@@ -3621,6 +3705,7 @@ mod box_select_gesture_tests {
                 },
                 items,
                 point: Pos2::ZERO,
+                picked: None,
             };
             fixture.frame(egui::Modifiers::NONE, vec![]);
             fixture.point = fixture
@@ -3640,7 +3725,7 @@ mod box_select_gesture_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        self.view.show(ui, &self.items);
+                        self.picked = self.view.show(ui, &self.items);
                     });
                 },
             );

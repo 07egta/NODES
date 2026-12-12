@@ -55,6 +55,8 @@ pub struct GraphCanvas {
     pub last_rect: Option<Rect>,
     /// 格子に吸着: nodes snap to the grid when a drag ends.
     pub snap: bool,
+    /// Session-local grid spacing; None preserves the legacy 24-unit default.
+    grid_step: Option<u16>,
     /// Hide the navigation overlay when editing dense graphs.
     pub hide_minimap: bool,
     /// Hide the faint dot grid.
@@ -794,6 +796,47 @@ impl GraphCanvas {
         self.selected.clear();
         self.selected.insert(id);
     }
+    pub(crate) fn grid_step(&self) -> u16 {
+        self.grid_step.unwrap_or(GRID as u16)
+    }
+
+    pub(crate) fn set_grid_step(&mut self, step: u16) {
+        self.grid_step = Some(step.clamp(1, 1024));
+    }
+
+    pub(crate) fn snap_status(&self, ctrl: bool) -> String {
+        let state = if !self.snap {
+            "OFF"
+        } else if ctrl && self.dragging.is_some() {
+            "一時OFF"
+        } else {
+            "ON"
+        };
+        format!("吸着 {state} · {}", self.grid_step())
+    }
+
+    /// Use the actual release event rather than the frame's final modifiers.
+    /// Focus loss or cancellation must not cause an implicit grid edit.
+    fn snap_at_release(&self, ui: &egui::Ui) -> bool {
+        self.snap
+            && ui.input(|i| {
+                i.focused
+                    && !i
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::WindowFocused(false)))
+                    && i.events.iter().find_map(|event| match event {
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers,
+                            ..
+                        } => Some(!modifiers.ctrl),
+                        _ => None,
+                    }) == Some(true)
+            })
+    }
+
     /// Context actions on an already selected node keep the whole selection.
     fn select_for_action(&mut self, id: NodeId) {
         if !self.selected.contains(&id) {
@@ -856,18 +899,21 @@ impl GraphCanvas {
 
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
     fn snap_selected(&self, p: &mut Project) {
+        let grid = f32::from(self.grid_step());
         // The nearest grid point can lie outside the persisted coordinate
         // range (1,000,000 rounds to 1,000,008 on the 24-unit grid).
-        let limit = (1e6 / GRID).floor() * GRID;
+        let limit = (1_000_000.0_f32 / grid).floor() * grid;
         for id in &self.selected {
             if let Some(index) = self.node_indices.get(*id) {
                 let m = &mut p.graph.nodes[index];
-                m.position = m
-                    .position
-                    .map(|value| ui_polish::snap(value, GRID).clamp(-limit, limit));
+                m.position = [
+                    ui_polish::snap(m.position[0], grid).clamp(-limit, limit),
+                    ui_polish::snap(m.position[1], grid).clamp(-limit, limit),
+                ];
             }
         }
     }
+
     pub fn fit(&self, project: &mut Project, rect: Rect) {
         self.fit_nodes(project, rect, false);
     }
@@ -1449,7 +1495,7 @@ impl GraphCanvas {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, theme::canvas_bg());
         let zoom = p.zoom;
-        let spacing = GRID * zoom;
+        let spacing = f32::from(self.grid_step()) * zoom;
         if !self.hide_grid && spacing >= 8. {
             let sx = rect.left() + p.pan[0].rem_euclid(spacing);
             let sy = rect.top() + p.pan[1].rem_euclid(spacing);
@@ -1881,6 +1927,20 @@ impl GraphCanvas {
                     && !cancel_node_gesture
                     && !node_gesture_active
                 {
+                    let d = ui.input(|i| i.pointer.delta()) / p.zoom;
+                    for id in &self.selected {
+                        if let Some(index) = self.node_indices.get(*id) {
+                            let m = &mut p.graph.nodes[index];
+                            m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
+                            m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
+                        }
+                    }
+                }
+                if body.drag_stopped_by(egui::PointerButton::Primary)
+                    && self.dragging == Some(n.id)
+                    && self.snap_at_release(ui)
+                {
+                    self.snap_selected(p);
                     self.start_node_drag(ui, p, n.id);
                 }
                 if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
@@ -2075,6 +2135,20 @@ impl GraphCanvas {
                 && !cancel_node_gesture
                 && !node_gesture_active
             {
+                let d = ui.input(|i| i.pointer.delta()) / p.zoom;
+                for id in &self.selected {
+                    if let Some(index) = self.node_indices.get(*id) {
+                        let m = &mut p.graph.nodes[index];
+                        m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
+                        m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
+                    }
+                }
+            }
+            if hr.drag_stopped_by(egui::PointerButton::Primary)
+                && self.dragging == Some(n.id)
+                && self.snap_at_release(ui)
+            {
+                self.snap_selected(p);
                 self.start_node_drag(ui, p, n.id);
             }
             let fixed_note = if n.baked.is_some() {

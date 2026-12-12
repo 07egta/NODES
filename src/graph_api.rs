@@ -10,6 +10,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
+pub mod capabilities;
 pub mod guarded;
 
 pub const API_VERSION: u32 = 1;

@@ -107,20 +107,31 @@ jobs:
           mkdir -p "$package"
           cp target/release/NODES target/release/nodes-cli README.md LICENSE-MIT LICENSE-APACHE Cargo.lock "$package/"
           cp -R examples licenses docs "$package/"
+          python3 scripts/packaged_smoke.py stage-agent --metadata "$RUNNER_TEMP/nodes-cargo-metadata.json" --binaries target/release --package "$package"
           cp "$RUNNER_TEMP/dependency-manifests.json" "$package/docs/development/dependency-manifests.json"
           printf 'NODES development build\nCommit: %s\nTarget: x86_64-unknown-linux-gnu\nGUI and physical 3D printing validation are separate from CI.\n' "$GITHUB_SHA" > "$package/BUILD-INFO.txt"
           tar -czf "$RUNNER_TEMP/NODES-linux-x64.tar.gz" -C "$package" .
+          (cd "$RUNNER_TEMP" && sha256sum NODES-linux-x64.tar.gz > NODES-linux-x64.tar.gz.sha256 && sha256sum -c NODES-linux-x64.tar.gz.sha256)
       - name: Run packaged CLI (Linux)
         run: |
-          package="$RUNNER_TEMP/NODES-linux-x64"
-          "$package/nodes-cli" --help > /dev/null
-          "$package/nodes-cli" catalog > "$RUNNER_TEMP/nodes-linux-catalog.json"
-          test -s "$RUNNER_TEMP/nodes-linux-catalog.json"
+          package="$RUNNER_TEMP/NODES Linux portable"
+          mkdir "$package"
+          tar -xzf "$RUNNER_TEMP/NODES-linux-x64.tar.gz" -C "$package"
+          python3 scripts/packaged_smoke.py smoke --metadata "$RUNNER_TEMP/nodes-cargo-metadata.json" --package "$package" --report "$RUNNER_TEMP/nodes-linux-smoke.json"
+          for executable in "$package/NODES" "$package/nodes-cli" "$package/nodes-agent"; do
+            test -f "$executable" || continue
+            ldd "$executable" >> "$RUNNER_TEMP/nodes-linux-dependencies.txt"
+          done
+          if grep -F "not found" "$RUNNER_TEMP/nodes-linux-dependencies.txt"; then exit 1; fi
       - name: Upload Linux development artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: NODES-linux-x64-${{ github.sha }}
-          path: ${{ runner.temp }}/NODES-linux-x64.tar.gz
+          path: |
+            ${{ runner.temp }}/NODES-linux-x64.tar.gz
+            ${{ runner.temp }}/NODES-linux-x64.tar.gz.sha256
+            ${{ runner.temp }}/nodes-linux-smoke.json
+            ${{ runner.temp }}/nodes-linux-dependencies.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -194,6 +205,14 @@ jobs:
           $package = Join-Path $env:RUNNER_TEMP "NODES-windows-x64"
           New-Item -ItemType Directory -Path $package -Force | Out-Null
           Copy-Item target/release/NODES.exe,target/release/nodes-cli.exe $package
+          python scripts/packaged_smoke.py stage-agent --metadata "$env:RUNNER_TEMP/nodes-cargo-metadata.json" --binaries target/release --package $package
+          if ($LASTEXITCODE -ne 0) { throw "Agent staging failed" }
+          $signature = @(Get-ChildItem -LiteralPath $package -Filter *.exe -File | ForEach-Object {
+            $sig = Get-AuthenticodeSignature -LiteralPath $_.FullName
+            if ($sig.Status.ToString() -notin @('Valid','NotSigned')) { throw "Invalid signature: $($_.FullName)" }
+            [pscustomobject]@{ name=$_.Name; status=$sig.Status.ToString(); sha256=(Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant() }
+          })
+          ConvertTo-Json -InputObject $signature | Set-Content -LiteralPath (Join-Path $package "signature-status.json") -Encoding utf8
           Copy-Item README.md,LICENSE-MIT,LICENSE-APACHE,Cargo.lock $package
           Copy-Item examples,licenses,docs $package -Recurse
           Copy-Item "$env:RUNNER_TEMP/dependency-manifests.json" (Join-Path $package "docs/development/dependency-manifests.json")
@@ -244,6 +263,8 @@ jobs:
           & $cli.FullName catalog | Set-Content -LiteralPath $catalog -Encoding utf8
           if ($LASTEXITCODE -ne 0) { throw "Packaged CLI catalog failed" }
           if ((Get-Item -LiteralPath $catalog).Length -eq 0) { throw "Packaged CLI catalog is empty" }
+          python scripts/packaged_smoke.py smoke --metadata "$env:RUNNER_TEMP/nodes-cargo-metadata.json" --package $portable --report "$env:RUNNER_TEMP/nodes-windows-smoke.json"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged executable smoke failed" }
       - name: Upload Windows development artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -258,5 +279,6 @@ jobs:
           path: |
             ${{ runner.temp }}/NODES-windows.zip
             ${{ runner.temp }}/NODES-windows.zip.sha256
+            ${{ runner.temp }}/nodes-windows-smoke.json
           if-no-files-found: error
           retention-days: 30
