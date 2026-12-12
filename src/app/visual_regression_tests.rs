@@ -4,6 +4,7 @@
 //! The separate raster comparator is required for genuine PNG visual diffs.
 use super::*;
 use eframe::egui;
+use nodes::model::Graph;
 
 #[derive(Clone, Copy, Debug)]
 struct VisualCase {
