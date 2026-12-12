@@ -917,6 +917,16 @@ pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
     (add(p1, scale(d1, s)), add(p2, scale(d2, t)))
 }
 
+/// A conservative broad phase for sampled self-intersection. Compare the gap
+/// rather than expanding boxes by the tolerance in world coordinates: the
+/// expansion can round away at large translations.
+fn self_hit_bounds_within(a: (P, P), b: (P, P), tolerance: f64) -> bool {
+    (0..3).all(|k| {
+        let gap = a.0[k].max(b.0[k]) - a.1[k].min(b.1[k]);
+        gap <= tolerance || (gap.is_finite() && gap - tolerance <= 4. * f64::EPSILON * gap.abs())
+    })
+}
+
 /// Closest pair of points between two paths, with its distance.
 fn closest_paths(pa: &[P], pb: &[P], stop: &dyn Fn() -> bool) -> R<(P, P, f64)> {
     if pa.len().saturating_mul(pb.len()) > 16_000_000 {
@@ -1437,12 +1447,28 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             if segments > MAX_POINTS {
                 return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
             }
-            let merge = (2. * tolerance).max(1e-6);
+            // A fixed world-unit merge floor hides distinct crossings on small
+            // geometry. Merge according to the user's tolerance instead.
+            let merge = 2. * tolerance;
+            let bounds: Vec<(P, P)> = path
+                .windows(2)
+                .map(|w| {
+                    (
+                        std::array::from_fn(|k| w[0][k].min(w[1][k])),
+                        std::array::from_fn(|k| w[0][k].max(w[1][k])),
+                    )
+                })
+                .collect();
             let mut found: Vec<P> = Vec::new();
             for s in 0..segments {
                 cancelled(stop)?;
                 for t in s + 2..segments {
-                    if closed && s == 0 && t == segments - 1 {
+                    if t % 256 == 0 {
+                        cancelled(stop)?;
+                    }
+                    if (closed && s == 0 && t == segments - 1)
+                        || !self_hit_bounds_within(bounds[s], bounds[t], tolerance)
+                    {
                         continue;
                     }
                     let (x, y) = closest_segments(path[s], path[s + 1], path[t], path[t + 1]);
@@ -2040,5 +2066,66 @@ mod shallow_segment_tests {
         assert!((dist(x, y) - 0.5_f64.sqrt()).abs() < 1e-12);
         let (x, y) = closest_segments(a, a, [1., -1., 0.], [1., 1., 0.]);
         assert_eq!((x, y), (a, [1., 0., 0.]));
+    }
+}
+
+#[cfg(test)]
+mod self_intersection_scale_tests {
+    use super::*;
+
+    fn hits(points: Vec<P>, tolerance: f64) -> Vec<Value> {
+        let curve = Value::Curve(Arc::new(Curve {
+            points,
+            closed: false,
+            geometry: None,
+        }));
+        run_item(
+            K::CurveSelfIntersection,
+            &[&curve, &Value::Number(tolerance)],
+            &|| false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn separate_small_crossings_do_not_merge_at_fixed_world_tolerance() {
+        let h = 1e-8;
+        let separation = 5e-7;
+        let mut points = Vec::new();
+        for x in [0., separation] {
+            points.extend([
+                [x - h, -h, 0.],
+                [x + h, h, 0.],
+                [x - h, h, 0.],
+                [x + h, -h, 0.],
+            ]);
+        }
+        let result = hits(points, 1e-10);
+        assert_eq!(result.len(), 2);
+        for (hit, x) in result.iter().zip([0., separation]) {
+            assert!(matches!(hit, Value::Point(p) if dist(*p, [x, 0., 0.]) < 1e-12));
+        }
+    }
+
+    #[test]
+    fn broad_phase_keeps_contacts_and_refuses_separated_boxes() {
+        let o = 2_f64.powi(28);
+        let gap = 2_f64.powi(-20);
+        let a = ([o, o, o], [o + 1., o + 1., o]);
+        let b = ([o, o, o + gap], [o + 1., o + 1., o + gap]);
+        assert!(self_hit_bounds_within(a, a, 0.));
+        assert!(self_hit_bounds_within(a, b, gap));
+        assert!(self_hit_bounds_within(b, a, gap));
+        assert!(!self_hit_bounds_within(a, b, gap / 2.));
+        let result = hits(
+            vec![
+                [o, o, o],
+                [o + 2., o + 2., o],
+                [o, o + 2., o],
+                [o + 2., o, o],
+            ],
+            gap,
+        );
+        assert!(matches!(&result[..], [Value::Point(p)] if *p == [o + 1., o + 1., o]));
     }
 }
