@@ -249,7 +249,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveTrimEnds => node_spec!(
             "曲線の両端を切り詰め",
             "曲線",
-            "曲線の始点側と終点側から、指定した長さずつを切り落とします。閉じた曲線は開いた曲線になります。",
+            "始点側・終点側から指定の弧長を切り落とします。元の精密曲線を保持し、弧長の逆算精度を確認できない場合はエラーにします。両方0なら元の形を返します。",
             "trim curve ends shorten 切り詰め 端 トリム",
             Curve,
             [
@@ -273,7 +273,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::PolylineFillet => node_spec!(
             "折れ線の角を丸める",
             "曲線",
-            "折れ線の角（頂点）を円弧で丸めます。隣の辺が短いときは、辺の半分までに半径を自動で小さくします。",
+            "折れ線の角を円弧の点列で丸めます（近似出力）。隣の辺が短いときは半径を小さくします。滑らかなNURBSには対応していません。",
             "fillet polyline round corners 丸め フィレット 角",
             Curve,
             [
@@ -1598,17 +1598,38 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             Ok(out)
         }
         K::CurveTrimEnds => {
+            let c = curve_at(a, 0)?;
             let (cut_start, cut_end) = (num(a, 1)?, num(a, 2)?);
-            let path = dense_path(curve_at(a, 0)?, stop)?;
-            let cum = cumulative(&path);
-            let total = cum.last().copied().unwrap_or(0.);
-            if cut_start + cut_end >= total - 1e-9 {
+            if cut_start < 0. || cut_end < 0. {
+                return Err("切り詰める長さは0以上にしてください。".into());
+            }
+            let gm = crate::curve_nodes::geometry(c)?;
+            if cut_start == 0. && cut_end == 0. {
+                return Ok(vec![Value::clone(a[0])]);
+            }
+            let table = gm.length_table(stop)?;
+            let total = table.total();
+            let remaining_end = total - cut_end;
+            if !total.is_finite() || cut_start >= remaining_end {
                 return Err("切り詰める長さが曲線の長さ以上です。小さくしてください。".into());
             }
-            Ok(vec![poly_value(
-                sub_path(&path, &cum, cut_start, total - cut_end),
-                false,
-            )?])
+            if cut_end > 0. && remaining_end == total {
+                return Err("終点側の切り詰め長さが数値分解能より小さいです。".into());
+            }
+            let start = table.parameter(&gm, cut_start, stop)?;
+            let end = table.parameter(&gm, remaining_end, stop)?;
+            if start >= end || (cut_start > 0. && start == 0.) || (cut_end > 0. && end == 1.) {
+                return Err("切り詰め区間を数値精度内で区別できません。".into());
+            }
+            let trimmed = gm.subcurve(start, end)?;
+            // Degree-one knot breaks already contain every corner. Do not
+            // add artificial display vertices to a straight or piecewise linear trim.
+            let segments = if gm.as_nurbs().is_some_and(|n| n.degree() == 1) {
+                1
+            } else {
+                DENSE
+            };
+            Ok(vec![geometry_curve(trimmed, segments, stop)?])
         }
         K::CurveExtend => {
             let c = curve_at(a, 0)?;
@@ -1645,10 +1666,36 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         K::PolylineFillet => {
             let c = curve_at(a, 0)?;
             let radius = num(a, 1)?;
-            let steps = num(a, 2)? as usize;
-            let v = vertices(c)?;
+            let steps = num(a, 2)?;
+            if radius <= 0. || steps.fract() != 0. || !(1. ..=64.).contains(&steps) {
+                return Err("半径は正、円弧の分割数は1〜64の整数にしてください。".into());
+            }
+            let v = if let Some(gm) = &c.geometry {
+                if !gm.as_nurbs().is_some_and(|n| n.degree() == 1) {
+                    return Err(
+                        "このフィレットは折れ線専用です。滑らかな曲線の厳密フィレットには未対応です。"
+                            .into(),
+                    );
+                }
+                gm.preview(1, stop)?
+            } else {
+                vertices(c)?
+            };
+            if v.len() < if c.closed { 3 } else { 2 } {
+                return Err("フィレットに必要な頂点が不足しています。".into());
+            }
+            if v.len().saturating_mul(steps as usize + 1) > MAX_POINTS * 2 {
+                return Err("フィレット結果の点が多すぎます。分割数を減らしてください。".into());
+            }
+            if v.iter().any(|p| !finite_point(*p))
+                || v.windows(2).any(|w| dist(w[0], w[1]) <= EPS)
+                || (c.closed && dist(v[0], v[v.len() - 1]) <= EPS)
+            {
+                return Err("フィレットに重複または短すぎる辺があります。".into());
+            }
+            cancelled(stop)?;
             let out = map_corners(&v, c.closed, |p, q, r| {
-                fillet_corner(p, q, r, radius, steps)
+                fillet_corner(p, q, r, radius, steps as usize)
             });
             Ok(vec![poly_value(out, c.closed)?])
         }

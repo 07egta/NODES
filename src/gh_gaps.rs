@@ -180,9 +180,9 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             [g("curve", "曲線", DataType::Curve)]
         ),
         CurveExplode => node_spec!(
-            "曲線を線分に分解",
+            "曲線を分解",
             "曲線",
-            "折れ線を 1 本ずつの線分に分けます。閉じた曲線は最後の辺も出します。なめらかな曲線は表示用の点列で分けます。",
+            "折れ線を実際の線分ごとに分けます。閉じた折れ線は最後の辺も出します。単一の滑らかな精密曲線は表示点で分割せず、そのまま返します。",
             "explode segments polyline break 分解 線分 折れ線",
             DataType::Curve,
             [g("curve", "曲線", DataType::Curve)]
@@ -492,22 +492,51 @@ pub fn run_item(
         }
         CurveExplode => {
             let c = curve_of(a)?;
-            let points = &c.points;
             let mut out = Vec::new();
-            let mut push = |p: [f64; 3], q: [f64; 3]| -> Result<(), String> {
-                if length(sub(q, p)) > EPS {
-                    out.extend(as_curve(vec![p, q], false)?);
+            if let Some(gm) = &c.geometry {
+                if !gm.as_nurbs().is_some_and(|n| n.degree() == 1) {
+                    return Ok(vec![Value::Curve(Arc::clone(c))]);
                 }
-                Ok(())
-            };
-            for pair in points.windows(2) {
-                cancelled(stop)?;
-                push(pair[0], pair[1])?;
+                // Display samples are not topological vertices. Use the active
+                // knot intervals (also correct for reversed and trimmed curves).
+                let breaks = gm.breaks();
+                for pair in breaks.windows(2) {
+                    cancelled(stop)?;
+                    let p = gm.point(pair[0])?;
+                    let q = gm.point(pair[1])?;
+                    if p != q {
+                        out.extend(as_curve(vec![p, q], false)?);
+                    }
+                }
+            } else {
+                let points = &c.points;
+                if points.iter().any(|p| !p.iter().all(|v| v.is_finite())) {
+                    return Err("曲線の座標が無効です。".into());
+                }
+                if points.len() > crate::model::MAX_ITEMS + 1 {
+                    return Err("分解する点が多すぎます。".into());
+                }
+                let mut push = |p: [f64; 3], q: [f64; 3]| -> Result<(), String> {
+                    if p != q {
+                        out.extend(as_curve(vec![p, q], false)?);
+                    }
+                    Ok(())
+                };
+                for pair in points.windows(2) {
+                    cancelled(stop)?;
+                    push(pair[0], pair[1])?;
+                }
+                if c.closed
+                    && let (Some(last), Some(first)) = (points.last(), points.first())
+                {
+                    push(*last, *first)?;
+                }
             }
-            if c.closed
-                && let (Some(last), Some(first)) = (points.last(), points.first())
-            {
-                push(*last, *first)?;
+            if out.is_empty() {
+                return Err("分解できる長さのある辺がありません。".into());
+            }
+            if out.len() > crate::model::MAX_ITEMS {
+                return Err("分解結果が多すぎます。".into());
             }
             Ok(out)
         }

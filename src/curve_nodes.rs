@@ -319,7 +319,7 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         CurveShatter => spec!(
             "曲線を分割",
             "shatter split curve",
-            "枝内のパラメータで曲線を分割。重複・端点は除く。",
+            "枝内の正規化パラメータで精密曲線を分割。重複・端点は除き、内部の分割点がなければ元の曲線を保持します。",
             Curve,
             [
                 C,
@@ -549,7 +549,11 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
             cancel,
         )?],
         CurveShatter => {
-            let mut t = numbers(l[1])?;
+            if first.is_empty() {
+                return Ok(Vec::new());
+            }
+            let params = l.get(1).ok_or("分割パラメータの入力がありません。")?;
+            let mut t = numbers(params)?;
             if t.iter().any(|v| *v < 0. || *v > 1.) {
                 return Err("分割パラメータは0〜1にしてください。".into());
             }
@@ -559,14 +563,33 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
             if t.len() > 513 || first.len().saturating_mul(t.len() - 1) > MAX_ITEMS {
                 return Err("分割結果が多すぎます。".into());
             }
-            let seg = setting(l, 2)? as usize;
+            let segments = setting(l, 2)?;
+            if segments.fract() != 0. || !(1. ..=cg::MAX_PREVIEW as f64).contains(&segments) {
+                return Err(format!(
+                    "表示分割数は1〜{}の整数にしてください。",
+                    cg::MAX_PREVIEW
+                ));
+            }
+            let seg = segments as usize;
             let mut out = Vec::new();
             let mut weight = 0usize;
             for v in first {
+                cancelled(cancel)?;
                 let g = geometry(cv(v)?)?;
+                if t.len() == 2 {
+                    weight = weight.saturating_add(v.weight());
+                    if weight > MAX_TOTAL_WEIGHT / 2 {
+                        return Err("分割結果が大きすぎます。".into());
+                    }
+                    out.push(v.clone());
+                    continue;
+                }
                 for w in t.windows(2) {
                     cancelled(cancel)?;
-                    let result = preview(g.subcurve(w[0], w[1])?, seg, cancel)?;
+                    let piece = g
+                        .subcurve(w[0], w[1])
+                        .map_err(|err| format!("分割区間 {}〜{}: {err}", w[0], w[1]))?;
+                    let result = preview(piece, seg, cancel)?;
                     weight = weight.saturating_add(result.weight());
                     if weight > MAX_TOTAL_WEIGHT / 2 {
                         return Err("分割結果が大きすぎます。".into());
@@ -768,7 +791,15 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         }
         CurveLineLine => return line_line(curve(a, 0)?, curve(a, 1)?, num(a, 2)?),
         CurveLinePlane => return line_plane(curve(a, 0)?, arg(a, 1)?, arg(a, 2)?, num(a, 3)?),
-        CurveOffsetPreview => offset(curve(a, 0)?, num(a, 1)?, cancel)?,
+        CurveOffsetPreview => {
+            let c = curve(a, 0)?;
+            let distance = num(a, 1)?;
+            if distance == 0. {
+                Value::clone(a[0])
+            } else {
+                offset(c, distance, cancel)?
+            }
+        }
         CurveReverse => {
             let c = curve(a, 0)?;
             let mut pts = c.points.clone();

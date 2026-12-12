@@ -250,7 +250,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveJoin => node_spec!(
             "曲線をつなぐ",
             "曲線",
-            "端点どうしが許容距離以内にある曲線をつないで長い折れ線にします。向きが逆でも自動でそろえ、一周すれば閉じた曲線にします。つながらず閉じない曲線は元の形のまま返します。曲線は 512 本まで。",
+            "折れ線の端点を許容距離内で結合します。向きは自動でそろえます。未結合の精密曲線は保持し、滑らかな曲線同士の結合は厳密な複合曲線に未対応のため診断します。512本まで。",
             "join curves connect polyline 結合 つなぐ 曲線",
             DataType::Curve,
             [
@@ -582,29 +582,60 @@ fn join_curves(
     tolerance: f64,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
+    if !tolerance.is_finite() || tolerance < 0. {
+        return Err("結合の許容距離は0以上の有限値にしてください。".into());
+    }
     if list.len() > MAX_JOIN {
         return Err("つなぐ曲線が多すぎます（512 本まで）。".into());
     }
     let mut out = Vec::new();
     let mut pieces = Vec::new();
-    for v in list {
+    for (index, v) in list.iter().enumerate() {
+        cancelled(stop)?;
         let Value::Curve(c) = v else {
             return Err("曲線のリストを接続してください。".into());
         };
+        let (path, smooth) = if let Some(gm) = &c.geometry {
+            let smooth = !gm.as_nurbs().is_some_and(|n| n.degree() == 1);
+            let path = if smooth {
+                vec![gm.point(0.)?, gm.point(1.)?]
+            } else {
+                gm.breaks()
+                    .into_iter()
+                    .map(|t| {
+                        cancelled(stop)?;
+                        gm.point(t)
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
+            };
+            (path, smooth)
+        } else {
+            (c.points.clone(), false)
+        };
+        if path.len() < 2
+            || path.iter().any(|&p| !finite_point(p))
+            || (!smooth && !path.windows(2).any(|w| w[0] != w[1]))
+        {
+            return Err(format!(
+                "結合入力 {}: 曲線の点または長さが無効です。",
+                index + 1
+            ));
+        }
         if c.closed {
             out.push(v.clone());
-        } else if c.points.len() >= 2 {
-            pieces.push(c);
+        } else {
+            pieces.push((c, path, smooth));
         }
     }
-    let close = |p: [f64; 3], q: [f64; 3]| length(sub(p, q)) <= tolerance;
+    let close = |p: [f64; 3], q: [f64; 3]| crate::curve_geometry::norm(sub(p, q)) <= tolerance;
     let mut used = vec![false; pieces.len()];
     for start in 0..pieces.len() {
         if used[start] {
             continue;
         }
         used[start] = true;
-        let mut chain = pieces[start].points.clone();
+        let mut chain = pieces[start].1.clone();
+        let smooth = pieces[start].2;
         let mut joined = false;
         loop {
             cancelled(stop)?;
@@ -613,13 +644,21 @@ fn join_curves(
                 if used[k] {
                     continue;
                 }
-                let piece = &pieces[k].points;
+                let piece = &pieces[k].1;
                 let (Some(&ps), Some(&pe)) = (piece.first(), piece.last()) else {
                     continue;
                 };
                 let (Some(&cs), Some(&ce)) = (chain.first(), chain.last()) else {
                     break;
                 };
+                if (smooth || pieces[k].2)
+                    && (close(ce, ps) || close(ce, pe) || close(cs, pe) || close(cs, ps))
+                {
+                    return Err(
+                        "滑らかな曲線の厳密な結合には複合曲線の対応が必要です。表示点列への変換は行いません。"
+                            .into(),
+                    );
+                }
                 if close(ce, ps) {
                     chain.extend(piece.iter().skip(1).copied());
                 } else if close(ce, pe) {
@@ -646,18 +685,19 @@ fn join_curves(
             }
         }
         let closed = match (chain.first(), chain.last()) {
-            (Some(&f), Some(&l)) => chain.len() >= 4 && close(f, l),
+            (Some(&f), Some(&l)) => !smooth && chain.len() >= 4 && close(f, l),
             _ => false,
         };
         if !joined && !closed && chain.iter().all(|&p| finite_point(p)) {
             // Do not replace a standalone exact curve with its display chords.
             // The untouched value also preserves the existing parameterization.
-            out.push(Value::Curve(Arc::clone(pieces[start])));
+            out.push(Value::Curve(Arc::clone(pieces[start].0)));
         } else {
             if closed {
                 chain.pop();
             }
-            out.push(plain_curve(chain, closed)?);
+            // Construct degree-one geometry rather than an untyped display path.
+            out.extend(crate::engine::as_curve(chain, closed)?);
         }
     }
     Ok(out)
@@ -1500,17 +1540,16 @@ mod tests {
             panic!("expected arc");
         };
         let end = *original.points.last().unwrap();
-        let joined = join_curves(
-            &[arc, polyline(&[end, [0., 101., 0.]], false)],
-            0.001,
-            &|| false,
-        )
-        .unwrap();
+        let chord = polyline(&original.points, false);
+        let line = polyline(&[end, [0., 101., 0.]], false);
+        // Joining an exact smooth curve would have to discard its geometry.
+        assert!(join_curves(&[arc, line.clone()], 0.001, &|| false).is_err());
+        let joined = join_curves(&[chord, line], 0.001, &|| false).unwrap();
         let [Value::Curve(chain)] = joined.as_slice() else {
             panic!("expected joined curve");
         };
         assert_eq!(chain.points.len(), 10);
-        assert!(chain.geometry.is_none());
+        assert!(chain.geometry.is_some());
 
         let almost_loop = polyline(
             &[[0.; 3], [2., 0., 0.], [1., 2., 0.], [0.0001, 0., 0.]],

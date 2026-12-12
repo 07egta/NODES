@@ -238,7 +238,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactRebuildCurve => spec!(
             "曲線を再構築",
-            "曲線を、指定した制御点数と次数のなめらかな NURBS に作り直します。",
+            "指定した制御点数と次数で近似NURBSに作り直します。元の形状との最大偏差は保証されません。",
             "rebuild curve rebuild 再構築 単純化 nurbs",
             Curve,
             [
@@ -1049,8 +1049,20 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::ExactSweep1 => out(kb::sweep1(curve(a, 0)?, curve(a, 1)?, stop)?),
         K::ExactSweep2 => out(kb::sweep2(curve(a, 0)?, curve(a, 1)?, curve(a, 2)?, stop)?),
         K::ExactRebuildCurve => {
-            let c =
-                kb::rebuild_curve(curve(a, 0)?, num(a, 1)? as usize, num(a, 2)? as usize, stop)?;
+            let source = curve(a, 0)?;
+            let count = num(a, 1)?;
+            let degree = num(a, 2)?;
+            if count.fract() != 0.
+                || degree.fract() != 0.
+                || !(2. ..=128.).contains(&count)
+                || !(1. ..=11.).contains(&degree)
+                || degree >= count
+            {
+                return Err(
+                    "制御点数は2〜128、次数は1〜11かつ制御点数未満の整数にしてください。".into(),
+                );
+            }
+            let c = kb::rebuild_curve(source, count as usize, degree as usize, stop)?;
             Ok(vec![Value::Curve(Arc::new(c))])
         }
         K::ExactCurveCurve => Ok(kb::curve_curve(curve(a, 0)?, curve(a, 1)?, stop)?
