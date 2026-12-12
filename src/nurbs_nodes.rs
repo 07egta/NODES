@@ -249,7 +249,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactCurveCurve => spec!(
             "曲線どうしの交点",
-            "曲線上で数値的に交点候補を絞り込みます。接触・重複を含む全交点の保証はありません。",
+            "曲線上で数値的に交点候補を絞り込みます。接触・重複を含む全交点の保証はありません。 現在は点リストのみを返し、Grasshopper CCX の曲線パラメータ tA・tB は未対応です。",
             "curve curve intersection ccx 交点 交差",
             Point,
             [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
