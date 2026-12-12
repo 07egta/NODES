@@ -293,6 +293,7 @@ fn stale_state(
 
 pub struct NodesApp {
     project: Project,
+    cad_object_list: cad_layer_menu::ObjectListState,
     history: History,
     canvas: GraphCanvas,
     viewport: Viewport,
@@ -484,6 +485,7 @@ impl NodesApp {
         let mut app = Self {
             edits: EditTracker::new(&project),
             project,
+            cad_object_list: Default::default(),
             history: History::default(),
             canvas,
             viewport: Viewport::default(),
@@ -865,6 +867,7 @@ impl NodesApp {
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
             self.project = project;
+            self.cad_object_list = Default::default();
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -2176,7 +2179,11 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
-                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project) {
+                            if let Some(error) = cad_layer_menu::show(
+                                ui,
+                                &mut self.project,
+                                &mut self.cad_object_list,
+                            ) {
                                 self.notify(error, true);
                             }
                             ui.separator();
@@ -4459,6 +4466,7 @@ impl NodesApp {
                     self.replaced_document_this_frame = true;
                     self.close_unaccepted_3dm_picker();
                     self.project = recovery;
+                    self.cad_object_list = Default::default();
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
