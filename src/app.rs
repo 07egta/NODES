@@ -828,6 +828,27 @@ impl NodesApp {
             }
         }
     }
+    fn finish_save_picker(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let action = self.after_save.take();
+        if self.save_to(path) {
+            if let Some(action) = action {
+                self.perform(action, ctx);
+            }
+        } else if let Some(action) = action {
+            self.confirm_action = Some(action);
+        }
+    }
+
+    fn save_before_pending_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        if self.save(false) {
+            self.perform(action, ctx);
+        } else if self.file_picker.is_some() {
+            self.after_save = Some(action);
+        } else {
+            self.confirm_action = Some(action);
+        }
+    }
+
     fn apply_departing_gcode_drafts(&mut self, ctx: &egui::Context) {
         if crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph) {
             self.dirty = true;
@@ -952,15 +973,7 @@ impl NodesApp {
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
-                    FileTask::Save => {
-                        if self.save_to(path) {
-                            if let Some(action) = self.after_save.take() {
-                                self.perform(action, ctx);
-                            }
-                        } else {
-                            self.after_save = None;
-                        }
-                    }
+                    FileTask::Save => self.finish_save_picker(path, ctx),
                     FileTask::SavePart => {
                         let result = self
                             .part_target
@@ -4416,11 +4429,7 @@ impl NodesApp {
             self.confirm_action = None;
         } else if save {
             self.confirm_action = None;
-            if self.save(false) {
-                self.perform(action, ctx);
-            } else if self.file_picker.is_some() {
-                self.after_save = Some(action);
-            }
+            self.save_before_pending_action(action, ctx);
         } else if discard {
             self.confirm_action = None;
             self.perform(action, ctx);
@@ -5761,6 +5770,70 @@ mod save_shortcut_ui_tests {
             assert_eq!(std::fs::read(&current).unwrap(), current_bytes);
             assert_eq!(std::fs::read(&other).unwrap(), other_bytes);
             assert_eq!(std::fs::read(&mesh).unwrap(), mesh_bytes);
+        }
+    }
+
+    #[test]
+    fn pending_action_survives_failed_save_and_save_as() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-pending-save-{}-{nonce}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        let blocker = root.0.join("not-a-directory");
+        std::fs::write(&blocker, "untouched").unwrap();
+        let impossible = blocker.join("document.morph");
+        let valid = root.0.join("retry.morph");
+
+        for save_as in [false, true] {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(&cc, None, Some(root.0.join("unused.png")));
+            app.project = Project::new("未保存", Graph::default());
+            app.project.graph.add(NodeKind::Number, [21., 34.]).unwrap();
+            app.file_path = (!save_as).then(|| impossible.clone());
+            let original_path = app.file_path.clone();
+            let original_graph = app.project.graph.clone();
+            app.dirty = true;
+
+            app.save_before_pending_action(PendingAction::Exit, &ctx);
+            if save_as {
+                assert!(app.file_picker.take().is_some());
+                assert!(matches!(&app.after_save, Some(PendingAction::Exit)));
+                app.finish_save_picker(impossible.clone(), &ctx);
+            }
+            assert!(matches!(&app.confirm_action, Some(PendingAction::Exit)));
+            assert!(app.after_save.is_none());
+            assert!(app.dirty);
+            assert!(!app.allow_close);
+            assert_eq!(app.file_path, original_path);
+            assert_eq!(app.project.graph, original_graph);
+            assert_eq!(std::fs::read_to_string(&blocker).unwrap(), "untouched");
+
+            let action = app.confirm_action.take().unwrap();
+            if save_as {
+                app.save_before_pending_action(action, &ctx);
+                assert!(app.file_picker.take().is_some());
+                app.finish_save_picker(valid.clone(), &ctx);
+            } else {
+                app.file_path = Some(valid.clone());
+                app.save_before_pending_action(action, &ctx);
+            }
+            assert!(app.confirm_action.is_none());
+            assert!(app.after_save.is_none());
+            assert!(!app.dirty);
+            assert!(app.allow_close);
+            assert_eq!(persistence::load(&valid).unwrap().graph, original_graph);
         }
     }
 
