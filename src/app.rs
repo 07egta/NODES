@@ -901,9 +901,7 @@ impl NodesApp {
     }
     fn perform(&mut self, action: PendingAction, ctx: &egui::Context) {
         let new = match action {
-            PendingAction::New => {
-                Some((Project::new("新しい作品", Graph::default()), None, None))
-            }
+            PendingAction::New => Some((Project::new("新しい作品", Graph::default()), None, None)),
             PendingAction::Template(index) => Some((templates::create(index), None, None)),
             PendingAction::Open(path) => match persistence::load_with_bytes(&path) {
                 Ok((p, bytes)) => Some((p, Some(path), Some(bytes))),
