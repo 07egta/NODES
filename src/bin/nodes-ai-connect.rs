@@ -1,0 +1,438 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+//! Standalone native setup window; deliberately does not change NODES,
+//! nodes-cli or the stdio server's startup/argument contract.
+#[path = "nodes_ai_connect/config.rs"]
+mod config;
+#[path = "nodes_ai_connect/files.rs"]
+mod files;
+#[path = "nodes_ai_connect/probe.rs"]
+mod probe;
+
+use config::{Action, Client, Launch};
+use eframe::egui;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+fn initial_server() -> String {
+    let Some(exe) = std::env::current_exe().ok() else {
+        return String::new();
+    };
+    let Some(parent) = exe.parent() else {
+        return String::new();
+    };
+    for name in ["nodes-agent", "nodes-mcp"] {
+        let path = parent.join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        });
+        if probe::can_run(&path) {
+            return path.to_string_lossy().into_owned();
+        }
+    }
+    String::new()
+}
+
+struct Setup {
+    client: Client,
+    project: String,
+    global: bool,
+    server: String,
+    args: String,
+    client_exe: String,
+    detected: Vec<PathBuf>,
+    plan: Option<files::Plan>,
+    approved: bool,
+    trust_probe: bool,
+    checking: Option<Receiver<Result<String, String>>>,
+    status: String,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        let mut setup = Self {
+            client: Client::OpenCodeV2,
+            project: std::env::current_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            global: false,
+            server: initial_server(),
+            args: "--empty".into(),
+            client_exe: String::new(),
+            detected: Vec::new(),
+            plan: None,
+            approved: false,
+            trust_probe: false,
+            checking: None,
+            status: "実クライアントとの互換性は未検証です。".into(),
+        };
+        setup.detect();
+        setup
+    }
+}
+
+impl Setup {
+    fn detect(&mut self) {
+        self.detected = probe::detect(self.client, home().as_deref());
+        self.client_exe = self
+            .detected
+            .iter()
+            .find(|p| probe::can_run(p))
+            .and_then(|p| p.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        self.trust_probe = false;
+    }
+
+    fn invalidate(&mut self) {
+        self.plan = None;
+        self.approved = false;
+        self.trust_probe = false;
+    }
+
+    fn launch(&self) -> Launch {
+        Launch {
+            executable: self.server.clone(),
+            // One argument per line: no shell splitting, quoting or trim.
+            args: if self.args.is_empty() {
+                Vec::new()
+            } else {
+                self.args.lines().map(str::to_owned).collect()
+            },
+        }
+    }
+
+    fn target(&self) -> Result<PathBuf, String> {
+        let project = Path::new(&self.project);
+        if !project.is_absolute() || !project.is_dir() {
+            return Err("既存のプロジェクトフォルダーを絶対パスで指定してください。".into());
+        }
+        if self.client.supports_jsonc()
+            && [
+                "OPENCODE_CONFIG",
+                "OPENCODE_CONFIG_DIR",
+                "OPENCODE_CONFIG_CONTENT",
+                "XDG_CONFIG_HOME",
+            ]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+        {
+            return Err(
+                "OpenCode の設定先を変更する環境変数が存在します。手動設定を利用してください。"
+                    .into(),
+            );
+        }
+        if self.client == Client::Codex
+            && self.global
+            && std::env::var_os("CODEX_HOME").is_some_and(|v| !v.is_empty())
+        {
+            return Err("CODEX_HOME が設定されています。手動設定を利用してください。".into());
+        }
+        config::config_path(self.client, project, home().as_deref(), self.global)
+    }
+
+    fn preview(&mut self, action: Action) {
+        self.invalidate();
+        let launch = self.launch();
+        if action == Action::Register && !probe::can_run(Path::new(&launch.executable)) {
+            self.status = "MCP サーバーの実行ファイルがありません。サーバーを別途ビルドし、実行ファイルを指定してください。nodes-cli は MCP サーバーではありません。".into();
+            return;
+        }
+        match self
+            .target()
+            .and_then(|path| files::prepare(path, self.client, &launch, action))
+        {
+            Ok(plan) => {
+                self.status = if plan.changed() {
+                    "変更内容を確認し、必要なら適用してください。".into()
+                } else {
+                    "変更は必要ありません。".into()
+                };
+                self.plan = Some(plan);
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn apply(&mut self) {
+        if !self.approved {
+            return;
+        }
+        self.approved = false;
+        let Some(plan) = self.plan.take() else {
+            return;
+        };
+        match self.target() {
+            Ok(current) if current == plan.path() => {}
+            Ok(_) => {
+                self.status = "設定先が変化しました。再確認してください。".into();
+                return;
+            }
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        }
+        self.status = match plan.apply() {
+            Ok(result) if result.changed => match result.backup {
+                Some(path) => format!(
+                    "設定を変更しました。元の設定のバックアップ: {}\n接続はまだ未確認です。バックアップを共有・コミットしないでください。",
+                    path.display()
+                ),
+                None => "設定を新規作成しました。接続はまだ未確認です。".into(),
+            },
+            Ok(_) => "変更なし。".into(),
+            Err(e) => e,
+        };
+    }
+
+    fn start_check(&mut self, ctx: &egui::Context) {
+        if !self.trust_probe || self.checking.is_some() {
+            return;
+        }
+        self.trust_probe = false;
+        let client = self.client;
+        let exe = PathBuf::from(&self.client_exe);
+        let project = PathBuf::from(&self.project);
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        match std::thread::Builder::new()
+            .name("nodes-ai-client-check".into())
+            .spawn(move || {
+                let result = probe::check(client, &exe, &project);
+                let _ = sender.send(result);
+                ctx.request_repaint();
+            }) {
+            Ok(_) => {
+                self.checking = Some(receiver);
+                self.status = "クライアント確認中。最大約 50 秒。".into();
+            }
+            Err(e) => self.status = format!("確認を開始できません: {e}"),
+        }
+    }
+
+    fn poll_check(&mut self, ctx: &egui::Context) {
+        match self.checking.as_ref().map(Receiver::try_recv) {
+            Some(Ok(result)) => {
+                self.checking = None;
+                self.status = result.unwrap_or_else(|e| e);
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.checking = None;
+                self.status = "確認プロセスが終了しました。".into();
+            }
+            Some(Err(TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            None => {}
+        }
+    }
+
+    fn form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.heading("1. クライアントと設定範囲");
+        let previous = self.client;
+        egui::ComboBox::from_id_salt("ai-client")
+            .selected_text(self.client.label())
+            .show_ui(ui, |ui| {
+                for client in Client::ALL {
+                    ui.selectable_value(&mut self.client, client, client.label());
+                }
+            });
+        if self.client != previous {
+            self.global = false;
+            self.invalidate();
+            self.detect();
+        }
+        if ui
+            .add_enabled(
+                self.client != Client::Claude,
+                egui::Checkbox::new(
+                    &mut self.global,
+                    "グローバル設定に変更（既定はプロジェクト）",
+                ),
+            )
+            .changed()
+        {
+            self.invalidate();
+        }
+        ui.label("プロジェクトフォルダー（絶対パス）");
+        if ui.text_edit_singleline(&mut self.project).changed() {
+            self.invalidate();
+        }
+        match self.target() {
+            Ok(path) => {
+                ui.monospace(path.display().to_string());
+            }
+            Err(e) => {
+                ui.label(e);
+            }
+        }
+        ui.label("別の設定スコープ、親フォルダーの .opencode、管理者ポリシーが優先される場合があります。クライアントを閉じ、同名の nodes が別設定にないことを確認してください。");
+
+        ui.separator();
+        ui.heading("2. NODES MCP の起動設定");
+        ui.label("MCP 実行ファイル（信頼できる絶対パス、引用符なし）");
+        if ui.text_edit_singleline(&mut self.server).changed() {
+            self.invalidate();
+        }
+        ui.label("引数（1 行につき 1 個。空白や日本語をそのまま扱います）");
+        if ui.text_edit_multiline(&mut self.args).changed() {
+            self.invalidate();
+        }
+        ui.label("サーバーは別途用意してください。--empty は既存試験サーバーの例です。API キーや秘密情報を入力しないでください。");
+        match config::snippet(self.client, &self.launch()) {
+            Ok(mut snippet) => {
+                if ui.button("手動設定をコピー").clicked() {
+                    ctx.copy_text(snippet.clone());
+                    self.status = "設定断片をコピーしました。既存ファイル全体を置き換えず、該当箇所に統合してください。".into();
+                }
+                ui.add(
+                    egui::TextEdit::multiline(&mut snippet)
+                        .desired_rows(6)
+                        .font(egui::TextStyle::Monospace)
+                        .interactive(false),
+                );
+            }
+            Err(e) => {
+                ui.label(e);
+            }
+        }
+
+        if let Ok(Some(command)) = config::powershell_add(self.client, &self.launch(), self.global)
+            && ui
+                .button("手動登録コマンドをコピー（PowerShell）")
+                .clicked()
+        {
+            ctx.copy_text(command);
+            self.status = "コマンドをコピーしました。既存の nodes 登録がないことを確認してから実行してください。".into();
+        }
+
+        ui.separator();
+        ui.heading("3. 設定の登録・解除");
+        ui.horizontal(|ui| {
+            if ui.button("登録 / 再登録のプレビュー").clicked() {
+                self.preview(Action::Register);
+            }
+            if ui.button("解除のプレビュー").clicked() {
+                self.preview(Action::Remove);
+            }
+        });
+        if self.client == Client::Codex {
+            ui.label("Codex は既存 TOML を再整形せず末尾に追記します。変更・移動した登録や同名衝突は手動で確認してください。");
+        }
+        if let Some(plan) = &self.plan {
+            ui.label(format!("対象: {}", plan.path().display()));
+            ui.monospace(plan.summary());
+            ui.checkbox(
+                &mut self.approved,
+                "差分と保存先を確認しました。バックアップを作成し、設定を変更してよい。",
+            );
+            let enabled = self.approved && plan.changed();
+            if ui
+                .add_enabled(enabled, egui::Button::new("確認した変更を適用"))
+                .clicked()
+            {
+                self.apply();
+            }
+        }
+
+        ui.separator();
+        ui.heading("4. クライアントで確認");
+        if ui.button("実行ファイルを再検出").clicked() {
+            self.detect();
+        }
+        if self.detected.is_empty() {
+            ui.label("クライアントが見つかりません。公式配布元から導入するか、絶対パスを指定してください。");
+        }
+        for path in &self.detected {
+            if let Some(text) = path.to_str()
+                && ui.selectable_label(self.client_exe == text, text).clicked()
+            {
+                self.client_exe = text.into();
+                self.trust_probe = false;
+            }
+        }
+        if ui.text_edit_singleline(&mut self.client_exe).changed() {
+            self.trust_probe = false;
+        }
+        let runnable = probe::can_run(Path::new(&self.client_exe));
+        if !runnable {
+            ui.label("Windows の .cmd/.bat ラッパーは検出のみ。ターミナルで手動確認してください。");
+        }
+        ui.checkbox(
+            &mut self.trust_probe,
+            "実行ファイルと既存 MCP 設定を信頼し、クライアント起動を許可する（他 MCP も起動する可能性があります）。",
+        );
+        if ui
+            .add_enabled(
+                runnable && self.trust_probe && self.client != Client::Cursor,
+                egui::Button::new("接続確認コマンドを実行"),
+            )
+            .clicked()
+        {
+            self.start_check(ctx);
+        }
+        let instructions = match self.client {
+            Client::OpenCodeV2 | Client::OpenCodeV1 => "opencode mcp list / opencode 内の /mcps",
+            Client::Claude => {
+                "claude mcp get nodes / claude 内の /mcp（workspace trust と project approval が必要な場合あり）"
+            }
+            Client::Codex => "codex mcp list / Codex 内の /mcp（一覧の成功だけでは実接続未確認）",
+            Client::Cursor => "Cursor / Grok Build の MCP 設定画面・利用可能ツール・MCP Logs",
+        };
+        ui.label(instructions);
+        ui.label("読み取りツールと、許可した場合のみ隔離テスト用グラフの編集をクライアント側で確認してください。");
+    }
+}
+
+impl eframe::App for Setup {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_check(ctx);
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("NODES 外部 AI 接続（試験版）");
+            ui.label("ローカル stdio MCP・既定はプロジェクト単位。MCP サーバーや CAD 本体は変更しません。");
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_enabled_ui(self.checking.is_none(), |ui| {
+                    self.form(ui, ctx);
+                });
+                ui.separator();
+                if self.checking.is_some() {
+                    ui.spinner();
+                }
+                ui.label(&self.status);
+            });
+        });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([780.0, 820.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "NODES AI 接続",
+        options,
+        Box::new(|cc| {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "nodes-jp".into(),
+                egui::FontData::from_static(include_bytes!("../../assets/MorphletJP.ttf")).into(),
+            );
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("nodes-jp".into());
+            }
+            cc.egui_ctx.set_fonts(fonts);
+            Ok(Box::new(Setup::default()))
+        }),
+    )
+}
