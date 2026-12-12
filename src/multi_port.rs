@@ -887,7 +887,9 @@ mod tests {
             .insert("b".into(), 100.);
         graph.node_mut(box_id).unwrap().baked = Some(crate::model::Baked {
             inputs: Default::default(),
-            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":step}]}]}),
+            data:
+                serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":step}]}]})
+                    .into(),
         });
         let z = PortRef { node: p, port: 3 };
         let mut doc = PortProject::from_legacy(Project::new("preview stop", graph)).unwrap();
@@ -978,7 +980,7 @@ mod tests {
         assert_eq!(number(&run, z), 19.);
         p.project.graph.node_mut(point).unwrap().baked = Some(crate::model::Baked {
             inputs: Default::default(),
-            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":"invalid"}]}]}),
+            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":"invalid"}]}]}).into(),
         });
         for trusted in [true, false] {
             let calls = std::sync::atomic::AtomicUsize::new(0);
