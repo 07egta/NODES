@@ -5268,7 +5268,6 @@ fn document_changed(a: &Project, b: &Project) -> bool {
         || a.controls != b.controls
         || a.cad_scene != b.cad_scene
         || !persistence::same_parameter_bits(&a.graph, &b.graph)
-    !persistence::same_history_document(a, b)
 }
 /// Wire appearance can change the document and its history without
 /// changing the evaluator's inputs. Ignore only valid root-node settings.

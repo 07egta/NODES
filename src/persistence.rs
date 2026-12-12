@@ -130,7 +130,7 @@ impl Project {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
         self.graph.validate_with_cancel(cancel)?;
-        self.cad_scene.validate(&self.graph, cancel)
+        self.cad_scene.validate(&self.graph, cancel)?;
         // Cluster validation checks its topology and exposed ports but does not
         // validate embedded fixed values or annotations. Do not call full
         // Graph::validate on a definition: its nested cluster references are
