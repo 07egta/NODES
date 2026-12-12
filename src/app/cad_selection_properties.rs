@@ -12,6 +12,21 @@ struct Properties {
     missing: usize,
 }
 
+// Render stored text without colliding with missing/mixed UI markers.
+fn display_metadata_text(value: &str) -> String {
+    if value.is_empty() {
+        "(無題)".to_owned()
+    } else if matches!(value, "(無題)" | "取得不可" | "複数の値")
+        || value.starts_with('"')
+        || value.trim() != value
+        || value.chars().any(char::is_control)
+    {
+        format!("{value:?}")
+    } else {
+        value.to_owned()
+    }
+}
+
 /// All values are observed from the current scene. No approximate bounding box
 /// or derived lengths are presented as exact dimensions.
 fn inspect(project: &Project, selection: &BTreeSet<ObjectId>) -> Properties {
@@ -85,8 +100,8 @@ fn inspect(project: &Project, selection: &BTreeSet<ObjectId>) -> Properties {
             let value = if records.is_empty() || missing > 0 {
                 "取得不可".to_owned()
             } else if records.iter().all(|row| row[i] == records[0][i]) {
-                if i == 1 && records[0][i].is_empty() {
-                    "(無題)".to_owned()
+                if i == 1 || i == 2 {
+                    display_metadata_text(&records[0][i])
                 } else {
                     records[0][i].clone()
                 }
@@ -149,11 +164,7 @@ pub(super) fn show(ui: &mut egui::Ui, project: &Project, selection: &mut BTreeSe
             for object in project.cad_scene.objects() {
                 let id = object.id();
                 let mut selected = selection.contains(&id);
-                let name = if object.metadata().name.is_empty() {
-                    "(無題)"
-                } else {
-                    &object.metadata().name
-                };
+                let name = display_metadata_text(&object.metadata().name);
                 if ui
                     .checkbox(&mut selected, format!("#{} {name}", id.0))
                     .changed()
@@ -206,7 +217,7 @@ pub(super) fn show(ui: &mut egui::Ui, project: &Project, selection: &mut BTreeSe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodes::cad_scene::{CadLayerStyle, CadMetadata, CadObjectPresentation};
+    use nodes::cad_scene::{CadLayerStyle, CadMetadata, CadObjectPresentation, IDENTITY_TRANSFORM};
     use nodes::model::{Graph, Mesh};
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -332,11 +343,7 @@ mod tests {
             ]
         );
         let mixed = inspect(&project, &BTreeSet::from([a, b]));
-        assert!(
-            mixed.rows[4..]
-                .iter()
-                .all(|(_, value)| value == "複数の値")
-        );
+        assert!(mixed.rows[4..].iter().all(|(_, value)| value == "複数の値"));
         assert_eq!(
             mixed.attributes,
             vec![
@@ -381,10 +388,109 @@ mod tests {
         let before = project.clone();
         let single = inspect(&project, &BTreeSet::from([b]));
         assert_eq!(single.rows[0].1, mesh.kind().label());
+        assert_eq!(single.rows[1].1, "\"(無題)\"");
+        let unnamed = inspect(&project, &BTreeSet::from([a]));
+        assert_eq!(unnamed.rows[1].1, "(無題)");
         assert_eq!(single.rows[3].1, "未取得（既存の寸法計測値なし）");
         let mixed = inspect(&project, &BTreeSet::from([a, b]));
         assert_eq!(mixed.rows[0].1, "複数の値");
         assert_eq!(mixed.rows[1].1, "複数の値");
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn persisted_metadata_and_world_point_match_after_reload() {
+        let (mut project, a, _) = fixture();
+        let mut metadata = project.cad_scene.get(a).unwrap().metadata().clone();
+        metadata.name = "複数の値".into();
+        metadata.layer = "新規/所属".into();
+        metadata.color = [10, 20, 30, 128];
+        metadata.attributes.insert("revision".into(), "2".into());
+        project.cad_set_metadata(a, metadata).unwrap();
+        let mut transform = IDENTITY_TRANSFORM;
+        transform[0][3] = 12.;
+        project.cad_set_transform(a, transform, &|| false).unwrap();
+        let bytes = nodes::persistence::encode_normal_copy(&project).unwrap();
+        let restored = nodes::persistence::decode_project(&bytes).unwrap();
+        let original = restored.clone();
+        let view = inspect(&restored, &BTreeSet::from([a]));
+        assert_eq!(view.rows[0].1, "点");
+        assert_eq!(view.rows[1].1, "\"複数の値\"");
+        assert_eq!(view.rows[2].1, "新規/所属");
+        assert_eq!(view.rows[3].1, "位置 X=13 Y=2 Z=3 mm");
+        assert_eq!(view.rows[5].1, "[10, 20, 30, 128]");
+        assert_eq!(
+            view.attributes,
+            vec![("revision".to_owned(), "\"2\"".to_owned())]
+        );
+        assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn drawn_labels_follow_selection_and_current_metadata() {
+        let (mut project, a, b) = fixture();
+        let mut metadata = project.cad_scene.get(a).unwrap().metadata().clone();
+        metadata.name = "更新後".into();
+        metadata.layer = "新規/所属".into();
+        metadata.attributes.insert("revision".into(), "2".into());
+        project.cad_set_metadata(a, metadata).unwrap();
+        let before = project.clone();
+
+        fn labels(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        labels(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let frame = |mut selection: BTreeSet<ObjectId>| {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 1000.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show(ui, &project, &mut selection);
+                    });
+                },
+            );
+            let mut text = Vec::new();
+            for clipped in output.shapes {
+                labels(&clipped.shape, &mut text);
+            }
+            text
+        };
+        // Warm up grid layout before checking its actual painted text.
+        frame(BTreeSet::from([a]));
+        let text = frame(BTreeSet::from([a]));
+        assert!(text.iter().any(|s| s == "更新後"));
+        assert!(text.iter().any(|s| s == "新規/所属"));
+        assert!(text.iter().any(|s| s == "属性: \"revision\""));
+        assert!(text.iter().any(|s| s == "\"2\""));
+        let text = frame(BTreeSet::from([a, b]));
+        assert!(text.iter().any(|s| s == "複数の値"));
+        assert!(text.iter().any(|s| s == "一部未設定"));
+        assert!(!text.iter().any(|s| s == "\"2\""));
+        let text = frame(BTreeSet::from([a, ObjectId(u64::MAX)]));
+        assert!(text.iter().any(|s| s == "選択全体の値を取得できません。"));
+        assert!(!text.iter().any(|s| s == "新規/所属"));
+        assert!(!text.iter().any(|s| s == "\"2\""));
+        let text = frame(BTreeSet::new());
+        assert!(
+            text.iter()
+                .any(|s| s == "オブジェクトを選択すると情報を表示します。")
+        );
+        assert!(!text.iter().any(|s| s == "属性: \"revision\""));
+        assert!(!text.iter().any(|s| s == "新規/所属"));
         assert_eq!(project, before);
     }
 
