@@ -1,8 +1,10 @@
 //! Bounded point-cloud preprocessing, independent of the graph representation.
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 use std::io::Write;
+
+pub mod downsample;
 
 pub type Point = [f64; 3];
 pub const MAX_POINTS: usize = 1_000_000;
@@ -65,31 +67,13 @@ pub fn parse_xyz(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Vec<Point>, St
 }
 
 /// Deterministic voxel centroid sampling, with a world-origin anchored grid.
+/// Uses compensated local-coordinate sums; see `downsample` for source indices.
 pub fn voxel_centroids(
     points: &[Point],
     size: f64,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Point>, String> {
-    if points.len() > MAX_POINTS || !size.is_finite() || !(1e-9..=1e9).contains(&size) {
-        return Err("点群の点数またはボクセル寸法が不正です。".into());
-    }
-    let mut cells = BTreeMap::<[i64; 3], (Point, usize)>::new();
-    for (i, &p) in points.iter().enumerate() {
-        tick(i, stop)?;
-        check(p)?;
-        let key = p.map(|v| (v / size).floor() as i64);
-        let (sum, count) = cells.entry(key).or_insert(([0.; 3], 0));
-        for (s, v) in sum.iter_mut().zip(p) {
-            *s += v;
-        }
-        *count += 1;
-    }
-    let mut result = Vec::with_capacity(cells.len());
-    for (i, (sum, count)) in cells.into_values().enumerate() {
-        tick(i, stop)?;
-        result.push(sum.map(|v| v / count as f64));
-    }
-    Ok(result)
+    downsample::centroid_points(points, size, stop)
 }
 
 fn distance2(a: Point, b: Point) -> f64 {
@@ -316,7 +300,7 @@ struct Neighborhood<'a> {
     query: Point,
     exclude: Option<usize>,
     k: usize,
-    heap: BinaryHeap<Neighbor>,
+    heap: &'a mut BinaryHeap<Neighbor>,
     visits: &'a mut usize,
     stop: &'a dyn Fn() -> bool,
 }
@@ -367,6 +351,13 @@ impl Neighborhood<'_> {
     }
 }
 
+// Reused only within a single batch. Never shares mutable search state across threads.
+#[derive(Default)]
+struct NeighborScratch {
+    heap: BinaryHeap<Neighbor>,
+    sorted: Vec<(usize, f64)>,
+}
+
 impl KdTree {
     /// Exact neighbors ordered by distance, then original index.
     /// Exclusion refers to the original index, not coordinate equality.
@@ -389,26 +380,62 @@ impl KdTree {
         visits: &mut usize,
         stop: &dyn Fn() -> bool,
     ) -> Result<Vec<(usize, f64)>, String> {
+        let mut heap = BinaryHeap::new();
+        self.search_neighbors(query, k, exclude, visits, stop, &mut heap)?;
+        Ok(heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|n| (n.index, n.squared.sqrt()))
+            .collect())
+    }
+
+    fn search_neighbors(
+        &self,
+        query: Point,
+        k: usize,
+        exclude: Option<usize>,
+        visits: &mut usize,
+        stop: &dyn Fn() -> bool,
+        heap: &mut BinaryHeap<Neighbor>,
+    ) -> Result<(), String> {
+        heap.clear();
         check(query)?;
         if k == 0 || k > MAX_NEIGHBORS || exclude.is_some_and(|i| i >= self.points.len()) {
             return Err("近傍点の設定が不正です。".into());
         }
         tick(0, stop)?;
+        heap.reserve(k);
         let mut search = Neighborhood {
             query,
             exclude,
             k,
-            heap: BinaryHeap::with_capacity(k),
+            heap,
             visits,
             stop,
         };
-        search.search(&self.points, &self.axes)?;
-        Ok(search
-            .heap
-            .into_sorted_vec()
-            .into_iter()
-            .map(|n| (n.index, n.squared.sqrt()))
-            .collect())
+        search.search(&self.points, &self.axes)
+    }
+
+    fn nearest_k_reuse<'a>(
+        &self,
+        query: Point,
+        k: usize,
+        exclude: Option<usize>,
+        visits: &mut usize,
+        stop: &dyn Fn() -> bool,
+        scratch: &'a mut NeighborScratch,
+    ) -> Result<&'a [(usize, f64)], String> {
+        scratch.sorted.clear();
+        self.search_neighbors(query, k, exclude, visits, stop, &mut scratch.heap)?;
+        // Use the same heap sort and square roots as the single-query path.
+        // Return its allocation to the heap instead of freeing it per point.
+        let mut sorted = std::mem::take(&mut scratch.heap).into_sorted_vec();
+        scratch
+            .sorted
+            .extend(sorted.iter().map(|n| (n.index, n.squared.sqrt())));
+        sorted.clear();
+        scratch.heap = BinaryHeap::from(sorted);
+        Ok(&scratch.sorted)
     }
 }
 
@@ -458,9 +485,11 @@ pub fn statistical_outliers(
     let tree = KdTree::new(points, stop)?;
     let mut distances = Vec::with_capacity(points.len());
     let mut visits = 0;
+    let mut scratch = NeighborScratch::default();
     for (index, &point) in points.iter().enumerate() {
         tick(index, stop)?;
-        let neighbors = tree.nearest_k_budgeted(point, k, Some(index), &mut visits, stop)?;
+        let neighbors =
+            tree.nearest_k_reuse(point, k, Some(index), &mut visits, stop, &mut scratch)?;
         distances.push(neighbors.iter().map(|(_, d)| d).sum::<f64>() / k as f64);
     }
     let mean = distances.iter().sum::<f64>() / distances.len() as f64;
@@ -513,7 +542,7 @@ fn eigen_symmetric(mut a: [[f64; 3]; 3]) -> Result<([f64; 3], [[f64; 3]; 3]), St
         a[q][q] = sin * sin * app + 2. * sin * cos * apq + cos * cos * aqq;
         a[p][q] = 0.;
         a[q][p] = 0.;
-        for k in 0..3 {
+        for k in [0, 1, 2] {
             if k != p && k != q {
                 let (akp, akq) = (a[k][p], a[k][q]);
                 a[k][p] = cos * akp - sin * akq;
@@ -604,12 +633,13 @@ pub fn estimate_normals(
     let mut result = Vec::with_capacity(points.len());
     let mut local = Vec::with_capacity(k + 1);
     let mut visits = 0;
+    let mut scratch = NeighborScratch::default();
     for (i, &p) in points.iter().enumerate() {
         tick(i, stop)?;
-        let neighbors = tree.nearest_k_budgeted(p, k, Some(i), &mut visits, stop)?;
+        let neighbors = tree.nearest_k_reuse(p, k, Some(i), &mut visits, stop, &mut scratch)?;
         local.clear();
         local.push(p);
-        local.extend(neighbors.into_iter().map(|(index, _)| points[index]));
+        local.extend(neighbors.iter().map(|&(index, _)| points[index]));
         result.push(fit_plane(&local, stop)?.normal);
     }
     Ok(result)
@@ -889,6 +919,168 @@ mod tests {
     }
 
     #[test]
+    fn reused_neighbors_preserve_order_bits_budget_and_allocations() {
+        let points: Vec<_> = (0..200)
+            .map(|i| [(i % 5) as f64, (i % 7) as f64, (i % 3) as f64])
+            .collect();
+        let tree = KdTree::new(&points, &|| false).unwrap();
+        let mut scratch = NeighborScratch::default();
+        let mut fresh_visits = 0;
+        let mut reused_visits = 0;
+        for (i, point) in points.iter().enumerate() {
+            let k = if i % 2 == 0 { 128 } else { 3 };
+            let expected = tree
+                .nearest_k_budgeted(*point, k, Some(i), &mut fresh_visits, &|| false)
+                .unwrap();
+            let heap_capacity = scratch.heap.capacity();
+            let output_capacity = scratch.sorted.capacity();
+            let actual = tree
+                .nearest_k_reuse(
+                    *point,
+                    k,
+                    Some(i),
+                    &mut reused_visits,
+                    &|| false,
+                    &mut scratch,
+                )
+                .unwrap();
+            assert_eq!(actual.len(), expected.len());
+            for (a, b) in actual.iter().zip(&expected) {
+                assert_eq!((a.0, a.1.to_bits()), (b.0, b.1.to_bits()));
+            }
+            assert_eq!(fresh_visits, reused_visits);
+            if i != 0 {
+                assert_eq!(scratch.heap.capacity(), heap_capacity);
+                assert_eq!(scratch.sorted.capacity(), output_capacity);
+            }
+        }
+        assert!(
+            tree.nearest_k_reuse(
+                points[0],
+                8,
+                None,
+                &mut reused_visits,
+                &|| true,
+                &mut scratch,
+            )
+            .is_err()
+        );
+        assert!(scratch.sorted.is_empty());
+        let recovered = tree
+            .nearest_k_reuse(
+                points[0],
+                8,
+                None,
+                &mut reused_visits,
+                &|| false,
+                &mut scratch,
+            )
+            .unwrap();
+        assert_eq!(
+            recovered,
+            tree.nearest_k(points[0], 8, None, &|| false).unwrap()
+        );
+    }
+
+    #[test]
+    #[ignore = "explicit same-input performance measurement"]
+    fn bench_reused_neighbor_buffers() {
+        bench_neighbor_buffers(10_000);
+    }
+
+    #[test]
+    #[ignore = "explicit million-point batch performance measurement"]
+    fn bench_large_point_cloud_knn_scratch() {
+        bench_neighbor_buffers(MAX_POINTS);
+    }
+
+    fn bench_neighbor_buffers(point_count: usize) {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let points: Vec<_> = (0..point_count)
+            .map(|i| {
+                [
+                    (i % 100) as f64,
+                    ((i / 100) % 100) as f64,
+                    (i / 10_000) as f64 + (i % 7) as f64 * 0.01,
+                ]
+            })
+            .collect();
+        let build_start = Instant::now();
+        let tree = KdTree::new(&points, &|| false).unwrap();
+        let build_ms = build_start.elapsed().as_secs_f64() * 1000.;
+        let input_bytes = points.capacity() * std::mem::size_of::<Point>();
+        let index_bytes = tree.points.capacity() * std::mem::size_of::<(Point, usize)>()
+            + tree.axes.capacity() * std::mem::size_of::<u8>();
+        let stride = (point_count / 10_000).saturating_sub(3).max(1);
+        let run = |reuse: bool| {
+            let mut scratch = NeighborScratch::default();
+            let mut visits = 0;
+            let mut checksum = 0_u64;
+            let start = Instant::now();
+            for (index, &point) in points.iter().enumerate().step_by(stride).take(10_000) {
+                let owned;
+                let neighbors = if reuse {
+                    tree.nearest_k_reuse(
+                        point,
+                        16,
+                        Some(index),
+                        &mut visits,
+                        &|| false,
+                        &mut scratch,
+                    )
+                    .unwrap()
+                } else {
+                    owned = tree
+                        .nearest_k_budgeted(point, 16, Some(index), &mut visits, &|| false)
+                        .unwrap();
+                    &owned
+                };
+                for &(i, d) in black_box(neighbors) {
+                    checksum = checksum.rotate_left(7) ^ (i as u64) ^ d.to_bits();
+                }
+            }
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
+            let scratch_bytes = scratch.heap.capacity() * std::mem::size_of::<Neighbor>()
+                + scratch.sorted.capacity() * std::mem::size_of::<(usize, f64)>();
+            (elapsed_ms, visits, checksum, scratch_bytes)
+        };
+        // Warm both paths before collecting alternating-order samples.
+        let _ = run(false);
+        let _ = run(true);
+        for repeat in 0..7 {
+            let (fresh, reused) = if repeat % 2 == 0 {
+                (run(false), run(true))
+            } else {
+                let reused = run(true);
+                (run(false), reused)
+            };
+            assert_eq!((fresh.1, fresh.2), (reused.1, reused.2));
+            println!(
+                "{}",
+                serde_json::json!({
+                    "benchmark": "point_cloud_knn_scratch",
+                    "repeat": repeat,
+                    "points": points.len(),
+                    "queries": 10_000,
+                    "build_ms": build_ms,
+                    "input_buffer_bytes": input_bytes,
+                    "index_buffer_bytes": index_bytes,
+                    "retained_reused_scratch_bytes": reused.3,
+                    "k": 16,
+                    "fresh_ms": fresh.0,
+                    "reused_ms": reused.0,
+                    "visits": fresh.1,
+                    "checksum": format!("{:016x}", fresh.2),
+                    "os": std::env::consts::OS,
+                    "arch": std::env::consts::ARCH,
+                })
+            );
+        }
+    }
+
+    #[test]
     fn fit_tilted_plane_and_reject_degenerate_cloud() {
         let points: Vec<_> = (0..25)
             .map(|i| {
@@ -951,7 +1143,8 @@ mod tests {
         }
         let query = start.elapsed();
         let lower_bound = points.capacity() * std::mem::size_of::<Point>()
-            + tree.points.capacity() * std::mem::size_of::<(Point, usize)>();
+            + tree.points.capacity() * std::mem::size_of::<(Point, usize)>()
+            + tree.axes.capacity() * std::mem::size_of::<u8>();
         println!(
             "points={} build={build:?} query={query:?} visits={visits} buffer_bytes={lower_bound} (not peak RSS)",
             points.len()

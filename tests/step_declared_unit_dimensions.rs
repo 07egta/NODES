@@ -150,6 +150,15 @@ fn a_dimension_conflict_is_not_hidden_by_a_valid_sibling_representation() {
         ),
         1,
     );
+    let repr_id = rep.split_once('=').unwrap().0;
+    let app = nodes::kernel_bridge::step_import_document(&bad, &|| false)
+        .expect_err("NODES must not return the one valid body after discarding the other");
+    assert!(app.starts_with("STEPの単位指定が矛盾しています。"), "{app}");
+    assert!(app.contains(&format!("representation {repr_id}:")), "{app}");
+    assert_eq!(
+        nodes::kernel_bridge::step_import_document(&bad, &|| true).unwrap_err(),
+        "計算を停止しました。"
+    );
     let report = step_import(&bad).unwrap();
     assert_eq!(report.bodies.len(), 1, "{:?}", report.warnings);
     assert!((measure(&report.bodies[0].body).unwrap().volume - 1.).abs() < 1e-8);

@@ -1,0 +1,122 @@
+name: AI cross-call session (mock policy, pinned native CLI)
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/ai_cross_call.py'
+      - 'scripts/test_ai_cross_call.py'
+      - 'docs/development/AI_CROSS_CALL_SESSION.md'
+      - '.github/workflows/ai-cross-call-session.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-cross-call-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  NATIVE_SHA: ed1553d9c25c4fb749096ff4b6e725c13e1d4816
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  synthetic:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - name: Verify exact supervisor source and run synthetic-only tests
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          python --version
+          python scripts/test_ai_cross_call.py -v
+
+  pinned-native-windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - name: Verify supervisor source
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.NATIVE_SHA }}
+          path: workflow-dependency
+          persist-credentials: false
+      - name: Verify native dependency source (unmerged PR 1126)
+        shell: bash
+        working-directory: workflow-dependency
+        run: test "$(git rev-parse HEAD)" = "$NATIVE_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Build pinned native CLI
+        working-directory: workflow-dependency
+        run: cargo build --locked --bin nodes-cli
+      - name: Execute deterministic mock with actual native CLI
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "nodes-cross-call"
+          New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
+          $cli = Join-Path $PWD "workflow-dependency/target/debug/nodes-cli.exe"
+          $fixtures = Join-Path $PWD "workflow-dependency/tests/fixtures/ai_workflow"
+          @{
+            supervisor_sha = $env:TARGET_SHA
+            native_cli_sha = $env:NATIVE_SHA
+            os = $env:RUNNER_OS
+            python = (python --version)
+            rust = (rustc --version)
+            mode = "deterministic_mock_agent_actual_cli"
+            real_llm = $false
+            gui = $false
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $root "source.json")
+          $failures = @()
+          foreach ($case in @("vase", "part", "lattice")) {
+            $hashes = @()
+            foreach ($repeat in 1..2) {
+              $label = "$case-$repeat"
+              $json = python scripts/ai_cross_call.py --cli $cli --plan (Join-Path $fixtures "$case.json") --workspace (Join-Path $root $label) --publish
+              $exit = $LASTEXITCODE
+              $json | Set-Content -Encoding utf8 (Join-Path $root "$label.json")
+              try {
+                $report = $json | ConvertFrom-Json -ErrorAction Stop
+                if ($exit -ne 0 -or $report.status -ne "achieved" -or $report.real_llm -ne $false) { throw "not achieved" }
+                $hashes += $report.sequence_sha256
+              } catch {
+                $failures += $label
+              }
+            }
+            if ($hashes.Count -ne 2 -or $hashes[0] -cne $hashes[1]) { $failures += "$case-reproducibility" }
+          }
+          $limited = python scripts/ai_cross_call.py --cli $cli --plan (Join-Path $fixtures "part.json") --workspace (Join-Path $root "budget") --max-calls 1 --publish
+          $exit = $LASTEXITCODE
+          $limited | Set-Content -Encoding utf8 (Join-Path $root "budget.json")
+          $report = $limited | ConvertFrom-Json
+          if ($exit -eq 0 -or $report.calls -ne 1 -or $report.status -ne "call_or_response_budget" -or (Test-Path (Join-Path $root "budget/part.morph"))) {
+            $failures += "budget"
+          }
+          if ($failures.Count -gt 0) { throw ("Failed: " + ($failures -join ", ")) }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ai-cross-call-windows-${{ env.TARGET_SHA }}
+          path: ${{ runner.temp }}/nodes-cross-call/
+          if-no-files-found: warn
+          retention-days: 14

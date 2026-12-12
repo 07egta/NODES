@@ -10,6 +10,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
+pub mod guarded;
+
 pub const API_VERSION: u32 = 1;
 pub const MAX_EDITS: usize = 8192;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -131,12 +133,14 @@ pub fn permitted(kind: NodeKind) -> bool {
     ) || crate::math_nodes::spec(kind).is_some()
         || crate::curve_nodes::is_curve_kind(kind)
         || crate::surface_nodes::KINDS.contains(&kind)
-        || (crate::nurbs_nodes::is_kind(kind) && !matches!(kind, ExactStepExport | ExactStepImport))
+        || (crate::nurbs_nodes::is_kind(kind)
+            && !matches!(kind, ExactStepExport | ExactStepImport | Exact3dmImport))
         || crate::gcode_nodes::is_kind(kind)
         || crate::gh_gaps::is_kind(kind)
         || crate::gh_gaps2::is_kind(kind)
         || crate::gh_sets::is_kind(kind)
         || crate::gh_params_mesh::is_kind(kind)
+        || crate::gh_coordinates::is_kind(kind)
         || crate::gh_curve_surface::is_kind(kind)
         || crate::gh_flow::is_kind(kind)
         || crate::gh_extra::is_kind(kind)
