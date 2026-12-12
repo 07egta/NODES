@@ -43,6 +43,7 @@ pub struct GraphCanvas {
     pub fit_requested: bool,
     pub fit_selection_requested: bool,
     pub last_rect: Option<Rect>,
+    preview_layer: Option<egui::LayerId>,
     /// 格子に吸着: nodes snap to the grid when a drag ends.
     pub snap: bool,
     /// Hide the navigation overlay when editing dense graphs.
@@ -361,6 +362,26 @@ fn to_world(screen: Pos2, rect: Rect, pan: [f32; 2], zoom: f32) -> [f32; 2] {
     let p = (screen - rect.min - egui::vec2(pan[0], pan[1])) / zoom;
     [p.x, p.y]
 }
+/// The last painted card wins when cards overlap; no graph state is changed.
+fn hovered_preview_card(p: &Project, rect: Rect, point: Pos2) -> Option<NodeId> {
+    if !rect.contains(point) {
+        return None;
+    }
+    p.graph
+        .nodes
+        .iter()
+        .rev()
+        .find(|node| {
+            Rect::from_min_size(
+                to_screen(node.position, rect, p.pan, p.zoom),
+                node_size(node) * p.zoom,
+            )
+            .contains(point)
+        })
+        .filter(|node| !node.off)
+        .map(|node| node.id)
+}
+
 /// Check whether a sampled gesture point lies over a node card.
 fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
     p.graph.nodes.iter().any(|n| {
@@ -654,6 +675,7 @@ impl GraphCanvas {
         self.note_focus = false;
         self.fit_selection_requested = false;
         self.probe_source = None;
+        self.preview_layer = None;
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
     }
@@ -669,6 +691,50 @@ impl GraphCanvas {
             .filter(|r| r.is_positive() && r.contains(screen))
             .map(|r| to_world(screen, r, p.pan, p.zoom))
     }
+    /// Resolve the card under a plain held P key using the last canvas area.
+    /// The canvas is laid out after the right panel, so the last rectangle is
+    /// also used by the existing screen-to-world drop routing.
+    pub(crate) fn temporary_preview_target(
+        &self,
+        ctx: &egui::Context,
+        p: &Project,
+    ) -> Option<NodeId> {
+        if self.connecting.is_some()
+            || self.dragging.is_some()
+            || self.box_start.is_some()
+            || ctx.wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+        {
+            return None;
+        }
+        let point = ctx.input(|input| {
+            (input.raw.focused
+                && input.modifiers.is_none()
+                && input.key_down(egui::Key::P)
+                && !input.pointer.any_down())
+            .then(|| input.pointer.hover_pos())
+            .flatten()
+        })?;
+        let rect = self.last_rect?;
+        let layer = self.preview_layer?;
+        if !rect.contains(point) || ctx.layer_id_at(point) != Some(layer) {
+            return None;
+        }
+        if !self.hide_minimap
+            && p.graph.nodes.len() >= 10
+            && rect.width() >= 340.
+            && rect.height() >= 220.
+            && Rect::from_min_size(
+                rect.right_bottom() - egui::vec2(166., 138.),
+                egui::vec2(154., 96.),
+            )
+            .contains(point)
+        {
+            return None;
+        }
+        hovered_preview_card(p, rect, point)
+    }
+
     pub fn select_only(&mut self, id: NodeId) {
         self.selected.clear();
         self.selected.insert(id);
@@ -1107,6 +1173,7 @@ impl GraphCanvas {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
         self.last_rect = Some(rect);
+        self.preview_layer = Some(ui.layer_id());
         if self.fit_selection_requested {
             self.fit_nodes(p, rect, true);
             self.fit_selection_requested = false;
@@ -6503,5 +6570,78 @@ mod japanese_gcode_camera_tests {
         let (middle_pan, middle_zoom, ..) = run(vec![Event::PointerMoved(moved)]);
         assert_eq!(middle_pan, [prior_middle[0] + 23., prior_middle[1] - 9.]);
         assert_eq!(middle_zoom, before_middle_zoom);
+    }
+}
+
+#[cfg(test)]
+mod temporary_preview_tests {
+    use super::*;
+
+    #[test]
+    fn hover_chooses_topmost_card_and_respects_canvas_bounds() {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let top = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let mut project = Project::new("temporary preview", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(600., 400.));
+        let point = Pos2::new(10., 10.);
+        assert_eq!(hovered_preview_card(&project, rect, point), Some(top));
+        project.graph.node_mut(top).unwrap().off = true;
+        assert_eq!(hovered_preview_card(&project, rect, point), None);
+        project.graph.remove(top);
+        assert_eq!(hovered_preview_card(&project, rect, point), Some(first));
+        assert_eq!(
+            hovered_preview_card(&project, rect, Pos2::new(-1., 10.)),
+            None
+        );
+    }
+
+    #[test]
+    fn held_key_and_release_do_not_mutate_preview_flags() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let mut project = Project::new("temporary preview key", graph);
+        project.pan = [40., 40.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.));
+        let input = |events| egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input(vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = canvas.show(ui, &mut project, None, false);
+            });
+        });
+        let pointer = to_screen(
+            project.graph.node(id).unwrap().position,
+            canvas.last_rect.unwrap(),
+            project.pan,
+            project.zoom,
+        ) + egui::vec2(10., 10.);
+        let before = project.graph.clone();
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::P,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = ctx.run(
+            input(vec![egui::Event::PointerMoved(pointer), key(true)]),
+            |ctx| {
+                assert_eq!(canvas.temporary_preview_target(ctx, &project), Some(id));
+            },
+        );
+        let _ = ctx.run(input(vec![key(false)]), |ctx| {
+            assert_eq!(canvas.temporary_preview_target(ctx, &project), None);
+        });
+        assert_eq!(project.graph, before);
+        assert!(canvas.selected.is_empty());
     }
 }

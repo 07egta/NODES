@@ -15,6 +15,10 @@ use nodes::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "diagnostics_debugger.rs"]
+mod debugger;
+pub(crate) use debugger::temporary_preview_tree_fits;
+
 const MAX_VISIBLE_ROWS: usize = 100;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,9 +103,28 @@ pub struct DiagnosticsWindow {
     node_index: BTreeMap<NodeId, usize>,
     index_revision: Option<u64>,
     inspect_target: Option<NodeId>,
+    debugger: debugger::GraphDebugger,
 }
 
 impl DiagnosticsWindow {
+    pub(crate) fn observe_selection(
+        &mut self,
+        selection: Option<NodeId>,
+        evaluation: Option<&Evaluation>,
+        stale: bool,
+        serial: u64,
+    ) {
+        self.debugger.observe(selection, evaluation, stale, serial);
+    }
+
+    pub(crate) fn is_recording(&self) -> bool {
+        self.debugger.is_recording()
+    }
+
+    pub(crate) fn reset_debugger(&mut self) {
+        self.debugger = debugger::GraphDebugger::default();
+    }
+
     /// Return a node to select and frame on the canvas, without editing the graph.
     pub fn show(
         &mut self,
@@ -281,6 +304,19 @@ impl DiagnosticsWindow {
                     .max_height(ui.available_height().max(140.))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        let debug_selected = if !stale && report.graph_error.is_none() {
+                            evaluation.and_then(|evaluation| {
+                                egui::CollapsingHeader::new("選択ノードの検査 / Graph Debugger")
+                                    .id_salt("selected_graph_debugger")
+                                    .show(ui, |ui| {
+                                        self.debugger.show(ui, &nodes, report, evaluation)
+                                    })
+                                    .body_returned
+                                    .flatten()
+                            })
+                        } else {
+                            None
+                        };
                         if self.timings {
                             selected = show_timings(
                                 ui,
@@ -353,6 +389,7 @@ impl DiagnosticsWindow {
                                 ui.ctx().request_repaint();
                             }
                         }
+                        selected = selected.or(debug_selected);
                     });
             });
         self.open = open;
