@@ -400,21 +400,54 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
         .number()
 }
 
-/// Smallest angle sweep from a to b around the unit normal, in [0, 2π).
+/// Counterclockwise sweep from a to b around the normal, in [0, 2π).
 fn signed_angle(a: V3, b: V3, normal: V3) -> Result<f64, String> {
-    let n = unit(normal)?;
+    // Rescale by an exact power of two instead of unitizing each input:
+    // rounding unrelated components independently can erase a small angle.
+    // Retain the existing minimum direction magnitude.
+    let direction = |v: V3| -> Result<V3, String> {
+        let m = v.iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));
+        if !v.iter().all(|x| x.is_finite()) || m <= TINY {
+            return Err("長さ 0 のベクトルは使えません。".into());
+        }
+        let power = f64::from_bits(m.to_bits() & 0x7ff0_0000_0000_0000);
+        Ok(v.map(|x| x / power))
+    };
+    // Recover the low product bits in a nearly cancelling determinant.
+    // This is local to the projected angle; shared vector kernels are unchanged.
+    let det = |a: f64, b: f64, c: f64, d: f64| {
+        let q = c * d;
+        a.mul_add(b, -q) + (-c).mul_add(d, q)
+    };
+    let precise_cross = |a: V3, b: V3| {
+        [
+            det(a[1], b[2], a[2], b[1]),
+            det(a[2], b[0], a[0], b[2]),
+            det(a[0], b[1], a[1], b[0]),
+        ]
+    };
+    let n = direction(normal)?;
+    let n_len = length(n);
     let flat = |v: V3| -> Result<V3, String> {
-        let u = unit(v)?;
-        let on = sub(u, scale(n, dot(u, n)));
-        if length(on) <= 1e-9 {
+        let v = direction(v)?;
+        // n × v is a 90-degree rotation of the planar projection, times |n|.
+        // It avoids subtracting the normal component from the original vector.
+        let on = precise_cross(n, v);
+        if length(on) <= 1e-9 * n_len * length(v) {
             return Err("ベクトルが法線と平行で、平面上に角度がありません。".into());
         }
-        unit(on)
+        Ok(on)
     };
     let (u, v) = (flat(a)?, flat(b)?);
-    let angle = dot(n, cross(u, v)).atan2(dot(u, v));
+    let angle = (dot(n, precise_cross(u, v)) / n_len).atan2(dot(u, v));
+    let tau = std::f64::consts::TAU;
     Ok(if angle < 0. {
-        angle + std::f64::consts::TAU
+        // A negative angle smaller than half an ULP at tau can round to
+        // tau itself. Saturate to the largest representable value below tau
+        // to retain clockwise orientation and the documented half-open range.
+        (angle + tau).min(f64::from_bits(tau.to_bits() - 1))
+    } else if angle == 0. {
+        0.
     } else {
         angle
     })

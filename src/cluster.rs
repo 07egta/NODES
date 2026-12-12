@@ -1003,13 +1003,13 @@ fn group_inner(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<NodeId, 
     let mut numbers = Vec::new();
     for (k, port) in def.inputs.iter().enumerate() {
         let key = format!("in{k}");
-        match graph.node(port.node).and_then(|n| n.inputs.get(&port.key)) {
-            Some(source) => links.push((key, *source)),
-            None => {
-                if let Some(v) = port_default(&def, port) {
-                    numbers.push((key, v));
-                }
-            }
+        // A wire overrides the stored default, but disconnecting it must
+        // reveal the same default as a fresh instance of this definition.
+        if let Some(v) = port_default(&def, port) {
+            numbers.push((key.clone(), v));
+        }
+        if let Some(source) = graph.node(port.node).and_then(|n| n.inputs.get(&port.key)) {
+            links.push((key, *source));
         }
     }
     let consumers: Vec<(NodeId, String)> = graph
