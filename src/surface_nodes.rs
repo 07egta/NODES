@@ -1,6 +1,7 @@
 //! Node adapters for the mathematical surface kernel. One output per node
 //! because the current graph schema has one output per node.
 use crate::curve_geometry::{self as cg, CurveGeometry, NurbsCurve};
+use crate::curve_nodes::soft_move;
 use crate::engine::{as_mesh, cancelled, num, shape};
 use crate::model::{DataType as D, NodeKind as K, NodeSpec, Value, g, i, n};
 use crate::surface_kernel::{ClosedSolid, NurbsSurface, Surface, SurfaceValue};
@@ -11,6 +12,7 @@ pub mod brep_edges;
 pub const KINDS: &[K] = &[
     K::PlaneSurface,
     K::NurbsPanel,
+    K::SurfaceSoftMove,
     K::BilinearSurface,
     K::CylinderSurface,
     K::FrustumSurface,
@@ -78,6 +80,22 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "nurbs bezier surface patch panel 曲面",
             Surface,
             [W, DEP, n("rise", "中央制御点高さ", 20., -1e6, 1e6, 1.)]
+        ),
+        K::SurfaceSoftMove => spec!(
+            "曲面のソフト移動",
+            "NURBS または平面上の正規化 UV の点を指定量だけ移動。平面は8×8の制御格子に変換。格子に沿って減衰します。固定層は 0 で自由、1 で外周、2 で接平面、3 で曲率まで保持。閉じた U 継ぎ目は保護します。",
+            "soft move edit surface falloff nurbs ソフト変形 制御点 固定",
+            Surface,
+            [
+                S,
+                U,
+                V,
+                soft_move::RADIUS,
+                soft_move::DX,
+                soft_move::DY,
+                soft_move::DZ,
+                soft_move::LOCK
+            ]
         ),
         K::BilinearSurface => spec!(
             "4点から曲面",
@@ -473,6 +491,10 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::PlaneSurface => made(Surface::plane(num(a, 0)?, num(a, 1)?)?, stop),
         K::NurbsPanel => made(
             Surface::nurbs(NurbsSurface::panel(num(a, 0)?, num(a, 1)?, num(a, 2)?)?),
+            stop,
+        ),
+        K::SurfaceSoftMove => made(
+            surface(a)?.soft_move(num(a, 1)?, num(a, 2)?, soft_move::motion(a, 3)?, stop)?,
             stop,
         ),
         K::BilinearSurface => made(
