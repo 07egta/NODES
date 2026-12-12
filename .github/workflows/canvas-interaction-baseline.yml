@@ -1,0 +1,61 @@
+name: Canvas interaction CPU baseline
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/canvas_interaction_bench.rs'
+      - '.github/workflows/canvas-interaction-baseline.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canvas-interaction-baseline-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_TERM_COLOR: never
+
+jobs:
+  baseline:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Verify exact head and measure release CPU frames
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_HEAD) {
+            throw "Checkout SHA mismatch"
+          }
+          "sha=$actual" | Set-Content canvas-interaction.txt
+          rustc --version --verbose | Tee-Object -FilePath canvas-interaction.txt -Append
+          if ($LASTEXITCODE -ne 0) { throw "rustc failed" }
+          cargo --version | Tee-Object -FilePath canvas-interaction.txt -Append
+          if ($LASTEXITCODE -ne 0) { throw "cargo failed" }
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Format-List | Out-String | Tee-Object -FilePath canvas-interaction.txt -Append
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Format-List | Out-String | Tee-Object -FilePath canvas-interaction.txt -Append
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | Format-List | Out-String | Tee-Object -FilePath canvas-interaction.txt -Append
+          cargo test --release --locked --bin NODES canvas_interaction_bench::benchmark_canvas_interaction_frames -- --exact --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath canvas-interaction.txt -Append
+          if ($LASTEXITCODE -ne 0) { throw "Canvas benchmark failed" }
+      - name: Upload evidence (including incomplete runs)
+        if: ${{ always() && hashFiles('canvas-interaction.txt') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: canvas-interaction-${{ github.event.pull_request.head.sha }}
+          path: canvas-interaction.txt
+          if-no-files-found: error
+          retention-days: 14

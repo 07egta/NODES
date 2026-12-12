@@ -6,6 +6,8 @@ use crate::model::{DataType as D, NodeKind as K, NodeSpec, Value, g, i, n};
 use crate::surface_kernel::{ClosedSolid, NurbsSurface, Surface, SurfaceValue};
 use std::sync::Arc;
 
+pub mod brep_edges;
+
 pub const KINDS: &[K] = &[
     K::PlaneSurface,
     K::NurbsPanel,
@@ -122,10 +124,15 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::EvaluateSurface => spec!(
             "曲面上の点",
-            "正規化されたU/Vで曲面上の点を評価します。",
-            "evaluate surface uv point evalsrf",
+            "曲面上の点を評価します。UVモード0は正規化0〜1、1は非周期NURBSの元の節点領域。表現できない変換はエラー。解析曲面は両モードとも0〜1。",
+            "evaluate surface uv point evalsrf native domain",
             Point,
-            [S, U, V]
+            [
+                S,
+                n("u", "U", 0.5, -1e9, 1e9, 0.01),
+                n("v", "V", 0.5, -1e9, 1e9, 0.01),
+                i("uv_mode", "UV領域 (0:正規化 1:元の節点)", 0., 0., 1.)
+            ]
         ),
         K::SurfaceDirection => spec!(
             "曲面方向成分",
@@ -375,6 +382,61 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         _ => unreachable!("non-surface node"),
     }
 }
+// Convert native knots to the existing normalized evaluation contract.
+// A multi-span chart is evaluated through native knots by the current kernel.
+// Refuse a lossy round trip instead of evaluating a different narrow knot cell.
+fn native_evaluation_axis(t: f64, knots: &[f64], p: usize, n: usize) -> Result<f64, String> {
+    let (lo, hi) = (knots[p], knots[n]);
+    if !(lo..=hi).contains(&t) {
+        return Err("U/V が元の節点領域の範囲外です。".into());
+    }
+    if t == lo {
+        return Ok(0.);
+    }
+    if t == hi {
+        return Ok(1.);
+    }
+    let span = hi - lo;
+    let uv = (t - lo) / span;
+    if uv > 0. && uv < 1. {
+        // The kernel evaluates these full-span Bernstein charts directly
+        // in normalized coordinates, without a native round trip.
+        if matches!((n, p), (2, 1) | (3, 2)) {
+            return Ok(uv);
+        }
+        // Division and multiplication can round in opposite directions.
+        for candidate in [uv, uv.next_down(), uv.next_up()] {
+            if candidate > 0. && candidate < 1. && lo + span * candidate == t {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("元のUVを正規化領域で安全に表現できません。".into())
+}
+
+fn evaluate_point_uv(s: &Surface, u: f64, v: f64, mode: f64) -> Result<[f64; 3], String> {
+    let (u, v) = match mode {
+        0. => (u, v),
+        1. => match s.exact_form()? {
+            crate::surface_kernel::ExactSurface::Nurbs {
+                nu,
+                nv,
+                pu,
+                pv,
+                ku,
+                kv,
+                ..
+            } => (
+                native_evaluation_axis(u, &ku, pu, nu)?,
+                native_evaluation_axis(v, &kv, pv, nv)?,
+            ),
+            _ => (u, v),
+        },
+        _ => return Err("UV領域モードは0または1にしてください。".into()),
+    };
+    Ok(s.evaluate(u, v)?.point)
+}
+
 fn surface<'a>(a: &[&'a Value]) -> Result<&'a Surface, String> {
     match shape(a)? {
         Value::Surface(s) => Ok(s.geometry()),
@@ -426,9 +488,12 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::FrustumSurface => made(Surface::frustum(num(a, 0)?, num(a, 1)?, num(a, 2)?)?, stop),
         K::SphereSurface => made(Surface::sphere(num(a, 0)?)?, stop),
         K::TorusSurface => made(Surface::torus(num(a, 0)?, num(a, 1)?)?, stop),
-        K::EvaluateSurface => Ok(vec![Value::Point(
-            surface(a)?.evaluate(num(a, 1)?, num(a, 2)?)?.point,
-        )]),
+        K::EvaluateSurface => Ok(vec![Value::Point(evaluate_point_uv(
+            surface(a)?,
+            num(a, 1)?,
+            num(a, 2)?,
+            if a.len() > 3 { num(a, 3)? } else { 0. },
+        )?)]),
         K::SurfaceDirection => {
             let s = surface(a)?;
             let u = num(a, 1)?;

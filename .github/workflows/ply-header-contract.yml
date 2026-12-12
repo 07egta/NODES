@@ -1,0 +1,41 @@
+name: PLY header contract (exact head)
+on:
+  pull_request:
+    paths:
+      - 'tests/ply_header_contract.rs'
+      - '.github/workflows/ply-header-contract.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ply-header-contract-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  exact-head-windows:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_HEAD) {
+            throw 'Checkout SHA mismatch'
+          }
+          Write-Output "Verified HEAD: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Test PLY header and mixed-record boundaries
+        run: cargo test --locked --test ply_header_contract -- --nocapture
