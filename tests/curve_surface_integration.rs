@@ -295,3 +295,186 @@ fn surface_tessellation_preserves_nonuniform_polyline_corners() {
         .sum();
     near(area, 18., 1e-11);
 }
+
+// Test-only composition of the existing point adapters. This is not a
+// production Pullback/Pushup implementation or a continuous error bound.
+fn pull_sample(surface: &Value, point: [f64; 3]) -> [f64; 2] {
+    let point = Value::Point(point);
+    let output =
+        nodes::gh_curve_surface::run_item(K::SurfaceClosestUv, &[surface, &point], &|| false)
+            .unwrap();
+    assert_eq!(output.len(), 2);
+    [output[0].number().unwrap(), output[1].number().unwrap()]
+}
+
+fn roundtrip_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+}
+
+fn check_uv_path(
+    surface: Surface,
+    oracle: impl Fn(f64, f64) -> [f64; 3],
+    uv_tol: f64,
+    xyz_tol: f64,
+) {
+    let value = Value::Surface(std::sync::Arc::new(
+        nodes::surface_kernel::SurfaceValue::new(surface.clone(), &|| false).unwrap(),
+    ));
+    let mut max_error = 0_f64;
+    for reversed in [false, true] {
+        // A non-isoparametric quadratic UV path, away from ambiguous poles
+        // and seams. Reversed traversal must preserve point correspondence.
+        let mut previous_u: Option<f64> = None;
+        for i in 0..=16 {
+            let t = (if reversed { 16 - i } else { i }) as f64 / 16.;
+            let u = 0.125 + 0.5 * t;
+            let v = 0.2 + 0.6 * t * t;
+            let expected = oracle(u, v);
+            let pushed = surface.evaluate(u, v).unwrap().point;
+            point_near(pushed, expected, 1e-11);
+
+            // UV->XYZ->UV and independent XYZ->UV->XYZ.
+            for point in [pushed, expected] {
+                let [actual_u, actual_v] = pull_sample(&value, point);
+                near(actual_u, u, uv_tol);
+                near(actual_v, v, uv_tol);
+                let back = surface.evaluate(actual_u, actual_v).unwrap().point;
+                let error = roundtrip_distance(back, expected);
+                assert!(error <= xyz_tol, "round-trip error {error} > {xyz_tol}");
+                max_error = max_error.max(error);
+            }
+            let actual_u = pull_sample(&value, expected)[0];
+            if let Some(previous) = previous_u {
+                assert!(if reversed {
+                    actual_u < previous
+                } else {
+                    actual_u > previous
+                });
+            }
+            previous_u = Some(actual_u);
+        }
+    }
+    println!(
+        "{} sampled round-trip max XYZ error: {max_error:e}",
+        surface.name()
+    );
+}
+
+#[test]
+fn uv_curve_roundtrip_skew_plane_and_native_nurbs() {
+    let plane = Surface::from_plane(
+        nodes::surface_kernel::PlaneSurface::new([1., -2., 3.], [4., 2., 0.], [-1., 3., 2.])
+            .unwrap(),
+    );
+    check_uv_path(
+        plane,
+        |u, v| [1. + 4. * u - v, -2. + 2. * u + 3. * v, 3. + 2. * v],
+        1e-10,
+        1e-9,
+    );
+
+    let n = NurbsSurface::new(
+        2,
+        2,
+        1,
+        1,
+        vec![2., 2., 5., 5.],
+        vec![-3., -3., 7., 7.],
+        vec![[0., 0., 0.], [0., 6., 0.], [4., 0., 0.], [4., 6., 0.]],
+        vec![1.; 4],
+    )
+    .unwrap();
+    assert_eq!(n.native_domain(), [[2., 5.], [-3., 7.]]);
+    let s = Surface::nurbs(n);
+    assert_eq!(s.domain(), [[0., 1.], [0., 1.]]);
+    check_uv_path(s, |u, v| [4. * u, 6. * v, 0.], 1e-7, 1e-6);
+}
+
+#[test]
+fn uv_curve_roundtrip_cylinder_and_sphere() {
+    check_uv_path(
+        Surface::frustum(3., 3., 5.).unwrap(),
+        |u, v| [3. * (TAU * u).cos(), 3. * (TAU * u).sin(), 5. * v],
+        1e-7,
+        1e-6,
+    );
+    check_uv_path(
+        Surface::sphere(3.).unwrap(),
+        |u, v| {
+            let latitude = PI * (v - 0.5);
+            [
+                3. * latitude.cos() * (TAU * u).cos(),
+                3. * latitude.cos() * (TAU * u).sin(),
+                3. * latitude.sin(),
+            ]
+        },
+        1e-7,
+        1e-6,
+    );
+}
+
+#[test]
+fn uv_curve_roundtrip_distinguishes_projection_from_invalid_pushup_domain() {
+    let surface = Surface::plane(8., 6.).unwrap();
+    let value = Value::Surface(std::sync::Arc::new(
+        nodes::surface_kernel::SurfaceValue::new(surface.clone(), &|| false).unwrap(),
+    ));
+    // Pullback projects an off-surface point to the bounded support; it
+    // cannot recover the normal offset in the subsequent pushup.
+    let original = [5., 0., 2.];
+    let [u, v] = pull_sample(&value, original);
+    near(u, 1., 1e-12);
+    near(v, 0.5, 1e-12);
+    let back = surface.evaluate(u, v).unwrap().point;
+    point_near(back, [4., 0., 0.], 1e-12);
+    near(roundtrip_distance(original, back), 5_f64.sqrt(), 1e-12);
+
+    for [u, v] in [
+        [-0.01, 0.5],
+        [1.01, 0.5],
+        [0.5, -0.01],
+        [0.5, 1.01],
+        [f64::NAN, 0.5],
+        [0.5, f64::INFINITY],
+    ] {
+        assert!(surface.evaluate(u, v).is_err());
+    }
+    for [u, v] in [[0., 0.], [1., 0.], [0., 1.], [1., 1.]] {
+        point_near(
+            surface.evaluate(u, v).unwrap().point,
+            [-4. + 8. * u, -3. + 6. * v, 0.],
+            1e-12,
+        );
+    }
+    let point = Value::Point(original);
+    assert!(
+        nodes::gh_curve_surface::run_item(K::SurfaceClosestUv, &[&value, &point], &|| true)
+            .is_err()
+    );
+}
+
+#[test]
+fn uv_curve_pushup_chord_error_is_not_zero_even_with_exact_vertices() {
+    let surface = Surface::frustum(3., 3., 5.).unwrap();
+    // Quarter circle at constant V: a polygon with N equal angle segments
+    // has analytically known maximum sagitta at each segment midpoint.
+    let mut previous = f64::INFINITY;
+    for segments in [8, 32, 128] {
+        let mut maximum = 0_f64;
+        for i in 0..segments {
+            let a = 0.125 + 0.25 * i as f64 / segments as f64;
+            let b = 0.125 + 0.25 * (i + 1) as f64 / segments as f64;
+            let p = surface.evaluate(a, 0.4).unwrap().point;
+            let q = surface.evaluate(b, 0.4).unwrap().point;
+            let chord_midpoint = std::array::from_fn(|k| (p[k] + q[k]) / 2.);
+            let angle = TAU * (a + b) / 2.;
+            let exact_midpoint = [3. * angle.cos(), 3. * angle.sin(), 2.];
+            maximum = maximum.max(roundtrip_distance(chord_midpoint, exact_midpoint));
+        }
+        let expected = 3. * (1. - (PI / (4. * segments as f64)).cos());
+        near(maximum, expected, 1e-12);
+        assert!(maximum > 0. && maximum < previous);
+        println!("{segments} cylinder segments: chord sagitta {maximum:e}");
+        previous = maximum;
+    }
+}

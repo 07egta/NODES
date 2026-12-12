@@ -1,0 +1,7 @@
+# Plane frame contract (#691, partial)
+
+The current native graph Value and DataType enums have no Plane variant. This increment exposes the existing orthonormal frame as PlaneFrame with constructors from an origin and two guide axes or an origin and normal, plus ordered origin/X/Y/Z extraction. It deliberately reuses the existing vector math and the current axis convention, without adding another geometry kernel. Legacy PlaneFromNormal still returns Point and uses the same part selector; the serialized node names and port keys remain unchanged.
+
+Public component references: [Construct Plane](https://grasshopperdocs.com/components/grasshoppervector/constructPlane.html), [Deconstruct Plane](https://grasshopperdocs.com/components/grasshoppervector/deconstructPlane.html). The frame contract is right-handed, rejects nonfinite origins and degenerate directions, and orthonormalizes guide directions. The existing numerical thresholds and near-Z orientation convention are NODES policy; exact Rhino axis choices have not been tested.
+
+The tests compare legacy parts and independent right-handed axes, reject invalid inputs, and load an explicit v1 legacy plane-part project in the existing persistence test file. Native Value::Plane, DataType::Plane, named multi-output integration, and typed Bake/project round trip remain open. The common evaluator, multi-port model, and persistence codec are intentionally untouched. Coordinate with #1119, which adds grouped legacy plane parts. No Rhino runtime or local cargo verification is claimed.
