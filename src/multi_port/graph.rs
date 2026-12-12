@@ -11,6 +11,9 @@ use crate::model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+mod dynamic;
+pub use dynamic::{DynamicOutputEdit, DynamicOutputStatus, DynamicOutputs};
+
 /// Additional declared outputs, keyed by authored node ID. Built-in output
 /// IDs and types cannot be replaced. Labels are static like NodeSpec labels.
 pub type ExtraOutputs = BTreeMap<NodeId, Vec<OutputPort>>;
@@ -39,6 +42,10 @@ pub enum PortGraphError {
     DuplicateOutput(PortRef),
     StaleOutputs,
     OutputRemoval(PortRef),
+    FixedOutput(PortRef),
+    RetiredOutput(PortRef),
+    InvalidDynamicOutput(PortRef),
+    StaleRemovedWires(Vec<Wire>),
     OutputTypeChanged(PortRef),
     OutputValueTypeMismatch {
         source: PortRef,
@@ -80,6 +87,9 @@ pub struct PortGraphParts {
     pub metadata: Graph,
     pub wires: Vec<Wire>,
     pub extra_outputs: ExtraOutputs,
+    /// Active dynamic identities and durable retired identities. Fixed extras
+    /// are absent from this map; the codec must preserve it without loss.
+    pub dynamic_outputs: DynamicOutputs,
 }
 
 /// One compare-and-replace operation within an atomic connection edit.
@@ -157,6 +167,7 @@ impl TryFrom<&PortProject> for PortGraph {
             metadata: project.project.graph.clone(),
             wires: project.wires.clone(),
             extra_outputs: ExtraOutputs::new(),
+            dynamic_outputs: DynamicOutputs::new(),
         })
     }
 }
@@ -181,6 +192,7 @@ impl PortGraph {
             metadata: graph,
             wires,
             extra_outputs: ExtraOutputs::new(),
+            dynamic_outputs: DynamicOutputs::new(),
         })
     }
 
@@ -195,6 +207,7 @@ impl PortGraph {
             .metadata
             .validate()
             .map_err(PortGraphError::InvalidLegacy)?;
+        dynamic::validate_state(&parts)?;
         connection_order(&parts.metadata, &parts.wires, &parts.extra_outputs)?;
         Ok(Self { parts })
     }
@@ -253,6 +266,9 @@ impl PortGraph {
             .wires
             .retain(|wire| !ids.contains(&wire.from.node) && !ids.contains(&wire.to));
         candidate.extra_outputs.retain(|id, _| !ids.contains(id));
+        candidate
+            .dynamic_outputs
+            .retain(|source, _| !ids.contains(&source.node));
         *self = Self::from_parts(candidate)?;
         Ok(true)
     }
@@ -295,6 +311,9 @@ impl PortGraph {
 
     /// Declared type of one stable output, regardless of connection count.
     pub fn output_type(&self, source: PortRef) -> Result<DataType, PortGraphError> {
+        if self.is_retired_output(source) {
+            return Err(PortGraphError::RetiredOutput(source));
+        }
         self.outputs(source.node)?
             .into_iter()
             .find(|port| port.id == source.port)
@@ -381,13 +400,13 @@ impl PortGraph {
         if self.metadata().node(node).is_none() {
             return Err(PortGraphError::UnknownNode(node));
         }
-        let count: usize = self.parts.extra_outputs.values().map(Vec::len).sum();
-        if ports.len() > MAX_EXTRA_OUTPUTS - count {
+        if ports.len() > self.remaining_output_slots() {
             return Err(PortGraphError::OutputLimit);
         }
         if ports.is_empty() {
             return Ok(());
         }
+        self.reject_retired_declarations(node, ports)?;
         let mut candidate = self.parts.extra_outputs.clone();
         candidate.entry(node).or_default().extend_from_slice(ports);
         connection_order(self.metadata(), self.wires(), &candidate)?;
@@ -398,8 +417,8 @@ impl PortGraph {
     /// Compare and replace the additional output declarations in display order.
     /// Built-ins cannot be changed. Existing IDs and their types must remain;
     /// names and ordering may change, and new sparse IDs may be appended or
-    /// inserted. Until durable retirement is available, removal is rejected
-    /// even for an unwired output, so no stale endpoint can acquire new meaning.
+    /// inserted. Removal is rejected even for an unwired output here. Explicit
+    /// dynamic removal uses edit_dynamic_outputs with exact wire confirmation.
     /// Declarations and all live wires remain unchanged on rejection.
     pub fn replace_extra_outputs(
         &mut self,
@@ -420,10 +439,10 @@ impl PortGraph {
         if old == next {
             return Ok(false);
         }
-        let count: usize = self.extra_outputs().values().map(Vec::len).sum();
-        if next.len() > MAX_EXTRA_OUTPUTS - (count - old.len()) {
+        if next.len() > self.remaining_output_slots() + old.len() {
             return Err(PortGraphError::OutputLimit);
         }
+        self.reject_retired_declarations(node, next)?;
         let next_types: BTreeMap<_, _> = next.iter().map(|port| (port.id, port.kind)).collect();
         for port in old {
             let source = PortRef {
@@ -494,6 +513,9 @@ impl PortGraph {
         to: NodeId,
         input: &str,
     ) -> Result<bool, PortGraphError> {
+        if self.is_retired_output(old) {
+            return Err(PortGraphError::RetiredOutput(old));
+        }
         let current = self.incoming(to, input)?;
         let index = current
             .iter()
@@ -622,6 +644,11 @@ impl PortGraph {
             }
         }
 
+        for wire in &candidate {
+            if self.is_retired_output(wire.from) {
+                return Err(PortGraphError::RetiredOutput(wire.from));
+            }
+        }
         connection_order(self.metadata(), &candidate, self.extra_outputs())?;
         self.parts.wires = candidate;
         Ok(true)
@@ -636,7 +663,9 @@ impl PortGraph {
     /// Convert back only if all live edges are primary and each target has
     /// at most one source. Never silently select the first fan-in source.
     pub fn to_legacy(&self) -> Result<Graph, PortGraphError> {
-        if self.extra_outputs().values().any(|ports| !ports.is_empty()) {
+        if !self.parts.dynamic_outputs.is_empty()
+            || self.extra_outputs().values().any(|ports| !ports.is_empty())
+        {
             return Err(PortGraphError::NotLegacyRepresentable);
         }
         let mut graph = self.metadata().clone();

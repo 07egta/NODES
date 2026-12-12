@@ -228,6 +228,7 @@ fn constructor_rejects_ambiguous_or_duplicate_connections() {
             metadata: legacy.clone(),
             wires: vec![wire.clone()],
             extra_outputs: ExtraOutputs::new(),
+            dynamic_outputs: Default::default(),
         }),
         Err(PortGraphError::EmbeddedWires)
     );
@@ -237,6 +238,7 @@ fn constructor_rejects_ambiguous_or_duplicate_connections() {
             metadata: legacy,
             wires: vec![wire.clone(), wire],
             extra_outputs: ExtraOutputs::new(),
+            dynamic_outputs: Default::default(),
         }),
         Err(PortGraphError::DuplicateWire(_))
     ));
