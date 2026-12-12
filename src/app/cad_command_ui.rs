@@ -327,6 +327,7 @@ impl CommandUi {
         // also compare the full graph snapshot, including non-evaluation edits.
         if !self.runner.is_revision_current(revision) {
             self.close_with(HistoryOutcome::Failure, "作品変更");
+            self.cancel();
             return Some(Err(
                 "作品が変更されました。コマンドを開始し直してください。".into(),
             ));
@@ -401,6 +402,10 @@ impl CommandUi {
                             )
                             .clicked()
                             && let Some(arg) = selected_arg
+                        if ui
+                            .add_enabled(selected.is_some(), egui::Button::new("現在の選択を指定"))
+                            .clicked()
+                            && let Some(id) = selected
                         {
                             action = Action::Submit(arg);
                         }
@@ -451,6 +456,7 @@ impl CommandUi {
                 } else {
                     if ui
                         .add_enabled(self.job.is_none(), egui::Button::new("プレビュー (Enter)"))
+                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー"))
                         .clicked()
                     {
                         action = Action::Preview;
@@ -524,6 +530,12 @@ impl CommandUi {
                     if let Some(reason) = reason {
                         ui.label(reason);
                     }
+                if let Some(last) = self.runner.last()
+                    && ui
+                        .button(format!("前回を再実行: {} (Enter)", last.label()))
+                        .clicked()
+                {
+                    action = Action::Repeat;
                 }
             }
             if let Some(message) = &self.message {
@@ -661,6 +673,7 @@ impl CommandUi {
                     self.clear_preview();
                     self.entry.clear();
                     self.focus_entry = true;
+                    self.focus_entry = false;
                     self.message =
                         Some("確定しました。Enter で前回のコマンドを開始できます。".into());
                     return Some(Ok(id));

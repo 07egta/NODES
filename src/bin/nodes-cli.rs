@@ -20,6 +20,9 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+#[path = "nodes_workflow/mod.rs"]
+mod workflow;
+
 const CLI_VERSION: u32 = 1;
 // The graph API independently enforces the same request limit.
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -46,6 +49,7 @@ Usage:
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
+  nodes-cli workflow WORKSPACE PLAN.json [--validate|--evaluate-only]
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
@@ -768,6 +772,9 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let command = arguments[0].to_str().unwrap_or("<invalid-command>");
+    if command == "workflow" {
+        return workflow::entry(&arguments[1..]);
+    }
     let (result, status) = match run(command, &arguments[1..]) {
         Ok(value) => (
             json!({
