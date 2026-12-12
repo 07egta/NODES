@@ -1,8 +1,8 @@
 use nodes::data_tree::{BranchMatch, match_branches};
 use nodes::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
+use nodes::multi_port::PortRef;
 use nodes::multi_port::graph::PortGraph;
 use nodes::multi_port::list_item::{layout, port_id, resize, solve_matched};
-use nodes::multi_port::PortRef;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -17,10 +17,7 @@ struct Fixture {
 
 fn number_tree(values: &[f64]) -> Tree {
     Tree {
-        branches: BTreeMap::from([(
-            vec![0],
-            values.iter().copied().map(Value::Number).collect(),
-        )]),
+        branches: BTreeMap::from([(vec![0], values.iter().copied().map(Value::Number).collect())]),
     }
 }
 
@@ -120,13 +117,18 @@ fn published_partition_example_numeric_analogue_and_sparse_paths() {
     let input = Tree {
         branches: BTreeMap::from([
             (vec![2], vec![Value::Number(1.), Value::Number(2.)]),
-            (vec![7, 3], (3..=7).map(|n| Value::Number(f64::from(n))).collect()),
-            (vec![9], (8..=10).map(|n| Value::Number(f64::from(n))).collect()),
+            (
+                vec![7, 3],
+                (3..=7).map(|n| Value::Number(f64::from(n))).collect(),
+            ),
+            (
+                vec![9],
+                (8..=10).map(|n| Value::Number(f64::from(n))).collect(),
+            ),
         ]),
     };
     let inputs = [input, number_tree(&[0.]), number_tree(&[0.])];
-    let results =
-        solve_matched(&graph, item, match_branches(&inputs).unwrap(), &|| false).unwrap();
+    let results = solve_matched(&graph, item, match_branches(&inputs).unwrap(), &|| false).unwrap();
     let expected = |values: [f64; 3]| Tree {
         branches: BTreeMap::from([
             (vec![2], vec![Value::Number(values[0])]),
@@ -176,10 +178,7 @@ fn generic_items_empty_branches_and_malformed_input() {
     assert_eq!(
         results[&endpoint(item, 1)],
         Ok(Tree {
-            branches: BTreeMap::from([
-                (vec![4, 2], vec![Value::Number(7.)]),
-                (vec![8], vec![]),
-            ]),
+            branches: BTreeMap::from([(vec![4, 2], vec![Value::Number(7.)]), (vec![8], vec![]),]),
         })
     );
     let bad_index = [Value::Number(f64::INFINITY)];

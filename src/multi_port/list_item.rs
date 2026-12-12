@@ -4,7 +4,7 @@
 //! native PortGraph owns declarations and wires; the evaluator owns scheduling,
 //! input matching, defaults, transforms, cancellation and publication.
 use super::graph::PortGraph;
-use super::{OutputPort, PortId, PortRef, PRIMARY_PORT};
+use super::{OutputPort, PRIMARY_PORT, PortId, PortRef};
 use crate::data_tree::{BranchMatch, validate_path};
 use crate::engine::cancelled;
 use crate::model::{DataType, MAX_ITEMS, MAX_TOTAL_WEIGHT, NodeId, NodeKind, Tree, Value};
@@ -126,7 +126,10 @@ fn extra_layout(before: usize, after: usize) -> Result<Vec<OutputPort>, String> 
 }
 
 fn check_node(graph: &PortGraph, node: NodeId) -> Result<(), String> {
-    let authored = graph.metadata().node(node).ok_or("List Item がありません。")?;
+    let authored = graph
+        .metadata()
+        .node(node)
+        .ok_or("List Item がありません。")?;
     if authored.kind != NodeKind::ListItem || authored.baked.is_some() {
         return Err("編集可能な List Item ノードを指定してください。".into());
     }
@@ -205,10 +208,7 @@ fn charge(
     if item {
         state.items = state.items.saturating_add(1);
     }
-    if state.items > MAX_ITEMS
-        || state.weight > MAX_TOTAL_WEIGHT / 2
-        || *total > MAX_TOTAL_WEIGHT
-    {
+    if state.items > MAX_ITEMS || state.weight > MAX_TOTAL_WEIGHT / 2 || *total > MAX_TOTAL_WEIGHT {
         return Err("List Item の出力容量が上限を超えました。".into());
     }
     Ok(())
