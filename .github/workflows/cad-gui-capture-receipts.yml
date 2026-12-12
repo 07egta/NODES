@@ -1,0 +1,40 @@
+name: CAD GUI capture receipts (synthetic only)
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/cad_gui_capture.py'
+      - 'docs/development/CAD_GUI_OPERATION_CAPTURE.md'
+      - '.github/workflows/cad-gui-capture-receipts.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  receipt-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact tested source
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) { throw "Checkout SHA mismatch" }
+          Write-Output "Tested SHA: $actual"
+      - name: Synthetic receipt contract tests (no GUI capture)
+        shell: pwsh
+        run: |
+          python --version
+          python scripts/cad_gui_capture.py self-test
+          if ($LASTEXITCODE -ne 0) { throw "Capture receipt self-test failed" }
