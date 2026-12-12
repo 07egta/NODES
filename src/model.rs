@@ -1056,6 +1056,8 @@ pub enum NodeKind {
     Exact3dmImport,
     // Trim by another B-rep's face while keeping several picked regions, appended.
     ExactTrimRegions,
+    // Sets: majority membership across three input sets (append-only serialized ID).
+    SetMajority,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
     // Typed input holders and bounded numeric selection (Params), appended.
@@ -1954,6 +1956,7 @@ impl NodeKind {
             Self::Weave,
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
+            Self::SetMajority,
             Self::ExactTrimByCurve,
             Self::ParamVector,
             Self::ParamSurface,

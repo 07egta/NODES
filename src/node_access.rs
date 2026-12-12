@@ -143,7 +143,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ListItem | CullPattern | CullIndex | ReplaceItems | InsertItems if index == 1 => List,
         ReplaceItems | InsertItems if index == 2 => List,
         MemberIndex if index == 1 => List,
-        SetWeave | SetReplaceMembers => List,
+        SetWeave | SetReplaceMembers | SetMajority => List,
         SetSortByKeys
         | SetStack
         | SetSymmetricDifference
