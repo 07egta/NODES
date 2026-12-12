@@ -115,6 +115,7 @@ pub mod surface_curvature;
 pub mod surface_development;
 pub mod surface_kernel;
 pub mod surface_nodes;
+pub mod surface_orientation_outputs;
 
 pub mod xpbd;
 
