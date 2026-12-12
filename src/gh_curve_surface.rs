@@ -966,7 +966,6 @@ fn closest_paths(pa: &[P], pb: &[P], stop: &dyn Fn() -> bool) -> R<(P, P, f64)> 
     Ok(best)
 }
 
-/// Where a path crosses the plane `coordinate[axis] = position`: (point, segment index).
 /// Points where two polylines come within `tol` of each other, as (point on `path`, segment
 /// index of `path`). Sorted along `path`; hits that merge into one crossing are kept once.
 fn curve_hits(path: &[P], other: &[P], tol: f64, stop: &dyn Fn() -> bool) -> R<Vec<(P, usize)>> {
@@ -997,6 +996,7 @@ fn curve_hits(path: &[P], other: &[P], tol: f64, stop: &dyn Fn() -> bool) -> R<V
     Ok(kept)
 }
 
+/// Where a path crosses the plane `coordinate[axis] = position`: (point, segment index).
 fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
     let mut out = Vec::new();
     for (k, w) in path.windows(2).enumerate() {
