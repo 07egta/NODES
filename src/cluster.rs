@@ -619,10 +619,23 @@ pub fn validate_graph(graph: &Graph) -> Result<(), String> {
         validate_def(def)?;
     }
     check_nodes(&graph.nodes, defs)?;
+    validate_cluster_wires(&graph.nodes, defs)?;
     let mut depths = BTreeMap::new();
     for def in defs {
         check_nodes(&def.graph.nodes, defs)?;
         def_depth_cached(defs, def.id, &mut Vec::new(), &mut depths)?;
+        validate_cluster_wires(&def.graph.nodes, defs)
+            .map_err(|e| format!("部品「{}」: {e}", def.name))?;
+        for port in &def.inputs {
+            for (id, key) in port.targets() {
+                let node = def
+                    .graph
+                    .node(id)
+                    .ok_or("公開する入力のノードが見つかりません。")?;
+                validate_cluster_slot(node, key, defs)
+                    .map_err(|e| format!("部品「{}」: {e}", def.name))?;
+            }
+        }
     }
     Ok(())
 }
@@ -689,6 +702,40 @@ fn validate_def(def: &ClusterDef) -> Result<(), String> {
     }
     Ok(())
 }
+// NodeKind::Cluster advertises eight static slots, but a concrete instance
+// only accepts the declared prefix of its referenced definition. Check both
+// ordinary wires and exposed targets; parameters may retain unused defaults
+// from legacy Node::new and are not treated as connections.
+fn validate_cluster_slot(node: &Node, key: &str, defs: &[ClusterDef]) -> Result<(), String> {
+    if node.kind != NodeKind::Cluster {
+        return Ok(());
+    }
+    let child = node
+        .cluster
+        .and_then(|id| find(defs, id))
+        .ok_or_else(|| format!("「{}」の部品の定義が見つかりません。", node.name))?;
+    if !CLUSTER_INPUTS
+        .iter()
+        .take(child.inputs.len())
+        .any(|slot| slot.key == key)
+    {
+        return Err(format!(
+            "「{}」の公開入力「{key}」は部品「{}」に存在しません。",
+            node.name, child.name
+        ));
+    }
+    Ok(())
+}
+
+fn validate_cluster_wires(nodes: &[Node], defs: &[ClusterDef]) -> Result<(), String> {
+    for node in nodes.iter().filter(|n| n.kind == NodeKind::Cluster) {
+        for key in node.inputs.keys() {
+            validate_cluster_slot(node, key, defs)?;
+        }
+    }
+    Ok(())
+}
+
 /// Nesting depth of a definition (1 for a flat one). Errors on cycles, missing definitions
 /// and anything deeper than `MAX_CLUSTER_DEPTH`.
 pub fn def_depth(defs: &[ClusterDef], id: u64, stack: &mut Vec<u64>) -> Result<usize, String> {
