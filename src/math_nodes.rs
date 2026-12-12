@@ -1031,14 +1031,15 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         }
         Lerp => {
             static SPEC: NodeSpec = NodeSpec {
-                label: "線形補間",
+                label: "数値補間",
                 category: "数値",
-                description: "A から B へ t で補間。範囲外は外挿。",
-                keywords: "lerp interpolate",
+                description: "A から B へ補間。方式0は範囲外を外挿する線形補間。方式1〜3はEase In / Out / In-Outでtを0〜1に固定。",
+                keywords: "lerp interpolate easing ease-in ease-out ease-in-out",
                 inputs: &[
                     n("a", "A", 0.0, -1e12, 1e12, 0.01),
                     n("b", "B", 1.0, -1e12, 1e12, 0.01),
                     n("t", "t", 0.0, -1e12, 1e12, 0.01),
+                    i("mode", "方式 (0:線形 1:In 2:Out 3:In-Out)", 0.0, 0.0, 3.0),
                 ],
                 output: DataType::Number,
             };
@@ -1048,9 +1049,16 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "滑らかな補間",
                 category: "数値",
-                description: "0〜1 で 3t² − 2t³。外側は端点に固定。",
-                keywords: "smoothstep ease",
-                inputs: &[n("t", "t", 0.0, -1e12, 1e12, 0.01)],
+                description: "x0〜x1をy0〜y1へ滑らかに補間。次数3/5/7を選択し、範囲外は対応する端点に固定。x0とx1は異なる値が必要。",
+                keywords: "smoothstep smootherstep smootheststep interpolation",
+                inputs: &[
+                    n("t", "入力 X", 0.0, -1e12, 1e12, 0.01),
+                    n("x0", "開始 X", 0.0, -1e12, 1e12, 0.01),
+                    n("x1", "終了 X", 1.0, -1e12, 1e12, 0.01),
+                    n("y0", "開始 Y", 0.0, -1e12, 1e12, 0.01),
+                    n("y1", "終了 Y", 1.0, -1e12, 1e12, 0.01),
+                    i("degree", "次数 (3/5/7)", 3.0, 3.0, 7.0),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -1059,7 +1067,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "3次ベジェ補間",
                 category: "数値",
-                description: "4つの数値制御点を de Casteljau 法で評価。",
+                description: "4つの数値制御点を de Casteljau 法で評価。tは0〜1に固定し、端点はP0/P3に一致。制御点が単調なら出力も単調。",
                 keywords: "bezier cubic interpolate",
                 inputs: &[
                     n("a", "P0", 0.0, -1e12, 1e12, 0.01),
@@ -1447,6 +1455,100 @@ impl Frame {
 /// The fixed-point product accumulator rounds once, including extrapolation.
 pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
     crate::number_interpolation::lerp(a, b, t)
+}
+
+/// Read an appended optional scalar input while retaining the old node contract.
+fn optional_number(a: &[&Value], index: usize, default: f64) -> Result<f64, String> {
+    match a.get(index) {
+        Some(value) => value.number(),
+        None => Ok(default),
+    }
+}
+
+/// Convert an input in a directed finite interval to [0, 1] without overflowing
+/// when the endpoints have opposite signs near f64::MAX.
+fn normalized_parameter(x: f64, x0: f64, x1: f64) -> Result<f64, String> {
+    if !x.is_finite() || !x0.is_finite() || !x1.is_finite() {
+        return Err("補間の入力と区間端点は有限値にしてください。".into());
+    }
+    if x0 == x1 {
+        return Err("開始 X と終了 X は異なる値にしてください。".into());
+    }
+    if x0 < x1 {
+        if x <= x0 {
+            return Ok(0.0);
+        }
+        if x >= x1 {
+            return Ok(1.0);
+        }
+    } else {
+        if x >= x0 {
+            return Ok(0.0);
+        }
+        if x <= x1 {
+            return Ok(1.0);
+        }
+    }
+
+    let scale = x0.abs().max(x1.abs());
+    let start = x0 / scale;
+    let end = x1 / scale;
+    let value = x / scale;
+    let t = (value - start) / (end - start);
+    if t.is_finite() {
+        Ok(t.clamp(0.0, 1.0))
+    } else {
+        Err("補間パラメータを有限値で表現できません。".into())
+    }
+}
+
+/// S3, S5 and S7 smoothstep polynomials. Mirroring the upper half avoids
+/// cancellation near one and makes both endpoints exact.
+fn smoothstep_unit(t: f64, degree: u32) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t == 0.0 {
+        return 0.0;
+    }
+    if t == 1.0 {
+        return 1.0;
+    }
+    let mirrored = t > 0.5;
+    let u = if mirrored { 1.0 - t } else { t };
+    let value = match degree {
+        3 => u * u * (3.0 - 2.0 * u),
+        5 => u * u * u * (u * (6.0 * u - 15.0) + 10.0),
+        7 => {
+            let u2 = u * u;
+            u2 * u2 * (35.0 + u * (-84.0 + u * (70.0 - 20.0 * u)))
+        }
+        _ => unreachable!("smoothstep degree is validated by the node"),
+    };
+    if mirrored { 1.0 - value } else { value }
+}
+
+/// Animation-style scalar progression. Linear mode deliberately keeps its
+/// unbounded parameter; easing modes are normalized and clamped.
+fn easing_parameter(t: f64, mode: f64) -> Result<f64, String> {
+    if !t.is_finite() {
+        return Err("補間パラメータは有限値にしてください。".into());
+    }
+    if !mode.is_finite() || mode.fract() != 0.0 {
+        return Err("補間方式は整数の0〜3を指定してください。".into());
+    }
+    match mode as i32 {
+        0 => Ok(t),
+        1 => {
+            let t = t.clamp(0.0, 1.0);
+            Ok(t * t)
+        }
+        2 => {
+            let t = t.clamp(0.0, 1.0);
+            let u = 1.0 - t;
+            Ok(1.0 - u * u)
+        }
+        3 => Ok(smoothstep_unit(t, 3)),
+        _ => Err("補間方式は0:線形、1:Ease In、2:Ease Out、3:Ease In-Outです。".into()),
+    }
 }
 
 fn cubic(t: f64, a: f64, b: f64) -> f64 {
@@ -2224,13 +2326,36 @@ pub fn run_item(
             }
             return point(scale(unit(v()?)?, amp));
         }
-        Lerp => lerp(x()?, y()?, num(a, 2)?),
+        Lerp => {
+            let mode = optional_number(a, 3, 0.0)?;
+            let t = easing_parameter(num(a, 2)?, mode)?;
+            lerp(x()?, y()?, t)
+        }
         SmoothStep => {
-            let t = x()?.clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
+            let input = x()?;
+            let x0 = optional_number(a, 1, 0.0)?;
+            let x1 = optional_number(a, 2, 1.0)?;
+            let y0 = optional_number(a, 3, 0.0)?;
+            let y1 = optional_number(a, 4, 1.0)?;
+            let degree = optional_number(a, 5, 3.0)?;
+            let degree = if degree == 3.0 {
+                3
+            } else if degree == 5.0 {
+                5
+            } else if degree == 7.0 {
+                7
+            } else {
+                return Err("Smoothstepの次数は3、5、7から選んでください。".into());
+            };
+            let t = normalized_parameter(input, x0, x1)?;
+            lerp(y0, y1, smoothstep_unit(t, degree))
         }
         BezierValue => {
-            let t = num(a, 4)?;
+            let raw_t = num(a, 4)?;
+            if !raw_t.is_finite() {
+                return Err("ベジェ補間パラメータは有限値にしてください。".into());
+            }
+            let t = raw_t.clamp(0.0, 1.0);
             let (p, q, r) = (
                 lerp(x()?, y()?, t),
                 lerp(y()?, num(a, 2)?, t),
