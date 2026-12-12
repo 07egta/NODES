@@ -313,6 +313,23 @@ pub fn configure(ctx: &egui::Context, mode: Mode) {
     apply_style(ctx);
 }
 
+/// The preference belongs to this egui context, not a global or a project.
+pub fn reduce_motion(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(egui::Id::new("reduce_motion")))
+        .unwrap_or(false)
+}
+
+pub fn set_reduce_motion(ctx: &egui::Context, enabled: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("reduce_motion"), enabled));
+    let mut style = (*ctx.style()).clone();
+    apply_motion_preference(ctx, &mut style);
+    ctx.set_style(style);
+}
+
+fn apply_motion_preference(ctx: &egui::Context, style: &mut egui::Style) {
+    style.animation_time = if reduce_motion(ctx) { 0.0 } else { 0.12 };
+}
+
 /// Re-applies colours and spacing for the current mode. Called again when the toggle changes.
 pub fn apply_style(ctx: &egui::Context) {
     if is_melt() {
@@ -367,6 +384,7 @@ pub fn apply_style(ctx: &egui::Context) {
     style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
     style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
     apply_shared_layout(&mut style);
+    apply_motion_preference(ctx, &mut style);
     ctx.set_style(style);
 }
 
@@ -427,6 +445,7 @@ fn apply_accessible_dark(ctx: &egui::Context) {
             FontId::proportional(SMALL_TEXT_SIZE + 1.0),
         );
     }
+    apply_motion_preference(ctx, &mut style);
     ctx.set_style(style);
 }
 
@@ -482,6 +501,7 @@ fn apply_melt(ctx: &egui::Context) {
     v.widgets.open.weak_bg_fill = MELT_HOVER;
     style.visuals = v;
     apply_shared_layout(&mut style);
+    apply_motion_preference(ctx, &mut style);
     ctx.set_style(style);
 }
 
@@ -657,6 +677,54 @@ mod tests {
         ] {
             assert!(contrast(text, surface) >= floor);
         }
+    }
+
+    #[test]
+    fn full_strength_port_markers_contrast_with_card_and_canvas() {
+        use nodes::model::DataType;
+
+        let kinds = [
+            DataType::Number,
+            DataType::Point,
+            DataType::Curve,
+            DataType::Surface,
+            DataType::Mesh,
+            DataType::Brep,
+            DataType::Geometry,
+            DataType::Solid,
+            DataType::DisplayGeometry,
+            DataType::Cage,
+            DataType::Any,
+            DataType::Gcode,
+        ];
+        for mode in Mode::ALL {
+            set_mode(mode);
+            for kind in kinds {
+                for background in [card_bg(), canvas_bg()] {
+                    assert!(
+                        contrast(port_color(kind), background) >= 3.0,
+                        "{mode:?} {kind:?}"
+                    );
+                }
+            }
+        }
+        set_mode(Mode::Melt);
+    }
+
+    #[test]
+    fn reduce_motion_is_context_local_and_survives_every_theme() {
+        let ctx = egui::Context::default();
+        let other = egui::Context::default();
+        set_reduce_motion(&ctx, true);
+        assert!(!reduce_motion(&other));
+        for mode in Mode::ALL {
+            set_mode(mode);
+            apply_style(&ctx);
+            assert_eq!(ctx.style().animation_time, 0.0);
+        }
+        set_reduce_motion(&ctx, false);
+        assert_eq!(ctx.style().animation_time, 0.12);
+        set_mode(Mode::Melt);
     }
 
     #[test]

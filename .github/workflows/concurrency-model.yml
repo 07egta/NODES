@@ -1,0 +1,39 @@
+name: Bounded concurrency model
+on:
+  pull_request:
+    paths:
+      - 'scripts/check_concurrency_model.py'
+      - 'tests/concurrency_revision_regressions.rs'
+      - '.github/workflows/concurrency-model.yml'
+      - 'src/latest_channel.rs'
+      - 'src/engine.rs'
+      - 'src/app.rs'
+      - 'src/multi_port.rs'
+      - 'src/engine/**'
+      - 'src/viewport/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  model:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and explore bounded states
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python --version
+          python scripts/check_concurrency_model.py
