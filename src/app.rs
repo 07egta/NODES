@@ -38,15 +38,15 @@ use std::time::{Duration, Instant};
 
 mod cad_command_ui;
 mod cold_open;
-mod node_name_edit;
 mod keyboard_bindings;
+mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
-mod work_plane_ui;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
+mod work_plane_ui;
 
 #[cfg(test)]
 mod save_filesystem_boundary_tests;
