@@ -42,6 +42,22 @@ impl Assembly {
                 return Err("IGES import cancelled".into());
             }
             let de = t.de(seq as i64)?;
+            // A support surface is linked through a typed parameter. A spline degree,
+            // coordinate, or other integer equal to a directory number is not a pointer.
+            let surface_field = match de.typ {
+                140 => Some(5),
+                141 => Some(3),
+                142 | 143 => Some(2),
+                144 | 510 => Some(1),
+                _ => None,
+            };
+            let surface_id = surface_field.and_then(|field| t.f.params.get(&seq)?.get(field)).and_then(|value| int(value));
+            if let Some(id) = surface_id.and_then(|id| usize::try_from(id).ok())
+                && id != seq
+                && t.f.des.get(&id).is_some_and(|surface| surface.typ == 128)
+            {
+                out.surface_references.insert(id);
+            }
             if de.typ == 308 || (de.typ == 402 && matches!(de.form, 1 | 7 | 14 | 15)) {
                 if out.groups.len() >= MAX_GROUPS {
                     return Err("too many IGES assembly definitions".into());
@@ -84,27 +100,6 @@ impl Assembly {
                 }
                 out.instances.insert(seq, Instance { definition, transform });
                 out.referenced.insert(definition);
-            }
-        }
-        // Index geometry references once instead of rescanning all parameters for each patch.
-        for (&seq, params) in &t.f.params {
-            if watch.as_ref().is_some_and(|w| w.cancelled()) {
-                return Err("IGES import cancelled".into());
-            }
-            if t.f.des.get(&seq).is_some_and(|d| matches!(d.typ, 308 | 402 | 406 | 408)) {
-                continue;
-            }
-            for p in params.iter().skip(1) {
-                let p = p.trim();
-                if p.starts_with('0') {
-                    continue;
-                }
-                if let Ok(id) = p.parse::<usize>()
-                    && id != seq
-                    && t.f.des.get(&id).is_some_and(|d| d.typ == 128)
-                {
-                    out.surface_references.insert(id);
-                }
             }
         }
         let mut depths = HashMap::with_capacity(out.groups.len());
