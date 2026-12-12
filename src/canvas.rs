@@ -75,6 +75,8 @@ pub struct GraphCanvas {
     keyboard_zoom_start_focus_free: bool,
     space_pan_blocked_until_release: bool,
     keyboard_coordinate_focus: Option<Id>,
+    /// Reused frame-local scratch; indexed by graph order, not serialized IDs.
+    output_fanout: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -106,6 +108,12 @@ impl NodeIndices {
 
     fn get(&self, id: NodeId) -> Option<usize> {
         self.by_id.get(&id).copied()
+    }
+
+    fn count_source(&self, counts: &mut [usize], source: NodeId) -> Option<usize> {
+        let index = self.get(source)?;
+        counts[index] += 1;
+        Some(index)
     }
 }
 
@@ -1475,8 +1483,11 @@ impl GraphCanvas {
         let mut to_disconnect = None;
         let mut to_disconnect_wire: Option<(NodeId, String)> = None;
         let mut to_disconnect_all = None;
-        // Count every connection, including hidden and off-screen wires.
-        let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
+        // Count all connections, including hidden/off-screen wires, in graph order.
+        // A dense index avoids a second hash lookup and allocation per source.
+        let mut output_fanout = std::mem::take(&mut self.output_fanout);
+        output_fanout.clear();
+        output_fanout.resize(p.graph.nodes.len(), 0);
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
@@ -1488,9 +1499,9 @@ impl GraphCanvas {
         let mut wire_probe: Option<WireProbe<'_>> = None;
         for n in &p.graph.nodes {
             for (key, from) in &n.inputs {
-                *output_fanout.entry(*from).or_default() += 1;
+                let source_index = self.node_indices.count_source(&mut output_fanout, *from);
                 if let (Some(source_index), Some(index)) = (
-                    self.node_indices.get(*from),
+                    source_index,
                     n.kind.spec().inputs.iter().position(|s| s.key == key),
                 ) {
                     let src = &p.graph.nodes[source_index];
@@ -2267,7 +2278,7 @@ impl GraphCanvas {
                 }
             }
             let op = output_pos(n, rect, p.pan, p.zoom);
-            let fanout = output_fanout.get(&n.id).copied().unwrap_or(0);
+            let fanout = output_fanout[*node_index];
             let out_col = if error.is_some() {
                 theme::error()
             } else {
@@ -2676,6 +2687,7 @@ impl GraphCanvas {
         if !seen_keyboard_popup {
             self.close_coordinate_keyboard_popup(ui.ctx());
         }
+        self.output_fanout = output_fanout;
         out
     }
 
@@ -3573,6 +3585,46 @@ mod layout_tests;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+#[path = "canvas_frame_budget_tests.rs"]
+mod frame_budget_tests;
+
+#[cfg(test)]
+#[test]
+fn frame_budget_dense_fanout_matches_sparse_id_reference() {
+    let mut graph = Graph::default();
+    let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let b = graph.add(NodeKind::Add, [50_000., 0.]).unwrap();
+    graph.connect(a, b, "a").unwrap();
+    graph.connect(a, b, "b").unwrap();
+    let mut ids = NodeIndices::default();
+    // Reorder and use large sparse IDs; scratch size still follows node count.
+    let sparse = |id: NodeId| id * 100_000 + 17;
+    for node in &mut graph.nodes {
+        node.id = sparse(node.id);
+        for source in node.inputs.values_mut() {
+            *source = sparse(*source);
+        }
+    }
+    for _ in 0..2 {
+        graph.nodes.reverse();
+        ids.update(&graph.nodes);
+        let mut dense = vec![0; graph.nodes.len()];
+        let mut reference = HashMap::<NodeId, usize>::new();
+        for node in &graph.nodes {
+            for source in node.inputs.values() {
+                ids.count_source(&mut dense, *source).unwrap();
+                *reference.entry(*source).or_default() += 1;
+            }
+        }
+        assert!(ids.count_source(&mut dense, u64::MAX).is_none());
+        for (i, node) in graph.nodes.iter().enumerate() {
+            assert_eq!(dense[i], reference.get(&node.id).copied().unwrap_or(0));
+        }
+        assert_eq!(dense[ids.get(sparse(a)).unwrap()], 2);
+    }
+}
 
 #[cfg(test)]
 mod keyboard_zoom_tests {
