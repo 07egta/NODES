@@ -188,7 +188,7 @@ pub fn error_badge(
             center + egui::vec2(0., -r * 0.35),
             center + egui::vec2(0., r * 0.08),
         ],
-        Stroke::new(1.2, bg),
+        Stroke::new(1.2_f32, bg),
     );
     painter.circle_filled(center + egui::vec2(0., r * 0.42), 0.8, bg);
     let mut hit = Rect::from_center_size(center, egui::vec2(2. * r + 4., 2. * r + 4.));
