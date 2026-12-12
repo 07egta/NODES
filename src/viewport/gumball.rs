@@ -1240,11 +1240,7 @@ mod tests {
 
         #[test]
         fn signed_xyz_drag_preview_matches_committed_evaluation() {
-            for (axis, constraint) in [
-                (0, Constraint::X),
-                (1, Constraint::Y),
-                (2, Constraint::Z),
-            ] {
+            for (axis, constraint) in [(0, Constraint::X), (1, Constraint::Y), (2, Constraint::Z)] {
                 for sign in [-1.0_f32, 1.0] {
                     let mut f = GestureFixture::new();
                     f.view.gumball.constraint = constraint;
