@@ -240,6 +240,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurvePlaneIntersect => node_spec!(
             "曲線と平面の交点",
             "曲線",
+            "軸に垂直な平面との交点・接点を点列に沿った順で返します。重なる区間は出入りの端だけ、全体が平面上なら空です。曲線は点列近似です。",
             "軸に垂直な平面（X・Y・Z = 位置）との交点・接点を、点列に沿った順で返します。平面と重なる区間は出入りの端だけ返し、全体が重なる場合は点を返しません。",
             "curve plane intersection crossing 交点 平面",
             Point,
@@ -967,6 +968,95 @@ fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
     out
 }
 
+/// Only CurvePlaneIntersect uses this path. The shared dense_path's fixed
+/// 1e-9 vertex thinning is not a plane contact tolerance: it can erase real
+/// crossings and turn a near miss into a different path.
+fn plane_contact_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<(Vec<P>, bool)> {
+    cancelled(stop)?;
+    let curved = c
+        .geometry
+        .as_ref()
+        .filter(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1));
+    let (mut path, closed) = if let Some(gm) = curved {
+        (gm.preview(DENSE, stop)?, gm.closed()?)
+    } else {
+        let repeated_seam = c.closed && c.points.first() == c.points.last();
+        if c.points.len() > MAX_POINTS * 2 + usize::from(repeated_seam) {
+            return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
+        }
+        (c.points.clone(), c.closed)
+    };
+    // Reject malformed vertices before removing duplicates. Distinct coordinates
+    // (even below 1e-9) must survive; exact consecutive copies are one visit.
+    if path.iter().any(|p| !finite_point(*p)) {
+        return Err("曲線の座標が大きすぎます。".into());
+    }
+    path.dedup();
+    if closed && path.len() > 1 && path.first() == path.last() {
+        path.pop();
+    }
+    if path.len() < 2 {
+        return Err("曲線の長さがほぼ 0 です。".into());
+    }
+    Ok((path, closed))
+}
+
+/// An interior crossing has strictly opposite sides. Interpolate from the
+/// nearer endpoint (ties use the lower axis coordinate) for reversal stability.
+/// The existing finite-point bound keeps the distance sum finite.
+fn plane_contact_crossing(mut a: P, mut b: P, axis: usize, position: f64) -> P {
+    let mut da = (a[axis] - position).abs();
+    let mut db = (b[axis] - position).abs();
+    if da > db || (da == db && a[axis] > b[axis]) {
+        std::mem::swap(&mut a, &mut b);
+        std::mem::swap(&mut da, &mut db);
+    }
+    let t = da / (da + db);
+    let mut hit = std::array::from_fn(|i| (b[i] - a[i]).mul_add(t, a[i]));
+    hit[axis] = position;
+    hit
+}
+
+/// Ordered point events on the sampled path, not continuous-curve root
+/// isolation. A vertex on the plane is reported once if it borders a nonzero
+/// side. Entirely coplanar paths yield no isolated/boundary events. Non-adjacent
+/// visits to the same spatial point are separate events.
+fn plane_contact_points(
+    c: &Curve,
+    axis: usize,
+    position: f64,
+    stop: &dyn Fn() -> bool,
+) -> R<Vec<Value>> {
+    let (path, closed) = plane_contact_path(c, stop)?;
+    let mut out = Vec::new();
+    for (k, &a) in path.iter().enumerate() {
+        cancelled(stop)?;
+        let next = if k + 1 < path.len() {
+            path.get(k + 1)
+        } else if closed {
+            path.first()
+        } else {
+            None
+        };
+        if a[axis] == position {
+            let prev = if k > 0 {
+                path.get(k - 1)
+            } else if closed {
+                path.last()
+            } else {
+                None
+            };
+            if prev.into_iter().chain(next).any(|p| p[axis] != position) {
+                out.push(point_value(a)?);
+            }
+        } else if let Some(&b) = next
+            && ((a[axis] < position && b[axis] > position)
+                || (a[axis] > position && b[axis] < position))
+        {
+            out.push(point_value(plane_contact_crossing(a, b, axis, position))?);
+        }
+    }
+    Ok(out)
 /// Discrete contacts along a sampled path. Crossing a segment interior or visiting
 /// an on-plane vertex are distinct cases; the latter must not depend on which
 /// half-space the neighboring segments occupy.
@@ -1804,6 +1894,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         }
         K::CurvePlaneIntersect => {
             let axis = axis_of(a, 1)?;
+            plane_contact_points(curve_at(a, 0)?, axis, num(a, 2)?, stop)
             let c = curve_at(a, 0)?;
             let path = dense_path(c, stop)?;
             plane_contact_points(&path, c.closed, axis, num(a, 2)?)
