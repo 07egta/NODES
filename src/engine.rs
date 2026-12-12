@@ -291,11 +291,12 @@ pub struct Evaluator {
     cache_evictions: usize,
     revision: u64,
     cluster_keys: crate::cluster::CacheKeys,
-    /// Thread cap override (`None`: all available cores, up to `MAX_THREADS`).
+    /// Requested cap (None: reserve CPU capacity for the foreground).
     max_threads: Option<usize>,
 }
 impl Evaluator {
-    /// Limits the worker threads used for one graph level (1 = fully sequential).
+    /// Upper bound on worker threads (1 = sequential); CPU availability and
+    /// the shared worker budget may lower the effective cap.
     pub fn set_max_threads(&mut self, threads: usize) {
         self.max_threads = Some(threads);
     }
@@ -479,13 +480,14 @@ impl Evaluator {
             }
         }
         self.cluster_keys.begin(graph);
-        let threads = if graph.nodes.len() > 1 {
-            self.max_threads
-                .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
-                .clamp(1, MAX_THREADS)
-        } else {
-            1
-        };
+        let worker_limit = scheduler::worker_limit(
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+            MAX_THREADS,
+        );
+        let threads = self
+            .max_threads
+            .unwrap_or(worker_limit)
+            .clamp(1, worker_limit);
         let mut revisions = BTreeMap::new();
         let mut retained = 0usize;
         'levels: for level in levels(&order, &hidden) {
@@ -554,7 +556,7 @@ impl Evaluator {
                 // The existing batch limit bounds unpublished output memory.
                 let mut results: [Option<Computed>; MAX_LEVEL_BATCH_NODES] =
                     std::array::from_fn(|_| None);
-                scheduler::with_pool(threads, misses.len(), |pool| {
+                scheduler::with_pool(threads, misses.len(), worker_limit, |pool| {
                     let work = |k: usize, cell: &mut Option<Computed>| {
                         if !stop() {
                             let i = misses[k];
