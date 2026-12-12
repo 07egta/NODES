@@ -5,12 +5,74 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::gcode::{self, GcodeReport, GcodeSettings, Preset};
 use nodes::model::Tree;
+use nodes::printer_presets::{self as table, PrinterSpec};
+
+/// Most matches shown at once in the picker. Narrow the search for more.
+const PICKER_LIMIT: usize = 60;
 
 #[derive(Default)]
 pub struct GcodeDialog {
     open: bool,
     settings: GcodeSettings,
     estimate: Option<Result<GcodeReport, String>>,
+    printer_query: String,
+}
+
+/// Select a machine from the table: its bed, its temperature and speed limits.
+fn apply_printer(settings: &mut GcodeSettings, spec: &'static PrinterSpec) {
+    settings.printer = spec;
+    settings.preset = Preset::for_spec(spec);
+    settings.bed_mm = spec.bed_mm;
+    if spec.nozzle_c_max > 0.0 {
+        settings.nozzle_c = settings.nozzle_c.min(spec.nozzle_c_max);
+    }
+    settings.bed_c = settings.bed_c.min(spec.bed_c_max);
+    if spec.max_speed_mm_s > 0.0 {
+        settings.speed_mm_s = settings.speed_mm_s.min(spec.max_speed_mm_s);
+        settings.travel_mm_s = settings.travel_mm_s.min(spec.max_speed_mm_s);
+    }
+}
+
+/// Searchable machine list, grouped by brand. Shows bed size and origin for each match.
+fn printer_picker(ui: &mut egui::Ui, settings: &mut GcodeSettings, query: &mut String) {
+    ui.add(
+        egui::TextEdit::singleline(query)
+            .hint_text("メーカー名・機種名で検索（例: bambu a1）")
+            .desired_width(280.0),
+    );
+    let hits: Vec<usize> = table::search(query)
+        .into_iter()
+        .filter(|&i| !table::PRINTERS[i].clay)
+        .take(PICKER_LIMIT)
+        .collect();
+    egui::ScrollArea::vertical()
+        .id_salt("gcode_printer_list")
+        .max_height(220.0)
+        .show(ui, |ui| {
+            if hits.is_empty() {
+                ui.label(theme::small("一致する機種がありません。"));
+            }
+            let mut last_brand = "";
+            for index in hits {
+                let Some(spec) = table::PRINTERS.get(index) else {
+                    continue;
+                };
+                if spec.brand != last_brand {
+                    ui.label(RichText::new(spec.brand).strong());
+                    last_brand = spec.brand;
+                }
+                let [bx, by, bz] = spec.bed_mm;
+                let origin = match spec.origin {
+                    table::Origin::Corner => "原点: 角",
+                    table::Origin::Center => "原点: 中心",
+                };
+                let selected = settings.printer.id == spec.id;
+                let label = format!("{}  （{bx:.0}×{by:.0}×{bz:.0} mm・{origin}）", spec.name_ja);
+                if ui.selectable_label(selected, label).clicked() {
+                    apply_printer(settings, spec);
+                }
+            }
+        });
 }
 
 impl GcodeDialog {
@@ -60,23 +122,13 @@ impl GcodeDialog {
                     .spacing([16.0, 8.0])
                     .show(ui, |ui| {
                         ui.label("機種");
-                        egui::ComboBox::from_id_salt("gcode_preset")
-                            .selected_text(format!("選択中: {}", self.settings.preset.label()))
-                            .show_ui(ui, |ui| {
-                                for preset in Preset::ALL {
-                                    let label = if self.settings.preset == preset {
-                                        format!("選択中: {}", preset.label())
-                                    } else {
-                                        preset.label().to_owned()
-                                    };
-                                    if ui
-                                        .selectable_value(&mut self.settings.preset, preset, label)
-                                        .clicked()
-                                    {
-                                        self.settings.bed_mm = preset.bed_mm();
-                                    }
-                                }
-                            });
+                        ui.vertical(|ui| {
+                            ui.label(theme::small(format!(
+                                "選択中: {}",
+                                self.settings.printer.name_ja
+                            )));
+                            printer_picker(ui, &mut self.settings, &mut self.printer_query);
+                        });
                         ui.end_row();
 
                         ui.label("ベッドの大きさ (mm)");

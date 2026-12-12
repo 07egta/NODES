@@ -1207,9 +1207,9 @@ pub fn run_item(
             Ok(numbers([w, n as f64]))
         }
         MeshBedFit => {
-            let preset = crate::gcode_job::Preset::from_index(num(a, 1)? as i64)
-                .ok_or("機種は 0〜4 で指定してください。")?;
-            let mut bed = preset.bed();
+            let spec = crate::printer_presets::by_index(num(a, 1)? as i64)
+                .ok_or("機種の番号が表にありません。")?;
+            let mut bed = spec.bed_mm;
             for (axis, slot) in bed.iter_mut().enumerate() {
                 let v = num(a, 2 + axis)?;
                 if v > 0. {
