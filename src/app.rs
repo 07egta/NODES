@@ -439,6 +439,17 @@ impl NodesApp {
         open_file: Option<PathBuf>,
         screenshot: Option<PathBuf>,
     ) -> Self {
+        Self::new_with_recovery_path(cc, open_file, screenshot, recovery_path())
+    }
+
+    /// `recovery_legacy` is injectable so tests can enumerate a temporary
+    /// recovery directory instead of the user's application-data folder.
+    fn new_with_recovery_path(
+        cc: &eframe::CreationContext<'_>,
+        open_file: Option<PathBuf>,
+        screenshot: Option<PathBuf>,
+        recovery_legacy: Option<PathBuf>,
+    ) -> Self {
         // One read of the settings file for everything the constructor needs.
         let settings = ui_polish::SettingsSnapshot::load();
         let theme_mode = ui_polish::load_theme_from(&settings);
@@ -478,8 +489,12 @@ impl NodesApp {
         {
             canvas.select_only(n.id);
         }
-        let recovery = if file_path.is_none() && screenshot.is_none() {
-            match recovery_path()
+        // Offer recovery after every interactive launch, including one that
+        // opened a project file. The dialog is explicit: the opened document
+        // stays in place until the user chooses a snapshot, and the original
+        // file is never modified by recovery.
+        let recovery = if screenshot.is_none() {
+            match recovery_legacy
                 .map(|path| persistence::list_recovery_paths(&path))
                 .transpose()
             {
@@ -2476,12 +2491,29 @@ impl NodesApp {
                             - 150.)
                             .clamp(0., 170.);
                         if name_width >= 80. {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.project.name)
-                                    .desired_width(name_width)
-                                    .frame(false),
-                            )
-                            .on_hover_text("作品名を編集");
+                            // Edit a draft and accept it only when the exact
+                            // byte limit enforced by Project::validate holds.
+                            // The sentinel character lets an oversized paste be
+                            // rejected instead of silently truncated.
+                            let mut draft = self.project.name.clone();
+                            let edit = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut draft)
+                                        .desired_width(name_width)
+                                        .frame(false)
+                                        .char_limit(persistence::MAX_PROJECT_NAME_BYTES + 1),
+                                )
+                                .on_hover_text("作品名を編集（1024バイトまで）");
+                            if edit.changed() {
+                                if persistence::valid_project_name(&draft) {
+                                    self.project.name = draft;
+                                } else {
+                                    self.notify(
+                                        "作品名は1024バイトまでです。変更前の名前を保持しました。",
+                                        true,
+                                    );
+                                }
+                            }
                             if self.dirty {
                                 ui.label(theme::small("未保存"));
                             }
@@ -4573,6 +4605,7 @@ impl NodesApp {
             ui.set_width(480.);
             ui.heading("前回の作業が残っています");
             ui.label("復旧ファイルを選んでください（新しい順）。");
+            ui.label("選ぶまで、いま開いている作品はそのまま表示します。");
             ui.label("元のファイルは変更せず、別の作品として開きます。");
             ui.add_space(12.);
             egui::ScrollArea::vertical()
@@ -4704,7 +4737,18 @@ impl NodesApp {
         if !self.dirty || self.last_autosave.elapsed() < RECOVERY_INTERVAL {
             return;
         }
-        if let Err(error) = self.write_recovery_snapshot() {
+        let result = (|| {
+            if self.recovery_slot.is_none() {
+                let legacy_path =
+                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+                self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
+            }
+            self.recovery_slot
+                .as_mut()
+                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
+                .save_rotating(&self.project)
+        })();
+        if let Err(error) = result {
             self.notify(
                 format!("自動保存に失敗しました。手動で保存してください: {error}"),
                 true,
@@ -6995,6 +7039,193 @@ mod save_shortcut_ui_tests {
             !app.palette_open,
             "a text field must keep the old Ctrl+K behavior"
         );
+    }
+}
+
+#[cfg(test)]
+mod startup_recovery_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(label: &str) -> Scratch {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        root
+    }
+
+    #[test]
+    fn opening_a_project_file_still_offers_recovery_without_replacing_it() {
+        let root = scratch("startup-recovery");
+        let project_path = root.0.join("開いた作品.morph");
+        let opened = Project::new("開いた作品", Graph::default());
+        persistence::save(&project_path, &opened).unwrap();
+        let original = std::fs::read(&project_path).unwrap();
+
+        let legacy = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let unsaved = Project::new("未保存の作業", Graph::default());
+        slot.save(&unsaved).unwrap();
+        let snapshot = slot.path().to_path_buf();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let app =
+            NodesApp::new_with_recovery_path(&cc, Some(project_path.clone()), None, Some(legacy));
+
+        // The requested file is the open document; recovery is only offered.
+        assert_eq!(app.file_path.as_ref(), Some(&project_path));
+        assert_eq!(app.project, opened);
+        assert_eq!(app.recovery, vec![snapshot.clone()]);
+        assert_eq!(std::fs::read(&project_path).unwrap(), original);
+        assert_eq!(persistence::load(&snapshot).unwrap(), unsaved);
+    }
+
+    #[test]
+    fn screenshot_launch_keeps_recovery_out_of_the_way() {
+        let root = scratch("screenshot-recovery");
+        let project_path = root.0.join("撮影.morph");
+        persistence::save(&project_path, &Project::new("撮影", Graph::default())).unwrap();
+        let legacy = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        slot.save(&Project::new("未保存", Graph::default()))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let app = NodesApp::new_with_recovery_path(
+            &cc,
+            Some(project_path),
+            Some(root.0.join("unused.png")),
+            Some(legacy),
+        );
+        assert!(app.recovery.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod project_name_limit_ui_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn overlong_japanese_name_is_rejected_and_the_previous_name_can_still_save() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-project-name-{}-{nonce}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("name.morph");
+        const ORIGINAL: &str = "保存できる名前";
+        persistence::save(&path, &Project::new(ORIGINAL, Graph::default())).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        app.last_autosave = std::time::Instant::now();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 850.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut frame),
+            )
+        };
+        fn find_title(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(label) if label.galley.text() == text => {
+                    Some(label.pos + label.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_title(s, text)),
+                _ => None,
+            }
+        }
+        let title = run(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| find_title(&shape.shape, ORIGINAL))
+            .expect("the workspace title TextEdit must be visible");
+        run(&mut app, vec![egui::Event::PointerMoved(title)]);
+        for pressed in [true, false] {
+            run(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: title,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                    pressed,
+                }],
+            );
+        }
+        assert!(ctx.wants_keyboard_input());
+        let select_all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: Some(egui::Key::A),
+            modifiers: egui::Modifiers::COMMAND,
+            pressed: true,
+            repeat: false,
+        };
+
+        let overlong = "あ".repeat(400);
+        assert!(overlong.len() > persistence::MAX_PROJECT_NAME_BYTES);
+        run(
+            &mut app,
+            vec![select_all.clone(), egui::Event::Paste(overlong)],
+        );
+        assert_eq!(app.project.name, ORIGINAL);
+        assert!(!app.dirty);
+        let (message, error, _) = app.toast.as_ref().expect("name rejection notification");
+        assert!(*error);
+        assert!(message.contains("1024"), "{message}");
+
+        // 341 Japanese characters are 1023 bytes and must be accepted.
+        let valid = "あ".repeat(persistence::MAX_PROJECT_NAME_BYTES / 3);
+        run(
+            &mut app,
+            vec![select_all, egui::Event::Paste(valid.clone())],
+        );
+        assert_eq!(app.project.name, valid);
+        assert!(app.dirty);
+
+        run(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::S,
+                physical_key: Some(egui::Key::S),
+                modifiers: egui::Modifiers::COMMAND,
+                pressed: true,
+                repeat: false,
+            }],
+        );
+        assert!(!app.dirty);
+        assert_eq!(persistence::load(&path).unwrap().name, valid);
     }
 }
 
