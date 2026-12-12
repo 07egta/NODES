@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use mt::{BoundedCurve, BoundedSurface, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
+use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
 use solidcraft_geom::{Grid, Vec3};
 use truck_modeling as mt;
 
