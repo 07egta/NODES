@@ -801,6 +801,14 @@ pub(crate) fn evaluate_node(
         cancelled(cancel)?;
         return Ok(Tree::default());
     }
+    if node.kind == NodeKind::SetDispatch
+        && inputs.iter().take(2).all(|tree| tree.branches.is_empty())
+    {
+        // Neither data input has a branch. The legacy side setting is not
+        // a data source and must not synthesize an empty root in either lane.
+        cancelled(cancel)?;
+        return Ok(Tree::default());
+    }
     if crate::optimization_nodes::is_kind(node.kind) {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
