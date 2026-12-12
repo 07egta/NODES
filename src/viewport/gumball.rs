@@ -1237,7 +1237,11 @@ mod tests {
                 let other = graph.add(NodeKind::Output, [250., 200.]).unwrap();
                 let original_point = [1., -2., 3.];
                 for (key, value) in ["x", "y", "z"].into_iter().zip(original_point) {
-                    graph.node_mut(source).unwrap().params.insert(key.into(), value);
+                    graph
+                        .node_mut(source)
+                        .unwrap()
+                        .params
+                        .insert(key.into(), value);
                 }
                 graph.connect(source, out, "geometry").unwrap();
                 graph.connect(source, other, "geometry").unwrap();
@@ -1248,7 +1252,14 @@ mod tests {
                     constraint,
                     ..Default::default()
                 };
-                g.sync(Some((Key { id: out, revision: 1 }, &graph, &tree)));
+                g.sync(Some((
+                    Key {
+                        id: out,
+                        revision: 1,
+                    },
+                    &graph,
+                    &tree,
+                )));
                 // Inactive coordinates must not leak into the result.
                 g.amount = [99.; 3];
                 g.amount[axis] = distance;
@@ -1286,7 +1297,11 @@ mod tests {
                 let mut f = GestureFixture::new();
                 let source = f.graph.nodes[0].id;
                 for key in ["x", "y", "z"] {
-                    f.graph.node_mut(source).unwrap().params.insert(key.into(), 0.);
+                    f.graph
+                        .node_mut(source)
+                        .unwrap()
+                        .params
+                        .insert(key.into(), 0.);
                 }
                 f.view.gumball.constraint = constraint;
                 f.frame(vec![]);
@@ -1338,7 +1353,15 @@ mod tests {
         }]);
         f.button(end, false);
         assert_eq!(f.view.gumball.amount, [0.; 3]);
-        assert!(f.view.gumball.operation().unwrap().plan().unwrap().is_empty());
+        assert!(
+            f.view
+                .gumball
+                .operation()
+                .unwrap()
+                .plan()
+                .unwrap()
+                .is_empty()
+        );
         assert!(f.view.gumball.take_commit().is_none());
         assert_eq!(f.graph, before);
         assert!(!f.view.gumball.capture);
@@ -1371,8 +1394,23 @@ mod tests {
         assert_eq!(f.graph, before);
         assert!(!f.view.gumball.capture);
         let tree = Tree::single(Value::Point([0.; 3]));
-        f.view.gumball.sync(Some((Key { id: other, revision: 2 }, &f.graph, &tree)));
-        assert!(f.view.gumball.operation().unwrap().plan().unwrap().is_empty());
+        f.view.gumball.sync(Some((
+            Key {
+                id: other,
+                revision: 2,
+            },
+            &f.graph,
+            &tree,
+        )));
+        assert!(
+            f.view
+                .gumball
+                .operation()
+                .unwrap()
+                .plan()
+                .unwrap()
+                .is_empty()
+        );
         assert!(f.view.gumball.take_commit().is_none());
 
         f.view.gumball.amount = [8., 0., 0.];
