@@ -30,10 +30,7 @@ fn reference_fixture_checks_membership_order_and_duplicate_suppression() {
         evaluate(K::SetUnion, &a, &b),
         numbers(&[4.0, 1.0, 2.0, 8.0, 5.0, 6.0])
     );
-    assert_eq!(
-        evaluate(K::SetIntersection, &a, &b),
-        numbers(&[1.0, 2.0])
-    );
+    assert_eq!(evaluate(K::SetIntersection, &a, &b), numbers(&[1.0, 2.0]));
     assert_eq!(evaluate(K::SetDifference, &a, &b), numbers(&[4.0, 8.0]));
     assert_eq!(
         evaluate(K::SetSymmetricDifference, &a, &b),
@@ -84,7 +81,10 @@ fn exact_numeric_equality_has_no_tolerance_and_normalizes_signed_zero() {
     let contained = [Value::Number(next_after_one), Value::Number(0.0)];
     let not_contained = [Value::Number(next_after_one), Value::Number(2.0)];
     assert_eq!(evaluate(K::SetIsSubset, &a, &contained), numbers(&[1.0]));
-    assert_eq!(evaluate(K::SetIsSubset, &a, &not_contained), numbers(&[0.0]));
+    assert_eq!(
+        evaluate(K::SetIsSubset, &a, &not_contained),
+        numbers(&[0.0])
+    );
 }
 
 #[test]
