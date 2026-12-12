@@ -949,6 +949,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                     }
                     let closed = g.closed()?;
                     let mut out = Vec::with_capacity(count + 1);
+                    let mut cursor = tab.cursor(&g);
                     for i in 0..=count {
                         cancelled(cancel)?;
                         if closed && i == count {
@@ -961,7 +962,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                         } else {
                             (v * i as f64).min(len)
                         };
-                        out.push(Value::Point(g.point(tab.parameter(&g, s, cancel)?)?));
+                        out.push(Value::Point(g.point(cursor.parameter(s, cancel)?)?));
                     }
                     return Ok(out);
                 }
