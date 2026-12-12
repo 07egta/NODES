@@ -1913,6 +1913,7 @@ dependencies = [
  "cadmpeg-codec-rhino",
  "cadmpeg-core",
  "cadmpeg-ir",
+ "clipper2-rust",
  "eframe",
  "image",
  "manifold-rust",

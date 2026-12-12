@@ -86,6 +86,7 @@ pub mod path_null;
 pub mod persistence;
 pub mod physics;
 pub mod physics_nodes;
+pub mod planar_region;
 pub mod point_cloud;
 pub mod point_cloud_advanced;
 pub mod polygon_triangulation;
