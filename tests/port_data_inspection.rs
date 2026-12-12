@@ -81,7 +81,7 @@ fn mixed_sparse_tree_has_exact_counts_including_empty_branches() {
     assert_eq!(summary.branches, 3);
     assert_eq!(summary.items, 3);
     assert_eq!(summary.empty_branches, 1);
-    assert_eq!(summary.counts, [2, 1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(summary.counts, [2, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(summary.kind_text(), "型（全要素）: 数値 2 · 点 1");
     assert_eq!(
         inspection::Summary::from_tree(&Tree::default()).kind_text(),
@@ -108,7 +108,7 @@ fn large_source_is_borrowed_and_summary_allocation_is_constant() {
     assert_eq!(summary.branches, 3);
     assert_eq!(summary.empty_branches, 1);
     assert_eq!(summary.items, 250_001);
-    assert_eq!(summary.counts, [1, 0, 0, 250_000, 0, 0, 0, 0, 0]);
+    assert_eq!(summary.counts, [1, 0, 0, 250_000, 0, 0, 0, 0, 0, 0]);
     assert_eq!(Arc::strong_count(&mesh), refs);
     assert_eq!(
         std::mem::size_of_val(&summary),

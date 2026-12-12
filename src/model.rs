@@ -3363,7 +3363,7 @@ impl Value {
     }
     pub fn weight(&self) -> usize {
         match self {
-            Self::Number(_) | Self::Point(_) => 1,
+            Self::Number(_) | Self::Point(_) | Self::Plane(_) => 1,
             Self::Curve(c) => c
                 .points
                 .len()
