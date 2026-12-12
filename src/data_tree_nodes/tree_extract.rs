@@ -97,7 +97,8 @@ pub(super) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Re
         NodeKind::TreeBranch => {
             for path in &paths {
                 cancelled(cancel)?;
-                let branch = dt::branch(tree, path).ok_or("指定した枝がありません。")?;
+                let branch = dt::branch(tree, path)
+                    .ok_or_else(|| format!("指定した枝 {} がありません。", dt::path_text(path)))?;
                 // Tree keys are unique. Repeated path requests therefore append
                 // the same branch again to that path, in selector order.
                 append_values(
