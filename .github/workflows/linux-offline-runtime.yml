@@ -1,13 +1,8 @@
 name: Linux isolated offline runtime (QA)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/offline_runtime_linux.sh'
-      - 'docs/development/OFFLINE_RUNTIME_LINUX_QA.md'
-      - '.github/workflows/linux-offline-runtime.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

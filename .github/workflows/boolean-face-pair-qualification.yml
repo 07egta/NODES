@@ -1,13 +1,8 @@
 name: Boolean face-pair qualification
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'vendor/truck-shapeops/src/transversal/loops_store/**'
-      - 'crates/sc-kernel/tests/boolean_face_pair_*.rs'
-      - '.github/workflows/boolean-face-pair-qualification.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

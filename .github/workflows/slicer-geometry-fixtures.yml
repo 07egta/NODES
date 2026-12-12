@@ -1,11 +1,6 @@
 name: Slicer geometry export fixtures
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'examples/slicer_geometry_fixtures.rs'
-      - 'scripts/validate_slicer_geometry_fixtures.py'
-      - 'docs/development/SLICER_GEOMETRY_FIXTURES.md'
-      - '.github/workflows/slicer-geometry-fixtures.yml'
   workflow_dispatch:
 permissions:
   contents: read

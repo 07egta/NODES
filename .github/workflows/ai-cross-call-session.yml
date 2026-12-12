@@ -1,14 +1,8 @@
 name: AI cross-call session (mock policy, pinned native CLI)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/ai_cross_call.py'
-      - 'scripts/test_ai_cross_call.py'
-      - 'docs/development/AI_CROSS_CALL_SESSION.md'
-      - '.github/workflows/ai-cross-call-session.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

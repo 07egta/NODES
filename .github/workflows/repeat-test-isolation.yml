@@ -1,12 +1,8 @@
 name: Repeat test isolation audit
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - scripts/repeat_test_isolation.py
-      - tests/stl_export_tests.rs
-      - .github/workflows/repeat-test-isolation.yml
-
+  workflow_dispatch:
 permissions:
   contents: read
 

@@ -1,14 +1,8 @@
 name: GH-GHX import corpus (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/gh_ghx_import_corpus.rs'
-      - 'tests/fixtures/gh-ghx-import-corpus/**'
-      - 'scripts/verify_gh_ghx_import_corpus.py'
-      - '.github/workflows/gh-ghx-import-corpus.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

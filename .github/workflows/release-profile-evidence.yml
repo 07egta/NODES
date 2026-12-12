@@ -1,18 +1,8 @@
 name: Release profile evidence
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'scripts/compare_release_profiles.py'
-      - '.github/workflows/release-profile-evidence.yml'
   workflow_dispatch:
-    inputs:
-      extended:
-        description: 'Also measure thin+8 and CLI-trained PGO'
-        type: boolean
-        default: false
-
 permissions:
   contents: read
 

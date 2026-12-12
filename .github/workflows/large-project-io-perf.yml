@@ -1,12 +1,8 @@
 name: Large project I/O measurement
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'tests/large_project_io_perf.rs'
-      - '.github/workflows/large-project-io-perf.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

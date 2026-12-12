@@ -1,13 +1,8 @@
 name: Render pipeline trace audit fixtures
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - scripts/compare_render_pipeline_traces.py
-      - scripts/test_compare_render_pipeline_traces.py
-      - docs/development/RENDER_PIPELINE_TRACE_AUDIT.md
-      - .github/workflows/render-pipeline-trace-audit.yml
-
+  workflow_dispatch:
 permissions:
   contents: read
 

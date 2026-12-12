@@ -3,28 +3,9 @@ name: Cross-domain performance suite
 # The inexpensive Python contract test runs on every PR; paired Rust release
 # builds run on opt-in PRs, on manual dispatch, or weekly against the pinned reference. Existing Check and engine-perf
 # remain independent.
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review, labeled]
-  schedule:
-    - cron: '17 19 * * 0' # Monday 04:17 JST; pinned long-term reference
   workflow_dispatch:
-    inputs:
-      baseline:
-        description: "Baseline commit/ref (must exist in repository)"
-        required: true
-      scales:
-        description: "small,medium,large or a subset"
-        default: "small"
-      runner:
-        description: "Host OS (not certified target hardware)"
-        type: choice
-        options:
-          - ubuntu-24.04
-          - windows-2025
-        default: ubuntu-24.04
-
 permissions:
   contents: read
 

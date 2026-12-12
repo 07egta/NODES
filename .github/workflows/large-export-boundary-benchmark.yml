@@ -1,14 +1,9 @@
 name: Large export boundary benchmark
 
 # Isolated evidence job; no production, shared Check, or auto-merge edits.
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'examples/large_export_boundary_benchmark.rs'
-      - '.github/workflows/large-export-boundary-benchmark.yml'
-      - 'docs/development/LARGE_EXPORT_BOUNDARY_BENCHMARK.md'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

@@ -1,12 +1,8 @@
 name: Native kernel heal planarity
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'crates/sc-kernel/src/heal.rs'
-      - 'tests/kernel_heal_planarity_259_407.rs'
-      - '.github/workflows/kernel-heal-planarity.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

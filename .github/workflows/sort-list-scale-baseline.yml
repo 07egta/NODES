@@ -1,14 +1,8 @@
 name: Sort List scale baseline
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/sort_list_scale_baseline.rs'
-      - '.github/workflows/sort-list-scale-baseline.yml'
-      - 'src/gh_nodes.rs'
-      - 'src/gh_gaps2.rs'
-      - 'src/gh_nodes/list_ops.rs'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

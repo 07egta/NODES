@@ -1,13 +1,8 @@
 name: Graph API failure boundaries (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'tests/graph_api_failure_boundaries.rs'
-      - 'docs/development/GRAPH_API_FAILURE_BOUNDARIES.md'
-      - '.github/workflows/graph-api-failure-boundaries.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

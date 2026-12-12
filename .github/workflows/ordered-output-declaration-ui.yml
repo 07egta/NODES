@@ -1,12 +1,8 @@
 name: Ordered output declaration UI
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - src/typed_port_editor.rs
-      - src/typed_port_editor/output_declarations.rs
-      - .github/workflows/ordered-output-declaration-ui.yml
-
+  workflow_dispatch:
 permissions:
   contents: read
 

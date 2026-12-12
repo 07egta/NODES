@@ -1,16 +1,8 @@
 name: Japanese UI resource audit
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - "src/command_palette.rs"
-      - "src/help.rs"
-      - "src/node_shelf.rs"
-      - "scripts/audit_ja_ui.py"
-      - "scripts/test_audit_ja_ui.py"
-      - ".github/workflows/japanese-ui-audit.yml"
   workflow_dispatch:
-
 permissions:
   contents: read
 

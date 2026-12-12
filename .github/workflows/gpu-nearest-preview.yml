@@ -1,13 +1,8 @@
 name: GPU nearest preview checks
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tools/gpu-compute/**'
-      - 'src/compute.rs'
-      - '.github/workflows/gpu-nearest-preview.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

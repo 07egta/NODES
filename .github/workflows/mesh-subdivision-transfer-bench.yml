@@ -1,7 +1,7 @@
 name: Mesh subdivision transfer benchmark
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  push:
-    branches: [develop/mesh-subdivision-transfer-20261208]
+  workflow_dispatch:
 permissions:
   contents: read
 env:

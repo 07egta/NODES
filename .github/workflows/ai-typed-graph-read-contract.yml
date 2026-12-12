@@ -1,13 +1,8 @@
 name: AI typed graph read contract
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/fixtures/ai_typed_graph_read_contract.rs'
-      - '.github/workflows/ai-typed-graph-read-contract.yml'
-      - 'tests/ai_graph_read_baseline.rs'
-      - 'docs/development/AI_TYPED_GRAPH_READ_CONTRACT.md'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

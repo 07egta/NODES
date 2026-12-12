@@ -1,9 +1,7 @@
 name: PLY header contract (exact head)
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/ply_header_contract.rs'
-      - '.github/workflows/ply-header-contract.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

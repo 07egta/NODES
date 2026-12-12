@@ -1,11 +1,8 @@
 name: Native project Unicode paths (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/native_project_unicode_paths.rs'
-      - '.github/workflows/native-project-unicode-paths.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

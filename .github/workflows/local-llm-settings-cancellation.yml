@@ -1,12 +1,8 @@
 name: Local LLM settings cancellation observer (mock only)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/test_local_llm_settings_cancellation.py'
-      - 'tests/fixtures/local-llm-settings/**'
-      - '.github/workflows/local-llm-settings-cancellation.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

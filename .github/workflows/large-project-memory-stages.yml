@@ -1,10 +1,7 @@
 name: Large project memory stages
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'examples/large_project_memory.rs'
-      - '.github/workflows/large-project-memory-stages.yml'
-      - 'docs/development/LARGE_PROJECT_MEMORY_STAGES.md'
+  workflow_dispatch:
 permissions:
   contents: read
 env:

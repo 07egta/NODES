@@ -1,18 +1,7 @@
 name: Bounded concurrency model
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/check_concurrency_model.py'
-      - 'tests/concurrency_revision_regressions.rs'
-      - '.github/workflows/concurrency-model.yml'
-      - 'src/latest_channel.rs'
-      - 'src/engine.rs'
-      - 'src/app.rs'
-      - 'src/multi_port.rs'
-      - 'src/engine/**'
-      - 'src/viewport/**'
   workflow_dispatch:
-
 permissions:
   contents: read
 

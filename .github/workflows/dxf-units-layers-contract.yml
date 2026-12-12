@@ -1,12 +1,7 @@
 name: DXF planar units and layers contract
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/verify_dxf_units_layers.py'
-      - 'docs/development/DXF_UNITS_LAYERS_CONTRACT.md'
-      - '.github/workflows/dxf-units-layers-contract.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

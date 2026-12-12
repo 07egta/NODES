@@ -1,12 +1,8 @@
 name: Laptop GPU diagnostics (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'examples/laptop_gpu_diagnostics.rs'
-      - 'docs/development/LAPTOP_GPU_DIAGNOSTICS.md'
-      - '.github/workflows/laptop-gpu-diagnostics.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

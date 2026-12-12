@@ -1,14 +1,8 @@
 name: Cold fan-out boundary benchmark
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, reopened, synchronize]
-    paths:
-      - 'examples/fanout_cold_bench.rs'
-      - '.github/workflows/fanout-cold-bench.yml'
-      - 'docs/development/COLD_FANOUT_BENCH.md'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

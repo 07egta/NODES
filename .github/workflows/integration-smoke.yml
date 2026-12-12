@@ -1,17 +1,8 @@
 name: Integration smoke
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/integration-smoke.yml'
-      - 'scripts/integration_smoke_gui.py'
-      - 'scripts/validate_cli_vase.py'
-      - 'examples/interop/ai-vase.json'
   workflow_dispatch:
-
 permissions:
   contents: read
 

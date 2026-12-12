@@ -1,12 +1,8 @@
 name: GH binary CLI boundary
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/gh_binary_cli_boundary.rs'
-      - 'tests/fixtures/gh-binary-cli-boundary/**'
-      - '.github/workflows/gh-binary-cli-boundary.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

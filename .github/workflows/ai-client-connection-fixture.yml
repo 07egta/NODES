@@ -1,11 +1,6 @@
 name: AI client connection fixture (synthetic only)
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/ai_client_connection_fixture.py'
-      - 'scripts/test_ai_client_connection_fixture.py'
-      - 'docs/development/AI_CLIENT_CONNECTION_FIXTURE.md'
-      - '.github/workflows/ai-client-connection-fixture.yml'
   workflow_dispatch:
 permissions:
   contents: read

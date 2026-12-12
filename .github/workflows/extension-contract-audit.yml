@@ -1,15 +1,8 @@
 name: Extension contract audit
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/extension_contract.rs'
-      - 'src/bin/nodes-contract-audit.rs'
-      - 'tests/node_extension_contract.rs'
-      - '.github/workflows/extension-contract-audit.yml'
-  push:
-    branches: [develop/node-extension-contract-audit-267-1353-408]
-
+  workflow_dispatch:
 permissions:
   contents: read
 

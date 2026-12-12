@@ -1,11 +1,7 @@
 name: GHX lexical and wired-default regression (exact head)
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/ghx_xml_lexical_dec09.rs'
-      - 'tests/fixtures/ghx-xml-lexical-dec09/**'
-      - '.github/workflows/ghx-lexical-dec09.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

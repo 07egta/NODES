@@ -1,14 +1,8 @@
 name: Bio affine compute probe
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tools/gpu-compute/**'
-      - 'src/compute.rs'
-      - '.github/workflows/bio-affine-probe.yml'
-  push:
-    branches: ['feat/bio-affine-validation-166-269-20261208']
-
+  workflow_dispatch:
 permissions:
   contents: read
 

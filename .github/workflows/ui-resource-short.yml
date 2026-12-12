@@ -1,11 +1,6 @@
 name: Windows UI resource short fixture
-'on':
-  pull_request:
-    paths:
-      - 'src/ui_resource_fixture_tests.rs'
-      - 'src/main.rs'
-      - 'scripts/ui_resource_observation.ps1'
-      - '.github/workflows/ui-resource-short.yml'
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
+on:
   workflow_dispatch:
 permissions:
   contents: read

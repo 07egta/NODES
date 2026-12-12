@@ -1,12 +1,8 @@
 name: Windows offline smoke (scoped QA)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/windows_offline_smoke/**'
-      - '.github/workflows/windows-offline-smoke.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

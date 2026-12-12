@@ -1,13 +1,8 @@
 name: Windows session telemetry contract
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'scripts/windows_session_perf.py'
-      - '.github/workflows/windows-session-perf-contract.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

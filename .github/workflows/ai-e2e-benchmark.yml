@@ -1,10 +1,6 @@
 name: AI E2E harness (synthetic and deterministic CLI)
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - scripts/ai_e2e_benchmark.py
-      - scripts/test_ai_e2e_benchmark.py
-      - .github/workflows/ai-e2e-benchmark.yml
   workflow_dispatch:
 permissions:
   contents: read

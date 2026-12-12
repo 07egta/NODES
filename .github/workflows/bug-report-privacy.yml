@@ -1,14 +1,8 @@
 name: Bug report privacy fixtures
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/bug_report_summary.py'
-      - 'scripts/test_bug_report_summary.py'
-      - 'tests/fixtures/bug_report/**'
-      - 'docs/development/BUG_REPORT_PRIVACY.md'
-      - '.github/workflows/bug-report-privacy.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

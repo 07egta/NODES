@@ -1,15 +1,8 @@
 name: Native 3DM independent fixture audit
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'examples/rhino_native_fixture_roundtrip.rs'
-      - 'scripts/audit_3dm_native_fixtures.py'
-      - '.github/workflows/3dm-native-fixture-audit.yml'
-      - 'tests/fixtures/rhino/**'
-      - 'tests/fixtures/opennurbs/**'
   workflow_dispatch:
-
 permissions:
   contents: read
 
