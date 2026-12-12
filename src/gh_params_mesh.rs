@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod decimation;
+
 const BIG: f64 = 1e12;
 const EPS: f64 = 1e-12;
 /// Largest triangle count for analyses that build an edge table.
@@ -490,12 +492,20 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MeshDecimate => node_spec!(
             "メッシュの簡略化",
             "立体",
-            "空間を「格子の大きさ」の升目に区切り、同じ升目に入る頂点を 1 つにまとめて面を減らします。大きいほど粗くなります。形は近似で、細い部分はつぶれることがあります。",
-            "reduce decimate simplify mesh vertex clustering 簡略化 間引き 面を減らす",
+            "目標面数を正の整数にすると、境界を固定し、位相と法線の向きを確認しながら QEM で面を減らします。許容誤差は元形状との双方向サンプル距離の上限（0 は無制限）です。目標面数 0 は従来の格子方式です。",
+            "reduce decimate simplify mesh QEM target triangles vertex clustering 簡略化 間引き 面を減らす",
             DataType::Mesh,
             [
                 g("mesh", "メッシュ", DataType::Mesh),
-                n("cell", "格子の大きさ", 1., 0.001, BIG, 0.1)
+                n("cell", "格子の大きさ（従来方式）", 1., 0.001, BIG, 0.1),
+                i(
+                    "target",
+                    "目標面数（0 は従来方式）",
+                    0.,
+                    0.,
+                    MAX_TRIANGLES as f64
+                ),
+                n("max_error", "許容誤差（0 は無制限）", 0., 0., BIG, 0.01)
             ]
         ),
         K::MeshRayHits => node_spec!(
@@ -1918,7 +1928,29 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         K::MeshDecimate => {
             let mesh = mesh_ref(a)?;
-            as_mesh(decimate(mesh, num(a, 1)?, stop)?, stop)
+            let target = if a.len() > 2 { num(a, 2)? } else { 0. };
+            let target = within(
+                target,
+                0.,
+                MAX_TRIANGLES as f64,
+                "目標面数は 0 以上、上限以下にしてください。",
+            )?;
+            if target.fract() != 0. {
+                return Err("目標面数は整数にしてください。".into());
+            }
+            let error = if a.len() > 3 { num(a, 3)? } else { 0. };
+            let error = within(error, 0., BIG, "許容誤差は 0 以上にしてください。")?;
+            if target == 0. {
+                if error > 0. {
+                    return Err("許容誤差には正の目標面数が必要です。".into());
+                }
+                as_mesh(decimate(mesh, num(a, 1)?, stop)?, stop)
+            } else {
+                as_mesh(
+                    decimation::reduce(mesh, target as usize, error, stop)?,
+                    stop,
+                )
+            }
         }
         K::MeshRayHits => {
             let mesh = mesh_ref(a)?;
