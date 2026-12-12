@@ -55,6 +55,7 @@ pub mod kernel_bridge;
 pub mod kernel_ops;
 pub mod laser_nesting;
 pub mod latest_channel;
+pub mod lighting;
 pub mod mass_outputs;
 mod mathematical_surfaces;
 pub mod matter;
