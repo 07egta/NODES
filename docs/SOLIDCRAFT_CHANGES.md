@@ -92,3 +92,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
 | 2026-11-29 | `crates/sc-kernel/src/tess/uv.rs` | 平面投影の3D残差判定、上限付き探索候補選別、回帰テスト | 許容誤差を超える境界点の拒否と曲面探索の改善。詳細は [移植記録](development/NVIDIA_KERNEL_OMEGA10.md) |
+
+## 2026-12-12 曲線のノット削減
+
+既存の `sc-geom` の単一ノット削除と逆挿入の計算を共有し、複数のノットを削減するときに元の曲線からの位置誤差を区間ごとに追跡する処理を NODES で実装。対象は `spline_reduction.rs` と `spline_reduction/adaptive.rs`。検証方法は[ノット削減の記録](development/NURBS_SPLINE_REDUCTION_259.md)を参照。

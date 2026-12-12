@@ -582,6 +582,74 @@ impl CurveGeometry {
             _ => None,
         }
     }
+    /// Simplify a clamped NURBS and bound its total position change in model
+    /// units, at the same native parameter. Keep the oriented trim interval.
+    pub fn reduce_knots(&self, tolerance: f64, cancel: &dyn Fn() -> bool) -> R<(Self, f64)> {
+        use solidcraft_geom::bspline::{HPoint, MAX_SPLINE_DEGREE};
+        use solidcraft_geom::spline_reduction::reduce_curve_knots;
+
+        stopped(cancel)?;
+        if !tolerance.is_finite() || tolerance < 0. {
+            return Err("許容差は 0 以上の有限な値にしてください。".into());
+        }
+        let n = self.as_nurbs().ok_or("NURBS 曲線を接続してください。")?;
+        if n.periodic || n.degree > MAX_SPLINE_DEGREE {
+            return Err(format!(
+                "両端をクランプした非周期の 1〜{MAX_SPLINE_DEGREE} 次 NURBS 曲線に対応しています。"
+            ));
+        }
+        // Pass the stored homogeneous bits in both directions. Projecting,
+        // normalizing and multiplying again would invalidate a tight bound.
+        let controls: Vec<_> =
+            n.h.iter()
+                .map(|&[x, y, z, w]| HPoint { x, y, z, w })
+                .collect();
+        let reduction = reduce_curve_knots(n.degree, &n.knots, &controls, tolerance, cancel)
+            .map_err(|_| "曲線の両端のノットをクランプしてから単純化してください。")?
+            .ok_or("計算を停止しました。")?;
+        let (knots, points) = reduction.value;
+        if points.len() == controls.len() {
+            return Ok((self.clone(), 0.));
+        }
+        let min = points.iter().map(|p| p.w).fold(f64::INFINITY, f64::min);
+        let max = points.iter().map(|p| p.w).fold(0., f64::max);
+        if min / max < 1e-12 {
+            return Ok((self.clone(), 0.));
+        }
+        let reduced = NurbsCurve {
+            degree: n.degree,
+            knots,
+            h: points.into_iter().map(|p| [p.x, p.y, p.z, p.w]).collect(),
+            periodic: false,
+        };
+        let closed = self.closed()?;
+        if closed {
+            // Endpoint coincidence alone also accepts a collapsed point or
+            // a segment traced twice. With a loose tolerance keep the input
+            // if the active control hull has lost its second dimension.
+            let [a, b] = self.interval;
+            let active = reduced.h.iter().enumerate().filter(|(i, _)| {
+                reduced.knots[*i] < a.max(b) && reduced.knots[*i + reduced.degree + 1] > a.min(b)
+            });
+            let origin = reduced.point(a)?;
+            let mut axis = None;
+            let has_width = active
+                .filter_map(|(_, h)| {
+                    let d = sub(xyz(*h).map(|x| x / h[3]), origin);
+                    let scale = d.into_iter().map(f64::abs).fold(0., f64::max);
+                    (scale > 0. && scale.is_finite()).then(|| d.map(|x| x / scale))
+                })
+                .any(|d| norm(cross(*axis.get_or_insert(d), d)) > 64. * f64::EPSILON);
+            if reduced.h.len() < 4 || !has_width {
+                return Ok((self.clone(), 0.));
+            }
+        }
+        let result = Self::nurbs_on_interval(reduced, self.interval)?;
+        if closed != result.closed()? {
+            return Ok((self.clone(), 0.));
+        }
+        Ok((result, reduction.position_error_bound))
+    }
     /// Rebuilds a NURBS geometry on the parameter interval it had when it was fixed
     /// (「値として固定」, see `baked.rs`). The interval must lie inside the curve's domain.
     pub fn nurbs_on_interval(nurbs: NurbsCurve, interval: [f64; 2]) -> R<Self> {
