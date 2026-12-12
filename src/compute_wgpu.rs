@@ -689,9 +689,9 @@ impl Session {
                 .poll(wgpu::PollType::Poll)
                 .map_err(|_| Failure::DeviceLost)?;
             self.check_device()?;
-            match receiver.recv_timeout(
-                POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
-            ) {
+            match receiver
+                .recv_timeout(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())))
+            {
                 Ok(Ok(())) => break,
                 Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(Failure::Readback);
