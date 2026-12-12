@@ -6677,16 +6677,13 @@ mod save_shortcut_ui_tests {
 }
 
 fn recovery_path() -> Option<PathBuf> {
-    if cfg!(target_os = "windows") {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|p| PathBuf::from(p).join("NODES").join("recovery.morph"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
-            .map(|p| p.join("morphlet/recovery.morph"))
-    }
+    // Use exactly the same profile resolution as preferences and startup logs.
+    ui_polish::settings_path().map(|path| path.with_file_name("recovery.morph"))
 }
+
+#[cfg(all(test, target_os = "windows"))]
+#[path = "../tests/windows_standard_user_runtime/fixture.rs"]
+mod windows_standard_user_runtime;
 /// A Number's own value row inherits the agreed numeric contract of its
 /// downstream inputs. Every other row keeps its declared metadata.
 fn inspector_numeric_spec(graph: &Graph, node: &Node, input: &InputSpec) -> Option<InputSpec> {
