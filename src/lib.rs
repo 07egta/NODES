@@ -31,6 +31,7 @@ pub mod gcode_nodes;
 pub mod gcode_verify;
 pub mod generative;
 pub mod genesis;
+mod gh_affine;
 pub mod gh_coordinates;
 pub mod gh_curve_surface;
 pub mod gh_extra;

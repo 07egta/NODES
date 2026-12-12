@@ -1067,6 +1067,14 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Local-coordinate affine transforms; preserve existing serialized kinds.
+    MoveByVector,
+    RotateInPlane,
+    ScaleAtPoint,
+    ScaleInFrame,
+    MirrorInPlane,
+    ShearInFrame,
+    BoxMapOriented,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1957,6 +1965,13 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::MoveByVector,
+            Self::RotateInPlane,
+            Self::ScaleAtPoint,
+            Self::ScaleInFrame,
+            Self::MirrorInPlane,
+            Self::ShearInFrame,
+            Self::BoxMapOriented,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2418,11 +2433,11 @@ impl NodeKind {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "拡大縮小",
                     category: "変形",
-                    description: "原点を基準に形状全体の大きさを変更します。",
+                    description: "原点を基準に拡大縮小します。負倍率は反転。倍率の絶対値は 0.01〜100。",
                     keywords: "scale resize size サイズ 倍率",
                     inputs: &[
                         g("geometry", "形状", DataType::Geometry),
-                        n("factor", "倍率", 1.2, 0.01, 100., 0.05),
+                        n("factor", "倍率", 1.2, -100., 100., 0.05),
                     ],
                     output: DataType::Geometry,
                 };
@@ -2432,13 +2447,13 @@ impl NodeKind {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "非一様スケール",
                     category: "変形",
-                    description: "原点を基準に、X・Y・Z をそれぞれ別の倍率で伸縮します。倍率は 0.01〜100。",
+                    description: "原点を基準に X/Y/Z を別々に拡縮します。負倍率は反転。各倍率の絶対値は 0.01〜100。",
                     keywords: "scale non-uniform nonuniform stretch xyz 非一様 軸別 縦横 引き伸ばし 伸縮 倍率",
                     inputs: &[
                         g("geometry", "形状", DataType::Geometry),
-                        n("sx", "X 倍率", 1., 0.01, 100., 0.05),
-                        n("sy", "Y 倍率", 1., 0.01, 100., 0.05),
-                        n("sz", "Z 倍率", 1., 0.01, 100., 0.05),
+                        n("sx", "X 倍率", 1., -100., 100., 0.05),
+                        n("sy", "Y 倍率", 1., -100., 100., 0.05),
+                        n("sz", "Z 倍率", 1., -100., 100., 0.05),
                     ],
                     output: DataType::Geometry,
                 };
