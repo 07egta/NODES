@@ -30,6 +30,8 @@ use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
 
+mod snap_adapter;
+
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
 /// preview is decimated and drawn with the same cap.
 const MAX_TRIANGLES: usize = 200_000;
@@ -253,6 +255,7 @@ pub struct Viewport {
     /// same allocation, the per-frame fingerprint of every value is skipped. Holding the Arc
     /// keeps the allocation alive, so pointer equality cannot be a reused address.
     last_items: Option<Arc<Vec<PreviewItem>>>,
+    snap: snap_adapter::ViewportSnap,
     scene: Scene,
     generation: u64,
     projected: Option<Projection>,
@@ -300,6 +303,7 @@ impl Default for Viewport {
             geometry_hash: None,
             selection_hash: None,
             last_items: None,
+            snap: snap_adapter::ViewportSnap::default(),
             scene: Scene::default(),
             generation: 0,
             projected: None,
@@ -1136,11 +1140,15 @@ impl Viewport {
         painter.text(
             rect.min + Vec2::new(14.0, 12.0),
             Align2::LEFT_TOP,
-            if self.orthographic {
-                "正投影  ·  mm"
-            } else {
-                "透視  ·  mm"
-            },
+            format!(
+                "{}  ·  mm  ·  {}",
+                if self.orthographic {
+                    "正投影"
+                } else {
+                    "透視"
+                },
+                self.snap.status(ctrl)
+            ),
             FontId::proportional(10.0),
             muted,
         );
@@ -1249,6 +1257,48 @@ impl Viewport {
             HoverStep::Hidden => {}
         }
 
+        // Snap hints are a separate opt-in query, never a replacement for
+        // element_at/pick, or a source of graph edits. Do not advertise stale
+        // geometry while an evaluation, a drag or camera motion is in flight.
+        if self.snap.enabled_for(ctrl)
+            && focused
+            && response.hovered()
+            && !response.dragged()
+            && !blocked
+            && !self.auto_rotate
+            && self.cage_overlay.is_none()
+            && let Some(items) = items
+            && let Some(cursor) = pointer
+        {
+            let grid = snap_adapter::grid_for(self, camera);
+            if let Some(hit) = self.snap.resolve(snap_adapter::SnapFrame {
+                scene: &self.scene,
+                items,
+                geometry_hash: self.geometry_hash,
+                camera,
+                cursor,
+                grid,
+            }) {
+                let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
+                if rect.contains(pos) {
+                    let color = ui.visuals().selection.stroke.color;
+                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5_f32, color));
+                    theme::paint_hover_label(
+                        &painter,
+                        pos,
+                        &format!(
+                            "{}{}  [{}, {}, {}] mm",
+                            if hit.approximate { "近似 " } else { "" },
+                            hit.kind.label(),
+                            hit.position[0],
+                            hit.position[1],
+                            hit.position[2]
+                        ),
+                    );
+                }
+            }
+        }
+
         if let Some(message) = self.scene.preview_warning() {
             painter.text(
                 Pos2::new(rect.min.x + 17.0, rect.max.y - 36.0),
@@ -1330,6 +1380,7 @@ impl Viewport {
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
+        self.snap.controls(ui);
         ui.horizontal_wrapped(|ui| {
             let before = ui_polish::nav_preset();
             let mut preset = before;

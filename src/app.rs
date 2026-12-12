@@ -5166,21 +5166,15 @@ impl EditTracker {
                 }
             }
         }
-        if !pointer_down
-            && let Some(before) = self.gesture.take().and_then(|g| g.before)
-            && document_changed(&before, project)
-        {
-            history.checkpoint_owned(before);
+        if !pointer_down && let Some(before) = self.gesture.take().and_then(|g| g.before) {
+            history.commit_edit(before, project);
         }
         (edited, recalculate)
     }
 }
 
 fn document_changed(a: &Project, b: &Project) -> bool {
-    a.name != b.name
-        || a.graph != b.graph
-        || a.controls != b.controls
-        || !persistence::same_parameter_bits(&a.graph, &b.graph)
+    !persistence::same_history_document(a, b)
 }
 /// Wire appearance can change the document and its history without
 /// changing the evaluator's inputs. Ignore only valid root-node settings.

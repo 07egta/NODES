@@ -2617,6 +2617,77 @@ fn triangle(m: &Mesh, t: &[u32; 3]) -> Option<[P3; 3]> {
     ])
 }
 
+// Intersection-local index. Use the existing BVH, not a new shared spatial
+// structure. A missing/non-finite triangle never supplies a certified bound.
+struct CurveSurfaceIndex {
+    boxes: Vec<solidcraft_geom::Aabb3>,
+    tree: solidcraft_geom::Bvh,
+}
+
+impl CurveSurfaceIndex {
+    fn build(mesh: &Mesh, stop: Stop) -> R<Option<Self>> {
+        let mut boxes = Vec::with_capacity(mesh.triangles.len());
+        for (i, t) in mesh.triangles.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                stopped(stop)?;
+            }
+            let Some(tri) = triangle(mesh, t) else {
+                boxes.push(solidcraft_geom::Aabb3::EMPTY);
+                continue;
+            };
+            if tri.iter().flatten().any(|v| !v.is_finite()) {
+                // Preserve the existing scan's handling of malformed geometry.
+                return Ok(None);
+            }
+            let lo = tri[0].map2(tri[1], f64::min).map2(tri[2], f64::min);
+            let hi = tri[0].map2(tri[1], f64::max).map2(tri[2], f64::max);
+            boxes.push(solidcraft_geom::Aabb3 {
+                min: v3(lo),
+                max: v3(hi),
+            });
+        }
+        stopped(stop)?;
+        let tree = solidcraft_geom::Bvh::new(&boxes);
+        stopped(stop)?;
+        Ok(Some(Self { boxes, tree }))
+    }
+
+    // The BVH visits whole leaves. Check each actual item box and retain the
+    // original triangle order: the first hit wins when the chord weld merges
+    // several candidates. The existing pair budget counts leaf items tested.
+    fn query(&self, lo: P3, hi: P3, pairs: &mut usize, out: &mut Vec<usize>, stop: Stop) -> R<()> {
+        stopped(stop)?;
+        out.clear();
+        let query = solidcraft_geom::Aabb3 {
+            min: v3(lo.map(|x| x - tol::ABS)),
+            max: v3(hi.map(|x| x + tol::ABS)),
+        };
+        let failed = std::cell::Cell::new(false);
+        let mut result = Ok(());
+        self.tree.visit(
+            |bounds| !failed.get() && bounds.meets(&query),
+            |item| {
+                if failed.get() {
+                    return;
+                }
+                if let Err(e) = intersection_pair(pairs, stop) {
+                    result = Err(e);
+                    failed.set(true);
+                    return;
+                }
+                let i = item as usize;
+                if self.boxes.get(i).is_some_and(|b| b.meets(&query)) {
+                    out.push(i);
+                }
+            },
+        );
+        result?;
+        stopped(stop)?;
+        out.sort_unstable();
+        stopped(stop)
+    }
+}
+
 fn segment_triangle(p0: P3, p1: P3, tri: [P3; 3]) -> Option<f64> {
     let [a, b, c] = tri;
     let (e1, e2, d) = (sub(b, a), sub(c, a), sub(p1, p0));
@@ -2651,6 +2722,13 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
     // (piece, parameter range of the sampled segment, approximate hit on the display mesh)
     let mut hits: Vec<(usize, f64, f64, P3)> = Vec::new();
     let mut pairs = 0usize;
+    // A direct scan avoids building an index for tiny or one-segment queries.
+    let index = if samples.len() >= 8 && mesh.triangles.len() >= 64 {
+        CurveSurfaceIndex::build(mesh, stop)?
+    } else {
+        None
+    };
+    let mut candidates = Vec::new();
     for w in samples.windows(2) {
         stopped(stop)?;
         let (Some(x0), Some(x1)) = (w.first(), w.get(1)) else {
@@ -2660,9 +2738,33 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
             continue;
         }
         let (lo, hi) = (x0.2.map2(x1.2, f64::min), x0.2.map2(x1.2, f64::max));
-        for t in &mesh.triangles {
-            intersection_pair(&mut pairs, stop)?;
-            let Some(tri) = triangle(mesh, t) else {
+        let indexed = if let Some(index) = &index
+            && x0.2.iter().chain(&x1.2).all(|v| v.is_finite())
+        {
+            index.query(lo, hi, &mut pairs, &mut candidates, stop)?;
+            true
+        } else {
+            false
+        };
+        let count = if indexed {
+            candidates.len()
+        } else {
+            mesh.triangles.len()
+        };
+        let mut candidate = candidates.iter().copied();
+        for i in 0..count {
+            let j = if indexed {
+                if i.is_multiple_of(1024) {
+                    stopped(stop)?;
+                }
+                candidate
+                    .next()
+                    .expect("candidate count matches its length")
+            } else {
+                intersection_pair(&mut pairs, stop)?;
+                i
+            };
+            let Some(tri) = mesh.triangles.get(j).and_then(|t| triangle(mesh, t)) else {
                 continue;
             };
             let tlo = tri[0].map2(tri[1], f64::min).map2(tri[2], f64::min);
@@ -2695,6 +2797,128 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod curve_surface_index_tests {
+    use super::*;
+
+    fn separated_triangles(count: u32) -> Mesh {
+        let mut mesh = Mesh::default();
+        for i in 0..count {
+            let x = f64::from(i) * 4.;
+            let j = i * 3;
+            mesh.vertices
+                .extend([[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]]);
+            mesh.triangles.push([j, j + 1, j + 2]);
+        }
+        mesh
+    }
+
+    fn scan(mesh: &Mesh, lo: P3, hi: P3) -> Vec<usize> {
+        mesh.triangles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let tri = triangle(mesh, t)?;
+                let tlo = tri[0].map2(tri[1], f64::min).map2(tri[2], f64::min);
+                let thi = tri[0].map2(tri[1], f64::max).map2(tri[2], f64::max);
+                (!(0..3).any(|k| thi[k] < lo[k] - tol::ABS || tlo[k] > hi[k] + tol::ABS))
+                    .then_some(i)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn indexed_candidates_match_original_scan_including_contact() {
+        let mut mesh = separated_triangles(1_024);
+        mesh.triangles.push([u32::MAX; 3]);
+        mesh.triangles.push([0, 1, 2]);
+        let index = CurveSurfaceIndex::build(&mesh, &|| false).unwrap().unwrap();
+        let mut out = Vec::new();
+        for (lo, hi) in [
+            ([-2., -2., -1.], [-1., -1., 1.]),
+            ([0., 0., -1.], [1., 1., 1.]),
+            ([1. + tol::ABS * 0.5, 0., 0.], [1. + tol::ABS * 0.5, 0., 0.]),
+            ([2048.25, 0.25, -1.], [2048.25, 0.25, 1.]),
+            ([0., 0., 0.], [4097., 1., 0.]),
+        ] {
+            let mut pairs = 0;
+            index
+                .query(lo, hi, &mut pairs, &mut out, &|| false)
+                .unwrap();
+            assert_eq!(out, scan(&mesh, lo, hi));
+            if hi[0] - lo[0] < 2. {
+                assert!(pairs < mesh.triangles.len() / 8);
+            }
+        }
+        // Same exact triangle-hit function, with stable input ordering.
+        let p0 = [2048.25, 0.25, -1.];
+        let p1 = [2048.25, 0.25, 1.];
+        let mut pairs = 0;
+        index
+            .query(p0, p1, &mut pairs, &mut out, &|| false)
+            .unwrap();
+        let hits: Vec<_> = out
+            .iter()
+            .filter_map(|&i| segment_triangle(p0, p1, triangle(&mesh, &mesh.triangles[i])?))
+            .collect();
+        assert_eq!(hits, vec![0.5]);
+    }
+
+    #[test]
+    fn index_retains_cancellation_and_work_limit() {
+        let mesh = separated_triangles(128);
+        let index = CurveSurfaceIndex::build(&mesh, &|| false).unwrap().unwrap();
+        let mut out = Vec::new();
+        let mut pairs = limits::MAX_INTERSECTION_PAIRS;
+        assert!(
+            index
+                .query([0.; 3], [1.; 3], &mut pairs, &mut out, &|| false)
+                .is_err()
+        );
+        assert_eq!(
+            index.query([0.; 3], [1.; 3], &mut 0, &mut out, &|| true),
+            Err(STOPPED.to_owned())
+        );
+        assert!(CurveSurfaceIndex::build(&mesh, &|| true).is_err());
+    }
+
+    #[test]
+    #[ignore = "manual timing; no wall-clock assertions"]
+    fn curve_surface_candidate_benchmark() {
+        use std::time::Instant;
+        let mesh = separated_triangles(10_000);
+        let queries: Vec<_> = (0..1_000)
+            .map(|i| {
+                let x = f64::from(i) * 40. + 0.25;
+                ([x, 0.25, -1.], [x, 0.25, 1.])
+            })
+            .collect();
+        let now = Instant::now();
+        let expected: Vec<_> = queries
+            .iter()
+            .map(|&(lo, hi)| scan(&mesh, lo, hi))
+            .collect();
+        let scan_time = now.elapsed();
+        let now = Instant::now();
+        let index = CurveSurfaceIndex::build(&mesh, &|| false).unwrap().unwrap();
+        let build_time = now.elapsed();
+        let now = Instant::now();
+        let mut pairs = 0;
+        let mut out = Vec::new();
+        for (&(lo, hi), want) in queries.iter().zip(&expected) {
+            index
+                .query(lo, hi, &mut pairs, &mut out, &|| false)
+                .unwrap();
+            assert_eq!(&out, want);
+        }
+        println!(
+            "scan={scan_time:?}, build={build_time:?}, query={:?}, pair tests {} -> {pairs}",
+            now.elapsed(),
+            mesh.triangles.len() * queries.len()
+        );
+    }
 }
 
 /// The analytic surface of every face of an exact body (`None` for free-form faces).
