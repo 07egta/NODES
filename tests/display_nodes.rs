@@ -71,6 +71,7 @@ fn public_rgb_and_hsv_channel_conventions() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn public_hsl_channel_conventions_and_alpha() {
     for (hue, expected) in [
         (0.0, [64, 255, 0, 0]),
@@ -148,6 +149,8 @@ fn hue_interpolation_modes_are_selectable_in_node_specs() {
 }
 
 #[test]
+=======
+>>>>>>> pr/2157
 fn three_color_spaces_and_straight_alpha_are_distinct() {
     let a = encode_argb([0, 0, 0, 0]);
     let b = encode_argb([255, 255, 255, 255]);
@@ -185,9 +188,14 @@ fn malformed_color_data_is_not_silently_accepted() {
     assert!(number(K::DisplayColorRgb, &[255., 256., 0., 0.]).is_err());
     assert!(number(K::DisplayColorRgb, &[255., 0.5, 0., 0.]).is_err());
     assert!(number(K::DisplayColorHsv, &[1., -0.1, 1., 1.]).is_err());
+<<<<<<< HEAD
     assert!(number(K::DisplayColorHsl, &[1., 0.2, 1., 1.1]).is_err());
     assert!(number(K::DisplayColorHsv, &[1., 0., 1., f64::NAN]).is_err());
     assert!(number(K::DisplayColorMix, &[0., 0., 0.5, 5.]).is_err());
+=======
+    assert!(number(K::DisplayColorHsv, &[1., 0., 1., f64::NAN]).is_err());
+    assert!(number(K::DisplayColorMix, &[0., 0., 0.5, 3.]).is_err());
+>>>>>>> pr/2157
     assert!(number(K::DisplayColorMix, &[0., 0., -0.1, 0.]).is_err());
     assert!(number(K::DisplayColorChannel, &[0., 4.]).is_err());
     assert!(number(K::DisplayColorRgb, &[255., 0., 0.]).is_err());

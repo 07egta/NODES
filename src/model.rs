@@ -1063,6 +1063,17 @@ pub enum NodeKind {
     Exact3dmImport,
     // Trim by another B-rep's face while keeping several picked regions, appended.
     ExactTrimRegions,
+    // Sets: majority membership across three input sets (append-only serialized ID).
+    SetMajority,
+    // Display-only ARGB numbers and curve annotations, appended.
+    DisplayColorSwatch,
+    DisplayColorRgb,
+    DisplayColorHsv,
+    DisplayColorGradient,
+    DisplayColorMix,
+    DisplayColorChannel,
+    DisplayNumericTag,
+    DisplayPointIndices,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
     // Three-point orientation and affine matrix application, appended.
@@ -1073,6 +1084,12 @@ pub enum NodeKind {
     SurfaceClosestDistance,
     SurfaceDomainBounds,
     SurfacePrincipalDirection,
+    // Surface parameter editing, appended to preserve saved node IDs.
+    SurfaceReverseUv,
+    SurfaceReparameterize,
+    // Read-only manufacturing diagnostics (append-only).
+    PrintPreflight,
+    PrintRiskFaces,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -1103,6 +1120,17 @@ pub enum NodeKind {
     DisplayColorHsl,
     // Bridge-span speed and fan override for G-code, appended.
     GcodeBridge,
+    // SubD primitives (stage 1 of the SolidCraft Forms import), appended.
+    SubdPlaneCage,
+    SubdQuadballCage,
+    // Local-coordinate affine transforms; preserve existing serialized kinds.
+    MoveByVector,
+    RotateInPlane,
+    ScaleAtPoint,
+    ScaleInFrame,
+    MirrorInPlane,
+    ShearInFrame,
+    BoxMapOriented,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1651,6 +1679,8 @@ impl NodeKind {
             Self::ExactDraftAnalysis,
             Self::ExactDiagnose,
             Self::SubdTsplinePatch,
+            Self::SubdPlaneCage,
+            Self::SubdQuadballCage,
             Self::ExactThicken,
             Self::SpurGearProfile,
             Self::MeshBoundaryLoops,
@@ -1987,6 +2017,15 @@ impl NodeKind {
             Self::Weave,
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
+            Self::SetMajority,
+            Self::DisplayColorSwatch,
+            Self::DisplayColorRgb,
+            Self::DisplayColorHsv,
+            Self::DisplayColorGradient,
+            Self::DisplayColorMix,
+            Self::DisplayColorChannel,
+            Self::DisplayNumericTag,
+            Self::DisplayPointIndices,
             Self::ExactTrimByCurve,
             Self::OrientThreePoints,
             Self::ApplyAffineMatrix,
@@ -1994,6 +2033,10 @@ impl NodeKind {
             Self::SurfaceClosestDistance,
             Self::SurfaceDomainBounds,
             Self::SurfacePrincipalDirection,
+            Self::SurfaceReverseUv,
+            Self::SurfaceReparameterize,
+            Self::PrintPreflight,
+            Self::PrintRiskFaces,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
@@ -2016,6 +2059,13 @@ impl NodeKind {
             Self::DisplayNumericTag,
             Self::DisplayPointIndices,
             Self::GcodeBridge,
+            Self::MoveByVector,
+            Self::RotateInPlane,
+            Self::ScaleAtPoint,
+            Self::ScaleInFrame,
+            Self::MirrorInPlane,
+            Self::ShearInFrame,
+            Self::BoxMapOriented,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2477,11 +2527,11 @@ impl NodeKind {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "拡大縮小",
                     category: "変形",
-                    description: "原点を基準に形状全体の大きさを変更します。",
+                    description: "原点を基準に拡大縮小します。負倍率は反転。倍率の絶対値は 0.01〜100。",
                     keywords: "scale resize size サイズ 倍率",
                     inputs: &[
                         g("geometry", "形状", DataType::Geometry),
-                        n("factor", "倍率", 1.2, 0.01, 100., 0.05),
+                        n("factor", "倍率", 1.2, -100., 100., 0.05),
                     ],
                     output: DataType::Geometry,
                 };
@@ -2491,13 +2541,13 @@ impl NodeKind {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "非一様スケール",
                     category: "変形",
-                    description: "原点を基準に、X・Y・Z をそれぞれ別の倍率で伸縮します。倍率は 0.01〜100。",
+                    description: "原点を基準に X/Y/Z を別々に拡縮します。負倍率は反転。各倍率の絶対値は 0.01〜100。",
                     keywords: "scale non-uniform nonuniform stretch xyz 非一様 軸別 縦横 引き伸ばし 伸縮 倍率",
                     inputs: &[
                         g("geometry", "形状", DataType::Geometry),
-                        n("sx", "X 倍率", 1., 0.01, 100., 0.05),
-                        n("sy", "Y 倍率", 1., 0.01, 100., 0.05),
-                        n("sz", "Z 倍率", 1., 0.01, 100., 0.05),
+                        n("sx", "X 倍率", 1., -100., 100., 0.05),
+                        n("sy", "Y 倍率", 1., -100., 100., 0.05),
+                        n("sz", "Z 倍率", 1., -100., 100., 0.05),
                     ],
                     output: DataType::Geometry,
                 };
@@ -2709,6 +2759,7 @@ impl NodeKind {
             | Self::MeshIslands
             | Self::MeshTopologyStats
             | Self::MeshMinThickness => crate::mesh_fabrication::spec(self),
+            Self::PrintPreflight | Self::PrintRiskFaces => crate::print_preflight::spec(self),
             other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             Self::MeshVertexNeighbours
@@ -2727,6 +2778,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
+                .or_else(|| crate::gh_display::spec(other))
                 .or_else(|| crate::gh_coordinates::spec(other))
                 .or_else(|| crate::gh_display::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))

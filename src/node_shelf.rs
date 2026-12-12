@@ -134,6 +134,8 @@ impl LibraryPurpose {
             | MeshThicknessSample
             | MeshMinThickness
             | MeshBedFit
+            | PrintPreflight
+            | PrintRiskFaces
             | MeshNonManifold
             | OverhangCheck
             | CurveSegmentLengths

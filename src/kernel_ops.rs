@@ -110,8 +110,114 @@ fn meet_curves(body: &Body, stop: Stop) -> R<Vec<Curve>> {
     Ok(curves)
 }
 
-/// A point on both surfaces near `p`: alternating projections, kept only if they converge.
+/// Maximum movement from a Boolean-derived intersection seed. Keep the existing
+/// local-search contract: never jump to a different distant branch.
+const INTERSECTION_SEED_LIMIT: f64 = 0.5;
+const INTERSECTION_PROJECTION_TOL: f64 = 1e-7;
+
+/// Normal of an analytic support at its projected point, not at the input seed.
+/// At singularities (or signed spindle tori) leave refinement to the existing
+/// alternating projection rather than inventing a direction.
+fn intersection_normal(surface: &sk::FaceSurface, q: Vec3) -> Option<Vec3> {
+    match *surface {
+        sk::FaceSurface::Plane { normal, .. } => Some(normal.vec()),
+        sk::FaceSurface::Cylinder { origin, axis, .. } => {
+            let w = q - origin;
+            (w - axis * w.dot(axis)).normalized()
+        }
+        sk::FaceSurface::Sphere { center, .. } => (q - center).normalized(),
+        sk::FaceSurface::Cone {
+            apex,
+            axis,
+            half_angle,
+        } => {
+            let w = q - apex;
+            if w.dot(axis) <= 0.0 {
+                return None;
+            }
+            let radial = (w - axis * w.dot(axis)).normalized()?;
+            (radial * half_angle.cos() - axis * half_angle.sin()).normalized()
+        }
+        sk::FaceSurface::Torus {
+            center,
+            axis,
+            major,
+            ..
+        } if major > 0.0 => {
+            let w = q - center;
+            let ring = (w - axis * w.dot(axis)).normalized()? * major;
+            (w - ring).normalized()
+        }
+        _ => None,
+    }
+}
+
+fn intersection_residual(a: &sk::FaceSurface, b: &sk::FaceSurface, x: Vec3) -> Option<f64> {
+    let ra = a.nearest(x)?.dist(x);
+    let rb = b.nearest(x)?.dist(x);
+    (ra.is_finite() && rb.is_finite()).then_some(ra.max(rb))
+}
+
+/// Solve the two linearized signed-distance constraints in their normal plane.
+/// Orthogonalizing the second normal avoids subtracting nearly equal squared
+/// dot products (1 - cos²(angle)) at shallow transverse intersections.
+fn refine_intersection_seed(a: &sk::FaceSurface, b: &sk::FaceSurface, seed: Vec3) -> Option<Vec3> {
+    let mut x = seed;
+    for _ in 0..24 {
+        let qa = a.nearest(x)?;
+        let qb = b.nearest(x)?;
+        let ra = qa.dist(x);
+        let rb = qb.dist(x);
+        if !ra.is_finite() || !rb.is_finite() {
+            return None;
+        }
+        let residual = ra.max(rb);
+        if residual <= 1e-10 {
+            return Some(x);
+        }
+        let (Some(na), Some(nb)) = (intersection_normal(a, qa), intersection_normal(b, qb)) else {
+            break;
+        };
+        let cosine = na.dot(nb);
+        let orthogonal = nb - na * cosine;
+        let sine = orthogonal.len();
+        if !sine.is_finite() || sine <= 1e-10 {
+            break;
+        }
+        let da = (qa - x).dot(na);
+        let db = (qb - x).dot(nb);
+        let mut step = na * da + orthogonal * ((db - cosine * da) / (sine * sine));
+        if !step.is_finite() {
+            break;
+        }
+        // Backtrack against the actual geometric residual and seed trust region.
+        // The residual need not decrease under a full Newton step on curved supports.
+        let mut next = None;
+        for _ in 0..16 {
+            let candidate = x + step;
+            if candidate.dist(seed) <= INTERSECTION_SEED_LIMIT
+                && intersection_residual(a, b, candidate).is_some_and(|r| r < residual)
+            {
+                next = Some(candidate);
+                break;
+            }
+            step = step * 0.5;
+        }
+        let Some(candidate) = next else { break };
+        x = candidate;
+    }
+    intersection_residual(a, b, x)
+        .filter(|r| *r <= INTERSECTION_PROJECTION_TOL)
+        .map(|_| x)
+}
+
+/// A point on both surfaces near `p`: try a bounded local Newton correction
+/// first; fall back to alternating projections when normals are singular or
+/// the step cannot be validated. The later curve-fit residual check remains mandatory.
 fn onto_both(a: &sk::FaceSurface, b: &sk::FaceSurface, p: P3) -> P3 {
+    if let Some(q) = refine_intersection_seed(a, b, v3(p)) {
+        return p3(q);
+    }
     let mut x = v3(p);
     for _ in 0..400 {
         let Some(pa) = a.nearest(x) else { return p };
@@ -123,7 +229,11 @@ fn onto_both(a: &sk::FaceSurface, b: &sk::FaceSurface, p: P3) -> P3 {
         }
     }
     match (a.nearest(x), b.nearest(x)) {
-        (Some(qa), Some(qb)) if qa.dist(x) < 1e-7 && qb.dist(x) < 1e-7 && x.dist(v3(p)) < 0.5 => {
+        (Some(qa), Some(qb))
+            if qa.dist(x) < INTERSECTION_PROJECTION_TOL
+                && qb.dist(x) < INTERSECTION_PROJECTION_TOL
+                && x.dist(v3(p)) < INTERSECTION_SEED_LIMIT =>
+        {
             p3(x)
         }
         _ => p,
@@ -2898,5 +3008,77 @@ mod trim_by_curve_tests {
         );
         assert_eq!(sheet.face_count(), faces);
         assert!((area(&sheet) - before).abs() < 1e-12);
+    }
+}
+
+#[cfg(test)]
+mod intersection_projection_tests {
+    use super::*;
+
+    fn plane(normal: Vec3, point: Vec3) -> sk::FaceSurface {
+        sk::FaceSurface::Plane {
+            normal: normal.unit().unwrap(),
+            point,
+        }
+    }
+
+    #[test]
+    fn shallow_crossings_refine_at_both_scales_and_operand_orders() {
+        for translation in [0.0, 1e6] {
+            let origin = Vec3::new(translation, -translation, translation);
+            let a = plane(Vec3::Z, origin);
+            for k in 0..128 {
+                let slope = 0.001 + f64::from((k * 37) % 128) * 0.0002;
+                let y = 0.025 + f64::from((k * 71) % 128) * 0.001;
+                let b = plane(Vec3::new(0.0, -slope, 1.0), origin);
+                let seed = origin + Vec3::new(f64::from(k) * 0.01, y, slope * y * 0.5);
+                let exact = Vec3::new(seed.x, origin.y, origin.z);
+                for (first, second) in [(&a, &b), (&b, &a)] {
+                    let q = v3(onto_both(first, second, p3(seed)));
+                    assert!(q.dist(exact) < 2e-5, "seed {seed:?}, result {q:?}");
+                    assert!(intersection_residual(first, second, q).unwrap() <= 1e-7);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tangent_and_disjoint_supports_do_not_invent_a_remote_intersection() {
+        let a = plane(Vec3::Z, Vec3::new(0.0, 0.0, 1.0));
+        let b = sk::FaceSurface::Sphere {
+            center: Vec3::ZERO,
+            radius: 1.0,
+        };
+        let seed = Vec3::new(0.04, 0.0, 1.0);
+        let q = v3(onto_both(&a, &b, p3(seed)));
+        assert!(intersection_residual(&a, &b, q).unwrap() <= 1e-7);
+        assert!(q.dist(seed) <= INTERSECTION_SEED_LIMIT);
+
+        let c = plane(Vec3::Z, Vec3::new(0.0, 0.0, 1.01));
+        assert!(refine_intersection_seed(&a, &c, seed).is_none());
+        assert_eq!(onto_both(&a, &c, p3(seed)), p3(seed));
+        assert_eq!(onto_both(&a, &a, p3(seed)), p3(seed));
+    }
+
+    #[test]
+    #[ignore = "manual release-mode timing"]
+    fn benchmark_shallow_intersection_projection() {
+        let a = plane(Vec3::Z, Vec3::ZERO);
+        let b = plane(Vec3::new(0.0, -0.001, 1.0), Vec3::ZERO);
+        let start = std::time::Instant::now();
+        let mut worst = 0.0_f64;
+        let mut successful = 0;
+        for k in 0..10_000 {
+            let p = [f64::from(k) * 0.001, 0.1, 0.00005];
+            let q = v3(onto_both(&a, &b, std::hint::black_box(p)));
+            let r = intersection_residual(&a, &b, q).unwrap();
+            successful += usize::from(r <= INTERSECTION_PROJECTION_TOL);
+            worst = worst.max(r);
+        }
+        eprintln!(
+            "10,000 shallow seeds: {successful} successes, max residual {worst:e}, {:?}",
+            start.elapsed()
+        );
+        assert_eq!(successful, 10_000);
     }
 }
