@@ -118,29 +118,67 @@ impl Key {
 // treats +0.0 and -0.0 as equal; downstream numeric operations can distinguish
 // them. Geometry payloads are shared and immutable, so pointer identity is
 // sufficient; never perform expensive or approximate deep geometry comparisons.
+#[inline]
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+        (Value::Point(a), Value::Point(b)) => {
+            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+        }
+        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
+        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
+        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
+        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
+        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
+        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
+        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+// Check a long list's last item before walking its prefix. A tail edit or
+// replacement of a shared geometry at the tail is then rejected immediately.
+// Equal lists still compare every item exactly once. The threshold avoids
+// additional branches on very short scalar/list outputs.
+const OUTPUT_TAIL_PROBE_MIN_ITEMS: usize = 64;
+
+fn same_items(a: &[Value], b: &[Value]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if a.len() >= OUTPUT_TAIL_PROBE_MIN_ITEMS {
+        let (a_last, a_prefix) = a.split_last().unwrap();
+        let (b_last, b_prefix) = b.split_last().unwrap();
+        return same_value(a_last, b_last)
+            && a_prefix.iter().zip(b_prefix).all(|(a, b)| same_value(a, b));
+    }
+    a.iter().zip(b).all(|(a, b)| same_value(a, b))
+}
+
 fn same_output(a: &Tree, b: &Tree) -> bool {
-    a.branches.len() == b.branches.len()
-        && a.branches
-            .iter()
-            .zip(&b.branches)
-            .all(|((pa, va), (pb, vb))| {
-                pa == pb
-                    && va.len() == vb.len()
-                    && va.iter().zip(vb).all(|(a, b)| match (a, b) {
-                        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-                        (Value::Point(a), Value::Point(b)) => {
-                            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-                        }
-                        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
-                        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
-                        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
-                        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
-                        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
-                        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
-                        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
-                        _ => false,
-                    })
-            })
+    if a.branches.len() != b.branches.len() {
+        return false;
+    }
+    // A last-path/count change or last-item change can invalidate a huge
+    // prefix. Probe only one endpoint, not a second full metadata traversal.
+    // A matching probe is never proof of equality.
+    if a.branches.len() > 1 {
+        let (pa, va) = a.branches.last_key_value().unwrap();
+        let (pb, vb) = b.branches.last_key_value().unwrap();
+        if pa != pb
+            || va.len() != vb.len()
+            || va
+                .last()
+                .zip(vb.last())
+                .is_some_and(|(a, b)| !same_value(a, b))
+        {
+            return false;
+        }
+    }
+    a.branches
+        .iter()
+        .zip(&b.branches)
+        .all(|((pa, va), (pb, vb))| pa == pb && same_items(va, vb))
 }
 
 struct Cache {
@@ -2904,3 +2942,6 @@ mod tests {
         assert!(ev.outputs[&b].is_ok());
     }
 }
+
+#[cfg(test)]
+mod output_identity_tests;
