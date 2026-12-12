@@ -713,8 +713,141 @@ fn line_plane(c: &Curve, origin: Point3, normal: Point3, tol: f64) -> R<Vec<Valu
     }
     Ok(vec![Value::Point(hit)])
 }
+// Local to the XY preview offset; not an intersection-kernel API. Near-zero
+// orientation is conservatively classified as contact, since a single output
+// polyline cannot represent the topology of a trimmed/split offset.
+fn offset_turn(a: Point3, b: Point3, c: Point3) -> i8 {
+    let u = cg::sub(b, a);
+    let v = cg::sub(c, a);
+    let su = u[0].abs().max(u[1].abs());
+    let sv = v[0].abs().max(v[1].abs());
+    if su == 0. || sv == 0. || !su.is_finite() || !sv.is_finite() {
+        return 0;
+    }
+    let left = (u[0] / su) * (v[1] / sv);
+    let right = (u[1] / su) * (v[0] / sv);
+    let determinant = left - right;
+    // Relative roundoff guard, not a new absolute modelling tolerance.
+    let error = 8. * f64::EPSILON * (left.abs() + right.abs());
+    if determinant > error {
+        1
+    } else if determinant < -error {
+        -1
+    } else {
+        0
+    }
+}
+
+struct OffsetEdgeBounds {
+    index: usize,
+    low: [f64; 2],
+    high: [f64; 2],
+}
+
+fn validate_offset_preview(
+    source: &[Point3],
+    out: &[Point3],
+    closed: bool,
+    cancel: &dyn Fn() -> bool,
+) -> R<()> {
+    let n = out.len();
+    let edge_count = if closed { n } else { n - 1 };
+    let mut edges = Vec::with_capacity(edge_count);
+    let mut low = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    let mut widths = [0.; 2];
+    for i in 0..edge_count {
+        cancelled(cancel)?;
+        let j = (i + 1) % n;
+        let u = cg::sub(source[j], source[i]);
+        let v = cg::sub(out[j], out[i]);
+        let direction = cg::unit([u[0], u[1], 0.])?;
+        // A mitered edge belongs to its source supporting line and must
+        // traverse it forward. A zero or negative projection means it was
+        // consumed by neighboring miters, even if the loop still looks simple.
+        let advance = cg::dot(direction, v);
+        if !advance.is_finite() || advance <= 0. {
+            return Err("オフセットで辺が消滅または反転しました。".into());
+        }
+        let edge = OffsetEdgeBounds {
+            index: i,
+            low: std::array::from_fn(|k| out[i][k].min(out[j][k])),
+            high: std::array::from_fn(|k| out[i][k].max(out[j][k])),
+        };
+        for k in 0..2 {
+            low[k] = low[k].min(edge.low[k]);
+            high[k] = high[k].max(edge.high[k]);
+            widths[k] += edge.high[k] - edge.low[k];
+        }
+        edges.push(edge);
+    }
+
+    // Adjacent segments may share their joint, but may not retrace each other.
+    for i in if closed { 0..n } else { 1..n - 1 } {
+        cancelled(cancel)?;
+        let a = out[(i + n - 1) % n];
+        let b = out[i];
+        let c = out[(i + 1) % n];
+        if offset_turn(a, b, c) == 0 {
+            let u = cg::sub(b, a);
+            let v = cg::sub(c, b);
+            let u = cg::unit([u[0], u[1], 0.])?;
+            let v = cg::unit([v[0], v[1], 0.])?;
+            if cg::dot(u, v) < 0. {
+                return Err("オフセットで隣接辺が重なりました。".into());
+            }
+        }
+    }
+
+    // Sweep along the axis with lower estimated interval overlap; vertical
+    // and horizontal chains both avoid a quadratic all-pairs scan.
+    let score = |k: usize| {
+        let span = high[k] - low[k];
+        if span > 0. {
+            widths[k] / span
+        } else {
+            f64::INFINITY
+        }
+    };
+    let axis = usize::from(score(1) < score(0));
+    let other = 1 - axis;
+    cancelled(cancel)?;
+    edges.sort_unstable_by(|a, b| a.low[axis].total_cmp(&b.low[axis]));
+    for (i, a) in edges.iter().enumerate() {
+        cancelled(cancel)?;
+        for (k, b) in edges[i + 1..].iter().enumerate() {
+            if b.low[axis] > a.high[axis] {
+                break;
+            }
+            if k & 255 == 0 {
+                cancelled(cancel)?;
+            }
+            let gap = a.index.abs_diff(b.index);
+            if gap == 1 || (closed && gap == edge_count - 1) {
+                continue;
+            }
+            if b.low[other] > a.high[other] || a.low[other] > b.high[other] {
+                continue;
+            }
+            let (p, q) = (out[a.index], out[(a.index + 1) % n]);
+            let (r, s) = (out[b.index], out[(b.index + 1) % n]);
+            // Inclusive: reject proper crossings, non-adjacent endpoint
+            // contacts and collinear overlaps, not the ordinary shared joints.
+            if offset_turn(p, q, r) * offset_turn(p, q, s) <= 0
+                && offset_turn(r, s, p) * offset_turn(r, s, q) <= 0
+            {
+                return Err("オフセットで自己交差または自己接触が発生しました。".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
     let p = &c.points;
+    if !d.is_finite() || p.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("オフセットの入力が有限ではありません。".into());
+    }
     if p.len() < 2 || c.closed && p.len() < 3 || p.iter().any(|q| (q[2] - p[0][2]).abs() > 1e-8) {
         return Err("XYに平行な平面内の折れ線だけに対応しています。".into());
     }
@@ -739,7 +872,15 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
             }
             cg::scale(cg::add(a, b), d / den)
         };
-        out.push(cg::add(p[i], shift));
+        let point = cg::add(p[i], shift);
+        if point.iter().any(|x| !x.is_finite()) {
+            return Err("オフセットの結果が有限ではありません。".into());
+        }
+        out.push(point);
+    }
+    // Leave the zero-distance dispatch/identity contract to #988/#993.
+    if d != 0. {
+        validate_offset_preview(p, &out, c.closed, cancel)?;
     }
     // Intentionally no smooth geometry: the result is the offset of the sampled polyline,
     // not an exact offset of its source NURBS. The viewer marks the result as a polyline.
