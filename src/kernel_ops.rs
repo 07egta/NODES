@@ -345,8 +345,75 @@ pub fn trim_by_plane(b: &BrepValue, height: f64, keep_above: bool, stop: Stop) -
     }
 }
 
-/// Hollow a solid with curved faces: the face to open is taken away and the sheet left is
-/// thickened inward (`thicken`, exact for planes and cylinders, fitted within 0.01 mm otherwise).
+/// Shell uses positive thickness inward (the original convention), negative outward.
+fn shell_thickness(thickness: f64) -> R<f64> {
+    positive("厚みの絶対値", thickness.abs())?;
+    Ok(thickness)
+}
+
+/// The offset kernel already detects local folds and unsupported corner joins. Keep its
+/// diagnostic intact and add operation-specific advice; cancellation is not a geometry error.
+fn thickness_refusal(message: String) -> String {
+    if message == kb::STOPPED {
+        return message;
+    }
+    let advice = if message.contains("fold the face over") || message.contains("curvature") {
+        "局所曲率に対して厚みが大きすぎます。厚みを減らすか、方向を反転してください。"
+    } else if message.contains("inside corner") || message.contains("gap does not close flat") {
+        "角部でオフセット面を接合できません。厚みの方向や開口面を変更してください。"
+    } else {
+        "厚み、オフセット方向、境界の接続を確認してください。"
+    };
+    format!("{message} {advice}")
+}
+
+/// Reuse the kernel's existing planar-loop check. This is not a global surface/surface
+/// intersection certificate, and does not replace the shared offset validation.
+fn check_thickness_loops(what: &str, body: &Body, stop: Stop) -> R<()> {
+    let crossed = kernel(what, stop, || body.crossed_face_loops())?;
+    if crossed != 0 {
+        return Err(format!(
+            "{what}: 結果に自己交差した平面ループが {crossed} 個あります。厚みを減らしてください。"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn shell_checked_result(what: &str, body: Body, stop: Stop) -> R<BrepValue> {
+    check_thickness_loops(what, &body, stop)?;
+    kb::solid_result(what, body, stop)
+}
+
+/// Construct only the requested remaining sheet, then delegate both the offset and its
+/// boundary walls to Thicken. Do not reinterpret an index as a spatial face pick.
+fn shell_thickened_sheet(
+    b: &BrepValue,
+    faces: &[usize],
+    thickness: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    stopped(stop)?;
+    if b.body().shell_count() != 1 {
+        return Err("シェル: 曲面・外向き経路は単一の閉じたシェルが必要です。".into());
+    }
+    let sheet = kernel("シェル（面を外す）", stop, || {
+        sk::remove_faces(b.body(), faces)
+    })?;
+    let sheet_is_closed = kernel("シェル（残した面の検証）", stop, || {
+        Ok(kb::has_closed_brep_topology(&sheet))
+    })?;
+    if sheet.face_count() != b.face_count() - faces.len() || sheet_is_closed {
+        return Err("シェル: 指定した面を外した開いたシートを確認できません。".into());
+    }
+    let solid = kernel("シェル（厚みづけ）", stop, || {
+        sk::thicken(&sheet, -thickness, false)
+    })
+    .map_err(thickness_refusal)?;
+    shell_checked_result("シェル", solid, stop)
+}
+
+/// Hollow a solid with curved faces by removing exactly the selected native face and
+/// thickening the remaining sheet inward.
 pub fn shell_curved(b: &BrepValue, thickness: f64, open: usize, stop: Stop) -> R<BrepValue> {
     let t = positive("厚み", thickness)?;
     kb::require_closed_brep("シェル", b, stop)?;
@@ -356,22 +423,17 @@ pub fn shell_curved(b: &BrepValue, thickness: f64, open: usize, stop: Stop) -> R
             b.face_count().saturating_sub(1)
         ));
     }
-    let sheet = kernel("シェル（面を外す）", stop, || {
-        sk::remove_faces(b.body(), &[open])
-    })?;
-    let solid = kernel("シェル（厚みづけ）", stop, || {
-        sk::thicken(&sheet, -t, false)
-    })?;
-    kb::solid_result("シェル", solid, stop)
+    if b.face_count() == 1 {
+        return Err("シェル: 少なくとも1面を残してください。".into());
+    }
+    shell_thickened_sheet(b, &[open], t, stop)
 }
 
-/// Hollow a closed solid while opening several faces (a box with top and bottom open, a tube,
-/// a channel). The listed faces are removed and the walls are built inward. Planar convex solids
-/// take the kernel's exact multi-opening shell; other solids fall back to removing the faces and
-/// thickening the remaining sheet inward (exact for planes and cylinders, fitted within 0.01 mm
-/// otherwise).
+/// Open the listed faces of a closed solid. Positive thickness retains the existing
+/// inward planar shell path; negative thickness thickens the remaining sheet outward
+/// with the kernel's existing boundary and corner joins (not a sharp-miter guarantee).
 pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -> R<BrepValue> {
-    let t = positive("厚み", thickness)?;
+    let t = shell_thickness(thickness)?;
     kb::require_closed_brep("複数面シェル", b, stop)?;
     if faces.is_empty() {
         return Err("複数面シェル: 開ける面番号を 1 つ以上指定してください。".into());
@@ -399,10 +461,16 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
             count.saturating_sub(1)
         ));
     }
+    if faces.len() == count {
+        return Err("複数面シェル: 少なくとも1面を残してください。".into());
+    }
+    if t < 0.0 {
+        return shell_thickened_sheet(b, faces, t, stop);
+    }
     match kernel("複数面シェル", stop, || {
         sk::shell_convex_by_face_indices(b.body(), faces, t)
     }) {
-        Ok(body) => kb::solid_result("複数面シェル", body, stop),
+        Ok(body) => shell_checked_result("複数面シェル", body, stop),
         Err(e) if e == kb::STOPPED => Err(e),
         Err(e) if e.contains("selected opening is too narrow for the requested thickness") => {
             Err("複数面シェル: この厚みでは指定した面に開口が残りません。厚みを減らすか、開ける面を変えてください。".into())
@@ -410,18 +478,13 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
         Err(e) if e.contains("indexed shell did not cut the cavity") => {
             Err("複数面シェル: 空洞を切り抜けませんでした。厚みや指定した面を確認してください。".into())
         }
-        Err(planar) => {
-            // Curved solids: take the open faces away and thicken the rest inward.
-            let fallback = kernel("複数面シェル（面を外す）", stop, || {
-                sk::remove_faces(b.body(), faces)
-            })
-            .and_then(|sheet| {
-                kernel("複数面シェル（厚みづけ）", stop, || {
-                    sk::thicken(&sheet, -t, false)
-                })
-            })
-            .and_then(|solid| kb::solid_result("複数面シェル", solid, stop));
-            match fallback {
+        Err(planar) if planar.contains("bodies with curved faces")
+            || planar.contains("shell and draft of non-convex bodies")
+            || planar.contains("cannot open only part of a coplanar support") =>
+        {
+            // Only an unsupported planar route may fall back. A failed cavity construction
+            // or internal error must not become a different apparently successful operation.
+            match shell_thickened_sheet(b, faces, t, stop) {
                 Ok(result) => Ok(result),
                 Err(e) if e == kb::STOPPED => Err(e),
                 Err(curved) => Err(format!(
@@ -429,6 +492,7 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
                 )),
             }
         }
+        Err(e) => Err(thickness_refusal(e)),
     }
 }
 
@@ -607,43 +671,24 @@ fn workers() -> usize {
         .clamp(1, 8)
 }
 
-/// Transformed copies of a body, meshed in parallel: one batch per core, the cancel flag
-/// checked between batches (a kernel call itself cannot be interrupted).
+mod preview_batch;
+
+/// Transformed copies of a body, meshed with a bounded, ordered shape dispatcher.
+/// The caller's cancellation predicate stays on the evaluation thread. Workers
+/// see its mirrored flag between existing kernel calls; native triangulation
+/// already in progress is not forcibly interrupted.
 pub fn transformed_copies(
     b: &BrepValue,
     mats: &[[[f64; 4]; 4]],
     what: &str,
     stop: Stop,
 ) -> R<Vec<BrepValue>> {
-    let never = || false;
-    let mut out = Vec::with_capacity(mats.len());
-    for batch in mats.chunks(workers()) {
-        stopped(stop)?;
-        let results: Vec<R<BrepValue>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = batch
-                .iter()
-                .map(|m| {
-                    let never = &never;
-                    scope.spawn(move || {
-                        let body = kernel(what, never, || sk::transform_matrix(b.body(), *m))?;
-                        brep(body, never)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join().unwrap_or_else(|_| {
-                        Err(format!("{what}: 計算中に内部エラーが起きました。"))
-                    })
-                })
-                .collect()
-        });
-        for r in results {
-            out.push(r?);
-        }
-    }
-    Ok(out)
+    preview_batch::run(mats.len(), workers(), what, stop, |index, cancelled| {
+        let body = kernel(what, cancelled, || {
+            sk::transform_matrix(b.body(), mats[index])
+        })?;
+        brep(body, cancelled)
+    })
 }
 
 /// A round pipe of `radius` along a rail: an exact circle at the rail's start, swept.
@@ -761,27 +806,130 @@ fn frame(g: &CurveGeometry, t: f64) -> R<(P3, P3, P3)> {
     Ok((p, tangent, k))
 }
 
-/// How two curves meet: the end of `a` against the start of `b`. Returns the continuity level
-/// reached (0 = G0, 1 = G1, 2 = G2, -1 = apart), the gap (mm), the tangent angle (degrees) and
-/// the curvature difference (1/mm).
+// Continuity diagnostics use their own stable length and one-sided jets.
+// The frame used for constructing blends and matching curves is unchanged.
+fn continuity_norm(v: P3) -> f64 {
+    v[0].hypot(v[1]).hypot(v[2])
+}
+
+/// Convert a regular one-sided parameter jet to derivatives in oriented arc length.
+/// The initial affine rescaling makes the local speed one. A, B and C below
+/// are the first three derivatives of speed in that rescaled parameter.
+fn continuity_arc_jet(
+    g: &CurveGeometry,
+    t: f64,
+    order: usize,
+    side: crate::curve_geometry::KnotSide,
+    line_direction: Option<P3>,
+) -> R<Vec<P3>> {
+    if let Some(direction) = line_direction {
+        // Evaluate the point on the same side but do not obtain tangent
+        // direction by subtracting nearly coincident rounded derivatives.
+        let mut jet = vec![[0.; 3]; order + 1];
+        jet[0] = g.derivative_jet(t, 0, side)?[0];
+        jet[1] = scale(direction, 1. / continuity_norm(direction));
+        return Ok(jet);
+    }
+    let mut jet = g.derivative_jet(t, order, side)?;
+    let speed = continuity_norm(jet[1]);
+    if !(speed > 0. && speed.is_finite()) {
+        return Err("連続性を判定できません（接線の速さが 0 または非有限）。".into());
+    }
+    for (k, d) in jet.iter_mut().enumerate().skip(1) {
+        for _ in 0..k {
+            *d = d.map(|x| x / speed);
+        }
+    }
+    let tangent = jet[1];
+    let a = jet[2];
+    let ds = dot(tangent, a);
+    jet[2] = sub(a, scale(tangent, ds));
+    if order >= 3 {
+        let b = jet[3];
+        let dds = dot(a, a) + dot(tangent, b) - ds * ds;
+        let inv3 = 3. * ds * ds - dds;
+        jet[3] = add(sub(b, scale(a, 3. * ds)), scale(tangent, inv3));
+        if order >= 4 {
+            let c = jet[4];
+            let ddds = 3. * dot(a, b) + dot(tangent, c) - 3. * ds * dds;
+            let inv4 = -15. * ds * ds * ds + 10. * ds * dds - ddds;
+            jet[4] = add(
+                add(
+                    sub(c, scale(b, 6. * ds)),
+                    scale(a, 15. * ds * ds - 4. * dds),
+                ),
+                scale(tangent, inv4),
+            );
+        }
+    }
+    if jet.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("連続性の弧長微分が有限ではありません。".into());
+    }
+    Ok(jet)
+}
+
+/// Absolute residual and a symmetric, analysis-local relative/absolute tolerance.
+/// The 1e-4 floor is in the units of the compared derivative (mm^(1-order)).
+fn continuity_residual(a: P3, b: P3) -> R<(f64, bool)> {
+    let delta = continuity_norm(sub(a, b));
+    let magnitude = continuity_norm(a).max(continuity_norm(b));
+    if !(delta.is_finite() && magnitude.is_finite()) {
+        return Err("連続性の微分差が有限ではありません。".into());
+    }
+    Ok((delta, delta <= 1e-4 * (1. + magnitude)))
+}
+
+/// How two regular curves meet: the end of `a` against the start of `b`.
+/// Returns [grade (-1 = apart, 0..=4 = G0..G4), gap (mm), tangent angle (degrees),
+/// curvature-vector difference (1/mm)]. Higher orders compare oriented arc-length
+/// derivatives, not raw parameter derivatives. Unavailable or nonfinite required
+/// jets are errors, not zero derivatives or a guessed lower grade.
 pub fn continuity(a: &Curve, b: &Curve) -> R<[f64; 4]> {
+    use crate::curve_geometry::KnotSide;
+
     let (ga, gb) = (geometry(a)?, geometry(b)?);
-    let (pa, ta, ka) = frame(&ga, 1.)?;
-    let (pb, tb, kb_) = frame(&gb, 0.)?;
-    let gap = norm(sub(pa, pb));
-    let angle = dot(ta, tb).clamp(-1., 1.).acos().to_degrees();
-    let dk = norm(sub(ka, kb_));
-    // A continuity grade is intrinsic to the join, not its distance from the origin.
-    // Use the exact-modelling coincidence tolerance in model units.
-    let level = if gap > tol::ABS {
+    let line_a = ga.certified_regular_linear_direction(1., KnotSide::Left)?;
+    let line_b = gb.certified_regular_linear_direction(0., KnotSide::Right)?;
+    let ja = continuity_arc_jet(&ga, 1., 2, KnotSide::Left, line_a)?;
+    let jb = continuity_arc_jet(&gb, 0., 2, KnotSide::Right, line_b)?;
+    let gap = if line_a.is_some() && line_b.is_some() && ga.same_continuous_nurbs_join(&gb) {
+        // One mathematical point, even when separately recentered
+        // one-sided jets round its position differently.
+        0.
+    } else {
+        continuity_norm(sub(ja[0], jb[0]))
+    };
+    let angle = continuity_norm(cross(ja[1], jb[1]))
+        .atan2(dot(ja[1], jb[1]))
+        .to_degrees();
+    let (dk, g2) = continuity_residual(ja[2], jb[2])?;
+    if !(gap.is_finite() && angle.is_finite()) {
+        return Err("連続性の位置差または角度が有限ではありません。".into());
+    }
+
+    let mut level = if gap > tol::ABS {
         -1.
     } else if angle > 0.01 {
         0.
-    } else if dk > 1e-4 * (1. + norm(ka)) {
+    } else if !g2 {
         1.
     } else {
         2.
     };
+    if level == 2. && line_a.is_some() && line_b.is_some() {
+        // Both inward regular lines have zero higher arc-length derivatives.
+        level = 4.;
+    } else if level == 2. {
+        // Do not require a fourth derivative merely to prove a third-order break.
+        for order in 3..=4 {
+            let ja = continuity_arc_jet(&ga, 1., order, KnotSide::Left, line_a)?;
+            let jb = continuity_arc_jet(&gb, 0., order, KnotSide::Right, line_b)?;
+            if !continuity_residual(ja[order], jb[order])?.1 {
+                break;
+            }
+            level = order as f64;
+        }
+    }
     Ok([level, gap, angle, dk])
 }
 
@@ -914,34 +1062,12 @@ pub fn curvature_comb(c: &Curve, count: usize, scale_mm: f64, stop: Stop) -> R<V
     Ok(out)
 }
 
-/// Offset a planar curve in its plane by `distance` (positive: outward for a closed
-/// counter-clockwise curve), through the kernel's exact planar offset of the profile.
+mod curve_offset;
+
+/// Offset a planar curve: analytic lines and verified circular conics retain their
+/// rational representation. Other smooth curves use a bounded, sampled NURBS fit.
 pub fn offset_curve(c: &Curve, distance: f64, stop: Stop) -> R<Curve> {
-    if !distance.is_finite() || distance.abs() > kb::limits::MAX_COORDINATE {
-        return Err("オフセット距離が無効です。".into());
-    }
-    let g = geometry(c)?;
-    let samples = kb::sample_curve(c, 8, stop)?;
-    let plane = kb::fit_plane(&samples, Some([0., 0., 1.]))?;
-    let normal = p3(plane.normal());
-    let count = (samples.len() * 2).clamp(64, 2048);
-    let closed = g.closed()?;
-    let mut pts = Vec::with_capacity(count);
-    for i in 0..count {
-        stopped(stop)?;
-        let t = if closed {
-            i as f64 / count as f64
-        } else {
-            i as f64 / (count - 1) as f64
-        };
-        let (p, tangent, _) = frame(&g, t)?;
-        let side = unit(cross(tangent, normal)).ok_or("曲線が平面上にありません。")?;
-        pts.push(add(p, scale(side, distance)));
-    }
-    if closed && let Some(&first) = pts.first() {
-        pts.push(first);
-    }
-    fit_points(&pts, stop)
+    curve_offset::run(c, distance, stop)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1126,7 +1252,11 @@ pub fn thicken(b: &BrepValue, thickness: f64, both: bool, stop: Stop) -> R<BrepV
     }
     let body = kernel("厚みをつける", stop, || {
         sk::thicken(b.body(), thickness, both)
-    })?;
+    })
+    .map_err(thickness_refusal)?;
+    check_thickness_loops("厚みをつける", &body, stop)?;
+    // Preserve the native-closure contract for very thin bodies whose display mesh
+    // may not resolve the separation between the two sides.
     kb::brep_solid("厚みをつける", body, stop)
 }
 
@@ -1288,12 +1418,14 @@ pub struct MassProperties {
 
 /// Surface area for the ExactArea node: planar faces whose borders are read as straight lines
 /// and circular arcs under a machine-scale bound derived from the body size and face plane
-/// origin are summed analytically; any other body keeps the existing tessellated measurement.
+/// origin are summed analytically, as are cylinder patches whose control net proves a straight
+/// axial extrusion of one circular arc and whose trims unroll to straight lines. Any other body
+/// keeps the existing tessellated measurement.
 /// Centroid and volume continue to use [`mass_properties`] unchanged.
 pub fn exact_area(b: &BrepValue, stop: Stop) -> R<f64> {
     stopped(stop)?;
     if !b.body().is_mesh()
-        && let Some(area) = b.body().certified_planar_area(stop)
+        && let Some(area) = b.body().certified_area(stop)
     {
         stopped(stop)?;
         if area.is_finite() && area >= 0.0 {
@@ -1384,34 +1516,12 @@ pub fn stitch_surfaces(a: &BrepValue, b: &BrepValue, tolerance: f64, stop: Stop)
     brep(body, stop)
 }
 
-/// Weld the open (naked) edges of one B-rep: vertices and edges that lie within `tolerance`
-/// of each other become shared (SolidCraft `stitch` over the one body). A closed body is
-/// returned as it is. An error says why when nothing could be welded.
+mod heal_workflow;
+pub use heal_workflow::{HealReport, HealState, preview_brep_heal};
+
+/// Run the same conservative, non-mutating repair used by the report node.
 pub fn heal_brep(b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
-    stopped(stop)?;
-    if b.body().is_mesh() {
-        return Err("メッシュではなく厳密 B-rep を接続してください。".into());
-    }
-    if b.face_count() > 512 {
-        return Err("修復する面は512面以下にしてください。".into());
-    }
-    let tolerance = edit_tolerance(tolerance, tol::ABS)?;
-    if b.is_closed() {
-        return Ok(b.clone());
-    }
-    let before = kb::boundary_edges(b.preview()).len();
-    let body = kernel("開いた稜線の溶接", stop, || {
-        sk::stitch(&[b.body()], tolerance)
-    })?;
-    let healed = brep(body, stop)?;
-    let after = kb::boundary_edges(healed.preview()).len();
-    if healed.is_closed() || after < before {
-        Ok(healed)
-    } else {
-        Err(format!(
-            "許容差 {tolerance} mm 以内で溶接できる開いた稜線がありませんでした（開いた稜線 {before} 本）。許容差を大きくするか、隙間の大きさを確認してください。"
-        ))
-    }
+    preview_brep_heal(b, tolerance, stop).map(|(candidate, _)| candidate)
 }
 
 pub fn offset_selected_surface(
@@ -1656,6 +1766,180 @@ pub fn trim_by_face_regions(
     })
     .map_err(trim_regions_refusal)?;
     brep(body, stop)
+}
+
+/// Cut `b` by the surface a planar curve sweeps along `along` (zero: the curve's plane normal),
+/// keeping every region a point in `keep` picks. The curve may be open or closed. A straight
+/// curve leaves its plane free: with no direction it is swept along the world axis nearest Z,
+/// and with a direction its plane is chosen so the direction crosses it. The result may be an
+/// open trimmed sheet; it is returned as it is (not refused for being open).
+pub fn trim_by_curve(
+    b: &BrepValue,
+    curve: &Curve,
+    along: P3,
+    keep: &[P3],
+    stop: Stop,
+) -> R<BrepValue> {
+    if keep.is_empty() || keep.len() > 64 {
+        return Err(format!(
+            "残す点は 1〜64 個にしてください（{} 個指定されました）。",
+            keep.len()
+        ));
+    }
+    if keep.iter().any(|p| {
+        p.iter()
+            .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+    }) {
+        return Err(
+            "残す点が無効です。X・Y・Z を有限の範囲（±1000000 mm）で指定してください。".into(),
+        );
+    }
+    if along.iter().any(|v| !v.is_finite()) {
+        return Err(
+            "掃引方向が無効です。X・Y・Z を有限の数値にしてください（0,0,0 で曲線の平面の法線）。"
+                .into(),
+        );
+    }
+    if !keep.iter().all(|p| within_extent(b, *p)) {
+        return Err(
+            "残す点が対象の範囲外です。対象の B-rep の上、または残したい領域の内側に点を置いてください。"
+                .into(),
+        );
+    }
+    let points = kb::sample_curve(curve, 8, stop)?;
+    let (pieces, closed) = kb::curve_pieces(curve, stop)?;
+    let (plane, sweep) = curve_plane(&points, along)?;
+    let segs = kb::pieces_to_segs(&plane, &pieces, closed)?;
+    let at: Vec<Vec3> = keep.iter().map(|p| v3(*p)).collect();
+    // One point is a side of the curve, which stays exact for a closed loop; several points need
+    // the kernel's region grouping.
+    let wanted = match keep {
+        [p] => sk::TrimKeep::Side(v3(*p)),
+        _ => sk::TrimKeep::Regions(&at),
+    };
+    let body = kernel("曲線でトリム", stop, || {
+        sk::trim_keep(
+            b.body(),
+            &sk::SplitTool::Curves {
+                plane,
+                curves: vec![segs],
+                along: Some(sweep),
+            },
+            wanted,
+        )
+    })
+    .map_err(trim_curve_refusal)?;
+    brep(body, stop)
+}
+
+/// Whether `p` is within the body's display-mesh bounds, so it can pick a region there.
+fn within_extent(b: &BrepValue, p: P3) -> bool {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for q in &b.preview().vertices {
+        for (k, value) in q.iter().enumerate() {
+            lo[k] = lo[k].min(*value);
+            hi[k] = hi[k].max(*value);
+        }
+    }
+    if !lo.iter().chain(hi.iter()).all(|v| v.is_finite()) {
+        return true;
+    }
+    let size = (0..3).fold(0f64, |m, k| m.max(hi[k] - lo[k]));
+    let margin = tol::ABS.max(size * 1e-9);
+    (0..3).all(|k| p[k] >= lo[k] - margin && p[k] <= hi[k] + margin)
+}
+
+/// The sketch plane of `points` and the direction to sweep it. A straight curve has no single
+/// plane; one containing it is chosen through the world axis nearest Z when `along` is zero.
+fn curve_plane(points: &[P3], along: P3) -> R<(Plane, Vec3)> {
+    if points.len() < 2 {
+        return Err("曲線に長さがありません。点が重なっていないか確認してください。".into());
+    }
+    if points.iter().any(|p| {
+        p.iter()
+            .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+    }) {
+        return Err(
+            "曲線に無効な座標があります。X・Y・Z を有限の範囲（±1000000 mm）で指定してください。"
+                .into(),
+        );
+    }
+    let p0 = points[0];
+    let far = points.iter().copied().fold(p0, |best, p| {
+        if norm(sub(p0, p)) > norm(sub(p0, best)) {
+            p
+        } else {
+            best
+        }
+    });
+    let Some(line) = unit(sub(far, p0)) else {
+        return Err("曲線の点が重なっていて、平面を決められません。".into());
+    };
+    let size = points.iter().fold(0f64, |m, p| m.max(norm(sub(*p, p0))));
+    let allowed = tol::PLANAR.max(size * 1e-7);
+    let straight = points
+        .iter()
+        .all(|p| norm(cross(sub(*p, p0), line)) <= allowed);
+    let hint = if norm(along) > 0. {
+        Some(unit(along).ok_or("掃引方向が無効です。0 以外の長さにしてください。")?)
+    } else {
+        None
+    };
+    if straight {
+        let base = match hint {
+            Some(d) => d,
+            None if line[2].abs() < 0.9 => [0., 0., 1.],
+            None => [0., 1., 0.],
+        };
+        let n = unit(sub(base, scale(line, dot(line, base)))).ok_or_else(|| {
+            "曲線でトリム: 掃引方向が直線と平行です。直線を横切る向きを指定してください。"
+                .to_string()
+        })?;
+        let plane = Plane::from_normal(v3(p0), v3(n))
+            .ok_or_else(|| "曲線でトリム: 曲線の平面を作れません。".to_string())?;
+        return Ok((plane, v3(hint.unwrap_or(n))));
+    }
+    let plane = kb::fit_plane(points, hint).map_err(|e| format!("曲線でトリム: {e}"))?;
+    let n = p3(plane.normal());
+    let sweep = hint.unwrap_or(n);
+    if dot(sweep, n).abs() < 1e-6 {
+        return Err(
+            "曲線でトリム: 掃引方向が曲線の平面と平行です。平面を横切る向き（例: 平面の法線方向）にしてください。"
+                .into(),
+        );
+    }
+    Ok((plane, v3(sweep)))
+}
+
+/// Japanese advice for a trim-by-curve refusal. The kernel's own message stays appended so a
+/// developer can see exactly why it stopped.
+fn trim_curve_refusal(e: String) -> String {
+    if e == kb::STOPPED {
+        return e;
+    }
+    let advice = if e.contains("nothing is left on that side of the tool")
+        || e.contains("no face there")
+    {
+        "曲線でトリム: 指定した点のある領域を残せませんでした。残したい側の内側へ点を置いてください。"
+    } else if e.contains("does not cross") || e.contains("does not meet") {
+        "曲線でトリム: 曲線を掃引した面が対象と交差していません。曲線の位置と掃引方向を確認してください。"
+    } else if e.contains("runs along the sketch plane")
+        || e.contains("projection direction")
+        || e.contains("zero-length split line")
+    {
+        "曲線でトリム: 掃引方向が曲線の平面または曲線と平行で、切る面ができません。平面を横切る向きにしてください。"
+    } else if e.contains("needs a solid body")
+        || e.contains("requires a B-rep")
+        || e.contains("not a B-rep")
+    {
+        "曲線でトリム: メッシュではなく B-rep が必要です。B-rep の面か立体を接続してください。"
+    } else if e.contains("finite") {
+        "曲線でトリム: 曲線または掃引方向に無効な座標があります。有限の値にしてください。"
+    } else {
+        "曲線でトリム: 計算できませんでした。曲線の平面・掃引方向・残す点を確認してください。"
+    };
+    format!("{advice}（詳細: {e}）")
 }
 
 /// Cut two one-face sheets by each other, keeping the sides that `keep_a` and `keep_b` are on.
@@ -2338,7 +2622,7 @@ mod shell_faces_tests {
         assert!(err.contains("面番号 99"), "{err}");
         assert!(err.contains("0〜5"), "{err}");
 
-        for thickness in [0., -2.] {
+        for thickness in [0., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let err = shell_faces(&b, thickness, &[bottom, top], &|| false).unwrap_err();
             assert!(err.contains("厚み"), "{err}");
         }
@@ -2349,5 +2633,270 @@ mod shell_faces_tests {
         );
         assert_eq!(b.face_count(), before_faces);
         assert_eq!(b.volume().unwrap(), before_volume);
+        let all: Vec<_> = (0..b.face_count()).collect();
+        for thickness in [2., -2.] {
+            let err = shell_faces(&b, thickness, &all, &|| false).unwrap_err();
+            assert!(err.contains("少なくとも1面"), "{err}");
+        }
+    }
+
+    #[test]
+    fn signed_shell_thickness_keeps_the_selected_native_wall() {
+        let b = box_value(Vec3::ZERO, Vec3::new(20., 20., 20.));
+        let (_, top) = cap_indices(&b);
+        let openings: Vec<_> = (0..b.face_count()).filter(|i| *i != top).collect();
+        for (thickness, lo, hi) in [(2., 18., 20.), (-2., 20., 22.), (-0.05, 20., 20.05)] {
+            let out = shell_faces(&b, thickness, &openings, &|| false).unwrap();
+            assert!(out.native_is_closed() && out.is_closed());
+            let volume = out.volume().unwrap();
+            let expected = 400. * thickness.abs();
+            assert!((volume - expected).abs() < 1e-5, "{volume} != {expected}");
+            let faces = out.body().faces(1e-3).unwrap();
+            let mut levels: Vec<_> = faces
+                .iter()
+                .filter(|f| f.plane_normal.is_some_and(|n| n.z.abs() > 1. - 1e-9))
+                .map(|f| f.centroid.z)
+                .collect();
+            levels.sort_by(f64::total_cmp);
+            assert_eq!(levels.len(), 2);
+            assert!((levels[0] - lo).abs() < 1e-6, "{levels:?}");
+            assert!((levels[1] - hi).abs() < 1e-6, "{levels:?}");
+        }
+        assert_eq!(b.face_count(), 6);
+        assert!((b.volume().unwrap() - 8000.).abs() < 1e-6);
+        assert_eq!(
+            shell_faces(&b, -2., &openings, &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+    }
+
+    #[test]
+    fn single_open_shell_preserves_the_requested_cap() {
+        let b = box_value(Vec3::ZERO, Vec3::new(20., 20., 20.));
+        let (bottom, top) = cap_indices(&b);
+        for face in [bottom, top, usize::MAX] {
+            let out = kb::shell(&b, 2., Some(face), &|| false).unwrap();
+            assert!(out.native_is_closed() && out.is_closed());
+            assert!((out.volume().unwrap() - 3392.).abs() < 1e-5);
+            // Away from the wall and the bottom/top, the cavity is empty.
+            assert!(!out.body().contains(Vec3::new(10., 10., 10.)));
+            let closed_cap_z = if face == bottom { 19. } else { 1. };
+            let open_cap_z = if face == bottom { 1. } else { 19. };
+            assert!(out.body().contains(Vec3::new(10., 10., closed_cap_z)));
+            assert!(!out.body().contains(Vec3::new(10., 10., open_cap_z)));
+        }
+    }
+
+    #[test]
+    fn shell_curvature_collapse_is_not_a_closed_tube() {
+        let b = kb::brep(
+            sk::cylinder(Vec3::ZERO, Vec3::Z, 20., 40.).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        let (bottom, top) = cap_indices(&b);
+        let err = shell_faces(&b, 21., &[bottom, top], &|| false).unwrap_err();
+        assert!(
+            err.contains("fold the face over") || err.contains("局所曲率"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn thicken_planar_sheet_preserves_total_thickness_and_direction() {
+        use solidcraft_geom::{Loop2, Region2, Vec2};
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(20., 0.),
+                Vec2::new(20., 20.),
+                Vec2::new(0., 20.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = kb::brep(sk::patch_region(&Plane::XY, &region).unwrap(), &|| false).unwrap();
+        for (t, both, lo, hi) in [
+            (0.05, false, 0., 0.05),
+            (-2., false, -2., 0.),
+            (2., true, -1., 1.),
+        ] {
+            let out = thicken(&sheet, t, both, &|| false).unwrap();
+            assert!(out.native_is_closed() && out.is_closed());
+            let faces = out.body().faces(1e-3).unwrap();
+            let mut z: Vec<_> = faces
+                .iter()
+                .filter(|f| f.plane_normal.is_some_and(|n| n.z.abs() > 1. - 1e-9))
+                .map(|f| f.centroid.z)
+                .collect();
+            z.sort_by(f64::total_cmp);
+            assert_eq!(z.len(), 2);
+            assert!(
+                (z[0] - lo).abs() < 1e-6 && (z[1] - hi).abs() < 1e-6,
+                "{z:?}"
+            );
+            assert!((out.volume().unwrap() - 400. * t.abs()).abs() < 1e-5);
+        }
+        assert!(!sheet.native_is_closed());
+    }
+}
+
+#[cfg(test)]
+mod trim_by_curve_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Region2, Vec2};
+
+    fn sheet_xy(x0: f64, y0: f64, x1: f64, y1: f64) -> BrepValue {
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(x0, y0),
+                Vec2::new(x1, y0),
+                Vec2::new(x1, y1),
+                Vec2::new(x0, y1),
+            ]),
+            holes: Vec::new(),
+        };
+        let body = sk::patch_region(&Plane::XY, &region).unwrap();
+        kb::brep(body, &|| false).unwrap()
+    }
+
+    fn line(a: P3, b: P3) -> Curve {
+        Curve {
+            points: vec![a, b],
+            closed: false,
+            geometry: None,
+        }
+    }
+
+    fn chain(points: Vec<P3>, closed: bool) -> Curve {
+        Curve {
+            points,
+            closed,
+            geometry: None,
+        }
+    }
+
+    fn area(b: &BrepValue) -> f64 {
+        b.body().faces(1e-3).unwrap().iter().map(|f| f.area).sum()
+    }
+
+    #[test]
+    fn a_straight_sketch_line_swept_along_the_normal_keeps_one_side() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let cut = line([40., -10., 0.], [40., 110., 0.]);
+        let out = trim_by_curve(&sheet, &cut, [0., 0., 0.], &[[60., 50., 0.]], &|| false).unwrap();
+        assert!(!out.is_closed());
+        assert!(!out.native_is_closed());
+        assert_eq!(out.face_count(), 1);
+        assert!((area(&out) - 6000.).abs() < 1e-6, "area {}", area(&out));
+        assert!(out.volume().is_none());
+        // The inputs are untouched by the operation.
+        assert_eq!(sheet.face_count(), 1);
+        assert!((area(&sheet) - 10000.).abs() < 1e-6);
+
+        // Two keep points pick both regions of the same cut.
+        let both = trim_by_curve(
+            &sheet,
+            &cut,
+            [0., 0., 0.],
+            &[[20., 50., 0.], [80., 50., 0.]],
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(both.face_count(), 2);
+        assert!((area(&both) - 10000.).abs() < 1e-6, "area {}", area(&both));
+    }
+
+    #[test]
+    fn a_closed_rectangular_loop_keeps_the_inner_region() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let loop_curve = chain(
+            vec![
+                [30., 30., 10.],
+                [70., 30., 10.],
+                [70., 70., 10.],
+                [30., 70., 10.],
+            ],
+            true,
+        );
+        let out = trim_by_curve(
+            &sheet,
+            &loop_curve,
+            [0., 0., 0.],
+            &[[50., 50., 0.]],
+            &|| false,
+        )
+        .unwrap();
+        assert!(!out.is_closed());
+        // The split line is a curve fitted through the kernel's traced loop, so the rectangle's
+        // corners are a hair rounded: 1599.25 mm² here, within 1 mm² of the ideal 1600.
+        assert!(
+            (area(&out) - 1600.).abs() < 1.,
+            "faces {} area {}",
+            out.face_count(),
+            area(&out)
+        );
+        assert_eq!(
+            out.face_count(),
+            1,
+            "faces {} area {}",
+            out.face_count(),
+            area(&out)
+        );
+    }
+
+    #[test]
+    fn an_aslant_sweep_moves_where_the_curve_meets_the_sheet() {
+        let sheet = sheet_xy(0., 0., 20., 20.);
+        let cut = line([5., -5., 10.], [5., 25., 10.]);
+        let out = trim_by_curve(&sheet, &cut, [1., 0., -1.], &[[1., 5., 0.]], &|| false).unwrap();
+        assert!(!out.is_closed());
+        assert_eq!(out.face_count(), 1);
+        assert!((area(&out) - 300.).abs() < 1e-6, "area {}", area(&out));
+    }
+
+    #[test]
+    fn trim_by_curve_refuses_bad_inputs_without_changing_them() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let before = area(&sheet);
+        let faces = sheet.face_count();
+
+        let bent = chain(vec![[0., 0., 0.], [50., 0., 0.], [50., 50., 10.]], false);
+        let err = trim_by_curve(&sheet, &bent, [0.; 3], &[[50., 50., 0.]], &|| false).unwrap_err();
+        assert!(err.contains("平面"), "{err}");
+
+        let arc = chain(
+            vec![
+                [20., 10., 0.],
+                [30., 40., 0.],
+                [50., 50., 0.],
+                [70., 40., 0.],
+            ],
+            false,
+        );
+        let err =
+            trim_by_curve(&sheet, &arc, [1., 0., 0.], &[[50., 50., 0.]], &|| false).unwrap_err();
+        assert!(err.contains("平行"), "{err}");
+
+        let straight = line([40., -10., 0.], [40., 110., 0.]);
+        let err =
+            trim_by_curve(&sheet, &straight, [0.; 3], &[[50., 50., 500.]], &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        let err = trim_by_curve(
+            &sheet,
+            &straight,
+            [f64::NAN, 0., 0.],
+            &[[60., 50., 0.]],
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(err.contains("掃引方向"), "{err}");
+
+        assert_eq!(
+            trim_by_curve(&sheet, &straight, [0.; 3], &[[60., 50., 0.]], &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+        assert_eq!(sheet.face_count(), faces);
+        assert!((area(&sheet) - before).abs() < 1e-12);
     }
 }

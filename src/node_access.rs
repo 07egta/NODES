@@ -63,6 +63,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::physics_nodes::is_list_kind(kind)
         || crate::gh_gaps2::is_list_kind(kind)
         || crate::gh_sets::is_list_kind(kind)
+        || crate::gh_coordinates::is_list_kind(kind)
         || crate::gh_curve_surface::is_list_kind(kind)
         || crate::gh_maths::is_list_kind(kind)
         || crate::gh_vector::is_list_kind(kind)
@@ -94,6 +95,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
                 FirstItem
             }
         }
+        PartitionList if index == 1 => List,
         TreeBranch | TreeItem if index == 0 => Tree,
         TreeBranch | TreeItem if index == 1 => List,
         TreeItem => FirstItem,
@@ -114,6 +116,8 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ExactShellMulti => List,
         ExactTrimRegions if index <= 2 => SingleItem,
         ExactTrimRegions => List,
+        ExactTrimByCurve if index <= 4 => SingleItem,
+        ExactTrimByCurve => List,
         k if crate::physics_nodes::is_list_kind(k) => {
             if crate::physics_nodes::input_is_list(k, index) {
                 List
@@ -167,6 +171,13 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
                 List
             } else {
                 FirstItem
+            }
+        }
+        k if crate::gh_coordinates::is_list_kind(k) => {
+            if crate::gh_coordinates::input_is_list(k, index) {
+                List
+            } else {
+                SingleItem
             }
         }
         k if uses_list_access(k) => {

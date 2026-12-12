@@ -1,0 +1,43 @@
+name: Compute preflight (CPU only)
+on:
+  pull_request:
+    paths:
+      - 'tools/gpu-compute/**'
+      - 'src/compute_policy.rs'
+      - '.github/workflows/compute-preflight.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Verify exact source and run pure Rust guard
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_SHA) { throw 'SHA mismatch' }
+          rustc --version --verbose
+          rustc --edition=2024 --test tools/gpu-compute/examples/compute_preflight/guard.rs -o preflight-test.exe
+          if ($LASTEXITCODE -ne 0) { throw 'guard compilation failed' }
+          ./preflight-test.exe --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'guard fixtures failed' }
+      - name: Test static Naga validation and adapter policy (no GPU)
+        run: cargo test --manifest-path tools/gpu-compute/Cargo.toml --example compute_preflight -- --nocapture
+      - name: Confirm CPU-only CLI without requesting adapter
+        run: cargo run --manifest-path tools/gpu-compute/Cargo.toml --example compute_preflight -- --cpu
+      - name: Confirm explicit static validation
+        run: cargo run --manifest-path tools/gpu-compute/Cargo.toml --example compute_preflight -- --validate-expression 65 "a + b * 0.5"
