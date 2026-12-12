@@ -45,6 +45,20 @@ impl FileTask {
         }
     }
 
+    /// Geometry and fabrication export only; project and part saving retain their policy.
+    fn is_geometry_export(self) -> bool {
+        matches!(
+            self,
+            Self::ExportStl
+                | Self::ExportObj
+                | Self::ExportPly
+                | Self::ExportGcode
+                | Self::ExportThreeMf
+                | Self::ExportStep
+                | Self::Export3dm
+        )
+    }
+
     /// Tasks that pick an existing file (the others name a file to write).
     fn picks_existing(self) -> bool {
         matches!(
@@ -264,6 +278,10 @@ impl FilePicker {
                             .truncate(),
                     )
                     .on_hover_text(path.to_string_lossy());
+                    if self.task.is_geometry_export() {
+                        ui.add(egui::Label::new(path.display().to_string()).truncate())
+                            .on_hover_text(path.to_string_lossy());
+                    }
                     ui.label("このファイルの内容を置き換えますか？");
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
@@ -280,7 +298,7 @@ impl FilePicker {
                                 )
                                 .clicked()
                             {
-                                event = Some(PickerEvent::Chosen(path));
+                                event = self.confirm_overwrite();
                             }
                         });
                     });
@@ -432,11 +450,24 @@ impl FilePicker {
                         submit = true;
                     }
                 });
+                if self.task.is_geometry_export() {
+                    ui.label(
+                        RichText::new(format!(
+                            "対応形式: {} / 拡張子なしの場合は .{} を追加",
+                            self.task.filter_hint(),
+                            self.task.extension()
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                }
                 ui.horizontal(|ui| {
                     if ui.button("キャンセル").clicked() {
                         event = Some(PickerEvent::Cancelled);
                     }
-                    ui.label(RichText::new("拡張子がない場合は自動で補います").small().weak());
+                    if !self.task.is_geometry_export() {
+                        ui.label(RichText::new("拡張子がない場合は自動で補います").small().weak());
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled(
@@ -535,6 +566,11 @@ impl FilePicker {
         } else {
             self.resolve_text(&self.location)
         };
+        #[cfg(windows)]
+        if let Some(error) = windows_path_error(&path) {
+            self.error = Some(error.into());
+            return;
+        }
         if path.is_dir() {
             self.navigate(path);
         } else if path.is_file() {
@@ -584,8 +620,21 @@ impl FilePicker {
         } else {
             self.resolve_text(&self.filename)
         };
+        // Reject DOS device aliases before probing filesystem metadata or
+        // appending an extension (NUL.morph is still a device name).
+        #[cfg(windows)]
+        if let Some(error) = windows_path_error(&path) {
+            self.error = Some(error.into());
+            return None;
+        }
         if path.is_dir() {
             self.navigate(path);
+            return None;
+        }
+        if self.task.is_geometry_export()
+            && let Err(error) = validate_export_filename(&path)
+        {
+            self.error = Some(error);
             return None;
         }
         let extension = self.task.extension();
@@ -610,6 +659,20 @@ impl FilePicker {
                 return None;
             }
             return Some(PickerEvent::Chosen(path));
+        }
+        if self.task.is_geometry_export() {
+            return match export_destination_exists(&path) {
+                Ok(true) => {
+                    self.overwrite = Some(path);
+                    self.error = None;
+                    None
+                }
+                Ok(false) => Some(PickerEvent::Chosen(path)),
+                Err(error) => {
+                    self.error = Some(error);
+                    None
+                }
+            };
         }
         let parent_exists = path.parent().is_some_and(Path::is_dir);
         if !parent_exists {
@@ -637,6 +700,164 @@ impl FilePicker {
             }
         }
     }
+
+    fn confirm_overwrite(&mut self) -> Option<PickerEvent> {
+        let path = self.overwrite.take()?;
+        if self.task.is_geometry_export()
+            && let Err(error) = export_destination_exists(&path)
+        {
+            self.error = Some(error);
+            self.focus_filename = true;
+            return None;
+        }
+        Some(PickerEvent::Chosen(path))
+    }
+}
+
+/// Keep typed export names portable to Windows, including when running on Linux.
+/// Absolute paths and nested folders remain supported; only the final name is checked.
+fn validate_export_filename(path: &Path) -> Result<(), String> {
+    let invalid = || {
+        "書き出しのファイル名が不正です。禁止文字・末尾の空白やピリオド・予約名を確認してください。"
+            .to_owned()
+    };
+    let raw = path.as_os_str().to_string_lossy();
+    let tail = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    if matches!(tail, "" | "." | "..") {
+        return Err(invalid());
+    }
+    let name = path.file_name().ok_or_else(invalid)?.to_string_lossy();
+    if name.trim().is_empty()
+        || name.ends_with([' ', '.'])
+        || name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+    {
+        return Err(invalid());
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn export_access_error(path: &Path, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        format!(
+            "書き出し先へのアクセスが拒否されました。権限を確認してください: {}",
+            path.display()
+        )
+    } else {
+        format!(
+            "書き出し先を確認できませんでした: {}: {error}",
+            path.display()
+        )
+    }
+}
+
+/// Read-only GUI preflight; the caller still owns the actual write and its errors.
+/// Unlike Path::is_file, a dangling symlink is not mistaken for a new destination.
+pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
+    validate_export_filename(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = fs::metadata(parent).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "書き出し先のフォルダーが見つかりません: {}",
+                parent.display()
+            )
+        } else {
+            export_access_error(parent, &error)
+        }
+    })?;
+    if !directory.is_dir() {
+        return Err(format!(
+            "書き出し先がフォルダーではありません: {}",
+            parent.display()
+        ));
+    }
+    // A Windows directory's read-only attribute is not a write permission check.
+    #[cfg(unix)]
+    if directory.permissions().readonly() {
+        return Err(format!(
+            "書き出し先フォルダーは読み取り専用です。権限を確認してください: {}",
+            parent.display()
+        ));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_file() => Err(format!(
+            "書き出し先が通常のファイルではありません: {}",
+            path.display()
+        )),
+        Ok(metadata) if metadata.permissions().readonly() => Err(format!(
+            "書き出し先が読み取り専用です。権限を確認してください: {}",
+            path.display()
+        )),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(export_access_error(path, &error)),
+    }
+}
+
+/// Validate normal Windows file/directory components without opening a device.
+/// Drive and UNC prefixes, including verbatim disk/UNC long paths, remain valid.
+#[cfg(windows)]
+fn windows_path_error(path: &Path) -> Option<&'static str> {
+    use std::path::{Component, Prefix};
+
+    for component in path.components() {
+        if let Component::Prefix(prefix) = component {
+            if matches!(prefix.kind(), Prefix::DeviceNS(_) | Prefix::Verbatim(_)) {
+                return Some("Windows のデバイスパスは指定できません。");
+            }
+            continue;
+        }
+        let Component::Normal(name) = component else {
+            continue;
+        };
+        // Inspect only; do not round-trip the actual PathBuf through a string.
+        let name = name.to_string_lossy();
+        let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+        let upper = stem.to_ascii_uppercase();
+        let numbered = upper
+            .strip_prefix("COM")
+            .or_else(|| upper.strip_prefix("LPT"));
+        if matches!(
+            upper.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || matches!(
+            numbered,
+            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        ) {
+            return Some("Windows で予約された名前は指定できません。");
+        }
+        // Avoid Win32 aliases caused by trimming a trailing space or dot.
+        if name.ends_with([' ', '.']) {
+            return Some("Windows のファイル名やフォルダー名の末尾に空白やピリオドは使えません。");
+        }
+    }
+    None
 }
 
 /// Accept one fully qualified path and a single matching pair of double quotes.
@@ -927,6 +1148,121 @@ mod directory_listing_tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_reserved_path_components_are_rejected_lexically() {
+        for name in [
+            "CON",
+            "prn.morph",
+            "Aux .obj",
+            "nUl.STL",
+            "COM1.morph",
+            "lpt9.obj",
+            "COM¹.txt",
+            "LPT²",
+            "COM³.data",
+            "CONIN$",
+            "CONOUT$",
+            "folder.",
+            "folder ",
+        ] {
+            assert!(windows_path_error(Path::new(name)).is_some(), "{name}");
+            let nested = Path::new("ordinary").join(name).join("model.morph");
+            assert!(windows_path_error(&nested).is_some(), "{nested:?}");
+        }
+        for name in [
+            "console.morph",
+            "COM0.morph",
+            "COM10.morph",
+            "LPT10.obj",
+            "日本語 🧩.morph",
+            " leading space.obj",
+            "AUXiliary.stl",
+        ] {
+            assert_eq!(windows_path_error(Path::new(name)), None, "{name}");
+        }
+        for path in [
+            r"C:\作品 data\model.morph",
+            r"\\?\C:\作品 data\model.morph",
+            r"\\server\share\作品 data\model.morph",
+            r"\\?\UNC\server\share\作品 data\model.morph",
+        ] {
+            assert_eq!(windows_path_error(Path::new(path)), None, "{path}");
+        }
+        // These are strings only: never create or open an actual DOS device.
+        for path in [r"\\.\NUL", r"\\?\GLOBALROOT\Device"] {
+            assert!(windows_path_error(Path::new(path)).is_some(), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_picker_rejects_reserved_names_before_selection_or_navigation() {
+        let dir = temp_directory("reserved-names");
+        for task in [
+            FileTask::Open,
+            FileTask::Save,
+            FileTask::ImportMesh,
+            FileTask::ExportStl,
+        ] {
+            let mut picker = FilePicker::new(task, dir.0.clone(), "NUL".into());
+            assert!(picker.choose().is_none());
+            assert!(
+                picker
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("予約された名前"))
+            );
+            assert!(picker.overwrite.is_none());
+            picker.location = "CON".into();
+            picker.move_to_location();
+            assert_eq!(picker.directory, dir.0);
+            assert!(
+                picker
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("予約された名前"))
+            );
+        }
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_picker_preserves_long_unicode_paths_and_internal_spaces() {
+        let dir = temp_directory("long-unicode");
+        let mut nested = dir.0.clone();
+        for _ in 0..5 {
+            nested.push(format!("設計 🧩　（Ａ） {}", "x".repeat(65)));
+        }
+        fs::create_dir_all(&nested).unwrap();
+        let project = nested.join("作品 🧩 data.MORPH");
+        assert!(project.to_str().unwrap().encode_utf16().count() > 260);
+        fs::write(&project, b"picker fixture").unwrap();
+        let mut open = FilePicker::new(
+            FileTask::Open,
+            dir.0.clone(),
+            project.to_str().unwrap().to_owned(),
+        );
+        assert!(matches!(open.choose(), Some(PickerEvent::Chosen(path)) if path == project));
+        let mut save = FilePicker::new(FileTask::Save, nested.clone(), "別名 🧩 data".into());
+        assert!(
+            matches!(save.choose(), Some(PickerEvent::Chosen(path)) if path == nested.join("別名 🧩 data.morph"))
+        );
+        let asset = nested.join("素材 🧩 data.OBJ");
+        fs::write(&asset, b"picker fixture").unwrap();
+        let mut import = FilePicker::new(
+            FileTask::ImportMesh,
+            nested.clone(),
+            "素材 🧩 data.OBJ".into(),
+        );
+        assert!(matches!(import.choose(), Some(PickerEvent::Chosen(path)) if path == asset));
+        let mut export = FilePicker::new(FileTask::ExportStl, nested, "出力 🧩 data".into());
+        assert!(
+            matches!(export.choose(), Some(PickerEvent::Chosen(path)) if path == project.with_file_name("出力 🧩 data.stl"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn explorer_quoted_path_keeps_open_and_safe_overwrite_behavior() {
         let directory = temp_directory("quoted");
         let folder = directory.0.join("保存 data");
@@ -1099,6 +1435,149 @@ mod directory_listing_tests {
         assert!(
             matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join("model.IGS"))
         );
+    }
+
+    #[test]
+    fn export_destination_names_and_extensions_are_format_specific() {
+        let directory = temp_directory("export-destination-names");
+        for (task, suffix) in [
+            (FileTask::ExportStl, "stl"),
+            (FileTask::ExportObj, "obj"),
+            (FileTask::ExportPly, "ply"),
+            (FileTask::ExportGcode, "gcode"),
+            (FileTask::ExportThreeMf, "3mf"),
+            (FileTask::ExportStep, "step"),
+            (FileTask::Export3dm, "3dm"),
+        ] {
+            for (input, expected) in [
+                ("日本語の作品".to_owned(), format!("日本語の作品.{suffix}")),
+                (
+                    format!("模型.{}", suffix.to_ascii_uppercase()),
+                    format!("模型.{}", suffix.to_ascii_uppercase()),
+                ),
+            ] {
+                let mut picker = FilePicker::new(task, directory.0.clone(), input);
+                assert!(matches!(
+                    picker.choose(),
+                    Some(PickerEvent::Chosen(path)) if path == directory.0.join(expected)
+                ));
+            }
+            for invalid in [
+                "bad?.stl",
+                "bad*.stl",
+                "bad|name",
+                "bad\u{0001}name",
+                "part.",
+                "part ",
+                "CON",
+                "NUL.stl",
+                "LPT1.stl",
+                "COM².stl",
+                "wrong.txt",
+            ] {
+                let mut picker = FilePicker::new(task, directory.0.clone(), invalid.into());
+                assert!(picker.choose().is_none(), "{task:?}: {invalid:?}");
+                assert!(picker.error.is_some());
+                assert!(picker.overwrite.is_none());
+            }
+        }
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn export_destination_overwrite_rechecks_permissions_and_preserves_bytes() {
+        let directory = temp_directory("export-destination-overwrite");
+        let path = directory.0.join("作品.stl");
+        fs::write(&path, b"original").unwrap();
+        let mut picker = FilePicker::new(FileTask::ExportStl, directory.0.clone(), "作品".into());
+        assert!(picker.choose().is_none());
+        assert_eq!(picker.overwrite.as_deref(), Some(path.as_path()));
+
+        let original_permissions = fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original_permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        assert!(picker.confirm_overwrite().is_none());
+        assert!(picker.error.as_ref().unwrap().contains("読み取り専用"));
+        assert!(picker.overwrite.is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert!(picker.choose().is_none());
+        assert!(picker.overwrite.is_none());
+        fs::set_permissions(&path, original_permissions).unwrap();
+
+        assert!(picker.choose().is_none());
+        assert_eq!(picker.overwrite.as_deref(), Some(path.as_path()));
+        assert!(matches!(picker.confirm_overwrite(), Some(PickerEvent::Chosen(p)) if p == path));
+        // The picker only hands off a path; even approval does not write.
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert!(picker.confirm_overwrite().is_none());
+    }
+
+    #[test]
+    fn export_destination_cancel_and_directory_collision_never_choose_a_file() {
+        let directory = temp_directory("export-destination-cancel");
+        let path = directory.0.join("existing.stl");
+        fs::write(&path, b"keep").unwrap();
+        let mut picker =
+            FilePicker::new(FileTask::ExportStl, directory.0.clone(), "existing".into());
+        assert!(picker.choose().is_none());
+        let ctx = egui::Context::default();
+        assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
+        assert!(matches!(
+            keyboard_picker_frame(
+                &ctx,
+                &mut picker,
+                egui::Modifiers::NONE,
+                vec![picker_key_event(egui::Key::Escape, egui::Modifiers::NONE)]
+            ),
+            Some(PickerEvent::Cancelled)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+        drop(picker);
+
+        fs::create_dir(directory.0.join("collision.stl")).unwrap();
+        let mut picker =
+            FilePicker::new(FileTask::ExportStl, directory.0.clone(), "collision".into());
+        assert!(picker.choose().is_none());
+        assert!(picker.error.as_ref().unwrap().contains("通常のファイル"));
+        assert!(picker.overwrite.is_none());
+    }
+
+    #[test]
+    fn export_destination_distinguishes_permission_denied_from_not_found() {
+        let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(export_access_error(Path::new("part.stl"), &error).contains("アクセスが拒否"));
+        let directory = temp_directory("export-destination-missing");
+        assert!(
+            export_destination_exists(&directory.0.join("missing/part.stl"))
+                .unwrap_err()
+                .contains("見つかりません")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_destination_refuses_readonly_folder_and_dangling_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let directory = temp_directory("export-destination-unix");
+        let parent = directory.0.join("readonly");
+        fs::create_dir(&parent).unwrap();
+        let original_permissions = fs::metadata(&parent).unwrap().permissions();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = export_destination_exists(&parent.join("part.stl"));
+        fs::set_permissions(&parent, original_permissions).unwrap();
+        assert!(result.unwrap_err().contains("読み取り専用"));
+        assert!(!parent.join("part.stl").exists());
+
+        let missing = directory.0.join("missing.stl");
+        let link = directory.0.join("link.stl");
+        symlink(&missing, &link).unwrap();
+        assert!(
+            export_destination_exists(&link)
+                .unwrap_err()
+                .contains("通常のファイル")
+        );
+        assert!(!missing.exists());
     }
 
     #[test]

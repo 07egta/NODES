@@ -51,7 +51,11 @@ fn division_named_lanes_match_nonuniform_rational_line_and_reverse() {
             let ports = grouped_curve_ports(k);
             assert_eq!(
                 ports.iter().map(|p| (p.id, p.kind)).collect::<Vec<_>>(),
-                vec![(4, DataType::Point), (5, DataType::Point), (6, DataType::Number)]
+                vec![
+                    (4, DataType::Point),
+                    (5, DataType::Point),
+                    (6, DataType::Number)
+                ]
             );
             assert_eq!(out.len(), 3);
             assert!(out.iter().all(|lane| lane.len() == fractions.len()));
@@ -91,7 +95,11 @@ fn circle_seam_and_arc_native_parameter_lanes_are_aligned() {
     }
     let circle = CurveGeometry::arc([0.; 3], [2., 0., 0.], [0., 2., 0.], 0., TAU).unwrap();
     for reverse in [false, true] {
-        let g = if reverse { circle.reversed() } else { circle.clone() };
+        let g = if reverse {
+            circle.reversed()
+        } else {
+            circle.clone()
+        };
         let [start, end] = g.domain();
         let out = grouped(K::CurveDivide, &value(g), 4.);
         assert_eq!(out.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 4, 4]);
@@ -100,7 +108,10 @@ fn circle_seam_and_arc_native_parameter_lanes_are_aligned() {
             let theta = sign * i as f64 * FRAC_PI_2;
             point(&out[0][i], [2. * theta.cos(), 2. * theta.sin(), 0.]);
             point(&out[1][i], [-sign * theta.sin(), sign * theta.cos(), 0.]);
-            near(out[2][i].number().unwrap(), start + (end - start) * i as f64 / 4.);
+            near(
+                out[2][i].number().unwrap(),
+                start + (end - start) * i as f64 / 4.,
+            );
         }
     }
 }
@@ -139,9 +150,8 @@ fn torsion_point_and_scalar_on_helix_and_reverse() {
 
 #[test]
 fn malformed_and_cancelled_inputs_do_not_publish_partial_lanes() {
-    let g = CurveGeometry::nurbs(
-        NurbsCurve::polyline(vec![[0.; 3], [10., 0., 0.]], false).unwrap(),
-    );
+    let g =
+        CurveGeometry::nurbs(NurbsCurve::polyline(vec![[0.; 3], [10., 0., 0.]], false).unwrap());
     let c = value(g);
     for (k, invalid) in [
         (K::CurveDivide, 1.5),
@@ -154,11 +164,8 @@ fn malformed_and_cancelled_inputs_do_not_publish_partial_lanes() {
         assert!(run_grouped_curve_item(k, &[&c, &Value::Number(invalid)], &|| false).is_err());
     }
     assert!(run_grouped_curve_item(K::CurveDivide, &[&c], &|| false).is_err());
+    assert!(run_grouped_curve_item(K::CurveDivide, &[&c, &Value::Number(2.)], &|| true).is_err());
     assert!(
-        run_grouped_curve_item(K::CurveDivide, &[&c, &Value::Number(2.)], &|| true).is_err()
-    );
-    assert!(
-        run_grouped_curve_item(K::CurveTorsion, &[&c, &Value::Number(0.5)], &|| false)
-            .is_err()
+        run_grouped_curve_item(K::CurveTorsion, &[&c, &Value::Number(0.5)], &|| false).is_err()
     );
 }
