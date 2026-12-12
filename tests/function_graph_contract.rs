@@ -491,14 +491,8 @@ fn lazy_function_branch_checks_contract_without_invoking_the_other_graph() {
     reversed.reverse();
     library
         .register(
-            FunctionDefinition::from_cluster(
-                &graph,
-                7,
-                reference(1),
-                inputs.clone(),
-                reversed,
-            )
-            .unwrap(),
+            FunctionDefinition::from_cluster(&graph, 7, reference(1), inputs.clone(), reversed)
+                .unwrap(),
         )
         .unwrap();
 
