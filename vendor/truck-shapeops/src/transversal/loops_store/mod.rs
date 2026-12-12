@@ -8,6 +8,8 @@ use truck_geometry::prelude::IntersectionCurve;
 use truck_meshalgo::prelude::*;
 use truck_topology::{Vertex, *};
 
+mod broad_phase;
+
 type PolylineCurve = truck_meshalgo::prelude::PolylineCurve<Point3>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -590,8 +592,27 @@ where
     let mut poly_loops_store1: LoopsStore<_, _> = poly_shell1.face_iter().collect();
     let store0_len = geom_loops_store0.len();
     let store1_len = geom_loops_store1.len();
-    (0..store0_len)
-        .flat_map(move |i| (0..store1_len).map(move |j| (i, j)))
+    // NODES: a face box encloses every triangle used by extract_interference.
+    // Keep near-contact candidates within tol and the legacy path for small or incomplete meshes.
+    let mut candidates = if broad_phase::worth_indexing(store0_len, store1_len)
+        && poly_shell0.len() == store0_len
+        && poly_shell1.len() == store1_len
+        && tol.is_finite()
+        && tol >= 0.0
+    {
+        let bounds = |shell: &Shell<Point3, PolylineCurve, Option<PolygonMesh>>| {
+            shell.face_iter().map(|face| {
+                face.surface().and_then(|mesh| broad_phase::Bounds::from_points(
+                    mesh.positions().iter().map(|p| [p.x, p.y, p.z])
+                ))
+            }).collect()
+        };
+        broad_phase::CandidateRows::new(bounds(poly_shell0), bounds(poly_shell1), tol)
+    } else {
+        broad_phase::CandidateRows::all(store1_len)
+    };
+    for face_index0 in 0..store0_len {
+        candidates.row(face_index0).iter().copied().map(|j| (face_index0, j))
         .try_for_each(|(face_index0, face_index1)| {
             let ori0 = geom_shell0[face_index0].orientation();
             let ori1 = geom_shell1[face_index1].orientation();
@@ -711,6 +732,7 @@ where
                 Some(())
             })
         })?;
+    }
     Some(LoopsStoreQuadruple {
         geom_loops_store0,
         poly_loops_store0,
