@@ -62,6 +62,24 @@ where
     mt::BSplineCurve::try_new(mt::KnotVec::from(knots), ctrl).ok()
 }
 
+/// A sheet exporter may only tag a connected, oriented manifold shell with
+/// boundary as open. Deliberately refuse ambiguous multi-shell open bodies or
+/// unsupported native intersection curves rather than mislabeling them solids.
+pub(crate) fn is_step_open_sheet(b: &Body) -> bool {
+    if b.is_mesh() {
+        return false;
+    }
+    guard("STEP open topology", || {
+        let boundaries = b.solid.boundaries();
+        let [shell] = boundaries.as_slice() else { return Ok(false) };
+        Ok(!shell.is_empty()
+            && shell.is_connected()
+            && shell.shell_condition() == mt::ShellCondition::Oriented
+            && shell.singular_vertices().is_empty())
+    })
+    .unwrap_or(false)
+}
+
 /// truck's STEP text for the given bodies (geometry and topology; product data is ours).
 pub(crate) fn truck_step(bodies: &[&Body], system: &str) -> Result<String> {
     if bodies.is_empty() {
@@ -71,8 +89,30 @@ pub(crate) fn truck_step(bodies: &[&Body], system: &str) -> Result<String> {
         b.require_brep("STEP export")?;
     }
     guard("step export", || {
-        let cs: Vec<_> = bodies.iter().map(|b| plain_curves(b).map(|solid| solid.compress())).collect::<Result<_>>()?;
-        let models: out::StepModels<_, _, _> = cs.iter().collect();
+        let cs: Vec<_> = bodies
+            .iter()
+            .map(|b| {
+                if is_step_open_sheet(b) {
+                    if b.solid.edge_iter().any(|edge| matches!(edge.curve(), mt::Curve::IntersectionCurve(_))) {
+                        return Err(KernelError::Invalid("STEP export: open sheet has unsupported intersection curves".into()));
+                    }
+                    Ok((true, b.solid.compress()))
+                } else if crate::boolean_checked::has_closed_native_shells(b) {
+                    plain_curves(b).map(|solid| (false, solid.compress()))
+                } else {
+                    Err(KernelError::Invalid("STEP export: expected a closed solid or one oriented open sheet".into()))
+                }
+            })
+            .collect::<Result<_>>()?;
+        let mut models: out::StepModels<_, _, _> = out::StepModels::default();
+        for (open, body) in &cs {
+            if *open {
+                let shell = body.boundaries.first().ok_or_else(|| KernelError::Invalid("STEP export: empty open shell".into()))?;
+                models.push_shell(shell);
+            } else {
+                models.push_solid(body);
+            }
+        }
         let header = out::StepHeaderDescriptor { organization_system: system.to_owned(), ..Default::default() };
         written(&out::CompleteStepDisplay::new(models, header))
     })
