@@ -27,6 +27,8 @@ macro_rules! spec {
         &S
     }}
 }
+mod primitive_generation;
+
 pub fn is_curve_kind(k: NodeKind) -> bool {
     use NodeKind::*;
     matches!(
@@ -72,7 +74,7 @@ pub fn is_curve_kind(k: NodeKind) -> bool {
             | CurveFrameY
             | CurveLineLine
             | CurveLinePlane
-    )
+    ) || primitive_generation::is_kind(k)
 }
 pub fn is_list_kind(k: NodeKind) -> bool {
     use NodeKind::*;
@@ -88,6 +90,9 @@ pub fn is_list_kind(k: NodeKind) -> bool {
 }
 pub fn spec(k: NodeKind) -> &'static NodeSpec {
     use NodeKind::*;
+    if primitive_generation::is_kind(k) {
+        return primitive_generation::spec(k);
+    }
     match k {
         CurveLine => spec!(
             "直線",
@@ -507,16 +512,20 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
     use NodeKind::*;
     cancelled(cancel)?;
     let first = l.first().copied().ok_or("リスト入力がありません。")?;
+    // Empty point branches are valid tree data, not failed curve constructions.
+    if first.is_empty()
+        && matches!(
+            k,
+            CurvePolyline | CurveBezier | CurveNurbs | CurveWeightedNurbs | CurveInterpolate
+        )
+    {
+        return Ok(Vec::new());
+    }
     let out = match k {
         CurvePolyline => {
             let points = pts(first)?;
             let closed = setting(l, 1)? != 0.;
-            if points.is_empty() {
-                // A filtered-out branch should not fail its populated siblings.
-                Vec::new()
-            } else {
-                vec![polyline(points, closed)?]
-            }
+            vec![polyline(points, closed)?]
         }
         CurveBezier => vec![preview(
             CurveGeometry::nurbs(NurbsCurve::bezier(pts(first)?)?),
@@ -536,8 +545,8 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
             CurveGeometry::nurbs(NurbsCurve::new(
                 setting(l, 3)? as usize,
                 pts(first)?,
-                numbers(l[1])?,
-                numbers(l[2])?,
+                numbers(l.get(1).ok_or("重みのリストがありません。")?)?,
+                numbers(l.get(2).ok_or("ノットのリストがありません。")?)?,
             )?),
             setting(l, 4)? as usize,
             cancel,
@@ -742,6 +751,15 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
 const MAX_CURVE_DIVISIONS: usize = 512;
 
 fn fixed_length_interval_count(length: f64, step: f64) -> usize {
+    if step <= 0. {
+        return 0;
+    }
+    // A positive curve shorter than the requested interval still has one
+    // (partial) segment. Compare before division so a tiny ratio cannot
+    // underflow to zero and lose both endpoints of an open curve.
+    if step >= length {
+        return 1;
+    }
     let count = (length / step).ceil() as usize;
     if (2..=MAX_CURVE_DIVISIONS + 1).contains(&count) {
         // A quotient that rounds just above an integer can produce an extra
@@ -803,6 +821,9 @@ fn frenet_axes(g: &CurveGeometry, t: f64) -> R<[Point3; 2]> {
 pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<Value>> {
     use NodeKind::*;
     cancelled(cancel)?;
+    if primitive_generation::is_kind(k) {
+        return primitive_generation::run(k, a, cancel);
+    }
     let one = match k {
         CurveLine => polyline(vec![arg(a, 0)?, arg(a, 1)?], false)?,
         CurveLineSdl => {
@@ -937,6 +958,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                     }
                     let closed = g.closed()?;
                     let mut out = Vec::with_capacity(count + 1);
+                    let mut cursor = tab.cursor(&g);
                     for i in 0..=count {
                         cancelled(cancel)?;
                         if closed && i == count {
@@ -949,7 +971,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                         } else {
                             (v * i as f64).min(len)
                         };
-                        out.push(Value::Point(g.point(tab.parameter(&g, s, cancel)?)?));
+                        out.push(Value::Point(g.point(cursor.parameter(s, cancel)?)?));
                     }
                     return Ok(out);
                 }
