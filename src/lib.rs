@@ -81,6 +81,7 @@ pub mod point_cloud_advanced;
 pub mod polygon_triangulation;
 pub mod print_info;
 pub mod project_diff;
+pub mod quad_remesh;
 pub mod raster;
 pub mod remote_nodes;
 pub mod robust_geometry;
