@@ -37,43 +37,46 @@ fn binary(op: Op, a: &mut [f64], b: &[f64]) {
     assert_eq!(a.len(), b.len());
     #[cfg(target_arch = "x86_64")]
     if a.len() >= MIN_BATCH && std::arch::is_x86_feature_detected!("avx") {
-        // SAFETY: feature detected, lengths equal, no aliasing through safe slices.
+        // SAFETY: the only precondition of a `#[target_feature]` fn is that
+        // the CPU supports the feature, and AVX was detected just above. The
+        // kernel is otherwise safe code over borrowed slices.
         unsafe { avx::binary(op, a, b) };
         return;
     }
     binary_scalar(op, a, b);
 }
 
+/// AVX kernels. They are safe `#[target_feature]` functions: their bodies
+/// contain no `unsafe`. Lanes move between `[f64; 4]` and `__m256d` through
+/// `bytemuck::cast`, a by-value copy with no pointer, alignment or length
+/// obligation, so unaligned or odd-length slices cannot cause UB. Callers
+/// still need `unsafe` solely to assert that the CPU supports AVX.
 #[cfg(target_arch = "x86_64")]
 mod avx {
     use super::Op;
+    use bytemuck::cast;
     use std::arch::x86_64::*;
 
     #[target_feature(enable = "avx")]
-    pub(super) unsafe fn binary(op: Op, a: &mut [f64], b: &[f64]) {
-        // chunks_exact guarantees four accessible doubles; unaligned loads
-        // and stores deliberately impose no alignment requirement.
+    pub(super) fn binary(op: Op, a: &mut [f64], b: &[f64]) {
         let (left, left_rem) = a.as_chunks_mut::<4>();
         let (right, right_rem) = b.as_chunks::<4>();
         for (x, y) in left.iter_mut().zip(right.iter()) {
-            // SAFETY: x/y are four-element slices, x is exclusively borrowed.
-            unsafe {
-                let p = _mm256_loadu_pd(x.as_ptr());
-                let q = _mm256_loadu_pd(y.as_ptr());
-                let r = match op {
-                    Op::Add => _mm256_add_pd(p, q),
-                    Op::Sub => _mm256_sub_pd(p, q),
-                    Op::Mul => _mm256_mul_pd(p, q),
-                    Op::Div => _mm256_div_pd(p, q),
-                };
-                _mm256_storeu_pd(x.as_mut_ptr(), r);
-            }
+            let p: __m256d = cast(*x);
+            let q: __m256d = cast(*y);
+            let r = match op {
+                Op::Add => _mm256_add_pd(p, q),
+                Op::Sub => _mm256_sub_pd(p, q),
+                Op::Mul => _mm256_mul_pd(p, q),
+                Op::Div => _mm256_div_pd(p, q),
+            };
+            *x = cast(r);
         }
         super::binary_scalar(op, left_rem, right_rem);
     }
 
     #[target_feature(enable = "avx")]
-    pub(super) unsafe fn remap(data: &mut [f64], source: [f64; 2], target: [f64; 2], clamp: bool) {
+    pub(super) fn remap(data: &mut [f64], source: [f64; 2], target: [f64; 2], clamp: bool) {
         let origin = _mm256_set1_pd(source[0]);
         let span = _mm256_set1_pd(source[1] - source[0]);
         let low = _mm256_set1_pd(target[0]);
@@ -82,19 +85,15 @@ mod avx {
         let one = _mm256_set1_pd(1.);
         let (chunks, remainder) = data.as_chunks_mut::<4>();
         for x in chunks.iter_mut() {
-            // SAFETY: every chunk has exactly four elements.
-            unsafe {
-                let v = _mm256_loadu_pd(x.as_ptr());
-                let mut t = _mm256_div_pd(_mm256_sub_pd(v, origin), span);
-                if clamp {
-                    // Comparisons, not min/max: preserve signed zero at the
-                    // boundary, exactly like the scalar f64::clamp.
-                    t = _mm256_blendv_pd(t, zero, _mm256_cmp_pd::<_CMP_LT_OQ>(t, zero));
-                    t = _mm256_blendv_pd(t, one, _mm256_cmp_pd::<_CMP_GT_OQ>(t, one));
-                }
-                let result = _mm256_add_pd(low, _mm256_mul_pd(width, t));
-                _mm256_storeu_pd(x.as_mut_ptr(), result);
+            let v: __m256d = cast(*x);
+            let mut t = _mm256_div_pd(_mm256_sub_pd(v, origin), span);
+            if clamp {
+                // Comparisons, not min/max: preserve signed zero at the
+                // boundary, exactly like the scalar f64::clamp.
+                t = _mm256_blendv_pd(t, zero, _mm256_cmp_pd::<_CMP_LT_OQ>(t, zero));
+                t = _mm256_blendv_pd(t, one, _mm256_cmp_pd::<_CMP_GT_OQ>(t, one));
             }
+            *x = cast(_mm256_add_pd(low, _mm256_mul_pd(width, t)));
         }
         for v in remainder {
             *v = super::remap_one(*v, source, target, clamp);
@@ -144,8 +143,9 @@ pub(crate) fn remap(
             && std::arch::is_x86_feature_detected!("avx")
             && chunk.iter().all(|&v| (v - source[0]).is_finite())
         {
-            // SAFETY: AVX detected, each lane has a finite source delta and
-            // a finite, nonzero span. The kernel only touches this slice.
+            // SAFETY: AVX was detected above, which is the kernel's only
+            // precondition. (Finite deltas and span are for bit-exactness with
+            // `remap_one`, not for memory safety.)
             unsafe { avx::remap(chunk, source, target, clamp) };
             continue;
         }
@@ -336,6 +336,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Unsafe-boundary edge cases (#1391): empty, every tail length, and
+    /// sub-slices at every offset from a 32-byte boundary, run directly
+    /// against the AVX kernels when the CPU has AVX.
+    #[test]
+    fn avx_kernels_accept_empty_unaligned_and_odd_lengths() {
+        let base: Vec<f64> = (0..64).map(|i| i as f64 * 0.37 - 9.).collect();
+        let rhs: Vec<f64> = (0..64).map(|i| (i % 7) as f64 - 3.5).collect();
+        for offset in 0..4 {
+            for len in 0..=13 {
+                let b = &rhs[offset..offset + len];
+                for op in [Op::Add, Op::Sub, Op::Mul, Op::Div] {
+                    let mut want = base[offset..offset + len].to_vec();
+                    binary_scalar(op, &mut want, b);
+                    let mut buf = base.clone();
+                    binary(op, &mut buf[offset..offset + len], b);
+                    #[cfg(target_arch = "x86_64")]
+                    if std::arch::is_x86_feature_detected!("avx") {
+                        let mut direct = base.clone();
+                        // SAFETY: AVX detected on this CPU.
+                        unsafe { avx::binary(op, &mut direct[offset..offset + len], b) };
+                        assert_eq!(direct[..offset], base[..offset]);
+                        assert_eq!(direct[offset + len..], base[offset + len..]);
+                        for (g, w) in direct[offset..offset + len].iter().zip(&want) {
+                            assert_same(*g, *w);
+                        }
+                    }
+                    assert_eq!(buf[offset + len..], base[offset + len..]);
+                    for (g, w) in buf[offset..offset + len].iter().zip(&want) {
+                        assert_same(*g, *w);
+                    }
+                }
+                #[cfg(target_arch = "x86_64")]
+                if std::arch::is_x86_feature_detected!("avx") {
+                    for clamp in [false, true] {
+                        let source = [-4., 6.];
+                        let target = [1., -1.];
+                        let mut direct = base.clone();
+                        // SAFETY: AVX detected on this CPU.
+                        unsafe {
+                            avx::remap(&mut direct[offset..offset + len], source, target, clamp)
+                        };
+                        assert_eq!(direct[..offset], base[..offset]);
+                        assert_eq!(direct[offset + len..], base[offset + len..]);
+                        for (g, &v) in direct[offset..offset + len]
+                            .iter()
+                            .zip(&base[offset..offset + len])
+                        {
+                            assert_same(*g, remap_one(v, source, target, clamp));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The AVX kernel is memory-safe even for mismatched lengths (it only
+    /// pairs the common prefix of whole chunks); the public entry rejects
+    /// them before dispatch.
+    #[test]
+    #[should_panic(expected = "assertion `left == right` failed")]
+    fn binary_rejects_mismatched_lengths() {
+        let mut a = vec![1.; 70];
+        binary(Op::Add, &mut a, &[1.; 69]);
     }
 
     #[test]
