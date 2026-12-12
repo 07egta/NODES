@@ -809,6 +809,27 @@ fn mesh_stats_of(
     skipped: usize,
     coordinates: TopologyCoordinates,
 ) -> Result<ExportReport, String> {
+    mesh_stats_with::<crate::mesh_fabrication::TopologyKeys>(
+        all_meshes,
+        skipped,
+        coordinates,
+        crate::mesh_fabrication::audit_topology,
+    )
+}
+
+/// The welded-vertex audit used by the topology checks.
+type TopologyAudit =
+    fn(usize, &[[u32; 3]], &dyn Fn() -> bool) -> Result<crate::mesh_fabrication::Audit, String>;
+
+/// `mesh_stats_of` with a chosen weld-map hasher and topology audit. The
+/// report never depends on map iteration order; tests compare it with std's
+/// randomly seeded SipHash and the previous hash-map audit.
+fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
+    all_meshes: &[&Mesh],
+    skipped: usize,
+    coordinates: TopologyCoordinates,
+    audit: TopologyAudit,
+) -> Result<ExportReport, String> {
     let binary_stl = matches!(coordinates, TopologyCoordinates::BinaryStl);
     let mut invalid_model_faces = 0;
     let mut collapsed_stl_face = false;
@@ -816,7 +837,7 @@ fn mesh_stats_of(
         skipped_values: skipped,
         ..ExportReport::default()
     };
-    let mut welded: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut welded: HashMap<[i64; 3], usize, S> = HashMap::default();
     let mut faces = Vec::with_capacity(all_meshes.iter().map(|mesh| mesh.triangles.len()).sum());
     let mut minimum = [f64::INFINITY; 3];
     let mut maximum = [f64::NEG_INFINITY; 3];
@@ -900,7 +921,7 @@ fn mesh_stats_of(
                 .into(),
         );
     }
-    let topology = crate::mesh_fabrication::audit_topology(welded.len(), &faces, &|| false)?;
+    let topology = audit(welded.len(), &faces, &|| false)?;
     report.open_edges = topology.boundary_edges;
     report.non_manifold_edges = topology.non_manifold_edges;
     report.non_manifold_vertices = topology.non_manifold_vertices;
@@ -1003,6 +1024,70 @@ pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
         Ok(())
     })?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod mesh_stats_reference {
+    use super::*;
+    use crate::mesh_fabrication::audit_topology_hashed;
+    use std::collections::hash_map::RandomState;
+
+    /// The pre-CSR report path: std SipHash maps for welding and topology.
+    fn reference(meshes: &[&Mesh], coordinates: TopologyCoordinates) -> ExportReport {
+        mesh_stats_with::<RandomState>(meshes, 0, coordinates, audit_topology_hashed::<RandomState>)
+            .unwrap()
+    }
+
+    fn assert_same(meshes: &[&Mesh]) {
+        for coordinates in [TopologyCoordinates::Model, TopologyCoordinates::BinaryStl] {
+            let report = mesh_stats_of(meshes, 0, coordinates).unwrap();
+            let expected = reference(meshes, coordinates);
+            assert_eq!(report, expected);
+            // Same floating-point summation order, so the volume is bit-identical.
+            assert_eq!(
+                report.signed_volume_mm3.to_bits(),
+                expected.signed_volume_mm3.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn stock_example_reports_match_the_hash_map_reference() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        for name in ["01.morph", "02.morph", "05.morph"] {
+            let project = load(&root.join(name)).unwrap();
+            let evaluation =
+                crate::engine::Evaluator::default().evaluate(&project.graph, &|| false);
+            let trees: Vec<Tree> = evaluation
+                .outputs
+                .into_values()
+                .filter_map(Result::ok)
+                .collect();
+            let (meshes, _) = meshes(&trees).unwrap();
+            let triangles: usize = meshes.iter().map(|mesh| mesh.triangles.len()).sum();
+            assert!(triangles >= 96, "{name}");
+            assert_same(&meshes);
+            for mesh in &meshes {
+                assert_same(&[*mesh]);
+            }
+        }
+    }
+
+    #[test]
+    fn welded_touching_and_open_meshes_match_the_hash_map_reference() {
+        let square = |x: f64| Mesh {
+            vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x + 1., 1., 0.], [x, 1., 0.]],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        // Two separately indexed squares weld along x = 1, and a reversed copy
+        // of the first square overlaps it.
+        let mut reversed = square(0.);
+        reversed.triangles = vec![[0, 2, 1], [0, 3, 2]];
+        let (a, b) = (square(0.), square(1.));
+        assert_same(&[&a, &b, &reversed]);
+        let report = mesh_stats_of(&[&a, &b], 0, TopologyCoordinates::Model).unwrap();
+        assert_eq!((report.open_edges, report.non_manifold_edges), (6, 0));
+    }
 }
 
 #[cfg(test)]

@@ -102,6 +102,7 @@ pub const KINDS: &[K] = &[
     K::Exact3dmImport,
     K::ExactTrimRegions,
     K::ExactTrimByCurve,
+    K::ExactHealReport,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -580,8 +581,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             ]
         ),
         K::ExactOffsetCurve => spec!(
-            "オフセット曲線（厳密）",
-            "平らな曲線を、その平面内で指定の距離だけずらしたなめらかな NURBS 曲線にします。",
+            "オフセット曲線（直線・円／一般近似）",
+            "平面内の直線・円弧は解析的に移動します。一般の滑らかな曲線は標本誤差 0.01 mm を目標とする NURBS 近似で、連続区間全体の厳密保証はありません。折り返しや確認できない形状は拒否します。直線の方向は +Z（鉛直時は +Y）を基準にします。",
             "offset curve offsetcrv オフセット",
             Curve,
             [C, n("distance", "距離", 5., -1e5, 1e5, 0.5)]
@@ -901,9 +902,16 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactHeal => spec!(
             "B-rep の修復（隙間の溶接）",
-            "開いた B-rep の、許容差以内で離れている頂点と稜線を 1 つにつなぎ（溶接）、閉じる立体にします。すでに閉じた立体はそのまま返します。溶接できる隙間がないときは、その理由を返します。",
+            "既存の縫合で開いた稜線を修復します。元の面と境界を検証し、許容差を超える候補や改善のない候補は拒否します。部分修復もあり、閉殻・水密性は保証しません。修復前後の比較は「B-rep 修復レポート」を使用してください。",
             "heal weld naked edge stitch repair 修復 溶接 隙間 開いた稜線",
             Brep,
+            [B, n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)]
+        ),
+        K::ExactHealReport => spec!(
+            "B-rep 修復レポート",
+            "元の形状を変えず修復候補を比較します。数値列: [変更あり(0/1), 前の8値, 後の8値, 最大境界変位mm, 変更面数, 元の面番号…]。各8値は [位相閉殻, 表示水密, 頂点数, 稜線数, 面数, 開いた稜線数, 向き不整合数, その他の辺異常数]。番号は0始まり。拒否時は理由を表示します。",
+            "heal repair report preview brep 修復 レポート 検証",
+            Number,
             [B, n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)]
         ),
         K::ExactReverseSheet => spec!(
@@ -1264,6 +1272,12 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             stop,
         )?),
         K::ExactHeal => out(ko::heal_brep(brep(a, 0)?, num(a, 1)?, stop)?),
+        K::ExactHealReport => Ok(ko::preview_brep_heal(brep(a, 0)?, num(a, 1)?, stop)?
+            .1
+            .numbers()
+            .into_iter()
+            .map(Value::Number)
+            .collect()),
         K::ExactStitch => out(ko::stitch_surfaces(
             brep(a, 0)?,
             brep(a, 1)?,
