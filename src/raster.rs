@@ -31,9 +31,21 @@ thread_local! {
 }
 
 fn take_depth(pixels: usize) -> Vec<f32> {
+    // Large standalone requests must not evict the normal viewport scratch.
+    if pixels > MAX_RETAINED_DEPTH_PIXELS {
+        return vec![f32::NEG_INFINITY; pixels];
+    }
     let mut key = DEPTH_SCRATCH.with(|scratch| std::mem::take(&mut *scratch.borrow_mut()));
+    if key.capacity() < pixels {
+        // Vec::resize can grow geometrically past the retention limit even
+        // for a legal viewport size. Old depths are disposable, so allocate
+        // the requested size without copying or retaining the old buffer.
+        drop(key);
+        return vec![f32::NEG_INFINITY; pixels];
+    }
+    // Reset only once, including pixels exposed again after shrinking.
+    key.clear();
     key.resize(pixels, f32::NEG_INFINITY);
-    key.fill(f32::NEG_INFINITY);
     key
 }
 
@@ -325,6 +337,141 @@ mod tests {
         let smaller = Frame::new(2, 2);
         assert_eq!(smaller.key.len(), 4);
         assert!(smaller.key.iter().all(|v| *v == f32::NEG_INFINITY));
+    }
+
+    #[test]
+    fn depth_scratch_retains_legal_growth_and_reuses_it() {
+        // Isolate this test from any previous scratch on the worker thread.
+        DEPTH_SCRATCH.with(|scratch| *scratch.borrow_mut() = Vec::new());
+        return_depth(take_depth(1_000_000));
+        let mut larger = take_depth(1_200_000);
+        assert_eq!(larger.len(), 1_200_000);
+        assert!(larger.capacity() <= MAX_RETAINED_DEPTH_PIXELS);
+        assert!(larger.iter().all(|v| *v == f32::NEG_INFINITY));
+        let ptr = larger.as_ptr();
+        larger.fill(123.0);
+        return_depth(larger);
+
+        let mut smaller = take_depth(800_000);
+        assert_eq!(smaller.as_ptr(), ptr);
+        assert!(smaller.iter().all(|v| *v == f32::NEG_INFINITY));
+        smaller.fill(456.0);
+        return_depth(smaller);
+
+        let expanded = take_depth(1_200_000);
+        assert_eq!(expanded.as_ptr(), ptr);
+        assert_eq!(expanded.len(), 1_200_000);
+        assert!(expanded.iter().all(|v| *v == f32::NEG_INFINITY));
+        return_depth(expanded);
+    }
+
+    #[test]
+    fn oversized_depth_request_does_not_evict_viewport_scratch() {
+        DEPTH_SCRATCH.with(|scratch| *scratch.borrow_mut() = Vec::new());
+        let normal = take_depth(1_000_000);
+        let ptr = normal.as_ptr();
+        return_depth(normal);
+        let mut oversized = take_depth(MAX_RETAINED_DEPTH_PIXELS + 1);
+        assert_eq!(oversized.len(), MAX_RETAINED_DEPTH_PIXELS + 1);
+        assert_ne!(oversized.as_ptr(), ptr);
+        oversized[0] = 19.0;
+        return_depth(oversized);
+        let normal = take_depth(1_000_000);
+        assert_eq!(normal.as_ptr(), ptr);
+        assert!(normal.iter().all(|v| *v == f32::NEG_INFINITY));
+        return_depth(normal);
+    }
+
+    #[test]
+    fn depth_resize_keeps_colour_and_owner_output_exact() {
+        DEPTH_SCRATCH.with(|scratch| *scratch.borrow_mut() = Vec::new());
+        let face = tri([0.0, 12.0, 0.0], [0.0, 0.0, 12.0], 3.0, [255.0; 3]);
+        let near = tri([0.0, 12.0, 0.0], [0.0, 0.0, 12.0], 4.0, [0.0, 255.0, 0.0]);
+        for (w, h) in [(8, 8), (16, 12), (4, 4), (16, 12), (8, 8)] {
+            let mut frame = Frame::with_picking(w, h);
+            assert!(frame.key.iter().all(|v| *v == f32::NEG_INFINITY));
+            frame.triangle_with_owner(face, 17);
+            frame.triangle_with_owner(near, 23);
+            let (rgba, owners) = frame.into_rgba_and_owners();
+            let owners = owners.unwrap();
+
+            // Fresh allocation is the independent storage control.
+            let mut reference = Frame {
+                width: w,
+                height: h,
+                rgba: vec![0; w * h * 4],
+                key: vec![f32::NEG_INFINITY; w * h],
+                owners: Some(vec![0; w * h]),
+            };
+            reference.triangle_with_owner(face, 17);
+            reference.triangle_with_owner(near, 23);
+            assert_eq!(rgba, reference.rgba);
+            assert_eq!(owners, reference.owners.unwrap());
+        }
+    }
+
+    // The pinned-main implementation, only for the opt-in paired benchmark.
+    fn legacy_take_depth(pixels: usize) -> Vec<f32> {
+        let mut key = DEPTH_SCRATCH.with(|scratch| std::mem::take(&mut *scratch.borrow_mut()));
+        key.resize(pixels, f32::NEG_INFINITY);
+        key.fill(f32::NEG_INFINITY);
+        key
+    }
+
+    #[test]
+    #[ignore = "release-only paired depth-buffer allocation/reset microbenchmark"]
+    fn benchmark_depth_resize_scratch() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        // Measure the depth scratch only, not full frames or GPU presents.
+        // Alternate order between repetitions; discard one warmup cycle.
+        for (case, sizes) in [
+            ("steady", [1_200_000; 7]),
+            (
+                "resize",
+                [
+                    1_000_000, 1_200_000, 1_200_000, 800_000, 1_500_000, 1_500_000, 1_000_000,
+                ],
+            ),
+        ] {
+            for repeat in 0..3 {
+                for new in [repeat % 2 != 0, repeat % 2 == 0] {
+                    DEPTH_SCRATCH.with(|scratch| *scratch.borrow_mut() = Vec::new());
+                    let mut samples = Vec::new();
+                    let mut max_capacity = 0;
+                    let mut growth_requests = 0;
+                    for cycle in 0..21 {
+                        for pixels in sizes {
+                            let capacity = DEPTH_SCRATCH.with(|scratch| scratch.borrow().capacity());
+                            let start = Instant::now();
+                            let key = if new {
+                                take_depth(pixels)
+                            } else {
+                                legacy_take_depth(pixels)
+                            };
+                            black_box(key.as_slice());
+                            let used_capacity = key.capacity();
+                            return_depth(key);
+                            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                            if cycle != 0 {
+                                samples.push(elapsed);
+                                max_capacity = max_capacity.max(used_capacity);
+                                growth_requests += usize::from(capacity < pixels);
+                            }
+                        }
+                    }
+                    samples.sort_by(f64::total_cmp);
+                    let p50 = samples[samples.len() / 2];
+                    let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
+                    println!(
+                        "DEPTH_RESIZE case={case} new={new} repeat={repeat} samples={} p50_ms={p50:.6} p95_ms={p95:.6} max_capacity_bytes={} growth_requests={growth_requests}",
+                        samples.len(),
+                        max_capacity * std::mem::size_of::<f32>()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
