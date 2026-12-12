@@ -6,6 +6,7 @@ use crate::compute::{
 use crate::compute_policy::{self, Mode, Precision, Profile, Resources, Route, Workload};
 use std::future::Future;
 use std::num::NonZeroU64;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
@@ -25,6 +26,22 @@ const CALIBRATION_SAMPLES: usize = 5;
 pub struct BufferStats {
     pub resident_bytes: u64,
     pub allocation_sets: u64,
+}
+
+/// Logical bytes enqueued and host-side timings of the last successful dispatch.
+/// These are not physical bus traffic, driver memory, or GPU-only timestamps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransferStats {
+    pub upload_bytes: u64,
+    pub upload_calls: u32,
+    pub readback_bytes: u64,
+    pub host_shadow_capacity_bytes: u64,
+    pub prepare: Duration,
+    pub enqueue_upload: Duration,
+    pub encode_submit: Duration,
+    pub map_wait: Duration,
+    pub unpack: Duration,
+    pub total: Duration,
 }
 
 /// Host wall time of successful session creation, not GPU execution time.
@@ -76,6 +93,13 @@ impl WgpuVectorAccelerator {
             resident_bytes: session.buffers.as_ref().map_or(0, |b| b.capacity * 4),
             allocation_sets: session.allocation_sets,
         })
+    }
+
+    /// Last successful dispatch in the live session; no receipt after retirement.
+    pub fn transfer_stats(&self) -> Option<TransferStats> {
+        self.device
+            .as_ref()
+            .and_then(|session| session.last_transfer)
     }
 
     /// Release cached allocations, adapter receipt and timing profiles when
@@ -203,6 +227,17 @@ impl WgpuVectorAccelerator {
             if i % 2 == 0 {
                 cpu[i] = measure_cpu()?;
             }
+            // The size-only routing profile must not be trained exclusively on
+            // identical inputs that need no uploads. Measure the full-transfer
+            // case, without reallocating the GPU buffers or host shadows.
+            if let Some(buffers) = self
+                .device
+                .as_mut()
+                .and_then(|session| session.buffers.as_mut())
+            {
+                buffers.lhs_shadow.packed.clear();
+                buffers.rhs_shadow.packed.clear();
+            }
             let start = Instant::now();
             let result = add_vectors(lhs, rhs, ComputeMode::PreferAccelerator, Some(self), cancel)?;
             gpu[i] = start.elapsed();
@@ -278,6 +313,7 @@ struct Session {
     buffers: Option<BatchBuffers>,
     allocation_sets: u64,
     init_timings: InitTimings,
+    last_transfer: Option<TransferStats>,
 }
 
 /// One bounded, exclusively borrowed buffer set per session. Explicit binding
@@ -290,6 +326,76 @@ struct BatchBuffers {
     output: wgpu::Buffer,
     readback: wgpu::Buffer,
     bindings: wgpu::BindGroup,
+    lhs_shadow: InputShadow,
+    rhs_shadow: InputShadow,
+}
+
+/// Exact packed words known to be present in one exclusively owned GPU buffer.
+/// A successful shrink leaves the inactive suffix intact; allocation, retirement
+/// or explicit invalidation discards that knowledge. No hash collision is possible.
+struct InputShadow {
+    packed: Vec<[u32; 4]>,
+}
+
+impl InputShadow {
+    fn new(capacity: u64) -> Self {
+        Self {
+            packed: Vec::with_capacity((capacity / VECTOR_BYTES) as usize),
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        values: &[Vector],
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<Option<Range<usize>>, Failure> {
+        let mut first = values.len();
+        let mut end = 0;
+        for (chunk_index, chunk) in values.chunks(256).enumerate() {
+            check_wait(cancel, deadline, Failure::Dispatch)?;
+            for (offset, &[x, y, z]) in chunk.iter().enumerate() {
+                let index = chunk_index * 256 + offset;
+                let next = [x.to_bits(), y.to_bits(), z.to_bits(), 0];
+                if let Some(previous) = self.packed.get_mut(index) {
+                    if *previous == next {
+                        continue;
+                    }
+                    *previous = next;
+                } else {
+                    self.packed.push(next);
+                }
+                first = first.min(index);
+                end = index + 1;
+            }
+        }
+        // One contiguous range bounds write_buffer calls and staging overhead.
+        // Any unchanged words between the endpoints are still copied.
+        Ok((first < end).then_some(first..end))
+    }
+}
+
+fn upload_input(
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    shadow: &mut InputShadow,
+    values: &[Vector],
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<(u64, Duration, Duration), Failure> {
+    let start = Instant::now();
+    let dirty = shadow.prepare(values, cancel, deadline)?;
+    let prepare = start.elapsed();
+    let start = Instant::now();
+    let bytes = if let Some(range) = dirty {
+        let offset = range.start as u64 * VECTOR_BYTES;
+        let data = &shadow.packed[range];
+        queue.write_buffer(buffer, offset, bytemuck::cast_slice(data));
+        data.len() as u64 * VECTOR_BYTES
+    } else {
+        0
+    };
+    Ok((bytes, prepare, start.elapsed()))
 }
 
 fn buffer_capacity(bytes: u64, limit: u64) -> Option<u64> {
@@ -369,6 +475,8 @@ impl BatchBuffers {
             output,
             readback,
             bindings,
+            lhs_shadow: InputShadow::new(capacity),
+            rhs_shadow: InputShadow::new(capacity),
         }
     }
 }
@@ -475,6 +583,7 @@ impl Session {
             buffers: None,
             allocation_sets: 0,
             init_timings,
+            last_transfer: None,
         })
     }
 
@@ -484,7 +593,9 @@ impl Session {
         rhs: &[Vector],
         cancel: &AtomicBool,
     ) -> Result<Vec<Vector>, Failure> {
-        let deadline = Instant::now() + WAIT_LIMIT;
+        let started = Instant::now();
+        let deadline = started + WAIT_LIMIT;
+        self.last_transfer = None;
         check_wait(cancel, deadline, Failure::Dispatch)?;
         self.check_device()?;
         let bytes = lhs.len() as u64 * VECTOR_BYTES;
@@ -521,18 +632,37 @@ impl Session {
             buffers.active_bytes = bytes;
         }
         self.check_device()?;
+        let (
+            (lhs_bytes, lhs_prepare, lhs_enqueue),
+            (rhs_bytes, rhs_prepare, rhs_enqueue),
+            host_shadow_capacity_bytes,
+        ) = {
+            let buffers = self.buffers.as_mut().expect("allocated batch buffers");
+            let lhs_receipt = upload_input(
+                &self.queue,
+                &buffers.lhs,
+                &mut buffers.lhs_shadow,
+                lhs,
+                cancel,
+                deadline,
+            )?;
+            let rhs_receipt = upload_input(
+                &self.queue,
+                &buffers.rhs,
+                &mut buffers.rhs_shadow,
+                rhs,
+                cancel,
+                deadline,
+            )?;
+            let shadow_bytes = (buffers.lhs_shadow.packed.capacity()
+                + buffers.rhs_shadow.packed.capacity()) as u64
+                * VECTOR_BYTES;
+            (lhs_receipt, rhs_receipt, shadow_bytes)
+        };
+        // Any error after shadow mutation retires the entire session in add().
         let buffers = self.buffers.as_ref().expect("allocated batch buffers");
-        let mut packed = Vec::with_capacity(lhs.len());
-        pack_into(lhs, &mut packed, cancel, deadline)?;
-        self.queue
-            .write_buffer(&buffers.lhs, 0, bytemuck::cast_slice(&packed));
-        // write_buffer copies its input immediately. Reuse the host staging
-        // vector for the second upload, without keeping two packed inputs.
-        pack_into(rhs, &mut packed, cancel, deadline)?;
-        self.queue
-            .write_buffer(&buffers.rhs, 0, bytemuck::cast_slice(&packed));
-        drop(packed);
         check_wait(cancel, deadline, Failure::Dispatch)?;
+        let stage = Instant::now();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -544,8 +674,10 @@ impl Session {
         }
         encoder.copy_buffer_to_buffer(&buffers.output, 0, &buffers.readback, 0, bytes);
         self.queue.submit([encoder.finish()]);
+        let encode_submit = stage.elapsed();
         self.check_device()?;
 
+        let stage = Instant::now();
         let slice = buffers.readback.slice(..bytes);
         let (sender, receiver) = mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -557,7 +689,9 @@ impl Session {
                 .poll(wgpu::PollType::Poll)
                 .map_err(|_| Failure::DeviceLost)?;
             self.check_device()?;
-            match receiver.recv_timeout(POLL_INTERVAL) {
+            match receiver
+                .recv_timeout(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())))
+            {
                 Ok(Ok(())) => break,
                 Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(Failure::Readback);
@@ -566,6 +700,8 @@ impl Session {
             }
         }
 
+        let map_wait = stage.elapsed();
+        let stage = Instant::now();
         let mapped = slice.get_mapped_range();
         let packed: &[[f32; 4]] =
             bytemuck::try_cast_slice(&mapped).map_err(|_| Failure::Readback)?;
@@ -578,6 +714,18 @@ impl Session {
         buffers.readback.unmap();
         self.check_device()?;
         check_wait(cancel, deadline, Failure::Readback)?;
+        self.last_transfer = Some(TransferStats {
+            upload_bytes: lhs_bytes + rhs_bytes,
+            upload_calls: u32::from(lhs_bytes != 0) + u32::from(rhs_bytes != 0),
+            readback_bytes: bytes,
+            host_shadow_capacity_bytes,
+            prepare: lhs_prepare + rhs_prepare,
+            enqueue_upload: lhs_enqueue + rhs_enqueue,
+            encode_submit,
+            map_wait,
+            unpack: stage.elapsed(),
+            total: started.elapsed(),
+        });
         Ok(values)
     }
 
@@ -648,21 +796,6 @@ fn wait_for<F: Future>(
         }
         signal.wait(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
     }
-}
-
-fn pack_into(
-    values: &[Vector],
-    packed: &mut Vec<[f32; 4]>,
-    cancel: &AtomicBool,
-    deadline: Instant,
-) -> Result<(), Failure> {
-    // Storage arrays use a 16-byte element stride in WGSL.
-    packed.clear();
-    for chunk in values.chunks(256) {
-        check_wait(cancel, deadline, Failure::Dispatch)?;
-        packed.extend(chunk.iter().map(|&[x, y, z]| [x, y, z, 0.0]));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -798,15 +931,97 @@ mod tests {
     }
 
     #[test]
-    fn host_staging_reuse_clears_previous_values() {
+    fn input_shadow_tracks_exact_words_and_inactive_suffix() {
         let cancel = AtomicBool::new(false);
         let deadline = Instant::now() + WAIT_LIMIT;
-        let mut packed = Vec::with_capacity(4);
-        pack_into(&[[1.0; 3]; 4], &mut packed, &cancel, deadline).unwrap();
-        let allocation = packed.as_ptr();
-        pack_into(&[[2.0, 3.0, 4.0]], &mut packed, &cancel, deadline).unwrap();
-        assert_eq!(packed, [[2.0, 3.0, 4.0, 0.0]]);
-        assert_eq!(packed.as_ptr(), allocation);
+        let mut shadow = InputShadow::new(8 * VECTOR_BYTES);
+        let mut values = [[1.0, 2.0, 3.0]; 4];
+        assert_eq!(
+            shadow.prepare(&values, &cancel, deadline).unwrap(),
+            Some(0..4)
+        );
+        let allocation = shadow.packed.as_ptr();
+        assert_eq!(shadow.prepare(&values, &cancel, deadline).unwrap(), None);
+        values[1][0] = -0.0;
+        values[3][2] = 8.0;
+        assert_eq!(
+            shadow.prepare(&values, &cancel, deadline).unwrap(),
+            Some(1..4)
+        );
+        assert_eq!(shadow.packed[1][0], (-0.0_f32).to_bits());
+        values[1][0] = 0.0;
+        assert_eq!(
+            shadow.prepare(&values[..2], &cancel, deadline).unwrap(),
+            Some(1..2)
+        );
+        assert_eq!(shadow.prepare(&values, &cancel, deadline).unwrap(), None);
+        assert_eq!(
+            shadow.prepare(&[[1.0; 3]; 5], &cancel, deadline).unwrap(),
+            Some(0..5)
+        );
+        assert_eq!(shadow.packed.as_ptr(), allocation);
+        shadow.packed.clear();
+        assert_eq!(
+            shadow.prepare(&values, &cancel, deadline).unwrap(),
+            Some(0..4)
+        );
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            shadow.prepare(&values, &cancel, deadline),
+            Err(Failure::Dispatch)
+        );
+    }
+
+    fn transfer_fixture_sample(
+        gpu: &mut WgpuVectorAccelerator,
+        lhs: &[Vector],
+        rhs: &[Vector],
+        phase: &str,
+        expected_bytes: u64,
+        cancel: &AtomicBool,
+    ) {
+        let reference = add_vectors(lhs, rhs, ComputeMode::CpuOnly, None, cancel).unwrap();
+        let start = Instant::now();
+        let result =
+            add_vectors(lhs, rhs, ComputeMode::PreferAccelerator, Some(gpu), cancel).unwrap();
+        let wall = start.elapsed();
+        assert_eq!(result.backend, Backend::AcceleratorVerified);
+        assert_eq!(result.values, reference.values);
+        let stats = gpu.transfer_stats().unwrap();
+        assert_eq!(stats.upload_bytes, expected_bytes);
+        assert_eq!(stats.readback_bytes, lhs.len() as u64 * VECTOR_BYTES);
+        assert!(stats.upload_calls <= 2);
+        eprintln!(
+            "phase={phase} count={} verified_wall={wall:?} transfer={stats:?}",
+            lhs.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark; requires compute-capable GL, report actual adapter"]
+    fn gpu_transfer_dirty_range_receipt() {
+        let cancel = AtomicBool::new(false);
+        for size in [1_000, 10_000, 100_000, MAX_VECTOR_COUNT] {
+            let mut gpu = WgpuVectorAccelerator::default();
+            let mut lhs = vec![[1.0, 2.0, 3.0]; size];
+            let rhs = vec![[4.0, 5.0, 6.0]; size];
+            let bytes = size as u64 * VECTOR_BYTES;
+            transfer_fixture_sample(&mut gpu, &lhs, &rhs, "cold", bytes * 2, &cancel);
+            eprintln!("adapter={:?}", gpu.adapter_info());
+            for _ in 0..7 {
+                transfer_fixture_sample(&mut gpu, &lhs, &rhs, "unchanged", 0, &cancel);
+                lhs[size / 2][0] += 1.0;
+                transfer_fixture_sample(&mut gpu, &lhs, &rhs, "one_dirty", VECTOR_BYTES, &cancel);
+                for value in &mut lhs {
+                    value[1] += 1.0;
+                }
+                transfer_fixture_sample(&mut gpu, &lhs, &rhs, "lhs_dirty", bytes, &cancel);
+            }
+            transfer_fixture_sample(&mut gpu, &lhs[..65], &rhs[..65], "shrink", 0, &cancel);
+            transfer_fixture_sample(&mut gpu, &lhs, &rhs, "regrow", 0, &cancel);
+            gpu.release_resources();
+            assert!(gpu.transfer_stats().is_none());
+        }
     }
 
     #[test]
