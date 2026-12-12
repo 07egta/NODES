@@ -12,6 +12,8 @@ pub const MAX_NOTES: usize = 256;
 /// Bytes, UTF-8. Long enough for a paragraph of Japanese text.
 pub const MAX_NOTE_BYTES: usize = 4_096;
 pub const MAX_GROUP_NAME_BYTES: usize = 256;
+pub const MAX_GROUP_DESCRIPTION_BYTES: usize = 4_096;
+pub const MAX_NOTE_TITLE_BYTES: usize = 256;
 
 /// Colours offered for groups (soft tints; drawn translucent behind the cards).
 pub const GROUP_COLORS: [[u8; 3]; 6] = [
@@ -31,6 +33,12 @@ pub struct Group {
     /// Member node ids. Ids of deleted nodes are tolerated (ignored when drawing) and
     /// removed by [`prune`].
     pub nodes: Vec<NodeId>,
+    /// Optional design explanation; not part of graph evaluation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Hide member cards and their wires in the canvas only.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub collapsed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +47,8 @@ pub struct Note {
     pub text: String,
     /// Top-left corner in canvas (world) coordinates.
     pub position: [f32; 2],
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
 }
 
 /// `skip_serializing_if` helper for boolean flags that default to `false`.
@@ -58,6 +68,10 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
         if group.name.len() > MAX_GROUP_NAME_BYTES || group.name.contains('\0') {
             return Err("グループ名が長すぎるか、使えない文字が含まれています。".into());
         }
+        if group.description.len() > MAX_GROUP_DESCRIPTION_BYTES || group.description.contains('\0')
+        {
+            return Err("グループの説明が長すぎるか、使えない文字が含まれています。".into());
+        }
         if group.nodes.len() > MAX_NODES {
             return Err(format!(
                 "1 つのグループに入れられるノードは {MAX_NODES} 個までです。"
@@ -65,6 +79,9 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
         }
     }
     for note in &graph.notes {
+        if note.title.len() > MAX_NOTE_TITLE_BYTES || note.title.contains('\0') {
+            return Err("メモの見出しが長すぎるか、使えない文字が含まれています。".into());
+        }
         if note.text.len() > MAX_NOTE_BYTES || note.text.contains('\0') {
             return Err(format!(
                 "メモが長すぎるか、使えない文字が含まれています（上限 {MAX_NOTE_BYTES} バイト）。"
@@ -106,6 +123,8 @@ pub fn add_group(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<usize,
         name,
         color,
         nodes: members.into_iter().collect(),
+        description: String::new(),
+        collapsed: false,
     });
     Ok(graph.groups.len() - 1)
 }
@@ -135,8 +154,25 @@ pub fn add_note(graph: &mut Graph, text: &str, position: [f32; 2]) -> Result<usi
     graph.notes.push(Note {
         text: truncate_bytes(text, MAX_NOTE_BYTES),
         position,
+        title: String::new(),
     });
     Ok(graph.notes.len() - 1)
+}
+
+/// The union of folded groups' live members. Overlapping groups hide shared
+/// cards until every folded group containing them has been expanded.
+pub fn collapsed_members(graph: &Graph) -> BTreeSet<NodeId> {
+    if !graph.groups.iter().any(|group| group.collapsed) {
+        return BTreeSet::new();
+    }
+    let live: BTreeSet<_> = graph.nodes.iter().map(|node| node.id).collect();
+    graph
+        .groups
+        .iter()
+        .filter(|group| group.collapsed)
+        .flat_map(|group| group.nodes.iter().copied())
+        .filter(|id| live.contains(id))
+        .collect()
 }
 
 /// Cut a string to at most `max` bytes on a character boundary.

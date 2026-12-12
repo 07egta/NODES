@@ -107,6 +107,9 @@ fn groups_and_notes_round_trip_through_a_file() {
     let ids: Vec<_> = p.graph.nodes.iter().map(|n| n.id).take(2).collect();
     annotations::add_group(&mut p.graph, &ids, "花器まわり").unwrap();
     annotations::add_note(&mut p.graph, "ここで高さを決める\n2 行目", [12.5, -40.]).unwrap();
+    p.graph.groups[0].description = "入力値の説明".into();
+    p.graph.groups[0].collapsed = true;
+    p.graph.notes[0].title = "設計メモ".into();
     let path = dir.file("annotated.morph");
     persistence::save(&path, &p).unwrap();
     let back = persistence::load(&path).unwrap();
@@ -153,6 +156,8 @@ fn groups_and_notes_are_capped_and_pruned() {
             name: "g".into(),
             color: [0, 0, 0],
             nodes: vec![a],
+            description: String::new(),
+            collapsed: false,
         })
         .collect();
     assert!(many.validate().is_err());
@@ -161,6 +166,7 @@ fn groups_and_notes_are_capped_and_pruned() {
         .map(|_| Note {
             text: String::new(),
             position: [0., 0.],
+            title: String::new(),
         })
         .collect();
     assert!(notes.validate().is_err());
@@ -168,12 +174,14 @@ fn groups_and_notes_are_capped_and_pruned() {
     long.notes.push(Note {
         text: "あ".repeat(MAX_NOTE_BYTES),
         position: [0., 0.],
+        title: String::new(),
     });
     assert!(long.validate().is_err());
     let mut bad = g.clone();
     bad.notes.push(Note {
         text: "x".into(),
         position: [f32::NAN, 0.],
+        title: String::new(),
     });
     assert!(bad.validate().is_err());
 
@@ -193,4 +201,59 @@ fn groups_and_notes_are_capped_and_pruned() {
     g.remove(b);
     annotations::prune(&mut g);
     assert!(g.groups.is_empty());
+}
+
+#[test]
+fn legacy_annotations_keep_their_original_json_shape() {
+    let group = serde_json::json!({
+        "name": "旧グループ",
+        "color": [1, 2, 3],
+        "nodes": [0]
+    });
+    let note = serde_json::json!({"text": "旧メモ", "position": [0.0, 0.0]});
+    let parsed_group: Group = serde_json::from_value(group.clone()).unwrap();
+    let parsed_note: Note = serde_json::from_value(note.clone()).unwrap();
+    assert!(!parsed_group.collapsed);
+    assert!(parsed_group.description.is_empty());
+    assert!(parsed_note.title.is_empty());
+    assert_eq!(serde_json::to_value(parsed_group).unwrap(), group);
+    assert_eq!(serde_json::to_value(parsed_note).unwrap(), note);
+}
+
+#[test]
+fn annotation_folding_is_a_union_and_does_not_modify_nodes_or_edges() {
+    let mut graph = Graph::default();
+    let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let b = graph.add(NodeKind::Add, [250., 0.]).unwrap();
+    let c = graph.add(NodeKind::Number, [500., 0.]).unwrap();
+    graph.connect(a, b, "a").unwrap();
+    annotations::add_group(&mut graph, &[a, b], "left").unwrap();
+    annotations::add_group(&mut graph, &[b, c], "right").unwrap();
+    graph.groups[0].collapsed = true;
+    graph.groups[1].collapsed = true;
+    let before = graph.nodes.clone();
+    assert_eq!(
+        annotations::collapsed_members(&graph),
+        std::collections::BTreeSet::from([a, b, c])
+    );
+    graph.groups[0].collapsed = false;
+    assert_eq!(
+        annotations::collapsed_members(&graph),
+        std::collections::BTreeSet::from([b, c])
+    );
+    assert_eq!(graph.nodes, before);
+    graph.validate().unwrap();
+}
+
+#[test]
+fn annotation_metadata_rejects_oversized_or_nul_text() {
+    let mut graph = Graph::default();
+    let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    annotations::add_group(&mut graph, &[id], "g").unwrap();
+    annotations::add_note(&mut graph, "note", [0., 0.]).unwrap();
+    graph.groups[0].description = "漢".repeat(MAX_NOTE_BYTES);
+    assert!(graph.validate().is_err());
+    graph.groups[0].description.clear();
+    graph.notes[0].title = "a\0b".into();
+    assert!(graph.validate().is_err());
 }
