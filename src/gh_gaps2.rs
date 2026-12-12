@@ -1155,11 +1155,25 @@ pub fn run_list(
             if !(tolerance.is_finite() && tolerance > 0.) {
                 return Err("許容距離は 0 より大きい数にしてください。".into());
             }
-            if points.iter().any(|p| !finite_point(*p)) {
-                return Err("点の座標が大きすぎます。".into());
+            let mut max_coordinate = 0.0_f64;
+            for p in &points {
+                cancelled(stop)?;
+                if !finite_point(*p) {
+                    return Err("点の座標が大きすぎます。".into());
+                }
+                max_coordinate = max_coordinate
+                    .max(p[0].abs())
+                    .max(p[1].abs())
+                    .max(p[2].abs());
             }
+            // Keep cell coordinates safely within the exact integer range of f64.
+            // A cell at least twice as wide as the tolerance also leaves room for
+            // division rounding when searching the immediately adjacent cells.
+            // The cap is greater than the diameter of the valid point domain.
+            const MAX_CELL_COORD: f64 = (1_u64 << 50) as f64;
+            let cell_width = (2. * tolerance.min(1e10)).max(max_coordinate / MAX_CELL_COORD);
             let cell = |p: [f64; 3]| -> [i64; 3] {
-                std::array::from_fn(|k| (p[k] / tolerance).floor() as i64)
+                std::array::from_fn(|k| (p[k] / cell_width).floor() as i64)
             };
             let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
             let mut kept: Vec<[f64; 3]> = Vec::new();
@@ -1177,11 +1191,23 @@ pub fn run_list(
                                 continue;
                             };
                             for &id in ids {
-                                if let Some(&q) = kept.get(id)
-                                    && length(sub(q, *p)) <= tolerance
-                                {
-                                    duplicate = true;
-                                    break 'search;
+                                cancelled(stop)?;
+                                if let Some(&q) = kept.get(id) {
+                                    let [x, y, z] = sub(q, *p);
+                                    // Unlike the squared norm, hypot does not underflow
+                                    // for ordinary tiny distances. Normalize subnormal
+                                    // tolerances before measuring to avoid rounding a
+                                    // diagonal distance down to one subnormal unit.
+                                    let within = if tolerance < f64::MIN_POSITIVE {
+                                        (x / tolerance).hypot(y / tolerance).hypot(z / tolerance)
+                                            <= 1.
+                                    } else {
+                                        x.hypot(y).hypot(z) <= tolerance
+                                    };
+                                    if within {
+                                        duplicate = true;
+                                        break 'search;
+                                    }
                                 }
                             }
                         }
