@@ -95,6 +95,7 @@ pub mod surface_development_metrics;
 pub mod templates;
 mod threemf_import;
 pub mod time_view_nodes;
+pub mod uv_mapping;
 pub mod visual_color;
 mod weave;
 
