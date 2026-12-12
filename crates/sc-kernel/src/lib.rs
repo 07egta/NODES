@@ -132,6 +132,7 @@ mod spline_conv;
 mod splitface;
 mod step;
 mod step_in;
+mod step_metadata;
 mod step_out;
 mod surface_extend;
 mod surface_kind;
@@ -218,9 +219,13 @@ pub use step::step_export;
 pub use step_in::{
     ImportedBody, StepImport, StepNode, StepReading, step_cache_alive, step_import, step_import_shared, step_orientation_errors, step_validate,
 };
+pub use step_metadata::{
+    StepAssemblyMetadata, StepExportProductMetadata, StepOccurrenceFields, StepOccurrenceRecord, StepProductFields, StepProductRecord,
+    step_read_product_metadata,
+};
 pub use step_out::{
     ExportBody, ExportProduct, PlanarCoedge, PlanarEdge, PlanarFace, PlanarLine, PlanarLoop, PlanarPlane, PlanarShellExport, PlanarVertex,
-    StepHeader, step_export_bodies, step_export_products,
+    StepHeader, step_export_bodies, step_export_products, step_export_products_with_metadata,
 };
 pub use surface_extend::{ExtendLimit, ExtendMode, ExtendOptions, extend_surface};
 pub use surface_kind::{EdgeCircle, FaceSurface, edge_circle, face_surface};
