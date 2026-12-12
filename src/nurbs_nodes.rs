@@ -331,7 +331,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepMesh => spec!(
             "B-rep → メッシュ",
-            "B-rep を水密な三角形メッシュにします（STL・メッシュ系ノード用）。",
+            "B-rep の表示用三角形メッシュを取り出します。開いた面は閉じません。水密性や印刷可否は保証しません。",
             "brep mesh meshbrep tessellate stl メッシュ化",
             Mesh,
             [B]
@@ -1683,6 +1683,44 @@ pub fn run_cage_edit(
         out.branches.insert(path.clone(), list);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod brep_mesh_boundary_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{box_solid, patch_region};
+
+    #[test]
+    fn brep_to_preview_mesh_does_not_close_an_open_sheet() {
+        let stop = &|| false;
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(2., 0.),
+                Vec2::new(2., 2.),
+                Vec2::new(0., 2.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = patch_region(&Plane::XY, &region).unwrap();
+        let solid = box_solid(Vec3::ZERO, Vec3::new(2., 2., 2.)).unwrap();
+        for (body, closed) in [(sheet, false), (solid, true)] {
+            let source = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+            let rendered = run(K::ExactBrepMesh, &[&source], stop).unwrap();
+            let [mesh @ Value::Mesh(_)] = rendered.as_slice() else {
+                panic!("one preview mesh expected");
+            };
+            let report = crate::persistence::mesh_stats(&[Tree::single(mesh.clone())]).unwrap();
+            assert_eq!(report.is_closed(), closed);
+            assert_eq!(report.open_edges, if closed { 0 } else { 4 });
+        }
+        assert!(
+            spec(K::ExactBrepMesh)
+                .description
+                .contains("開いた面は閉じません")
+        );
+    }
 }
 
 #[cfg(test)]
