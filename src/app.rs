@@ -8510,3 +8510,5 @@ mod coordinates_product_ui_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+#[path = "evaluation_cancel_recovery_tests.rs"]
+mod evaluation_cancel_recovery_tests;
