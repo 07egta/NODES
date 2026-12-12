@@ -1493,11 +1493,7 @@ mod tests {
         graph.connect(from, to, "a").unwrap();
         graph.connect(from, to, "b").unwrap();
         graph.connect(from, other, "a").unwrap();
-        graph
-            .node_mut(other)
-            .unwrap()
-            .params
-            .insert("b".into(), 7.);
+        graph.node_mut(other).unwrap().params.insert("b".into(), 7.);
         let before = graph.clone();
         for zoom in [0.75, 1.] {
             let mut project = Project::new("fold operation", graph.clone());

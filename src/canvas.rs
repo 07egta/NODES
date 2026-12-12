@@ -365,7 +365,9 @@ fn fold_button(
                 "ノードを折りたたむ（接続は保持）"
             })
     });
-    let highlighted = response.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
+    let highlighted = response
+        .as_ref()
+        .is_some_and(|r| r.hovered() || r.has_focus());
     if highlighted {
         painter.rect_filled(rect, 3, theme::line());
     }
@@ -1589,7 +1591,10 @@ impl GraphCanvas {
                     {
                         continue;
                     }
-                    let nr = Rect::from_min_size(pos, display_size(n, self.folded.contains(&n.id)) * zoom);
+                    let nr = Rect::from_min_size(
+                        pos,
+                        display_size(n, self.folded.contains(&n.id)) * zoom,
+                    );
                     if box_rect.intersects(nr) {
                         self.selected.insert(n.id);
                     }
