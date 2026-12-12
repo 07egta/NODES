@@ -1,0 +1,136 @@
+name: Coverage fuzz (bounded)
+
+on:
+  pull_request:
+    paths:
+      - 'fuzz/**'
+      - 'tests/fuzz_replay_1385.rs'
+      - '.github/workflows/coverage-fuzz-1385.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/persistence.rs'
+      - 'src/baked.rs'
+      - 'src/cluster.rs'
+      - 'src/ghx.rs'
+      - 'src/import.rs'
+      - 'src/import/**'
+      - 'src/model.rs'
+      - 'src/graph_api.rs'
+      - 'src/data_tree.rs'
+      - 'src/data_tree_nodes.rs'
+      - 'src/robust_geometry.rs'
+      - 'src/expr.rs'
+      - 'src/multi_port.rs'
+      - 'src/multi_port/**'
+      - 'src/kernel_bridge.rs'
+      - 'crates/**'
+      - 'vendor/**'
+  push:
+    branches: ['qa/issue-1385-coverage-fuzz']
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target (12 targets; maximum 600)
+        type: choice
+        options: ['15', '120', '600']
+        default: '120'
+      seed:
+        description: Nonzero 32-bit libFuzzer seed
+        type: string
+        default: '1385'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-fuzz-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: nightly-2026-12-01
+  CARGO_BUILD_JOBS: '2'
+  CARGO_INCREMENTAL: '0'
+  RUST_BACKTRACE: '1'
+  TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  FUZZ_SECONDS: ${{ inputs.seconds || (github.event_name == 'push' && '600') || '15' }}
+  FUZZ_SEED: ${{ inputs.seed || '1385' }}
+
+jobs:
+  linux-fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+      - name: Verify exact source and test campaign driver
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          python3 fuzz/campaign.py --self-test
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
+          rustc -Vv
+          cargo install cargo-fuzz --version 0.13.2 --locked
+          cargo fuzz --version
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Resolve isolated fuzz dependency lock and record declared licenses
+        run: |
+          mkdir -p fuzz/evidence
+          cp Cargo.lock fuzz/Cargo.lock
+          cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 > fuzz/evidence/metadata.json
+          cargo metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 > /dev/null
+          sha256sum fuzz/Cargo.lock > fuzz/evidence/lock.sha256
+          python3 - <<'PY' > fuzz/evidence/licenses.txt
+          import json
+          with open("fuzz/evidence/metadata.json", encoding="utf-8") as stream:
+              metadata = json.load(stream)
+          for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
+              print(package["name"], package["version"], package.get("license"))
+          PY
+      - name: Build instrumented targets
+        run: cargo fuzz build
+      - name: Verify intentional panic produces a failure artifact
+        run: |
+          mkdir -p fuzz/evidence/probe-corpus fuzz/evidence/probe-artifacts
+          printf nodes-fuzz-probe > fuzz/evidence/probe-corpus/known
+          if timeout 90s cargo fuzz run pipeline_probe fuzz/evidence/probe-corpus -- \
+              -runs=10 -seed=1385 -timeout=5 -rss_limit_mb=2048 \
+              "-artifact_prefix=$PWD/fuzz/evidence/probe-artifacts/" \
+              > fuzz/evidence/probe.log 2>&1; then
+            echo "Negative control unexpectedly passed"
+            exit 1
+          fi
+          grep -F 'intentional fuzz pipeline probe' fuzz/evidence/probe.log
+          test -n "$(find fuzz/evidence/probe-artifacts -name 'crash-*' -type f -print -quit)"
+      - name: Bounded coverage-guided campaign
+        run: python3 fuzz/campaign.py --seconds "$FUZZ_SECONDS" --seed "$FUZZ_SEED"
+      - name: Check fuzz workspace formatting
+        if: always()
+        run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+      - name: Verify isolated lock and production manifests unchanged
+        if: always()
+        run: |
+          sha256sum --check fuzz/evidence/lock.sha256
+          git diff --exit-code HEAD -- Cargo.toml Cargo.lock
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+      - name: Preserve campaign and reproduction evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nodes-fuzz-${{ github.event_name }}-${{ env.TESTED_SHA }}-${{ github.run_attempt }}
+          path: |
+            fuzz/evidence/
+            fuzz/campaign/
+            fuzz/artifacts/
+            fuzz/Cargo.lock
+          if-no-files-found: error
+          retention-days: 14

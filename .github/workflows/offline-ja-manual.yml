@@ -1,0 +1,42 @@
+name: Offline Japanese operation manual
+
+on:
+  pull_request:
+    paths:
+      - 'src/operation_manual.rs'
+      - 'src/app.rs'
+      - 'src/main.rs'
+      - 'docs/offline_help/**'
+      - 'docs/OFFLINE_MANUAL_JA.md'
+      - 'scripts/windows_distribution.py'
+      - '.github/workflows/offline-ja-manual.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-ja-manual:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Prove checked-out SHA
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          $expected = "${{ github.event.pull_request.head.sha || github.sha }}"
+          if ($actual -cne $expected) { throw "Wrong head: $actual expected $expected" }
+          Write-Output "Validated source SHA: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Verify offline manual content and packaging fixture
+        run: python scripts/windows_distribution.py --self-test
+      - name: Build and run native offline manual tests
+        run: cargo test --locked --bin NODES operation_manual::tests
+      - name: Validate Rust formatting
+        run: cargo fmt --all -- --check

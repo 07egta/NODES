@@ -7,17 +7,20 @@
 use crate::engine::{
     cancelled, cross, dot, finite_point, length, map_affine_shape, num, shape, sub,
 };
+use crate::gh_nodes::list_ops;
 use crate::model::{Curve, DataType, MAX_ITEMS, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
 use crate::surface_kernel::Surface;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+mod polyline_join;
+
 const BIG: f64 = 1e12;
 const EPS: f64 = 1e-12;
 /// Largest Fibonacci count whose terms stay exact in an f64 when the seeds are 0 and 1.
 const MAX_FIBONACCI: f64 = 78.;
-/// Joining is quadratic in the number of curves, so it is bounded.
+/// The general-curve fallback is quadratic, so it is bounded.
 const MAX_JOIN: usize = 512;
 
 const ITEM_KINDS: &[K] = &[
@@ -250,7 +253,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveJoin => node_spec!(
             "曲線をつなぐ",
             "曲線",
-            "端点どうしが許容距離以内にある曲線をつないで長い折れ線にします。向きが逆でも自動でそろえ、一周すれば閉じた曲線にします。つながらず閉じない曲線は元の形のまま返します。曲線は 512 本まで。",
+            "端点どうしが許容距離以内にある曲線をつないで長い折れ線にします。向きが逆でも自動でそろえ、一周すれば閉じた曲線にします。つながらず閉じない曲線は元の形のまま返します。有効な折れ線のみ最大 16384 本、それ以外は 512 本まで。",
             "join curves connect polyline 結合 つなぐ 曲線",
             DataType::Curve,
             [
@@ -352,7 +355,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::DisplayBoundingBox => node_spec!(
             "外側の箱の枠",
             "曲線",
-            "形状をちょうど囲む、軸に平行な箱の枠線を 6 本の曲線（下の輪・上の輪・縦 4 本）で描きます。大きさの確認用です。",
+            "点・曲線の表示点・メッシュの頂点を囲む、ワールド座標軸に平行な箱の枠線を 6 本の曲線で描きます。厳密曲線の外接箱ではありません。",
             "bounding box frame wire display 外接 箱 枠 表示",
             DataType::Curve,
             [g("geometry", "形状", DataType::Geometry)]
@@ -575,8 +578,60 @@ fn douglas_peucker(
     Ok(keep)
 }
 
+/// A join is allowed only when both endpoints have exactly one candidate.
+/// This avoids assigning arbitrary continuations at branches or ambiguous gaps.
+fn join_endpoint_links(
+    pieces: &[&Arc<Curve>],
+    tolerance: f64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Option<usize>>, String> {
+    let endpoints: Vec<_> = pieces
+        .iter()
+        .flat_map(|c| [c.points[0], c.points[c.points.len() - 1]])
+        .collect();
+    let mut counts = vec![0; endpoints.len()];
+    let mut partners = vec![None; endpoints.len()];
+    for (i, &p) in endpoints.iter().enumerate() {
+        cancelled(stop)?;
+        for (j, &q) in endpoints.iter().enumerate().skip(i + 1) {
+            // Closing removes one sample; retain at least three vertex slots.
+            if i / 2 == j / 2 && pieces[i / 2].points.len() < 4 {
+                continue;
+            }
+            if length(sub(p, q)) <= tolerance {
+                counts[i] += 1;
+                counts[j] += 1;
+                partners[i] = Some(j);
+                partners[j] = Some(i);
+            }
+        }
+    }
+    Ok(partners
+        .iter()
+        .enumerate()
+        .map(|(i, partner)| partner.filter(|&j| counts[i] == 1 && counts[j] == 1))
+        .collect())
+}
+
+fn join_end_order(pieces: &[&Arc<Curve>], a: usize, b: usize) -> Ordering {
+    let left = &pieces[a / 2].points;
+    let right = &pieces[b / 2].points;
+    // Compare oriented point sequences, not input indices. This also fixes
+    // the seam and direction for cycles of otherwise unambiguous pieces.
+    for k in 0..left.len().min(right.len()) {
+        let p = left[if a & 1 == 0 { k } else { left.len() - 1 - k }];
+        let q = right[if b & 1 == 0 { k } else { right.len() - 1 - k }];
+        for (x, y) in p.iter().zip(q.iter()) {
+            let order = x.total_cmp(y);
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
 /// Chains open curves whose end points meet within `tolerance`.
-#[allow(clippy::needless_range_loop)]
 fn join_curves(
     list: &[Value],
     tolerance: f64,
@@ -597,69 +652,72 @@ fn join_curves(
             pieces.push(c);
         }
     }
-    let close = |p: [f64; 3], q: [f64; 3]| length(sub(p, q)) <= tolerance;
+    let links = join_endpoint_links(&pieces, tolerance, stop)?;
+    let mut starts: Vec<_> = (0..links.len()).collect();
+    starts.sort_by(|&a, &b| {
+        links[a]
+            .is_some()
+            .cmp(&links[b].is_some())
+            .then_with(|| join_end_order(&pieces, a, b))
+    });
+
     let mut used = vec![false; pieces.len()];
-    for start in 0..pieces.len() {
-        if used[start] {
+    let mut results = Vec::new();
+    for start in starts {
+        cancelled(stop)?;
+        if used[start / 2] {
             continue;
         }
-        used[start] = true;
-        let mut chain = pieces[start].points.clone();
-        let mut joined = false;
-        loop {
+        let mut entry = start;
+        let mut members = Vec::new();
+        let mut chain = Vec::new();
+        let closed = loop {
             cancelled(stop)?;
-            let mut grown = false;
-            for k in 0..pieces.len() {
-                if used[k] {
-                    continue;
-                }
-                let piece = &pieces[k].points;
-                let (Some(&ps), Some(&pe)) = (piece.first(), piece.last()) else {
-                    continue;
-                };
-                let (Some(&cs), Some(&ce)) = (chain.first(), chain.last()) else {
-                    break;
-                };
-                if close(ce, ps) {
-                    chain.extend(piece.iter().skip(1).copied());
-                } else if close(ce, pe) {
-                    chain.extend(piece.iter().rev().skip(1).copied());
-                } else if close(cs, pe) {
-                    let mut head: Vec<[f64; 3]> = piece.clone();
-                    head.pop();
-                    head.extend(chain.iter().copied());
-                    chain = head;
-                } else if close(cs, ps) {
-                    let mut head: Vec<[f64; 3]> = piece.iter().rev().copied().collect();
-                    head.pop();
-                    head.extend(chain.iter().copied());
-                    chain = head;
-                } else {
-                    continue;
-                }
-                used[k] = true;
-                joined = true;
-                grown = true;
+            let piece_index = entry / 2;
+            used[piece_index] = true;
+            members.push(piece_index);
+            let piece = &pieces[piece_index].points;
+            let skip = usize::from(!chain.is_empty());
+            if entry & 1 == 0 {
+                chain.extend(piece.iter().skip(skip).copied());
+            } else {
+                chain.extend(piece.iter().rev().skip(skip).copied());
             }
-            if !grown {
-                break;
+            match links[entry ^ 1] {
+                Some(next) if next == start => break true,
+                Some(next) if !used[next / 2] => entry = next,
+                _ => break false,
             }
-        }
-        let closed = match (chain.first(), chain.last()) {
-            (Some(&f), Some(&l)) => chain.len() >= 4 && close(f, l),
-            _ => false,
         };
-        if !joined && !closed && chain.iter().all(|&p| finite_point(p)) {
-            // Do not replace a standalone exact curve with its display chords.
-            // The untouched value also preserves the existing parameterization.
-            out.push(Value::Curve(Arc::clone(pieces[start])));
+
+        if closed && chain.len() < 4 {
+            // A two-edge backtrack is not a valid closed polyline. Keep both
+            // original inputs rather than discarding an edge or a vertex.
+            for index in members {
+                results.push((index, Value::Curve(Arc::clone(pieces[index]))));
+            }
+            continue;
+        }
+
+        let first = members.iter().copied().min().unwrap_or(start / 2);
+        let untouched = members.len() == 1 && !closed && chain.iter().all(|&p| finite_point(p));
+        let value = if untouched {
+            // Preserve the exact geometry and original direction of inputs
+            // that could not be joined.
+            Value::Curve(Arc::clone(pieces[first]))
         } else {
             if closed {
                 chain.pop();
             }
-            out.push(plain_curve(chain, closed)?);
-        }
+            plain_curve(chain, closed)?
+        };
+        results.push((first, value));
     }
+
+    // Preserve the existing output grouping: pre-closed curves first,
+    // followed by chains in the order of their earliest input member.
+    results.sort_by_key(|(first, _)| *first);
+    out.extend(results.into_iter().map(|(_, value)| value));
     Ok(out)
 }
 
@@ -959,7 +1017,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             )?])
         }
         K::DisplayBoundingBox => {
-            let (lo, hi) = bounds(shape_points(shape(a)?)?);
+            let points = shape_points(shape(a)?)?;
+            if points.iter().any(|p| !finite_point(*p)) {
+                return Err("外接枠の入力座標が無効です。".into());
+            }
+            let (lo, hi) = bounds(points);
             let corner = |x: bool, y: bool, z: bool| {
                 [
                     if x { hi[0] } else { lo[0] },
@@ -1045,29 +1107,14 @@ pub fn run_list(
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     let other: &[Value] = lists.get(1).copied().unwrap_or(&[]);
     match kind {
-        K::SetSortByKeys => {
-            let keys = numbers(other)?;
-            if keys.len() != list.len() {
-                return Err("キーの数と値の数が同じではありません。".into());
-            }
-            let mut order: Vec<usize> = (0..list.len()).collect();
-            order.sort_by(|x, y| match (keys.get(*x), keys.get(*y)) {
-                // Keys are finite; signed zeros are equal numeric values.
-                (Some(p), Some(q)) => p.partial_cmp(q).unwrap_or(Ordering::Equal),
-                _ => Ordering::Equal,
-            });
-            Ok(order
-                .into_iter()
-                .filter_map(|k| list.get(k).cloned())
-                .collect())
-        }
+        K::SetSortByKeys => list_ops::sort_by_keys(list, other, stop),
         K::SetSplitHead => {
-            let at = setting(lists, 1)? as usize;
-            Ok(list.iter().take(at).cloned().collect())
+            let at = (setting(lists, 1)? as usize).min(list.len());
+            list_ops::copy_items(list[..at].iter(), at, stop)
         }
         K::SetSplitTail => {
-            let at = setting(lists, 1)? as usize;
-            Ok(list.iter().skip(at).cloned().collect())
+            let at = (setting(lists, 1)? as usize).min(list.len());
+            list_ops::copy_items(list[at..].iter(), list.len() - at, stop)
         }
         K::SetStack => {
             let counts = numbers(other)?;
@@ -1169,11 +1216,25 @@ pub fn run_list(
             if !(tolerance.is_finite() && tolerance > 0.) {
                 return Err("許容距離は 0 より大きい数にしてください。".into());
             }
-            if points.iter().any(|p| !finite_point(*p)) {
-                return Err("点の座標が大きすぎます。".into());
+            let mut max_coordinate = 0.0_f64;
+            for p in &points {
+                cancelled(stop)?;
+                if !finite_point(*p) {
+                    return Err("点の座標が大きすぎます。".into());
+                }
+                max_coordinate = max_coordinate
+                    .max(p[0].abs())
+                    .max(p[1].abs())
+                    .max(p[2].abs());
             }
+            // Keep cell coordinates safely within the exact integer range of f64.
+            // A cell at least twice as wide as the tolerance also leaves room for
+            // division rounding when searching the immediately adjacent cells.
+            // The cap is greater than the diameter of the valid point domain.
+            const MAX_CELL_COORD: f64 = (1_u64 << 50) as f64;
+            let cell_width = (2. * tolerance.min(1e10)).max(max_coordinate / MAX_CELL_COORD);
             let cell = |p: [f64; 3]| -> [i64; 3] {
-                std::array::from_fn(|k| (p[k] / tolerance).floor() as i64)
+                std::array::from_fn(|k| (p[k] / cell_width).floor() as i64)
             };
             let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
             let mut kept: Vec<[f64; 3]> = Vec::new();
@@ -1191,11 +1252,23 @@ pub fn run_list(
                                 continue;
                             };
                             for &id in ids {
-                                if let Some(&q) = kept.get(id)
-                                    && length(sub(q, *p)) <= tolerance
-                                {
-                                    duplicate = true;
-                                    break 'search;
+                                cancelled(stop)?;
+                                if let Some(&q) = kept.get(id) {
+                                    let [x, y, z] = sub(q, *p);
+                                    // Unlike the squared norm, hypot does not underflow
+                                    // for ordinary tiny distances. Normalize subnormal
+                                    // tolerances before measuring to avoid rounding a
+                                    // diagonal distance down to one subnormal unit.
+                                    let within = if tolerance < f64::MIN_POSITIVE {
+                                        (x / tolerance).hypot(y / tolerance).hypot(z / tolerance)
+                                            <= 1.
+                                    } else {
+                                        x.hypot(y).hypot(z) <= tolerance
+                                    };
+                                    if within {
+                                        duplicate = true;
+                                        break 'search;
+                                    }
                                 }
                             }
                         }
@@ -1210,7 +1283,13 @@ pub fn run_list(
         }
         K::CurveJoin => {
             let tolerance = setting(lists, 1)?;
-            join_curves(list, tolerance, stop)
+            if list.len() >= 32
+                && let Some(result) = polyline_join::try_join(list, tolerance, stop)?
+            {
+                Ok(result)
+            } else {
+                join_curves(list, tolerance, stop)
+            }
         }
         _ => Err("このノードは未対応です。".into()),
     }
