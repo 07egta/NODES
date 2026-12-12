@@ -101,6 +101,7 @@ fn check_candidate(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>, strict
     if a.is_mesh() || b.is_mesh() {
         return Ok(());
     }
+    crate::ops::check_certified_box_presence(a, b, op, result.is_some())?;
     let Some(r) = result else {
         // Empty intersection cannot be certified by this sampled guard. Preserve the legacy
         // caller's empty-candidate handling; the checked API reports it as ambiguous.
