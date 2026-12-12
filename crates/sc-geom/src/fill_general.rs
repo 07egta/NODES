@@ -64,8 +64,10 @@ pub const MAX_FILL_POINTS: usize = 64;
 const MIN_SPANS: usize = 4;
 /// A turn between two loop steps sharper than this (radians) folds the loop back on itself.
 const FOLD_TURN: f64 = 3.05;
-/// How many points of the domain's box each way the fold check samples.
+/// Minimum number of intervals per direction in the sampled regularity check.
 const FOLD_SAMPLES: usize = 32;
+/// Limit the check even if the crown refines the control grid.
+const MAX_FOLD_SAMPLES: usize = 256;
 /// Rounds of locating the points on the surface and fitting again.
 const POINT_ROUNDS: usize = 3;
 /// A domain is rectilinear when this fraction of its length (weighted by how squarely it runs)
@@ -144,6 +146,8 @@ pub struct GeneralFill {
     /// The largest difference (1/length) between the surface's normal curvature across the
     /// boundary and the neighbour's, at the G2 stations held to the angle tolerance.
     pub curvature_mismatch: f64,
+    /// Number of G2 stations actually measured (zero is not evidence of G2).
+    pub curvature_samples: usize,
     /// The farthest point from the surface.
     pub point_deviation: f64,
     /// Spans of the grid each way, and stations sampled.
@@ -295,7 +299,10 @@ fn develop(st: &[Station]) -> SplineResult<Developed> {
     // loop's own mean plane (Newell's area vector, its part square to the tangent, at half
     // weight): that decides those turns, and where a loop wraps round so far that the mean plane
     // faces the other way, the neighbour's direction still wins.
-    let area = (0..m).fold(Vec3::ZERO, |a, k| a + at(k).cross(at(k + 1)));
+    // Newell's sum is translation invariant mathematically; accumulate about a local
+    // origin to avoid subtracting enormous world-coordinate cross products.
+    let origin = at(0);
+    let area = (0..m).fold(Vec3::ZERO, |a, k| a + (at(k) - origin).cross(at(k + 1) - origin));
     let loop_normal = area.normalized().unwrap_or(Vec3::ZERO);
     let up: Vec<Vec3> = (0..m)
         .map(|k| {
@@ -642,10 +649,16 @@ fn fit_round(st: &[Station], spec: &FillSpec, start: usize) -> SplineResult<Roun
         best = best.min(got.shortfall);
         let within = got.shortfall.deviation <= spec.tol && got.shortfall.angle <= spec.angle_tol && got.shortfall.points <= spec.tol;
         if within && holds {
-            check_folds(&net, &dev.d, lo, hi)?;
             let ctrl: Vec<HPoint> = net.ctrl.iter().map(|p| HPoint::weighted(*p, 1.0)).collect();
             let surface = NurbsSurface::from_homogeneous([3, 3], grid.knots.clone(), ctrl)?;
             let surface = crown(surface, &net, st, &dev, spec.crown)?;
+            // Validate the actual returned surface, including any crown and inserted knots.
+            check_folds(&surface, &dev.d, lo, hi)?;
+            let mut got = got;
+            if spec.crown != 0.0 {
+                recheck_crowned(&surface, st, &dev, spec, &located, (&near, &fade), &mut got)?;
+            }
+            let final_spans = surface.count().map(|n| n.saturating_sub(3));
             return Ok(Round::Done(Box::new(GeneralFill {
                 surface,
                 counter_clockwise: dev.counter_clockwise,
@@ -653,8 +666,9 @@ fn fit_round(st: &[Station], spec: &FillSpec, start: usize) -> SplineResult<Roun
                 normal_deviation: got.shortfall.angle,
                 normal_deviation_all: got.angle_all,
                 curvature_mismatch: got.curvature,
+                curvature_samples: got.curvature_samples,
                 point_deviation: got.shortfall.points,
-                spans,
+                spans: final_spans,
                 stations: m,
             })));
         }
@@ -1039,6 +1053,7 @@ struct Measured {
     shortfall: Shortfall,
     angle_all: f64,
     curvature: f64,
+    curvature_samples: usize,
 }
 
 /// Measure a fit against every station and the points.
@@ -1046,6 +1061,7 @@ fn measure(net: &Net, st: &[Station], dev: &Developed, spec: &FillSpec, located:
     let off = |what: &str| SplineError::Invalid(format!("the fit cannot be evaluated {what}"));
     let sense = if dev.counter_clockwise { 1.0 } else { -1.0 };
     let (mut deviation, mut angle, mut angle_all, mut curvature) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let mut curvature_samples = 0;
     for (k, s) in st.iter().enumerate() {
         let (Some(&q), Some(&nu)) = (dev.d.get(k), dev.nu.get(k)) else { continue };
         deviation = deviation.max(net.point(q).ok_or_else(|| off("on the loop"))?.dist(s.p));
@@ -1065,9 +1081,15 @@ fn measure(net: &Net, st: &[Station], dev: &Developed, spec: &FillSpec, located:
             let ((uu, uv), vv) = second;
             let second = uu * (nu[0] * nu[0]) + uv * (2.0 * nu[0] * nu[1]) + vv * (nu[1] * nu[1]);
             let speed2 = first.dot(first);
-            if speed2 > 0.0 {
-                curvature = curvature.max((normal.dot(second) / speed2 - want.dot(bend)).abs());
+            if !(speed2 > 0.0 && speed2.is_finite()) {
+                return invalid("the cross-boundary derivative vanishes or is not finite");
             }
+            let residual = (normal.dot(second) / speed2 - want.dot(bend)).abs();
+            if !residual.is_finite() {
+                return invalid("the cross-boundary curvature is not finite");
+            }
+            curvature = curvature.max(residual);
+            curvature_samples += 1;
         }
     }
     let mut points = 0.0f64;
@@ -1077,7 +1099,7 @@ fn measure(net: &Net, st: &[Station], dev: &Developed, spec: &FillSpec, located:
     if ![deviation, angle, angle_all, curvature, points].iter().all(|x| x.is_finite()) {
         return invalid("the fit is not finite");
     }
-    Ok(Measured { shortfall: Shortfall { deviation, angle, points }, angle_all, curvature })
+    Ok(Measured { shortfall: Shortfall { deviation, angle, points }, angle_all, curvature, curvature_samples })
 }
 
 /// The fill with its crown (see [`FillSpec::crown`]).
@@ -1101,37 +1123,135 @@ fn crown(surface: NurbsSurface, net: &Net, st: &[Station], dev: &Developed, crow
     Ok(surface)
 }
 
-/// Refuse a fit that folds over or pinches inside the loop: on a grid of samples inside the
-/// domain, the normal must be defined everywhere (the surface's parameter speed nowhere collapses
-/// against the rest) and must not turn over between neighbouring samples.
-fn check_folds(net: &Net, d: &[[f64; 2]], lo: [f64; 2], hi: [f64; 2]) -> SplineResult<()> {
-    let n = FOLD_SAMPLES;
-    let mut cells: Vec<Option<(Vec3, f64)>> = Vec::with_capacity((n + 1) * (n + 1));
-    for j in 0..=n {
-        for i in 0..=n {
-            let q = [lo[0] + (hi[0] - lo[0]) * i as f64 / n as f64, lo[1] + (hi[1] - lo[1]) * j as f64 / n as f64];
-            if !inside_loop(q, d) {
+/// A crown must not invalidate a previously satisfied constraint. The old UV is a
+/// sufficient witness for a pass-through point, not a nearest-point proof; reject
+/// conservatively if that witness is no longer within tolerance.
+fn final_point_gap(surface: &NurbsSurface, located: &[[f64; 2]], points: &[Vec3]) -> SplineResult<f64> {
+    if located.len() != points.len() {
+        return invalid("the number of point witnesses differs from the constraints");
+    }
+    let mut gap = 0.0f64;
+    for (q, p) in located.iter().zip(points) {
+        let distance = surface.eval(q[0], q[1])?.dist(*p);
+        if !distance.is_finite() {
+            return invalid("the final point residual is not finite");
+        }
+        gap = gap.max(distance);
+    }
+    Ok(gap)
+}
+
+fn recheck_crowned(
+    surface: &NurbsSurface,
+    st: &[Station],
+    dev: &Developed,
+    spec: &FillSpec,
+    located: &[[f64; 2]],
+    corners: (&Near, &Fade),
+    got: &mut Measured,
+) -> SplineResult<()> {
+    let (near, fade) = corners;
+    let sense = if dev.counter_clockwise { 1.0 } else { -1.0 };
+    let (mut gap, mut angle, mut angle_all) = (0.0f64, 0.0f64, 0.0f64);
+    for (k, (s, q)) in st.iter().zip(&dev.d).enumerate() {
+        let distance = surface.eval(q[0], q[1])?.dist(s.p);
+        if !distance.is_finite() {
+            return invalid("the final boundary residual is not finite");
+        }
+        gap = gap.max(distance);
+        if let Some(across) = s.across.filter(|_| !s.corner) {
+            let (normal, _) = regular_sample(surface, *q)?;
+            let want = if across.normal.dot(s.up) * sense >= 0.0 { across.normal } else { across.normal * -1.0 };
+            let a = normal.dot(want).clamp(-1.0, 1.0).acos();
+            if !a.is_finite() {
+                return invalid("the final normal residual is not finite");
+            }
+            angle_all = angle_all.max(a);
+            if !near.clash(k) && fade.at(k) >= 1.0 {
+                angle = angle.max(a);
+            }
+        }
+    }
+    let points = final_point_gap(surface, located, spec.points)?;
+    if gap > spec.tol || angle > spec.angle_tol || points > spec.tol {
+        return Err(SplineError::Unsupported(format!(
+            "the crowned patch misses its constraints: boundary {gap:e}, angle {} degrees, points {points:e}",
+            angle.to_degrees()
+        )));
+    }
+    got.shortfall = Shortfall { deviation: gap, angle, points };
+    got.angle_all = angle_all;
+    // Crown modifies only controls whose entire support stays clear of the loop;
+    // the previously sampled cross-boundary second derivatives are unchanged.
+    Ok(())
+}
+
+/// Detect non-finite, zero-area or nearly collinear derivatives at a sampled UV.
+/// Compare unit directions before the cross product to avoid a scale-dependent
+/// angular test. Area is retained separately for the relative pinch test.
+fn regular_sample(surface: &NurbsSurface, q: [f64; 2]) -> SplineResult<(Vec3, f64)> {
+    let (su, sv) = crate::mass_quadrature::surface_partials(surface, q[0], q[1])?;
+    let (a, b) = (su.len(), sv.len());
+    if !(a > 0.0 && a.is_finite() && b > 0.0 && b.is_finite()) {
+        return invalid("the patch has a vanishing or non-finite derivative");
+    }
+    let n = (su / a).cross(sv / b);
+    let sine = n.len();
+    let area = su.cross(sv).len();
+    if !(sine > 1e-6 && sine.is_finite() && area > 0.0 && area.is_finite()) {
+        return Err(SplineError::Unsupported("filling this loop: the patch has a singular or nearly collinear parameter frame".into()));
+    }
+    Ok((n / sine, area))
+}
+
+/// Sample the actual trimmed domain, including boundary stations, at a density
+/// related to the final number of spline spans. This is a bounded diagnostic, not
+/// a proof of regularity between samples or absence of global self-intersection.
+fn check_folds(surface: &NurbsSurface, d: &[[f64; 2]], lo: [f64; 2], hi: [f64; 2]) -> SplineResult<()> {
+    let counts = surface.count();
+    let degrees = surface.degree();
+    let [nx, ny] = [0, 1].map(|k| (2 * counts[k].saturating_sub(degrees[k])).clamp(FOLD_SAMPLES, MAX_FOLD_SAMPLES));
+    let mut cells: Vec<Option<(Vec3, f64)>> = Vec::with_capacity((nx + 1) * (ny + 1));
+    // Same half-open crossing rule as inside_loop, but find crossings once per
+    // scanline rather than walking the entire boundary for every sample.
+    for j in 0..=ny {
+        let y = lo[1] + (hi[1] - lo[1]) * j as f64 / ny as f64;
+        let mut crossings = Vec::new();
+        for (a, b) in d.iter().zip(d.iter().cycle().skip(1)) {
+            if (a[1] > y) != (b[1] > y) {
+                crossings.push(a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+            }
+        }
+        crossings.sort_by(f64::total_cmp);
+        for i in 0..=nx {
+            let x = lo[0] + (hi[0] - lo[0]) * i as f64 / nx as f64;
+            let right = crossings.len() - crossings.partition_point(|c| *c <= x);
+            if right.is_multiple_of(2) {
                 cells.push(None);
                 continue;
             }
-            let (Some(su), Some(sv)) = (net.der(q, 1, 0), net.der(q, 0, 1)) else { return invalid("the fit cannot be evaluated inside") };
-            let c = su.cross(sv);
-            cells.push(Some((c, c.len())));
+            cells.push(Some(regular_sample(surface, [x, y])?));
         }
     }
     let mut sizes: Vec<f64> = cells.iter().flatten().map(|(_, l)| *l).collect();
     if sizes.is_empty() {
-        return Ok(());
+        return Err(SplineError::Unsupported("filling this loop: no interior quality samples; the development is too thin".into()));
     }
     sizes.sort_by(f64::total_cmp);
     let median = sizes.get(sizes.len() / 2).copied().unwrap_or(0.0);
-    let smallest = sizes.first().copied().unwrap_or(0.0);
-    if !(smallest > 1e-3 * median) {
-        return Err(SplineError::Unsupported("filling this loop: the surface pinches inside it".into()));
+    let mut smallest = sizes.first().copied().unwrap_or(0.0);
+    // Grid points alone miss a degenerate frame right at a trim boundary.
+    for q in d {
+        smallest = smallest.min(regular_sample(surface, *q)?.1);
     }
-    let at = |i: usize, j: usize| cells.get(j * (n + 1) + i).copied().flatten();
-    for j in 0..=n {
-        for i in 0..=n {
+    if !(smallest > 1e-3 * median) {
+        return Err(SplineError::Unsupported("filling this loop: the surface pinches inside or on its boundary".into()));
+    }
+    let at = |i: usize, j: usize| {
+        if i <= nx && j <= ny { cells.get(j * (nx + 1) + i).copied().flatten() } else { None }
+    };
+    for j in 0..=ny {
+        for i in 0..=nx {
             let Some((a, _)) = at(i, j) else { continue };
             for (x, y) in [(i + 1, j), (i, j + 1)] {
                 if let Some((b, _)) = at(x, y)

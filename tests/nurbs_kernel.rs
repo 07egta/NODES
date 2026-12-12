@@ -931,6 +931,41 @@ fn transposed_surfaces_swap_uv_exactly() {
         assert!((p[c] - want).abs() < 1e-12, "{p:?}");
     }
 }
+
+#[test]
+fn multi_sided_patch_api_preserves_legacy_planar_sheet_and_rejects_bad_requests() {
+    use nodes::kernel_ops::multi_sided_patch;
+    use solidcraft_kernel::PatchSpec;
+
+    let stock = kb::box_solid(20.0, 20.0, 10.0, &go).unwrap();
+    let picks = [
+        [0.0, -10.0, 10.0],
+        [10.0, 0.0, 10.0],
+        [0.0, 10.0, 10.0],
+        [-10.0, 0.0, 10.0],
+    ];
+    let spec = PatchSpec::default();
+    let (sheet, report) = multi_sided_patch(&stock, &picks, &spec, None, &go).unwrap();
+    assert_eq!(sheet.face_count(), 1);
+    assert_eq!(sheet.edge_count(), 4);
+    assert!(!sheet.is_closed());
+    assert!(!report.general);
+    assert_eq!(report.curvature_samples, 0);
+    assert!(
+        sheet
+            .preview()
+            .vertices
+            .iter()
+            .all(|p| (p[2] - 10.0).abs() < 1e-6)
+    );
+    assert_eq!(stock.face_count(), 6);
+    assert!(stock.is_closed());
+
+    assert!(multi_sided_patch(&stock, &picks[..3], &spec, None, &go).is_err());
+    assert!(multi_sided_patch(&stock, &[[f64::NAN, 0.0, 0.0]], &spec, None, &go).is_err());
+    assert!(multi_sided_patch(&stock, &picks, &spec, Some(f64::NAN), &go).is_err());
+    assert!(multi_sided_patch(&stock, &picks, &spec, Some(0.1), &go).is_err());
+    assert!(multi_sided_patch(&stock, &picks, &spec, None, &|| true).is_err());
 // Regression: sew must not alias distinct Bezier boundaries that share endpoints and a mean control point.
 mod sew_distinct_edge_shapes {
     use solidcraft_geom::Vec3;
