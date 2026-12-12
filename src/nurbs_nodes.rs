@@ -101,6 +101,8 @@ pub const KINDS: &[K] = &[
     K::ExactMutualTrim,
     K::Exact3dmImport,
     K::ExactTrimRegions,
+    K::ExactTrimByCurve,
+    K::ExactHealReport,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -116,6 +118,7 @@ pub fn is_list_kind(kind: K) -> bool {
             | K::ExactFilletEach
             | K::ExactShellMulti
             | K::ExactTrimRegions
+            | K::ExactTrimByCurve
     )
 }
 const B: crate::model::InputSpec = g("brep", "B-rep", D::Brep);
@@ -328,7 +331,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepMesh => spec!(
             "B-rep → メッシュ",
-            "B-rep を水密な三角形メッシュにします（STL・メッシュ系ノード用）。",
+            "B-rep の表示用三角形メッシュを取り出します。開いた面は閉じません。水密性や印刷可否は保証しません。",
             "brep mesh meshbrep tessellate stl メッシュ化",
             Mesh,
             [B]
@@ -578,8 +581,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             ]
         ),
         K::ExactOffsetCurve => spec!(
-            "オフセット曲線（厳密）",
-            "平らな曲線を、その平面内で指定の距離だけずらしたなめらかな NURBS 曲線にします。",
+            "オフセット曲線（直線・円／一般近似）",
+            "平面内の直線・円弧は解析的に移動します。一般の滑らかな曲線は標本誤差 0.01 mm を目標とする NURBS 近似で、連続区間全体の厳密保証はありません。折り返しや確認できない形状は拒否します。直線の方向は +Z（鉛直時は +Y）を基準にします。",
             "offset curve offsetcrv オフセット",
             Curve,
             [C, n("distance", "距離", 5., -1e5, 1e5, 0.5)]
@@ -885,23 +888,30 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactArea => spec!(
             "B-rep の表面積",
-            "B-rep の表面積（mm²）。開いた曲面にも使えます。カーネルの細かい分割（弦誤差は大きさの 5e-5 以下）で求めます。",
+            "B-rep の表面積（mm²）。開いた曲面にも使えます。面が直線と円弧だけで囲まれた平面で、境界を座標の機械精度の許容差で直線・円弧と認定できた場合は解析式で求めます。曲面や自由曲線トリムを含む場合、または認定できない境界は、カーネルの細かい分割（弦誤差は大きさの 5e-5 以下）で求めます。",
             "area surface brep 表面積 面積 mass",
             Number,
             [B]
         ),
         K::ExactCentroid => spec!(
-            "B-rep の重心",
-            "閉じた B-rep 立体の重心（体積重心）の点。密度は一様とします。開いた B-rep には「穴をふさぐ」で閉じてから使います。",
-            "centroid center of mass brep 重心 質量 体積重心",
+            "B-rep の重心（体積／面積）",
+            "重心を 3D の点で返します。閉じた B-rep は密度が一様な立体の体積重心、開いた B-rep は全ての面が平面で境界を直線・円弧として認定できる場合の面積重心です。認定できない開いた B-rep はエラーになります。「B-rep の表面積」ノードは、認定できない場合に面を細かく分割して面積を近似します。",
+            "centroid center of mass brep 重心 質量 体積重心 面積重心",
             Point,
             [B]
         ),
         K::ExactHeal => spec!(
             "B-rep の修復（隙間の溶接）",
-            "開いた B-rep の、許容差以内で離れている頂点と稜線を 1 つにつなぎ（溶接）、閉じる立体にします。すでに閉じた立体はそのまま返します。溶接できる隙間がないときは、その理由を返します。",
+            "既存の縫合で開いた稜線を修復します。元の面と境界を検証し、許容差を超える候補や改善のない候補は拒否します。部分修復もあり、閉殻・水密性は保証しません。修復前後の比較は「B-rep 修復レポート」を使用してください。",
             "heal weld naked edge stitch repair 修復 溶接 隙間 開いた稜線",
             Brep,
+            [B, n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)]
+        ),
+        K::ExactHealReport => spec!(
+            "B-rep 修復レポート",
+            "元の形状を変えず修復候補を比較します。数値列: [変更あり(0/1), 前の8値, 後の8値, 最大境界変位mm, 変更面数, 元の面番号…]。各8値は [位相閉殻, 表示水密, 頂点数, 稜線数, 面数, 開いた稜線数, 向き不整合数, その他の辺異常数]。番号は0始まり。拒否時は理由を表示します。",
+            "heal repair report preview brep 修復 レポート 検証",
+            Number,
             [B, n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)]
         ),
         K::ExactReverseSheet => spec!(
@@ -927,7 +937,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactShellMulti => spec!(
             "複数面シェル",
-            "立体を中空にし、指定した複数の面を開けます。開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
+            "立体を中空にし、指定した複数の面を開けます。厚みは枝ごとに1個、開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
             "shell hollow multi open faces シェル 中空 複数 面 開口",
             Brep,
             [
@@ -955,13 +965,27 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactTrimRegions => spec!(
             "面でトリム（複数領域）",
-            "別の B-rep の面（延長した曲面）で切り、点のリストが指す複数の領域を残します。結果は開いたトリム面です。",
+            "別の B-rep の面で切り、点のリストが指す領域を残します。枝ごとにツールと面番号は1つずつ指定します。結果は開いたトリム面です。",
             "trim regions multi keep points トリム 複数 領域 残す 面",
             Brep,
             [
                 B,
                 g("tool", "ツールの B-rep", D::Brep),
                 i("face", "ツールの面番号", 0., 0., 100000.),
+                g("keep", "残す点のリスト", D::Point)
+            ]
+        ),
+        K::ExactTrimByCurve => spec!(
+            "曲線でトリム",
+            "平面曲線を、指定した方向（0,0,0 なら曲線の平面の法線）へ掃引した面で B-rep を切り、点のリストが指す領域を残します。結果は開いたトリム面になることがあります。直線だけの曲線では、0,0,0 のとき Z に近い向きへ掃引します。",
+            "trim curve sweep sketch project トリム 曲線 掃引 スイープ 切り取り 投影 分割",
+            Brep,
+            [
+                B,
+                C,
+                n("dx", "掃引方向 X", 0., -1., 1., 0.1),
+                n("dy", "掃引方向 Y", 0., -1., 1., 0.1),
+                n("dz", "掃引方向 Z", 0., -1., 1., 0.1),
                 g("keep", "残す点のリスト", D::Point)
             ]
         ),
@@ -1077,17 +1101,25 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             [num(a, 1)?, num(a, 2)?, num(a, 3)?],
             stop,
         )?),
-        K::ExactArea => Ok(vec![Value::Number(
-            ko::mass_properties(brep(a, 0)?, stop)?.area,
-        )]),
+        K::ExactArea => Ok(vec![Value::Number(ko::exact_area(brep(a, 0)?, stop)?)]),
         K::ExactCentroid => {
-            if !brep(a, 0)?.is_closed() {
+            let b = brep(a, 0)?;
+            if b.is_closed() {
+                return Ok(vec![Value::Point(ko::mass_properties(b, stop)?.centroid)]);
+            }
+            if b.native_is_closed() {
+                cancelled(stop)?;
                 return Err(
-                    "開いた B-rep には重心がありません。「穴をふさぐ」で閉じてください。".into(),
+                    "B-rep の位相は閉じていますが、表示用メッシュは閉じていません。体積重心は求められません。"
+                        .into(),
                 );
             }
-            let m = ko::mass_properties(brep(a, 0)?, stop)?;
-            Ok(vec![Value::Point(m.centroid)])
+            let centroid = b.body().certified_planar_area_centroid(stop);
+            cancelled(stop)?;
+            let centroid = centroid.ok_or(
+                "この開いた B-rep の面積重心は求められません。直線・円弧で囲まれた平面を使うか、「穴をふさぐ」で閉じてください。",
+            )?;
+            Ok(vec![Value::Point(kb::p3(centroid))])
         }
         K::ExactVolume => {
             let v = brep(a, 0)?
@@ -1240,6 +1272,12 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             stop,
         )?),
         K::ExactHeal => out(ko::heal_brep(brep(a, 0)?, num(a, 1)?, stop)?),
+        K::ExactHealReport => Ok(ko::preview_brep_heal(brep(a, 0)?, num(a, 1)?, stop)?
+            .1
+            .numbers()
+            .into_iter()
+            .map(Value::Number)
+            .collect()),
         K::ExactStitch => out(ko::stitch_surfaces(
             brep(a, 0)?,
             brep(a, 1)?,
@@ -1387,11 +1425,16 @@ pub fn run_list(
             let [Value::Brep(body)] = first else {
                 return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
             };
-            let thickness = lists
-                .get(1)
-                .and_then(|list| list.first())
-                .ok_or("厚みを指定してください。")?
-                .number()?;
+            let thickness = match lists.get(1).copied().unwrap_or(&[]) {
+                [value] => value.number()?,
+                [] => return Err("厚みを指定してください。".into()),
+                _ => {
+                    return Err(
+                        "厚みは枝ごとに1個だけ指定してください。複数の厚みを試す場合は「枝を分ける」を使ってください。"
+                            .into(),
+                    );
+                }
+            };
             let face_values = lists.get(2).copied().unwrap_or(&[]);
             let faces = face_values
                 .iter()
@@ -1413,16 +1456,27 @@ pub fn run_list(
             let [Value::Brep(body)] = first else {
                 return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
             };
-            let tool = match lists.get(1).and_then(|list| list.first()) {
-                Some(Value::Brep(tool)) => tool,
-                Some(_) => return Err("ツールには B-rep の面を指定してください。".into()),
-                None => return Err("ツールの B-rep を指定してください。".into()),
+            let tool = match lists.get(1).copied().unwrap_or(&[]) {
+                [Value::Brep(tool)] => tool,
+                [_] => return Err("ツールには B-rep の面を指定してください。".into()),
+                [] => return Err("ツールの B-rep を指定してください。".into()),
+                _ => {
+                    return Err(
+                        "ツールは枝ごとに1個だけ指定してください。複数のツールを試す場合は「枝を分ける」を使ってください。"
+                            .into(),
+                    );
+                }
             };
-            let face = lists
-                .get(2)
-                .and_then(|list| list.first())
-                .ok_or("ツールの面番号を指定してください。")?
-                .number()?;
+            let face = match lists.get(2).copied().unwrap_or(&[]) {
+                [value] => value.number()?,
+                [] => return Err("ツールの面番号を指定してください。".into()),
+                _ => {
+                    return Err(
+                        "ツールの面番号は枝ごとに1個だけ指定してください。複数の面番号を試す場合は「枝を分ける」を使ってください。"
+                            .into(),
+                    );
+                }
+            };
             let face = index(face).ok_or("面番号は 0 以上の整数にしてください")?;
             let keep_values = lists.get(3).copied().unwrap_or(&[]);
             if keep_values.is_empty() {
@@ -1436,6 +1490,51 @@ pub fn run_list(
                 })
                 .collect::<Result<Vec<[f64; 3]>, String>>()?;
             out(ko::trim_by_face_regions(body, tool, face, &keep, stop)?)
+        }
+        K::ExactTrimByCurve => {
+            let [Value::Brep(body)] = first else {
+                return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
+            };
+            let curve = match lists.get(1).copied().unwrap_or(&[]) {
+                [Value::Curve(curve)] => curve,
+                [] => return Err("曲線を指定してください。".into()),
+                [other] => {
+                    return Err(format!(
+                        "曲線には曲線を指定してください（現在: {}）。",
+                        other.kind().label()
+                    ));
+                }
+                _ => {
+                    return Err(
+                        "曲線は枝ごとに1本だけ指定してください。複数の曲線は「枝を分ける」で1本ずつ分けてください。"
+                            .into(),
+                    );
+                }
+            };
+            let mut along = [0.; 3];
+            for (slot, (index, name)) in
+                along
+                    .iter_mut()
+                    .zip([(2, "掃引方向 X"), (3, "掃引方向 Y"), (4, "掃引方向 Z")])
+            {
+                *slot = match lists.get(index).copied().unwrap_or(&[]) {
+                    [value] => value.number()?,
+                    [] => return Err(format!("{name}を指定してください。")),
+                    _ => return Err(format!("{name}は枝ごとに1個だけ指定してください。")),
+                };
+            }
+            let keep_values = lists.get(5).copied().unwrap_or(&[]);
+            if keep_values.is_empty() {
+                return Err("残す点を 1 個以上指定してください。".into());
+            }
+            let keep = keep_values
+                .iter()
+                .map(|value| match value {
+                    Value::Point(point) => Ok(*point),
+                    _ => Err("残す点は点のリストで指定してください。".into()),
+                })
+                .collect::<Result<Vec<[f64; 3]>, String>>()?;
+            out(ko::trim_by_curve(body, curve, along, &keep, stop)?)
         }
         _ => Err("このノードはリスト評価に対応していません。".into()),
     }
@@ -1584,4 +1683,193 @@ pub fn run_cage_edit(
         out.branches.insert(path.clone(), list);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod brep_mesh_boundary_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{box_solid, patch_region};
+
+    #[test]
+    fn brep_to_preview_mesh_does_not_close_an_open_sheet() {
+        let stop = &|| false;
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(2., 0.),
+                Vec2::new(2., 2.),
+                Vec2::new(0., 2.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = patch_region(&Plane::XY, &region).unwrap();
+        let solid = box_solid(Vec3::ZERO, Vec3::new(2., 2., 2.)).unwrap();
+        for (body, closed) in [(sheet, false), (solid, true)] {
+            let source = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+            let rendered = run(K::ExactBrepMesh, &[&source], stop).unwrap();
+            let [mesh @ Value::Mesh(_)] = rendered.as_slice() else {
+                panic!("one preview mesh expected");
+            };
+            let report = crate::persistence::mesh_stats(&[Tree::single(mesh.clone())]).unwrap();
+            assert_eq!(report.is_closed(), closed);
+            assert_eq!(report.open_edges, if closed { 0 } else { 4 });
+        }
+        assert!(
+            spec(K::ExactBrepMesh)
+                .description
+                .contains("開いた面は閉じません")
+        );
+    }
+}
+
+#[cfg(test)]
+mod shell_thickness_tests {
+    use super::*;
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn multi_face_shell_never_silently_uses_first_thickness() {
+        let stop = &|| false;
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(20., 20., 20.)).unwrap();
+        let bodies = [Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()))];
+        let faces = [Value::Number(0.)];
+
+        for (a, b) in [(2., 7.), (7., 2.)] {
+            let thicknesses = [Value::Number(a), Value::Number(b)];
+            let err = run_list(K::ExactShellMulti, &[&bodies, &thicknesses, &faces], stop)
+                .expect_err("branch with two thicknesses must be rejected");
+            assert!(err.contains("厚みは枝ごとに1個"), "{err}");
+        }
+        let absent = run_list(K::ExactShellMulti, &[&bodies, &[], &faces], stop)
+            .expect_err("branch with no thickness must be rejected");
+        assert!(absent.contains("厚みを指定してください"), "{absent}");
+
+        for thickness in [2., 7.] {
+            let one = [Value::Number(thickness)];
+            let output = run_list(K::ExactShellMulti, &[&bodies, &one, &faces], stop).unwrap();
+            let [Value::Brep(shell)] = output.as_slice() else {
+                panic!("one closed B-rep expected for a single thickness");
+            };
+            assert!(shell.is_closed());
+            let expected = 8000. - (20. - 2. * thickness).powi(2) * (20. - thickness);
+            let volume = shell.volume().unwrap();
+            assert!((volume - expected).abs() < 1e-6, "{volume} != {expected}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod trim_regions_input_tests {
+    use super::*;
+    use crate::node_access::{InputAccess, for_input};
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn trim_regions_rejects_multiple_selectors_without_rejecting_keep_point_lists() {
+        let stop = &|| false;
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
+        let body = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+        let bodies = [body.clone()];
+        let tools = [body.clone(), body.clone()];
+        let points = [Value::Point([3., 1., 1.]), Value::Point([4., 1., 1.])];
+        let face = [Value::Number(0.)];
+
+        let error = run_list(
+            K::ExactTrimRegions,
+            &[&bodies, &tools, &face, &points],
+            stop,
+        )
+        .expect_err("two tools must not silently cut with the first tool");
+        assert!(error.contains("ツールは枝ごとに1個"), "{error}");
+        for faces in [
+            [Value::Number(0.), Value::Number(7.)],
+            [Value::Number(7.), Value::Number(0.)],
+        ] {
+            let error = run_list(
+                K::ExactTrimRegions,
+                &[&bodies, &bodies, &faces, &points],
+                stop,
+            )
+            .expect_err("two face numbers must not silently select the first face");
+            assert!(error.contains("ツールの面番号は枝ごとに1個"), "{error}");
+        }
+        let error = run_list(K::ExactTrimRegions, &[&bodies, &[], &face, &points], stop)
+            .expect_err("the missing tool needs a diagnostic");
+        assert!(error.contains("ツールの B-rep を指定"), "{error}");
+        let error = run_list(K::ExactTrimRegions, &[&bodies, &bodies, &[], &points], stop)
+            .expect_err("the missing face number needs a diagnostic");
+        assert!(error.contains("ツールの面番号を指定"), "{error}");
+
+        for index in 0..3 {
+            assert_eq!(
+                for_input(K::ExactTrimRegions, index),
+                Some(InputAccess::SingleItem)
+            );
+        }
+        assert_eq!(for_input(K::ExactTrimRegions, 3), Some(InputAccess::List));
+    }
+}
+
+#[cfg(test)]
+mod trim_by_curve_input_tests {
+    use super::*;
+    use crate::node_access::{InputAccess, for_input};
+    use solidcraft_geom::Vec3;
+
+    fn line_curve(a: [f64; 3], b: [f64; 3]) -> Value {
+        Value::Curve(Arc::new(crate::model::Curve {
+            points: vec![a, b],
+            closed: false,
+            geometry: None,
+        }))
+    }
+
+    #[test]
+    fn trim_by_curve_rejects_multiple_fields_but_keeps_a_point_list() {
+        let stop = &|| false;
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
+        let body = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+        let bodies = [body];
+        let one = [line_curve([0., 5., 10.], [10., 5., 10.])];
+        let two = [
+            line_curve([0., 5., 10.], [10., 5., 10.]),
+            line_curve([0., 6., 10.], [10., 6., 10.]),
+        ];
+        let zero = [Value::Number(0.)];
+        let points = [Value::Point([2., 2., 2.]), Value::Point([8., 2., 2.])];
+
+        let error = run_list(
+            K::ExactTrimByCurve,
+            &[&bodies, &two, &zero, &zero, &zero, &points],
+            stop,
+        )
+        .expect_err("two curves must not silently use the first field");
+        assert!(error.contains("1本だけ"), "{error}");
+
+        let other_zero = [Value::Number(0.), Value::Number(0.)];
+        let error = run_list(
+            K::ExactTrimByCurve,
+            &[&bodies, &one, &other_zero, &zero, &zero, &points],
+            stop,
+        )
+        .expect_err("two sweep directions must not silently use the first");
+        assert!(error.contains("掃引方向 Xは枝ごとに1個"), "{error}");
+
+        let error = run_list(
+            K::ExactTrimByCurve,
+            &[&bodies, &[], &zero, &zero, &zero, &points],
+            stop,
+        )
+        .expect_err("the missing curve needs a diagnostic");
+        assert!(error.contains("曲線を指定"), "{error}");
+
+        for index in 0..=4 {
+            assert_eq!(
+                for_input(K::ExactTrimByCurve, index),
+                Some(InputAccess::SingleItem)
+            );
+        }
+        assert_eq!(for_input(K::ExactTrimByCurve, 5), Some(InputAccess::List));
+    }
 }

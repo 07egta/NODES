@@ -242,6 +242,13 @@ fn section_fits(fit: &Fit, section: &Section, along: f64, round: bool, sigma: f6
     true
 }
 
+/// Test the fitted cap between interpolation nodes and also at the snapped endpoints.
+fn cap_probe_stations(m: usize) -> impl Iterator<Item = (usize, f64)> {
+    std::iter::once((0, 0.0))
+        .chain((0..m).flat_map(|i| [0.25, 0.5, 0.75].into_iter().map(move |f| (i, f))))
+        .chain(std::iter::once((m.saturating_sub(1), 1.0)))
+}
+
 /// Where a blend strip run on past a chain end meets the end face: the contacts' parameters
 /// there and the end curve from contact 1 to contact 2 (fitted through points where the
 /// strip's cross-section curves meet the face's surface, and checked against both).
@@ -305,11 +312,23 @@ fn end_cap(fit: &Fit, g: &mt::Face, at: &Section, seams: [Option<&mt::Edge>; 2],
         }
         snap_to_seams(&mut pts, seams, tolerance);
         let bs = crate::build::interpolate_cubic(&pts).ok_or_else(fail)?;
-        let fits = (0..m).all(|i| {
-            let q = p3(from_p3(bs.subs((i as f64 + 0.5) / m as f64)));
-            let hint = vs.get(i).map(|v| ((i as f64 + 0.5) / m as f64, *v));
-            let on_g = gs.search_nearest_parameter(q, None, 100).is_some_and(|(a, b)| from_p3(gs.subs(a, b)).dist(from_p3(q)) <= tolerance);
-            let on_s = surf.search_nearest_parameter(q, hint, 100).is_some_and(|(u, v)| from_p3(surf.subs(u, v)).dist(from_p3(q)) <= tolerance);
+        let fits = cap_probe_stations(m).all(|(i, fraction)| {
+            let u = (i as f64 + fraction) / m as f64;
+            let q = p3(from_p3(bs.subs(u)));
+            let point = from_p3(q);
+            if !point.is_finite() {
+                return false;
+            }
+            let (Some(a), Some(b)) = (vs.get(i), vs.get(i + 1)) else { return false };
+            let hint = Some((u, *a + (*b - *a) * fraction));
+            let on_g = gs
+                .search_nearest_parameter(q, None, 100)
+                .is_some_and(|(a, b)| a.is_finite() && b.is_finite() && from_p3(gs.subs(a, b)).dist(point) <= tolerance);
+            // The underlying rational surface must not pass by extrapolating outside
+            // the fitted parameter domain.
+            let on_s = surf.search_nearest_parameter(q, hint, 100).is_some_and(|(u, v)| {
+                u.is_finite() && v.is_finite() && from_p3(surf.subs(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))).dist(point) <= tolerance
+            });
             on_g && on_s
         });
         if fits {
@@ -525,6 +544,13 @@ pub(crate) fn in_range(f: &mt::Face, uv: (f64, f64)) -> bool {
     uv.0.is_finite() && uv.1.is_finite() && inside(ru, uv.0) && inside(rv, uv.1)
 }
 
+/// A signed normal-distance equation alone does not establish a circular contact:
+/// a constrained or imperfect projection can leave a large tangential displacement.
+fn contact_offset_ok(centre: Vec3, contact: Vec3, normal: Vec3, signed_radius: f64, tolerance: f64) -> bool {
+    let residual = (centre - contact - normal * signed_radius).len();
+    residual.is_finite() && residual <= tolerance
+}
+
 /// Solve for the ball touching both sides near `p`. `extra` adds a third condition (a plane the
 /// side-k contact must lie in, or a curved seam it must lie on); without it the centre stays in the
 /// plane through `p` square to `t`. `sigma` is +1 when the ball sits outside the material (concave edge), −1 inside.
@@ -550,6 +576,9 @@ fn solve_from(
     tol: f64,
     start: Option<Vec3>,
 ) -> Option<Section> {
+    if !(p.is_finite() && t.is_finite() && r.is_finite() && r >= 0.0 && sigma.is_finite() && cusp.is_finite() && tol.is_finite() && tol > 0.0) {
+        return None;
+    }
     // The nearest face of a side (several faces on one smooth surface group). Each face's
     // search starts from its last answer: the centre moves little between iterations. An
     // answer outside the surface's parameters, or farther than that last point (the search
@@ -618,6 +647,9 @@ fn solve_from(
         p + (n1 + n2) * (sigma * r / den)
     };
     for _ in 0..60 {
+        if !c.is_finite() {
+            return None;
+        }
         let (q1, n1) = near(f1, c)?;
         let (q2, n2) = near(f2, c)?;
         let g1 = (c - q1).dot(n1) - sigma * r;
@@ -639,18 +671,78 @@ fn solve_from(
                 (m, (q - on_seam).dot(m))
             }
         };
+        if ![g1, g2, g3].iter().all(|g| g.is_finite()) || !row3.is_finite() {
+            return None;
+        }
         let a = [[n1.x, n1.y, n1.z], [n2.x, n2.y, n2.z], [row3.x, row3.y, row3.z]];
         let b = [-g1, -g2, -g3];
         let x = crate::polyhedron::solve3_pub(a, b)?;
         let dc = Vec3::new(x[0], x[1], x[2]);
+        if !dc.is_finite() {
+            return None;
+        }
         c += dc;
         if dc.len() < tol * 1e-3 && g1.abs() < tol && g2.abs() < tol && g3.abs() < tol {
-            let (q1, _) = near(f1, c)?;
-            let (q2, _) = near(f2, c)?;
+            // Verify the actual final centre and contacts, not the previous iterate's
+            // scalar equations. This checks radius and tangency in one local residual.
+            let (q1, n1) = near(f1, c)?;
+            let (q2, n2) = near(f2, c)?;
+            if !(contact_offset_ok(c, q1, n1, sigma * r, tol) && contact_offset_ok(c, q2, n2, sigma * r, tol)) {
+                return None;
+            }
+            let third = match extra {
+                None => (c - p).dot(t).abs(),
+                Some(Extra::Plane(k, o, m)) => ((if k == 1 { q1 } else { q2 }) - o).dot(m).abs(),
+                Some(Extra::Seam(k, seam)) => {
+                    let q = if k == 1 { q1 } else { q2 };
+                    q.dist(nearest_on_seam(seam, q)?.0)
+                }
+            };
+            if !(third.is_finite() && third <= tol) {
+                return None;
+            }
             return Some(Section { c, q1, q2 });
         }
     }
     None
+}
+
+#[cfg(test)]
+mod residual_tests {
+    use super::*;
+
+    #[test]
+    fn circular_contact_rejects_tangential_error_hidden_by_signed_distance() {
+        let tol = 1e-5;
+        for origin in [Vec3::ZERO, Vec3::new(1e6, -2e6, 3e6)] {
+            for sign in [-1.0, 1.0] {
+                for i in 0..64 {
+                    // Normals from planar and curved supports, varying the radius at every station.
+                    let theta = i as f64 * std::f64::consts::TAU / 64.0;
+                    let n = Vec3::new(theta.cos(), theta.sin(), 0.0);
+                    let r = sign * (0.01 + i as f64 * 0.25);
+                    let c = origin + Vec3::new(5.0, 6.0, 7.0);
+                    let q = c - n * r;
+                    assert!(contact_offset_ok(c, q, n, r, tol));
+                    let slipped = q + Vec3::Z * 1e-3;
+                    assert!(((c - slipped).dot(n) - r).abs() < tol);
+                    assert!(!contact_offset_ok(c, slipped, n, r, tol));
+                }
+            }
+        }
+        assert!(!contact_offset_ok(Vec3::ZERO, Vec3::new(f64::NAN, 0.0, 0.0), Vec3::X, 1.0, tol));
+    }
+
+    #[test]
+    fn cap_probes_detect_cubic_midpoint_alias_and_include_snapped_ends() {
+        let probes: Vec<_> = cap_probe_stations(16).collect();
+        assert_eq!(probes.len(), 50);
+        assert_eq!(probes.first().copied(), Some((0, 0.0)));
+        assert_eq!(probes.last().copied(), Some((15, 1.0)));
+        let deviation = |x: f64| 32e-5 * x * (x - 0.5) * (x - 1.0);
+        assert!(deviation(0.5).abs() <= 1e-5);
+        assert!(probes.iter().any(|&(_, f)| deviation(f).abs() > 1e-5));
+    }
 }
 
 /// Contacts of a convex chamfer in a cross-section normal to a straight edge. The caller
