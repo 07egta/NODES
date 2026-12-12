@@ -13,6 +13,8 @@ use crate::model::*;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+pub(crate) mod list_ops;
+
 // ------------------------------------------------------------------ specifications
 
 const LIST: InputSpec = g("list", "リスト", DataType::Any);
@@ -70,7 +72,13 @@ static SHIFT_LIST: NodeSpec = NodeSpec {
     keywords: "shift list offset rotate ずらす シフト 回す 隣",
     inputs: &[
         LIST,
-        i("offset", "ずらす数", 1., -8192., 8192.),
+        i(
+            "offset",
+            "ずらす数",
+            1.,
+            -(MAX_ITEMS as f64),
+            MAX_ITEMS as f64,
+        ),
         i("wrap", "折り返す", 1., 0., 1.),
     ],
     output: DataType::Any,
@@ -89,12 +97,19 @@ static CONCAT_LIST: NodeSpec = NodeSpec {
 static SUB_LIST: NodeSpec = NodeSpec {
     label: "部分リスト",
     category: "データ",
-    description: "開始番号から指定した個数だけ取り出します。リストの終わりを越える分は無視します。",
+    description: "開始番号から指定した個数を取り出します。折り返しを有効にすると負の開始番号や末尾を越える範囲も循環します。",
     keywords: "sub list slice range part 部分 切り出し 一部 スライス",
     inputs: &[
         LIST,
-        i("start", "開始番号", 0., 0., 8192.),
-        i("count", "個数", 3., 0., 8192.),
+        i(
+            "start",
+            "開始番号",
+            0.,
+            -(MAX_ITEMS as f64),
+            MAX_ITEMS as f64,
+        ),
+        i("count", "個数", 3., 0., MAX_ITEMS as f64),
+        i("wrap", "折り返す", 0., 0., 1.),
     ],
     output: DataType::Any,
 };
@@ -358,7 +373,7 @@ pub fn run_list(
     let len = list.len();
     match kind {
         ListLength => Ok(vec![Value::Number(len as f64)]),
-        ReverseList => Ok(list.iter().rev().cloned().collect()),
+        ReverseList => list_ops::copy_items(list.iter().rev(), len, cancel),
         ConcatList => {
             let other: &[Value] = lists.get(1).copied().unwrap_or(&[]);
             too_many(len.saturating_add(other.len()))?;
@@ -369,63 +384,27 @@ pub fn run_list(
             let wrap = setting(lists, 2)? != 0.;
             let indices = lists.get(1).copied().unwrap_or(&[]);
             too_many(indices.len())?;
-            let mut out = Vec::with_capacity(indices.len());
-            for value in indices {
-                let raw = value.number()?.round() as i64;
-                let index = if wrap {
-                    raw.rem_euclid(len as i64) as usize
-                } else if raw >= 0 && (raw as usize) < len {
-                    raw as usize
-                } else {
-                    return Err(format!(
-                        "番号 {raw} はリストの範囲（0 〜 {}）の外です。「折り返す」を 1 にするか番号を直してください。",
-                        len - 1
-                    ));
-                };
-                out.push(list.get(index).cloned().ok_or("番号が範囲外です。")?);
-            }
-            Ok(out)
+            list_ops::select_items(list, indices, wrap, cancel)
         }
-        SortList => {
-            let mut values = numbers(list)?;
-            values.sort_by(f64::total_cmp);
-            checked_numbers(values)
-        }
+        SortList => list_ops::sort_numbers(list, cancel),
         CullPattern => {
-            let pattern = numbers(lists.get(1).copied().unwrap_or(&[]))?;
-            if pattern.is_empty() {
-                return Ok(Vec::new());
-            }
-            Ok(list
-                .iter()
-                .enumerate()
-                .filter(|(k, _)| pattern.get(k % pattern.len()).is_some_and(|p| *p != 0.))
-                .map(|(_, v)| v.clone())
-                .collect())
+            let pattern = lists.get(1).copied().unwrap_or(&[]);
+            list_ops::cull_pattern(list, pattern, cancel)
         }
         ShiftList => {
-            let offset = setting(lists, 1)?.round() as i64;
+            let offset = list_ops::integer(setting(lists, 1)?)?;
             let wrap = setting(lists, 2)? != 0.;
-            if wrap {
-                let start = offset.rem_euclid(len as i64) as usize;
-                Ok(list[start..]
-                    .iter()
-                    .chain(&list[..start])
-                    .cloned()
-                    .collect())
-            } else if offset >= 0 {
-                let start = (offset as usize).min(len);
-                Ok(list[start..].to_vec())
-            } else {
-                let cut = (offset.unsigned_abs() as usize).min(len);
-                Ok(list[..len - cut].to_vec())
-            }
+            list_ops::shift(list, offset, wrap, cancel)
         }
         SubList => {
-            let start = (setting(lists, 1)?.max(0.) as usize).min(len);
-            let count = setting(lists, 2)?.max(0.) as usize;
-            let end = start.saturating_add(count).min(len);
-            Ok(list[start..end].to_vec())
+            let start = list_ops::integer(setting(lists, 1)?)?;
+            let count = list_ops::integer(setting(lists, 2)?)?.max(0) as usize;
+            // Old callers and saved graphs retain the non-wrapping start/count contract.
+            let wrap = lists.len() > 3 && setting(lists, 3)? != 0.;
+            if wrap {
+                too_many(count)?;
+            }
+            list_ops::sub_list(list, start, count, wrap, cancel)
         }
         Bounds => {
             let values = numbers(list)?;
@@ -557,8 +536,17 @@ pub fn run_item(
             let Some(Value::Point(p)) = a.first() else {
                 return Err("点を接続してください。".into());
             };
-            let axis = (num(a, 1)? as usize).min(2);
-            checked_numbers(vec![p[axis]])
+            if !finite_point(*p) {
+                return Err("点の座標が無効です。".into());
+            }
+            let axis_value = num(a, 1)?;
+            if !axis_value.is_finite()
+                || axis_value.fract() != 0.
+                || !(0.0..=2.0).contains(&axis_value)
+            {
+                return Err("座標成分には 0 (X)、1 (Y)、2 (Z) を指定してください。".into());
+            }
+            checked_numbers(vec![p[axis_value as usize]])
         }
         _ => Err("このノードは 1 つずつ計算できません。".into()),
     }

@@ -2,7 +2,7 @@
 //! Curves are sampled polylines, not NURBS. All coordinates are in model units.
 mod panels;
 
-use crate::engine::{cancelled, cross, dot, finite_point, length, map_shape, num, shape, sub};
+use crate::engine::{cancelled, cross, dot, finite_point, length, num, shape, sub};
 use crate::model::*;
 use crate::robust_geometry::{incircle2d, orient2d};
 use std::cmp::Ordering;
@@ -678,34 +678,12 @@ pub(crate) fn run_item(
                 cancel,
             )?])
         }
-        Taper => {
-            let v = shape(a)?;
-            let p = match v {
-                Value::Curve(c) => c.points.as_slice(),
-                Value::Mesh(m) => m.vertices.as_slice(),
-                _ => return Err("高さのある曲線またはメッシュが必要です。".into()),
-            };
-            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-            for chunk in p.chunks(256) {
-                cancelled(cancel)?;
-                for q in chunk {
-                    lo = lo.min(q[2]);
-                    hi = hi.max(q[2]);
-                }
-            }
-            if !lo.is_finite() || hi - lo < 1e-9 {
-                return Err("形状の高さがありません。".into());
-            }
-            let f = num(a, 1)?;
-            Ok(vec![map_shape(
-                v,
-                |p| {
-                    let k = 1. + (f - 1.) * (p[2] - lo) / (hi - lo);
-                    [p[0] * k, p[1] * k, p[2]]
-                },
-                cancel,
-            )?])
-        }
+        Taper => Ok(vec![crate::nodes_shape::deformation::legacy_taper(
+            shape(a)?,
+            1.,
+            num(a, 1)?,
+            cancel,
+        )?]),
         CurveAttractor => {
             let p = point(shape(a)?)?;
             let Some(Value::Curve(c)) = a.get(1) else {

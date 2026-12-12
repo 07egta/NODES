@@ -1,7 +1,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod app;
+mod cad_multi_properties;
 mod cage_edit;
 mod canvas;
+#[cfg(test)]
+mod canvas_interaction_bench;
 mod command_palette;
 mod control_panel;
 mod data_view;
@@ -15,7 +18,9 @@ mod melt;
 mod node_icons;
 mod node_icons_pm;
 mod node_shelf;
+mod operation_manual;
 mod port_inspector;
+mod recent_projects_ui;
 mod script_ui;
 mod sketch_ui;
 mod startup;
@@ -25,6 +30,9 @@ mod tutorial;
 mod typed_port_editor;
 mod ui_polish;
 mod ui_profile;
+#[cfg(test)]
+#[path = "ui_resource_fixture_tests.rs"]
+mod ui_resource_fixture_tests;
 mod viewport;
 
 use nodes::{engine::Evaluator, model::NodeKind, persistence, templates};
@@ -34,6 +42,22 @@ fn main() -> eframe::Result<()> {
     let process_entry = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let command = args.first().and_then(|arg| arg.to_str());
+    if command == Some("--version") {
+        use std::io::Write;
+
+        if args.len() != 1 {
+            eprintln!("Usage: NODES --version");
+            std::process::exit(2);
+        }
+        let report = serde_json::json!({
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "release_channel": null,
+        });
+        if writeln!(std::io::stdout().lock(), "{report}").is_err() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if command == Some("--node-catalog") {
         match serde_json::to_string_pretty(&nodes::graph_api::catalog()) {
             Ok(json) => println!("{json}"),
@@ -267,3 +291,6 @@ fn export_demos(dir: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod search_port_contract_tests;
