@@ -59,11 +59,10 @@ impl Lane {
     fn put(&mut self, path: &[u32], values: Vec<Value>) -> Result<(), String> {
         validate_path(path)?;
         let items = self.items.saturating_add(values.len());
-        let weight = values
-            .iter()
-            .fold(self.weight.saturating_add(path.len() + 1), |total, value| {
-                total.saturating_add(value.weight())
-            });
+        let weight = values.iter().fold(
+            self.weight.saturating_add(path.len() + 1),
+            |total, value| total.saturating_add(value.weight()),
+        );
         if self.tree.branches.len() >= MAX_ITEMS
             || items > MAX_ITEMS
             || weight > MAX_TOTAL_WEIGHT / 2
@@ -196,7 +195,9 @@ pub fn mesh_topology(input: &Tree, stop: &dyn Fn() -> bool) -> Result<TopologyOu
         for (index, mut adjacent) in neighbours.into_iter().enumerate() {
             tick(index, stop)?;
             let id = TopologyVertexId(index);
-            let members = view.mesh_vertex_indices(id).ok_or("位相頂点がありません。")?;
+            let members = view
+                .mesh_vertex_indices(id)
+                .ok_or("位相頂点がありません。")?;
             let faces = view.vertex_faces(id).ok_or("位相頂点がありません。")?;
             adjacent.sort_unstable();
             lanes[2].row(path, index, numbers(members.iter().copied()))?;

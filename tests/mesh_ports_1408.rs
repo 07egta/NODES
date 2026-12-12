@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn mesh(vertices: Vec<[f64; 3]>, triangles: Vec<[u32; 3]>) -> Value {
-    Value::Mesh(Arc::new(Mesh { vertices, triangles }))
+    Value::Mesh(Arc::new(Mesh {
+        vertices,
+        triangles,
+    }))
 }
 
 fn seam() -> Value {
@@ -138,11 +141,20 @@ fn topology_rows_preserve_raw_and_grouped_index_spaces() {
         branch(&out.topology_face_vertices, &[4, 9, 0, 1]),
         numbers(&[1., 3., 2.])
     );
-    assert_eq!(branch(&out.edge_vertices, &[4, 9, 0, 2]), numbers(&[1., 2.]));
+    assert_eq!(
+        branch(&out.edge_vertices, &[4, 9, 0, 2]),
+        numbers(&[1., 2.])
+    );
     assert_eq!(branch(&out.edge_faces, &[4, 9, 0, 2]), numbers(&[0., 1.]));
     assert_eq!(branch(&out.face_neighbours, &[4, 9, 0, 0]), numbers(&[1.]));
-    assert_eq!(branch(&out.edge_faces, &[4, 9, 1, 0]), numbers(&[0., 1., 2.]));
-    assert_eq!(branch(&out.face_neighbours, &[4, 9, 1, 1]), numbers(&[0., 2.]));
+    assert_eq!(
+        branch(&out.edge_faces, &[4, 9, 1, 0]),
+        numbers(&[0., 1., 2.])
+    );
+    assert_eq!(
+        branch(&out.face_neighbours, &[4, 9, 1, 1]),
+        numbers(&[0., 2.])
+    );
     for tree in [
         &out.vertices,
         &out.raw_to_topology,
