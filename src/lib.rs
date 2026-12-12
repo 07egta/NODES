@@ -14,6 +14,7 @@ pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;
 pub mod diagnostics;
+pub mod drafting;
 pub mod engine;
 pub mod export_3dm;
 pub mod expr;
