@@ -119,3 +119,152 @@ fn graph_aggregation_preserves_branches_cache_and_serialized_parameters() {
     assert_eq!(&second.outputs[&sum], &first.outputs[&sum]);
     assert_eq!(second.computed, 0);
 }
+
+/// Regression tests moved from weighted_uniform_tiny_graph.rs.
+mod weighted_uniform_tiny_graph {
+    use nodes::engine::Evaluator;
+    use nodes::model::Value;
+    use nodes::persistence;
+
+    #[test]
+    fn saved_identically_weighted_branch_returns_the_arithmetic_mean() {
+        let mut project =
+            persistence::decode_project(include_bytes!("fixtures/weighted-uniform-tiny.morph"))
+                .unwrap();
+        let expected = vec![Value::Number(3. * 2_f64.powi(-801))];
+        let mut evaluator = Evaluator::default();
+        for (step, control) in [(0., 4.), (2., 5.)] {
+            project
+                .graph
+                .node_mut(5)
+                .unwrap()
+                .params
+                .insert("step".into(), step);
+            let reopened =
+                persistence::decode_project(&serde_json::to_vec(&project).unwrap()).unwrap();
+            let evaluation = evaluator.evaluate(&reopened.graph, &|| false);
+            let result = evaluation.outputs[&8].as_ref().unwrap();
+            assert_eq!(result.branches.len(), 2);
+            assert_eq!(result.branches[&vec![0, 0]], expected);
+            assert_eq!(result.branches[&vec![1, 0]], vec![Value::Number(control)]);
+        }
+    }
+}
+
+/// Regression tests moved from prefix_product_recovery_graph.rs.
+mod prefix_product_recovery_graph {
+    use nodes::engine::Evaluator;
+    use nodes::model::Value;
+    use nodes::persistence;
+
+    #[test]
+    fn saved_cumulative_products_recover_after_a_zero_rounded_prefix() {
+        let project =
+            persistence::decode_project(include_bytes!("fixtures/prefix-product-recovery.morph"))
+                .unwrap();
+        let reopened = persistence::decode_project(&serde_json::to_vec(&project).unwrap()).unwrap();
+        let evaluation = Evaluator::default().evaluate(&reopened.graph, &|| false);
+        let result = evaluation.outputs[&7].as_ref().unwrap();
+        let small = 2_f64.powi(-700);
+        let values = |numbers: [f64; 3]| numbers.map(Value::Number).to_vec();
+        assert_eq!(result.branches.len(), 2);
+        assert_eq!(result.branches[&vec![0, 0]], values([small, 0., small]));
+        assert_eq!(result.branches[&vec![1, 0]], values([small, 1., small]));
+    }
+}
+
+#[cfg(test)]
+mod prefix_sum_graph {
+    use nodes::{
+        engine::Evaluator,
+        gh_maths::run_list,
+        model::{Graph, NodeKind, Tree, Value},
+        persistence::{Project, decode_project},
+    };
+
+    fn vals(numbers: &[f64]) -> Vec<Value> {
+        numbers.iter().copied().map(Value::Number).collect()
+    }
+
+    #[test]
+    fn cumulative_sum_last_item_matches_sum_after_save_reload() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let prefix = graph.add(NodeKind::MathMassAddition, [0.; 2]).unwrap();
+        let total = graph.add(NodeKind::MassAddition, [0.; 2]).unwrap();
+        graph
+            .bake_node(
+                source,
+                &Tree {
+                    branches: [
+                        (vec![2, 3], vals(&[1e16, 1., -1e16])),
+                        (vec![4], vals(&[-1e16, 1., 1e16])),
+                        (vec![7], vals(&[1., 3., -2.0])),
+                        (vec![8, 1], vec![]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph
+            .connect(
+                source,
+                prefix,
+                NodeKind::MathMassAddition.spec().inputs[0].key,
+            )
+            .unwrap();
+        graph
+            .connect(source, total, NodeKind::MassAddition.spec().inputs[0].key)
+            .unwrap();
+        let bytes =
+            serde_json::to_vec(&Project::new("cumulative sum branch order", graph)).unwrap();
+        let graph = decode_project(&bytes).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        let output = result.outputs[&prefix].as_ref().unwrap();
+        assert_eq!(
+            *output,
+            Tree {
+                branches: [
+                    (vec![2, 3], vals(&[1e16, 1e16, 1.])),
+                    (vec![4], vals(&[-1e16, -1e16, 1.])),
+                    (vec![7], vals(&[1., 4., 2.])),
+                    (vec![8, 1], vec![]),
+                ]
+                .into(),
+            }
+        );
+        let sums = result.outputs[&total].as_ref().unwrap();
+        for path in [&[2, 3][..], &[4], &[7]] {
+            assert_eq!(output.branches[path].last(), sums.branches[path].first());
+        }
+    }
+
+    #[test]
+    fn cumulative_sum_preserves_subnormals_and_rejects_an_unrepresentable_prefix() {
+        let min = f64::from_bits(1);
+        let input = vals(&[1., min, -1.]);
+        let output = run_list(NodeKind::MathMassAddition, &[&input], &|| false).unwrap();
+        assert_eq!(output[2].number().unwrap().to_bits(), 1);
+        let max = f64::MAX;
+        let overflow = vals(&[max, max, -max]);
+        assert!(run_list(NodeKind::MathMassAddition, &[&overflow], &|| false).is_err());
+        assert!(run_list(NodeKind::MathMassAddition, &[&vals(&[f64::NAN])], &|| false).is_err());
+        assert_eq!(
+            run_list(NodeKind::MathMassAddition, &[&[]], &|| false),
+            Ok(vec![])
+        );
+    }
+
+    #[test]
+    fn cumulative_sum_can_stop_midbranch() {
+        use std::cell::Cell;
+        let polls = Cell::new(0);
+        let data = vec![Value::Number(1.); 128];
+        let result = run_list(NodeKind::MathMassAddition, &[&data], &|| {
+            polls.set(polls.get() + 1);
+            polls.get() >= 12
+        });
+        assert!(result.is_err());
+        assert!(polls.get() >= 12);
+    }
+}
