@@ -218,6 +218,13 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
     ));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SceneDiagnostics {
+    pub triangles: usize,
+    pub segments: usize,
+    pub points: usize,
+}
+
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
@@ -721,6 +728,15 @@ impl Viewport {
     /// Take the last finished box selection, if any (#673).
     pub fn take_box_selection(&mut self) -> Option<BoxSelection> {
         self.pending_box_selection.take()
+    }
+
+    /// O(1) read of retained scene counts; not a GPU/presentation measurement.
+    pub(crate) fn scene_diagnostics(&self) -> Option<SceneDiagnostics> {
+        self.geometry_hash.map(|_| SceneDiagnostics {
+            triangles: self.scene.triangles.len(),
+            segments: self.scene.segments.len(),
+            points: self.scene.points.len(),
+        })
     }
 
     /// Fill the remaining UI area and return the picked geometry's source node.
