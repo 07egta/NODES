@@ -8,7 +8,7 @@ Base: `df77c542473a5c637f3353dec48e367dd67db027` (evolve/all). MIT OR Apache-2.0
 - Grasshopper Docs (第三者のコンポーネント索引): https://grasshopperdocs.com/addons/grasshopper-maths.html , https://grasshopperdocs.com/addons/grasshopper-vector.html , https://grasshopperdocs.com/completeIndex.html
 - McNeel GH2 official docs (Rhino 9.3.26329.6001, export 2026-11-25): https://www.rhino3d.com/docs/grasshopper2/ and https://www.rhino3d.com/docs/grasshopper2/specs/index.html (1,419 components). GH2 has distinct Maths/Function/Complex and other components; not a GH1 superset that this PR claims to reproduce. GH2 Range From Steps: https://www.rhino3d.com/docs/grasshopper2/specs/0000000006b142528a12f9d56f03b469.html (start, increment, step count).
 
-## 追加登録 (90)
+## 追加登録
 
 | NodeKind | 表示 | 評価単位 | 出力 |
 |---|---|---|---|
@@ -52,6 +52,9 @@ Base: `df77c542473a5c637f3353dec48e367dd67db027` (evolve/all). MIT OR Apache-2.0
 | BoolOr | 論理 OR | item | Number |
 | BoolXor | 論理 XOR | item | Number |
 | BoolNot | 論理 NOT | item | Number |
+| BoolNand | 論理 NAND | item | Number |
+| BoolNor | 論理 NOR | item | Number |
+| BoolXnor | 論理 XNOR | item | Number |
 | Equals | 等しい | item | Number |
 | LargerThan | より大きい | item | Number |
 | SmallerThan | より小さい | item | Number |
@@ -107,7 +110,7 @@ Base: `df77c542473a5c637f3353dec48e367dd67db027` (evolve/all). MIT OR Apache-2.0
 ## 既存・制約
 - Add/Subtract/Multiply/Divide/Power/Abs/Min/Max/Modulo/Series/Range/Random/Bounds/Remap/Expression/Point/Distance/PointComponent は既存。Sine は旧波形関数であり、純粋な正弦は SinRadians を追加。既存 Range は要素数、GhRange は分割数。既存の数値ノードや .morph の意味を変更しない。
 - 既存エンジンの同一パス・単枝ブロードキャスト・長いリスト優先の item マッチングを使用。list ノードは枝単位、設定が複数ある場合は最初の値を使う場合がある。集合は空リストを許す。未接続は従来通りエラー。GH1 の完全なマッチングは未検証。
-- 現行 Value は Number, Point, Curve, Mesh のみ。ベクトルは Point の XYZ、論理は数値 0/1、区間は枝内の二数値、平面は原点 + 2軸入力による独立計算。厳密な異種 Point/Vector 型区別、区間/平面型、多出力ポートは未実装。複数区間の同一枝での合成は未対応。点と数値の集合判定は型別・完全一致 (±0 は同一)、文字列・曲線・メッシュは未対応。
+- 現行 Value は Number, Point, Curve, Mesh のみ。ベクトルは Point の XYZ。BoolAnd/Or/Xor/Not/Nand/Nor/Xnor は ParamBoolean と同じく 0 と -0 を偽、有限の非0数を真に変換し、数値 0/1 を出力する（NaN/Infinity と数値以外は入力エラー）。区間は枝内の二数値、平面は原点 + 2軸入力による独立計算。厳密な異種 Point/Vector 型区別、区間/平面型、多出力ポートは未実装。複数区間の同一枝での合成は未対応。点と数値の集合判定は型別・完全一致 (±0 は同一)、文字列・曲線・メッシュは未対応。
 - 角度は新規ノードでは rad を基本とし、Degrees/Radians を別途提供。旧ノードの角度仕様は維持。
 - 区間の合併は包絡区間、交差なしは空。DivideDomain は隣接小区間を平らな端点列で返す。GH1 の完全同等の多出力・型ではない。
 - ベクトル出力は既存 Point の座標上限 1e9 に従う。平面は右手系に直交化、平行軸は拒否。最近点探索は候補×検索点 100万以下、同距離は初出。

@@ -230,26 +230,51 @@ impl<'a> Lexer<'a> {
         Ok(String::from_utf8_lossy(self.s.get(st..self.i).unwrap_or(&[])).to_ascii_uppercase())
     }
     fn number(&mut self) -> Result<Param, String> {
+        // A STEP numeric token has an optional sign, digits, an optional decimal
+        // point, and an optional exponent with its own sign. A second sign or
+        // exponent must not be swallowed and normalized into a different value.
         let st = self.i;
-        while let Some(c) = self.peek() {
-            if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.' | b'E' | b'e') {
+        if matches!(self.peek(), Some(b'+' | b'-')) {
+            self.i += 1;
+        }
+        let mut digits = 0usize;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.i += 1;
+            digits += 1;
+        }
+        let mut real = false;
+        if self.peek() == Some(b'.') {
+            real = true;
+            self.i += 1;
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
                 self.i += 1;
-            } else {
-                break;
+                digits += 1;
+            }
+        }
+        if digits == 0 {
+            return self.fail("bad number (no digits)");
+        }
+        if matches!(self.peek(), Some(b'E' | b'e')) {
+            real = true;
+            self.i += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.i += 1;
+            }
+            let exponent_start = self.i;
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.i += 1;
+            }
+            if self.i == exponent_start {
+                return self.fail("bad number (missing exponent digits)");
             }
         }
         let t = std::str::from_utf8(self.s.get(st..self.i).unwrap_or(&[])).unwrap_or("");
-        if !t.contains(['.', 'E', 'e'])
-            && let Ok(i) = t.parse::<i64>()
-        {
+        if !real && let Ok(i) = t.parse::<i64>() {
             return Ok(Param::Int(i));
         }
-        // STEP allows `1.` and `1.E-3`.
-        let fixed = t.replace(".E", ".0E").replace(".e", ".0e");
-        let fixed = if fixed.ends_with('.') { format!("{fixed}0") } else { fixed };
-        match fixed.parse::<f64>() {
-            Ok(x) => Ok(Param::Real(x)),
-            Err(_) => self.fail(&format!("bad number `{t}`")),
+        match t.parse::<f64>() {
+            Ok(x) if x.is_finite() => Ok(Param::Real(x)),
+            _ => self.fail(&format!("bad number `{t}`")),
         }
     }
     fn string(&mut self) -> Result<String, String> {
@@ -577,6 +602,39 @@ mod tests {
         assert_eq!(x[2], Param::Null);
         assert_eq!(x[3].as_ref_id(), Some(1));
         assert_eq!(x[4].as_f64(), Some(1e-3));
+    }
+
+    #[test]
+    fn numeric_tokens_do_not_swallow_adjacent_signs_or_exponents() {
+        let valid = [("0", 0.0), ("-23", -23.0), ("+17", 17.0), (".5", 0.5), ("-.5", -0.5), ("1.", 1.0), ("1.E-3", 0.001), ("-2.5E+2", -250.0)];
+        for (token, expected) in valid {
+            let text = format!("ISO-10303-21;DATA;#1=A({token});ENDSEC;END-ISO-10303-21;");
+            let ex = parse(&text).unwrap_or_else(|e| panic!("{token}: {e}"));
+            assert_eq!(ex.get(1).unwrap().params()[0].as_f64(), Some(expected));
+        }
+
+        // Adjacent tokens without a separator, doubled signs, unfinished exponents
+        // and non-finite values must not be interpreted as a valid CAD dimension.
+        for token in ["1-2", "1+2", "1E2-3", "1E2E3", "--1", "+-1", "1E", "1E+", ".", "-.", "1e999"] {
+            let text = format!("ISO-10303-21;DATA;#1=A({token});ENDSEC;END-ISO-10303-21;");
+            assert!(parse(&text).is_err(), "accepted malformed numeric token: {token}");
+        }
+    }
+
+    #[test]
+    fn numeric_parser_preserves_exact_box_dimensions_and_topology() {
+        // Self-generated geometry: no external CAD fixture or license dependency.
+        let body = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
+        let text =
+            step_export_bodies(&[ExportBody { body: &body, name: "P21 numeric dimensions".into(), color: None }], &StepHeader::default()).unwrap();
+        let imported = step_import(&text).unwrap();
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+        assert_eq!(imported.bodies.len(), 1);
+        let part = &imported.bodies[0];
+        assert!(part.closed);
+        assert_eq!(part.file_faces, 6);
+        let volume = measure(&part.body).unwrap().volume;
+        assert!((volume - 30.0).abs() < 1e-6, "volume {volume}");
     }
 
     #[test]
