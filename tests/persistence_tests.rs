@@ -1,7 +1,7 @@
 use nodes::engine::Evaluator;
 use nodes::gh_nodes;
 use nodes::ghx::{convert, inspect};
-use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
+use nodes::model::{Graph, Mesh, NodeId, NodeKind, Plane, Tree, Value};
 use nodes::persistence::{
     self, HISTORY_LIMIT, History, MAX_CONTROLS, MAX_PROJECT_BYTES, Project, decode_project,
 };
@@ -97,6 +97,29 @@ fn subd_finite_crease_project_roundtrip_and_reedit() {
     assert!(evaluate_one(&loaded.graph, mesh).is_ok());
     persistence::save(&path, &loaded).unwrap();
     assert_eq!(persistence::load(&path).unwrap(), loaded);
+}
+
+#[test]
+fn plane_value_fills_missing_fields_from_older_data_and_new_kinds_roundtrip() {
+    // Older files have no plane fields: they read as the world XY plane at the origin.
+    assert_eq!(
+        serde_json::from_str::<Plane>("{}").unwrap(),
+        Plane::default()
+    );
+    let partial: Plane = serde_json::from_str(r#"{"origin":[1.0,2.0,3.0]}"#).unwrap();
+    assert_eq!(partial.origin, [1., 2., 3.]);
+    assert_eq!(partial.x_axis, [1., 0., 0.]);
+    assert_eq!(partial.y_axis, [0., 1., 0.]);
+
+    // Existing kind names keep their meaning; the two appended kinds have stable names.
+    assert_eq!(
+        serde_json::from_str::<NodeKind>("\"exact_heal_report\"").unwrap(),
+        NodeKind::ExactHealReport
+    );
+    for kind in [NodeKind::ConstructPlane, NodeKind::DeconstructPlane] {
+        let id = serde_json::to_string(&kind).unwrap();
+        assert_eq!(serde_json::from_str::<NodeKind>(&id).unwrap(), kind);
+    }
 }
 
 #[test]

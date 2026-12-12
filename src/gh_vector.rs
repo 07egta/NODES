@@ -10,7 +10,7 @@
 //! The behaviour is written from public descriptions of what such components do; it
 //! is not checked against Grasshopper and may differ in details (sign and axis choices).
 use crate::engine::{cancelled, cross, dot, finite_point, length, num, sub};
-use crate::model::{DataType, MAX_ITEMS, NodeKind as K, NodeSpec, Value, g, i, n};
+use crate::model::{DataType, MAX_ITEMS, NodeKind as K, NodeSpec, Plane, Value, g, i, n};
 use std::collections::HashMap;
 
 const BIG: f64 = 1e12;
@@ -34,6 +34,8 @@ const ITEM_KINDS: &[K] = &[
     K::PlaneFromLinePoint,
     K::PlaneSignedDistance,
     K::PointsCollinear,
+    K::ConstructPlane,
+    K::DeconstructPlane,
 ];
 
 const LIST_KINDS: &[K] = &[K::PlaneFit, K::PointClosestN, K::PointGroups, K::VectorSum];
@@ -180,6 +182,27 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 g("a", "直線の始点 A", DataType::Point),
                 g("b", "直線の終点 B", DataType::Point),
                 g("p", "点 P", DataType::Point),
+                i("part", "部品 (0:原点 1:X軸 2:Y軸 3:法線)", 3., 0., 3.)
+            ]
+        ),
+        K::ConstructPlane => node_spec!(
+            "平面値を作る",
+            "原点と X 方向・Y 方向の 3 点から、平面の値を作ります。X と Y が平行なら作れません。",
+            "construct plane value origin axes frame 平面 作る 値 原点",
+            DataType::Plane,
+            [
+                g("origin", "原点", DataType::Point),
+                g("axis_x", "X 方向", DataType::Point),
+                g("axis_y", "Y 方向", DataType::Point)
+            ]
+        ),
+        K::DeconstructPlane => node_spec!(
+            "平面値を分解",
+            "平面の値から、原点・X 方向・Y 方向・法線のどれかを点として取り出します。",
+            "deconstruct plane value part origin axes normal 平面 分解 値",
+            DataType::Point,
+            [
+                g("plane", "平面", DataType::Plane),
                 i("part", "部品 (0:原点 1:X軸 2:Y軸 3:法線)", 3., 0., 3.)
             ]
         ),
@@ -356,6 +379,20 @@ impl PlaneFrame {
         Ok(Self { origin, x, y, z })
     }
 
+    /// The native plane value with the same origin and axes.
+    pub fn to_plane(self) -> Plane {
+        Plane {
+            origin: self.origin,
+            x_axis: self.x,
+            y_axis: self.y,
+        }
+    }
+
+    /// Re-validate a stored plane value; the axes are made orthonormal as in `from_axes`.
+    pub fn from_plane(plane: &Plane) -> Result<Self, String> {
+        Self::from_axes(plane.origin, plane.x_axis, plane.y_axis)
+    }
+
     /// Origin, X, Y and Z in the public Deconstruct Plane order.
     pub fn parts(self) -> [[f64; 3]; 4] {
         [self.origin, self.x, self.y, self.z]
@@ -373,6 +410,14 @@ impl PlaneFrame {
 
 fn frame_args(a: &[&Value]) -> Result<PlaneFrame, String> {
     PlaneFrame::from_axes(pt(a, 0)?, pt(a, 1)?, pt(a, 2)?)
+}
+
+/// A native plane value input, validated into a frame.
+fn plane_arg(a: &[&Value], at: usize) -> Result<PlaneFrame, String> {
+    match a.get(at).copied() {
+        Some(Value::Plane(plane)) => PlaneFrame::from_plane(plane),
+        _ => Err("平面を接続してください。".into()),
+    }
 }
 
 /// All four parts of the existing plane representation, computed from one frame.
@@ -506,6 +551,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             .part(part_of(a, 3)?)
         }
         K::PlaneDeconstruct => frame_args(a)?.part(part_of(a, 3)?),
+        K::ConstructPlane => {
+            let frame = PlaneFrame::from_axes(pt(a, 0)?, pt(a, 1)?, pt(a, 2)?)?;
+            Ok(vec![Value::Plane(frame.to_plane())])
+        }
+        K::DeconstructPlane => plane_arg(a, 0)?.part(part_of(a, 1)?),
         K::PlaneFromLinePoint => {
             let origin = pt(a, 0)?;
             let x = unit(sub(pt(a, 1)?, origin))?;
@@ -837,7 +887,63 @@ mod tests {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
             assert!(!(is_item_kind(*kind) && is_list_kind(*kind)), "{kind:?}");
         }
-        assert_eq!(ITEM_KINDS.len() + LIST_KINDS.len(), 16);
+        assert_eq!(ITEM_KINDS.len() + LIST_KINDS.len(), 18);
+    }
+
+    #[test]
+    fn plane_value_builds_from_points_and_deconstructs_to_parts() {
+        let origin = [2., -3., 4.];
+        let made = items(
+            K::ConstructPlane,
+            &pts(&[origin, [7., -3., 4.], [2., 1., 4.]]),
+        )
+        .unwrap();
+        let plane = match made.as_slice() {
+            [Value::Plane(plane)] => *plane,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(plane.origin, origin);
+        assert_eq!(plane.x_axis, [1., 0., 0.]);
+        assert_eq!(plane.y_axis, [0., 1., 0.]);
+
+        let part = |n: f64| {
+            p(items(
+                K::DeconstructPlane,
+                &[Value::Plane(plane), Value::Number(n)],
+            ))
+        };
+        near(part(0.), origin);
+        near(part(1.), [1., 0., 0.]);
+        near(part(2.), [0., 1., 0.]);
+        near(part(3.), [0., 0., 1.]);
+
+        // A tilted frame and the existing Plane From Normal output agree on the normal.
+        let tilted = PlaneFrame::from_normal([1., 2., 3.], [0., 0., 2.])
+            .unwrap()
+            .to_plane();
+        let part_of_tilted = |n: f64| {
+            p(items(
+                K::DeconstructPlane,
+                &[Value::Plane(tilted), Value::Number(n)],
+            ))
+        };
+        near(part_of_tilted(3.), [0., 0., 1.]);
+
+        // Parallel axes do not make a plane, and a point is not a plane input.
+        assert!(
+            items(
+                K::ConstructPlane,
+                &pts(&[[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]])
+            )
+            .is_err()
+        );
+        assert!(
+            items(
+                K::DeconstructPlane,
+                &[Value::Point(origin), Value::Number(0.)]
+            )
+            .is_err()
+        );
     }
 
     #[test]
