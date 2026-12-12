@@ -72,7 +72,10 @@ fn sparse_paths_empty_branches_and_both_clocks_keep_three_lanes_aligned() {
             ]
         );
         for (_, lane) in &out {
-            assert_eq!(lane.branches.keys().cloned().collect::<Vec<_>>(), vec![vec![2, 7], vec![9]]);
+            assert_eq!(
+                lane.branches.keys().cloned().collect::<Vec<_>>(),
+                vec![vec![2, 7], vec![9]]
+            );
             assert!(lane.branches[&vec![9]].is_empty());
             assert_eq!(lane.branches[&vec![2, 7]].len(), 3);
         }
@@ -80,7 +83,10 @@ fn sparse_paths_empty_branches_and_both_clocks_keep_three_lanes_aligned() {
             let expected_position = [s, s * s, 0.];
             let d = (1. + 4. * s * s).sqrt();
             let expected_tangent = [1. / d, 2. * s / d, 0.];
-            for (lane, expected) in [expected_position, expected_tangent].into_iter().enumerate() {
+            for (lane, expected) in [expected_position, expected_tangent]
+                .into_iter()
+                .enumerate()
+            {
                 let Value::Point(actual) = &out[lane].1.branches[&vec![2, 7]][i] else {
                     panic!("expected point-shaped output");
                 };
@@ -103,16 +109,14 @@ fn invalid_item_aborts_all_outputs_without_publishing_partial_lanes() {
     ] {
         let input = params(&[(vec![2, 7], values), (vec![9], vec![])]);
         assert!(
-            solve_evaluate_curve(&[curve(), input], MatchMode::Longest, space, &|| false)
-                .is_err()
+            solve_evaluate_curve(&[curve(), input], MatchMode::Longest, space, &|| false).is_err()
         );
     }
 
     // A singular tangent has a valid position, but the P/T/A group must not
     // synthesize a unit tangent or silently retain a partial successful lane.
-    let constant = CurveGeometry::nurbs(
-        NurbsCurve::bezier(vec![[3., 4., 5.], [3., 4., 5.]]).unwrap(),
-    );
+    let constant =
+        CurveGeometry::nurbs(NurbsCurve::bezier(vec![[3., 4., 5.], [3., 4., 5.]]).unwrap());
     let input = Tree::single(Value::Curve(Arc::new(Curve {
         points: vec![[100., 0., 0.], [101., 0., 0.]],
         closed: false,

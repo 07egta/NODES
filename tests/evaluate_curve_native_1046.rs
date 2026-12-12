@@ -308,9 +308,8 @@ fn rational_line_parameter_is_not_arc_length_fraction() {
 
 #[test]
 fn constant_curve_and_stationary_endpoint_do_not_fabricate_tangents() {
-    let constant = CurveGeometry::nurbs(
-        NurbsCurve::bezier(vec![[2., 3., 4.], [2., 3., 4.]]).unwrap(),
-    );
+    let constant =
+        CurveGeometry::nurbs(NurbsCurve::bezier(vec![[2., 3., 4.], [2., 3., 4.]]).unwrap());
     for t in [0., 0.5, 1.] {
         assert!(
             solve_evaluate_curve(
