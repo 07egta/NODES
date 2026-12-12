@@ -164,6 +164,16 @@ impl StlExportUi {
         self.status = None;
     }
 
+    /// Start an explicit selected-shape export, never a quick overwrite of the
+    /// previously exported finished model. The existing picker and writer are reused.
+    pub fn open_selected_dialog(&mut self) {
+        self.mode = SourceMode::Selected;
+        self.cancel_picker();
+        self.project_destination = None;
+        self.last_files.clear();
+        self.open_dialog();
+    }
+
     /// Open the existing export dialog for the beginner exercise, without writing a file.
     pub fn open_tutorial_stl(&mut self) {
         self.mode = SourceMode::Output;
@@ -1029,6 +1039,53 @@ mod tests {
         let mut updating = second;
         updating.output = Err("updating".into());
         assert_eq!(dialog.analyze(&updating).unwrap_err(), "updating");
+    }
+
+    #[test]
+    fn explicit_selected_export_requires_a_new_destination_and_uses_selected_mesh() {
+        let mut src = sources(2, 20.0);
+        src.output = sources(1, 10.0).output;
+        src.output_follows_selection = false;
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        let serial = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = src
+            .start_dir
+            .join(format!("nodes-selected-{}-{serial}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let old = dir.join("finished.stl");
+        let target = dir.join("selected.stl");
+        std::fs::write(&old, b"previous output").unwrap();
+        dialog.project_destination = Some(old.clone());
+        dialog.last_files = vec![old.clone()];
+        assert!(dialog.pick_request(&src).is_some());
+
+        dialog.open_selected_dialog();
+        assert!(dialog.is_open());
+        assert_eq!(dialog.mode, SourceMode::Selected);
+        assert!(dialog.pending_export.is_none());
+        assert!(dialog.project_destination.is_none());
+        assert!(dialog.last_files.is_empty());
+        assert_eq!(dialog.analyze(&src).unwrap().stats.size_mm[0], 20.0);
+        assert!(dialog.quick(&src).is_some());
+
+        // Selection changed while the destination dialog was open.
+        src.selection = vec![3];
+        dialog.finish_picker(&src, &target);
+        assert!(!target.exists());
+        src.selection = vec![2];
+        assert!(dialog.pick_request(&src).is_some());
+        dialog.finish_picker(&src, &target);
+        assert!(target.exists());
+        assert_eq!(std::fs::read(&old).unwrap(), b"previous output");
+        let mesh = nodes::import::parse_stl(&std::fs::read(&target).unwrap(), &|| false).unwrap();
+        let (_, stats) = check_bodies(&[mesh], 256.0).unwrap();
+        assert_eq!(stats.size_mm, [20.0, 20.0, 0.0]);
+        assert!(!dialog.take_output_stl_success());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

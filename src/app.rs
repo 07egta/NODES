@@ -2131,6 +2131,14 @@ impl NodesApp {
                                 self.stl_export.open_dialog();
                                 ui.close();
                             }
+                            if ui
+                                .button("選択ノードの形状を書き出す（STL・OBJ・PLY・3MF）")
+                                .on_hover_text("選択対象の元形状を書き出します。断面表示は反映しません")
+                                .clicked()
+                            {
+                                self.stl_export.open_selected_dialog();
+                                ui.close();
+                            }
                             if ui.button("3DM に書き出す").clicked() {
                                 self.file_picker = Some(FilePicker::new(
                                     FileTask::Export3dm,
@@ -4327,20 +4335,7 @@ impl NodesApp {
         let Some(e) = &self.evaluation else {
             return Err("形状の計算が完了していません。".into());
         };
-        if self.canvas.selected.is_empty() {
-            return Err("書き出すノードを選んでください。".into());
-        }
-        let mut trees = Vec::new();
-        for id in &self.canvas.selected {
-            match e.outputs.get(id) {
-                Some(Ok(tree)) => trees.push(tree.clone()),
-                Some(Err(error)) => {
-                    return Err(format!("選んだノードを計算できません: {error}"));
-                }
-                None => return Err("選んだノードの計算結果がまだありません。".into()),
-            }
-        }
-        Ok(trees)
+        collect_selected_export_trees(e, &self.canvas.selected)
     }
     fn stl_request(&mut self, request: Option<UiRequest>) {
         match request {
@@ -4989,6 +4984,27 @@ fn insert_nodes(
     candidate.validate()?;
     *graph = candidate;
     Ok(mapping.values().copied().collect())
+}
+
+/// Explicit selection, independent of Output nodes and display clipping.
+fn collect_selected_export_trees(
+    evaluation: &Evaluation,
+    selection: &BTreeSet<NodeId>,
+) -> Result<Vec<Tree>, String> {
+    if evaluation.cancelled {
+        return Err("計算が中断されています。更新が終わってから書き出してください。".into());
+    }
+    if selection.is_empty() {
+        return Err("書き出すノードを選んでください。".into());
+    }
+    selection
+        .iter()
+        .map(|id| match evaluation.outputs.get(id) {
+            Some(Ok(tree)) => Ok(tree.clone()),
+            Some(Err(error)) => Err(format!("選んだノードを計算できません: {error}")),
+            None => Err("選んだノードの計算結果がまだありません。".into()),
+        })
+        .collect()
 }
 
 fn collect_export_trees(
@@ -7662,6 +7678,41 @@ mod tests {
         assert_eq!(safe_name("a/b:c*"), "abc");
         assert_eq!(safe_name(""), "NODES");
     }
+    #[test]
+    fn selected_export_uses_only_complete_explicit_selection() {
+        use nodes::model::Value;
+
+        let first = Tree::single(Value::Point([1.0, 2.0, 3.0]));
+        let other = Tree::single(Value::Point([4.0, 5.0, 6.0]));
+        let mut evaluation = Evaluation {
+            outputs: BTreeMap::from([
+                (1, Ok(first.clone())),
+                (2, Ok(other.clone())),
+                (3, Err("failed".into())),
+            ]),
+            ..Default::default()
+        };
+        let original = evaluation.outputs.clone();
+        assert_eq!(
+            collect_selected_export_trees(&evaluation, &BTreeSet::from([2])).unwrap(),
+            vec![other.clone()]
+        );
+        assert_eq!(
+            collect_selected_export_trees(&evaluation, &BTreeSet::from([1, 2])).unwrap(),
+            vec![first, other]
+        );
+        for ids in [
+            BTreeSet::new(),
+            BTreeSet::from([1, 3]),
+            BTreeSet::from([1, 99]),
+        ] {
+            assert!(collect_selected_export_trees(&evaluation, &ids).is_err());
+        }
+        evaluation.cancelled = true;
+        assert!(collect_selected_export_trees(&evaluation, &BTreeSet::from([1])).is_err());
+        assert_eq!(evaluation.outputs, original);
+    }
+
     #[test]
     fn export_never_silently_drops_a_failed_output() {
         let mut p = templates::create(0);
