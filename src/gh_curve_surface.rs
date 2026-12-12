@@ -16,6 +16,7 @@ use crate::surface_kernel::{ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+pub mod pcx_output;
 mod planar_containment;
 
 type P = [f64; 3];

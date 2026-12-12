@@ -24,6 +24,8 @@ pub const Z_PORT: PortId = 3;
 // Port identifiers are stable within a node kind, not globally named.
 pub const DISPATCH_A_PORT: PortId = 1;
 pub const DISPATCH_B_PORT: PortId = 2;
+/// Stable V output for SurfaceDomain; its primary output is U.
+pub const SURFACE_DOMAIN_V_PORT: PortId = 1;
 pub const PORT_SCHEMA_VERSION: u32 = 2;
 const FORMAT: &str = "nodes-port-graph";
 const MAX_WIRES: usize = 65_536;
@@ -57,7 +59,11 @@ pub fn declared_outputs(kind: NodeKind) -> Vec<OutputPort> {
     let output = kind.spec().output;
     let mut ports = vec![OutputPort {
         id: PRIMARY_PORT,
-        label: "Result",
+        label: if kind == NodeKind::SurfaceDomain {
+            "U Domain"
+        } else {
+            "Result"
+        },
         kind: output,
     }];
     if output == DataType::Point {
@@ -77,6 +83,13 @@ pub fn declared_outputs(kind: NodeKind) -> Vec<OutputPort> {
                 kind: DataType::Any,
             }),
         );
+    }
+    if kind == NodeKind::SurfaceDomain {
+        ports.push(OutputPort {
+            id: SURFACE_DOMAIN_V_PORT,
+            label: "V Domain",
+            kind: DataType::Number,
+        });
     }
     ports
 }
@@ -482,6 +495,28 @@ impl PortProject {
                 return Err("evaluation cancelled".into());
             }
             let authored = *authored_nodes.get(&source.node).ok_or("missing source")?;
+            let id = if stable_adapter_ids {
+                stable_adapter_id(source).ok_or("missing adapter ID")?
+            } else {
+                first_id + offset as NodeId
+            };
+            highest = Some(highest.map_or(id, |other| other.max(id)));
+            if authored.kind == NodeKind::SurfaceDomain {
+                if source.port != SURFACE_DOMAIN_V_PORT || authored.baked.is_some() {
+                    return Err("V domain cannot be recovered from a baked U output".into());
+                }
+                // Evaluate V from the very same surface input and matching settings,
+                // not from the flattened numeric U output.
+                let mut adapter = (*authored).clone();
+                adapter.id = id;
+                adapter.kind = NodeKind::SurfaceDomainV;
+                adapter.name = NodeKind::SurfaceDomainV.spec().label.into();
+                adapter.preview = false;
+                adapter.inputs.clear();
+                adapters.insert(source, id);
+                project.graph.nodes.push(adapter);
+                continue;
+            }
             let (adapter_kind, setting, value) = if authored.kind == NodeKind::SetDispatch {
                 if authored.baked.is_some() {
                     return Err("named Dispatch outputs cannot be recovered from one baked output; unbake the node first".into());
@@ -507,13 +542,7 @@ impl PortProject {
                 point_template
             };
             let mut adapter = templates.node(template).ok_or("missing adapter")?.clone();
-            let id = if stable_adapter_ids {
-                stable_adapter_id(source).ok_or("missing adapter ID")?
-            } else {
-                first_id + offset as NodeId
-            };
             adapter.id = id;
-            highest = Some(highest.map_or(id, |other| other.max(id)));
             adapter.preview = false;
             adapter.params.insert(setting.into(), value);
             if adapter_kind == NodeKind::SetDispatch {
@@ -560,6 +589,18 @@ impl PortProject {
             project.graph.nodes[index]
                 .inputs
                 .insert(wire.input.clone(), source);
+            if project.graph.nodes[index].kind == NodeKind::SurfaceDomain
+                && wire.input == "surface"
+                && let Some(id) = adapters.get(&PortRef {
+                    node: wire.to,
+                    port: SURFACE_DOMAIN_V_PORT,
+                })
+            {
+                let i = *indices.get(id).ok_or("missing V domain adapter")?;
+                project.graph.nodes[i]
+                    .inputs
+                    .insert(wire.input.clone(), source);
+            }
             // A and B consume the same list/pattern trees, but explicitly
             // disregard the legacy primary output's chosen side or side wire.
             if project.graph.nodes[index].kind == NodeKind::SetDispatch
