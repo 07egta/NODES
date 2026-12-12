@@ -1,10 +1,10 @@
 //! Registry and graph checks for the nodes reworked from closed PRs #50, #7 and #9.
-use nodes::engine::{Evaluation, Evaluator};
-use nodes::model::{Graph, NodeId, NodeKind as K, Tree, Value};
-use nodes::persistence;
 use nodes::engine::Evaluator;
+use nodes::engine::{Evaluation, Evaluator};
 use nodes::gh_extra::run_item;
 use nodes::model::{Curve, Graph, NodeId, NodeKind as K, Tree, Value};
+use nodes::model::{Graph, NodeId, NodeKind as K, Tree, Value};
+use nodes::persistence;
 use nodes::persistence::{Project, decode_project};
 use std::sync::Arc;
 
