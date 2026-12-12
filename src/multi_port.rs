@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 pub mod graph;
+pub mod demand;
 mod legacy_copy;
 pub mod preview;
 pub mod session;
