@@ -139,7 +139,9 @@ fn non_manifold_edge_and_bad_faces_are_not_silently_repaired() {
 // the production topology map. 1/2/3+ means incident triangle occurrences.
 // The native MeshEdges node exposes all edges in one output; the GH E1/E2/E3
 // multi-port adapter is developed independently in PR #1455.
-fn edge_segments(mesh: &Mesh, kind: K) -> Result<Vec<([f64; 3], [f64; 3])>, String> {
+type EdgeSegment = ([f64; 3], [f64; 3]);
+
+fn edge_segments(mesh: &Mesh, kind: K) -> Result<Vec<EdgeSegment>, String> {
     let value = Value::Mesh(std::sync::Arc::new(mesh.clone()));
     nodes::mesh_fabrication::run_item(kind, &[&value], &go)?
         .into_iter()
