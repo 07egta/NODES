@@ -140,8 +140,8 @@ fn md5(data: &[u8], stop: &dyn Fn() -> bool) -> Result<String, String> {
     let mut state = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
     let block = |state: &mut [u32; 4], bytes: &[u8]| {
         let mut words = [0u32; 16];
-        for (w, b) in words.iter_mut().zip(bytes.chunks_exact(4)) {
-            *w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        for (w, b) in words.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *w = u32::from_le_bytes(*b);
         }
         let [mut a, mut b, mut c, mut d] = *state;
         for i in 0..64 {
@@ -163,20 +163,19 @@ fn md5(data: &[u8], stop: &dyn Fn() -> bool) -> Result<String, String> {
             *s = s.wrapping_add(v);
         }
     };
-    let mut chunks = data.chunks_exact(64);
-    for (i, bytes) in chunks.by_ref().enumerate() {
+    let (blocks, rest) = data.as_chunks::<64>();
+    for (i, bytes) in blocks.iter().enumerate() {
         if i % 1024 == 0 {
             stop_check(stop)?;
         }
         block(&mut state, bytes);
     }
-    let rest = chunks.remainder();
     let len = if rest.len() < 56 { 64 } else { 128 };
     let mut pad = [0u8; 128];
     pad[..rest.len()].copy_from_slice(rest);
     pad[rest.len()] = 0x80;
     pad[len - 8..len].copy_from_slice(&((data.len() as u64) * 8).to_le_bytes());
-    for b in pad[..len].chunks_exact(64) {
+    for b in pad[..len].as_chunks::<64>().0 {
         block(&mut state, b);
     }
     stop_check(stop)?;

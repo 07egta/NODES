@@ -120,8 +120,7 @@ pub fn color_plan(
     checkpoint(stop)?;
     job.check_limits()?;
     let count = job.layer_count() as usize;
-    if count < 2
-        || count > crate::gcode::MAX_LAYERS
+    if !(2..=crate::gcode::MAX_LAYERS).contains(&count)
         || job.slices.len() != count
         || boundaries.len() > MAX_COLOR_CHANGES
         || colors.len() != boundaries.len() + 1
