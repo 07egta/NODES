@@ -93,6 +93,7 @@ fn stdio_discovery_and_notification_framing() {
     let result = server.request("tools/list", json!({}));
     let tools = result["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 7);
     assert!(!tools.iter().any(|tool| tool["name"] == "agent_edit"));
 
     // An unknown cancellation is a notification, not a request.
