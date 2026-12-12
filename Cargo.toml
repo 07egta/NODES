@@ -43,6 +43,9 @@ exclude = ["vendor"]
 
 # SolidCraft's fixed truck copies (Apache-2.0), wired in exactly as upstream SolidCraft does.
 [patch.crates-io]
+# Temporary NODES compatibility copy of the published 0.6.12 Rhino codec; see
+# docs/development/RHINO9_CODEC_VENDOR.md and vendor/README.md.
+cadmpeg-codec-rhino = { path = "vendor/cadmpeg-codec-rhino" }
 truck-geometry = { path = "vendor/truck-geometry" }
 truck-shapeops = { path = "vendor/truck-shapeops" }
 truck-stepio = { path = "vendor/truck-stepio" }

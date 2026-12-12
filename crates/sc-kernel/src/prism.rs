@@ -197,6 +197,7 @@ pub fn extrude_planar_regions(plane: &Plane, regions: &[Region2], start: f64, en
 
 /// A prism: the plane of its bottom cap (normal along the walls), its height and section (its
 /// segments' tags alongside).
+#[derive(Clone)]
 struct Prism {
     lo: f64,
     hi: f64,
@@ -2372,18 +2373,163 @@ fn resolved_corner_cut(target: &Prism, tool: &Prism, cut: &Section, tol: f64) ->
     }
 }
 
+/// Analytic overlap of a round through-tool with a distant plate corner.
+/// The result is already a checked native shell with complete operand lineage.
+pub(crate) fn certified_far_corner_intersection(a: &Body, b: &Body, size: f64) -> Option<Body> {
+    if a.face_count() != 6 || b.face_count() != 4 || FREE_FORM.with(|c| c.get()) {
+        return None;
+    }
+    let anchor = from_p3(a.solid.vertex_iter().next()?.point());
+    if !anchor.is_finite() || anchor.len() <= size * 64. {
+        return None;
+    }
+    crate::guard("centered analytic prism", || {
+        let op = BoolOp::Intersect;
+        let tol = (size * 1e-7).max(1e-9) * 10.0;
+        let [ia, ib] = [&LazyIndex::new(a, 0), &LazyIndex::new(b, 1)];
+        let Some(dirs) = directions(a, b) else { return Ok(None) };
+        let chosen = dirs.into_iter().find_map(|d| {
+            let d = if d.dot(Vec3::new(1e-3, 1e-6, 1.0)) < 0.0 { -d } else { d };
+            // Both input profiles, offsets and lineage use the same local chart,
+            // without rebuilding either operand or changing its identity.
+            let plane = Plane::from_normal(anchor, d)?;
+            let cardinal = |axis: Vec3| [Vec3::X, Vec3::Y, Vec3::Z].into_iter().any(|v| axis == v || axis == -v);
+            if !cardinal(plane.x) || !cardinal(plane.y) {
+                return None;
+            }
+            let pa = prism_tagged(a, d, &plane, tol, ia)?;
+            let pb = prism_tagged(b, d, &plane, tol, ib)?;
+            if !(pb.lo < pa.lo - 2. * tol && pb.hi > pa.hi + 2. * tol) {
+                return None;
+            }
+            let ([stock], [tool]) = (pa.section.regions.as_slice(), pb.section.regions.as_slice()) else { return None };
+            if stock.outer.segs.len() != 4 || tool.outer.segs.len() != 2 {
+                return None;
+            }
+            let section = boolean2d_tagged(&pa.section, &pb.section, op, tol)?;
+            let [overlap] = section.regions.as_slice() else { return None };
+            let area = overlap.area();
+            let real_tool_arc = overlap.outer.segs.iter().enumerate().any(|(i, segment)| {
+                let tag = section.tag(0, 0, i);
+                matches!(segment, Seg2::Arc { sweep, .. } if sweep.abs() <= 0.01) && tag.operand == 1 && tag.free.is_none()
+            });
+            if !real_tool_arc || !(1e-9..=1e-6).contains(&area) || !resolved_corner_overlap(stock, tool, overlap, tol) {
+                return None;
+            }
+            let expected = area * (pa.hi - pa.lo);
+            (expected.is_finite() && expected > 0.).then_some(((d, plane, pa, pb, Some(section)), expected))
+        });
+        let Some((pieces, expected)) = chosen else { return Ok(None) };
+        // Keep the world-built result if verified; a local construction is
+        // a second, independently checked route, never a replacement by fiat.
+        let agrees = |v: f64| v.is_finite() && v > 0. && (v - expected).abs() <= expected * 0.005;
+        let attempt = |pieces, place_after_sweep| {
+            let result = build_simple_prism(a, b, op, [ia, ib], tol, pieces, place_after_sweep).transpose();
+            let body = match result {
+                Ok(Some(Some(body))) => body,
+                other => {
+                    log::debug!("small corner extrusion at {anchor:?}, placed={place_after_sweep}: {:?}", other.err());
+                    return None;
+                }
+            };
+            if !body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) || !crate::boolean_checked::has_closed_native_shells(&body) {
+                log::debug!("small corner at {anchor:?}, placed={place_after_sweep}: no world lineage or closed shell");
+                return None;
+            }
+            if crate::measure_mass(&body).is_ok_and(|m| agrees(m.volume)) {
+                return Some(body);
+            }
+            let witness = crate::transform(&body, -anchor, Vec3::ZERO, Vec3::Z, 0.).ok()?;
+            let certified =
+                crate::boolean_checked::has_closed_native_shells(&witness) && crate::measure_mass(&witness).is_ok_and(|m| agrees(m.volume));
+            certified.then_some(body)
+        };
+        Ok(attempt(pieces.clone(), false).or_else(|| attempt(pieces, true)))
+    })
+    .ok()
+    .flatten()
+}
+
 /// [`prism_boolean`] of single prisms, the operands' indexes given.
 fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2]) -> Option<Result<Option<Body>>> {
     let size = a.size().max(b.size());
     let tol = (size * 1e-7).max(1e-9) * 10.0;
-    // Candidate directions (each line once, pointing up).
     let dirs: Vec<Vec3> = directions(a, b)?.into_iter().map(|n| if n.dot(Vec3::new(1e-3, 1e-6, 1.0)) < 0.0 { -n } else { n }).collect();
-    let (d, plane, pa, pb) = dirs.into_iter().find_map(|d| {
+    let legacy = dirs.into_iter().find_map(|d| {
         let plane = Plane::from_normal(Vec3::ZERO, d)?;
         let pa = prism_tagged(a, d, &plane, tol, ia)?;
         let pb = prism_tagged(b, d, &plane, tol, ib)?;
-        Some((d, plane, pa, pb))
+        Some((d, plane, pa, pb, None))
     })?;
+    build_simple_prism(a, b, op, [ia, ib], tol, legacy, false)
+}
+
+// Retry construction, not geometric classification. The planar operation already
+// determined each retained region; move the completed native sweep back as-is.
+fn place_tiny_corner_cut(base: &Plane, regions: &[Region2], height: f64) -> Option<Vec<Body>> {
+    let offset = base.origin;
+    let cardinal = |axis: Vec3| axis == Vec3::X || axis == -Vec3::X || axis == Vec3::Y || axis == -Vec3::Y;
+    if !(2..=8).contains(&regions.len())
+        || !height.is_finite()
+        || !(1.0..=100.0).contains(&height)
+        || !offset.is_finite()
+        || offset.x != 0.0
+        || offset.y != 0.0
+        || !(1.0..=4096.0).contains(&offset.z.abs())
+        || !cardinal(base.x)
+        || !cardinal(base.y)
+    {
+        return None;
+    }
+    for region in regions {
+        let edges = &region.outer.segs;
+        if !region.holes.is_empty()
+            || edges.len() != 3
+            || edges.iter().filter(|edge| matches!(edge, Seg2::Line { .. })).count() != 2
+            || edges.iter().filter(|edge| matches!(edge, Seg2::Arc { sweep, .. } if sweep.abs() <= 0.01)).count() != 1
+            || !(1e-9..=5e-6).contains(&region.area())
+            || !region.outer.is_closed(1e-10)
+            || !edges.iter().all(|edge| {
+                edge.start().dist(edge.end()) >= 1e-5 && [edge.start(), edge.mid(), edge.end()].into_iter().all(|p| p.dist(edges[0].start()) <= 0.01)
+            })
+        {
+            return None;
+        }
+    }
+    let local = Plane { origin: Vec3::ZERO, ..*base };
+    let matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [offset.x, offset.y, offset.z, 1.]];
+    let local_bodies = crate::extrude(&local, regions, 0.0, height).ok()?;
+    if local_bodies.len() != regions.len() {
+        return None;
+    }
+    local_bodies
+        .into_iter()
+        .zip(regions)
+        .map(|(body, region)| {
+            let built = body.history()?.clone();
+            let placed = crate::place_matrix(&body, matrix).ok()?.with_history_counts(built, &[]).ok()?;
+            // Preserve the cap/wall counts and refuse any uncertain or partial result.
+            let expected = region.area() * height;
+            if placed.face_count() != 5
+                || !crate::boolean_checked::has_closed_native_shells(&placed)
+                || !crate::measure_mass(&placed).is_ok_and(|m| (m.volume - expected).abs() <= expected * 0.02)
+            {
+                return None;
+            }
+            Some(placed)
+        })
+        .collect()
+}
+
+fn build_simple_prism(
+    a: &Body,
+    b: &Body,
+    op: BoolOp,
+    [ia, ib]: [&LazyIndex; 2],
+    tol: f64,
+    (d, plane, pa, pb, local_section): (Vec3, Plane, Prism, Prism, Option<Section>),
+    place_after_sweep: bool,
+) -> Option<Result<Option<Body>>> {
     let history = lineage::Context::new(op, [a, b], [ia.get(), ib.get()], plane, tol, Some([(pa.lo, pa.hi), (pb.lo, pb.hi)]));
     let (blo, bhi) = heights_of(b, &plane);
     let spans = blo <= pa.lo + tol && bhi >= pa.hi - tol;
@@ -2399,7 +2545,8 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
     if !ok {
         return None;
     }
-    let section = boolean2d_tagged(&pa.section, &pb.section, op, tol)?;
+    let proved_corner = local_section.is_some();
+    let section = local_section.or_else(|| boolean2d_tagged(&pa.section, &pb.section, op, tol))?;
     let regions = &section.regions;
     if regions.is_empty() {
         return Some(Ok(None));
@@ -2433,7 +2580,38 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
         (pa.lo, pa.hi)
     };
     let base = plane.offset(lo);
-    let bodies = match crate::extrude(&base, regions, 0.0, hi - lo) {
+    let extruded = if proved_corner {
+        let [overlap] = regions.as_slice() else { return None };
+        if !place_after_sweep {
+            crate::build::extrude_certified_corner(&base, overlap, hi - lo)
+        } else {
+            // Rigid placement keeps the ordinals of faces and edges and the
+            // local phase, but overwrites temporary lineage with an identity
+            // map. Restore the checked profile/cap record before the Boolean
+            // context composes world lineage over its two original operands.
+            let local = Plane { origin: Vec3::ZERO, ..base };
+            let offset = base.origin;
+            let matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [offset.x, offset.y, offset.z, 1.]];
+            crate::build::extrude_certified_corner(&local, overlap, hi - lo).and_then(|bodies| {
+                bodies
+                    .into_iter()
+                    .map(|body| {
+                        let built =
+                            body.history().cloned().ok_or_else(|| crate::KernelError::Invalid("placed sweep lost its construction record".into()))?;
+                        crate::place_matrix(&body, matrix)?.with_history_counts(built, &[])
+                    })
+                    .collect()
+            })
+        }
+    } else {
+        crate::extrude(&base, regions, 0.0, hi - lo).or_else(|error| {
+            if op != BoolOp::Cut {
+                return Err(error);
+            }
+            place_tiny_corner_cut(&base, regions, hi - lo).ok_or(error)
+        })
+    };
+    let bodies = match extruded {
         Ok(b) => b,
         Err(e) => return Some(Err(e)),
     };

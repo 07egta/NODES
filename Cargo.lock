@@ -254,8 +254,6 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "cadmpeg-codec-rhino"
 version = "0.6.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc9f134b98b6cb4aa9b32237596d4db9ad657c1b81c05265841447b4d164ba83"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -2994,6 +2992,7 @@ dependencies = [
 name = "solidcraft-kernel"
 version = "0.26.0"
 dependencies = [
+ "flate2",
  "log",
  "rayon",
  "serde",

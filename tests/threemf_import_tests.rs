@@ -429,6 +429,30 @@ mod threemf_triangle_sets {
     }
 
     #[test]
+    fn optional_metadata_and_triangle_sets_keep_both_placed_meshes() {
+        const GROUP: &str =
+            r#"<metadatagroup><metadata name="Title">Shape</metadata></metadatagroup>"#;
+        let one = model("t", TRI, "", SELECTION);
+        let mirror = r#"<item objectid="1" transform="-1 0 0 0 1 0 0 0 1 12 2 1"/>"#;
+        assert!(one.contains(mirror));
+        let translated = r#"<item objectid="1" transform="1 0 0 0 1 0 0 0 1 20 2 1"/>"#;
+        let control_xml = one.replace("</build>", &format!("{translated}</build>"));
+        let control = parse_3mf(&package(&control_xml), &|| false).unwrap();
+        let inside = |item: &str| format!("{}>{GROUP}</item>", item.trim_end_matches("/>"));
+        let annotated = control_xml
+            .replace("<mesh>", &format!("{GROUP}<mesh>"))
+            .replace(mirror, &inside(mirror))
+            .replace(translated, &inside(translated));
+        let mesh = parse_3mf(&package(&annotated), &|| false).unwrap();
+        assert_eq!(mesh, control);
+        assert_eq!((mesh.vertices.len(), mesh.triangles.len()), (8, 8));
+        assert!((signed_volume(&mesh, &|| false).unwrap() - 8000.).abs() < 1e-9);
+
+        let misplaced = control_xml.replace("</mesh>", &format!("</mesh>{GROUP}"));
+        assert!(parse_3mf(&package(&misplaced), &|| false).is_err());
+    }
+
+    #[test]
     fn only_optional_and_well_placed_triangle_sets_are_accepted() {
         let good = model("t", TRI, "", SELECTION);
         let outside_core = good.replace("<model ", "<model requiredextensions=\"t\" ");
@@ -475,5 +499,131 @@ mod threemf_triangle_sets {
         assert_eq!((mesh.vertices.len(), mesh.triangles.len()), (8, 8));
         assert_eq!(mesh.vertices[5], [220., 20., 10.]);
         assert!((signed_volume(&mesh, &|| false).unwrap() - 8000.).abs() < 1e-9);
+    }
+}
+
+mod threemf_core_metadata_regressions {
+    use nodes::import::parse_3mf;
+    use nodes::stl_export::zip_stored;
+
+    const RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="main" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/>
+</Relationships>"#;
+
+    const CONTENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+</Types>"#;
+
+    const GROUP: &str = r#"<metadatagroup><metadata name="vendor:JobRef" preserve="true">試作 &amp; 部品</metadata></metadatagroup>"#;
+
+    fn package(object: &str, item: &str) -> Vec<u8> {
+        let model = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="centimeter" xml:lang="ja-JP" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:vendor="https://example.invalid/three-mf">
+<metadata name="Title">Tetra</metadata><resources><object id="1" type="model">{object}
+<mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="2" y="0" z="0"/><vertex x="0" y="3" z="0"/><vertex x="0" y="0" z="4"/></vertices>
+<triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/><triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/></triangles></mesh>
+</object></resources><build><item objectid="1" transform="-1 0 0 0 1 0 0 0 1 12 -2 1">{item}</item></build></model>"#,
+        );
+        zip_stored(&[
+            ("[Content_Types].xml", CONTENT.as_bytes()),
+            ("_rels/.rels", RELS.as_bytes()),
+            ("3D/3dmodel.model", model.as_bytes()),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn core_metadata_groups_leave_placed_mirrored_geometry_unchanged() {
+        let control = parse_3mf(&package("", ""), &|| false).unwrap();
+        for (object, item) in [(GROUP, ""), ("", GROUP), (GROUP, GROUP)] {
+            let mesh = parse_3mf(&package(object, item), &|| false).unwrap();
+            assert_eq!(mesh.vertices, control.vertices);
+            assert_eq!(mesh.triangles, control.triangles);
+        }
+        assert_eq!(
+            control.vertices,
+            vec![
+                [120., -20., 10.],
+                [100., -20., 10.],
+                [120., 10., 10.],
+                [120., -20., 50.]
+            ]
+        );
+        assert_eq!(
+            control.triangles,
+            vec![[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]]
+        );
+    }
+
+    #[test]
+    fn core_metadata_groups_do_not_admit_duplicate_foreign_or_invalid_groups() {
+        let repeated = format!("{GROUP}{GROUP}");
+        for (object, item) in [
+            (repeated.as_str(), ""),
+            ("", repeated.as_str()),
+            ("<metadatagroup/>", ""),
+            ("", "<metadatagroup><metadata/></metadatagroup>"),
+            ("", "<metadatagroup><metadata name=\" \"/></metadatagroup>"),
+            ("", "<metadatagroup><vendor:metadata/></metadatagroup>"),
+            ("", "<metadatagroup><mesh/></metadatagroup>"),
+            (
+                "<metadata name=\"vendor:Before\"><metadatagroup/></metadata>",
+                "",
+            ),
+        ] {
+            assert!(parse_3mf(&package(object, item), &|| false).is_err());
+        }
+    }
+}
+
+/// Regression tests moved from threemf_unused_resources.rs.
+mod threemf_unused_resources {
+    use nodes::import::parse_3mf;
+
+    const CONTROL: &[u8] = include_bytes!("fixtures/threemf_unused_resources/control.3mf");
+    const UNUSED: &[u8] =
+        include_bytes!("fixtures/threemf_unused_resources/unused-auxiliaries.3mf");
+
+    #[test]
+    fn unused_supported_core_auxiliary_types_do_not_change_the_build() {
+        let stop = || false;
+        let control = parse_3mf(CONTROL, &stop).unwrap();
+        let got = parse_3mf(UNUSED, &stop).unwrap();
+        assert_eq!(got.vertices, control.vertices);
+        assert_eq!(got.triangles, control.triangles);
+        assert_eq!(got.vertices.len(), 8);
+        assert_eq!(got.triangles.len(), 8);
+        assert_eq!(got.vertices[1], [20., 0., 0.]);
+        assert_eq!(got.vertices[5], [100., 0., 0.]);
+        assert_eq!(got.triangles[4], [4, 5, 6]);
+        let six_volume: f64 = got
+            .triangles
+            .iter()
+            .map(|f| {
+                let [a, b, c] = f.map(|i| got.vertices[i as usize]);
+                a[0] * (b[1] * c[2] - b[2] * c[1])
+                    + a[1] * (b[2] * c[0] - b[0] * c[2])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0])
+            })
+            .sum();
+        assert_eq!(six_volume / 6., 8000.);
+    }
+
+    #[test]
+    fn referenced_or_malformed_auxiliary_resources_do_not_return_partial_output() {
+        for archive in [
+            include_bytes!("fixtures/threemf_unused_resources/built-other.3mf").as_slice(),
+            include_bytes!("fixtures/threemf_unused_resources/built-support.3mf").as_slice(),
+            include_bytes!("fixtures/threemf_unused_resources/malformed-unused.3mf").as_slice(),
+            include_bytes!("fixtures/threemf_unused_resources/unknown-kind.3mf").as_slice(),
+            include_bytes!("fixtures/threemf_unused_resources/missing-item.3mf").as_slice(),
+        ] {
+            assert!(parse_3mf(archive, &|| false).is_err());
+        }
+        assert!(parse_3mf(UNUSED, &|| true).is_err());
     }
 }
