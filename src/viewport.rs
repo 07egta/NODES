@@ -26,6 +26,8 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 use crate::{theme, ui_polish};
 
 mod camera_navigation;
+#[path = "viewport_dimensions.rs"]
+mod dimensions;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
@@ -437,6 +439,7 @@ pub struct Viewport {
     /// Colour faces steeper than `overhang_limit_deg` in orange.
     pub overhang_preview: bool,
     pub overhang_limit_deg: f64,
+    dimension_axes: [bool; 3],
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
     /// Control net of the ケージ編集 node being edited (set by the app every frame).
@@ -492,6 +495,7 @@ impl Default for Viewport {
             custom_bed: [200.0; 3],
             overhang_preview: false,
             overhang_limit_deg: 45.0,
+            dimension_axes: [false; 3],
             accurate_depth: true,
             cage_overlay: None,
             cage_events: Vec::new(),
@@ -1359,6 +1363,13 @@ impl Viewport {
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
+        if self.dimension_axes.iter().any(|&shown| shown)
+            && let Some(bounds) = self.model_box()
+        {
+            dimensions::paint(&painter, rect, bounds, self.dimension_axes, dark, |p| {
+                camera.project(p)
+            });
+        }
 
         if self.scene.bounds.is_none() {
             let center = rect.center();
@@ -1695,6 +1706,13 @@ impl Viewport {
                     ui.ctx().request_repaint();
                 }
             });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("寸法線")
+                .on_hover_text("表示中の形を囲む箱の大きさです。単位は mm です。");
+            for (axis, shown) in ["X", "Y", "Z"].into_iter().zip(&mut self.dimension_axes) {
+                ui.checkbox(shown, axis);
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("ズーム速度");
             ui.add(
