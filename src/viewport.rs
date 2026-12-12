@@ -1355,7 +1355,8 @@ impl Viewport {
             }
             _ => {
                 self.yaw = -FRAC_PI_4;
-                self.pitch = 0.615_479_7;
+                // Equal inclination to all three world axes (true isometric).
+                self.pitch = 1.0_f64.atan2(2.0_f64.sqrt());
             }
         }
         self.preserve_framing(framed);
@@ -4814,5 +4815,6 @@ mod scene_normals_tests {
 }
 
 #[cfg(test)]
+mod camera_switch_math_tests;
 #[path = "viewport/grid_spacing_baseline_tests.rs"]
 mod grid_spacing_baseline_tests;
