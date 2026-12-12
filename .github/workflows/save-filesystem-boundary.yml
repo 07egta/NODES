@@ -1,0 +1,58 @@
+name: Save filesystem boundary (exact head)
+
+on:
+  pull_request:
+    paths:
+      - 'src/save_filesystem_boundary_tests.rs'
+      - '.github/workflows/save-filesystem-boundary.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) {
+            throw "Checkout SHA mismatch"
+          }
+          Write-Output "Tested SHA: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.100.0-release-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run desktop filesystem fixtures
+        shell: pwsh
+        run: |
+          $inventory = cargo test --locked --bin NODES save_filesystem_boundary_tests:: -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $inventory | Write-Output
+          $count = @($inventory | Where-Object { $_ -like '*save_filesystem_boundary_tests::*: test' }).Count
+          if ($count -ne 4) { throw "Expected 4 filesystem fixtures, found $count" }
+          cargo test --locked --bin NODES save_filesystem_boundary_tests:: -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
