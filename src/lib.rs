@@ -91,6 +91,7 @@ pub mod scientific;
 pub mod script;
 pub mod shape_history;
 pub mod sketch_nodes;
+pub mod standard_outputs;
 pub mod stl_export;
 pub mod subd;
 pub mod surface_development_metrics;

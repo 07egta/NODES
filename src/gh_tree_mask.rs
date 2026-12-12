@@ -157,6 +157,25 @@ pub(crate) fn split_tree_cancellable(
     side: usize,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
+    let [positive, negative] = partition_tree(tree, mask_text, Some(side == 0), cancel)?;
+    Ok(if side == 0 { positive } else { negative })
+}
+
+/// Reuse the legacy mask parser and classify each path once.
+pub(crate) fn split_tree_pair(
+    tree: &Tree,
+    mask_text: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Result<[Tree; 2], String> {
+    partition_tree(tree, mask_text, None, cancel)
+}
+
+fn partition_tree(
+    tree: &Tree,
+    mask_text: &str,
+    selected: Option<bool>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<[Tree; 2], String> {
     if mask_text.len() > MAX_MASK_TEXT {
         return Err("パスのマスクが長すぎます。".into());
     }
@@ -167,7 +186,7 @@ pub(crate) fn split_tree_cancellable(
     } else {
         Vec::new()
     };
-    let mut out = Tree::default();
+    let mut out = [Tree::default(), Tree::default()];
     for (i, (path, values)) in tree.branches.iter().enumerate() {
         if i % 64 == 0 {
             crate::engine::cancelled(cancel)?;
@@ -176,8 +195,10 @@ pub(crate) fn split_tree_cancellable(
             Some(mask) => matches_gh1(mask, path),
             None => matches(&legacy, path),
         };
-        if hit == (side == 0) {
-            out.branches.insert(path.clone(), values.clone());
+        if selected.is_none_or(|want| hit == want) {
+            out[usize::from(!hit)]
+                .branches
+                .insert(path.clone(), values.clone());
         }
     }
     Ok(out)
