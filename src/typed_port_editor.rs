@@ -17,6 +17,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod output_declarations;
+
 const SHOWN_LIMIT: usize = 256;
 // One conservative UTF-8 leaf limit for copies shared between filesystems.
 const PORTABLE_COPY_FILENAME_BYTES: usize = 255;
@@ -775,6 +777,7 @@ impl eframe::App for Editor {
             scroll.show(ui, |ui| {
                 if !query.is_empty() && sources.is_empty() && targets.is_empty() {
                     ui.label("該当する出力元や接続先がありません。");
+                    output_declarations::show(ui, self.session.document(), &matches_filter);
                     return;
                 }
                 let mut first_output = None;
@@ -847,6 +850,7 @@ impl eframe::App for Editor {
                     next.request_focus();
                     next.scroll_to_me(None);
                 }
+                output_declarations::show(ui, self.session.document(), &matches_filter);
             });
         });
     }
