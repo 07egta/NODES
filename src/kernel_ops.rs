@@ -1266,12 +1266,14 @@ pub struct MassProperties {
 
 /// Surface area for the ExactArea node: planar faces whose borders are read as straight lines
 /// and circular arcs under a machine-scale bound derived from the body size and face plane
-/// origin are summed analytically; any other body keeps the existing tessellated measurement.
+/// origin are summed analytically, as are cylinder patches whose control net proves a straight
+/// axial extrusion of one circular arc and whose trims unroll to straight lines. Any other body
+/// keeps the existing tessellated measurement.
 /// Centroid and volume continue to use [`mass_properties`] unchanged.
 pub fn exact_area(b: &BrepValue, stop: Stop) -> R<f64> {
     stopped(stop)?;
     if !b.body().is_mesh()
-        && let Some(area) = b.body().certified_planar_area(stop)
+        && let Some(area) = b.body().certified_area(stop)
     {
         stopped(stop)?;
         if area.is_finite() && area >= 0.0 {
