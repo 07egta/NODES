@@ -577,6 +577,23 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
         .ok_or("設定がありません。")?
         .number()
 }
+/// Item index used by the node-local tree selectors; `wrap` cycles it.
+fn index_of(n: f64, len: usize, wrap: bool) -> Result<usize, String> {
+    if len == 0 {
+        return Err("空のリストに番号はありません。".into());
+    }
+    if !n.is_finite() || n.fract() != 0. || n < -(MAX_ITEMS as f64) || n > MAX_ITEMS as f64 {
+        return Err("番号は範囲内の整数にしてください。".into());
+    }
+    let n = n as i64;
+    if wrap {
+        Ok(n.rem_euclid(len as i64) as usize)
+    } else if n >= 0 && n < len as i64 {
+        Ok(n as usize)
+    } else {
+        Err(format!("番号 {n} は範囲外です。"))
+    }
+}
 fn check_count(n: usize) -> Result<(), String> {
     if n > MAX_ITEMS {
         Err("リストの件数が上限を超えました。".into())
