@@ -39,6 +39,8 @@ mod cad_command_ui;
 mod cold_open;
 mod node_name_edit;
 mod release_info;
+#[cfg(test)]
+mod visual_regression_tests;
 
 #[cfg(test)]
 mod save_filesystem_boundary_tests;
