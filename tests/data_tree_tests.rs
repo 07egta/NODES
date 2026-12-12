@@ -3,8 +3,9 @@
 use nodes::data_tree as dt;
 use nodes::data_tree::{ItemMatches, MATCH_PARAM, MatchMode, PORT_PREFIX, Slot};
 use nodes::engine::Evaluator;
+use nodes::gh_sets::run_list;
 use nodes::model::{Graph, MAX_ITEMS, NodeId, NodeKind, Tree, Value};
-use nodes::persistence::{self, History, Project};
+use nodes::persistence::{self, History, Project, decode_project};
 
 fn numbers(branches: &[(&[u32], &[f64])]) -> Tree {
     Tree {
@@ -638,4 +639,545 @@ fn cancellation_discards_ordinal_output_and_can_resume_with_the_same_evaluator()
     let output = resumed.outputs[&cross].as_ref().unwrap();
     assert_eq!(output.branches[&vec![2]], vec![Value::Number(2.)]);
     assert_eq!(output.branches[&vec![3]], vec![Value::Number(2.); 64 * 64]);
+}
+
+fn bake(graph: &mut Graph, tree: Tree) -> NodeId {
+    let id = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+    graph.bake_node(id, &tree).unwrap();
+    id
+}
+
+#[test]
+fn nearest_nodes_preserve_type_paths_and_stable_ties_after_native_reload() {
+    let far_tiny = Value::Point([4e-200, 0., 0.]);
+    let near_tiny = Value::Point([1e-200, 2e-200, 0.]);
+    let far_number = Value::Number(1.6e308);
+    let near_number = Value::Number(9e307);
+    let first_tie = Value::Point([-2., 0., 0.]);
+    let targets = Tree {
+        branches: [
+            (vec![2, 0], vec![Value::Point([0.; 3])]),
+            (vec![4], vec![Value::Number(-1e308)]),
+            (vec![8, 9], vec![Value::Point([0.; 3])]),
+            (vec![11, 1, 1], vec![]),
+        ]
+        .into(),
+    };
+    let inputs = Tree {
+        branches: [
+            (vec![2, 0], vec![far_tiny, near_tiny.clone()]),
+            (vec![4], vec![far_number, near_number.clone()]),
+            (
+                vec![8, 9],
+                vec![first_tie.clone(), Value::Point([2., 0., 0.])],
+            ),
+            (vec![11, 1, 1], vec![Value::Number(0.)]),
+        ]
+        .into(),
+    };
+    let mut graph = Graph::default();
+    let list = bake(&mut graph, inputs);
+    let target = bake(&mut graph, targets);
+    let mut make = |kind| {
+        let id = graph.add(kind, [0.; 2]).unwrap();
+        graph.connect(list, id, "list").unwrap();
+        graph.connect(target, id, "targets").unwrap();
+        id
+    };
+    let nearest = make(NodeKind::SetClosestMember);
+    let index = make(NodeKind::SetClosestIndex);
+
+    let persisted = serde_json::to_vec(&Project::new("nearest tree branches", graph)).unwrap();
+    let graph = decode_project(&persisted).unwrap().graph;
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(
+        result.outputs[&index].as_ref().unwrap().branches,
+        [
+            (vec![2, 0], vec![Value::Number(1.)]),
+            (vec![4], vec![Value::Number(1.)]),
+            (vec![8, 9], vec![Value::Number(0.)]),
+            (vec![11, 1, 1], vec![]),
+        ]
+        .into()
+    );
+    assert_eq!(
+        result.outputs[&nearest].as_ref().unwrap().branches,
+        [
+            (vec![2, 0], vec![near_tiny]),
+            (vec![4], vec![near_number]),
+            (vec![8, 9], vec![first_tie]),
+            (vec![11, 1, 1], vec![]),
+        ]
+        .into()
+    );
+}
+
+#[test]
+fn direct_nearest_computes_order_when_all_3d_distances_exceed_f64_max() {
+    // The public branch adapter accepts all finite points; the actual graph's
+    // checked payloads have a smaller coordinate limit.
+    let max = f64::MAX;
+    let target = vec![Value::Point([-max; 3])];
+    let far = Value::Point([max; 3]);
+    let nearer = Value::Point([0.; 3]);
+    let set = vec![far, nearer.clone()];
+    assert_eq!(
+        run_list(NodeKind::SetClosestIndex, &[&set, &target], &|| false),
+        Ok(vec![Value::Number(1.)])
+    );
+    assert_eq!(
+        run_list(NodeKind::SetClosestMember, &[&set, &target], &|| false),
+        Ok(vec![nearer])
+    );
+}
+
+#[cfg(test)]
+mod partition_empty_graph {
+    use nodes::{
+        data_tree::partition,
+        engine::Evaluator,
+        model::{Graph, NodeKind, Tree, Value},
+        persistence::{Project, decode_project},
+    };
+
+    fn vals(numbers: &[f64]) -> Vec<Value> {
+        numbers.iter().copied().map(Value::Number).collect()
+    }
+    fn fixture() -> Tree {
+        Tree {
+            branches: [
+                (vec![2], vals(&[1., 2., 3., 4., 5.])),
+                (vec![2, 0], vec![]),
+                (vec![2, 2], vec![]),
+                (vec![2, 3], vals(&[10., 11.])),
+                (vec![4, 9], vals(&[20., 21., 22.])),
+                (vec![8], vec![]),
+            ]
+            .into(),
+        }
+    }
+    fn expected() -> Tree {
+        Tree {
+            branches: [
+                (vec![2, 0], vec![]),
+                (vec![2, 1], vals(&[1., 2.])),
+                (vec![2, 2], vec![]),
+                (vec![2, 3], vals(&[3., 4.])),
+                (vec![2, 3, 0], vals(&[10., 11.])),
+                (vec![2, 4], vals(&[5.])),
+                (vec![4, 9, 0], vals(&[20., 21.])),
+                (vec![4, 9, 1], vals(&[22.])),
+                (vec![8], vec![]),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn partition_preserves_reserved_empty_paths_and_all_chunk_order() {
+        assert_eq!(partition(&fixture(), 2), Ok(expected()));
+    }
+
+    #[test]
+    fn partition_preserves_empty_paths_in_a_reloaded_project() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let chunks = graph.add(NodeKind::PartitionList, [0.; 2]).unwrap();
+        graph.bake_node(source, &fixture()).unwrap();
+        graph.connect(source, chunks, "tree").unwrap();
+        let bytes = serde_json::to_vec(&Project::new("partition empty child", graph)).unwrap();
+        let graph = decode_project(&bytes).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(result.outputs[&chunks], Ok(expected()));
+    }
+}
+
+// Regression: a supported long branch can address both ends with ListItem (saved graph round-trip).
+mod list_item_capacity {
+    use nodes::{
+        engine::Evaluator,
+        model::{Graph, MAX_ITEMS, NodeKind, Tree, Value},
+        persistence::{Project, decode_project},
+    };
+
+    const LENGTH: usize = 9002;
+    fn pt(i: usize) -> Value {
+        Value::Point([i as f64, 7., -2.])
+    }
+    fn vals(data: &[f64]) -> Vec<Value> {
+        data.iter().copied().map(Value::Number).collect()
+    }
+    fn tree(data: &[f64], small: &[f64]) -> Tree {
+        Tree {
+            branches: [
+                (vec![2, 3], vals(data)),
+                (vec![5], vals(small)),
+                (vec![8, 1], vec![]),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn saved_list_item_reaches_the_second_half_of_a_supported_branch() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let index_wrap = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let index_exact = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let index_invalid = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let wrap = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
+        let exact = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
+        let invalid = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
+        graph
+            .bake_node(
+                source,
+                &Tree {
+                    branches: [
+                        (vec![2, 3], (0..LENGTH).map(pt).collect()),
+                        (vec![5], vec![pt(40), pt(41)]),
+                        (vec![8, 1], vec![]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph
+            .bake_node(
+                index_wrap,
+                &tree(
+                    &[
+                        LENGTH as f64,
+                        -(LENGTH as f64),
+                        (LENGTH - 1) as f64,
+                        -1.,
+                        MAX_ITEMS as f64,
+                        -(MAX_ITEMS as f64),
+                    ],
+                    &[3., -1.],
+                ),
+            )
+            .unwrap();
+        graph
+            .bake_node(index_exact, &tree(&[(LENGTH - 1) as f64, 8193.], &[0.]))
+            .unwrap();
+        graph
+            .bake_node(index_invalid, &tree(&[(MAX_ITEMS + 1) as f64], &[0.]))
+            .unwrap();
+        graph
+            .node_mut(exact)
+            .unwrap()
+            .params
+            .insert("wrap".into(), 0.);
+        for (target, index) in [
+            (wrap, index_wrap),
+            (exact, index_exact),
+            (invalid, index_invalid),
+        ] {
+            graph.connect(source, target, "list").unwrap();
+            graph.connect(index, target, "index").unwrap();
+        }
+        let bytes =
+            serde_json::to_vec(&Project::new("large typed ListItem branch", graph)).unwrap();
+        let graph = decode_project(&bytes).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(
+            result.outputs[&wrap],
+            Ok(Tree {
+                branches: [
+                    (
+                        vec![2, 3],
+                        vec![
+                            pt(0),
+                            pt(0),
+                            pt(LENGTH - 1),
+                            pt(LENGTH - 1),
+                            pt(MAX_ITEMS % LENGTH),
+                            pt(LENGTH - MAX_ITEMS % LENGTH)
+                        ]
+                    ),
+                    (vec![5], vec![pt(41), pt(41)]),
+                    (vec![8, 1], vec![]),
+                ]
+                .into(),
+            })
+        );
+        assert_eq!(
+            result.outputs[&exact],
+            Ok(Tree {
+                branches: [
+                    (vec![2, 3], vec![pt(LENGTH - 1), pt(8193)]),
+                    (vec![5], vec![pt(40)]),
+                    (vec![8, 1], vec![]),
+                ]
+                .into(),
+            })
+        );
+        assert!(result.outputs[&invalid].is_err());
+    }
+
+    #[test]
+    fn list_item_spec_can_address_both_ends_at_maximum_supported_length() {
+        let index = &NodeKind::ListItem.spec().inputs[1];
+        assert!(index.integer);
+        assert_eq!(
+            (index.min, index.max),
+            (-(MAX_ITEMS as f64), MAX_ITEMS as f64)
+        );
+    }
+}
+
+#[cfg(test)]
+mod weave_integral_graph {
+    use nodes::{
+        engine::Evaluator,
+        gh_sets::run_list,
+        model::{Graph, NodeKind, Tree, Value},
+        persistence::{Project, decode_project},
+    };
+
+    fn vals(numbers: &[f64]) -> Vec<Value> {
+        numbers.iter().copied().map(Value::Number).collect()
+    }
+
+    fn mask(first: &[f64]) -> Tree {
+        Tree {
+            branches: [
+                (vec![2, 3], vals(first)),
+                (vec![4], vals(&[1., -0.])),
+                (vec![8, 1], vals(&[1.])),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn saved_weave_refuses_fractional_selectors_and_keeps_valid_typed_paths() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let b = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let valid = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let invalid = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let good_weave = graph.add(NodeKind::SetWeave, [0.; 2]).unwrap();
+        let bad_weave = graph.add(NodeKind::SetWeave, [0.; 2]).unwrap();
+        let typed_points = [Value::Point([1., 2., 3.]), Value::Point([4., 5., 6.])];
+        graph
+            .bake_node(
+                a,
+                &Tree {
+                    branches: [
+                        (vec![2, 3], typed_points.to_vec()),
+                        (vec![4], vec![typed_points[0].clone()]),
+                        (vec![8, 1], vec![]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph
+            .bake_node(
+                b,
+                &Tree {
+                    branches: [
+                        (vec![2, 3], vals(&[10., 20.])),
+                        (vec![4], vals(&[11.])),
+                        (vec![8, 1], vec![]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph.bake_node(valid, &mask(&[0., 1.])).unwrap();
+        graph.bake_node(invalid, &mask(&[-0.25, 1.25])).unwrap();
+        for (weave, selector) in [(good_weave, valid), (bad_weave, invalid)] {
+            graph.connect(selector, weave, "pattern").unwrap();
+            graph.connect(a, weave, "a").unwrap();
+            graph.connect(b, weave, "b").unwrap();
+        }
+        let bytes = serde_json::to_vec(&Project::new("weave selectors 0 or 1", graph)).unwrap();
+        let graph = decode_project(&bytes).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(
+            result.outputs[&good_weave],
+            Ok(Tree {
+                branches: [
+                    (
+                        vec![2, 3],
+                        vec![
+                            typed_points[0].clone(),
+                            Value::Number(10.),
+                            typed_points[1].clone(),
+                            Value::Number(20.),
+                        ]
+                    ),
+                    (vec![4], vec![Value::Number(11.), typed_points[0].clone()]),
+                    (vec![8, 1], vec![]),
+                ]
+                .into(),
+            })
+        );
+        let error = result.outputs[&bad_weave].as_ref().unwrap_err();
+        assert!(
+            error.contains("枝 {2;3}") && error.contains("0（A）か 1（B）"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn weave_never_rounds_fractional_indices_even_if_unused() {
+        let a = vals(&[11.]);
+        let b = vals(&[22.]);
+        let run =
+            |pattern: &[f64]| run_list(NodeKind::SetWeave, &[&vals(pattern), &a, &b], &|| false);
+        for invalid in [
+            -0.25,
+            f64::from_bits(1),
+            0.25,
+            0.75,
+            1.25,
+            f64::NAN,
+            f64::INFINITY,
+        ] {
+            assert!(run(&[0., 1., invalid]).is_err(), "{invalid}");
+        }
+        assert_eq!(run(&[-0., 1.]), Ok(vals(&[11., 22.])));
+        assert_eq!(run(&[1., 0.]), Ok(vals(&[22., 11.])));
+    }
+}
+
+#[cfg(test)]
+mod dispatch_boolean_graph {
+    use nodes::{
+        engine::Evaluator,
+        gh_sets::run_list,
+        model::{Graph, NodeKind, Tree, Value},
+        persistence::{Project, decode_project},
+    };
+
+    fn vals(numbers: &[f64]) -> Vec<Value> {
+        numbers.iter().copied().map(Value::Number).collect()
+    }
+
+    #[test]
+    fn saved_dispatch_assigns_every_finite_nonzero_to_a() {
+        let mut graph = Graph::default();
+        let points = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let pattern = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let a = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let b = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let items = [1., 2., 3., 4., 5.].map(|p| Value::Point([p, 4., 2.]));
+        graph
+            .bake_node(
+                points,
+                &Tree {
+                    branches: [
+                        (vec![2, 3], items.to_vec()),
+                        (vec![4], items[..2].to_vec()),
+                        (vec![6, 0], vec![]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph
+            .bake_node(
+                pattern,
+                &Tree {
+                    branches: [
+                        (vec![2, 3], vals(&[0.25, -0.25, -0.])),
+                        (vec![4], vals(&[0., 2.])),
+                        (vec![6, 0], vec![]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph.node_mut(b).unwrap().params.insert("side".into(), 1.);
+        for output in [a, b] {
+            graph.connect(points, output, "list").unwrap();
+            graph.connect(pattern, output, "pattern").unwrap();
+        }
+        let bytes = serde_json::to_vec(&Project::new("dispatch finite booleans", graph)).unwrap();
+        let graph = decode_project(&bytes).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(
+            result.outputs[&a],
+            Ok(Tree {
+                branches: [
+                    (vec![2, 3], [0, 1, 3, 4].map(|i| items[i].clone()).to_vec()),
+                    (vec![4], vec![items[1].clone()]),
+                    (vec![6, 0], vec![]),
+                ]
+                .into(),
+            })
+        );
+        assert_eq!(
+            result.outputs[&b],
+            Ok(Tree {
+                branches: [
+                    (vec![2, 3], vec![items[2].clone()]),
+                    (vec![4], vec![items[0].clone()]),
+                    (vec![6, 0], vec![]),
+                ]
+                .into(),
+            })
+        );
+    }
+
+    #[test]
+    fn dispatch_boolean_accepts_min_max_finite_magnitudes_but_not_nan() {
+        let items = vals(&[11., 22., 33., 44., 55.]);
+        let side_a = vals(&[0.]);
+        let side_b = vals(&[1.]);
+        let tiny = f64::from_bits(1);
+        let mask = vals(&[f64::MAX, -f64::MAX, -tiny, -0., 0.]);
+        let run = |list: &[Value], mask: &[Value], side: &[Value]| {
+            run_list(NodeKind::SetDispatch, &[list, mask, side], &|| false)
+        };
+        assert_eq!(run(&items, &mask, &side_a), Ok(vals(&[11., 22., 33.])));
+        assert_eq!(run(&items, &mask, &side_b), Ok(vals(&[44., 55.])));
+        for invalid in [vec![], vals(&[0., f64::INFINITY]), vals(&[0., f64::NAN])] {
+            assert!(run(&items, &invalid, &side_a).is_err());
+        }
+        assert_eq!(run(&[], &[], &side_a), Ok(vec![]));
+    }
+}
+
+#[test]
+fn saved_stream_filter_only_requires_the_selected_arm() {
+    let mut project =
+        persistence::decode_project(include_bytes!("fixtures/stream-filter-selected.morph"))
+            .unwrap();
+    let mut evaluator = Evaluator::default();
+    let output = evaluator.evaluate(&project.graph, &|| false);
+    let tree = output.outputs[&5].as_ref().unwrap();
+    assert_eq!(tree, output.outputs[&4].as_ref().unwrap());
+    assert!(tree.branches[&vec![0, 0]].is_empty());
+    assert_eq!(tree.branches[&vec![0, 1]], vec![Value::Number(20.)]);
+
+    let node = project.graph.node_mut(5).unwrap();
+    node.params.insert("gate".into(), 1.);
+    let output = evaluator.evaluate(&project.graph, &|| false);
+    assert!(
+        output.outputs[&5]
+            .as_ref()
+            .unwrap_err()
+            .contains("データ B")
+    );
+
+    let node = project.graph.node_mut(5).unwrap();
+    node.inputs.remove("a");
+    node.inputs.insert("b".into(), 4);
+    let output = evaluator.evaluate(&project.graph, &|| false);
+    assert_eq!(output.outputs[&5].as_ref().unwrap(), tree);
+
+    // When both arms are connected, ordinary gate switching still selects just
+    // one complete topology (the flat control is distinct from the graft).
+    let node = project.graph.node_mut(5).unwrap();
+    node.inputs.insert("a".into(), 0);
+    node.params.insert("gate".into(), 0.);
+    let output = evaluator.evaluate(&project.graph, &|| false);
+    assert_eq!(
+        output.outputs[&5].as_ref().unwrap(),
+        output.outputs[&0].as_ref().unwrap()
+    );
 }

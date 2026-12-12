@@ -5,6 +5,9 @@
 
 use std::collections::HashMap;
 
+#[path = "p21_pages.rs"]
+mod pages;
+
 /// Largest STEP text we parse.
 pub const MAX_BYTES: usize = 512 << 20;
 /// Most entity instances in one file.
@@ -270,26 +273,51 @@ impl<'a> Lexer<'a> {
         Ok(String::from_utf8_lossy(self.s.get(st..self.i).unwrap_or(&[])).to_ascii_uppercase())
     }
     fn number(&mut self) -> Result<Param, String> {
+        // A STEP numeric token has an optional sign, digits, an optional decimal
+        // point, and an optional exponent with its own sign. A second sign or
+        // exponent must not be swallowed and normalized into a different value.
         let st = self.i;
-        while let Some(c) = self.peek() {
-            if c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.' | b'E' | b'e') {
+        if matches!(self.peek(), Some(b'+' | b'-')) {
+            self.i += 1;
+        }
+        let mut digits = 0usize;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.i += 1;
+            digits += 1;
+        }
+        let mut real = false;
+        if self.peek() == Some(b'.') {
+            real = true;
+            self.i += 1;
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
                 self.i += 1;
-            } else {
-                break;
+                digits += 1;
+            }
+        }
+        if digits == 0 {
+            return self.fail("bad number (no digits)");
+        }
+        if matches!(self.peek(), Some(b'E' | b'e')) {
+            real = true;
+            self.i += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.i += 1;
+            }
+            let exponent_start = self.i;
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.i += 1;
+            }
+            if self.i == exponent_start {
+                return self.fail("bad number (missing exponent digits)");
             }
         }
         let t = std::str::from_utf8(self.s.get(st..self.i).unwrap_or(&[])).unwrap_or("");
-        if !t.contains(['.', 'E', 'e'])
-            && let Ok(i) = t.parse::<i64>()
-        {
+        if !real && let Ok(i) = t.parse::<i64>() {
             return Ok(Param::Int(i));
         }
-        // STEP allows `1.` and `1.E-3`.
-        let fixed = t.replace(".E", ".0E").replace(".e", ".0e");
-        let fixed = if fixed.ends_with('.') { format!("{fixed}0") } else { fixed };
-        match fixed.parse::<f64>() {
-            Ok(x) => Ok(Param::Real(x)),
-            Err(_) => self.fail(&format!("bad number `{t}`")),
+        match t.parse::<f64>() {
+            Ok(x) if x.is_finite() => Ok(Param::Real(x)),
+            _ => self.fail(&format!("bad number `{t}`")),
         }
     }
     fn string(&mut self) -> Result<String, String> {
@@ -403,6 +431,8 @@ impl<'a> Lexer<'a> {
 fn decode_string(raw: &[u8]) -> String {
     let mut out = String::new();
     let mut i = 0;
+    // ALPHABET directives affect only this literal, and only PAGE escapes.
+    let mut page = b'A';
     let hex = |b: &[u8]| std::str::from_utf8(b).ok().and_then(|t| u32::from_str_radix(t, 16).ok());
     while let Some(&c) = raw.get(i) {
         if c == b'\\' {
@@ -441,10 +471,13 @@ fn decode_string(raw: &[u8]) -> String {
             if run {
                 continue;
             }
-            if rest.starts_with(b"\\S\\")
-                && let Some(&ch) = rest.get(3)
-            {
-                out.push(char::from_u32(ch as u32 + 128).unwrap_or('?'));
+            if let [b'\\', b'P', code @ b'A'..=b'I', b'\\', ..] = rest {
+                page = *code;
+                i += 4;
+                continue;
+            }
+            if let [b'\\', b'S', b'\\', ch @ 0x20..=0x7e, ..] = rest {
+                out.push(pages::extended(page, *ch));
                 i += 4;
                 continue;
             }
@@ -616,6 +649,39 @@ mod tests {
     }
 
     #[test]
+    fn numeric_tokens_do_not_swallow_adjacent_signs_or_exponents() {
+        let valid = [("0", 0.0), ("-23", -23.0), ("+17", 17.0), (".5", 0.5), ("-.5", -0.5), ("1.", 1.0), ("1.E-3", 0.001), ("-2.5E+2", -250.0)];
+        for (token, expected) in valid {
+            let text = format!("ISO-10303-21;DATA;#1=A({token});ENDSEC;END-ISO-10303-21;");
+            let ex = parse(&text).unwrap_or_else(|e| panic!("{token}: {e}"));
+            assert_eq!(ex.get(1).unwrap().params()[0].as_f64(), Some(expected));
+        }
+
+        // Adjacent tokens without a separator, doubled signs, unfinished exponents
+        // and non-finite values must not be interpreted as a valid CAD dimension.
+        for token in ["1-2", "1+2", "1E2-3", "1E2E3", "--1", "+-1", "1E", "1E+", ".", "-.", "1e999"] {
+            let text = format!("ISO-10303-21;DATA;#1=A({token});ENDSEC;END-ISO-10303-21;");
+            assert!(parse(&text).is_err(), "accepted malformed numeric token: {token}");
+        }
+    }
+
+    #[test]
+    fn numeric_parser_preserves_exact_box_dimensions_and_topology() {
+        // Self-generated geometry: no external CAD fixture or license dependency.
+        let body = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
+        let text =
+            step_export_bodies(&[ExportBody { body: &body, name: "P21 numeric dimensions".into(), color: None }], &StepHeader::default()).unwrap();
+        let imported = step_import(&text).unwrap();
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+        assert_eq!(imported.bodies.len(), 1);
+        let part = &imported.bodies[0];
+        assert!(part.closed);
+        assert_eq!(part.file_faces, 6);
+        let volume = measure(&part.body).unwrap().volume;
+        assert!((volume - 30.0).abs() < 1e-6, "volume {volume}");
+    }
+
+    #[test]
     fn hostile_text_is_an_error() {
         for t in [
             "",
@@ -641,5 +707,80 @@ mod tests {
         // One run per character, as `step_out` writes them (#2344).
         assert_eq!(decode_string(b"\\X2\\5706\\X0\\\\X2\\89D2\\X0\\20"), "\u{5706}\u{89d2}20");
         assert_eq!(decode_string(b"\\X4\\0001F600\\X0\\\\X2\\00E9\\X0\\\\S\\a"), "\u{1f600}\u{e9}\u{e1}");
+    }
+    #[test]
+    fn legacy_alphabet_directives_are_scoped_to_the_current_literal() {
+        let text = r"ISO-10303-21;DATA;#1=LABEL('\PE\\S\*\S\U\S\b','\S\D','\PB\\S\!\PA\\S\!');ENDSEC;END-ISO-10303-21;";
+        let ex = parse(text).unwrap();
+        let label = ex.get(1).unwrap().params();
+        assert_eq!(label[0].as_str(), Some("Њет"));
+        assert_eq!(label[1].as_str(), Some("Ä"));
+        assert_eq!(label[2].as_str(), Some("Ą¡"));
+    }
+
+    #[test]
+    fn each_legacy_alphabet_has_its_own_graphic_extension() {
+        for (encoded, decoded) in [
+            (br"\PA\\S\!".as_slice(), "¡"),
+            (br"\PB\\S\!", "Ą"),
+            (br"\PC\\S\!", "Ħ"),
+            (br"\PD\\S\!", "Ą"),
+            (br"\PE\\S\!", "Ё"),
+            (br"\PF\\S\,", "،"),
+            (br"\PG\\S\!", "‘"),
+            (br"\PH\\S\*", "×"),
+            (br"\PI\\S\P", "Ğ"),
+        ] {
+            assert_eq!(decode_string(encoded), decoded);
+        }
+    }
+
+    #[test]
+    fn legacy_alphabet_keeps_other_encodings_and_literal_backslashes() {
+        // X and UTF-8 input do not depend on the selected ISO 8859 code page.
+        assert_eq!(decode_string(concat!(r"\PE\\S\*\X\A7\X2\65E5\X0\日本\X4\0001F600\X0\", r"\\PA", r"\S\b").as_bytes()), "Њ§日日本😀\\PAт");
+        // Undefined ISO 8859-3 A5; a non-directive cannot change the active page.
+        assert_eq!(decode_string(br"\PC\\S\%"), "�");
+        assert_eq!(decode_string(br"\PZ\-\S\D"), r"\PZ\-Ä");
+    }
+
+    use crate::{ExportBody, StepHeader, box_solid, measure, step_export_bodies, step_import};
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn legacy_alphabet_names_round_trip_through_the_native_step_kernel() {
+        let b = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
+        let id = "ROOT_ALPHABET_6451";
+        let source = step_export_bodies(&[ExportBody { body: &b, name: id.into(), color: None }], &StepHeader::default()).unwrap();
+        let needle = format!("'{id}'");
+        assert!(source.contains(&needle));
+        let cases = [
+            (r"\PA\\S\D", "Ä"),
+            (r"\PB\\S\!", "Ą"),
+            (r"\PC\\S\!", "Ħ"),
+            (r"\PD\\S\!", "Ą"),
+            (r"\PE\\S\*\S\U\S\b", "Њет"),
+            (r"\PF\\S\,", "،"),
+            (r"\PG\\S\!", "‘"),
+            (r"\PH\\S\*", "×"),
+            (r"\PI\\S\P", "Ğ"),
+            (r"\PE\\S\*\X\A7\X2\65E5\X0\日本\X4\0001F600\X0\", "Њ§日日本😀"),
+            (r"\PA\\S\\", "Ü"),
+            (r"\PA\\S\''", "§"),
+            (r"\X2\040A04350442\X0\", "Њет"),
+            (r"ABC\\PE", "ABC\\PE"),
+        ];
+        for (encoded, result) in cases {
+            let input = source.replace(&needle, &format!("'{encoded}'"));
+            let out = step_import(&input).unwrap();
+            assert_eq!(out.bodies.len(), 1);
+            assert!(out.warnings.is_empty());
+            let own = &out.bodies[0];
+            assert!(own.closed);
+            assert_eq!(own.name, result, "{encoded:?}");
+            let vol = measure(&own.body).unwrap().volume;
+            assert!((vol - 30.).abs() < 1e-6, "{vol}");
+            println!("{encoded:?} -> {result:?}: one closed body, {vol:.6} mm³");
+        }
     }
 }

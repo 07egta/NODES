@@ -821,3 +821,250 @@ fn exact_pipe_rejects_the_multi_turn_polyline_before_sweeping() {
     let failure = nodes::kernel_ops::pipe(&rail, 0.010_01, &|| false);
     assert!(failure.err().unwrap().contains("自己交差"));
 }
+
+/// Regression tests moved from loft_blend_cubic_direction.rs.
+mod loft_blend_cubic_direction {
+    // A cubic cross-section run must retain the direction of its third derivative near either end.
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::loft_blend::loft_blend;
+    use solidcraft_kernel::{Body, Continuity, Frame, sample_grid};
+
+    const STEPS: usize = 990;
+
+    fn cubic_loft(count: usize, reversed: bool) -> Body {
+        let sections: Vec<Vec<Frame>> = (0..count)
+            .map(|i| {
+                let t = i as f64 / (count - 1) as f64;
+                let (u, sign) = if reversed { (1.0 - t, -1.0) } else { (t, 1.0) };
+                let leave =
+                    Vec3::new(3.0 * u * u, 0.0, 30.0) * if i + 1 == count { -sign } else { sign };
+                [0.0, 2.0]
+                    .into_iter()
+                    .map(|y| Frame {
+                        p: Vec3::new(u * u * u, y, 30.0 * u),
+                        leave,
+                        bend: Vec3::ZERO,
+                        bend_change: Vec3::ZERO,
+                    })
+                    .collect()
+            })
+            .collect();
+        loft_blend(&sections, [Continuity::G3, Continuity::G3], [0.0, 0.0], 2).unwrap()
+    }
+
+    fn d3x(points: &[Vec<Vec3>], index: usize, backwards: bool) -> f64 {
+        // Eight equally spaced samples on the same degree <= 7 polynomial span.
+        // These weights differentiate every monomial 1,u,…,u⁷ exactly at u=0.
+        let weights = [
+            -967.0, 5104.0, -11_787.0, 15_560.0, -12_725.0, 6432.0, -1849.0, 232.0,
+        ];
+        let delta = if backwards { -8 } else { 8 };
+        let x0 = points[index][0].x;
+        let sum: f64 = weights
+            .into_iter()
+            .enumerate()
+            .map(|(j, c)| c * (points[(index as isize + delta * j as isize) as usize][0].x - x0))
+            .sum();
+        sum / (120.0 * (delta as f64 / STEPS as f64).powi(3))
+    }
+
+    #[test]
+    fn cubic_run_is_positive_at_the_penultimate_section_from_both_sides() {
+        for count in [4, 6] {
+            for reversed in [false, true] {
+                let body = cubic_loft(count, reversed);
+                let q = sample_grid(&body, STEPS + 1, 2).unwrap();
+                let expected = if reversed { -6.0 } else { 6.0 };
+                for i in 1..count - 1 {
+                    let j = STEPS * i / (count - 1);
+                    let left = d3x(&q, j, true);
+                    let right = d3x(&q, j, false);
+                    assert!(
+                        (left - expected).abs() < 1e-6 && (right - expected).abs() < 1e-6,
+                        "count {count} reversed {reversed} section {i}: x''' {left:.6}, {right:.6} versus {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn transposed_surfaces_swap_uv_exactly() {
+    use nodes::surface_kernel::{NurbsSurface, PlaneSurface, Surface};
+    // 3 x 4 grid: quadratic in U, cubic in V, with non-uniform weights.
+    let ku = vec![0., 0., 0., 1., 1., 1.];
+    let kv = vec![0., 0., 0., 0., 1., 1., 1., 1.];
+    let (nu, nv) = (3usize, 4usize);
+    let points: Vec<[f64; 3]> = (0..nu)
+        .flat_map(|i| {
+            (0..nv).map(move |j| {
+                [
+                    i as f64 + 0.25 * j as f64,
+                    (j * j) as f64 * 0.1 - i as f64,
+                    (i * j) as f64 * 0.5,
+                ]
+            })
+        })
+        .collect();
+    let weights: Vec<f64> = (0..nu * nv).map(|k| 1. + 0.1 * (k % 5) as f64).collect();
+    let grid = NurbsSurface::new(nu, nv, 2, 3, ku, kv, points, weights).unwrap();
+    let s = Surface::nurbs(grid);
+    let t = s.transposed().unwrap();
+    for (u, v) in [(0.1, 0.2), (0.5, 0.9), (0.33, 0.71)] {
+        let a = s.evaluate(u, v).unwrap().point;
+        let b = t.evaluate(v, u).unwrap().point;
+        for c in 0..3 {
+            assert!((a[c] - b[c]).abs() < 1e-12, "{a:?} != {b:?}");
+        }
+    }
+    // Plane: origin + u*U + v*V becomes origin + u*V + v*U.
+    let plane =
+        Surface::from_plane(PlaneSurface::new([1., 2., 3.], [2., 0., 0.], [0., 3., 1.]).unwrap());
+    let p = plane
+        .transposed()
+        .unwrap()
+        .evaluate(0.7, 0.2)
+        .unwrap()
+        .point;
+    for (c, want) in [1.4, 4.1, 3.7].into_iter().enumerate() {
+        assert!((p[c] - want).abs() < 1e-12, "{p:?}");
+    }
+}
+// Regression: sew must not alias distinct Bezier boundaries that share endpoints and a mean control point.
+mod sew_distinct_edge_shapes {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{EdgeSpec, FaceSpec, SurfSpec, measure, sew, sew_touching};
+
+    fn lens() -> Vec<FaceSpec> {
+        let chain = |a: &[(f64, f64)], z: f64| EdgeSpec::Chain {
+            degree: 4,
+            ctrl: a.iter().map(|&(x, y)| Vec3::new(x, y, z)).collect(),
+        };
+        let a = [(0., 0.), (2.5, 2.), (5., 8. / 3.), (7.5, 2.), (10., 0.)];
+        let b = [
+            (0., 0.),
+            (4.5, 2.5),
+            (5., 8. / 3. - 1.),
+            (5.5, 2.5),
+            (10., 0.),
+        ];
+        let (a0, a1, b0, b1) = (chain(&a, 0.), chain(&a, 3.), chain(&b, 0.), chain(&b, 3.));
+        let flat = |edges| FaceSpec {
+            loops: vec![edges],
+            surface: SurfSpec::Plane,
+            probe: None,
+        };
+        let wall = |bot: EdgeSpec, top: EdgeSpec, w_y, normal: Vec3| {
+            let ends = |e: &EdgeSpec| {
+                if let EdgeSpec::Chain { ctrl, .. } = e {
+                    (ctrl[0], ctrl[ctrl.len() - 1])
+                } else {
+                    unreachable!()
+                }
+            };
+            let (p0, p1) = ends(&bot);
+            let (q0, q1) = ends(&top);
+            let l1 = EdgeSpec::Line { a: p1, b: q1 };
+            let l2 = EdgeSpec::Line { a: q0, b: p0 };
+            FaceSpec {
+                loops: vec![vec![bot.clone(), l1, top.reversed(), l2]],
+                surface: SurfSpec::Ruled { a: bot, b: top },
+                probe: Some((Vec3::new(5., w_y, 1.5), normal)),
+            }
+        };
+        vec![
+            flat(vec![a0.clone(), b0.reversed()]),
+            flat(vec![b1.clone(), a1.reversed()]),
+            wall(a0.reversed(), a1.reversed(), 2., Vec3::Y),
+            wall(b0, b1, 1.875, -Vec3::Y),
+        ]
+    }
+    #[test]
+    fn sewing_does_not_alias_distinct_quartics_that_share_endpoints_and_mean() {
+        // The nonintersecting arcs meet only at the ends. With p=t(1-t),
+        // y_upper(x_lower(t)) - y_lower(t) = p*(4.4 - 20.72*p + 20.48*p*p) > 0.
+        // Integrating against x_lower'(t)=18-48*p gives a section of 40/21 mm².
+        for build in [sew, sew_touching] {
+            let solid = build(&lens()).unwrap();
+            assert_eq!(solid.face_count(), 4);
+            assert!(solid.validity().is_empty(), "{:?}", solid.validity());
+            let volume = measure(&solid).unwrap().volume;
+            assert!((volume - 40.0 / 7.0).abs() < 0.01, "{volume}");
+        }
+    }
+}
+
+/// Regression tests moved from sweep_clockwise_tangent.rs.
+mod sweep_clockwise_tangent {
+    // Physically identical clockwise arc encodings must select the same exact CAD sweep.
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{PathSeg, measure, sweep, sweep_sheet};
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    fn run(axis: Vec3, angle: f64) -> [PathSeg; 3] {
+        let from = Vec3::new(0.0, 10.0, 0.0);
+        let to = Vec3::new(20.0, 30.0, 0.0);
+        [
+            PathSeg::Line {
+                a: Vec3::ZERO,
+                b: from,
+            },
+            PathSeg::Arc {
+                a: from,
+                center: Vec3::new(20.0, 10.0, 0.0),
+                axis,
+                angle,
+            },
+            PathSeg::Line {
+                a: to,
+                b: Vec3::new(30.0, 30.0, 0.0),
+            },
+        ]
+    }
+
+    #[test]
+    fn line_arc_line_sweeps_do_not_depend_on_arc_sign_encoding() {
+        let outer = Loop2::circle(Vec2::ZERO, 1.0);
+        let region = Region2 {
+            outer,
+            holes: vec![],
+        };
+        let signed = run(Vec3::Z, -FRAC_PI_2);
+        let reversed_axis = run(-Vec3::Z, FRAC_PI_2);
+        let exact = sweep(&Plane::XZ, &region, &reversed_axis).unwrap();
+        let same = sweep(&Plane::XZ, &region, &signed).unwrap();
+        assert_eq!(
+            same.face_count(),
+            exact.face_count(),
+            "clockwise sweep should use the same exact segment construction"
+        );
+        let bounds = same.outline_bounds();
+        let reference = exact.outline_bounds();
+        assert!(bounds.min.dist(reference.min) < 1e-9 && bounds.max.dist(reference.max) < 1e-9);
+        assert!((bounds.min.x + 1.0).abs() < 1e-9 && (bounds.max.y - 31.0).abs() < 1e-9);
+        let volume = measure(&same).unwrap().volume;
+        let expected = PI * (20.0 + 20.0 * FRAC_PI_2);
+        assert!(
+            (volume - expected).abs() < expected * 1e-3,
+            "{volume} vs {expected}"
+        );
+        let reference_volume = measure(&exact).unwrap().volume;
+        assert!(
+            (volume - reference_volume).abs() < 1e-5,
+            "arc sign must not affect volume"
+        );
+    }
+
+    #[test]
+    fn clockwise_arc_does_not_replace_sheet_segments_with_a_fitted_wall() {
+        let c = [Loop2::circle(Vec2::ZERO, 1.0).segs];
+        let positive = sweep_sheet(&Plane::XZ, &c, &run(-Vec3::Z, FRAC_PI_2)).unwrap();
+        let negative = sweep_sheet(&Plane::XZ, &c, &run(Vec3::Z, -FRAC_PI_2)).unwrap();
+        assert!(positive.is_surface() && negative.is_surface());
+        assert_eq!(negative.face_count(), positive.face_count());
+        let a = positive.outline_bounds();
+        let b = negative.outline_bounds();
+        assert!(a.min.dist(b.min) < 1e-9 && a.max.dist(b.max) < 1e-9);
+    }
+}
