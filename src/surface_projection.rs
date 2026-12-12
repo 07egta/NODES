@@ -60,6 +60,40 @@ struct Seed {
     distance: f64,
 }
 
+// The full and one-axis steps share exactly the same bounded line search.
+// Clamping at a cell boundary can map several trial lengths to one UV.
+fn line_search(
+    surface: &NurbsSurface,
+    start: Seed,
+    seed: &mut Seed,
+    target: Point3,
+    delta: [f64; 2],
+) -> R<()> {
+    if !delta.iter().all(|x| x.is_finite()) {
+        return Ok(());
+    }
+    let scale = 1_f64.max(delta[0].abs()).max(delta[1].abs());
+    let mut previous = start.uv;
+    for i in 0..6 {
+        let factor = 0.5_f64.powi(i);
+        let uv = [
+            (start.uv[0] + delta[0] / scale * factor).clamp(0., 1.),
+            (start.uv[1] + delta[1] / scale * factor).clamp(0., 1.),
+        ];
+        if uv == start.uv || uv == previous {
+            continue;
+        }
+        previous = uv;
+        let sample = start.cell.sample(surface, uv)?;
+        if sample.point == target || better(sample.point, seed.sample.point, target) {
+            seed.uv = uv;
+            seed.sample = sample;
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn improve(
     surface: &NurbsSurface,
     mut seed: Seed,
@@ -69,73 +103,90 @@ fn improve(
     let mut radius = 0.25_f64;
     for _ in 0..MAX_ITERATIONS {
         check_cancel(stop)?;
+        if seed.sample.point == target {
+            break;
+        }
         let start = seed;
         let residual = sub(start.sample.point, target);
         let lu = length(start.sample.du);
         let lv = length(start.sample.dv);
-        // Normalize the Jacobian columns before solving the two-variable
-        // Gauss-Newton step. Singular or ill-conditioned cases use a pattern search.
-        if lu > 0. && lv > 0. && lu.is_finite() && lv.is_finite() {
-            let a = start.sample.du.map(|x| x / lu);
-            let b = start.sample.dv.map(|x| x / lv);
+        // A rank-deficient chart can still have a usable tangent along one
+        // axis. Solve that one-dimensional least-squares problem before
+        // falling back to the parameter-space pattern search.
+        let normalized = |tangent: Point3, len: f64| {
+            (len > 0. && len.is_finite()).then(|| tangent.map(|x| x / len))
+        };
+        let a = normalized(start.sample.du, lu);
+        let b = normalized(start.sample.dv, lv);
+        let x = a.map_or(0., |a| -dot(a, residual));
+        let y = b.map_or(0., |b| -dot(b, residual));
+        let axis_delta = [x / lu, y / lv];
+        let mut try_axes = true;
+        let mut attempted = None;
+        if let (Some(a), Some(b)) = (a, b) {
             let correlation = dot(a, b);
             let det = (-correlation).mul_add(correlation, 1.);
             if det > 1e-12 {
-                let x = -dot(a, residual);
-                let y = -dot(b, residual);
                 let delta = [
                     (-correlation).mul_add(y, x) / det / lu,
                     (-correlation).mul_add(x, y) / det / lv,
                 ];
-                // A blocked outward step at an active edge must not set the
-                // scale of the step along that edge, especially for distant
-                // targets and cells whose tangent lengths differ greatly.
+                // Remove an outward component before scaling the step.
                 let outward = |t, d| (t == 0. && d < 0.) || (t == 1. && d > 0.);
-                let delta = match (
-                    outward(start.uv[0], delta[0]),
-                    outward(start.uv[1], delta[1]),
-                ) {
+                let blocked_u = outward(start.uv[0], delta[0]);
+                let blocked_v = outward(start.uv[1], delta[1]);
+                let delta = match (blocked_u, blocked_v) {
                     (true, true) => [0., 0.],
-                    (true, false) => [0., y / lv],
-                    (false, true) => [x / lu, 0.],
+                    (true, false) => [0., axis_delta[1]],
+                    (false, true) => [axis_delta[0], 0.],
                     (false, false) => delta,
                 };
-                if delta.iter().all(|x| x.is_finite()) {
-                    let scale = 1_f64.max(delta[0].abs()).max(delta[1].abs());
-                    for i in 0..6 {
-                        let factor = 0.5_f64.powi(i);
-                        let uv = std::array::from_fn(|j| {
-                            (start.uv[j] + delta[j] / scale * factor).clamp(0., 1.)
-                        });
-                        if uv == start.uv {
-                            continue;
-                        }
-                        let sample = start.cell.sample(surface, uv)?;
-                        if better(sample.point, seed.sample.point, target) {
-                            seed.uv = uv;
-                            seed.sample = sample;
-                            break;
-                        }
-                    }
+                try_axes = blocked_u || blocked_v || !delta.iter().all(|x| x.is_finite());
+                attempted = Some(delta);
+                line_search(surface, start, &mut seed, target, delta)?;
+            }
+        }
+        // At a constrained corner, a blocked two-axis step does not imply
+        // that both one-axis steps are blocked. Test each remaining direction
+        // from the same start and retain the better feasible candidate.
+        if try_axes && seed.uv == start.uv {
+            for delta in [[axis_delta[0], 0.], [0., axis_delta[1]]] {
+                if seed.sample.point == target {
+                    break;
+                }
+                if Some(delta) != attempted {
+                    line_search(surface, start, &mut seed, target, delta)?;
                 }
             }
         }
-        // Probe axial and diagonal neighbors when Newton stalls, and handle
-        // constrained minima on boundaries, corners and singular parameterizations.
+        // Keep axial and diagonal probes for rank-zero charts, saddles and
+        // curved regions where the linearized step cannot reduce distance.
         if seed.uv == start.uv {
-            for du in [-radius, 0., radius] {
+            let mut previous_u = None;
+            'pattern: for du in [-radius, 0., radius] {
+                let u = (start.uv[0] + du).clamp(0., 1.);
+                if previous_u == Some(u) {
+                    continue;
+                }
+                previous_u = Some(u);
+                let mut previous_v = None;
                 for dv in [-radius, 0., radius] {
-                    let uv = [
-                        (start.uv[0] + du).clamp(0., 1.),
-                        (start.uv[1] + dv).clamp(0., 1.),
-                    ];
+                    let v = (start.uv[1] + dv).clamp(0., 1.);
+                    if previous_v == Some(v) {
+                        continue;
+                    }
+                    previous_v = Some(v);
+                    let uv = [u, v];
                     if uv == start.uv {
                         continue;
                     }
                     let sample = start.cell.sample(surface, uv)?;
-                    if better(sample.point, seed.sample.point, target) {
+                    if sample.point == target || better(sample.point, seed.sample.point, target) {
                         seed.uv = uv;
                         seed.sample = sample;
+                        if sample.point == target {
+                            break 'pattern;
+                        }
                     }
                 }
             }
@@ -189,8 +240,15 @@ fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool
     let mut best = *seeds.first().ok_or("NURBS の探索区間がありません。")?;
     for seed in seeds.into_iter().take(MAX_STARTS) {
         check_cancel(stop)?;
+        // An exact hit cannot be improved by another knot-cell start.
+        // Keep the first representative for a non-unique UV.
+        if best.sample.point == target {
+            break;
+        }
         let candidate = improve(surface, seed, target, stop)?;
-        if better(candidate.sample.point, best.sample.point, target) {
+        if candidate.sample.point == target
+            || better(candidate.sample.point, best.sample.point, target)
+        {
             best = candidate;
         }
     }
@@ -247,6 +305,221 @@ mod tests {
             length(sub(actual, expected)) <= tolerance,
             "{actual:?} != {expected:?}"
         );
+    }
+
+    fn rank_one_patch() -> NurbsSurface {
+        // S(u,v)=(0,1e9*v,0): the U tangent is identically zero.
+        NurbsSurface::bilinear([0.; 3], [0., 1e9, 0.], [0.; 3], [0., 1e9, 0.]).unwrap()
+    }
+
+    fn collapsed_patch() -> NurbsSurface {
+        // S(u,v)=(u*v,v,0): the entire v=0 edge collapses to one point.
+        NurbsSurface::bilinear([0.; 3], [0., 1., 0.], [0.; 3], [1., 1., 0.]).unwrap()
+    }
+
+    fn curved_patch() -> NurbsSurface {
+        // Polynomial S(u,v)=(u,v,100*u^2), not sampled geometry.
+        NurbsSurface::new(
+            3,
+            2,
+            2,
+            1,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 1., 1.],
+            vec![
+                [0., 0., 0.],
+                [0., 1., 0.],
+                [0.5, 0., 0.],
+                [0.5, 1., 0.],
+                [1., 0., 100.],
+                [1., 1., 100.],
+            ],
+            vec![1.; 6],
+        )
+        .unwrap()
+    }
+
+    fn closed_cylinder_patch() -> NurbsSurface {
+        // Four exact rational quadrants with a geometrically closed U seam.
+        // This is a clamped NURBS, not a new periodic knot representation.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (x, y, weight) in [
+            (2., 0., 1.),
+            (2., 2., w),
+            (0., 2., 1.),
+            (-2., 2., w),
+            (-2., 0., 1.),
+            (-2., -2., w),
+            (0., -2., 1.),
+            (2., -2., w),
+            (2., 0., 1.),
+        ] {
+            for z in [0., 1.] {
+                points.push([x, y, z]);
+                weights.push(weight);
+            }
+        }
+        NurbsSurface::new(
+            9,
+            2,
+            2,
+            1,
+            vec![0., 0., 0., 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1., 1., 1.],
+            vec![0., 0., 1., 1.],
+            points,
+            weights,
+        )
+        .unwrap()
+    }
+
+    fn check_closest(surface: &Surface, query: Point3, expected: Point3, tolerance: f64) {
+        let p = surface.closest_point_cancellable(query, &|| false).unwrap();
+        near(p, expected, tolerance);
+        let uv = surface
+            .closest_nurbs_uv_cancellable(query, &|| false)
+            .unwrap()
+            .unwrap();
+        assert!(uv.iter().all(|x| (0.0..=1.0).contains(x)));
+        near(
+            surface.evaluate(uv[0], uv[1]).unwrap().point,
+            expected,
+            tolerance,
+        );
+        let distance_error = (length(sub(p, query)) - length(sub(expected, query))).abs();
+        assert!(
+            distance_error <= tolerance,
+            "distance error {distance_error}"
+        );
+    }
+
+    #[test]
+    fn rank_one_tangents_preserve_world_space_accuracy() {
+        let surface = Surface::nurbs(rank_one_patch());
+        let y = 371_234_567.890_123_4;
+        check_closest(&surface, [0., y, 3.], [0., y, 0.], 1e-5);
+        let collinear = Surface::nurbs(
+            NurbsSurface::bilinear([0.; 3], [10., 0., 0.], [10., 0., 0.], [20., 0., 0.]).unwrap(),
+        );
+        check_closest(
+            &collinear,
+            [7.123_456_789, 4., 0.],
+            [7.123_456_789, 0., 0.],
+            1e-8,
+        );
+    }
+
+    #[test]
+    fn collapsed_edge_and_skew_corner_remain_feasible() {
+        let surface = Surface::nurbs(collapsed_patch());
+        check_closest(
+            &surface,
+            [0.000_012_34, 0.000_037, 1.],
+            [0.000_012_34, 0.000_037, 0.],
+            1e-8,
+        );
+        check_closest(&surface, [0., -2., 1.], [0.; 3], 1e-8);
+        let skew = Surface::nurbs(
+            NurbsSurface::bilinear([0.; 3], [-2., 0.1, 0.], [1., 0., 0.], [-1., 0.1, 0.]).unwrap(),
+        );
+        // The unconstrained UV is outside both axes at the origin;
+        // the feasible solution moves along the v=0 edge.
+        check_closest(&skew, [0.71, -0.1, 1.], [0.71, 0., 0.], 1e-7);
+    }
+
+    #[test]
+    fn rational_closed_seam_and_rim_keep_the_nearest_point() {
+        let surface = Surface::nurbs(closed_cylinder_patch());
+        for angle in [-1e-5_f64, 1e-5] {
+            let (s, c) = angle.sin_cos();
+            for (height, expected_height) in [(0.37, 0.37), (3., 1.)] {
+                check_closest(
+                    &surface,
+                    [3. * c, 3. * s, height],
+                    [2. * c, 2. * s, expected_height],
+                    2e-7,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn high_curvature_projection_matches_independent_normal_oracle() {
+        let surface = Surface::nurbs(curved_patch());
+        let u = 0.0137;
+        let v = 0.37;
+        let expected = [u, v, 100. * u * u];
+        check_closest(&surface, expected, expected, 1e-7);
+        // The outward normal of the convex epigraph points along
+        // (200*u,0,-1); a positive offset has a unique closest point.
+        let query = [u + 0.1 * 200. * u, v, expected[2] - 0.1];
+        check_closest(&surface, query, expected, 2e-7);
+    }
+
+    #[test]
+    #[ignore = "informational before/after native projection benchmark"]
+    fn projection_convergence_timings() {
+        let angle = 1e-5_f64;
+        let (s, c) = angle.sin_cos();
+        let y = 371_234_567.890_123_4;
+        let u = 0.0137;
+        let v = 0.37;
+        let z = 100. * u * u;
+        let cases = [
+            (
+                "rank_one",
+                rank_one_patch(),
+                [0., y, 3.],
+                [0., y, 0.],
+                1_usize,
+            ),
+            (
+                "collapsed_edge",
+                collapsed_patch(),
+                [0.000_012_34, 0.000_037, 1.],
+                [0.000_012_34, 0.000_037, 0.],
+                1,
+            ),
+            (
+                "closed_seam_rim",
+                closed_cylinder_patch(),
+                [3. * c, 3. * s, 3.],
+                [2. * c, 2. * s, 1.],
+                4,
+            ),
+            (
+                "high_curvature",
+                curved_patch(),
+                [u + 0.1 * 200. * u, v, z - 0.1],
+                [u, v, z],
+                1,
+            ),
+        ];
+        for (name, surface, query, expected, cells) in cases {
+            let checks = std::cell::Cell::new(0_usize);
+            let hit = project_nurbs(&surface, query, &|| {
+                checks.set(checks.get() + 1);
+                false
+            })
+            .unwrap();
+            let point_error = length(sub(hit.sample.point, expected));
+            let distance_error =
+                (length(sub(hit.sample.point, query)) - length(sub(expected, query))).abs();
+            // Off-surface queries, <=4 cells: no exact-hit exit or start cap.
+            // Each cell contributes three starts. The remaining stop checks
+            // are exactly the outer improve-loop iterations.
+            let iterations = checks.get() - 4 * cells;
+            let loops = 32_u32;
+            let start = std::time::Instant::now();
+            for _ in 0..loops {
+                std::hint::black_box(project_nurbs(&surface, query, &|| false).unwrap());
+            }
+            let micros = start.elapsed().as_secs_f64() * 1e6 / f64::from(loops);
+            println!(
+                "{name}: point_error={point_error:e}, distance_error={distance_error:e}, iterations={iterations}, us/query={micros:.3}"
+            );
+        }
     }
 
     #[test]

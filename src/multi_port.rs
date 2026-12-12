@@ -13,6 +13,7 @@ use std::io::{self, Write};
 
 pub mod graph;
 mod legacy_copy;
+pub mod preview;
 pub mod session;
 
 pub type PortId = u32;

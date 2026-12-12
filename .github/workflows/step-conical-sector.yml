@@ -1,0 +1,64 @@
+name: STEP conical sector
+
+on:
+  pull_request:
+    paths:
+      - 'tests/step_foreign_conical_sector_contract.rs'
+      - 'tests/fixtures/step/foreign-quarter-frustum-cm.step'
+      - 'tests/fixtures/step/foreign-quarter-cone-sheet-cm.step'
+      - 'scripts/verify_step_conical_sector.py'
+      - '.github/workflows/step-conical-sector.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: step-conical-sector-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exact-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_TERM_COLOR: always
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Confirm exact PR head
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          echo "Tested SHA: $EXPECTED_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - name: Check formatting and targeted native round trip
+        run: |
+          rustfmt --edition 2024 --check tests/step_foreign_conical_sector_contract.rs
+          export NODES_STEP_CONE_EXCHANGE_OUTPUT_DIR="$RUNNER_TEMP/step-conical-sector"
+          cargo test --locked --test step_foreign_conical_sector_contract -- --nocapture --test-threads=1
+      - name: Independent OCCT read of fixtures and NODES exports
+        run: |
+          python3 -m venv "$RUNNER_TEMP/step-occt"
+          "$RUNNER_TEMP/step-occt/bin/python" -m pip install 'cadquery==2.8.0' 'cadquery-ocp==7.9.3.1.1'
+          "$RUNNER_TEMP/step-occt/bin/python" scripts/verify_step_conical_sector.py --export-dir "$RUNNER_TEMP/step-conical-sector"
+      - name: Upload STEP evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: step-conical-sector-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/step-conical-sector
+          if-no-files-found: warn
+          retention-days: 14

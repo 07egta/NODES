@@ -1,5 +1,7 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
+pub mod port_eval;
+
 use crate::data_tree as dt;
 use crate::model::*;
 use std::borrow::Cow;
@@ -64,8 +66,10 @@ impl Key {
         extra: &crate::cluster::CacheExtra,
         remote: Option<NodeId>,
     ) -> bool {
+        // Reject cheap key mismatches before walking a potentially large fixed tree.
+        // Ordinary connected values are identified by source ID and revision below,
+        // not by a hash (or a traversal) of their payload.
         self.kind == node.kind
-            && self.baked == node.baked
             && &self.extra == extra
             && self.remote == Key::remote_of(remote, revisions)
             && self.params.iter().map(|(key, bits)| (key, *bits)).eq(node
@@ -80,6 +84,7 @@ impl Key {
                     .inputs
                     .iter()
                     .map(|(key, id)| (key, *id, revisions.get(id).copied().unwrap_or(0))))
+            && same_baked(&self.baked, &node.baked)
     }
 
     fn remote_of(
@@ -114,6 +119,42 @@ impl Key {
         }
     }
 }
+
+// Fixed values are serialized JSON, unlike ordinary connected Tree values.
+// Number's derived equality considers the two floating-point zeros equal.
+// Never authorize a cache hit on a digest, approximate equality or a signed-zero
+// mismatch. Retain the existing distinction between integer and float JSON.
+fn same_baked(a: &Option<Baked>, b: &Option<Baked>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.inputs == b.inputs && same_baked_json(&a.data, &b.data),
+        _ => false,
+    }
+}
+
+fn same_baked_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value as Json;
+    match (a, b) {
+        (Json::Number(a), Json::Number(b)) => {
+            a == b && (!a.is_f64() || a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits))
+        }
+        (Json::Array(a), Json::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_baked_json(a, b))
+        }
+        (Json::Object(a), Json::Object(b)) => {
+            // The locked serde_json uses ordered maps. Even if a future
+            // feature changes iteration order, a mismatch is a safe miss.
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|((ka, va), (kb, vb))| ka == kb && same_baked_json(va, vb))
+        }
+        _ => a == b,
+    }
+}
+
+#[cfg(test)]
+mod cache_key_regressions;
 
 // Reuse a dependency revision only when equality is exact. Derived PartialEq
 // treats +0.0 and -0.0 as equal; downstream numeric operations can distinguish
@@ -556,16 +597,25 @@ impl Evaluator {
                     (Some((r, rev, weight)), _) => (r, rev, true, weight),
                     (None, Some(r)) => {
                         let weight = r.as_ref().map(Tree::weight).unwrap_or(0);
-                        // A changed input does not necessarily change the output (e.g.
-                        // multiplication by zero). Keep the old dependency revision
-                        // when the complete successful result is exactly unchanged.
-                        // Errors, evicted entries and new geometry remain conservative.
+                        // Keep the old dependency revision when the complete
+                        // observable result is exactly unchanged. In particular,
+                        // an unchanged deterministic error must not force every
+                        // blocked descendant to resolve its inputs again.
+                        // Changed errors, evicted entries and new geometry remain
+                        // conservative. Timeout results are never cacheable.
                         let unchanged = self.cache.get(&id).and_then(|old| {
                             if old.weight != weight {
                                 return None;
                             }
                             match (&old.result, &r) {
                                 (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
+                                (Err(a), Err(b))
+                                    if a == b
+                                        && !b
+                                            .contains(crate::optimization_nodes::TIMEOUT_ERROR) =>
+                                {
+                                    Some(old.revision)
+                                }
                                 _ => None,
                             }
                         });
@@ -799,6 +849,14 @@ pub(crate) fn evaluate_node(
         cancelled(cancel)?;
         return Ok(Tree::default());
     }
+    if node.kind == NodeKind::SetDispatch
+        && inputs.iter().take(2).all(|tree| tree.branches.is_empty())
+    {
+        // Neither data input has a branch. The legacy side setting is not
+        // a data source and must not synthesize an empty root in either lane.
+        cancelled(cancel)?;
+        return Ok(Tree::default());
+    }
     if crate::optimization_nodes::is_kind(node.kind) {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
@@ -989,7 +1047,7 @@ pub(crate) fn evaluate_node(
                 return Ok(Vec::new());
             }
             let values = if node.kind == NodeKind::Merge {
-                vec![Value::Mesh(Arc::new(merge_meshes(lists[0], cancel)?))]
+                vec![Value::Mesh(merge_meshes(lists[0], cancel)?)]
             } else if node.kind == NodeKind::Loft {
                 let cap = lists
                     .get(1)
@@ -1202,11 +1260,11 @@ fn preflight_run(
             (shape(args)?.weight().saturating_mul(count), count)
         }
         NodeKind::Series | NodeKind::Range => {
-            let count = num(args, 2)? as usize;
+            let count = generation_count(num(args, 2)?, MAX_ITEMS)?;
             (count, count)
         }
         NodeKind::GhRange => {
-            let count = (num(args, 2)? as usize).saturating_add(1);
+            let count = generation_count(num(args, 2)?, MAX_ITEMS - 1)? + 1;
             (count, count)
         }
         NodeKind::ConstructDomain => (2, 2),
@@ -1215,7 +1273,7 @@ fn preflight_run(
             (count, count)
         }
         NodeKind::Random | NodeKind::Populate => {
-            let count = num(args, 0)? as usize;
+            let count = generation_count(num(args, 0)?, MAX_ITEMS)?;
             (count, count)
         }
         NodeKind::NoiseDeform
@@ -1267,6 +1325,22 @@ pub(crate) fn cancelled(stop: &dyn Fn() -> bool) -> Result<(), String> {
         Ok(())
     }
 }
+/// Check generator cardinality before casting or allocating.
+pub(crate) fn generation_count(value: f64, max: usize) -> Result<usize, String> {
+    if !value.is_finite() || value < 0. || value > max as f64 || value.fract() != 0. {
+        return Err("生成個数が範囲外です。".into());
+    }
+    Ok(value as usize)
+}
+
+/// Reserve exactly once and surface capacity/allocation failures as node errors.
+pub(crate) fn generation_buffer<T>(count: usize) -> Result<Vec<T>, String> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| "生成データのメモリを確保できません。".to_owned())?;
+    Ok(out)
+}
+
 pub(crate) fn num(a: &[&Value], i: usize) -> Result<f64, String> {
     a.get(i).ok_or("数値の入力がありません。")?.number()
 }
@@ -1406,31 +1480,43 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         Range => {
             let start = num(a, 0)?;
             let end = num(a, 1)?;
-            let count = num(a, 2)? as usize;
-            if count == 0 {
-                return Ok(Vec::new());
-            }
-            if count == 1 {
-                return Ok(vec![Value::Number(start)]);
-            }
+            let count = generation_count(num(a, 2)?, MAX_ITEMS)?;
+            let mut out = generation_buffer(count)?;
             let span = end - start;
-            Ok((0..count)
-                .map(|i| {
-                    if i + 1 == count {
-                        Value::Number(end)
-                    } else {
-                        Value::Number(start + span * i as f64 / (count - 1) as f64)
-                    }
-                })
-                .collect())
+            for i in 0..count {
+                if i % 256 == 0 {
+                    cancelled(cancel)?;
+                }
+                let value = if count == 1 {
+                    start
+                } else if i + 1 == count {
+                    end
+                } else {
+                    start + span * i as f64 / (count - 1) as f64
+                };
+                if !value.is_finite() {
+                    return Err("計算結果が有限の数値ではありません。".into());
+                }
+                out.push(Value::Number(value));
+            }
+            Ok(out)
         }
         Series => {
             let start = num(a, 0)?;
             let step = num(a, 1)?;
-            let count = num(a, 2)? as usize;
-            Ok((0..count)
-                .map(|i| Value::Number(start + step * i as f64))
-                .collect())
+            let count = generation_count(num(a, 2)?, MAX_ITEMS)?;
+            let mut out = generation_buffer(count)?;
+            for i in 0..count {
+                if i % 256 == 0 {
+                    cancelled(cancel)?;
+                }
+                let value = start + step * i as f64;
+                if !value.is_finite() {
+                    return Err("計算結果が有限の数値ではありません。".into());
+                }
+                out.push(Value::Number(value));
+            }
+            Ok(out)
         }
         Point => Ok(vec![Value::Point([num(a, 0)?, num(a, 1)?, num(a, 2)?])]),
         Circle => {
@@ -1584,8 +1670,14 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             )?])
         }
         Rotate => {
-            let rad = num(a, 1)?.to_radians();
+            let angle = num(a, 1)?;
+            let rad = angle.to_radians();
             let axis = num(a, 2)? as usize;
+            // Whole turns are the identity. A residual sine at 360 degrees
+            // can otherwise push valid boundary coordinates beyond 1e9.
+            if angle % 360. == 0. {
+                return Ok(vec![map_affine_shape(shape(a)?, |p| p, cancel)?]);
+            }
             Ok(vec![map_affine_shape(
                 shape(a)?,
                 axis_rotation(rad, axis),
@@ -1609,19 +1701,11 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             )?])
         }
         Mirror => mirror(shape(a)?, num(a, 1)? as usize, num(a, 2)? != 0., cancel),
-        Twist => {
-            let value = shape(a)?;
-            let (lo, hi) = z_bounds(value)?;
-            if hi - lo < 1e-9 {
-                return Err("ねじりには高さのある形状が必要です。先に押し出してください。".into());
-            }
-            let angle = num(a, 1)?.to_radians();
-            Ok(vec![map_shape(
-                value,
-                |p| rotate(p, angle * (p[2] - lo) / (hi - lo), 2),
-                cancel,
-            )?])
-        }
+        Twist => Ok(vec![crate::nodes_shape::deformation::legacy_twist(
+            shape(a)?,
+            num(a, 1)?.to_radians(),
+            cancel,
+        )?]),
         Wave => {
             let amp = num(a, 1)?;
             let wavelength = num(a, 2)?;
@@ -1932,22 +2016,6 @@ fn rotate_with_trig(p: [f64; 3], s: f64, c: f64, axis: usize) -> [f64; 3] {
         _ => [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]],
     }
 }
-fn z_bounds(v: &Value) -> Result<(f64, f64), String> {
-    let points: &[[f64; 3]] = match v {
-        Value::Point(p) => std::slice::from_ref(p),
-        Value::Curve(c) => &c.points,
-        Value::Mesh(m) => &m.vertices,
-        _ => return Err("形状を接続してください。".into()),
-    };
-    if points.is_empty() {
-        return Err("形状に頂点がありません。".into());
-    }
-    Ok(points
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
-            (a.min(p[2]), b.max(p[2]))
-        }))
-}
 pub(crate) fn checked_size(vertices: usize, triangles: usize) -> Result<(), String> {
     if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
         Err("形状が大きすぎます。分割数を減らしてください。".into())
@@ -1964,24 +2032,42 @@ fn cylinder(
     if segments < 3 {
         return Err("周の分割は 3 以上にしてください。".into());
     }
-    checked_size(
-        segments.saturating_mul(2).saturating_add(2),
-        segments.saturating_mul(4),
-    )?;
-    let mut m = Mesh::default();
-    for z in [0., height] {
-        cancelled(cancel)?;
-        for j in 0..segments {
-            let angle = TAU * j as f64 / segments as f64;
-            m.vertices
-                .push([radius * angle.cos(), radius * angle.sin(), z]);
+    if !radius.is_finite() || !height.is_finite() || radius <= 0. || height <= 0. {
+        return Err("半径と高さには正の有限値が必要です。".into());
+    }
+    let vertex_count = segments.saturating_mul(2).saturating_add(2);
+    let triangle_count = segments.saturating_mul(4);
+    checked_size(vertex_count, triangle_count)?;
+    cancelled(cancel)?;
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertex_count),
+        triangles: Vec::with_capacity(triangle_count),
+    };
+    // The two rings have identical XY positions. Reuse the first ring
+    // without changing the legacy vertex or triangle order.
+    for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
         }
+        let angle = TAU * j as f64 / segments as f64;
+        m.vertices
+            .push([radius * angle.cos(), radius * angle.sin(), 0.]);
+    }
+    for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
+        }
+        let [x, y, _] = m.vertices[j];
+        m.vertices.push([x, y, height]);
     }
     let bottom = (segments * 2) as u32;
     m.vertices.push([0., 0., 0.]);
     let top = bottom + 1;
     m.vertices.push([0., 0., height]);
     for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
+        }
         let a = j as u32;
         let b = ((j + 1) % segments) as u32;
         let c = a + segments as u32;
@@ -2068,23 +2154,34 @@ fn plane(
     if divisions < 1 {
         return Err("分割数は 1 以上にしてください。".into());
     }
+    if !width.is_finite() || !depth.is_finite() || width <= 0. || depth <= 0. {
+        return Err("幅と奥行には正の有限値が必要です。".into());
+    }
     let side = divisions.saturating_add(1);
-    checked_size(
-        side.saturating_mul(side),
-        divisions.saturating_mul(divisions).saturating_mul(2),
-    )?;
-    let mut m = Mesh::default();
+    let vertex_count = side.saturating_mul(side);
+    let triangle_count = divisions.saturating_mul(divisions).saturating_mul(2);
+    checked_size(vertex_count, triangle_count)?;
+    cancelled(cancel)?;
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertex_count),
+        triangles: Vec::with_capacity(triangle_count),
+    };
+    // X is identical in every row. Keep the legacy arithmetic and order,
+    // reusing the first row rather than recomputing all X coordinates.
     for iy in 0..side {
         cancelled(cancel)?;
+        let y = -depth / 2. + depth * iy as f64 / divisions as f64;
         for ix in 0..side {
-            m.vertices.push([
-                -width / 2. + width * ix as f64 / divisions as f64,
-                -depth / 2. + depth * iy as f64 / divisions as f64,
-                0.,
-            ]);
+            let x = if iy == 0 {
+                -width / 2. + width * ix as f64 / divisions as f64
+            } else {
+                m.vertices[ix][0]
+            };
+            m.vertices.push([x, y, 0.]);
         }
     }
     for iy in 0..divisions {
+        cancelled(cancel)?;
         for ix in 0..divisions {
             let a = (iy * side + ix) as u32;
             let b = a + 1;
@@ -2490,26 +2587,46 @@ pub(crate) fn orient_outward(m: &mut Mesh) {
         }
     }
 }
-fn merge_meshes(values: &[Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
-    let mut m = Mesh::default();
+fn merge_meshes(values: &[Value], cancel: &dyn Fn() -> bool) -> Result<Arc<Mesh>, String> {
+    // A one-mesh branch is an identity operation. Keep the immutable payload
+    // shared with upstream and siblings; checked_tree still validates the result.
+    if let [Value::Mesh(part)] = values {
+        cancelled(cancel)?;
+        checked_size(part.vertices.len(), part.triangles.len())?;
+        return Ok(Arc::clone(part));
+    }
+
+    // Validate the combined size before allocating or copying any payload.
+    // With multiple meshes an independent result is necessary, but we can
+    // reserve its final capacity once rather than growing both vectors.
+    let (mut vertices, mut triangles) = (0usize, 0usize);
     for value in values {
         cancelled(cancel)?;
         let Value::Mesh(part) = value else {
             return Err("メッシュだけを接続してください。".into());
         };
-        checked_size(
-            m.vertices.len().saturating_add(part.vertices.len()),
-            m.triangles.len().saturating_add(part.triangles.len()),
-        )?;
+        vertices = vertices.saturating_add(part.vertices.len());
+        triangles = triangles.saturating_add(part.triangles.len());
+        checked_size(vertices, triangles)?;
+    }
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertices),
+        triangles: Vec::with_capacity(triangles),
+    };
+    for value in values {
+        cancelled(cancel)?;
+        let Value::Mesh(part) = value else {
+            return Err("メッシュだけを接続してください。".into());
+        };
         let offset = m.vertices.len() as u32;
-        m.vertices.extend(&part.vertices);
+        m.vertices.extend_from_slice(&part.vertices);
         m.triangles.extend(
             part.triangles
                 .iter()
                 .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
         );
     }
-    Ok(m)
+    Ok(Arc::new(m))
 }
 
 // Ear clipping supports concave profiles; a fan would incorrectly fill star-shaped cutouts.
@@ -2701,6 +2818,195 @@ mod tests {
             })
             .sum::<f64>();
         assert!(v > 0., "negative volume {v}");
+    }
+
+    // A deterministic non-degenerate triangle soup, with exact representable coordinates.
+    fn merge_fixture(face_count: usize) -> Arc<Mesh> {
+        let mut mesh = Mesh {
+            vertices: Vec::with_capacity(face_count * 3),
+            triangles: Vec::with_capacity(face_count),
+        };
+        for i in 0..face_count {
+            let x = 2. * i as f64;
+            let base = mesh.vertices.len() as u32;
+            mesh.vertices
+                .extend([[x, -0.0, 0.], [x + 1., 0., 0.], [x, 1., 0.]]);
+            mesh.triangles.push([base, base + 1, base + 2]);
+        }
+        Arc::new(mesh)
+    }
+
+    #[test]
+    fn mesh_merge_single_branch_shares_payload_and_preserves_upstream() {
+        let mut graph = Graph::default();
+        let source = add(&mut graph, NodeKind::Vase);
+        let merge = add(&mut graph, NodeKind::Merge);
+        let sibling = add(&mut graph, NodeKind::Merge);
+        graph.connect(source, merge, "geometry").unwrap();
+        graph.connect(source, sibling, "geometry").unwrap();
+        let input = merge_fixture(4096);
+        let input_tree = Tree::single(Value::Mesh(Arc::clone(&input)));
+        let outputs = BTreeMap::from([(source, Ok(input_tree))]);
+        let mut a = evaluate_node(graph.node(merge).unwrap(), &outputs, &|| false).unwrap();
+        let b = evaluate_node(graph.node(sibling).unwrap(), &outputs, &|| false).unwrap();
+        let path = vec![0];
+        let Value::Mesh(a_mesh) = &mut a.branches.get_mut(&path).unwrap()[0] else {
+            panic!("expected a mesh")
+        };
+        let Value::Mesh(b_mesh) = &b.branches[&path][0] else {
+            panic!("expected a mesh")
+        };
+        assert!(Arc::ptr_eq(a_mesh, &input));
+        assert!(Arc::ptr_eq(b_mesh, &input));
+        assert_eq!(a_mesh.vertices[0][1].to_bits(), (-0.0f64).to_bits());
+        // A downstream copy-on-write edit must not mutate either retained input.
+        Arc::make_mut(a_mesh).vertices[0][0] = 42.;
+        assert!(!Arc::ptr_eq(a_mesh, &input));
+        assert_eq!(input.vertices[0][0], 0.);
+        assert_eq!(b_mesh.vertices[0][0], 0.);
+    }
+
+    #[test]
+    fn mesh_merge_multiple_parts_offsets_indices_and_keeps_inputs() {
+        let a = merge_fixture(2);
+        let b = merge_fixture(3);
+        let result = merge_meshes(
+            &[Value::Mesh(Arc::clone(&a)), Value::Mesh(Arc::clone(&b))],
+            &|| false,
+        )
+        .unwrap();
+        assert!(!Arc::ptr_eq(&result, &a));
+        assert!(!Arc::ptr_eq(&result, &b));
+        assert_eq!(result.vertices.len(), 15);
+        assert_eq!(&result.vertices[..6], a.vertices.as_slice());
+        assert_eq!(&result.vertices[6..], b.vertices.as_slice());
+        assert_eq!(
+            result.triangles,
+            vec![[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11], [12, 13, 14]]
+        );
+        assert_eq!(b.triangles[0], [0, 1, 2]);
+        assert!(validate_mesh(&result, &|| false).is_ok());
+    }
+
+    #[test]
+    fn mesh_merge_keeps_type_size_validation_and_cancellation() {
+        let input = merge_fixture(1);
+        assert!(merge_meshes(&[Value::Mesh(Arc::clone(&input))], &|| true).is_err());
+        assert!(
+            merge_meshes(
+                &[Value::Mesh(Arc::clone(&input)), Value::Number(1.)],
+                &|| false
+            )
+            .is_err()
+        );
+        let large = Arc::new(Mesh {
+            vertices: vec![[0.; 3]; MAX_VERTICES / 2 + 1],
+            triangles: Vec::new(),
+        });
+        assert!(
+            merge_meshes(
+                &[Value::Mesh(Arc::clone(&large)), Value::Mesh(large)],
+                &|| false
+            )
+            .is_err()
+        );
+        let invalid = Arc::new(Mesh {
+            vertices: vec![[0.; 3]; 3],
+            triangles: vec![[0, 1, 9]],
+        });
+        let shared = merge_meshes(&[Value::Mesh(invalid)], &|| false).unwrap();
+        assert!(checked_tree(Tree::single(Value::Mesh(shared)), &|| false).is_err());
+        let empty = merge_meshes(&[], &|| false).unwrap();
+        assert!(empty.vertices.is_empty() && empty.triangles.is_empty());
+    }
+
+    /// Run explicitly with:
+    /// cargo test --locked --release --lib mesh_merge_payload_benchmark -- --ignored --nocapture
+    /// Compare the old copy loop with the production merge path, with all input
+    /// and output payloads live at the measurement point. Payload capacity is
+    /// reported separately from wall time; it is not whole-process RSS.
+    #[test]
+    #[ignore = "opt-in timing comparison; no machine-dependent timing assertions"]
+    fn mesh_merge_payload_benchmark() {
+        fn baseline(values: &[Value]) -> Arc<Mesh> {
+            let mut mesh = Mesh::default();
+            for value in values {
+                let Value::Mesh(part) = value else {
+                    panic!("mesh fixture")
+                };
+                checked_size(
+                    mesh.vertices.len().saturating_add(part.vertices.len()),
+                    mesh.triangles.len().saturating_add(part.triangles.len()),
+                )
+                .unwrap();
+                let offset = mesh.vertices.len() as u32;
+                mesh.vertices.extend(&part.vertices);
+                mesh.triangles.extend(
+                    part.triangles
+                        .iter()
+                        .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
+                );
+            }
+            Arc::new(mesh)
+        }
+        fn bytes(m: &Mesh) -> usize {
+            m.vertices.capacity() * std::mem::size_of::<[f64; 3]>()
+                + m.triangles.capacity() * std::mem::size_of::<[u32; 3]>()
+        }
+        fn sample<T>(mut f: impl FnMut() -> T) -> f64 {
+            for _ in 0..5 {
+                drop(std::hint::black_box(f()));
+            }
+            let mut times: Vec<f64> = (0..41)
+                .map(|_| {
+                    let start = Instant::now();
+                    let output = std::hint::black_box(f());
+                    let elapsed = start.elapsed().as_secs_f64() * 1000.;
+                    drop(output);
+                    elapsed
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            times[20]
+        }
+        for (parts, faces) in [(1, 1000), (1, 40000), (8, 5000)] {
+            let inputs: Vec<Value> = (0..parts)
+                .map(|_| Value::Mesh(merge_fixture(faces)))
+                .collect();
+            let old = baseline(&inputs);
+            let new = merge_meshes(&inputs, &|| false).unwrap();
+            assert_eq!(old.as_ref(), new.as_ref());
+            let input_bytes: usize = inputs
+                .iter()
+                .map(|v| match v {
+                    Value::Mesh(m) => bytes(m),
+                    _ => unreachable!(),
+                })
+                .sum();
+            let shared = inputs
+                .iter()
+                .any(|v| matches!(v, Value::Mesh(m) if Arc::ptr_eq(m, &new)));
+            let new_extra = if shared { 0 } else { bytes(&new) };
+            let old_live_payload = input_bytes + bytes(&old);
+            let new_live_payload = input_bytes + new_extra;
+            drop((old, new));
+            let old_ms = sample(|| baseline(std::hint::black_box(&inputs)));
+            let new_ms = sample(|| {
+                let inputs = std::hint::black_box(&inputs);
+                merge_meshes(inputs, &|| false).unwrap()
+            });
+            let old_checked_ms = sample(|| {
+                let merged = baseline(std::hint::black_box(&inputs));
+                checked_tree(Tree::single(Value::Mesh(merged)), &|| false).unwrap()
+            });
+            let new_checked_ms = sample(|| {
+                let merged = merge_meshes(std::hint::black_box(&inputs), &|| false).unwrap();
+                checked_tree(Tree::single(Value::Mesh(merged)), &|| false).unwrap()
+            });
+            println!(
+                "parts={parts} faces_per_part={faces} old_ms={old_ms:.6} new_ms={new_ms:.6} old_checked_ms={old_checked_ms:.6} new_checked_ms={new_checked_ms:.6} old_live_payload_bytes={old_live_payload} new_live_payload_bytes={new_live_payload}"
+            );
+        }
     }
 
     #[test]
@@ -2956,6 +3262,178 @@ mod tests {
         closed_positive(&m);
         assert_eq!(m.vertices.len(), 48 * 23 + 2);
     }
+    #[test]
+    fn legacy_mesh_generation_plane_order_normals_and_boundary() {
+        for divisions in [1usize, 7, 128, 499] {
+            let m = plane(12., 8., divisions, &|| false).unwrap();
+            validate_mesh(&m, &|| false).unwrap();
+            let side = divisions + 1;
+            assert_eq!(m.vertices.len(), side * side);
+            assert_eq!(m.triangles.len(), 2 * divisions * divisions);
+            for (i, p) in m.vertices.iter().enumerate() {
+                let ix = i % side;
+                let iy = i / side;
+                assert_eq!(
+                    *p,
+                    [
+                        -6. + 12. * ix as f64 / divisions as f64,
+                        -4. + 8. * iy as f64 / divisions as f64,
+                        0.,
+                    ]
+                );
+            }
+            let mut edges = BTreeMap::<(u32, u32), usize>::new();
+            let mut area = 0.;
+            for (i, pair) in m.triangles.as_chunks::<2>().0.iter().enumerate() {
+                let a = ((i / divisions) * side + i % divisions) as u32;
+                let b = a + 1;
+                let c = a + side as u32;
+                let d = c + 1;
+                assert_eq!(pair, &[[a, b, c], [b, d, c]]);
+                for &t in pair {
+                    let [a, b, c] = t.map(|j| m.vertices[j as usize]);
+                    let normal = cross(sub(b, a), sub(c, a));
+                    assert!(normal[2] > 0.);
+                    area += normal[2] / 2.;
+                    for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                        *edges.entry((u.min(v), u.max(v))).or_default() += 1;
+                    }
+                }
+            }
+            assert!((area - 96.).abs() < 1e-7);
+            assert_eq!(edges.values().filter(|&&n| n == 1).count(), 4 * divisions);
+            assert!(edges.values().all(|&n| n == 1 || n == 2));
+            assert_eq!(m.vertices.len() + m.triangles.len(), edges.len() + 1);
+        }
+    }
+
+    #[test]
+    fn legacy_mesh_generation_cylinder_order_caps_and_volume() {
+        for n in [3usize, 4, 17, 256, 4096] {
+            let m = cylinder(2., 3., n, &|| false).unwrap();
+            validate_mesh(&m, &|| false).unwrap();
+            closed_positive(&m);
+            assert_eq!(m.vertices.len(), 2 * n + 2);
+            assert_eq!(m.triangles.len(), 4 * n);
+            let bottom = (2 * n) as u32;
+            let top = bottom + 1;
+            assert_eq!(m.vertices[bottom as usize], [0., 0., 0.]);
+            assert_eq!(m.vertices[top as usize], [0., 0., 3.]);
+            let mut volume = 0.;
+            for j in 0..n {
+                let angle = TAU * j as f64 / n as f64;
+                assert_eq!(m.vertices[j], [2. * angle.cos(), 2. * angle.sin(), 0.]);
+                assert_eq!(m.vertices[n + j], [2. * angle.cos(), 2. * angle.sin(), 3.]);
+                let a = j as u32;
+                let b = ((j + 1) % n) as u32;
+                let c = a + n as u32;
+                let d = b + n as u32;
+                let faces = &m.triangles[4 * j..4 * j + 4];
+                assert_eq!(faces, &[[a, b, c], [b, d, c], [bottom, b, a], [top, c, d]]);
+                for (k, &t) in faces.iter().enumerate() {
+                    let [p, q, r] = t.map(|i| m.vertices[i as usize]);
+                    let normal = cross(sub(q, p), sub(r, p));
+                    match k {
+                        0 | 1 => assert!(dot(normal, [p[0], p[1], 0.]) > 0.),
+                        2 => assert!(normal[2] < 0.),
+                        3 => assert!(normal[2] > 0.),
+                        _ => unreachable!(),
+                    }
+                    volume += dot(p, cross(q, r)) / 6.;
+                }
+            }
+            let expected = n as f64 * 2. * 3. * (TAU / n as f64).sin();
+            assert!((volume - expected).abs() < expected * 1e-10);
+        }
+    }
+
+    #[test]
+    fn legacy_mesh_generation_box_has_outward_faces() {
+        let m = box_mesh(2., 3., 4.);
+        validate_mesh(&m, &|| false).unwrap();
+        closed_positive(&m);
+        assert_eq!(m.vertices.len(), 8);
+        assert_eq!(m.triangles.len(), 12);
+        let center = [0., 0., 2.];
+        for t in &m.triangles {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+            assert!(dot(cross(sub(b, a), sub(c, a)), sub(a, center)) > 0.);
+        }
+    }
+
+    #[test]
+    fn legacy_mesh_generation_invalid_counts_dimensions_and_face_phase_cancel() {
+        assert!(plane(1., 1., 0, &|| false).is_err());
+        assert!(plane(1., 1., usize::MAX, &|| false).is_err());
+        assert!(plane(1., 1., 500, &|| false).is_err());
+        assert!(plane(-1., 1., 1, &|| false).is_err());
+        assert!(plane(1., f64::NAN, 1, &|| false).is_err());
+        assert!(cylinder(1., 1., 2, &|| false).is_err());
+        assert!(cylinder(1., 1., usize::MAX, &|| false).is_err());
+        assert!(cylinder(0., 1., 3, &|| false).is_err());
+        assert!(cylinder(1., -1., 3, &|| false).is_err());
+        assert!(cylinder(f64::INFINITY, 1., 3, &|| false).is_err());
+        assert!(plane(1., 1., 4, &|| true).is_err());
+        assert!(cylinder(1., 1., 16, &|| true).is_err());
+
+        // Initial check + 17 vertex rows, followed by the first face row.
+        let calls = Cell::new(0);
+        assert!(
+            plane(12., 8., 16, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 19
+            })
+            .is_err()
+        );
+        assert_eq!(calls.get(), 19);
+
+        // Initial check + two polls in each 1024-vertex ring, then faces.
+        calls.set(0);
+        assert!(
+            cylinder(2., 3., 1024, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 6
+            })
+            .is_err()
+        );
+        assert_eq!(calls.get(), 6);
+    }
+
+    #[test]
+    #[ignore = "manual release timing; no machine-dependent assertion"]
+    fn legacy_mesh_generation_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for (label, size) in [("plane", 499), ("cylinder", 100_000)] {
+            let generate = || {
+                if label == "plane" {
+                    plane(100., 100., size, &|| false)
+                } else {
+                    cylinder(1000., 100., size, &|| false)
+                }
+                .unwrap()
+            };
+            let warm = generate();
+            validate_mesh(&warm, &|| false).unwrap();
+            let (vertices, triangles) = (warm.vertices.len(), warm.triangles.len());
+            drop(warm);
+            let mut times = Vec::with_capacity(7);
+            for _ in 0..7 {
+                let start = Instant::now();
+                let m = generate();
+                validate_mesh(&m, &|| false).unwrap();
+                times.push(start.elapsed());
+                black_box(m);
+            }
+            times.sort_unstable();
+            eprintln!(
+                "{label}: {vertices} vertices, {triangles} triangles, median {:?}",
+                times[3]
+            );
+        }
+    }
+
     #[test]
     fn concave_star_extrusion_has_expected_volume() {
         let mut g = Graph::default();
@@ -3313,5 +3791,33 @@ mod tests {
         assert!(ev.outputs[&d].is_err());
         assert!(ev.outputs[&a].is_err());
         assert!(ev.outputs[&b].is_ok());
+    }
+}
+
+#[cfg(test)]
+mod generation_regressions {
+    use super::*;
+
+    #[test]
+    fn series_and_range_at_graph_limit_and_invalid_counts() {
+        let start = Value::Number(2.5);
+        let step = Value::Number(-0.125);
+        let count = Value::Number(MAX_ITEMS as f64);
+        let args = [&start, &step, &count];
+        let series = run(NodeKind::Series, &args, &|| false).unwrap();
+        assert_eq!(series.len(), MAX_ITEMS);
+        for (i, value) in series.iter().enumerate() {
+            assert_eq!(*value, Value::Number(2.5 - 0.125 * i as f64));
+        }
+        let range = run(NodeKind::Range, &args, &|| false).unwrap();
+        assert_eq!(range.len(), MAX_ITEMS);
+        assert_eq!(range[0], start);
+        assert_eq!(range[MAX_ITEMS - 1], step);
+        for bad in [f64::MAX, -1., 1.5, f64::NAN, 1_000_000.] {
+            let count = Value::Number(bad);
+            assert!(run(NodeKind::Series, &[&start, &step, &count], &|| false).is_err());
+        }
+        assert!(run(NodeKind::Series, &args, &|| true).is_err());
+        assert!(generation_buffer::<Value>(usize::MAX).is_err());
     }
 }
