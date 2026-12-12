@@ -2629,6 +2629,9 @@ fn merge_meshes(values: &[Value], cancel: &dyn Fn() -> bool) -> Result<Arc<Mesh>
     Ok(Arc::new(m))
 }
 
+#[cfg(test)]
+mod merge_transfer_tests;
+
 // Ear clipping supports concave profiles; a fan would incorrectly fill star-shaped cutouts.
 fn triangulate_polygon(
     points: &[[f64; 3]],
