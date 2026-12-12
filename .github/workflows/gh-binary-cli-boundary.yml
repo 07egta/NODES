@@ -1,0 +1,56 @@
+name: GH binary CLI boundary
+
+on:
+  pull_request:
+    paths:
+      - 'tests/gh_binary_cli_boundary.rs'
+      - 'tests/fixtures/gh-binary-cli-boundary/**'
+      - '.github/workflows/gh-binary-cli-boundary.yml'
+
+permissions:
+  contents: read
+
+env:
+  TARGET_SHA: ${{ github.event.pull_request.head.sha }}
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  binary-boundary:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and fixture blobs
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          test "$(git hash-object tests/fixtures/gh-binary-cli-boundary/delaunay.gh)" = "03f02822068b5b15a3685d21e830d8795785f6ee"
+          test "$(git hash-object --no-filters tests/fixtures/gh-binary-cli-boundary/License.md)" = "f508e32eaf1d0482335462036d3bcf3af55f1118" || test "$(git rev-parse HEAD:tests/fixtures/gh-binary-cli-boundary/License.md)" = "f508e32eaf1d0482335462036d3bcf3af55f1118"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - name: Install Linux desktop build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Compile integration test
+        run: cargo check --locked --test gh_binary_cli_boundary
+      - name: Strict Clippy
+        run: cargo clippy --locked --test gh_binary_cli_boundary -- -D warnings
+      - name: Run CLI boundary tests
+        run: cargo test --locked --test gh_binary_cli_boundary

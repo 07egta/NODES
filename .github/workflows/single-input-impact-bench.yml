@@ -1,0 +1,90 @@
+name: Single input impact benchmark
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - tests/single_input_impact_bench.rs
+      - .github/workflows/single-input-impact-bench.yml
+      - docs/development/SINGLE_INPUT_IMPACT_BENCH.md
+
+permissions:
+  contents: read
+
+concurrency:
+  group: single-input-impact-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_TERM_COLOR: never
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Linux desktop build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - name: Verify exact SHA and record environment
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $sha = (git rev-parse HEAD).Trim()
+          if ($sha -ne $env:EXPECTED_SHA) { throw "Unexpected SHA $sha" }
+          $evidence = Join-Path $env:RUNNER_TEMP 'single-input-impact'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $file = Join-Path $evidence 'environment.txt'
+          "sha=$sha", "profile=release", "runner_os=$env:RUNNER_OS", "runner_arch=$env:RUNNER_ARCH", "cargo_build_jobs=$env:CARGO_BUILD_JOBS", "cargo_incremental=$env:CARGO_INCREMENTAL", "worker_caps=1,4" | Set-Content $file
+          rustc -Vv | Add-Content $file
+          cargo -V | Add-Content $file
+          if ($IsWindows) {
+            Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors | Out-String | Add-Content $file
+            Get-CimInstance Win32_ComputerSystem | Format-List TotalPhysicalMemory | Out-String | Add-Content $file
+            Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,OSArchitecture | Out-String | Add-Content $file
+          } else {
+            uname -a | Add-Content $file
+            lscpu | Add-Content $file
+            free -h | Add-Content $file
+          }
+          Get-Content $file
+      - name: Run correctness fixture and release matrix
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'single-input-impact'
+          cargo test --locked --release --test single_input_impact_bench single_input_impact_oracle -- --nocapture --test-threads=1 | Tee-Object -FilePath (Join-Path $evidence 'oracle.txt')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release --test single_input_impact_bench single_input_impact_matrix -- --ignored --nocapture --test-threads=1 | Tee-Object -FilePath (Join-Path $evidence 'matrix.txt')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $matrix = Get-Content (Join-Path $evidence 'matrix.txt')
+          $samples = @($matrix | Where-Object { $_ -match '^sample,' })
+          $summaries = @($matrix | Where-Object { $_ -match '^summary,' })
+          if ($samples.Count -ne 300 -or $summaries.Count -ne 30) { throw "Incomplete matrix: samples=$($samples.Count) summaries=$($summaries.Count)" }
+          $matrix | Where-Object { $_ -match '^sample(_header)?,' } | Set-Content (Join-Path $evidence 'samples.csv')
+          $matrix | Where-Object { $_ -match '^summary(_header)?,' } | Set-Content (Join-Path $evidence 'summary.csv')
+          'Complete release matrix: 300 paired observations and 30 summaries.' | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Upload raw results and environment
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: single-input-impact-${{ matrix.os }}-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/single-input-impact/
+          if-no-files-found: warn
+          retention-days: 14

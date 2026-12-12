@@ -157,3 +157,178 @@ fn circle_divides_as_before() {
         }
     }
 }
+
+// The legacy wrapper deliberately retains the default TrySubs hull method.
+// It has no counters, so the paired benchmark does not charge only the old
+// implementation for atomic instrumentation.
+#[derive(Clone, Copy)]
+struct SampledOnly<'a>(&'a Curve);
+
+impl ParametricCurve for SampledOnly<'_> {
+    type Point = Point3;
+    type Vector = Vector3;
+
+    fn subs(&self, t: f64) -> Point3 {
+        self.0.subs(t)
+    }
+    fn der(&self, t: f64) -> Vector3 {
+        self.0.der(t)
+    }
+    fn der2(&self, t: f64) -> Vector3 {
+        self.0.der2(t)
+    }
+    fn parameter_range(&self) -> ParameterRange {
+        self.0.parameter_range()
+    }
+    fn period(&self) -> Option<f64> {
+        self.0.period()
+    }
+}
+
+impl BoundedCurve for SampledOnly<'_> {}
+impl TrySubs for SampledOnly<'_> {
+    fn try_subs(&self, t: f64) -> Option<Point3> {
+        TrySubs::try_subs(self.0, t)
+    }
+    fn approx_subs(&self, t: f64) -> Point3 {
+        TrySubs::approx_subs(self.0, t)
+    }
+}
+impl ParameterDivision1D for SampledOnly<'_> {
+    type Point = Point3;
+    fn parameter_division(&self, range: (f64, f64), tol: f64) -> (Vec<f64>, Vec<Point3>) {
+        self.0.parameter_division(range, tol)
+    }
+}
+
+fn bezier(points: &[Point3]) -> Curve {
+    use truck_modeling::{BSplineCurve, KnotVec};
+    let mut knots = vec![0.0; points.len()];
+    knots.extend(vec![1.0; points.len()]);
+    Curve::BSplineCurve(BSplineCurve::new(KnotVec::from(knots), points.to_vec()))
+}
+
+fn rational_bezier(points: &[(Point3, f64)]) -> Curve {
+    use truck_modeling::{BSplineCurve, KnotVec, NurbsCurve, Vector4};
+    let mut knots = vec![0.0; points.len()];
+    knots.extend(vec![1.0; points.len()]);
+    let controls = points.iter().map(|(p, w)| Vector4::new(p.x * w, p.y * w, p.z * w, *w)).collect();
+    Curve::NurbsCurve(NurbsCurve::new(BSplineCurve::new(KnotVec::from(knots), controls)))
+}
+
+fn near_line(origin: f64, scale: f64) -> Curve {
+    bezier(&[
+        Point3::new(origin, 0.0, 0.0),
+        Point3::new(origin + 0.01 * scale, 0.0001 * scale, 0.0),
+        Point3::new(origin + 0.1 * scale, -0.0001 * scale, 0.0),
+        Point3::new(origin + scale, 0.0, 0.0),
+    ])
+}
+
+fn point_segment_error(p: Point3, a: Point3, b: Point3) -> f64 {
+    use truck_modeling::InnerSpace;
+    let v = b - a;
+    let offset = p - a;
+    let len2 = v.dot(v);
+    if len2 == 0.0 {
+        return p.distance(a);
+    }
+    let q = (offset.dot(v) / len2).clamp(0.0, 1.0);
+    (offset - v * q).magnitude()
+}
+
+fn sampled_error(curve: &Curve, range: (f64, f64), points: &[Point3]) -> f64 {
+    (0..=2048)
+        .map(|i| {
+            let p = curve.subs(range.0 + (range.1 - range.0) * f64::from(i) / 2048.0);
+            points.windows(2).map(|w| point_segment_error(p, w[0], w[1])).fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0, f64::max)
+}
+
+fn check_hull_saves_segments(curve: &Curve, tol: f64) {
+    let range = curve.range_tuple();
+    let d = Deflection::chord(tol);
+    let before = bounded_polyline(&SampledOnly(curve), range, d).0;
+    let after = bounded_polyline(curve, range, d).0;
+    assert!(before.len() > 2, "legacy points: {}", before.len());
+    assert_eq!(after, vec![curve.subs(range.0), curve.subs(range.1)]);
+    let before_error = sampled_error(curve, range, &before);
+    let after_error = sampled_error(curve, range, &after);
+    assert!(before_error <= tol, "{before_error} > {tol}");
+    assert!(after_error <= tol, "{after_error} > {tol}");
+    println!("segments {} -> {}, sampled error {:.9e} -> {:.9e}, tol {:.9e}", before.len() - 1, after.len() - 1, before_error, after_error, tol);
+}
+
+#[test]
+fn chord_hull_nonuniform_polynomial_tiny_and_far_origin() {
+    for (origin, scale) in [(0.0, 100.0), (0.0, 1e-9), (1e12, 100.0)] {
+        check_hull_saves_segments(&near_line(origin, scale), scale * 0.001);
+    }
+}
+
+#[test]
+fn chord_hull_positive_rational_nonuniform_clock() {
+    let curve = rational_bezier(&[(Point3::new(0.0, 0.0, 0.0), 1.0), (Point3::new(0.01, 0.0001, 0.0), 8.0), (Point3::new(10.0, 0.0, 0.0), 1.0)]);
+    check_hull_saves_segments(&curve, 0.001);
+}
+
+fn check_hull_retains_sampled(curve: &Curve, range: (f64, f64), d: Deflection) -> Vec<Point3> {
+    let old = bounded_polyline(&SampledOnly(curve), range, d).0;
+    let new = bounded_polyline(curve, range, d).0;
+    assert_eq!(new, old);
+    new
+}
+
+#[test]
+fn chord_hull_curved_closed_trimmed_and_angular_fallbacks() {
+    let high = bezier(&[Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 4.0, 0.0), Point3::new(2.0, -3.0, 0.0), Point3::new(3.0, 0.0, 0.0)]);
+    let closed = bezier(&[Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 3.0, 0.0), Point3::new(-2.0, 3.0, 0.0), Point3::new(0.0, 0.0, 0.0)]);
+    let tol = 0.001;
+    for curve in [&high, &closed] {
+        let points = check_hull_retains_sampled(curve, curve.range_tuple(), Deflection::chord(tol));
+        assert!(points.len() > 2);
+        assert!(sampled_error(curve, curve.range_tuple(), &points) <= tol);
+    }
+    let line = near_line(0.0, 100.0);
+    check_hull_retains_sampled(&line, (0.1, 0.8), Deflection::chord(0.1));
+    check_hull_retains_sampled(&line, line.range_tuple(), deflections(0.1)[1]);
+    let backtracking = bezier(&[Point3::new(0.0, 0.0, 0.0), Point3::new(9.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)]);
+    check_hull_retains_sampled(&backtracking, backtracking.range_tuple(), Deflection::chord(tol));
+    let far = near_line(1e12, 100.0);
+    assert!(TrySubs::chord_hull_polyline(&far, far.range_tuple(), 1e-7).is_none());
+}
+
+#[test]
+#[ignore = "manual paired timing; run in release with --nocapture"]
+fn chord_hull_paired_timing() {
+    use std::{hint::black_box, time::Instant};
+    let curve = near_line(0.0, 100.0);
+    let range = curve.range_tuple();
+    let d = Deflection::chord(0.1);
+    let legacy = SampledOnly(&curve);
+    let repetitions = 1000;
+    let old = || {
+        let start = Instant::now();
+        for _ in 0..repetitions {
+            let _ = black_box(bounded_polyline(black_box(&legacy), range, d));
+        }
+        start.elapsed()
+    };
+    let new = || {
+        let start = Instant::now();
+        for _ in 0..repetitions {
+            let _ = black_box(bounded_polyline(black_box(&curve), range, d));
+        }
+        start.elapsed()
+    };
+    for trial in 0..7 {
+        let (before, after) = if trial % 2 == 0 {
+            (old(), new())
+        } else {
+            let after = new();
+            (old(), after)
+        };
+        println!("legacy {before:?}, hull {after:?} ({repetitions} iterations each)");
+    }
+}
