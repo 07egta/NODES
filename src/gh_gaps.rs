@@ -142,27 +142,25 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         PointPolar => node_spec!(
             "極座標の点",
             "数値",
-            "世界座標の原点を中心に、水平角（X 軸から反時計回り）・仰角・半径から点を作ります。ラジアン設定を 1 にすると Grasshopper と同じ角度単位を使えます。0 は従来の度です。任意平面の座標へは別途変換してください。",
+            "原点を中心に、水平角（X 軸から反時計回り）・仰角・半径から点を作ります。ほかの場所へは「移動」で動かします。",
             "point polar spherical azimuth elevation 極座標 球座標 角度",
             DataType::Point,
             [
-                n("angle", "水平角 (度 / rad)", 0., -3600., 3600., 1.),
-                n("elevation", "仰角 (度 / rad)", 0., -90., 90., 1.),
-                n("radius", "半径", 10., 0., BIG, 0.1),
-                i("radians", "ラジアン (0/1)", 0., 0., 1.)
+                n("angle", "水平角 (度)", 0., -3600., 3600., 1.),
+                n("elevation", "仰角 (度)", 0., -90., 90., 1.),
+                n("radius", "半径", 10., 0., BIG, 0.1)
             ]
         ),
         PointCylindrical => node_spec!(
             "円柱座標の点",
             "数値",
-            "世界座標の原点を中心に、水平角・半径・高さ Z から点を作ります。ラジアン設定を 1 にすると Grasshopper と同じ角度単位を使えます。0 は従来の度です。任意平面の座標へは別途変換してください。",
+            "原点を中心に、水平角・半径・高さ Z から点を作ります。",
             "point cylindrical polar angle radius height 円柱座標 角度",
             DataType::Point,
             [
-                n("angle", "水平角 (度 / rad)", 0., -3600., 3600., 1.),
+                n("angle", "水平角 (度)", 0., -3600., 3600., 1.),
                 n("radius", "半径", 10., 0., BIG, 0.1),
-                n("height", "高さ Z", 0., -BIG, BIG, 0.1),
-                i("radians", "ラジアン (0/1)", 0., 0., 1.)
+                n("height", "高さ Z", 0., -BIG, BIG, 0.1)
             ]
         ),
         CurveArea => node_spec!(
@@ -451,10 +449,7 @@ pub fn run_item(
             flag((p.min(q)..=p.max(q)).contains(&v))
         }
         PointPolar => {
-            let radians = a.get(3).map_or(Ok(false), |v| bit(v.number()?))?;
-            let angle = if radians { x()? } else { x()?.to_radians() };
-            let elevation = if radians { y()? } else { y()?.to_radians() };
-            let radius = num(a, 2)?;
+            let (angle, elevation, radius) = (x()?.to_radians(), y()?.to_radians(), num(a, 2)?);
             point([
                 radius * elevation.cos() * angle.cos(),
                 radius * elevation.cos() * angle.sin(),
@@ -462,9 +457,7 @@ pub fn run_item(
             ])
         }
         PointCylindrical => {
-            let radians = a.get(3).map_or(Ok(false), |v| bit(v.number()?))?;
-            let angle = if radians { x()? } else { x()?.to_radians() };
-            let (radius, height) = (y()?, num(a, 2)?);
+            let (angle, radius, height) = (x()?.to_radians(), y()?, num(a, 2)?);
             point([radius * angle.cos(), radius * angle.sin(), height])
         }
         CurveArea => {
@@ -680,38 +673,6 @@ mod tests {
             run(NodeKind::PointCylindrical, &nums(&[180., 3., 5.])),
             [-3., 0., 5.]
         ));
-    }
-
-    #[test]
-    fn polar_coordinate_angle_units_preserve_legacy_inputs() {
-        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
-
-        let near = |got: Result<Vec<Value>, String>, want: [f64; 3]| match got.as_deref() {
-            Ok([Value::Point(p)]) => p.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9),
-            _ => false,
-        };
-        let polar = NodeKind::PointPolar;
-        let cylinder = NodeKind::PointCylindrical;
-        assert!(near(
-            run(polar, &nums(&[FRAC_PI_2, 0., 2., 1.])),
-            [0., 2., 0.]
-        ));
-        assert!(near(
-            run(polar, &nums(&[0., FRAC_PI_4, 2., 1.])),
-            [2f64.sqrt(), 0., 2f64.sqrt()]
-        ));
-        assert!(near(run(cylinder, &nums(&[PI, 3., 5., 1.])), [-3., 0., 5.]));
-        assert!(near(
-            run(cylinder, &nums(&[180., 3., 5., 0.])),
-            [-3., 0., 5.]
-        ));
-        for kind in [polar, cylinder] {
-            let spec = spec(kind).unwrap();
-            assert_eq!(spec.inputs[3].key, "radians");
-            assert_eq!(spec.inputs[3].default, Some(0.));
-            assert!(run(kind, &nums(&[0., 1., 2., 0.5])).is_err());
-            assert!(run(kind, &nums(&[0., 1., 2., 2.])).is_err());
-        }
     }
 
     #[test]

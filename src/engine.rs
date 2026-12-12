@@ -6,10 +6,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-
-mod scheduler;
 
 /// Wall-clock time spent processing one top-level node during this evaluation.
 /// Includes input/cache preparation, evaluation or retrieval, resource checks and
@@ -144,110 +143,18 @@ fn same_output(a: &Tree, b: &Tree) -> bool {
             })
 }
 
-// Separate the cache's estimated retained bytes from the graph's logical output limit.
-// This is an accounting policy, not a measurement of allocator or process RSS.
-const DEFAULT_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
-const CACHE_ENTRY_OVERHEAD: usize = 256;
-const MAP_ENTRY_OVERHEAD: usize = 128;
-
-// Inspect baked JSON without serializing or cloning it. A deeply nested value
-// is deliberately not admitted rather than risking unbounded recursion.
-fn json_cache_bytes(value: &serde_json::Value, depth: usize) -> usize {
-    use serde_json::Value as Json;
-    if depth >= 64 {
-        return usize::MAX;
-    }
-    let children = match value {
-        Json::String(text) => text.len(),
-        Json::Array(items) => items.iter().fold(0usize, |sum, item| {
-            sum.saturating_add(json_cache_bytes(item, depth + 1))
-        }),
-        Json::Object(entries) => entries.iter().fold(0usize, |sum, (key, item)| {
-            sum.saturating_add(MAP_ENTRY_OVERHEAD)
-                .saturating_add(key.len())
-                .saturating_add(json_cache_bytes(item, depth + 1))
-        }),
-        _ => 0,
-    };
-    std::mem::size_of::<Json>().saturating_add(children)
-}
-
-fn cache_key_bytes(node: &Node, extra: &crate::cluster::CacheExtra) -> usize {
-    use crate::cluster::CacheExtra;
-    let mut bytes = CACHE_ENTRY_OVERHEAD.saturating_add(std::mem::size_of::<Cache>());
-    for key in node.params.keys() {
-        bytes = bytes
-            .saturating_add(std::mem::size_of::<(String, u64)>())
-            .saturating_add(key.len());
-    }
-    for key in node.inputs.keys() {
-        bytes = bytes
-            .saturating_add(std::mem::size_of::<(String, NodeId, u64)>())
-            .saturating_add(key.len());
-    }
-    bytes = bytes.saturating_add(match extra {
-        CacheExtra::Text(text) => text.capacity(),
-        CacheExtra::External(_) | CacheExtra::Cluster(None) => 0,
-        CacheExtra::Cluster(Some(deps)) => std::mem::size_of_val(deps.as_ref()),
-    });
-    if let Some(baked) = &node.baked {
-        bytes = bytes.saturating_add(json_cache_bytes(&baked.data, 0));
-        for key in baked.inputs.keys() {
-            bytes = bytes
-                .saturating_add(MAP_ENTRY_OVERHEAD)
-                .saturating_add(key.len());
-        }
-    }
-    bytes
-}
-
-fn cache_result_bytes(result: &Result<Tree, String>, weight: usize) -> usize {
-    match result {
-        Ok(tree) => weight
-            // A logical weight is not a byte count. Charge 32 bytes per unit
-            // plus copied branch containers and Value slots. Shared geometry
-            // is intentionally charged per reference; no pointer hashing or
-            // deep geometry comparison is required to enforce the policy.
-            .saturating_mul(32)
-            .saturating_add(tree.branches.len().saturating_mul(MAP_ENTRY_OVERHEAD))
-            .saturating_add(
-                tree.item_count()
-                    .saturating_mul(std::mem::size_of::<Value>()),
-            ),
-        Err(error) => error.len(),
-    }
-}
-
-/// Retained result-cache accounting. Estimated bytes exclude the active
-/// Evaluation, graph, renderer, allocator overhead and cluster signature cache.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CacheStats {
-    pub entries: usize,
-    pub logical_weight: usize,
-    pub estimated_bytes: usize,
-    pub budget_bytes: usize,
-    /// Lifetime capacity evictions, excluding explicit clears or node deletion.
-    pub evictions: usize,
-}
-
 struct Cache {
     key: Key,
     revision: u64,
-    last_access: u128,
     result: Result<Tree, String>,
     weight: usize,
-    estimated_bytes: usize,
 }
 #[derive(Default)]
 pub struct Evaluator {
     cache: BTreeMap<NodeId, Cache>,
-    // Recency is independent of the semantic revision used by downstream keys.
-    cache_order: BTreeSet<(u128, NodeId)>,
-    access_clock: u128,
+    // Match the previous oldest-revision eviction policy, with logarithmic removal.
+    cache_order: BTreeSet<(u64, NodeId)>,
     cache_weight: usize,
-    cache_bytes: usize,
-    cache_budget: Option<usize>,
-    cache_evictions: usize,
     revision: u64,
     cluster_keys: crate::cluster::CacheKeys,
     /// Thread cap override (`None`: all available cores, up to `MAX_THREADS`).
@@ -258,112 +165,29 @@ impl Evaluator {
     pub fn set_max_threads(&mut self, threads: usize) {
         self.max_threads = Some(threads);
     }
-    fn cache_budget_bytes(&self) -> usize {
-        self.cache_budget.unwrap_or(DEFAULT_CACHE_BUDGET_BYTES)
-    }
-
-    /// Set the result-cache accounting budget, trimming existing entries
-    /// immediately. Zero disables result caching, without changing output limits.
-    pub fn set_cache_budget_bytes(&mut self, bytes: usize) {
-        self.cache_budget = Some(bytes);
-        while self.cache_bytes > bytes {
-            if !self.evict_oldest() {
-                break;
-            }
-        }
-    }
-
-    pub fn cache_stats(&self) -> CacheStats {
-        CacheStats {
-            entries: self.cache.len(),
-            logical_weight: self.cache_weight,
-            estimated_bytes: self.cache_bytes,
-            budget_bytes: self.cache_budget_bytes(),
-            evictions: self.cache_evictions,
-        }
-    }
-
-    /// Release retained cache references; caller-owned evaluations stay valid.
-    pub fn clear_cache(&mut self) {
-        self.cache.clear();
-        self.cache_order.clear();
-        self.cache_weight = 0;
-        self.cache_bytes = 0;
-        self.access_clock = 0;
-        self.cluster_keys = crate::cluster::CacheKeys::default();
-    }
-
     fn remove_cached(&mut self, id: NodeId) {
         if let Some(old) = self.cache.remove(&id) {
-            self.cache_order.remove(&(old.last_access, id));
-            self.cache_weight -= old.weight;
-            self.cache_bytes -= old.estimated_bytes;
+            self.cache_order.remove(&(old.revision, id));
+            self.cache_weight = self.cache_weight.saturating_sub(old.weight);
         }
     }
 
-    fn evict_oldest(&mut self) -> bool {
-        let Some(&(_, oldest)) = self.cache_order.first() else {
-            return false;
-        };
-        self.remove_cached(oldest);
-        self.cache_evictions = self.cache_evictions.saturating_add(1);
-        true
-    }
-
-    fn next_access(&mut self) -> u128 {
-        // Even at a billion accesses/second, u128 cannot wrap in practice.
-        self.access_clock += 1;
-        self.access_clock
-    }
-
-    fn touch_cached(&mut self, id: NodeId) {
-        let access = self.next_access();
-        if let Some(entry) = self.cache.get_mut(&id) {
-            self.cache_order.remove(&(entry.last_access, id));
-            entry.last_access = access;
-            self.cache_order.insert((access, id));
-        }
-    }
-
-    // Bound retained results independently of the current evaluation's output
-    // budget. Admit before cloning the result; large keys/errors count as well.
-    fn store_cached(
-        &mut self,
-        id: NodeId,
-        key: Key,
-        revision: u64,
-        result: &Result<Tree, String>,
-        weight: usize,
-        key_bytes: usize,
-    ) {
+    // Interrupted evaluations may leave entries from several different revisions. Bound
+    // retained cache memory independently of the current evaluation's output budget.
+    fn store_cached(&mut self, id: NodeId, entry: Cache) {
         self.remove_cached(id);
-        let estimated_bytes = key_bytes.saturating_add(cache_result_bytes(result, weight));
-        let budget = self.cache_budget_bytes();
-        if weight > MAX_TOTAL_WEIGHT || estimated_bytes == usize::MAX || estimated_bytes > budget {
+        if entry.weight > MAX_TOTAL_WEIGHT {
             return;
         }
-        while self.cache_weight > MAX_TOTAL_WEIGHT - weight
-            || self.cache_bytes > budget - estimated_bytes
-        {
-            if !self.evict_oldest() {
+        while self.cache_weight.saturating_add(entry.weight) > MAX_TOTAL_WEIGHT {
+            let Some(&(_, oldest)) = self.cache_order.first() else {
                 return;
-            }
+            };
+            self.remove_cached(oldest);
         }
-        let access = self.next_access();
-        self.cache_weight += weight;
-        self.cache_bytes += estimated_bytes;
-        self.cache_order.insert((access, id));
-        self.cache.insert(
-            id,
-            Cache {
-                key,
-                revision,
-                last_access: access,
-                result: result.clone(),
-                weight,
-                estimated_bytes,
-            },
-        );
+        self.cache_weight = self.cache_weight.saturating_add(entry.weight);
+        self.cache_order.insert((entry.revision, id));
+        self.cache.insert(id, entry);
     }
 
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
@@ -394,51 +218,18 @@ impl Evaluator {
             }
         };
         let hidden = crate::remote_nodes::sources(graph);
-        // The graph was validated above. Avoid building a membership tree and
-        // walking all cached IDs when the graph stores a contiguous ID range.
-        // Sparse ordered IDs can be merged with the ordered cache keys instead.
-        if !self.cache.is_empty() {
-            let removed: Vec<_> = if let (Some(first), Some(last)) =
-                (graph.nodes.first(), graph.nodes.last())
-                && graph.nodes.windows(2).all(|pair| pair[0].id < pair[1].id)
-            {
-                if last.id - first.id == (graph.nodes.len() - 1) as NodeId {
-                    self.cache
-                        .range(..first.id)
-                        .chain(self.cache.range((
-                            std::ops::Bound::Excluded(last.id),
-                            std::ops::Bound::Unbounded,
-                        )))
-                        .map(|(&id, _)| id)
-                        .collect()
-                } else {
-                    let mut nodes = graph.nodes.iter().map(|node| node.id).peekable();
-                    self.cache
-                        .keys()
-                        .copied()
-                        .filter(|&id| {
-                            while nodes.peek().is_some_and(|&current| current < id) {
-                                let _ = nodes.next();
-                            }
-                            nodes.peek().copied() != Some(id)
-                        })
-                        .collect()
-                }
-            } else {
-                // Empty or reordered imported graphs retain the exact old path.
-                let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
-                self.cache
-                    .keys()
-                    .copied()
-                    .filter(|id| !existing.contains(id))
-                    .collect()
-            };
-            for id in removed {
-                self.remove_cached(id);
-            }
+        let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
+        let removed: Vec<_> = self
+            .cache
+            .keys()
+            .copied()
+            .filter(|id| !existing.contains(id))
+            .collect();
+        for id in removed {
+            self.remove_cached(id);
         }
         self.cluster_keys.begin(graph);
-        let threads = if graph.nodes.len() > 1 {
+        let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
             self.max_threads
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
                 .clamp(1, MAX_THREADS)
@@ -478,14 +269,9 @@ impl Evaluator {
                     .filter(|c| c.key.matches(node, &revisions, &extra, remote))
                     .map(|c| (c.result.clone(), c.revision, c.weight));
                 let key = if hit.is_some() {
-                    self.touch_cached(id);
-                    None
-                } else if self.cache_budget_bytes() == 0 {
                     None
                 } else {
-                    let bytes = cache_key_bytes(node, &extra);
-                    (bytes != usize::MAX && bytes <= self.cache_budget_bytes())
-                        .then(|| (Key::new(node, &revisions, extra, remote), bytes))
+                    Some(Key::new(node, &revisions, extra, remote))
                 };
                 slots.push(Slot {
                     id,
@@ -504,34 +290,51 @@ impl Evaluator {
                 .filter(|&i| slots[i].hit.is_none())
                 .collect();
             let outputs = &out.outputs;
-            if scheduler::should_parallelize(
-                threads,
-                misses.iter().map(|&i| slots[i].node),
-                outputs,
-            ) {
-                // Each task owns its result slot; no atomic queue or per-slot lock.
-                // The existing batch limit bounds unpublished output memory.
-                let mut results: [Option<Computed>; MAX_LEVEL_BATCH_NODES] =
-                    std::array::from_fn(|_| None);
-                scheduler::with_pool(threads, misses.len(), |pool| {
-                    let work = |k: usize, cell: &mut Option<Computed>| {
-                        if !stop() {
-                            let i = misses[k];
+            if threads > 1 && misses.len() > 1 {
+                let next = AtomicUsize::new(0);
+                let results: Vec<Mutex<Option<Computed>>> =
+                    misses.iter().map(|_| Mutex::new(None)).collect();
+                std::thread::scope(|scope| {
+                    let work = || {
+                        loop {
+                            let k = next.fetch_add(1, Ordering::Relaxed);
+                            let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
+                                break;
+                            };
+                            if stop() {
+                                break;
+                            }
                             let began = Instant::now();
                             let r =
                                 crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
-                            *cell = Some((r, spent));
+                            if let Ok(mut cell) = cell.lock() {
+                                *cell = Some((r, spent));
+                            }
                         }
                     };
-                    scheduler::for_each(pool, &mut results[..misses.len()], work);
+                    // The calling worker is also a compute lane. If the OS
+                    // refuses to create a helper, the remaining lanes drain
+                    // the same queue instead of panicking and losing the evaluator.
+                    let helpers: Vec<_> = (1..threads.min(misses.len()))
+                        .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+                        .collect();
+                    work();
+                    for helper in helpers {
+                        // Preserve the existing panic semantics for node bugs.
+                        if let Err(payload) = helper.join() {
+                            std::panic::resume_unwind(payload);
+                        }
+                    }
                 });
-                for (i, cell) in misses.into_iter().zip(results) {
-                    if let Some((r, spent)) = cell {
-                        slots[i].fresh = r;
-                        slots[i].compute = spent;
+                for (k, cell) in results.into_iter().enumerate() {
+                    if let Some((r, spent)) = cell.into_inner().ok().flatten()
+                        && let Some(slot) = misses.get(k).and_then(|&i| slots.get_mut(i))
+                    {
+                        slot.fresh = r;
+                        slot.compute = spent;
                     }
                 }
             } else {
@@ -610,12 +413,16 @@ impl Evaluator {
                 {
                     // Wall-clock failures are not deterministic for identical inputs.
                     self.remove_cached(id);
-                } else if !is_cached {
-                    if let Some((key, key_bytes)) = slot.key {
-                        self.store_cached(id, key, revision, &result, weight, key_bytes);
-                    } else {
-                        self.remove_cached(id);
-                    }
+                } else if !is_cached && let Some(key) = slot.key {
+                    self.store_cached(
+                        id,
+                        Cache {
+                            key,
+                            revision,
+                            result: result.clone(),
+                            weight,
+                        },
+                    );
                 }
                 revisions.insert(id, revision);
                 out.outputs.insert(id, result);
@@ -631,6 +438,8 @@ impl Evaluator {
     }
 }
 
+/// Graphs with fewer nodes than this are evaluated on one thread (spawning costs more).
+const PARALLEL_MIN_NODES: usize = 8;
 const MAX_THREADS: usize = 8;
 /// Items one exact B-rep node may process in a single evaluation.
 const MAX_EXACT_KERNEL_ITEMS: usize = 1024;
@@ -646,7 +455,7 @@ struct Slot<'a> {
     id: NodeId,
     node: &'a Node,
     /// Cache key, built only for nodes that are not cache hits.
-    key: Option<(Key, usize)>,
+    key: Option<Key>,
     /// Cached result, its revision and its weight.
     hit: Option<(Result<Tree, String>, u64, usize)>,
     fresh: Option<Result<Tree, String>>,
@@ -699,17 +508,8 @@ pub(crate) fn node_inputs<'a>(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Cow<'a, Tree>>, String> {
     let specs = node.kind.spec().inputs;
-    let mut inputs: Vec<Cow<'a, Tree>> = Vec::with_capacity(specs.len());
-    for (index, spec) in specs.iter().enumerate() {
-        // An unconnected, unselected Stream Filter arm is not a required input.
-        // Keep a vacant slot for the whole-tree adapter; this is not lazy scheduling.
-        if node.kind == NodeKind::StreamFilter && index > 0 && !node.inputs.contains_key(spec.key) {
-            let gate = inputs.first().ok_or("ゲートの値がありません。")?;
-            if index != crate::gh_sets::stream_filter_input(gate)? {
-                inputs.push(Cow::Owned(Tree::default()));
-                continue;
-            }
-        }
+    let mut inputs = Vec::with_capacity(specs.len());
+    for spec in specs {
         let tree = if let Some(source) = node.inputs.get(spec.key) {
             match outputs.get(source) {
                 Some(Ok(t)) => Cow::Borrowed(t),
@@ -764,7 +564,7 @@ pub(crate) fn node_inputs<'a>(
                             spec.max
                         ));
                     }
-                    if spec.integer && n.fract() != 0.0 && !node.kind.rounds_wired_numbers() {
+                    if spec.integer && n.fract() != 0.0 {
                         return Err(format!(
                             "「{}」{} は整数にしてください。",
                             spec.label,
@@ -1025,8 +825,6 @@ pub(crate) fn evaluate_node(
                 crate::nurbs_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nodes_shape::is_list_kind(node.kind) {
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
-            } else if crate::gh_coordinates::is_list_kind(node.kind) {
-                crate::gh_coordinates::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_curve_surface::is_list_kind(node.kind) {
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
@@ -1051,68 +849,50 @@ pub(crate) fn evaluate_node(
                 let mut matches =
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
-                // The original matcher has already enforced cardinality and item
-                // limits. Only dense, weight-one Maths/Vector results can bypass
-                // item dispatch; every other operation uses the original path.
-                let count = matches.cardinality();
-                let batch = if item_mode != dt::MatchMode::Cross
-                    && formula.is_none()
-                    && implicit_formula.is_none()
-                    && count <= (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight)
-                {
-                    crate::math_nodes::batch::try_dense(node.kind, &lists, count, cancel)
-                } else {
-                    None
-                };
-                if let Some(batch) = batch {
-                    values = batch?;
-                    total_weight = total_weight.saturating_add(values.len());
-                } else {
-                    let mut args = Vec::with_capacity(lists.len());
-                    let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
-                    let mut processed = 0usize;
-                    while matches.next_into(&mut args) {
-                        cancelled(cancel)?;
-                        // Exact B-rep operations cost milliseconds per item; a huge list
-                        // (for example a pattern with thousands of curves) would run for minutes.
-                        processed += 1;
-                        if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
-                            return Err(format!(
-                                "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
-                            ));
-                        }
-                        preflight_run(
-                            node.kind,
-                            &args,
-                            (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
-                            MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
-                        )?;
-                        let made = match (&formula, &implicit_formula) {
-                            (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
-                            (Some(f), None) => vec![Value::Number(f.eval([
-                                num(&args, 0)?,
-                                num(&args, 1)?,
-                                num(&args, 2)?,
-                                num(&args, 3)?,
-                            ])?)],
-                            (None, None) => run(node.kind, &args, cancel)?,
-                        };
-                        if values.len().saturating_add(made.len()) > MAX_ITEMS {
-                            return Err(
-                                "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
-                            );
-                        }
-                        for value in &made {
-                            total_weight = total_weight.saturating_add(value.weight());
-                        }
-                        if total_weight > MAX_TOTAL_WEIGHT / 2 {
-                            return Err(
-                            "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
-                                .into(),
-                        );
-                        }
-                        values.extend(made);
+                let mut args = Vec::with_capacity(lists.len());
+                let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
+                let mut processed = 0usize;
+                while matches.next_into(&mut args) {
+                    cancelled(cancel)?;
+                    // Exact B-rep operations cost milliseconds per item; a huge list
+                    // (for example a pattern with thousands of curves) would run for minutes.
+                    processed += 1;
+                    if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
+                        return Err(format!(
+                            "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
+                        ));
                     }
+                    preflight_run(
+                        node.kind,
+                        &args,
+                        (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
+                        MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
+                    )?;
+                    let made = match (&formula, &implicit_formula) {
+                        (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
+                        (Some(f), None) => vec![Value::Number(f.eval([
+                            num(&args, 0)?,
+                            num(&args, 1)?,
+                            num(&args, 2)?,
+                            num(&args, 3)?,
+                        ])?)],
+                        (None, None) => run(node.kind, &args, cancel)?,
+                    };
+                    if values.len().saturating_add(made.len()) > MAX_ITEMS {
+                        return Err(
+                            "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
+                        );
+                    }
+                    for value in &made {
+                        total_weight = total_weight.saturating_add(value.weight());
+                    }
+                    if total_weight > MAX_TOTAL_WEIGHT / 2 {
+                        return Err(
+                        "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
+                            .into(),
+                    );
+                    }
+                    values.extend(made);
                 }
                 values
             };
@@ -1311,9 +1091,6 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
-        k if crate::gh_coordinates::is_item_kind(k) => {
-            crate::gh_coordinates::run_item(k, a, cancel)
-        }
         k if crate::gh_params_mesh::is_kind(k) => crate::gh_params_mesh::run_item(k, a, cancel),
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
@@ -1364,15 +1141,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                             "ゼロでの剰余は計算できません。B を 0 以外にしてください。".into()
                         );
                     }
-                    let remainder = x.rem_euclid(y);
-                    let bound = y.abs();
-                    // A negative tiny remainder can round up to the divisor.
-                    // Keep the closest representable value inside [0, |B|).
-                    if remainder == bound {
-                        bound.next_down()
-                    } else {
-                        remainder
-                    }
+                    x.rem_euclid(y)
                 }
                 _ => {
                     if x == 0. && y < 0. {
@@ -1588,7 +1357,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let axis = num(a, 2)? as usize;
             Ok(vec![map_affine_shape(
                 shape(a)?,
-                axis_rotation(rad, axis),
+                |p| rotate(p, rad, axis),
                 cancel,
             )?])
         }
@@ -1672,7 +1441,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                         count.saturating_sub(1).max(1)
                     };
                     let rad = total.to_radians() * index as f64 / divisor as f64;
-                    values.push(map_affine_shape(source, axis_rotation(rad, 2), cancel)?);
+                    values.push(map_affine_shape(source, |p| rotate(p, rad, 2), cancel)?);
                 }
             }
             Ok(values)
@@ -1799,32 +1568,13 @@ pub(crate) fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 pub(crate) fn validate_mesh(m: &Mesh, cancel: &dyn Fn() -> bool) -> Result<(), String> {
-    validate_mesh_impl(m, cancel, false)
-}
-
-// Only the affine mapper may skip the vertex scan: it has already checked every
-// output point with finite_point before constructing the mesh. The size, index
-// and degeneracy checks are always performed, even for identity transforms.
-fn validate_mesh_impl(
-    m: &Mesh,
-    cancel: &dyn Fn() -> bool,
-    vertices_already_checked: bool,
-) -> Result<(), String> {
     if m.vertices.len() > MAX_VERTICES || m.triangles.len() > MAX_TRIANGLES {
         return Err("メッシュが上限を超えています。分割数を減らしてください。".into());
     }
-    if vertices_already_checked {
-        // Preserve a cancellation checkpoint at the start of mesh validation.
-        // Mapping checked cancellation every 256 vertices; faces check every 512.
-        if !m.vertices.is_empty() {
-            cancelled(cancel)?;
-        }
-    } else {
-        for chunk in m.vertices.chunks(512) {
-            cancelled(cancel)?;
-            if chunk.iter().any(|p| !finite_point(*p)) {
-                return Err("メッシュに無効な座標があります。".into());
-            }
+    for chunk in m.vertices.chunks(512) {
+        cancelled(cancel)?;
+        if chunk.iter().any(|p| !finite_point(*p)) {
+            return Err("メッシュに無効な座標があります。".into());
         }
     }
     for (index, t) in m.triangles.iter().enumerate() {
@@ -1845,28 +1595,17 @@ pub(crate) fn map_shape(
     f: impl Fn([f64; 3]) -> [f64; 3],
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
-    map_shape_impl(v, f, cancel, false)
-}
-
-fn map_shape_impl(
-    v: &Value,
-    f: impl Fn([f64; 3]) -> [f64; 3],
-    cancel: &dyn Fn() -> bool,
-    affine: bool,
-) -> Result<Value, String> {
     let map = |points: &[[f64; 3]]| -> Result<Vec<[f64; 3]>, String> {
         let mut out = Vec::with_capacity(points.len());
-        // Keep the exact old cancellation stride and point order. Hoist the
-        // checkpoint out of the inner loop, with no intermediate point buffer.
-        for chunk in points.chunks(256) {
-            cancelled(cancel)?;
-            for p in chunk {
-                let q = f(*p);
-                if !finite_point(q) {
-                    return Err("変形後の座標が大きすぎます。値を小さくしてください。".into());
-                }
-                out.push(q);
+        for (i, p) in points.iter().enumerate() {
+            if i % 256 == 0 {
+                cancelled(cancel)?;
             }
+            let q = f(*p);
+            if !finite_point(q) {
+                return Err("変形後の座標が大きすぎます。値を小さくしてください。".into());
+            }
+            out.push(q);
         }
         Ok(out)
     };
@@ -1889,7 +1628,7 @@ fn map_shape_impl(
                 vertices: map(&m.vertices)?,
                 triangles: m.triangles.clone(),
             };
-            validate_mesh_impl(&mesh, cancel, affine)?;
+            validate_mesh(&mesh, cancel)?;
             Ok(Value::Mesh(Arc::new(mesh)))
         }
         Value::Number(_) => Err("点・曲線・メッシュのいずれかを接続してください。".into()),
@@ -1905,7 +1644,7 @@ pub(crate) fn map_affine_shape(
     f: impl Fn([f64; 3]) -> [f64; 3],
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
-    let mut mapped = map_shape_impl(v, &f, cancel, true)?;
+    let mut mapped = map_shape(v, &f, cancel)?;
     if let (Value::Curve(before), Value::Curve(after)) = (v, &mut mapped)
         && let Some(g) = &before.geometry
     {
@@ -1913,19 +1652,8 @@ pub(crate) fn map_affine_shape(
     }
     Ok(mapped)
 }
-// Prepare invariant trigonometry once per affine operation, not per vertex or
-// exact-curve control point. Keep the original arithmetic (including untouched
-// axes and signed zero); a generic dense matrix would change those semantics.
-fn axis_rotation(r: f64, axis: usize) -> impl Fn([f64; 3]) -> [f64; 3] {
-    let (s, c) = r.sin_cos();
-    move |p| rotate_with_trig(p, s, c, axis)
-}
 fn rotate(p: [f64; 3], r: f64, axis: usize) -> [f64; 3] {
-    // Non-affine Twist has a different angle at every point.
     let (s, c) = r.sin_cos();
-    rotate_with_trig(p, s, c, axis)
-}
-fn rotate_with_trig(p: [f64; 3], s: f64, c: f64, axis: usize) -> [f64; 3] {
     match axis {
         0 => [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c],
         1 => [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c],
@@ -2112,19 +1840,12 @@ fn mirror(
 ) -> Result<Vec<Value>, String> {
     match source {
         Value::Mesh(m) => {
-            let copies = if keep { 2 } else { 1 };
-            let vertex_count = m.vertices.len().saturating_mul(copies);
-            let triangle_count = m.triangles.len().saturating_mul(copies);
+            let mut mesh = Mesh::default();
             if keep {
-                checked_size(vertex_count, triangle_count)?;
-            }
-            // The final sizes are known; avoid geometric Vec growth while
-            // copying or reflecting a large mesh. Keep the existing validation.
-            let mut mesh = Mesh {
-                vertices: Vec::with_capacity(vertex_count),
-                triangles: Vec::with_capacity(triangle_count),
-            };
-            if keep {
+                checked_size(
+                    m.vertices.len().saturating_mul(2),
+                    m.triangles.len().saturating_mul(2),
+                )?;
                 mesh.vertices.extend(&m.vertices);
                 mesh.triangles.extend(&m.triangles);
             }
@@ -2660,13 +2381,9 @@ fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], eps: f
 }
 
 #[cfg(test)]
-mod affine_perf_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::sync::atomic::AtomicUsize;
     fn add(g: &mut Graph, k: NodeKind) -> NodeId {
         g.add(k, [0., 0.]).unwrap()
     }
@@ -2811,7 +2528,7 @@ mod tests {
         assert!(engine.cache_weight <= MAX_TOTAL_WEIGHT);
         assert_eq!(engine.cache_order.len(), engine.cache.len());
         for (id, cached) in &engine.cache {
-            assert!(engine.cache_order.contains(&(cached.last_access, *id)));
+            assert!(engine.cache_order.contains(&(cached.revision, *id)));
             assert_eq!(
                 cached.weight,
                 cached.result.as_ref().map(Tree::weight).unwrap_or(0)
@@ -2825,63 +2542,6 @@ mod tests {
                 .map(|c| c.result.as_ref().map(Tree::weight).unwrap_or(0))
                 .sum::<usize>()
         );
-        assert_eq!(
-            engine.cache_bytes,
-            engine
-                .cache
-                .values()
-                .map(|c| c.estimated_bytes)
-                .sum::<usize>()
-        );
-        assert!(engine.cache_bytes <= engine.cache_budget_bytes());
-    }
-
-    #[test]
-    fn cache_recency_is_not_the_semantic_revision() {
-        let mut graph = Graph::default();
-        let first = add(&mut graph, NodeKind::Number);
-        let second = add(&mut graph, NodeKind::Number);
-        let mut engine = Evaluator::default();
-        engine.evaluate(&graph, &|| false);
-        let revision = engine.cache[&first].revision;
-        let bytes = engine.cache[&first].estimated_bytes;
-        engine.touch_cached(first);
-        assert_eq!(engine.cache[&first].revision, revision);
-        engine.set_cache_budget_bytes(bytes);
-        assert!(engine.cache.contains_key(&first));
-        assert!(!engine.cache.contains_key(&second));
-        assert_eq!(engine.cache_stats().evictions, 1);
-    }
-
-    #[test]
-    fn error_entries_and_baked_keys_are_charged() {
-        let mut graph = Graph::default();
-        let id = add(&mut graph, NodeKind::Number);
-        let node = graph.node_mut(id).unwrap();
-        let extra = crate::cluster::CacheExtra::Text(String::new());
-        let base_bytes = cache_key_bytes(node, &extra);
-        node.baked = Some(Baked {
-            inputs: BTreeMap::new(),
-            data: serde_json::json!({"branches": [], "padding": "x".repeat(8192)}),
-        });
-        let bytes = cache_key_bytes(node, &extra);
-        assert!(bytes >= base_bytes + 8192);
-        let mut engine = Evaluator::default();
-        let key = Key::new(node, &BTreeMap::new(), extra, None);
-        let result = Err("x".repeat(4096));
-        engine.set_cache_budget_bytes(bytes + 4095);
-        engine.store_cached(id, key, 1, &result, 0, bytes);
-        assert!(engine.cache.is_empty());
-
-        let extra = crate::cluster::CacheExtra::Text(String::new());
-        let key = Key::new(node, &BTreeMap::new(), extra, None);
-        engine.set_cache_budget_bytes(bytes + 4096);
-        engine.store_cached(id, key, 1, &result, 0, bytes);
-        assert_eq!(engine.cache_stats().estimated_bytes, bytes + 4096);
-        assert_eq!(engine.cache_stats().logical_weight, 0);
-        engine.set_cache_budget_bytes(0);
-        assert_eq!(engine.cache_stats().entries, 0);
-        assert_eq!(engine.cache_stats().estimated_bytes, 0);
     }
 
     #[test]
@@ -3021,127 +2681,6 @@ mod tests {
         assert!(ev.outputs[&v].is_err());
         assert!(ev.outputs[&o].is_err());
     }
-    #[test]
-    fn dense_math_graph_preserves_matching_and_paths() {
-        let mut g = Graph::default();
-        let a = add(&mut g, NodeKind::Series);
-        let b = add(&mut g, NodeKind::Series);
-        let target = add(&mut g, NodeKind::Add);
-        g.node_mut(a).unwrap().params.insert("count".into(), 257.);
-        g.node_mut(b).unwrap().params.insert("count".into(), 1.);
-        g.connect(a, target, "a").unwrap();
-        g.connect(b, target, "b").unwrap();
-        for (mode, n) in [(0., 257), (1., 1), (2., 257)] {
-            g.node_mut(target)
-                .unwrap()
-                .params
-                .insert(dt::MATCH_PARAM.into(), mode);
-            let ev = Evaluator::default().evaluate(&g, &|| false);
-            let x = &ev.outputs[&a].as_ref().unwrap().branches[&vec![0]];
-            let y = &ev.outputs[&b].as_ref().unwrap().branches[&vec![0]];
-            let result = ev.outputs[&target].as_ref().unwrap();
-            assert_eq!(result.branches.len(), 1);
-            let actual = &result.branches[&vec![0]];
-            assert_eq!(actual.len(), n);
-            for (i, v) in actual.iter().enumerate() {
-                let expected = run(NodeKind::Add, &[&x[i], &y[0]], &|| false).unwrap();
-                assert_eq!(v, &expected[0]);
-            }
-        }
-        g.node_mut(b).unwrap().params.insert("count".into(), 0.);
-        let ev = Evaluator::default().evaluate(&g, &|| false);
-        assert_eq!(ev.outputs[&target].as_ref().unwrap().item_count(), 0);
-    }
-
-    #[test]
-    #[ignore = "release benchmark of streamed dense node batches"]
-    fn benchmark_dense_math_vector_nodes() {
-        use std::hint::black_box;
-        const CHUNK: usize = 4096;
-        let numbers: Vec<_> = (0..CHUNK)
-            .map(|i| Value::Number(i as f64 / 17. - 20.))
-            .collect();
-        let numbers_b: Vec<_> = (0..CHUNK)
-            .map(|i| Value::Number((i % 97 + 1) as f64 / 19.))
-            .collect();
-        let points: Vec<_> = (0..CHUNK)
-            .map(|i| Value::Point([i as f64 / 17., -2., 0.125]))
-            .collect();
-        let points_b: Vec<_> = (0..CHUNK)
-            .map(|i| Value::Point([1., (i % 97) as f64 / 19., -0.25]))
-            .collect();
-        for kind in [
-            NodeKind::Add,
-            NodeKind::Subtract,
-            NodeKind::Multiply,
-            NodeKind::Divide,
-            NodeKind::DotProduct,
-            NodeKind::CrossProduct,
-            NodeKind::VectorLength,
-            NodeKind::Unitize,
-            NodeKind::VectorAddition,
-            NodeKind::VectorSubtraction,
-            NodeKind::VectorMultiply,
-            NodeKind::VectorDivide,
-        ] {
-            let (a, b): (&[Value], Option<&[Value]>) = match kind {
-                NodeKind::Add | NodeKind::Subtract | NodeKind::Multiply | NodeKind::Divide => {
-                    (&numbers, Some(&numbers_b))
-                }
-                NodeKind::VectorLength | NodeKind::Unitize => (&points, None),
-                NodeKind::VectorMultiply | NodeKind::VectorDivide => (&points, Some(&numbers_b)),
-                _ => (&points, Some(&points_b)),
-            };
-            let scalar = |size: usize| {
-                let mut out = Vec::with_capacity(size);
-                for i in 0..size {
-                    let made = if let Some(b) = b {
-                        run(kind, &[&a[i], &b[i]], &|| false)
-                    } else {
-                        run(kind, &[&a[i]], &|| false)
-                    };
-                    out.extend(made.unwrap());
-                }
-                out
-            };
-            let batch = |size: usize| {
-                let lists: Vec<&[Value]> = if let Some(b) = b {
-                    vec![&a[..size], &b[..size]]
-                } else {
-                    vec![&a[..size]]
-                };
-                crate::math_nodes::batch::try_dense(kind, &lists, size, &|| false)
-                    .unwrap()
-                    .unwrap()
-            };
-            // Compare every lane of a representative batch before timing.
-            assert_eq!(scalar(CHUNK), batch(CHUNK));
-            for count in [100_000usize, 1_000_000, 10_000_000] {
-                let time = |evaluate: &dyn Fn(usize) -> Vec<Value>| {
-                    let start = std::time::Instant::now();
-                    for offset in (0..count).step_by(CHUNK) {
-                        black_box(evaluate((count - offset).min(CHUNK)));
-                    }
-                    start.elapsed().as_secs_f64() * 1000.
-                };
-                let mut before = [0.; 3];
-                let mut after = [0.; 3];
-                for trial in 0..3 {
-                    before[trial] = time(&scalar);
-                    after[trial] = time(&batch);
-                }
-                before.sort_by(f64::total_cmp);
-                after.sort_by(f64::total_cmp);
-                println!(
-                    "{kind:?} streamed n={count}: scalar={:.3} ms batch={:.3} ms ratio={:.3}x",
-                    before[1],
-                    after[1],
-                    before[1] / after[1]
-                );
-            }
-        }
-    }
-
     #[test]
     fn lists_repeat_last_item_and_empty_branches_survive() {
         let mut g = Graph::default();

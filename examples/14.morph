@@ -94,12 +94,9 @@
           170.0
         ],
         "params": {
-          "alternate": 0.0,
-          "angle": 0.0,
           "bottom_layers": 2.0,
           "inset": 1.0,
           "order": 0.0,
-          "pattern": 0.0,
           "spacing": 1.5,
           "walls": 1.0
         },

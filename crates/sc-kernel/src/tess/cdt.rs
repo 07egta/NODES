@@ -211,13 +211,12 @@ pub(crate) fn band(points: &[[f64; 2]], n: usize, loops: &[std::ops::Range<usize
     Some(tris)
 }
 
-/// Insert interior samples where a triangle exceeds its chord or normal-turn criterion, and
+/// Insert the parameters of the surface point under every triangle centre that lies more than
+/// the tolerance from the triangle or whose corner normals turn more than the facet angle, and
 /// under the middle of every non-constraint side that sags more than the tolerance or is
 /// longer than [`LONG`] times `h`, until none does or `budget` points were added. Returns the points added.
 fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>) -> [f64; 2]) -> usize {
     let mut added = 0;
-    // Edge indices are stable while scanning a round, not across CDT insertions.
-    let mut edge_off = Vec::new();
     let mut cache: HashMap<FixedVertexHandle, Option<(Vec3, Option<Vec3>)>> = HashMap::new();
     // The widest turn between two corner normals.
     let spread = |n: [Option<Vec3>; 3]| match n {
@@ -225,11 +224,6 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
         _ => 0.0,
     };
     for _ in 0..SAG_ROUNDS {
-        if added >= budget {
-            break;
-        }
-        edge_off.clear();
-        edge_off.resize(cdt.num_undirected_edges(), None);
         let mut todo: Vec<Point2<f64>> = Vec::new();
         let mut at = |h: FixedVertexHandle, p: Point2<f64>| {
             *cache.entry(h).or_insert_with(|| {
@@ -255,39 +249,8 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
             };
             let off = |q: Point2<f64>, chord: Vec3| gap(q, chord) > sag.tol;
             let middle = gap(c, (a + b + d) * (1.0 / 3.0));
-            if middle > sag.tol || sag.turn.is_some_and(|t| middle > t.floor && t.exceeds(spread([na, nb, nd]), middle)) {
+            if middle > sag.tol || sag.turn.is_some_and(|t| t.exceeds(spread([na, nb, nd]), middle)) {
                 todo.push(c);
-                continue;
-            }
-            // The centroid and side midpoints can all miss an asymmetric bulge or
-            // inflection. Probe towards each vertex, strictly inside the triangle, so
-            // a trim constraint never needs splitting. Reuse the corner evaluations.
-            let points = [a, b, d];
-            let normals = [na, nb, nd];
-            let mut interior = None;
-            for i in 0..3 {
-                let j = (i + 1) % 3;
-                let k = (i + 2) % 3;
-                let q = Point2::new(
-                    ps[i].x + 0.2 * (ps[j].x - ps[i].x) + 0.2 * (ps[k].x - ps[i].x),
-                    ps[i].y + 0.2 * (ps[j].y - ps[i].y) + 0.2 * (ps[k].y - ps[i].y),
-                );
-                let uv = from(q);
-                let Some((p, n)) = (sag.eval)(uv[0], uv[1]) else { continue };
-                let chord = points[i] + (points[j] - points[i]) * 0.2 + (points[k] - points[i]) * 0.2;
-                let gap = p.dist(chord);
-                let turns = || {
-                    sag.turn.is_some_and(|t| {
-                        gap > t.floor && n.is_some_and(|n| normals.iter().flatten().any(|m| t.exceeds(n.dot(*m).clamp(-1.0, 1.0).acos(), gap)))
-                    })
-                };
-                if gap > sag.tol || turns() {
-                    interior = Some(q);
-                    break;
-                }
-            }
-            if let Some(q) = interior {
-                todo.push(q);
                 continue;
             }
             for (e, (pa, pb)) in face.adjacent_edges().into_iter().zip([(a, b), (b, d), (d, a)]) {
@@ -296,9 +259,7 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
                 }
                 let [p, q] = e.positions();
                 let m = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
-                // Both incident faces have the same chord and midpoint. Cache only the
-                // sag predicate; retain the existing length test and insertion order.
-                if pa.dist(pb) > LONG * sag.h || *edge_off[e.fix().as_undirected().index()].get_or_insert_with(|| off(m, (pa + pb) * 0.5)) {
+                if pa.dist(pb) > LONG * sag.h || off(m, (pa + pb) * 0.5) {
                     todo.push(m);
                 }
             }
@@ -308,7 +269,6 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
         }
         todo.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
         todo.dedup();
-        let before = added;
         for p in todo {
             if added >= budget {
                 return added;
@@ -316,9 +276,6 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
             if insert_off_boundary(cdt, p) {
                 added += 1;
             }
-        }
-        if added == before {
-            break;
         }
     }
     added
@@ -337,8 +294,7 @@ fn insert_off_boundary(cdt: &mut Cdt, p: Point2<f64>) -> bool {
     {
         return false;
     }
-    let before = cdt.num_vertices();
-    cdt.insert(p).is_ok() && cdt.num_vertices() > before
+    cdt.insert(p).is_ok()
 }
 
 /// Per face (by index): inside the region the constraint loops bound. A flood fill from the
@@ -529,267 +485,6 @@ mod tests {
         assert_eq!((cdt.num_constraints(), cdt.num_vertices()), (4, 4));
         assert!(insert_off_boundary(&mut cdt, Point2::new(2.0, 0.5)));
         assert_eq!((cdt.num_constraints(), cdt.num_vertices()), (4, 5));
-        assert!(!insert_off_boundary(&mut cdt, Point2::new(2.0, 0.5)));
-        assert_eq!((cdt.num_constraints(), cdt.num_vertices()), (4, 5));
-    }
-
-    #[test]
-    fn asymmetric_interior_bulge_is_not_hidden_by_zero_centroid_error() {
-        // Polynomial degree four: exactly flat on the three trim edges and
-        // at the centroid, but not inside either side of the diagonal u=v.
-        // The old centroid-only interior criterion inserted no points.
-        let eval = |u: f64, v: f64| {
-            let z = 100.0 * u * v * (1.0 - u - v) * (u - v);
-            Some((Vec3::new(u, v, z), None))
-        };
-        let boundary = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
-        let loops = [0..3];
-        let tol = 0.01;
-        let sag = Sag { eval: &eval, tol, h: 100.0, turn: None, scale: [1.0, 1.0] };
-        assert!(eval(1.0 / 3.0, 1.0 / 3.0).unwrap().0.z.abs() < tol);
-        assert!(eval(0.6, 0.2).unwrap().0.z.abs() > tol);
-        let Some((extra, tris)) = triangulate(&boundary, &loops, Fill { seeds: &[], refine: Some((sag, 1)), shape: false, lenient: false }) else {
-            panic!("meshes")
-        };
-        assert_eq!(extra.len(), 1, "one actual interior insertion");
-        assert_eq!(tris.len(), 3);
-        assert!(extra[0][0] > 0.0 && extra[0][1] > 0.0 && extra[0][0] + extra[0][1] < 1.0);
-        let mut uv = boundary.to_vec();
-        uv.extend(extra);
-        assert!((area(&uv, &tris) - 0.5).abs() < 1e-12);
-        for (p, q) in [(0, 1), (1, 2), (2, 0)] {
-            let uses = tris.iter().filter(|t| t.contains(&p) && t.contains(&q)).count();
-            assert_eq!(uses, 1, "shared boundary segment {p}-{q}");
-        }
-    }
-
-    #[test]
-    fn interior_normal_turn_respects_the_existing_sag_floor() {
-        let eval = |u: f64, v: f64| {
-            let (a, b) = (1.0 - u - v, u - v);
-            let z = 100.0 * u * v * a * b;
-            let du = 100.0 * v * (a * b + u * (a - b));
-            let dv = 100.0 * u * (a * b - v * (a + b));
-            Some((Vec3::new(u, v, z), Vec3::new(-du, -dv, 1.0).normalized()))
-        };
-        let boundary = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
-        let loops = [0..3];
-        // Chord tolerance alone cannot request refinement. The corners have
-        // identical normals; only the new interior probes detect the turn.
-        for (floor, expected) in [(0.01, 1), (2.0, 0)] {
-            let turn = Turn { angle: 0.2, floor };
-            let sag = Sag { eval: &eval, tol: 10.0, h: 100.0, turn: Some(turn), scale: [1.0, 1.0] };
-            let Some((extra, _)) = triangulate(&boundary, &loops, Fill { seeds: &[], refine: Some((sag, 1)), shape: false, lenient: false }) else {
-                panic!("meshes")
-            };
-            assert_eq!(extra.len(), expected, "floor {floor}");
-        }
-    }
-
-    #[test]
-    fn shared_edge_midpoint_is_evaluated_once_and_zero_budget_does_not_sample() {
-        use std::cell::Cell;
-
-        let boundary = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        let loops = std::slice::from_ref(&(0..4));
-        let count = Cell::new(0usize);
-        let eval = |u: f64, v: f64| {
-            count.set(count.get() + 1);
-            Some((Vec3::new(u, v, 0.0), Some(Vec3::Z)))
-        };
-        for (budget, expected) in [(1, 13), (0, 0)] {
-            count.set(0);
-            let sag = Sag { eval: &eval, tol: 1e-6, h: 10.0, turn: None, scale: [1.0, 1.0] };
-            let fill = Fill { seeds: &[], refine: Some((sag, budget)), shape: false, lenient: false };
-            let (extra, tris) = triangulate(&boundary, loops, fill).unwrap();
-            assert!(extra.is_empty());
-            assert_eq!(tris.len(), 2);
-            assert!((area(&boundary, &tris) - 1.0).abs() < 1e-12);
-            // Four corners, two centroids, six interior probes and one shared midpoint.
-            assert_eq!(count.get(), expected);
-        }
-    }
-
-    /// Isolate the CDT path from exact-solid construction and downstream rendering.
-    /// Copy this fixture to the baseline for an apples-to-apples release comparison.
-    #[test]
-    #[ignore = "manual release scaled analytic CDT comparison"]
-    fn benchmark_scaled_cdt_sampling() {
-        use std::cell::Cell;
-        use std::time::Instant;
-
-        let boundary = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        let loops = std::slice::from_ref(&(0..4));
-        for side in [32, 96] {
-            let seeds: Vec<[f64; 2]> =
-                (1..side).flat_map(|i| (1..side).map(move |j| [f64::from(i) / f64::from(side), f64::from(j) / f64::from(side)])).collect();
-            for scale in [1e-6, 1.0, 1e6] {
-                let count = Cell::new(0usize);
-                let eval = |u: f64, v: f64| {
-                    count.set(count.get() + 1);
-                    Some((Vec3::new(scale * u, scale * v, scale * (u * u + v * v)), Vec3::new(-2.0 * u, -2.0 * v, 1.0).normalized()))
-                };
-                let tol = scale * 1e-4;
-                let build = || {
-                    count.set(0);
-                    let sag = Sag { eval: &eval, tol, h: scale, turn: None, scale: [1.0, 1.0] };
-                    triangulate(&boundary, loops, Fill { seeds: &seeds, refine: Some((sag, 20_000)), shape: false, lenient: false }).unwrap()
-                };
-                let _ = build();
-                let mut elapsed = Vec::new();
-                let mut last = None;
-                for _ in 0..3 {
-                    let start = Instant::now();
-                    let result = build();
-                    elapsed.push(start.elapsed().as_secs_f64() * 1000.0);
-                    last = Some(result);
-                }
-                elapsed.sort_by(f64::total_cmp);
-                let (extra, tris) = last.unwrap();
-                let calls = count.get();
-                assert!(extra.len() <= seeds.len() + 20_000);
-                let mut uv = boundary.to_vec();
-                uv.extend(extra);
-                assert!((area(&uv, &tris) - 1.0).abs() < 1e-9);
-                // Independent analytic paraboloid gap at a dense barycentric grid.
-                let mut gap = 0.0f64;
-                for t in &tris {
-                    let p = t.map(|i| uv[i as usize]);
-                    for i in 0..=8 {
-                        for j in 0..=8 - i {
-                            let w = [f64::from(i) / 8.0, f64::from(j) / 8.0, f64::from(8 - i - j) / 8.0];
-                            let u = (0..3).map(|k| w[k] * p[k][0]).sum::<f64>();
-                            let v = (0..3).map(|k| w[k] * p[k][1]).sum::<f64>();
-                            let z = (0..3).map(|k| w[k] * (p[k][0] * p[k][0] + p[k][1] * p[k][1])).sum::<f64>();
-                            gap = gap.max(scale * (z - u * u - v * v).abs());
-                        }
-                    }
-                }
-                println!(
-                    "side={side} scale={scale:e} tol={tol:e} p50_ms={:.3} triangles={} eval_calls={calls} sampled_gap={gap:e} gap_over_tol={:.6}",
-                    elapsed[1],
-                    tris.len(),
-                    gap / tol
-                );
-            }
-        }
-    }
-
-    /// Run on the same hardware, tolerance and release build on main and the candidate.
-    /// Fixture construction and quality sampling are deliberately outside the timed region.
-    #[test]
-    #[ignore = "manual release tessellation quality and timing comparison"]
-    fn benchmark_native_tessellation_quality() {
-        use solidcraft_geom::{Loop2, Plane, Vec2};
-        use std::time::Instant;
-
-        let box_body = crate::box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 4.0)).unwrap();
-        let pin = crate::cylinder(Vec3::new(5.0, 5.0, -1.0), Vec3::Z, 2.0, 6.0).unwrap();
-        let cross = crate::cylinder(Vec3::new(5.0, -1.0, 2.0), Vec3::Y, 1.0, 12.0).unwrap();
-        let cut_box = crate::boolean(&box_body, &pin, crate::BoolOp::Cut).unwrap().unwrap();
-        let cut_cyl = crate::boolean(&pin, &cross, crate::BoolOp::Cut).unwrap().unwrap();
-        let section = |z: f64, x: f64, w: f64, h: f64| {
-            let plane = Plane::new(Vec3::new(x, 0.0, z), Vec3::X, Vec3::Y).unwrap();
-            let ring = Loop2::polygon(&[Vec2::new(-w, -h), Vec2::new(w, -h), Vec2::new(w, h), Vec2::new(-w, h)]);
-            (plane, ring)
-        };
-        let loft = crate::loft(&[section(0.0, 0.0, 2.0, 3.0), section(4.0, 1.0, 3.0, 2.0), section(9.0, -1.0, 1.5, 3.0)]).unwrap();
-        let cases = [
-            ("sphere", crate::sphere(Vec3::ZERO, 5.0).unwrap()),
-            ("cylinder", pin),
-            ("torus", crate::torus(Vec3::ZERO, 6.0, 1.5).unwrap()),
-            ("loft", loft),
-            ("box_hole", cut_box),
-            ("cross_hole", cut_cyl),
-            ("closed_box", box_body),
-        ];
-        for (name, body) in cases {
-            for tol in [0.05, 0.01] {
-                let build = || {
-                    let turn = Turn { angle: crate::DISPLAY_ANGLE, floor: tol * 1e-3 };
-                    let (p, stats) = super::super::plan(&body.solid, tol, Some(turn), body.boundary_tol).unwrap();
-                    let mesh = p.evaluate();
-                    (p, mesh, stats)
-                };
-                let _ = build(); // warm up
-                let mut elapsed = Vec::new();
-                let mut last = None;
-                for _ in 0..3 {
-                    let start = Instant::now();
-                    let result = build();
-                    elapsed.push(start.elapsed().as_secs_f64() * 1000.0);
-                    last = Some(result);
-                }
-                elapsed.sort_by(f64::total_cmp);
-                let (plan, mesh, stats) = last.unwrap();
-                let mut worst_gap = 0.0f64;
-                let mut worst_angle = 0.0f64;
-                let mut min_angle = 180.0f64;
-                let mut samples = 0usize;
-                let mut missing = 0usize;
-                let mut degenerate = 0usize;
-                let mut base = 0usize;
-                for face in &plan.faces {
-                    let surface = face.surface.and_then(|i| plan.surfaces.get(i as usize));
-                    for t in &face.triangles {
-                        let uv = t.map(|i| face.uv[i as usize]);
-                        let [a, b, c] = t.map(|i| mesh.positions[base + i as usize]);
-                        let normal = (b - a).cross(c - a).normalized();
-                        if normal.is_none() {
-                            degenerate += 1;
-                        }
-                        for (p, q, r) in [(a, b, c), (b, c, a), (c, a, b)] {
-                            if let (Some(u), Some(v)) = ((q - p).normalized(), (r - p).normalized()) {
-                                min_angle = min_angle.min(u.dot(v).clamp(-1.0, 1.0).acos().to_degrees());
-                            }
-                        }
-                        // Different interior barycentric weights from the mesher, to
-                        // avoid measuring only the points it already tried to satisfy.
-                        for (j, k) in [(0.25, 0.25), (0.5, 0.25), (0.25, 0.5), (0.125, 0.375), (0.375, 0.125)] {
-                            let q: [f64; 2] = std::array::from_fn(|d| uv[0][d] + j * (uv[1][d] - uv[0][d]) + k * (uv[2][d] - uv[0][d]));
-                            let Some(s) = surface else {
-                                missing += 1;
-                                continue;
-                            };
-                            if s.derivs(q[0], q[1]).is_none() {
-                                missing += 1;
-                                continue;
-                            }
-                            let (p, n) = s.eval(q[0], q[1]);
-                            let chord = a + (b - a) * j + (c - a) * k;
-                            worst_gap = worst_gap.max(p.dist(chord));
-                            if let Some(normal) = normal {
-                                let n = if face.flip { -n } else { n };
-                                worst_angle = worst_angle.max(normal.dot(n).clamp(-1.0, 1.0).acos().to_degrees());
-                            }
-                            samples += 1;
-                        }
-                    }
-                    base += face.uv.len();
-                }
-                // Match exact coordinates as the shared-edge contract requires.
-                let mut balance = HashMap::new();
-                let key = |i: u32| {
-                    let p = mesh.positions[i as usize];
-                    [(p.x + 0.0).to_bits(), (p.y + 0.0).to_bits(), (p.z + 0.0).to_bits()]
-                };
-                for t in &mesh.triangles {
-                    for i in 0..3 {
-                        let (a, b) = (key(t[i]), key(t[(i + 1) % 3]));
-                        if a != b {
-                            let (edge, sign) = if a < b { ((a, b), 1i64) } else { ((b, a), -1i64) };
-                            *balance.entry(edge).or_insert(0i64) += sign;
-                        }
-                    }
-                }
-                let unmatched = balance.values().filter(|&&n| n != 0).count();
-                println!(
-                    "{name} tol={tol} p50_ms={:.3} triangles={} sampled_gap={worst_gap:.6} sampled_angle={worst_angle:.3} min_angle={min_angle:.3} samples={samples} missing={missing} degenerate={degenerate} unmatched_edges={unmatched} {stats:?}",
-                    elapsed[1],
-                    mesh.triangles.len()
-                );
-            }
-        }
     }
 
     #[test]

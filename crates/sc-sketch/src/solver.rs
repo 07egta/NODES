@@ -3,8 +3,8 @@
 //! Unknowns are the coordinates of every non-fixed point and the radius of every circle. Each
 //! constraint contributes residuals (zero when satisfied, in millimetres so that all rows have a
 //! comparable scale). The system is split into connected components and each is solved with a
-//! damped Gauss–Newton (Levenberg–Marquardt) iteration on a dense Jacobian built from
-//! analytic straight-line direction derivatives and local central differences. Small steps from the current positions are preferred, so
+//! damped Gauss–Newton (Levenberg–Marquardt) iteration on a dense Jacobian built from local
+//! central differences. Small steps from the current positions are preferred, so
 //! under-constrained sketches move as little as possible. Afterwards the rank of the Jacobian
 //! gives the remaining degrees of freedom and which points are fully determined.
 //!
@@ -1011,70 +1011,6 @@ fn distance_opening_slope(s: &State, b: &Block, v: usize) -> Option<f64> {
     }
 }
 
-/// Analytic derivative of the straight-line direction constraints. The previous
-/// central step grew with the absolute world coordinate, so translating a short
-/// line could turn its derivative into a long secant. Work with endpoint differences
-/// instead. Singular directions and the angle wrap discontinuity retain the
-/// existing numerical path. Shared endpoints contribute to both line gradients.
-fn angular_slope(s: &State, block: &Block, v: usize) -> Option<f64> {
-    let Block::User(_, kind) = block else { return None };
-    let point = |p: usize, g: Vec2| match s.lay.pvar.get(p).copied().flatten() {
-        Some(first) if v == first => g.x,
-        Some(first) if v == first + 1 => g.y,
-        _ => 0.0,
-    };
-    let line = |l: usize| match s.sk.curves.get(l).map(|c| &c.kind) {
-        Some(CurveKind::Line { a, b }) => Some((*a, *b, s.p(*b) - s.p(*a))),
-        _ => None,
-    };
-    let slope = |a, b, g| point(b, g) - point(a, g);
-    let derivative = match **kind {
-        ConstraintKind::Parallel { a, b } | ConstraintKind::Perpendicular { a, b } | ConstraintKind::Angle { a, b, .. } => {
-            let (a0, a1, da) = line(a)?;
-            let (b0, b1, db) = line(b)?;
-            let (la, lb) = (da.len(), db.len());
-            if !la.is_finite() || !lb.is_finite() || la <= 1e-12 || lb <= 1e-12 {
-                return None;
-            }
-            let (u, w) = (da * (1.0 / la), db * (1.0 / lb));
-            let (ga, gb) = match **kind {
-                ConstraintKind::Parallel { .. } if la * lb > 1e-12 => {
-                    let r = u.cross(w);
-                    ((w.perp() * -1.0 - u * r) * (1.0 / la), (u.perp() - w * r) * (1.0 / lb))
-                }
-                ConstraintKind::Perpendicular { .. } if la * lb > 1e-12 => {
-                    let r = u.dot(w);
-                    ((w - u * r) * (1.0 / la), (u - w * r) * (1.0 / lb))
-                }
-                ConstraintKind::Angle { value, flip, .. } => {
-                    let target = if flip { value + std::f64::consts::PI } else { value };
-                    let error = wrap_angle(da.cross(db).atan2(da.dot(db)) - target);
-                    if std::f64::consts::PI - error.abs() < 1e-6 {
-                        return None;
-                    }
-                    let mean = 0.5 * (la + lb);
-                    let scale = mean.max(1e-6);
-                    let ds = if mean > 1e-6 { 0.5 * error } else { 0.0 };
-                    (u.perp() * (-scale / la) + u * ds, w.perp() * (scale / lb) + w * ds)
-                }
-                _ => return None,
-            };
-            slope(a0, a1, ga) + slope(b0, b1, gb)
-        }
-        ConstraintKind::LineAngle { l, value } => {
-            let (a, b, d) = line(l)?;
-            let length = d.len();
-            if !length.is_finite() || length <= 1e-12 || std::f64::consts::PI - wrap_angle(d.angle() - value).abs() < 1e-6 {
-                return None;
-            }
-            let scale = s.sk.point(a)?.dist(s.sk.point(b)?).max(1.0);
-            slope(a, b, d.perp() * (scale / (length * length)))
-        }
-        _ => return None,
-    };
-    derivative.is_finite().then_some(derivative)
-}
-
 /// Residual vector and Jacobian (rows × all n vars) for the given blocks.
 fn system(sk: &Sketch, lay: &Layout, blocks: &[(Block, Vec<usize>)], x: &mut [f64], with_j: bool) -> (Vec<f64>, Option<Mat>, Vec<usize>) {
     #[cfg(feature = "solver-profiling")]
@@ -1108,12 +1044,6 @@ fn system(sk: &Sketch, lay: &Layout, blocks: &[(Block, Vec<usize>)], x: &mut [f6
         let rows = plus.len();
         for &v in vars {
             let Some(x0) = x.get(v).copied() else { continue };
-            if rows == 1
-                && let Some(d) = angular_slope(&State { sk, lay, x }, b, v)
-            {
-                j.set(row, v, d);
-                continue;
-            }
             let opening = distance_opening_slope(&State { sk, lay, x }, b, v);
             let h = 1e-7 * x0.abs().max(1.0);
             if let Some(xv) = x.get_mut(v) {
@@ -1166,12 +1096,6 @@ fn local_system(
         for &v in vars {
             let Some(c) = col.get(v).copied().filter(|c| *c < ncols) else { continue };
             let Some(x0) = x.get(v).copied() else { continue };
-            if rows == 1
-                && let Some(d) = angular_slope(&State { sk, lay, x }, b, v)
-            {
-                j.set(row, c, d);
-                continue;
-            }
             let opening = distance_opening_slope(&State { sk, lay, x }, b, v);
             let h = 1e-7 * x0.abs().max(1.0);
             if let Some(xv) = x.get_mut(v) {
@@ -1644,12 +1568,6 @@ fn accumulate(sk: &Sketch, lay: &Layout, b: &Block, unit: &[usize], x: &mut [f64
     let (mut plus, mut minus) = (Vec::new(), Vec::new());
     for (&v, dk) in unit.iter().zip(&mut d) {
         let Some(x0) = x.get(v).copied() else { continue };
-        if r.len() == 1
-            && let Some(slope) = angular_slope(&State { sk, lay, x }, b, v)
-        {
-            dk.push(slope);
-            continue;
-        }
         let h = 1e-7 * x0.abs().max(1.0);
         for (at, out) in [(x0 + h, &mut plus), (x0 - h, &mut minus)] {
             if let Some(xv) = x.get_mut(v) {
@@ -3439,70 +3357,5 @@ mod typed_dimension_tests {
             sk.add_constraint(ConstraintKind::Vertical { l }, None).unwrap();
         }
         assert!(solve(&mut sk).ok());
-    }
-}
-
-#[cfg(test)]
-mod angular_jacobian_tests {
-    use super::*;
-
-    /// A short bracket edge at a translated machining datum must have the same
-    /// Jacobian as at the origin. Independent derivative: d(sin(theta))/dy = 1/L.
-    #[test]
-    fn translated_short_parallel_edge_has_exact_local_and_dense_slope() -> Result<(), Box<dyn std::error::Error>> {
-        for t in [0.0, 900_000.0, -900_000.0] {
-            let mut sk = Sketch::new();
-            let a = sk.add_point(Vec2::new(t, t), Some("a"))?;
-            let b = sk.add_point(Vec2::new(t + 1.0, t), Some("b"))?;
-            let c = sk.add_point(Vec2::new(t, t + 1.0), Some("c"))?;
-            let d = sk.add_point(Vec2::new(t + 0.125, t + 1.0), Some("d"))?;
-            let first = sk.add_line_pts(a, b, None)?;
-            let second = sk.add_line_pts(c, d, None)?;
-            let hold = Hold { points: vec![a, b, c], radii: vec![] };
-            let lay = layout(&sk, &hold);
-            let mut x = initial_x(&sk, &lay);
-            let v = lay.pvar[d].ok_or("free endpoint")?;
-            let vars = vec![v, v + 1];
-            let col: Vec<usize> = (0..lay.n).collect();
-            let kind = ConstraintKind::Parallel { a: first, b: second };
-            let blocks = vec![(Block::User(0, &kind), vars.clone())];
-            let (r, j, _) = local_system(&sk, &lay, &blocks, &mut x, &col, lay.n);
-            let (_, dense, _) = system(&sk, &lay, &blocks, &mut x, true);
-            let dense = dense.ok_or("dense Jacobian")?;
-            assert_eq!(r, vec![0.0]);
-            assert!((j.get(0, v + 1) - 8.0).abs() < 1e-10, "at {t}");
-            assert_eq!(j.get(0, v + 1), dense.get(0, v + 1));
-            let mut gram = [0.0; 3];
-            accumulate(&sk, &lay, &blocks[0].0, &vars, &mut x, &mut gram);
-            assert!((gram[2] - 64.0).abs() < 1e-9);
-            assert_eq!(x, initial_x(&sk, &lay));
-        }
-        Ok(())
-    }
-
-    /// Check analytic dimension and perpendicular rows, including the changing
-    /// length scale of a nonzero two-line angular residual.
-    #[test]
-    fn direction_dimensions_match_independent_derivatives() -> Result<(), Box<dyn std::error::Error>> {
-        let mut sk = Sketch::new();
-        let a = sk.add_point(Vec2::new(1.0, 1.0), Some("a"))?;
-        let b = sk.add_point(Vec2::new(2.0, 1.0), Some("b"))?;
-        let c = sk.add_point(Vec2::new(3.0, 1.0), Some("c"))?;
-        let d = sk.add_point(Vec2::new(3.0, 1.125), Some("d"))?;
-        let first = sk.add_line_pts(a, b, None)?;
-        let second = sk.add_line_pts(c, d, None)?;
-        let lay = layout(&sk, &Hold { points: vec![a, b, c], radii: vec![] });
-        let x = initial_x(&sk, &lay);
-        let v = lay.pvar[d].ok_or("free endpoint")?;
-        let state = State { sk: &sk, lay: &lay, x: &x };
-        let perpendicular = ConstraintKind::Perpendicular { a: first, b: second };
-        let angle = ConstraintKind::Angle { a: first, b: second, value: 0.2, flip: false };
-        let line_angle = ConstraintKind::LineAngle { l: second, value: 1.0 };
-        let slope = |k, v| angular_slope(&state, &Block::User(0, k), v).unwrap_or(f64::NAN);
-        assert!((slope(&perpendicular, v) - 8.0).abs() < 1e-10);
-        assert!((slope(&angle, v) + 4.5).abs() < 1e-10);
-        assert!((slope(&angle, v + 1) - 0.5 * (std::f64::consts::FRAC_PI_2 - 0.2)).abs() < 1e-10);
-        assert!((slope(&line_angle, v) + 8.0).abs() < 1e-10);
-        Ok(())
     }
 }
