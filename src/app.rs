@@ -22,12 +22,13 @@ use nodes::{
     diagnostics::{self, DiagnosticReport},
     engine::{Evaluation, Evaluator},
     gcode,
+    graph_clipboard::{GraphClipboard, duplicate_selection},
     latest_channel::{self, LatestReceiver, LatestSender},
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
     persistence::{self, History, Project},
     templates,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -356,7 +357,7 @@ pub struct NodesApp {
     /// Temporary overlay; never overwrites a workspace's saved panel choices.
     focus_mode: bool,
     saved_workspace: (bool, bool, bool),
-    clipboard: Vec<Node>,
+    clipboard: GraphClipboard,
     clipboard_marker: Option<String>,
     palette_open: bool,
     palette_focus: bool,
@@ -552,7 +553,7 @@ impl NodesApp {
             show_inspector: layout.2,
             focus_mode: false,
             saved_workspace: layout,
-            clipboard: Vec::new(),
+            clipboard: GraphClipboard::default(),
             clipboard_marker: None,
             library_purpose: None,
             palette_open: false,
@@ -935,8 +936,7 @@ impl NodesApp {
             self.project = project;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
-            self.clipboard.clear();
-            self.clipboard_marker = None;
+            // Keep the private clipboard across document replacement.
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
@@ -1554,15 +1554,6 @@ impl NodesApp {
         canvas.connecting = None;
         Ok(())
     }
-    fn selected_nodes(&self) -> Vec<Node> {
-        self.project
-            .graph
-            .nodes
-            .iter()
-            .filter(|n| self.canvas.selected.contains(&n.id))
-            .cloned()
-            .collect()
-    }
     /// Apply a finished box selection from the current 3D preview, ignoring
     /// any node IDs no longer present in the graph.
     fn apply_box_selection(&mut self, selection: crate::viewport::BoxSelection) {
@@ -1583,9 +1574,15 @@ impl NodesApp {
         }
     }
     fn copy_selected(&mut self, ctx: &egui::Context) {
-        let nodes = self.selected_nodes();
-        if !nodes.is_empty() {
-            self.clipboard = nodes;
+        let fragment = match GraphClipboard::capture(&self.project.graph, &self.canvas.selected) {
+            Ok(fragment) => fragment,
+            Err(error) => {
+                self.notify(error, true);
+                return;
+            }
+        };
+        if !fragment.is_empty() {
+            self.clipboard = fragment;
             // eframe emits Paste only when its OS clipboard contains nonempty text.
             // Put a reference marker there, never the graph or its parameters.
             static NEXT_MARKER: AtomicU64 = AtomicU64::new(0);
@@ -1607,22 +1604,7 @@ impl NodesApp {
             return;
         }
         let at = self.canvas.center_for_add(&self.project);
-        let min_x = self
-            .clipboard
-            .iter()
-            .map(|n| n.position[0])
-            .fold(f32::INFINITY, f32::min);
-        let min_y = self
-            .clipboard
-            .iter()
-            .map(|n| n.position[1])
-            .fold(f32::INFINITY, f32::min);
-        match insert_nodes(
-            &mut self.project.graph,
-            &self.clipboard,
-            [at[0] - min_x, at[1] - min_y],
-            false,
-        ) {
+        match self.clipboard.paste_at(&mut self.project.graph, at) {
             Ok(ids) => {
                 self.canvas.selected = ids;
                 self.notify(
@@ -1634,11 +1616,10 @@ impl NodesApp {
         }
     }
     fn duplicate_selected(&mut self) {
-        let nodes = self.selected_nodes();
-        if nodes.is_empty() {
+        if self.canvas.selected.is_empty() {
             return;
         }
-        match insert_nodes(&mut self.project.graph, &nodes, [35., 40.], true) {
+        match duplicate_selection(&mut self.project.graph, &self.canvas.selected, [35., 40.]) {
             Ok(ids) => self.canvas.selected = ids,
             Err(e) => self.notify(e, true),
         }
@@ -4606,8 +4587,7 @@ impl NodesApp {
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
-                    self.clipboard.clear();
-                    self.clipboard_marker = None;
+                    // Keep the private clipboard across recovery document replacement.
                     self.canvas.selected.clear();
                     self.canvas.restore_graph(&self.project.graph);
                     self.wire_source = None;
@@ -5177,75 +5157,6 @@ impl eframe::App for NodesApp {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
-}
-
-/// Copies the chosen subgraph atomically. A duplicate retains upstream links;
-/// a paste only retains links inside the copied selection. Cluster definitions remain
-/// document-local, so a stale/missing definition causes validation to fail.
-fn insert_nodes(
-    graph: &mut Graph,
-    nodes: &[Node],
-    offset: [f32; 2],
-    retain_external: bool,
-) -> Result<BTreeSet<NodeId>, String> {
-    if nodes.len() > nodes::model::MAX_NODES.saturating_sub(graph.nodes.len()) {
-        return Err("ノード数の上限を超えるため追加できません。".into());
-    }
-    let mut candidate = graph.clone();
-    let mut mapping = BTreeMap::new();
-    for old in nodes {
-        let id = candidate.add(
-            old.kind,
-            [
-                (old.position[0] + offset[0]).clamp(-1e6, 1e6),
-                (old.position[1] + offset[1]).clamp(-1e6, 1e6),
-            ],
-        )?;
-        mapping.insert(old.id, id);
-        let n = candidate
-            .node_mut(id)
-            .ok_or("追加したノードが見つかりません。")?;
-        n.name = old.name.clone();
-        n.params = old.params.clone();
-        n.preview = old.preview;
-        n.script = old.script.clone();
-        n.cluster = old.cluster;
-        n.off = old.off;
-        n.baked = old.baked.clone();
-    }
-    for old in nodes {
-        let new = candidate
-            .node_mut(mapping[&old.id])
-            .ok_or("追加したノードが見つかりません。")?;
-        new.inputs = old
-            .inputs
-            .iter()
-            .filter_map(|(key, source)| {
-                mapping
-                    .get(source)
-                    .copied()
-                    .or_else(|| retain_external.then_some(*source))
-                    .map(|id| (key.clone(), id))
-            })
-            .collect();
-        // A fixed node keeps its cut wires, remapped the same way.
-        if let (Some(baked), Some(old_baked)) = (new.baked.as_mut(), old.baked.as_ref()) {
-            baked.inputs = old_baked
-                .inputs
-                .iter()
-                .filter_map(|(key, source)| {
-                    mapping
-                        .get(source)
-                        .copied()
-                        .or_else(|| retain_external.then_some(*source))
-                        .map(|id| (key.clone(), id))
-                })
-                .collect();
-        }
-    }
-    candidate.validate()?;
-    *graph = candidate;
-    Ok(mapping.values().copied().collect())
 }
 
 fn collect_export_trees(
@@ -8031,9 +7942,10 @@ mod tests {
             .bake_node(frozen, before.outputs[&frozen].as_ref().unwrap())
             .unwrap();
 
-        let selected = [vector, x_receiver, z_receiver, frozen, x, z]
-            .map(|id| graph.node(id).unwrap().clone());
-        let new: Vec<_> = insert_nodes(graph, &selected, [20., 800.], false)
+        let selected = BTreeSet::from([vector, x_receiver, z_receiver, frozen, x, z]);
+        let new: Vec<_> = GraphClipboard::capture(graph, &selected)
+            .unwrap()
+            .paste(graph, [20., 800.])
             .unwrap()
             .into_iter()
             .collect();
@@ -8096,15 +8008,17 @@ mod tests {
         // Normal Paste drops an external edge, even when held by a frozen
         // receiver; Duplicate keeps it. Neither may bind to a same-axis node
         // from a different vector by accident.
-        let partial = [z_receiver, frozen].map(|id| graph.node(id).unwrap().clone());
-        let detached: Vec<_> = insert_nodes(graph, &partial, [20., 1200.], false)
+        let partial = BTreeSet::from([z_receiver, frozen]);
+        let detached: Vec<_> = GraphClipboard::capture(graph, &partial)
+            .unwrap()
+            .paste(graph, [20., 1200.])
             .unwrap()
             .into_iter()
             .collect();
         assert!(!graph.node(detached[0]).unwrap().inputs.contains_key("a"));
         graph.unbake_node(detached[1]).unwrap();
         assert!(!graph.node(detached[1]).unwrap().inputs.contains_key("a"));
-        let duplicate: Vec<_> = insert_nodes(graph, &partial, [20., 1600.], true)
+        let duplicate: Vec<_> = duplicate_selection(graph, &partial, [20., 1600.])
             .unwrap()
             .into_iter()
             .collect();
@@ -8127,15 +8041,13 @@ mod tests {
         let c = graph.add(NodeKind::Multiply, [600., 0.]).unwrap();
         graph.connect(a, b, "a").unwrap();
         graph.connect(b, c, "a").unwrap();
-        let nodes = vec![
-            graph.node(b).unwrap().clone(),
-            graph.node(c).unwrap().clone(),
-        ];
-        let ids = insert_nodes(&mut graph, &nodes, [0., 300.], false).unwrap();
+        let selected = BTreeSet::from([b, c]);
+        let fragment = GraphClipboard::capture(&graph, &selected).unwrap();
+        let ids = fragment.paste(&mut graph, [0., 300.]).unwrap();
         let pasted: Vec<_> = ids.iter().copied().collect();
         assert!(graph.node(pasted[0]).unwrap().inputs.is_empty());
         assert_eq!(graph.node(pasted[1]).unwrap().inputs["a"], pasted[0]);
-        let duplicates: Vec<_> = insert_nodes(&mut graph, &nodes, [0., 600.], true)
+        let duplicates: Vec<_> = duplicate_selection(&mut graph, &selected, [0., 600.])
             .unwrap()
             .into_iter()
             .collect();
@@ -8148,13 +8060,60 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_survives_new_document_and_native_paste_event() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused.png")));
+        let mut source = Graph::default();
+        let a = source.add(NodeKind::Number, [0., 0.]).unwrap();
+        let b = source.add(NodeKind::Add, [300., 0.]).unwrap();
+        source.connect(a, b, "a").unwrap();
+        annotations::add_group(&mut source, &[a, b], "source").unwrap();
+        app.project = Project::new("source", source);
+        app.canvas.selected = BTreeSet::from([a, b]);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.copy_selected(ctx);
+            app.perform(PendingAction::New, ctx);
+        });
+        let marker = app.clipboard_marker.clone().unwrap();
+        let sentinel = app.project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        assert_eq!(sentinel, a);
+        let original = app.project.graph.node(sentinel).unwrap().clone();
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Paste(marker)],
+                ..Default::default()
+            },
+            |ctx| {
+                let _ = app.keyboard(ctx);
+            },
+        );
+        let pasted: Vec<_> = app.canvas.selected.iter().copied().collect();
+        assert_eq!(pasted.len(), 2);
+        assert_eq!(app.project.graph.node(sentinel).unwrap(), &original);
+        assert_eq!(
+            app.project.graph.node(pasted[1]).unwrap().inputs["a"],
+            pasted[0]
+        );
+        assert_eq!(app.project.graph.groups[0].nodes, pasted);
+        assert_eq!(app.project.graph.groups[0].name, "source");
+        assert_eq!(app.project.graph.nodes.len(), 3);
+        app.project.graph.validate().unwrap();
+    }
+
+    #[test]
     fn failed_paste_is_atomic() {
         let mut graph = Graph::default();
         let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
-        let mut node = graph.node(id).unwrap().clone();
-        node.params.insert("value".into(), f64::NAN);
+        let mut source = graph.clone();
+        source
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("value".into(), f64::NAN);
+        let fragment = GraphClipboard::capture(&source, &BTreeSet::from([id])).unwrap();
         let before = graph.clone();
-        assert!(insert_nodes(&mut graph, &[node], [0., 0.], false).is_err());
+        assert!(fragment.paste(&mut graph, [0., 0.]).is_err());
         assert_eq!(graph, before);
     }
 
