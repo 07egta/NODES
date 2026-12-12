@@ -1382,7 +1382,9 @@ mod tests {
         );
         assert_eq!(ws.revision, 0);
         assert_eq!(
-            expired.finish(Err("evaluation cancelled".into())).unwrap_err(),
+            expired
+                .finish(Err("evaluation cancelled".into()))
+                .unwrap_err(),
             "cooperative timeout"
         );
         let budget = Budget::new();
