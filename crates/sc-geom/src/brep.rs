@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod envelope;
 pub mod snapshot;
+pub mod solid_validation;
 
 pub const VERSION: u32 = 3;
 pub const MAX_ITEMS: usize = 1_000_000;
