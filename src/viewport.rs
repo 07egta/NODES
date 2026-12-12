@@ -4627,9 +4627,11 @@ mod lod_tests {
     }
 
     fn dense_viewport(count: usize) -> Viewport {
-        let mut viewport = Viewport::default();
-        viewport.show_grid = false;
-        viewport.accurate_depth = true;
+        let mut viewport = Viewport {
+            show_grid: false,
+            accurate_depth: true,
+            ..Default::default()
+        };
         viewport.scene.triangles = (0..count - 2)
             .map(|i| {
                 let x = (i % 100) as f64 - 50.0;
