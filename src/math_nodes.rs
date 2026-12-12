@@ -302,22 +302,28 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         }
         Variance => {
             static SPEC: NodeSpec = NodeSpec {
-                label: "分散 (母集団)",
+                label: "分散 (母集団/標本)",
                 category: "数値",
-                description: "枝ごとに母分散 (N で割る)。",
-                keywords: "variance statistics",
-                inputs: &[g("values", "数値リスト", DataType::Number)],
+                description: "枝ごとに母分散 (N、既定) または不偏標本分散 (N-1、2要素以上)。",
+                keywords: "variance statistics population sample unbiased",
+                inputs: &[
+                    g("values", "数値リスト", DataType::Number),
+                    i("sample", "標本 (0/1)", 0., 0., 1.),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
         }
         StdDeviation => {
             static SPEC: NodeSpec = NodeSpec {
-                label: "標準偏差 (母集団)",
+                label: "標準偏差 (母集団/標本)",
                 category: "数値",
-                description: "枝ごとに母標準偏差。",
-                keywords: "standard deviation statistics",
-                inputs: &[g("values", "数値リスト", DataType::Number)],
+                description: "枝ごとに母標準偏差 (既定) または不偏標本分散の平方根。",
+                keywords: "standard deviation statistics population sample",
+                inputs: &[
+                    g("values", "数値リスト", DataType::Number),
+                    i("sample", "標本 (0/1)", 0., 0., 1.),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -1562,9 +1568,15 @@ fn stable_product(data: &[f64], stop: &dyn Fn() -> bool) -> Result<f64, String> 
     Ok(if negative { -magnitude } else { magnitude })
 }
 
-/// Center before scaling: scaling a large shared offset first can erase a small
-/// but representable spread. The midpoint avoids overflow for opposite extrema.
-fn population_stddev(data: &mut [f64], stop: &dyn Fn() -> bool) -> Result<f64, String> {
+/// Return (normalized variance, scale). Center before scaling so a large
+/// shared offset cannot erase a small but representable spread. The midpoint
+/// avoids overflow for opposite extrema. A binary scale avoids introducing
+/// rounding from division by an arbitrary spread.
+fn scaled_second_moment(
+    data: &mut [f64],
+    divisor: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<(f64, f64), String> {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for &value in data.iter() {
@@ -1573,7 +1585,7 @@ fn population_stddev(data: &mut [f64], stop: &dyn Fn() -> bool) -> Result<f64, S
         hi = hi.max(value);
     }
     if lo == hi {
-        return Ok(0.0);
+        return Ok((0.0, 1.0));
     }
     let center = lo * 0.5 + hi * 0.5;
     let mut spread = 0.0_f64;
@@ -1583,18 +1595,25 @@ fn population_stddev(data: &mut [f64], stop: &dyn Fn() -> bool) -> Result<f64, S
         spread = spread.max(value.abs());
     }
     if spread == 0.0 {
-        return Ok(0.0);
+        return Ok((0.0, 1.0));
     }
+    // For subnormal spreads, MIN_POSITIVE still keeps the normalized
+    // nonzero deviations large enough for their squares to be representable.
+    let scale = if spread < f64::MIN_POSITIVE {
+        f64::MIN_POSITIVE
+    } else {
+        f64::from_bits(spread.to_bits() & 0x7ff0_0000_0000_0000)
+    };
     for value in data.iter_mut() {
         cancelled(stop)?;
-        *value /= spread;
+        *value /= scale;
     }
     let mean = stable_sum(data) / data.len() as f64;
     for value in data.iter_mut() {
         cancelled(stop)?;
         *value = (*value - mean).powi(2);
     }
-    Ok((stable_sum(data) / data.len() as f64).sqrt() * spread)
+    Ok((stable_sum(data) / divisor as f64, scale))
 }
 
 // A matrix is transported as a row-major numeric list; dimensions are explicit.
@@ -1944,8 +1963,30 @@ pub fn run_list(
                 });
             }
             if matches!(kind, Variance | StdDeviation) {
-                let sd = population_stddev(&mut data, stop)?;
-                return scalar(if kind == Variance { sd * sd } else { sd });
+                // Missing mode in legacy direct callers means population.
+                // An explicitly empty mode branch has no output, like other
+                // list adapters with a FirstItem setting.
+                let sample = match (lists.get(1), b.first()) {
+                    (None, _) => false,
+                    (Some(_), None) => return Ok(vec![]),
+                    (_, Some(mode)) => match mode.number()? {
+                        0.0 => false,
+                        1.0 => true,
+                        _ => return Err("標本の指定は 0 または 1 です。".into()),
+                    },
+                };
+                if sample && data.len() < 2 {
+                    return Err("不偏標本分散には 2 個以上の数値が必要です。".into());
+                }
+                let divisor = data.len() - usize::from(sample);
+                let (moment, scale) = scaled_second_moment(&mut data, divisor, stop)?;
+                // Do not square a rounded standard deviation to get variance,
+                // or square scale before applying the normalized moment.
+                return scalar(if kind == Variance {
+                    (moment * scale) * scale
+                } else {
+                    moment.sqrt() * scale
+                });
             }
             scalar(crate::number_aggregates::sum_divided(
                 &data,
