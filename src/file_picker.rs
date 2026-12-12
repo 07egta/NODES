@@ -15,6 +15,7 @@ const DIRECTORY_SCAN_LIMIT: usize = 10_000;
 pub enum FileTask {
     Open,
     Save,
+    SaveCopy,
     ExportStl,
     ExportObj,
     ExportPly,
@@ -74,7 +75,8 @@ impl FileTask {
     fn title(self) -> &'static str {
         match self {
             Self::Open => "作品を開く",
-            Self::Save => "作品を保存",
+            Self::Save => "名前を付けて保存（保存先を切り替える）",
+            Self::SaveCopy => "作品コピーを保存（編集中の作品はそのまま）",
             Self::ExportStl => "STL に書き出す",
             Self::ExportObj => "OBJ に書き出す",
             Self::ExportPly => "PLY に書き出す",
@@ -93,7 +95,7 @@ impl FileTask {
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Open | Self::Save => "morph",
+            Self::Open | Self::Save | Self::SaveCopy => "morph",
             Self::ExportStl | Self::ImportMesh => "stl",
             Self::ExportObj => "obj",
             Self::ExportPly => "ply",
@@ -124,7 +126,7 @@ impl FileTask {
     /// Extension text for the footer line.
     fn filter_hint(self) -> &'static str {
         match self {
-            Self::Open | Self::Save => ".morph",
+            Self::Open | Self::Save | Self::SaveCopy => ".morph",
             Self::ExportStl => ".stl",
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
@@ -142,6 +144,7 @@ impl FileTask {
         match self {
             Self::Open => "開く",
             Self::Save => "保存",
+            Self::SaveCopy => "コピーを保存",
             Self::LoadPart | Self::ImportMesh | Self::ImportStep | Self::Import3dmBrep => {
                 "読み込む"
             }
@@ -1156,6 +1159,29 @@ mod directory_listing_tests {
 
     #[cfg(windows)]
     #[test]
+    fn project_save_copy_uses_the_existing_overwrite_confirmation() {
+        let directory = temp_directory("project-copy");
+        let existing = directory.0.join("copy.morph");
+        fs::write(&existing, b"previous").unwrap();
+
+        for task in [FileTask::Save, FileTask::SaveCopy] {
+            let mut picker = FilePicker::new(task, directory.0.clone(), "copy".into());
+            assert!(picker.choose().is_none());
+            assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
+            assert_eq!(fs::read(&existing).unwrap(), b"previous");
+
+            let mut picker = FilePicker::new(task, directory.0.clone(), "new-copy".into());
+            assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path))
+                if path == directory.0.join("new-copy.morph")));
+            assert!(!directory.0.join("new-copy.morph").exists());
+        }
+        assert_ne!(FileTask::Save.title(), FileTask::SaveCopy.title());
+        assert_ne!(
+            FileTask::Save.action_label(),
+            FileTask::SaveCopy.action_label()
+        );
+    }
+
     fn windows_reserved_path_components_are_rejected_lexically() {
         for name in [
             "CON",
