@@ -926,6 +926,7 @@ impl NodesApp {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
+            self.close_unaccepted_import_picker();
             self.project = project;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
@@ -974,6 +975,20 @@ impl NodesApp {
         {
             self.file_picker = None;
         }
+    }
+    /// An import picker belongs to the document that opened it. A different
+    /// project can contain the same node ID, so discard the pending relink
+    /// only after a successful document replacement.
+    fn close_unaccepted_import_picker(&mut self) {
+        if self.file_picker.as_ref().is_some_and(|picker| {
+            matches!(
+                picker.task,
+                FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep
+            )
+        }) {
+            self.file_picker = None;
+        }
+        self.import_target = None;
     }
     fn open_dialog(&mut self, _ctx: &egui::Context) {
         self.file_picker = Some(FilePicker::new(
@@ -1045,13 +1060,16 @@ impl NodesApp {
                         }
                     }
                     FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep => {
-                        let target = self.import_target.take();
+                        let Some(target) = self.import_target.take() else {
+                            self.notify("再指定するノードが見つかりません。", true);
+                            return;
+                        };
                         let kind = match task {
                             FileTask::ImportStep => NodeKind::ExactStepImport,
                             FileTask::Import3dmBrep => NodeKind::Exact3dmImport,
                             _ => NodeKind::ImportMesh,
                         };
-                        self.set_import_file(&path, kind, target, None);
+                        self.set_import_file(&path, kind, Some(target), None);
                     }
                     FileTask::ExportStep => {
                         let result = self
@@ -1204,8 +1222,8 @@ impl NodesApp {
         nodes::nurbs_nodes::write_step(path, node, evaluation)
     }
 
-    /// Points an import node at its file. Without a valid target, a new node is
-    /// added at `at` (or the canvas centre).
+    /// Points an existing import node at its file. A targetless geometry drop
+    /// creates a node; a stale explicit target must not create one.
     fn set_import_file(
         &mut self,
         path: &Path,
@@ -1229,6 +1247,10 @@ impl NodesApp {
         }
         let valid_target =
             target.filter(|id| self.project.graph.node(*id).is_some_and(|n| n.kind == kind));
+        if target.is_some() && valid_target.is_none() {
+            self.notify("再指定するノードが見つかりません。", true);
+            return;
+        }
         let id = match valid_target {
             Some(id) => id,
             None => {
@@ -4568,6 +4590,7 @@ impl NodesApp {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
                     self.close_unaccepted_3dm_picker();
+                    self.close_unaccepted_import_picker();
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
@@ -6081,6 +6104,181 @@ mod export_3dm_project_drop_tests {
         assert!((hi - lo - 80.).abs() < 1e-9);
         app.finish_pending_3dm_export();
         assert_ne!(std::fs::read(target).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod import_relink_target_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let name = format!("nodes-relink-{}-{stamp}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture(root: &Path, ctx: &egui::Context) -> (NodesApp, NodeId) {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::ImportMesh, [12., 34.]).unwrap();
+        graph.node_mut(id).unwrap().script = "失われた素材/旧.obj".into();
+        let current = root.join("元作品.morph");
+        persistence::save(&current, &Project::new("Original", graph)).unwrap();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(current), Some(root.join("unused.png")));
+        app.recovery.clear();
+        (app, id)
+    }
+
+    fn picker_frame(app: &mut NodesApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 720.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.file_dialog(ctx),
+        );
+    }
+
+    fn key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn relative_japanese_picker_input_updates_only_the_original_node() {
+        let scratch = Scratch::new();
+        let ctx = egui::Context::default();
+        let (mut app, id) = fixture(&scratch.0, &ctx);
+        let relative = Path::new("新しい素材").join("交換 01.obj");
+        let replacement = scratch.0.join(&relative);
+        std::fs::create_dir_all(replacement.parent().unwrap()).unwrap();
+        std::fs::write(&replacement, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let mut expected = app.project.graph.clone();
+        expected.node_mut(id).unwrap().script = replacement.to_str().unwrap().into();
+        app.import_target = Some(id);
+        app.file_picker = Some(FilePicker::new(
+            FileTask::ImportMesh,
+            scratch.0.clone(),
+            relative.to_str().unwrap().into(),
+        ));
+
+        picker_frame(&mut app, &ctx, vec![]);
+        picker_frame(&mut app, &ctx, vec![]);
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Enter, true)]);
+        assert!(app.file_picker.is_none());
+        assert!(app.import_target.is_none());
+        assert!(app.dirty);
+        assert_eq!(app.project.graph, expected);
+        let script = &expected.node(id).unwrap().script;
+        let mesh = nodes::import::read_file(script, &|| false).unwrap();
+        assert_eq!(mesh.triangles.len(), 1);
+
+        let saved = scratch.0.join("再指定.morph");
+        persistence::save(&saved, &app.project).unwrap();
+        assert_eq!(persistence::load(&saved).unwrap().graph, expected);
+    }
+
+    #[test]
+    fn actual_cancel_leaves_document_and_reference_unchanged() {
+        let scratch = Scratch::new();
+        let ctx = egui::Context::default();
+        let (mut app, id) = fixture(&scratch.0, &ctx);
+        let before = app.project.graph.clone();
+        let before_dirty = app.dirty;
+        let before_file = app.file_path.clone();
+        app.import_target = Some(id);
+        app.file_picker = Some(FilePicker::new(
+            FileTask::ImportMesh,
+            scratch.0.clone(),
+            "交換.obj".into(),
+        ));
+        picker_frame(&mut app, &ctx, vec![]);
+        picker_frame(&mut app, &ctx, vec![]);
+        // A nonexistent replacement must not consume the target or edit the graph.
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Enter, true)]);
+        assert!(app.file_picker.is_some());
+        assert_eq!(app.import_target, Some(id));
+        assert_eq!(app.project.graph, before);
+        assert_eq!(app.dirty, before_dirty);
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Enter, false)]);
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Escape, false)]);
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Escape, true)]);
+        assert!(app.file_picker.is_none());
+        assert!(app.import_target.is_none());
+        assert_eq!(app.project.graph, before);
+        assert_eq!(app.dirty, before_dirty);
+        assert_eq!(app.file_path, before_file);
+    }
+
+    #[test]
+    fn successful_document_replacement_discards_picker_but_failed_open_does_not() {
+        let scratch = Scratch::new();
+        let ctx = egui::Context::default();
+        let (mut app, id) = fixture(&scratch.0, &ctx);
+        let mut other_graph = app.project.graph.clone();
+        other_graph.node_mut(id).unwrap().script = "別作品の素材.obj".into();
+        let other = scratch.0.join("別作品.morph");
+        persistence::save(&other, &Project::new("Other", other_graph.clone())).unwrap();
+        let before = app.project.graph.clone();
+        app.import_target = Some(id);
+        app.file_picker = Some(FilePicker::new(
+            FileTask::ImportMesh,
+            scratch.0.clone(),
+            String::new(),
+        ));
+        let missing = scratch.0.join("存在しない.morph");
+        app.perform(PendingAction::Open(missing), &ctx);
+        assert!(app.file_picker.is_some());
+        assert_eq!(app.import_target, Some(id));
+        assert_eq!(app.project.graph, before);
+
+        app.perform(PendingAction::Open(other.clone()), &ctx);
+        assert!(app.file_picker.is_none());
+        assert!(app.import_target.is_none());
+        assert_eq!(app.file_path.as_ref(), Some(&other));
+        assert_eq!(app.project.graph, other_graph);
+        assert!(!app.dirty);
+    }
+
+    #[test]
+    fn stale_explicit_target_does_not_create_or_modify_a_node() {
+        let scratch = Scratch::new();
+        let ctx = egui::Context::default();
+        let (mut app, id) = fixture(&scratch.0, &ctx);
+        let replacement = scratch.0.join("replacement.step");
+        let before = app.project.graph.clone();
+        let before_dirty = app.dirty;
+        app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
+        assert_eq!(app.project.graph, before);
+        assert_eq!(app.dirty, before_dirty);
+        app.project.graph = Graph::default();
+        app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
+        assert!(app.project.graph.nodes.is_empty());
+        assert_eq!(app.dirty, before_dirty);
     }
 }
 
