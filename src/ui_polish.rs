@@ -1342,12 +1342,42 @@ pub fn save_theme(mode: theme::Mode) -> Result<(), String> {
 
 /// The settings file read once. Startup asks several settings in a row (theme, node
 /// lists, tutorial, grid, workspace); one read replaces one file read per question.
-/// A missing or unreadable file behaves exactly like an empty one.
+/// Missing or unreadable settings use defaults; unexpected read errors are
+/// reported on initial GUI load without deleting or rewriting the file.
 pub struct SettingsSnapshot(Option<String>);
 
 impl SettingsSnapshot {
     pub fn load() -> Self {
-        Self(settings_path().and_then(|path| std::fs::read_to_string(path).ok()))
+        Self::load_with_warning().0
+    }
+
+    pub fn load_with_warning() -> (Self, Option<String>) {
+        Self::read_from(settings_path().as_deref())
+    }
+
+    fn read_from(path: Option<&Path>) -> (Self, Option<String>) {
+        let Some(path) = path else {
+            return (
+                Self(None),
+                Some("設定の保存場所が見つかりません。既定の設定で開始します。".into()),
+            );
+        };
+        match std::fs::read_to_string(path) {
+            Ok(text) => (Self(Some(text)), None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Self(None), None),
+            Err(error) => (
+                Self(None),
+                Some(format!(
+                    concat!(
+                        "設定を読み込めないため既定の設定で開始します。\n",
+                        "元の設定は変更していません。保存できない場合は、",
+                        "NODES を閉じて設定ファイルを別名に退避してください。\n{}: {}"
+                    ),
+                    path.display(),
+                    error
+                )),
+            ),
+        }
     }
 
     #[cfg(test)]
@@ -1627,6 +1657,81 @@ mod tests {
         let empty = SettingsSnapshot(None);
         assert_eq!(empty.get("theme"), None);
         assert_eq!(load_theme_from(&empty), theme::Mode::Melt);
+    }
+
+    #[test]
+    fn startup_settings_failure_uses_defaults_without_changing_existing_files() {
+        struct Fixture(PathBuf);
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nodes-startup-settings-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let fixture = Fixture(root);
+        let profile = fixture.0.join("日本語 設定");
+        let path = profile.join("settings.txt");
+
+        let (settings, warning) = SettingsSnapshot::read_from(None);
+        assert!(warning.is_some());
+        assert_eq!(load_ui_scale(&settings), 1.);
+        let (settings, warning) = SettingsSnapshot::read_from(Some(&path));
+        assert!(warning.is_none());
+        assert_eq!(load_theme_from(&settings), theme::Mode::Melt);
+        assert!(!profile.exists());
+
+        save_setting_lines_to(&path, &["theme=dark", "ui_scale=1.2"]).unwrap();
+        let (settings, warning) = SettingsSnapshot::read_from(Some(&path));
+        assert!(warning.is_none());
+        assert_eq!(load_theme_from(&settings), theme::Mode::Dark);
+        assert_eq!(load_ui_scale(&settings), 1.2);
+
+        let recovery = profile.join("recovery.morph");
+        let favorites = profile.join("favorites.json");
+        std::fs::write(&recovery, b"recovery sentinel").unwrap();
+        std::fs::write(&favorites, b"favorites sentinel").unwrap();
+        let corrupt = [0xff, 0xfe, 0x80, 0x00];
+        std::fs::write(&path, corrupt).unwrap();
+        let (settings, warning) = SettingsSnapshot::read_from(Some(&path));
+        assert!(warning.unwrap().contains("元の設定は変更していません"));
+        assert_eq!(load_theme_from(&settings), theme::Mode::Melt);
+        assert_eq!(load_ui_scale(&settings), 1.);
+        assert!(save_setting_lines_to(&path, &["theme=light"]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let sentinel = path.join("keep");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let (settings, warning) = SettingsSnapshot::read_from(Some(&path));
+        assert!(warning.is_some());
+        assert_eq!(load_theme_from(&settings), theme::Mode::Melt);
+        assert!(save_setting_lines_to(&path, &["theme=light"]).is_err());
+        assert_eq!(std::fs::read(sentinel).unwrap(), b"keep");
+        assert_eq!(std::fs::read(recovery).unwrap(), b"recovery sentinel");
+        assert_eq!(std::fs::read(favorites).unwrap(), b"favorites sentinel");
+    }
+
+    #[test]
+    fn startup_invalid_scalar_settings_keep_existing_safe_defaults() {
+        for value in ["NaN", "inf", "-inf", "0", "1e30", "invalid"] {
+            let settings = SettingsSnapshot::from_text(&format!(
+                "theme=unknown\nui_scale={value}\nnavigation_preset=unknown\n"
+            ));
+            assert_eq!(load_ui_scale(&settings), 1.);
+            assert_eq!(load_theme_from(&settings), theme::Mode::Melt);
+            assert_eq!(load_nav_preset(&settings), NavPreset::Standard);
+        }
     }
 
     fn all() -> Vec<NodeKind> {

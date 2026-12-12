@@ -936,6 +936,79 @@ fn torsion_refuses_only_the_projected_nondifferentiable_knots_in_a_real_saved_gr
     assert_eq!(fs::read(source).unwrap(), before);
 }
 
+fn failed_gui_startup_probe(profile: &Path, report: &Path) {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // The report failure occurs before eframe enters its event loop.
+    // Isolate the profile and never terminate another user's process.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_NODES"))
+        .arg("--startup-probe")
+        .arg(report)
+        .env("LOCALAPPDATA", profile)
+        .env("XDG_DATA_HOME", profile)
+        .current_dir(profile.parent().unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(1), "unexpected startup exit: {status}");
+            return;
+        }
+        if start.elapsed() >= Duration::from_secs(15) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("startup probe did not exit after report initialization failure");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn gui_startup_report_init_failure_is_bounded_and_preserves_user_data() {
+    let temporary = TemporaryDirectory::new();
+    let profile = temporary.path("日本語 profile");
+    let data = profile.join(if cfg!(target_os = "windows") {
+        "NODES"
+    } else {
+        "morphlet"
+    });
+    let missing_report = temporary.path("missing parent").join("probe.log");
+    failed_gui_startup_probe(&profile, &missing_report);
+    let log = data.join("startup-error.log");
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("Cannot create startup report")
+    );
+    assert!(!missing_report.exists());
+    assert!(!data.join("settings.txt").exists());
+
+    let report = temporary.path("existing.log");
+    fs::write(&report, b"previous evidence").unwrap();
+    let settings = data.join("settings.txt");
+    let recovery = data.join("recovery.morph");
+    let favorites = data.join("favorites.json");
+    let corrupt = [0xff, 0xfe, 0x80, 0x00];
+    fs::write(&settings, corrupt).unwrap();
+    fs::write(&recovery, b"recovery sentinel").unwrap();
+    fs::write(&favorites, b"favorites sentinel").unwrap();
+
+    failed_gui_startup_probe(&profile, &report);
+    assert_eq!(fs::read(&report).unwrap(), b"previous evidence");
+    assert_eq!(fs::read(settings).unwrap(), corrupt);
+    assert_eq!(fs::read(recovery).unwrap(), b"recovery sentinel");
+    assert_eq!(fs::read(favorites).unwrap(), b"favorites sentinel");
+    assert!(
+        fs::read_to_string(log)
+            .unwrap()
+            .contains("Cannot create startup report")
+    );
+}
+
 // Exercise the same public Path boundaries from a real CLI process and a
 // material import, not an independent imitation of the production path code.
 #[test]

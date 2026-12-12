@@ -440,7 +440,7 @@ impl NodesApp {
         screenshot: Option<PathBuf>,
     ) -> Self {
         // One read of the settings file for everything the constructor needs.
-        let settings = ui_polish::SettingsSnapshot::load();
+        let (settings, settings_warning) = ui_polish::SettingsSnapshot::load_with_warning();
         let theme_mode = ui_polish::load_theme_from(&settings);
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
@@ -614,8 +614,11 @@ impl NodesApp {
         if let Some(path) = app.file_path.clone() {
             app.record_recent_project(&path);
         }
-        if let Some(e) = initial_error {
-            app.notify(e, true);
+        match (settings_warning, initial_error) {
+            (Some(warning), Some(error)) => app.notify(format!("{warning}\n{error}"), true),
+            (Some(warning), None) => app.notify(warning, true),
+            (None, Some(error)) => app.notify(error, true),
+            (None, None) => {}
         }
         app
     }
