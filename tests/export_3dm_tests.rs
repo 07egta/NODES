@@ -4,8 +4,7 @@ use cadmpeg_ir::codec::write::target::TargetRequest;
 use cadmpeg_ir::codec::write::{EncodeInput, Encoder};
 use cadmpeg_ir::codec::{Codec, DecodeOptions};
 use cadmpeg_ir::document::Model;
-use cadmpeg_ir::features::FinitePoint3;
-use cadmpeg_ir::geometry::nurbs::{NurbsPoleGrid, NurbsSurface, NurbsSurfaceAxis};
+use cadmpeg_ir::geometry::analytic::PlaneSurface;
 use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
 use cadmpeg_ir::math::Point3;
 use cadmpeg_ir::topology::{BodyKind, Sense};
@@ -193,6 +192,95 @@ fn decoded_volume(model: &Model) -> f64 {
     volume6 / 6.0
 }
 
+fn decoded_area(model: &Model) -> f64 {
+    let mut area = 0.0;
+    for loop_ in &model.loops {
+        let ring = loop_
+            .coedges()
+            .iter()
+            .filter_map(|id| model.coedges.iter().find(|coedge| coedge.id == *id))
+            .filter_map(|coedge| {
+                let edge = model.edges.iter().find(|edge| edge.id == coedge.edge)?;
+                let vertex = if coedge.sense == Sense::Forward {
+                    &edge.start
+                } else {
+                    &edge.end
+                };
+                model.vertices.iter().find(|item| item.id == *vertex)
+            })
+            .filter_map(|vertex| model.points.iter().find(|point| point.id == vertex.point))
+            .map(|point| {
+                let point = point.position().get();
+                Vec3::new(point.x, point.y, point.z)
+            })
+            .collect::<Vec<_>>();
+        let Some(origin) = ring.first().copied() else {
+            continue;
+        };
+        for pair in ring[1..].windows(2) {
+            area += 0.5 * (pair[0] - origin).cross(pair[1] - origin).len();
+        }
+    }
+    area
+}
+
+/// Re-encodes an exported archive with the legacy `PlaneSurface` carrier and no pcurves.
+///
+/// The current NODES planar B-rep reader still accepts only `PlaneSurface` faces, while the
+/// exporter now writes native degree-1 NURBS planes so Rhino can keep the trim curves inside the
+/// carrier domain. This helper keeps the old-reader regression covered without weakening the new
+/// archive, and is removed once the separately assigned native planar NURBS import lands.
+fn legacy_plane_archive(brep: &Arc<BrepValue>) -> Vec<u8> {
+    let (bytes, _) = encode_scene(&[], std::slice::from_ref(brep)).expect("box B-rep encodes");
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("archive decodes");
+    let (mut ir, _, _) = decoded.into_parts();
+    for surface in &mut ir.model.surfaces {
+        let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) = &surface.geometry else {
+            panic!("the exporter writes a NURBS plane");
+        };
+        let p00 = nurbs.pole(0, 0).expect("lower-left pole").get();
+        let p10 = nurbs
+            .pole(nurbs.u_count() - 1, 0)
+            .expect("lower-right pole")
+            .get();
+        let p01 = nurbs
+            .pole(0, nurbs.v_count() - 1)
+            .expect("upper-left pole")
+            .get();
+        let u_axis = Vec3::new(p10.x - p00.x, p10.y - p00.y, p10.z - p00.z);
+        let v_axis = Vec3::new(p01.x - p00.x, p01.y - p00.y, p01.z - p00.z);
+        let u_axis = u_axis / u_axis.len();
+        let v_axis = v_axis / v_axis.len();
+        let normal = u_axis.cross(v_axis);
+        let plane = PlaneSurface::try_new(
+            Point3::new(p00.x, p00.y, p00.z),
+            cadmpeg_ir::math::Vector3::new(normal.x, normal.y, normal.z),
+            cadmpeg_ir::math::Vector3::new(u_axis.x, u_axis.y, u_axis.z),
+        )
+        .expect("legacy plane");
+        surface.geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane));
+        surface.source_object = None;
+    }
+    for curve in &mut ir.model.curves {
+        curve.source_object = None;
+    }
+    ir.model.pcurves.clear();
+    for coedge in &mut ir.model.coedges {
+        coedge.pcurves.clear();
+    }
+    let plan = RhinoCodec
+        .plan(
+            EncodeInput::new(&ir, None),
+            TargetRequest::Explicit("rhino:archive-70"),
+        )
+        .expect("legacy write plan");
+    let mut encoded = Vec::new();
+    plan.write_to(&mut encoded).expect("legacy archive encodes");
+    encoded
+}
+
 #[test]
 fn planar_box_brep_round_trips_as_solid_with_volume_6000() {
     let (bytes, summary) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
@@ -211,17 +299,21 @@ fn planar_box_brep_round_trips_as_solid_with_volume_6000() {
     assert_eq!(model.edges.len(), 12);
     assert_eq!(model.coedges.len(), 24);
     assert!(model.surfaces.iter().all(|surface| matches!(
-        surface.geometry,
+        &surface.geometry,
         cadmpeg_ir::geometry::SurfaceGeometry::Solved(
-            cadmpeg_ir::geometry::SolvedSurfaceGeometry::Plane(_)
-        )
+            cadmpeg_ir::geometry::SolvedSurfaceGeometry::Nurbs(nurbs)
+        ) if nurbs.u_degree() == 1 && nurbs.v_degree() == 1
     )));
+    assert!(model.coedges.iter().all(|coedge| coedge.pcurves.len() == 1));
+    assert_eq!(model.pcurves.len(), 24);
     assert!(
         model
             .coedges
             .iter()
             .all(|coedge| coedge.radial_next != coedge.id)
     );
+    let area = decoded_area(model);
+    assert!((area - 2200.0).abs() < 1e-6, "area {area}");
     let volume = decoded_volume(model);
     assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
 }
@@ -241,21 +333,48 @@ fn planar_sheet_brep_round_trips_as_an_open_sheet() {
     assert_eq!(model.edges.len(), 12);
     assert_eq!(model.coedges.len(), 16);
     assert!(model.surfaces.iter().all(|surface| matches!(
-        surface.geometry,
+        &surface.geometry,
         cadmpeg_ir::geometry::SurfaceGeometry::Solved(
-            cadmpeg_ir::geometry::SolvedSurfaceGeometry::Plane(_)
-        )
+            cadmpeg_ir::geometry::SolvedSurfaceGeometry::Nurbs(nurbs)
+        ) if nurbs.u_degree() == 1 && nurbs.v_degree() == 1
     )));
+    assert!(model.coedges.iter().all(|coedge| coedge.pcurves.len() == 1));
 }
 
 #[test]
-fn a_second_planar_brep_is_skipped_with_a_warning() {
-    let (_, summary) =
-        encode_scene(&[], &[box_brep(), box_brep()]).expect("one B-rep still encodes");
-    assert_eq!(summary.breps_written, 1);
-    assert_eq!(summary.breps_skipped, 1);
-    assert_eq!(summary.warnings.len(), 1);
-    assert!(summary.warnings[0].contains("複数"));
+fn several_planar_breps_are_written_to_one_archive() {
+    let (bytes, summary) = encode_scene(&[], &[box_brep(), sheet_brep()])
+        .expect("two planar B-reps write to one archive");
+    assert_eq!(summary.breps_written, 2);
+    assert_eq!(summary.breps_skipped, 0);
+    assert!(summary.warnings.is_empty());
+
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("archive decodes");
+    let model = &decoded.ir().model;
+    assert_eq!(model.bodies.len(), 2, "both bodies are in one archive");
+    assert_eq!(
+        model
+            .bodies
+            .iter()
+            .filter(|body| body.kind == BodyKind::Solid)
+            .count(),
+        1
+    );
+    assert_eq!(
+        model
+            .bodies
+            .iter()
+            .filter(|body| body.kind == BodyKind::Sheet)
+            .count(),
+        1
+    );
+
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("both planar B-reps import");
+    assert_eq!(imported.len(), 2);
+    assert_eq!(imported.iter().filter(|brep| brep.is_closed()).count(), 1);
+    assert_eq!(imported.iter().filter(|brep| !brep.is_closed()).count(), 1);
 }
 
 #[test]
@@ -293,9 +412,9 @@ fn tree_collects_breps_without_their_preview_meshes() {
 }
 
 #[test]
-fn planar_box_brep_imports_as_one_closed_body_with_volume_6000() {
+fn native_nurbs_box_round_trips_through_the_planar_reader() {
     let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
-    let imported = parse_3dm_breps(&bytes, &|| false).expect("planar B-rep imports");
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("native NURBS box imports");
     assert_eq!(imported.len(), 1);
     assert_eq!(imported[0].face_count(), 6);
     assert!(imported[0].is_closed());
@@ -325,6 +444,116 @@ fn planar_box_brep_reads_from_a_file_with_volume_6000() {
     assert!(imported[0].is_closed());
     let volume = imported[0].volume().expect("closed volume");
     assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+}
+
+#[test]
+fn native_nurbs_plane_export_round_trips_as_one_closed_body() {
+    let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("native planar B-rep imports");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].face_count(), 6);
+    assert_eq!(imported[0].edge_count(), 12);
+    assert!(imported[0].is_closed());
+    let volume = imported[0].volume().expect("closed volume");
+    assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+    let area = nodes::kernel_ops::exact_area(&imported[0], &|| false).expect("area");
+    assert!((area - 2200.0).abs() < 1e-6, "area {area}");
+}
+
+#[test]
+fn a_legacy_plane_surface_archive_still_imports() {
+    let bytes = legacy_plane_archive(&box_brep());
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("legacy planar B-rep imports");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].face_count(), 6);
+    assert!(imported[0].is_closed());
+    let volume = imported[0].volume().expect("closed volume");
+    assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+}
+
+#[test]
+fn a_perturbed_nurbs_box_imports_as_a_closed_body_without_meshing() {
+    let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("archive decodes");
+    let (mut ir, _, _) = decoded.into_parts();
+    let index = ir
+        .model
+        .surfaces
+        .iter()
+        .position(|surface| {
+            matches!(
+                surface.geometry,
+                SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(_))
+            )
+        })
+        .expect("the exporter writes NURBS faces");
+    let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) =
+        &mut ir.model.surfaces[index].geometry
+    else {
+        unreachable!("just selected a NURBS surface");
+    };
+    let p00 = nurbs.pole(0, 0).expect("lower-left pole").get();
+    let p10 = nurbs
+        .pole(nurbs.u_count() - 1, 0)
+        .expect("lower-right pole")
+        .get();
+    let p01 = nurbs
+        .pole(0, nurbs.v_count() - 1)
+        .expect("upper-left pole")
+        .get();
+    let u_axis = Vec3::new(p10.x - p00.x, p10.y - p00.y, p10.z - p00.z);
+    let v_axis = Vec3::new(p01.x - p00.x, p01.y - p00.y, p01.z - p00.z);
+    let u_axis = u_axis / u_axis.len();
+    let v_axis = v_axis / v_axis.len();
+    let offset = u_axis.cross(v_axis) * 0.0002;
+    nurbs
+        .try_map_control_points(|index, point| {
+            if index != 3 {
+                return Ok(point);
+            }
+            let raw = point.get();
+            Ok::<_, std::convert::Infallible>(
+                cadmpeg_ir::features::FinitePoint3::new(Point3::new(
+                    raw.x + offset.x,
+                    raw.y + offset.y,
+                    raw.z + offset.z,
+                ))
+                .expect("finite bowed pole"),
+            )
+        })
+        .expect("perturb one pole");
+    for curve in &mut ir.model.curves {
+        curve.source_object = None;
+    }
+    for surface in &mut ir.model.surfaces {
+        surface.source_object = None;
+    }
+    let plan = RhinoCodec
+        .plan(
+            EncodeInput::new(&ir, None),
+            TargetRequest::Explicit("rhino:archive-70"),
+        )
+        .expect("write plan");
+    let mut encoded = Vec::new();
+    plan.write_to(&mut encoded).expect("bowed B-rep encodes");
+
+    let breps = parse_3dm_breps(&encoded, &|| false)
+        .expect("the bowed NURBS face is now read as an exact curved B-rep");
+    assert_eq!(breps.len(), 1);
+    let brep = &breps[0];
+    assert_eq!(brep.face_count(), 6);
+    assert!(brep.is_closed(), "the bowed box stays a closed solid");
+    assert!(brep.native_is_closed(), "the native shell is closed");
+    assert!(
+        !brep.body().is_mesh(),
+        "the curved body is never replaced by a mesh"
+    );
+    assert!(
+        !brep.preview().triangles.is_empty(),
+        "the curved face is tessellated for display"
+    );
 }
 
 #[test]
@@ -359,98 +588,6 @@ fn a_mesh_only_3dm_is_refused_by_the_brep_reader_with_a_japanese_error() {
     let error = parse_3dm_breps(&bytes, &|| false).expect_err("mesh-only archive is refused");
     assert!(error.contains("メッシュのみ"), "{error}");
     assert!(error.contains("B-rep"), "{error}");
-}
-
-#[test]
-fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
-    let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
-    let decoded = RhinoCodec
-        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
-        .expect("archive decodes");
-    let (mut ir, _, _) = decoded.into_parts();
-    let index = ir
-        .model
-        .surfaces
-        .iter()
-        .position(|surface| {
-            matches!(
-                surface.geometry,
-                SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(_))
-            )
-        })
-        .expect("a plane");
-    let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane)) =
-        &ir.model.surfaces[index].geometry
-    else {
-        panic!("a plane");
-    };
-    let origin = plane.origin().get();
-    let normal = *plane.frame().axis().as_raw();
-    let u_axis = *plane.frame().reference().as_raw();
-    let v_axis = cadmpeg_ir::math::Vector3::new(
-        normal.y * u_axis.z - normal.z * u_axis.y,
-        normal.z * u_axis.x - normal.x * u_axis.z,
-        normal.x * u_axis.y - normal.y * u_axis.x,
-    );
-    let mut limits = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-    for point in &ir.model.points {
-        let point = point.position().get();
-        let delta = [point.x - origin.x, point.y - origin.y, point.z - origin.z];
-        for (axis, direction) in [(0, u_axis), (1, v_axis)] {
-            let value = delta[0] * direction.x + delta[1] * direction.y + delta[2] * direction.z;
-            limits[axis][0] = limits[axis][0].min(value);
-            limits[axis][1] = limits[axis][1].max(value);
-        }
-    }
-    let at = |u: f64, v: f64| {
-        Point3::new(
-            origin.x + u * u_axis.x + v * v_axis.x,
-            origin.y + u * u_axis.y + v * v_axis.y,
-            origin.z + u * u_axis.z + v * v_axis.z,
-        )
-    };
-    let (u0, u1) = (limits[0][0], limits[0][1]);
-    let (v0, v1) = (limits[1][0], limits[1][1]);
-    let grid = NurbsPoleGrid::Polynomial {
-        rows: vec![
-            vec![
-                FinitePoint3::new(at(u0, v0)).expect("finite"),
-                FinitePoint3::new(at(u0, v1)).expect("finite"),
-            ],
-            vec![
-                FinitePoint3::new(at(u1, v0)).expect("finite"),
-                FinitePoint3::new(at(u1, v1)).expect("finite"),
-            ],
-        ],
-    };
-    let nurbs = NurbsSurface::new(
-        NurbsSurfaceAxis::new(1, vec![u0, u0, u1, u1], false),
-        NurbsSurfaceAxis::new(1, vec![v0, v0, v1, v1], false),
-        grid,
-        false,
-    )
-    .expect("NURBS plane patch");
-    ir.model.surfaces[index].geometry =
-        SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs));
-    // The decoded archive keeps source-object associations that the writer will not copy.
-    for curve in &mut ir.model.curves {
-        curve.source_object = None;
-    }
-    for surface in &mut ir.model.surfaces {
-        surface.source_object = None;
-    }
-    let plan = RhinoCodec
-        .plan(
-            EncodeInput::new(&ir, None),
-            TargetRequest::Explicit("rhino:archive-70"),
-        )
-        .expect("write plan");
-    let mut encoded = Vec::new();
-    plan.write_to(&mut encoded).expect("NURBS B-rep encodes");
-
-    let error = parse_3dm_breps(&encoded, &|| false).expect_err("a NURBS face is refused");
-    assert!(error.contains("平面でない面"), "{error}");
-    assert!(error.contains("メッシュには変換しません"), "{error}");
 }
 
 #[test]

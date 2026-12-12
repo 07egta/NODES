@@ -49,6 +49,7 @@ struct Row {
     title: String,
     receivers: Vec<Receiver>,
     total_receivers: usize,
+    receiver_page: usize,
 }
 impl Row {
     fn heading(&self) -> String {
@@ -180,6 +181,7 @@ impl Inspector {
                     ),
                     receivers: Vec::new(),
                     total_receivers,
+                    receiver_page: 0,
                 });
             }
             for w in &doc.wires {
@@ -201,6 +203,49 @@ impl Inspector {
             }
         }
         (rows, total_rows, wired_rows)
+    }
+
+    fn set_receiver_page(&mut self, endpoint: PortRef, page: usize) {
+        let Ok(doc) = &self.document else {
+            return;
+        };
+        let Some(row) = self.rows.iter_mut().find(|row| row.endpoint == endpoint) else {
+            return;
+        };
+        let pages = row.total_receivers.div_ceil(MAX_TARGETS).max(1);
+        let page = page.min(pages - 1);
+        if page == row.receiver_page {
+            return;
+        }
+        row.receiver_page = page;
+        row.receivers = doc
+            .wires
+            .iter()
+            .filter(|wire| wire.from == endpoint)
+            .skip(page * MAX_TARGETS)
+            .take(MAX_TARGETS)
+            .filter_map(|wire| {
+                let target = doc.project.graph.node(wire.to)?;
+                Some(Receiver {
+                    trace: Trace {
+                        from: wire.from,
+                        to: wire.to,
+                        input: wire.input.clone(),
+                    },
+                    title: clip(&target.name),
+                })
+            })
+            .collect();
+        // A trace on another output remains selected; never show an invisible trace on this one.
+        if self.trace.as_ref().is_some_and(|trace| {
+            trace.from == endpoint
+                && !row
+                    .receivers
+                    .iter()
+                    .any(|receiver| &receiver.trace == trace)
+        }) {
+            self.trace = None;
+        }
     }
 
     fn set_focus_filter(&mut self, requested: Option<NodeId>) {
@@ -559,6 +604,7 @@ impl eframe::App for Inspector {
                 ui.label("複数の出力を持つノードがありません。");
             }
             let mut requested = None;
+            let mut receiver_page = None;
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for row in &self.rows {
                     ui.push_id((row.endpoint.node, row.endpoint.port), |ui| {
@@ -613,11 +659,34 @@ impl eframe::App for Inspector {
                                     },
                                 );
                             }
-                            if row.total_receivers > row.receivers.len() {
-                                ui.label(format!(
-                                    "ほか {} 件",
-                                    row.total_receivers - row.receivers.len()
-                                ));
+                            let pages = row.total_receivers.div_ceil(MAX_TARGETS);
+                            if pages > 1 {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            row.receiver_page > 0,
+                                            egui::Button::new("前へ"),
+                                        )
+                                        .clicked()
+                                    {
+                                        receiver_page = Some((row.endpoint, row.receiver_page - 1));
+                                    }
+                                    ui.label(format!(
+                                        "接続先 {} / {} ページ（全{}件）",
+                                        row.receiver_page + 1,
+                                        pages,
+                                        row.total_receivers
+                                    ));
+                                    if ui
+                                        .add_enabled(
+                                            row.receiver_page + 1 < pages,
+                                            egui::Button::new("次へ"),
+                                        )
+                                        .clicked()
+                                    {
+                                        receiver_page = Some((row.endpoint, row.receiver_page + 1));
+                                    }
+                                });
                             }
                             let pending = requested == Some(row.endpoint)
                                 || self
@@ -636,6 +705,10 @@ impl eframe::App for Inspector {
                     });
                 }
             });
+            if let Some((endpoint, page)) = receiver_page {
+                self.set_receiver_page(endpoint, page);
+                ctx.request_repaint();
+            }
             if let Some(id) = requested {
                 self.start(ctx, vec![id]);
             }
@@ -792,6 +865,112 @@ mod inspector_tests {
     };
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn pages_reach_every_receiver_without_editing_the_graph() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let targets = (0..13)
+            .map(|_| graph.add(NodeKind::Add, [100., 0.]).unwrap())
+            .collect::<Vec<_>>();
+        let endpoint = PortRef {
+            node: point,
+            port: 1,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("fanout", graph)).unwrap();
+        for &target in &targets {
+            doc.connect(endpoint, target, "a").unwrap();
+        }
+        let independent = Trace {
+            from: PortRef {
+                node: point,
+                port: 3,
+            },
+            to: targets[0],
+            input: "b".into(),
+        };
+        doc.connect(independent.from, independent.to, &independent.input)
+            .unwrap();
+        let saved = doc.encode().unwrap();
+        let mut inspector = Inspector::new(Ok(doc));
+        inspector.trace = Some(independent.clone());
+        let page_receivers = |view: &Inspector| {
+            let row = view
+                .rows
+                .iter()
+                .find(|row| row.endpoint == endpoint)
+                .unwrap();
+            assert_eq!(row.total_receivers, 13);
+            row.receivers.iter().map(|r| r.trace.to).collect::<Vec<_>>()
+        };
+        assert_eq!(page_receivers(&inspector), targets[..6]);
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut fw = eframe::Frame::_new_kittest();
+        let render = |app: &mut Inspector, fw: &mut eframe::Frame, events: Vec<egui::Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, fw),
+            )
+        };
+        let click = |app: &mut Inspector, fw: &mut eframe::Frame, text: &str| {
+            let frame = render(app, fw, vec![]);
+            let p = frame
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, text).filter(|p| s.clip_rect.contains(*p)))
+                .unwrap_or_else(|| panic!("no visible {text}"));
+            let _ = render(app, fw, vec![egui::Event::PointerMoved(p)]);
+            for pressed in [true, false] {
+                let _ = render(
+                    app,
+                    fw,
+                    vec![egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let _ = render(&mut inspector, &mut fw, vec![]);
+        click(&mut inspector, &mut fw, "次へ");
+        assert_eq!(page_receivers(&inspector), targets[6..12]);
+        assert_eq!(inspector.trace.as_ref(), Some(&independent));
+        let wanted = Trace {
+            from: endpoint,
+            to: targets[6],
+            input: "a".into(),
+        };
+        let label = {
+            let row = inspector
+                .rows
+                .iter()
+                .find(|r| r.endpoint == endpoint)
+                .unwrap();
+            format!("接続先 #{} / a: {}", wanted.to, row.receivers[0].title)
+        };
+        click(&mut inspector, &mut fw, &label);
+        assert_eq!(inspector.trace.as_ref(), Some(&wanted));
+        click(&mut inspector, &mut fw, "次へ");
+        assert!(inspector.trace.is_none());
+        assert_eq!(page_receivers(&inspector), targets[12..]);
+        click(&mut inspector, &mut fw, "次へ");
+        assert_eq!(page_receivers(&inspector), targets[12..]);
+        click(&mut inspector, &mut fw, "前へ");
+        assert_eq!(page_receivers(&inspector), targets[6..12]);
+        inspector.set_focus_filter(Some(point));
+        assert_eq!(page_receivers(&inspector), targets[..6]);
+        assert_eq!(inspector.document.unwrap().encode().unwrap(), saved);
+    }
 
     #[test]
     fn receiver_id_refusal_and_same_source_focus_keep_the_exact_trace() {

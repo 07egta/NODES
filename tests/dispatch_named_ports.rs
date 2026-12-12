@@ -104,4 +104,25 @@ fn dispatch_axes_have_independent_sparse_outputs_and_ignore_the_legacy_side_wire
             }
         );
     }
+
+    // Mute only the B consumer. Both authored wires and named producer
+    // outputs must survive the persisted project; the mute is node-local.
+    doc.project.graph.node_mut(b_sink).unwrap().off = true;
+    let muted_bytes = doc.encode().unwrap();
+    let mut loaded = PortProject::decode(&muted_bytes).unwrap();
+    assert_eq!(loaded.encode().unwrap(), muted_bytes);
+    assert_eq!(loaded.wires, doc.wires);
+    assert!(loaded.project.graph.node(b_sink).unwrap().off);
+    assert!(!loaded.project.graph.node(a_sink).unwrap().off);
+
+    let mut fresh = PortEvaluator::default();
+    let muted = fresh.evaluate(&loaded, &[], &|| false).unwrap();
+    assert_eq!(read(&muted, PortRef::primary(a_sink)), expected_a);
+    assert_eq!(read(&muted, b), expected_b);
+    assert!(read(&muted, PortRef::primary(b_sink)).is_empty());
+
+    loaded.project.graph.node_mut(b_sink).unwrap().off = false;
+    let enabled = fresh.evaluate(&loaded, &[], &|| false).unwrap();
+    assert_eq!(read(&enabled, PortRef::primary(a_sink)), expected_a);
+    assert_eq!(read(&enabled, PortRef::primary(b_sink)), expected_b);
 }
