@@ -615,10 +615,15 @@ fn branch_matches_with_topology<'a>(
 /// Cardinality is checked before any combination is emitted. No Cartesian matrix
 /// is materialised. For Cross, the last port varies fastest (NODES policy).
 pub struct ItemMatches<'a> {
-    lists: Vec<&'a [Value]>,
+    lists: Vec<ItemLane<'a>>,
     mode: MatchMode,
     next: usize,
     count: usize,
+}
+
+struct ItemLane<'a> {
+    values: &'a [Value],
+    index: usize,
 }
 impl<'a> ItemMatches<'a> {
     pub fn new(lists: &[&'a [Value]], mode: MatchMode, remaining: usize) -> Result<Self, String> {
@@ -641,7 +646,10 @@ impl<'a> ItemMatches<'a> {
             return Err("データ照合の件数が上限を超えました。".into());
         }
         Ok(Self {
-            lists: lists.to_vec(),
+            lists: lists
+                .iter()
+                .map(|&values| ItemLane { values, index: 0 })
+                .collect(),
             mode,
             next: 0,
             count,
@@ -661,15 +669,32 @@ impl<'a> ItemMatches<'a> {
         }
         let index = self.next;
         self.next += 1;
-        if self.mode == MatchMode::Cross {
-            let mut n = index;
-            for list in self.lists.iter().rev() {
-                args.push(&list[n % list.len()]);
-                n /= list.len();
+        match self.mode {
+            MatchMode::Cross => {
+                // The mixed-radix cursor has the same order as decoding the
+                // tuple number: the last input varies fastest. Reuse a
+                // caller's buffer even when it is different from last time.
+                args.extend(self.lists.iter().map(|lane| &lane.values[lane.index]));
+                if self.next < self.count {
+                    for lane in self.lists.iter_mut().rev() {
+                        lane.index += 1;
+                        if lane.index < lane.values.len() {
+                            break;
+                        }
+                        lane.index = 0;
+                    }
+                }
             }
-            args.reverse();
-        } else {
-            args.extend(self.lists.iter().map(|l| &l[index.min(l.len() - 1)]));
+            MatchMode::Shortest => {
+                args.extend(self.lists.iter().map(|lane| &lane.values[index]));
+            }
+            MatchMode::Longest => {
+                args.extend(
+                    self.lists
+                        .iter()
+                        .map(|lane| &lane.values[index.min(lane.values.len() - 1)]),
+                );
+            }
         }
         true
     }
