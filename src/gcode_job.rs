@@ -327,6 +327,16 @@ pub enum PathKind {
 }
 
 impl PathKind {
+    /// Position in [`Stats::by_kind`].
+    pub fn index(self) -> usize {
+        match self {
+            PathKind::Outer => 0,
+            PathKind::Inner => 1,
+            PathKind::Infill => 2,
+            PathKind::Spiral => 3,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             PathKind::Outer => "外壁",
@@ -704,9 +714,20 @@ pub fn extrusion_e(len: f64, width: f64, height: f64, filament_d: f64) -> f64 {
 // Estimate
 // ---------------------------------------------------------------------------
 
+/// Time and extruded length of one kind of path. Travel, retraction and dwell time is
+/// counted under the kind of the path it leads to, so the kinds add up to the totals.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct KindTotal {
+    pub seconds: f64,
+    /// Printed (extruded) path length, mm.
+    pub mm: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
     pub seconds: f64,
+    /// Per path kind, in [`PathKind::index`] order.
+    pub by_kind: [KindTotal; 4],
     pub filament_mm: f64,
     /// Material volume, cm³.
     pub volume_cm3: f64,
@@ -732,13 +753,16 @@ impl GcodeJob {
             ..Stats::default()
         };
         self.walk(cancel, &mut |m| {
+            let kind = m.kind.index();
+            let mut dt = 0.0;
             match m.op {
                 Op::Print => {
                     let len = dist3(m.from, m.to);
                     s.print_mm += len;
+                    s.by_kind[kind].mm += len;
                     s.filament_mm += m.e;
                     if m.feed > 0.0 {
-                        s.seconds += len / m.feed;
+                        dt = len / m.feed;
                     }
                     for axis in 0..3 {
                         s.low[axis] = s.low[axis].min(m.to[axis]).min(m.from[axis]);
@@ -749,18 +773,20 @@ impl GcodeJob {
                     let len = dist3(m.from, m.to);
                     s.travel_mm += len;
                     if m.feed > 0.0 {
-                        s.seconds += len / m.feed;
+                        dt = len / m.feed;
                     }
                 }
                 Op::Retract | Op::Unretract => {
                     s.retractions += usize::from(m.op == Op::Retract);
                     if m.feed > 0.0 {
-                        s.seconds += m.e.abs() / m.feed;
+                        dt = m.e.abs() / m.feed;
                     }
                 }
-                Op::Dwell(ms) => s.seconds += f64::from(ms) / 1000.0,
+                Op::Dwell(ms) => dt = f64::from(ms) / 1000.0,
                 Op::Layer => {}
             }
+            s.seconds += dt;
+            s.by_kind[kind].seconds += dt;
             Ok(())
         })?;
         let area = PI * (self.printer.filament_d / 2.0).powi(2);
@@ -2100,6 +2126,23 @@ mod tests {
         .unwrap();
         assert_eq!(prints, 4);
         assert!((length - 80.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stats_by_kind_add_up_to_the_totals_and_untouched_kinds_stay_zero() {
+        let job = job_with(vec![
+            square(0.2, 0, PathKind::Outer),
+            square(0.4, 0, PathKind::Infill),
+        ]);
+        let s = job.stats(&never).unwrap();
+        let sum_seconds: f64 = s.by_kind.iter().map(|k| k.seconds).sum();
+        let sum_mm: f64 = s.by_kind.iter().map(|k| k.mm).sum();
+        assert!((sum_seconds - s.seconds).abs() <= 1e-9 * s.seconds.max(1.0));
+        assert!((sum_mm - s.print_mm).abs() < 1e-9);
+        assert!((s.by_kind[PathKind::Outer.index()].mm - 80.0).abs() < 1e-9);
+        assert!((s.by_kind[PathKind::Infill.index()].mm - 80.0).abs() < 1e-9);
+        assert_eq!(s.by_kind[PathKind::Inner.index()], KindTotal::default());
+        assert_eq!(s.by_kind[PathKind::Spiral.index()], KindTotal::default());
     }
 
     #[test]
