@@ -327,6 +327,8 @@ pub struct NodesApp {
     workspace_mode: WorkspaceMode,
     show_workspace: bool,
     show_inspector: bool,
+    /// Session-only selection for independent CAD objects.
+    cad_object_selection: BTreeSet<nodes::cad_scene::ObjectId>,
     /// Temporary overlay; never overwrites a workspace's saved panel choices.
     focus_mode: bool,
     saved_workspace: (bool, bool, bool),
@@ -514,6 +516,7 @@ impl NodesApp {
             workspace_mode,
             show_workspace: layout.1,
             show_inspector: layout.2,
+            cad_object_selection: BTreeSet::new(),
             focus_mode: false,
             saved_workspace: layout,
             clipboard: Vec::new(),
@@ -865,6 +868,7 @@ impl NodesApp {
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
             self.project = project;
+            self.cad_object_selection.clear();
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -2176,7 +2180,7 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
-                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project) {
+                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project, &mut self.cad_object_selection) {
                                 self.notify(error, true);
                             }
                             ui.separator();
@@ -4459,6 +4463,7 @@ impl NodesApp {
                     self.replaced_document_this_frame = true;
                     self.close_unaccepted_3dm_picker();
                     self.project = recovery;
+                    self.cad_object_selection.clear();
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
