@@ -8,10 +8,7 @@ use super::{
     encode_normal_copy, read_project_bytes, writable_target,
 };
 use crate::multi_port::{PORT_SCHEMA_VERSION, PortProject};
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
-use std::collections::HashSet;
-use std::fmt;
+use serde::Deserialize;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -40,10 +37,7 @@ impl PortFile {
     pub fn open(path: &Path) -> Result<Self, String> {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let source = read_project_bytes(&path)?;
-        // Maps such as Node::params and legacy Node::inputs would otherwise
-        // silently collapse repeated JSON members during deserialization.
-        serde_json::from_slice::<UniqueJson>(&source)
-            .map_err(|e| format!("作品のJSONを安全に読み込めません: {e}"))?;
+        // The shared decoder rejects ambiguous object members before loading.
         let document = PortProject::decode(&source)?;
         #[derive(Deserialize)]
         struct Header {
@@ -111,67 +105,6 @@ impl PortFile {
         )?;
         self.source = bytes;
         Ok(())
-    }
-}
-
-// A bounded streaming syntax pass over the already size-checked source.
-// Only keys in the current object are kept; value trees are not materialized.
-// Escaped spellings are compared after JSON decoding. Serde's recursion
-// limit remains enabled.
-struct UniqueJson;
-struct UniqueJsonVisitor;
-
-impl<'de> Deserialize<'de> for UniqueJson {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(UniqueJsonVisitor)
-    }
-}
-
-impl<'de> Visitor<'de> for UniqueJsonVisitor {
-    type Value = UniqueJson;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("JSON without duplicate object members")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut keys = HashSet::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key) {
-                return Err(de::Error::custom("duplicate JSON object member"));
-            }
-            map.next_value::<UniqueJson>()?;
-        }
-        Ok(UniqueJson)
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<UniqueJson>()?.is_some() {}
-        Ok(UniqueJson)
-    }
-
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(UniqueJson)
     }
 }
 
