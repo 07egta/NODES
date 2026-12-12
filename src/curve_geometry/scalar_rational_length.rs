@@ -214,8 +214,7 @@ mod tests {
                 sum
             } else {
                 assert!(depth < 12);
-                refine(c, a, mid, left, depth + 1, work)
-                    + refine(c, mid, b, right, depth + 1, work)
+                refine(c, a, mid, left, depth + 1, work) + refine(c, mid, b, right, depth + 1, work)
             }
         }
         let mut work = 0;
@@ -273,7 +272,10 @@ mod tests {
             NurbsCurve::polyline(vec![[0.; 3], [3., 4., 12.]], false).unwrap(),
         );
         // Independent complete elliptic integral E(1-1e-6).
-        close(ellipse.length_value(&|| false).unwrap(), 1000.003_897_026_172);
+        close(
+            ellipse.length_value(&|| false).unwrap(),
+            1000.003_897_026_172,
+        );
         close(line.length_value(&|| false).unwrap(), 13.);
         let trimmed = cubic().subcurve(0.25, 0.75).unwrap();
         let shifted = CurveGeometry::nurbs(

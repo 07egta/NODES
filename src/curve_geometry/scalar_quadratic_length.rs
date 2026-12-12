@@ -12,9 +12,9 @@ pub(super) fn try_length(curve: &CurveGeometry) -> Option<f64> {
         || n.h.len() != 3
         || n.knots != [0., 0., 0., 1., 1., 1.]
         || (curve.interval != [0., 1.] && curve.interval != [1., 0.])
-        || n.h.iter().any(|p| {
-            p[3] != 1. || p[..3].iter().any(|v| !v.is_finite() || v.abs() > 1e100)
-        })
+        || n.h
+            .iter()
+            .any(|p| p[3] != 1. || p[..3].iter().any(|v| !v.is_finite() || v.abs() > 1e100))
     {
         return None;
     }
@@ -125,8 +125,7 @@ mod tests {
     fn rational_arcs_high_curvature_and_other_exclusions_keep_legacy_path() {
         use std::f64::consts::FRAC_PI_2;
         for r in [1e-6, 1., 100.] {
-            let g = CurveGeometry::arc([0.; 3], [r, 0., 0.], [0., r, 0.], 0., FRAC_PI_2)
-                .unwrap();
+            let g = CurveGeometry::arc([0.; 3], [r, 0., 0.], [0., r, 0.], 0., FRAC_PI_2).unwrap();
             for curve in [g.clone(), g.reversed()] {
                 assert_eq!(try_length(&curve), None);
                 check(curve.length_value(&|| false).unwrap(), r * FRAC_PI_2);
@@ -141,18 +140,19 @@ mod tests {
                 vec![[0.; 3], [1., 2., 0.], [3., -1., 2.], [5., 0., 0.]],
                 2,
                 false,
-            ).unwrap(),
+            )
+            .unwrap(),
         );
-        let cusp = CurveGeometry::nurbs(
-            NurbsCurve::bezier(vec![[0.; 3], [1., 0., 0.], [0.; 3]]).unwrap(),
-        );
+        let cusp =
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [1., 0., 0.], [0.; 3]]).unwrap());
         let shifted_clock = CurveGeometry::nurbs(
             NurbsCurve::new(
                 2,
                 vec![[0.; 3], [0.5, 0., 0.], [1., 1., 0.]],
                 vec![1.; 3],
                 vec![1., 1., 1., 2., 2., 2.],
-            ).unwrap(),
+            )
+            .unwrap(),
         );
         for g in [
             parabola(1e9),
@@ -175,8 +175,7 @@ mod tests {
         let expected = 0.5 * (1_f64.hypot(2.) + 2_f64.asinh() / 2.);
         for s in [1e-90, 1e90] {
             let g = CurveGeometry::nurbs(
-                NurbsCurve::bezier(vec![[0.; 3], [0.5 * s, 0., 0.], [s, s, 0.]])
-                    .unwrap(),
+                NurbsCurve::bezier(vec![[0.; 3], [0.5 * s, 0., 0.], [s, s, 0.]]).unwrap(),
             );
             let actual = try_length(&g).expect("normalized analytic path");
             assert!((actual / s - expected).abs() < 1e-12);
