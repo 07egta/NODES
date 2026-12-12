@@ -253,21 +253,23 @@ pub fn simplify(tree: &Tree) -> Result<Tree, String> {
     if tree.branches.len() == 1 {
         return remap_paths(tree, |_| Ok(vec![*first.last().unwrap_or(&0)]));
     }
-    // Equal-depth paths: remove all invariant columns. Mixed-depth paths:
-    // remove only a shared prefix, retaining at least one index per path.
+    // Only compare columns that exist in every path. A shared column
+    // need not be a prefix: it can follow a varying column at mixed depths.
     let min_depth = tree.branches.keys().map(Vec::len).min().unwrap_or(1);
-    let same_depth = tree.branches.keys().all(|p| p.len() == first.len());
-    if same_depth {
-        let keep: Vec<_> = (0..first.len())
-            .filter(|&i| tree.branches.keys().any(|p| p[i] != first[i]))
-            .collect();
-        remap_paths(tree, |p| Ok(keep.iter().map(|&i| p[i]).collect()))
-    } else {
-        let common = (0..min_depth.saturating_sub(1))
-            .take_while(|&i| tree.branches.keys().all(|p| p[i] == first[i]))
-            .count();
-        remap_paths(tree, |p| Ok(p[common..].to_vec()))
+    let mut remove: Vec<_> = (0..min_depth)
+        .filter(|&i| tree.branches.keys().all(|p| p[i] == first[i]))
+        .collect();
+    // A path may never be empty. If the shortest path is a shared prefix,
+    // retain its last index, as in the previous mixed-depth policy.
+    if remove.len() == min_depth {
+        remove.truncate(min_depth.saturating_sub(1));
     }
+    remap_paths(tree, |p| {
+        Ok(p.iter()
+            .enumerate()
+            .filter_map(|(i, &index)| (!remove.contains(&i)).then_some(index))
+            .collect())
+    })
 }
 
 pub fn trim(tree: &Tree, levels: usize) -> Result<Tree, String> {
