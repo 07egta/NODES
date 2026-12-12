@@ -335,3 +335,130 @@ fn benchmark_canvas_card_layout_10000() {
         }
     }
 }
+
+#[test]
+fn cached_card_layout_dense_view_preserves_graph_order() {
+    let mut graph = grid(10_000, 100);
+    for (i, node) in graph.nodes.iter_mut().enumerate() {
+        node.position = [(i % 11) as f32, (i % 13) as f32];
+    }
+    graph.nodes.reverse();
+    let rect = egui::Rect::from_min_size(egui::pos2(17., 41.), egui::vec2(1280., 800.));
+    let mut layout = CardLayout::default();
+    for zoom in [0.3, 0.5, 1.] {
+        let actual = layout.visible(&graph.nodes, rect, [100., 100.], zoom);
+        assert_eq!(actual.len(), graph.nodes.len());
+        assert_eq!(actual, scalar_card_bounds(&graph, rect, [100., 100.], zoom));
+    }
+}
+
+#[test]
+fn card_culling_preserves_selected_ring_on_reentry() {
+    fn has_ring(shape: &egui::Shape, bounds: egui::Rect) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => r.rect == bounds && r.stroke.color == crate::theme::teal(),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_ring(shape, bounds)),
+            _ => false,
+        }
+    }
+
+    let mut graph = Graph::default();
+    let left = graph.add(NodeKind::Number, [-2000., 160.]).unwrap();
+    let center = graph.add(NodeKind::Number, [80., 200.]).unwrap();
+    let selected = std::collections::BTreeSet::from([left, center]);
+    let mut project = Project::new("card-culling", graph);
+    let ctx = egui::Context::default();
+    let mut canvas = GraphCanvas::default();
+    canvas.selected.clone_from(&selected);
+    for (pan, zoom) in [
+        ([0., 0.], 1.),
+        ([2000., 0.], 1.),
+        ([0., 0.], 0.3),
+        ([0., 0.], 1.),
+    ] {
+        project.pan = pan;
+        project.zoom = zoom;
+        let output = canvas_frame(&ctx, &mut canvas, &mut project, None);
+        assert_eq!(canvas.selected, selected);
+        let rect = canvas.last_rect.unwrap();
+        for id in [left, center] {
+            let node = project.graph.node(id).unwrap();
+            let bounds = egui::Rect::from_min_size(
+                to_screen(node.position, rect, pan, zoom),
+                node_size(node) * zoom,
+            );
+            let ring = output
+                .shapes
+                .iter()
+                .any(|shape| has_ring(&shape.shape, bounds));
+            if bounds.intersects(rect) {
+                assert!(ring, "selected card must reappear with its selection ring");
+            } else if !bounds.expand(28.).intersects(rect) {
+                assert!(
+                    !ring,
+                    "fully offscreen card must not submit its selection ring"
+                );
+            }
+        }
+    }
+}
+
+/// Alternating same-frame scalar/cached trials, with identical rendering and
+/// continuous camera motion. CPU-only elapsed time (not process utilization
+/// or native GPU frame latency). Run with --ignored --nocapture.
+#[test]
+#[ignore = "manual same-process scalar/cached headless canvas comparison"]
+fn benchmark_canvas_card_frame_comparison() {
+    for (count, columns) in [(1_000, 40), (10_000, 100)] {
+        for wired in [false, true] {
+            let mut graph = grid(count, columns);
+            if !wired {
+                for node in &mut graph.nodes {
+                    node.inputs.clear();
+                }
+            }
+            assert!(graph.validate().is_ok());
+            let mut projects = [
+                Project::new("scalar", graph.clone()),
+                Project::new("cached", graph),
+            ];
+            let mut canvases = [GraphCanvas::default(), GraphCanvas::default()];
+            canvases[0].card_layout.scalar_only = true;
+            let contexts = [egui::Context::default(), egui::Context::default()];
+            let mut elapsed = [Vec::new(), Vec::new()];
+            let mut shape_counts = [0, 0];
+            for frame in 0..100 {
+                let phase = (frame % 40) as f32 / 20.;
+                let zoom = 0.3 + 0.7 * (1. - (phase - 1.).abs());
+                let pan = [26. - (frame % 30) as f32 * 29., 27.];
+                // Alternate which variant goes first to reduce order bias.
+                for i in [frame % 2, 1 - frame % 2] {
+                    projects[i].pan = pan;
+                    projects[i].zoom = zoom;
+                    let started = Instant::now();
+                    let output =
+                        canvas_frame(&contexts[i], &mut canvases[i], &mut projects[i], None);
+                    let shapes = output.shapes.len();
+                    black_box(contexts[i].tessellate(output.shapes, output.pixels_per_point));
+                    if frame >= 20 {
+                        elapsed[i].push(started.elapsed().as_secs_f64() * 1_000.);
+                        shape_counts[i] += shapes;
+                    }
+                }
+            }
+            for (i, mode) in ["scalar", "cached"].into_iter().enumerate() {
+                let times = &mut elapsed[i];
+                times.sort_unstable_by(f64::total_cmp);
+                let n = times.len();
+                let mean = times.iter().sum::<f64>() / n as f64;
+                let p50 = times[n / 2];
+                let p95 = times[(n * 95).div_ceil(100) - 1];
+                let p99 = times[(n * 99).div_ceil(100) - 1];
+                println!(
+                    "card-frame nodes={count} wired={wired} mode={mode} frames={n} cpu_wall_mean_ms={mean:.3} p50_ms={p50:.3} p95_ms={p95:.3} p99_ms={p99:.3} shapes_per_frame={:.1}",
+                    shape_counts[i] as f64 / n as f64
+                );
+            }
+        }
+    }
+}
