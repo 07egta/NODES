@@ -73,7 +73,7 @@ pub struct CertifiedSign {
 }
 
 // Finite binary64 values are integers times 2^-1074. A product occupies
-// fewer than 4196 bits; six terms fit in 68 limbs including carry.
+// fewer than 4196 bits; the predicates below fit in 68 limbs including carry.
 const LIMBS: usize = 68;
 type Magnitude = [u64; LIMBS];
 
@@ -135,6 +135,53 @@ pub fn orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<CertifiedSign> 
         sign: pos.iter().rev().cmp(neg.iter().rev()),
         method: SignMethod::ExactInteger,
     })
+}
+
+fn distance_order_filter(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> Option<Ordering> {
+    let mut sum = Interval::point(0.)?;
+    for i in 0..3 {
+        // Equal coordinates contribute zero regardless of the query's offset.
+        if a[i] == b[i] {
+            continue;
+        }
+        let (p, a, b) = (
+            Interval::point(p[i])?,
+            Interval::point(a[i])?,
+            Interval::point(b[i])?,
+        );
+        let local = a.checked_sub(p)?.checked_add(b.checked_sub(p)?)?;
+        sum = sum.checked_add(a.checked_sub(b)?.checked_mul(local)?)?;
+    }
+    sum.strict_sign()
+}
+
+/// Compare squared distances to represented candidates without calculating the
+/// two rounded absolute distances. This does not certify how they were found.
+pub(crate) fn compare_squared_distances(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> Option<Ordering> {
+    if [p, a, b].iter().flatten().any(|x| !x.is_finite()) {
+        return None;
+    }
+    if a == b {
+        return Some(Ordering::Equal);
+    }
+    if let Some(order) = distance_order_filter(p, a, b) {
+        return Some(order);
+    }
+    let mut pos = [0; LIMBS];
+    let mut neg = [0; LIMBS];
+    for i in 0..3 {
+        if a[i] == b[i] {
+            continue;
+        }
+        // Expand (a-p)^2 - (b-p)^2 without first rounding the subtractions.
+        add_product(&mut pos, &mut neg, a[i], a[i], false);
+        add_product(&mut pos, &mut neg, b[i], b[i], true);
+        for _ in 0..2 {
+            add_product(&mut pos, &mut neg, p[i], a[i], true);
+            add_product(&mut pos, &mut neg, p[i], b[i], false);
+        }
+    }
+    Some(pos.iter().rev().cmp(neg.iter().rev()))
 }
 
 // Four binary64 factors occupy fewer than 8392 bits in units of
@@ -370,6 +417,67 @@ pub fn segment_contact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn squared_distance_order_keeps_ties_and_handles_extreme_products() {
+        let origin = [0.; 3];
+        let p = [0.00075, 0., 100000.];
+        let right = [0.001, 0., 0.];
+        assert_eq!(
+            distance_order_filter(p, right, origin),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_squared_distances(p, origin, right),
+            Some(Ordering::Greater)
+        );
+        let midpoint = [0.0005, 0., 100000.];
+        assert_eq!(
+            compare_squared_distances(midpoint, right, origin),
+            Some(Ordering::Equal)
+        );
+        for size in [f64::from_bits(1), 1e-150, 1., 1e150, f64::MAX] {
+            let a = [size, 0., 0.];
+            let b = [0., size, 0.];
+            assert_eq!(
+                compare_squared_distances(origin, a, b),
+                Some(Ordering::Equal)
+            );
+            assert_eq!(
+                compare_squared_distances(origin, a, origin),
+                Some(Ordering::Greater)
+            );
+        }
+        assert_eq!(
+            compare_squared_distances(origin, [f64::NAN; 3], origin),
+            None
+        );
+    }
+
+    #[test]
+    fn squared_distance_order_matches_independent_integer_oracle() {
+        let mut seed = 1923_u64;
+        let mut point = || {
+            std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((seed >> 32) % 2001) as i128 - 1000
+            })
+        };
+        for _ in 0..512 {
+            let p: [i128; 3] = point();
+            let a = point();
+            let b = point();
+            let d2 = |x: [i128; 3]| (0..3).map(|i| (x[i] - p[i]).pow(2)).sum::<i128>();
+            assert_eq!(
+                compare_squared_distances(
+                    p.map(|x| x as f64),
+                    a.map(|x| x as f64),
+                    b.map(|x| x as f64)
+                ),
+                Some(d2(a).cmp(&d2(b)))
+            );
+        }
+    }
 
     #[test]
     fn spatial_orientation_extreme_exponents_and_translation() {
