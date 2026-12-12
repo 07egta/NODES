@@ -2323,16 +2323,17 @@ impl NodesApp {
                                 ui.checkbox(&mut self.show_inspector, "詳細設定");
                             });
                             ui.separator();
-                            ui.menu_button("選択外の線の濃さ", |ui| {
+                            ui.menu_button("選択外の配線表示", |ui| {
                                 for (mode, label) in [
                                     (crate::canvas::WireFocus::Off, "そのまま"),
                                     (crate::canvas::WireFocus::Faint, "うっすら（既定）"),
                                     (crate::canvas::WireFocus::Fainter, "かなり薄く"),
+                                    (crate::canvas::WireFocus::SelectedOnly, "非表示"),
                                 ] {
                                     let response = ui
                                         .selectable_value(&mut self.canvas.wire_focus, mode, label)
                                         .on_hover_text(
-                                            "ノードを選ぶと、そのノードに関係する線だけを目立たせます。計算結果には影響しません",
+                                            "ノードを選ぶと関係する線を目立たせます。選択を解除すると個別の配線表示に戻ります。計算結果には影響しません",
                                         );
                                     if response.changed() {
                                         let line = format!("wire_focus={}", mode.setting());
