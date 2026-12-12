@@ -1927,6 +1927,7 @@ dependencies = [
  "solidcraft-kernel",
  "solidcraft-sketch",
  "spade",
+ "ttf-parser",
  "wgpu",
  "xml-rs 1.0.0",
 ]

@@ -104,6 +104,7 @@ pub mod stl_export;
 pub mod subd;
 pub mod surface_development_metrics;
 pub mod templates;
+pub mod text_geometry;
 mod threemf_import;
 pub mod time_view_nodes;
 pub mod uv_mapping;
