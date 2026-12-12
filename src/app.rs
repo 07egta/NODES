@@ -320,7 +320,6 @@ pub struct NodesApp {
     palette_ime: bool,
     library_purpose: Option<LibraryPurpose>,
     library_filter: u8,
-    favorites: BTreeSet<NodeKind>,
     show_library: bool,
     workspace_mode: WorkspaceMode,
     show_workspace: bool,
@@ -394,7 +393,7 @@ pub struct NodesApp {
     /// Ctrl+Shift+P operation search. Separate from the Ctrl+K node search.
     command_palette: CommandPalette,
     /// Favourites and recent nodes as last written to the settings file.
-    saved_lists: (Vec<NodeKind>, Vec<NodeKind>),
+    saved_lists: node_shelf::ListPersistence,
     /// First-run guide (3 steps).
     tutorial: crate::tutorial::Tutorial,
 }
@@ -457,15 +456,8 @@ impl NodesApp {
         } else {
             Vec::new()
         };
-        let (mut favorites, saved_recent) = node_shelf::load_lists_from(&settings);
-        let loaded_favorites = ui_polish::load_favorites();
-        for kind in &loaded_favorites {
-            if !favorites.contains(kind) {
-                favorites.push(*kind);
-            }
-        }
-        let mut recent = node_shelf::recent_from_saved(&saved_recent);
-        recent.load_frequency(&settings);
+        let (favorites, recent, saved_lists) =
+            node_shelf::restore_lists(&settings, ui_polish::load_favorites);
         let show_tutorial = normal_launch;
         let workspace_mode = WorkspaceMode::initial(
             settings.get("workspace_mode").as_deref(),
@@ -505,7 +497,6 @@ impl NodesApp {
             palette_query: String::new(),
             palette_ime: false,
             library_filter: 0,
-            favorites: favorites.iter().copied().collect(),
             show_library: layout.0,
             workspace_mode,
             show_workspace: layout.1,
@@ -557,8 +548,8 @@ impl NodesApp {
             palette_cursor: 0,
             shortcuts_open: false,
             theme_mode,
-            shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
-            saved_lists: (favorites, saved_recent),
+            shelf: node_shelf::Shelf::new(favorites, &settings),
+            saved_lists,
             command_palette: CommandPalette::default(),
             tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
@@ -1348,29 +1339,20 @@ impl NodesApp {
             .unwrap_or_else(|| self.canvas.center_for_add(&self.project))
     }
     /// Writes favourites and recent nodes to the settings file when they change.
-    fn persist_shelf_lists(&mut self) {
-        if self.shelf.favorites() == self.saved_lists.0.as_slice()
-            && self.recent.kinds() == self.saved_lists.1.as_slice()
-        {
-            return;
+    fn persist_shelf_lists(&mut self, ctx: &egui::Context) {
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if let Some(error) = self.saved_lists.flush(
+            self.shelf.favorites(),
+            self.recent.kinds(),
+            Instant::now(),
+            close_requested,
+            node_shelf::save_lists,
+        ) {
+            self.notify(error, true);
         }
-        let now = (
-            self.shelf.favorites().to_vec(),
-            self.recent.kinds().to_vec(),
-        );
-        if now.0 != self.saved_lists.0 {
-            let set: BTreeSet<NodeKind> = now.0.iter().copied().collect();
-            if set != self.favorites {
-                self.favorites = set;
-                if let Err(e) = ui_polish::save_favorites(&self.favorites) {
-                    self.notify(e, true);
-                }
-            }
+        if let Some(delay) = self.saved_lists.retry_delay(Instant::now()) {
+            ctx.request_repaint_after(delay);
         }
-        if let Err(e) = node_shelf::save_lists(&now.0, &now.1) {
-            self.notify(e, true);
-        }
-        self.saved_lists = now;
     }
     fn group_selected(&mut self) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
@@ -1575,15 +1557,7 @@ impl NodesApp {
         self.palette_cursor = 0;
     }
     fn toggle_favorite(&mut self, kind: NodeKind) {
-        if !self.favorites.remove(&kind) {
-            self.favorites.insert(kind);
-        }
-        if let Err(e) = ui_polish::save_favorites(&self.favorites) {
-            self.notify(e, true);
-        }
-        if self.shelf.is_favorite(kind) != self.favorites.contains(&kind) {
-            self.shelf.toggle(kind);
-        }
+        self.shelf.toggle(kind);
     }
     /// 「値として固定」 / 「固定を解除」 on the selection. Fixing uses each node's output from
     /// the last finished calculation and is all-or-nothing.
@@ -2506,11 +2480,17 @@ impl NodesApp {
                         }
                     }
                 });
-                let mut base = ordered_kinds();
-                if self.library_filter == 1 {
-                    base.retain(|k| self.favorites.contains(k));
+                let saved_order =
+                    self.search.trim().is_empty() && matches!(self.library_filter, 1 | 2);
+                let mut base = match (saved_order, self.library_filter) {
+                    (true, 1) => self.shelf.favorites().to_vec(),
+                    (true, 2) => self.recent.kinds().to_vec(),
+                    _ => ordered_kinds(),
+                };
+                if !saved_order && self.library_filter == 1 {
+                    base.retain(|k| self.shelf.is_favorite(*k));
                 }
-                if self.library_filter == 2 {
+                if !saved_order && self.library_filter == 2 {
                     base.retain(|k| self.recent.kinds().contains(k));
                 }
                 if let Some(purpose) = self.library_purpose {
@@ -2523,11 +2503,13 @@ impl NodesApp {
                         LibraryPurpose::Pattern => "配列",
                         LibraryPurpose::Data => "数値",
                     };
-                    base.sort_by_key(|kind| kind.spec().category != primary_category);
+                    if !saved_order {
+                        base.sort_by_key(|kind| kind.spec().category != primary_category);
+                    }
                 }
                 let ordered = if self.library_filter == 3 {
                     ui_polish::rank_frequent(&base, &self.search, &self.recent)
-                } else if self.search.trim().is_empty() && self.library_filter != 2 {
+                } else if self.search.trim().is_empty() {
                     base
                 } else {
                     ui_polish::rank(&base, &self.search, &self.recent, None)
@@ -2554,8 +2536,7 @@ impl NodesApp {
                     for kind in ordered {
                         let spec = kind.spec();
                         if self.search.trim().is_empty()
-                            && self.library_filter != 2
-                            && self.library_filter != 3
+                            && self.library_filter == 0
                             && last != spec.category
                         {
                             ui.add_space(5.);
@@ -2563,7 +2544,7 @@ impl NodesApp {
                             last = spec.category;
                         }
                         ui.horizontal(|ui| {
-                            let starred = self.favorites.contains(&kind);
+                            let starred = self.shelf.is_favorite(kind);
                             if ui
                                 .small_button(if starred { "★" } else { "☆" })
                                 .on_hover_text(if starred {
@@ -3882,7 +3863,7 @@ impl NodesApp {
                 egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
                     for (index, kind) in matches.iter().enumerate() {
                         let spec = kind.spec();
-                        let favorite = self.favorites.contains(kind);
+                        let favorite = self.shelf.is_favorite(*kind);
                         let response = ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
                             node_icons::paint(ui.painter(), r, *kind, spec.category, theme::category_color(spec.category));
@@ -4562,7 +4543,6 @@ impl eframe::App for NodesApp {
             }
         }
         self.find_window(ctx);
-        self.persist_shelf_lists();
         if self.screenshot.is_none()
             && let Err(e) = self.shelf.persist_usage()
         {
@@ -4696,6 +4676,10 @@ impl eframe::App for NodesApp {
         if let Some(save_as) = save_shortcut {
             self.save(save_as);
             ctx.request_repaint();
+        }
+        // Include additions from help and other late-frame UI actions before saving.
+        if self.screenshot.is_none() {
+            self.persist_shelf_lists(ctx);
         }
         if let Some((text, error, start)) = &self.toast
             && start.elapsed() < Duration::from_secs(if *error { 9 } else { 4 })
