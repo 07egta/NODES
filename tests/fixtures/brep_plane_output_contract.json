@@ -1,0 +1,790 @@
+{
+  "provenance": "Analytic, hand-constructed SectionGeometry payloads; not runtime B-rep or GH captures.",
+  "tolerance_mm": 1e-8,
+  "cases": [
+    {
+      "name": "translated_rotated_box_cut",
+      "boxes": [
+        [
+          [
+            10,
+            -5,
+            0
+          ],
+          [
+            12,
+            -2,
+            2
+          ]
+        ]
+      ],
+      "section": {
+        "plane": {
+          "origin": [
+            10,
+            -5,
+            1
+          ],
+          "x_dir": [
+            0,
+            1,
+            0
+          ],
+          "y_dir": [
+            -1,
+            0,
+            0
+          ]
+        },
+        "curves": [
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                0,
+                -2
+              ],
+              "b": [
+                3,
+                -2
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                3,
+                0
+              ],
+              "b": [
+                3,
+                -2
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                3,
+                0
+              ],
+              "b": [
+                0,
+                0
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                0,
+                -2
+              ],
+              "b": [
+                0,
+                0
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          }
+        ],
+        "wires": [
+          {
+            "curves": [
+              {
+                "curve": 0,
+                "forward": true
+              },
+              {
+                "curve": 1,
+                "forward": false
+              },
+              {
+                "curve": 2,
+                "forward": true
+              },
+              {
+                "curve": 3,
+                "forward": false
+              }
+            ],
+            "closed": true
+          }
+        ],
+        "regions": [
+          {
+            "outer": 0,
+            "holes": []
+          }
+        ],
+        "contacts": []
+      },
+      "expected_curves": [
+        {
+          "closed": true,
+          "points": [
+            [
+              12,
+              -5,
+              1
+            ],
+            [
+              12,
+              -2,
+              1
+            ],
+            [
+              10,
+              -2,
+              1
+            ],
+            [
+              10,
+              -5,
+              1
+            ]
+          ]
+        }
+      ],
+      "expected_points": []
+    },
+    {
+      "name": "isolated_vertex_contact",
+      "boxes": [
+        [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ]
+      ],
+      "section": {
+        "plane": {
+          "origin": [
+            0,
+            2,
+            1
+          ],
+          "x_dir": [
+            0.7071067811865475,
+            -0.7071067811865475,
+            0
+          ],
+          "y_dir": [
+            0.4082482904638631,
+            0.4082482904638631,
+            -0.8164965809277261
+          ]
+        },
+        "curves": [],
+        "wires": [],
+        "regions": [],
+        "contacts": [
+          [
+            1.4142135623730951,
+            0
+          ]
+        ]
+      },
+      "expected_curves": [],
+      "expected_points": [
+        [
+          1,
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "name": "edge_contact_is_open_curve",
+      "boxes": [
+        [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ]
+      ],
+      "section": {
+        "plane": {
+          "origin": [
+            1,
+            1,
+            0
+          ],
+          "x_dir": [
+            0,
+            0,
+            1
+          ],
+          "y_dir": [
+            0.7071067811865475,
+            -0.7071067811865475,
+            0
+          ]
+        },
+        "curves": [
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                0,
+                0
+              ],
+              "b": [
+                1,
+                0
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          }
+        ],
+        "wires": [
+          {
+            "curves": [
+              {
+                "curve": 0,
+                "forward": true
+              }
+            ],
+            "closed": false
+          }
+        ],
+        "regions": [],
+        "contacts": []
+      },
+      "expected_curves": [
+        {
+          "closed": false,
+          "points": [
+            [
+              1,
+              1,
+              0
+            ],
+            [
+              1,
+              1,
+              1
+            ]
+          ]
+        }
+      ],
+      "expected_points": []
+    },
+    {
+      "name": "empty_outside_box",
+      "boxes": [
+        [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ]
+      ],
+      "section": {
+        "plane": {
+          "origin": [
+            0,
+            0,
+            3
+          ],
+          "x_dir": [
+            1,
+            0,
+            0
+          ],
+          "y_dir": [
+            0,
+            1,
+            0
+          ]
+        },
+        "curves": [],
+        "wires": [],
+        "regions": [],
+        "contacts": []
+      },
+      "expected_curves": [],
+      "expected_points": []
+    },
+    {
+      "name": "two_disconnected_box_sections",
+      "boxes": [
+        [
+          [
+            -2,
+            -1,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        [
+          [
+            2,
+            0,
+            -1
+          ],
+          [
+            3,
+            2,
+            2
+          ]
+        ]
+      ],
+      "section": {
+        "plane": {
+          "origin": [
+            0,
+            0,
+            0.5
+          ],
+          "x_dir": [
+            1,
+            0,
+            0
+          ],
+          "y_dir": [
+            0,
+            1,
+            0
+          ]
+        },
+        "curves": [
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                -2,
+                -1
+              ],
+              "b": [
+                0,
+                -1
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                0,
+                1
+              ],
+              "b": [
+                0,
+                -1
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                0,
+                1
+              ],
+              "b": [
+                -2,
+                1
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                -2,
+                -1
+              ],
+              "b": [
+                -2,
+                1
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                2,
+                0
+              ],
+              "b": [
+                3,
+                0
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                3,
+                2
+              ],
+              "b": [
+                3,
+                0
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                3,
+                2
+              ],
+              "b": [
+                2,
+                2
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                2,
+                0
+              ],
+              "b": [
+                2,
+                2
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          }
+        ],
+        "wires": [
+          {
+            "curves": [
+              {
+                "curve": 0,
+                "forward": true
+              },
+              {
+                "curve": 1,
+                "forward": false
+              },
+              {
+                "curve": 2,
+                "forward": true
+              },
+              {
+                "curve": 3,
+                "forward": false
+              }
+            ],
+            "closed": true
+          },
+          {
+            "curves": [
+              {
+                "curve": 4,
+                "forward": true
+              },
+              {
+                "curve": 5,
+                "forward": false
+              },
+              {
+                "curve": 6,
+                "forward": true
+              },
+              {
+                "curve": 7,
+                "forward": false
+              }
+            ],
+            "closed": true
+          }
+        ],
+        "regions": [
+          {
+            "outer": 0,
+            "holes": []
+          },
+          {
+            "outer": 1,
+            "holes": []
+          }
+        ],
+        "contacts": []
+      },
+      "expected_curves": [
+        {
+          "closed": true,
+          "points": [
+            [
+              -2,
+              -1,
+              0.5
+            ],
+            [
+              0,
+              -1,
+              0.5
+            ],
+            [
+              0,
+              1,
+              0.5
+            ],
+            [
+              -2,
+              1,
+              0.5
+            ]
+          ]
+        },
+        {
+          "closed": true,
+          "points": [
+            [
+              2,
+              0,
+              0.5
+            ],
+            [
+              3,
+              0,
+              0.5
+            ],
+            [
+              3,
+              2,
+              0.5
+            ],
+            [
+              2,
+              2,
+              0.5
+            ]
+          ]
+        }
+      ],
+      "expected_points": []
+    },
+    {
+      "name": "section_and_isolated_contact",
+      "boxes": [
+        [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        [
+          [
+            3,
+            0,
+            -1
+          ],
+          [
+            4,
+            1,
+            0
+          ]
+        ]
+      ],
+      "section": {
+        "plane": {
+          "origin": [
+            1,
+            1,
+            1
+          ],
+          "x_dir": [
+            0.7071067811865475,
+            -0.7071067811865475,
+            0
+          ],
+          "y_dir": [
+            0.4082482904638631,
+            0.4082482904638631,
+            -0.8164965809277261
+          ]
+        },
+        "curves": [
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                2.8284271247461903,
+                2.449489742783178
+              ],
+              "b": [
+                1.4142135623730951,
+                2.449489742783178
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                2.1213203435596424,
+                1.2247448713915892
+              ],
+              "b": [
+                1.4142135623730951,
+                2.449489742783178
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          },
+          {
+            "geometry": {
+              "type": "line",
+              "a": [
+                2.1213203435596424,
+                1.2247448713915892
+              ],
+              "b": [
+                2.8284271247461903,
+                2.449489742783178
+              ]
+            },
+            "accuracy": {
+              "kind": "analytic"
+            }
+          }
+        ],
+        "wires": [
+          {
+            "curves": [
+              {
+                "curve": 0,
+                "forward": true
+              },
+              {
+                "curve": 1,
+                "forward": false
+              },
+              {
+                "curve": 2,
+                "forward": true
+              }
+            ],
+            "closed": true
+          }
+        ],
+        "regions": [
+          {
+            "outer": 0,
+            "holes": []
+          }
+        ],
+        "contacts": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "expected_curves": [
+        {
+          "closed": true,
+          "points": [
+            [
+              4,
+              0,
+              -1
+            ],
+            [
+              3,
+              1,
+              -1
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ]
+        }
+      ],
+      "expected_points": [
+        [
+          1,
+          1,
+          1
+        ]
+      ]
+    }
+  ]
+}
