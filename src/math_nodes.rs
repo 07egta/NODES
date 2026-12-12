@@ -1,5 +1,7 @@
 //! Independent mathematical nodes. SPDX-License-Identifier: MIT OR Apache-2.0
 //! Existing single-output graph transports vectors as Point and domains as two Number values.
+pub(crate) mod batch;
+
 use crate::engine::{cancelled, num};
 use crate::model::{DataType, MAX_ITEMS, NodeKind, NodeSpec, Value, g, i, n};
 use std::collections::BTreeSet;
