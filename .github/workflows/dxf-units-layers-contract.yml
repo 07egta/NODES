@@ -1,0 +1,52 @@
+name: DXF planar units and layers contract
+on:
+  pull_request:
+    paths:
+      - 'scripts/verify_dxf_units_layers.py'
+      - 'docs/development/DXF_UNITS_LAYERS_CONTRACT.md'
+      - '.github/workflows/dxf-units-layers-contract.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  oracle-and-codec:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            suffix: ''
+          - os: windows-2022
+            suffix: '.exe'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      FIXTURE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CODEC_SHA: 4e0fe4f0aa8d6e871a24e4f800ad4eef3ec50b11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.FIXTURE_SHA }}
+          persist-credentials: false
+      - name: Verify fixture SHA and run independent oracle
+        run: |
+          python -c "import os,subprocess; s=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(); print('fixture SHA:',s); assert s==os.environ['FIXTURE_SHA']"
+          python -m pip install ezdxf==1.4.4
+          python scripts/verify_dxf_units_layers.py --fixture-only
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CODEC_SHA }}
+          path: _dxf_codec_source
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+      - name: Build unmodified codec and CLI in isolated harness
+        run: |
+          python -c "import os,subprocess; s=subprocess.check_output(['git','-C','_dxf_codec_source','rev-parse','HEAD'],text=True).strip(); print('codec SHA:',s); assert s==os.environ['CODEC_SHA']"
+          python -c "from pathlib import Path; import shutil; root=Path('_dxf_harness'); (root/'src/bin').mkdir(parents=True); shutil.copyfile('_dxf_codec_source/src/dxf.rs',root/'src/dxf.rs'); shutil.copyfile('_dxf_codec_source/src/bin/nodes-dxf.rs',root/'src/bin/nodes-dxf.rs'); (root/'src/lib.rs').write_text('pub mod dxf;\n',encoding='utf-8'); (root/'Cargo.toml').write_text('[package]\nname = '+chr(34)+'nodes'+chr(34)+'\nversion = '+chr(34)+'0.0.0'+chr(34)+'\nedition = '+chr(34)+'2024'+chr(34)+'\n[dependencies]\nserde = { version = '+chr(34)+'=1.0.229'+chr(34)+', features = ['+chr(34)+'derive'+chr(34)+'] }\nserde_json = { version = '+chr(34)+'=1.0.154'+chr(34)+', features = ['+chr(34)+'float_roundtrip'+chr(34)+'] }\n[workspace]\n',encoding='utf-8')"
+          cargo build --manifest-path _dxf_harness/Cargo.toml --bin nodes-dxf
+      - name: Verify actual text transport against planar units and layer contracts
+        run: python scripts/verify_dxf_units_layers.py --binary _dxf_harness/target/debug/nodes-dxf${{ matrix.suffix }}
