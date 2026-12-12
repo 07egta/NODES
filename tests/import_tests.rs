@@ -427,6 +427,49 @@ fn cancelled_while_reading_continued_records() {
     assert_eq!(calls.get(), 3);
 }
 
+/// Regression tests moved from binary_stl_degenerate_facets.rs.
+mod binary_stl_degenerate_facets {
+    use nodes::{import::parse_stl, mesh_fabrication::signed_volume};
+
+    fn write_binary_fixture(faces: &[[[f32; 3]; 3]]) -> Vec<u8> {
+        let mut data = vec![0; 80];
+        data.extend_from_slice(&(faces.len() as u32).to_le_bytes());
+        for triangle in faces {
+            data.extend_from_slice(&[0; 12]); // STL normals are not used by the importer.
+            for value in triangle.iter().flatten() {
+                data.extend_from_slice(&value.to_le_bytes());
+            }
+            data.extend_from_slice(&[0; 2]);
+        }
+        data
+    }
+
+    #[test]
+    fn binary_stl_degenerate_facets_cannot_change_remaining_geometry() {
+        let (a, b, c, d) = (
+            [0.0, 0.0, 0.0],
+            [1.0, 4e-7, 0.0],
+            [2.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+        );
+        let genuine = [[a, b, c], [a, d, b], [b, d, c], [c, d, a]];
+        // This collinear facet's midpoint quantizes into the bin containing b.
+        let ignored = [a, [1.0, 0.0, 0.0], c];
+        let load =
+            |facets: &[[[f32; 3]; 3]]| parse_stl(&write_binary_fixture(facets), &|| false).unwrap();
+        let control = load(&genuine);
+        assert_eq!(control.triangles.len(), 4);
+        assert!((signed_volume(&control, &|| false).unwrap() - 4e-7 / 3.0).abs() < 1e-14);
+        let prefix = [[ignored].as_slice(), &genuine].concat();
+        let suffix = [genuine.as_slice(), &[ignored]].concat();
+        for altered in [prefix, suffix] {
+            let loaded = load(&altered);
+            assert_eq!(loaded.vertices, control.vertices);
+            assert_eq!(loaded.triangles, control.triangles);
+        }
+    }
+}
+
 #[cfg(test)]
 mod obj_legacy_faces {
     use nodes::import::parse_obj;
@@ -612,5 +655,103 @@ mod ascii_stl_solid_scope {
         let cropped = format!("{one}solid second\nfacet normal 0 0 1\n");
         assert!(parse_stl(cropped.as_bytes(), &|| false).is_err());
         assert!(parse_stl(text.as_bytes(), &|| true).is_err());
+    }
+}
+
+// OBJ named-body round-trip regressions (PR 471)
+mod obj_named_bodies_regressions {
+    use nodes::import::parse_obj;
+    use nodes::mesh_fabrication::{audit, split_islands};
+    use nodes::model::{Mesh, Tree, Value};
+    use nodes::persistence::export_obj;
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nodes-obj-named-bodies-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tetra(sign: f64) -> Mesh {
+        Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., sign, 0.], [0., 0., sign]],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        }
+    }
+
+    fn export_fixture() -> String {
+        let tmp = Dir::new();
+        let path = tmp.0.join("edge-touching.obj");
+        let tree = Tree {
+            branches: BTreeMap::from([(
+                vec![0],
+                vec![
+                    Value::Mesh(tetra(1.).into()),
+                    Value::Mesh(tetra(-1.).into()),
+                ],
+            )]),
+        };
+        export_obj(&path, &[tree]).unwrap();
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn obj_round_trip_preserves_separate_named_bodies_touching_at_an_edge() {
+        let text = export_fixture();
+        assert_eq!(
+            text.lines().filter(|line| line.starts_with("o ")).count(),
+            2
+        );
+        let input = parse_obj(text.as_bytes(), &|| false).unwrap();
+        assert_eq!((input.vertices.len(), input.triangles.len()), (8, 8));
+        let summary = audit(&input, &|| false).unwrap();
+        assert_eq!((summary.non_manifold_edges, summary.boundary_edges), (0, 0));
+        let bodies = split_islands(&input, &|| false).unwrap();
+        assert_eq!(bodies.len(), 2);
+        for body in bodies {
+            assert_eq!((body.vertices.len(), body.triangles.len()), (4, 4));
+        }
+    }
+
+    #[test]
+    fn explicit_global_indices_can_still_join_faces_from_different_obj_objects() {
+        let text = export_fixture()
+            .replace("f 5 7 6", "f 1 7 2")
+            .replace("f 5 6 8", "f 1 2 8")
+            .replace("f 5 8 7", "f 1 8 7")
+            .replace("f 6 7 8", "f 2 7 8");
+        let input = parse_obj(text.as_bytes(), &|| false).unwrap();
+        assert_eq!((input.vertices.len(), input.triangles.len()), (6, 8));
+        assert_eq!(audit(&input, &|| false).unwrap().non_manifold_edges, 1);
+        assert_eq!(split_islands(&input, &|| false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn obj_without_named_objects_retains_legacy_weld_behavior() {
+        let text = export_fixture()
+            .lines()
+            .filter(|line| !line.starts_with("o "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let input = parse_obj(text.as_bytes(), &|| false).unwrap();
+        assert_eq!(input.vertices.len(), 6);
+        assert_eq!(audit(&input, &|| false).unwrap().non_manifold_edges, 1);
     }
 }

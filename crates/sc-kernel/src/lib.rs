@@ -38,6 +38,7 @@ mod continuity;
 mod coplanar;
 mod corner_g2;
 mod curveblend;
+mod cylindrical_area;
 mod delete_face;
 mod distance;
 #[cfg(test)]
@@ -103,6 +104,7 @@ mod outline;
 #[cfg(test)]
 mod outline_tests;
 mod par;
+mod tensor_match;
 pub use par::{for_each_on_threads, map_on_threads, map_with_local_pools};
 pub mod nodes_topology;
 #[cfg(test)]
@@ -231,6 +233,7 @@ pub use surfaces::{
     stitch, sweep_sheet, sweep_sheet_points, sweep_sheet_points_with, sweep_sheet_with, thicken, unstitch,
 };
 pub use sweep_path::{RailFit, SweepControl, SweepOrientation, sweep_path, sweep_path_with};
+pub use tensor_match::{TensorMatchOptions, TensorMatchReport, TensorMatchSide, match_tensor_surface};
 pub use topo::{CylinderFace, cylinder_end_at, cylinder_face, cylinder_face_at};
 pub use topo::{TopoCounts, merged_topology, seam_flags};
 pub use tspline::tspline_sheet;
