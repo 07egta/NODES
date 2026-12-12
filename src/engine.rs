@@ -287,7 +287,7 @@ pub struct Evaluator {
     access_clock: u128,
     cache_weight: usize,
     // Data Dam holds are session-local and survive ordinary cache eviction.
-    dam_holds: BTreeMap<NodeId, Tree>,
+    dam_holds: BTreeMap<NodeId, Arc<Tree>>,
     cache_bytes: usize,
     cache_budget: Option<usize>,
     cache_evictions: usize,
@@ -296,7 +296,23 @@ pub struct Evaluator {
     /// Thread cap override (`None`: all available cores, up to `MAX_THREADS`).
     max_threads: Option<usize>,
 }
+/// Opaque snapshot of Data Dam state only, not the ordinary result cache.
+/// Shared trees keep checkpointing proportional to the number of dams.
+pub struct DataDamCheckpoint(BTreeMap<NodeId, Arc<Tree>>);
+
 impl Evaluator {
+    /// Snapshot holds before evaluating a potentially superseded GUI request.
+    pub fn data_dam_checkpoint(&self) -> DataDamCheckpoint {
+        DataDamCheckpoint(self.dam_holds.clone())
+    }
+
+    /// Roll back a request that the document owner did not adopt.
+    /// Data Dam bypasses result-cache hits, so subsequent evaluation reconciles
+    /// output revisions even if the ordinary cache contains speculative results.
+    pub fn restore_data_dam_checkpoint(&mut self, checkpoint: DataDamCheckpoint) {
+        self.dam_holds = checkpoint.0;
+    }
+
     /// Limits the worker threads used for one graph level (1 = fully sequential).
     pub fn set_max_threads(&mut self, threads: usize) {
         self.max_threads = Some(threads);
@@ -487,8 +503,14 @@ impl Evaluator {
             .filter(|n| n.kind == NodeKind::DataDam && !n.off && n.baked.is_none())
             .map(|n| n.id)
             .collect();
-        self.dam_holds.retain(|id, _| live_dams.contains(id));
-        let mut held_weight: usize = self.dam_holds.values().map(Tree::weight).sum();
+        // Treat removals as staged changes as well: a cancelled snapshot may
+        // temporarily omit, disable or bake a dam that is still live afterward.
+        let mut held_weight: usize = self
+            .dam_holds
+            .iter()
+            .filter(|(id, _)| live_dams.contains(id))
+            .map(|(_, tree)| tree.weight())
+            .sum();
         // Only successful, non-cancelled evaluations publish new held values.
         let mut staged_dams = BTreeMap::new();
         let threads = if graph.nodes.len() > 1 {
@@ -529,7 +551,7 @@ impl Evaluator {
                     match crate::data_dam::resolve(
                         node,
                         &out.outputs,
-                        self.dam_holds.get(&id),
+                        self.dam_holds.get(&id).map(Arc::as_ref),
                         &stop,
                     ) {
                         Ok((tree, release)) => (Some(Ok(tree)), release),
@@ -622,7 +644,7 @@ impl Evaluator {
                 let phase3 = Instant::now();
                 let id = slot.id;
                 let base = slot.prep + slot.compute;
-                let previous_hold = self.dam_holds.get(&id).map_or(0, Tree::weight);
+                let previous_hold = self.dam_holds.get(&id).map_or(0, |tree| tree.weight());
                 if slot.dam_release
                     && let Some(Ok(tree)) = &slot.fresh
                     && held_weight
@@ -701,7 +723,7 @@ impl Evaluator {
                     held_weight = held_weight
                         .saturating_sub(previous_hold)
                         .saturating_add(weight);
-                    staged_dams.insert(id, tree.clone());
+                    staged_dams.insert(id, Arc::new(tree.clone()));
                 }
                 if result
                     .as_ref()
@@ -727,6 +749,7 @@ impl Evaluator {
         // Observe cancellation before returning even when no fresh slot was missing.
         out.cancelled |= stop();
         if !out.cancelled {
+            self.dam_holds.retain(|id, _| live_dams.contains(id));
             self.dam_holds.extend(staged_dams);
         }
         out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
@@ -2915,6 +2938,141 @@ mod tests {
         let serialized = serde_json::to_string(&graph).unwrap();
         let restored: Graph = serde_json::from_str(&serialized).unwrap();
         assert_eq!(restored, graph);
+    }
+
+    #[test]
+    fn dam_cancelled_cleanup_does_not_discard_last_release() {
+        use std::sync::atomic::AtomicUsize;
+
+        let mut graph = Graph::default();
+        let source = add(&mut graph, NodeKind::Number);
+        let dam = add(&mut graph, NodeKind::DataDam);
+        graph.connect(source, dam, "data").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 2.);
+        let mut evaluator = Evaluator::default();
+        let initial = evaluator.evaluate(&graph, &|| false);
+        let expected = Tree::single(Value::Number(2.));
+        assert_eq!(initial.outputs[&dam].as_ref().unwrap(), &expected);
+
+        // First cancellation probe passes; the next happens after the live
+        // dam set has been built. The old implementation pruned here.
+        graph.node_mut(dam).unwrap().off = true;
+        let probes = AtomicUsize::new(0);
+        let cancelled = evaluator.evaluate(&graph, &|| {
+            probes.fetch_add(1, Ordering::Relaxed) > 0
+        });
+        assert!(cancelled.cancelled);
+        let node = graph.node_mut(dam).unwrap();
+        node.off = false;
+        node.params.insert("pass".into(), 0.);
+        evaluator.clear_cache();
+        let held = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(held.outputs[&dam].as_ref().unwrap(), &expected);
+
+        // An accepted disable, unlike an obsolete one, clears the hold.
+        graph.node_mut(dam).unwrap().off = true;
+        assert!(!evaluator.evaluate(&graph, &|| false).cancelled);
+        graph.node_mut(dam).unwrap().off = false;
+        let cleared = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(cleared.outputs[&dam].as_ref().unwrap(), &Tree::default());
+    }
+
+    #[test]
+    fn dam_disconnect_error_empty_release_and_fanout_recover() {
+        let mut graph = Graph::default();
+        let source = add(&mut graph, NodeKind::Number);
+        let dam = add(&mut graph, NodeKind::DataDam);
+        let left = add(&mut graph, NodeKind::Reroute);
+        let right = add(&mut graph, NodeKind::Reroute);
+        graph.connect(source, dam, "data").unwrap();
+        graph.connect(dam, left, "value").unwrap();
+        graph.connect(dam, right, "value").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 3.);
+        let mut evaluator = Evaluator::default();
+        let initial = evaluator.evaluate(&graph, &|| false);
+        let expected = Tree::single(Value::Number(3.));
+        for id in [dam, left, right] {
+            assert_eq!(initial.outputs[&id].as_ref().unwrap(), &expected);
+        }
+
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        graph.disconnect(dam, "data");
+        for _ in 0..2 {
+            let held = evaluator.evaluate(&graph, &|| false);
+            for id in [dam, left, right] {
+                assert_eq!(held.outputs[&id].as_ref().unwrap(), &expected);
+            }
+        }
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 1.);
+        let failed = evaluator.evaluate(&graph, &|| false);
+        assert!(failed.outputs[&dam].is_err());
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        let recovered = evaluator.evaluate(&graph, &|| false);
+        for id in [dam, left, right] {
+            assert_eq!(recovered.outputs[&id].as_ref().unwrap(), &expected);
+        }
+
+        graph.connect(source, dam, "data").unwrap();
+        graph.node_mut(source).unwrap().off = true;
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 1.);
+        let empty = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(empty.outputs[&dam].as_ref().unwrap(), &Tree::default());
+        graph.node_mut(source).unwrap().off = false;
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        let held_empty = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(held_empty.outputs[&dam].as_ref().unwrap(), &Tree::default());
+    }
+
+    #[test]
+    fn manual_trigger_and_timer_recompute_without_implicit_ticks() {
+        let mut graph = Graph::default();
+        let trigger = add(&mut graph, NodeKind::ManualTrigger);
+        let timer = add(&mut graph, NodeKind::Timer);
+        graph.connect(trigger, timer, "elapsed").unwrap();
+        graph
+            .node_mut(timer)
+            .unwrap()
+            .params
+            .insert("run".into(), 1.);
+        let mut evaluator = Evaluator::default();
+        for (press, pass, expected) in [(1., 1., 1.), (3., 1., 3.), (3., 0., 0.), (3., 1., 3.)] {
+            let node = graph.node_mut(trigger).unwrap();
+            node.params.insert("press".into(), press);
+            node.params.insert("pass".into(), pass);
+            let expected = Tree::single(Value::Number(expected));
+            for _ in 0..2 {
+                let result = evaluator.evaluate(&graph, &|| false);
+                assert_eq!(result.outputs[&timer].as_ref().unwrap(), &expected);
+            }
+        }
     }
 
     #[test]

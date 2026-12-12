@@ -17,3 +17,11 @@ Right-click numeric inputs in the normal canvas and select Invert. Values are ma
 ## Verification
 
 Regression tests cover stop/release, downstream cache reuse, cache eviction, fresh sessions, empty paths, invalid gates, cancellation, numeric inversion, invalid settings and serialization. Cargo/formatter were not available in the authoring runtime; CI must verify compilation, formatting, tests and UI behaviour before merge. These are implementation-derived expected values, not measurements of Rhino/Grasshopper.
+
+
+## Accepted revision and cancellation follow-up (2026-12-12)
+
+- A cancelled evaluation does not remove existing holds, even if its snapshot disables, bakes or deletes a dam. Live-node pruning and releases commit together only after the evaluator accepts the snapshot.
+- GUI worker requests include the last UI-adopted revision. At the next request, an unadopted revision's Data Dam checkpoint is restored (including a result completed before diagnostics cancellation or an obsolete result rejected by the UI). Shared tree references avoid deep-copying held trees at checkpoint time. Document replacement still resets the evaluator.
+- Regression fixtures cover cancellation during cleanup, accepted versus rejected worker releases/removals, disconnect while closed, open failure and recovery, accepted empty input, downstream fan-out, repeated evaluation and manual trigger/timer determinism. Tests are authored; execution depends on CI.
+- NODES intentionally retains the existing binary gate contract from #695: 1 continuously passes and 0 holds. Grasshopper's manual play button buffers until release (https://grasshopperdocs.com/components/grasshopperparams/dataDam.html and https://www.applicraft.com/ghcp_params/). A native timed/one-shot release is not implemented in this patch; #1104 and #1534 own scheduler/recorder work. The current canonical graph uses single-output node IDs; fan-out is tested, not native multi-port Data Dam. No changes to Data Tree transforms, serialized files or the separate demand evaluator.

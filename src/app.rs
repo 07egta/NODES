@@ -46,6 +46,8 @@ mod save_filesystem_boundary_tests;
 struct ComputeRequest {
     revision: u64,
     document_epoch: u64,
+    // The UI may reject a finished worker result even when it did not cancel it.
+    accepted_revision: Option<u64>,
     graph: Graph,
 }
 struct ComputeResult {
@@ -85,6 +87,7 @@ impl Worker {
                 let result_sender = results;
                 let mut evaluator = Evaluator::default();
                 let mut document_epoch = None;
+                let mut pending_dam_checkpoint = None;
                 while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
@@ -92,7 +95,17 @@ impl Worker {
                     if document_epoch != Some(request.document_epoch) {
                         evaluator = Evaluator::default();
                         document_epoch = Some(request.document_epoch);
+                        pending_dam_checkpoint = None;
+                    } else if let Some((previous, checkpoint)) = pending_dam_checkpoint.take()
+                        && request.accepted_revision != Some(previous)
+                    {
+                        evaluator.restore_data_dam_checkpoint(checkpoint);
                     }
+                    // A completed calculation is not necessarily an adopted one:
+                    // edits coalesce while work is in flight, and diagnostics can
+                    // also be cancelled after evaluate() has returned.
+                    pending_dam_checkpoint =
+                        Some((request.revision, evaluator.data_dam_checkpoint()));
                     let result = evaluator.evaluate(&request.graph, &|| {
                         revision.load(Ordering::Relaxed) != request.revision
                     });
@@ -135,6 +148,114 @@ impl Drop for Worker {
     fn drop(&mut self) {
         // Cooperatively cancel active evaluation/diagnosis when the UI is destroyed.
         self.latest.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod data_dam_worker_tests {
+    use super::*;
+    use nodes::model::Value;
+
+    fn request(
+        worker: &Worker,
+        revision: u64,
+        epoch: u64,
+        accepted_revision: Option<u64>,
+        graph: &Graph,
+    ) -> Evaluation {
+        worker.latest.store(revision, Ordering::Relaxed);
+        assert!(
+            worker
+                .sender
+                .send(ComputeRequest {
+                    revision,
+                    document_epoch: epoch,
+                    accepted_revision,
+                    graph: graph.clone(),
+                })
+                .is_ok()
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match worker.receiver.try_recv() {
+                Ok(result) => {
+                    assert_eq!(result.revision, revision);
+                    assert!(!result.evaluation.cancelled);
+                    return result.evaluation;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    assert!(Instant::now() < deadline, "worker did not return");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    panic!("worker disconnected");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dam_worker_keeps_only_ui_accepted_releases_and_removals() {
+        let worker = Worker::new(egui::Context::default());
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let dam = graph.add(NodeKind::DataDam, [0., 0.]).unwrap();
+        graph.connect(source, dam, "data").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 2.);
+        let initial = request(&worker, 1, 0, None, &graph);
+        let two = Tree::single(Value::Number(2.));
+        assert_eq!(initial.outputs[&dam].as_ref().unwrap(), &two);
+
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 7.);
+        let obsolete = request(&worker, 2, 0, Some(1), &graph);
+        assert_eq!(
+            obsolete.outputs[&dam].as_ref().unwrap(),
+            &Tree::single(Value::Number(7.))
+        );
+
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        // The owner rejected revision 2 after it finished; close must keep 2.
+        let held = request(&worker, 3, 0, Some(1), &graph);
+        assert_eq!(held.outputs[&dam].as_ref().unwrap(), &two);
+
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 1.);
+        let opened = request(&worker, 4, 0, Some(3), &graph);
+        let seven = Tree::single(Value::Number(7.));
+        assert_eq!(opened.outputs[&dam].as_ref().unwrap(), &seven);
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        let held = request(&worker, 5, 0, Some(4), &graph);
+        assert_eq!(held.outputs[&dam].as_ref().unwrap(), &seven);
+
+        graph.node_mut(dam).unwrap().off = true;
+        let disabled = request(&worker, 6, 0, Some(5), &graph);
+        assert_eq!(disabled.outputs[&dam].as_ref().unwrap(), &Tree::default());
+        graph.node_mut(dam).unwrap().off = false;
+        let restored = request(&worker, 7, 0, Some(5), &graph);
+        assert_eq!(restored.outputs[&dam].as_ref().unwrap(), &seven);
+
+        // A new document never inherits a hold even with the same node IDs.
+        let new_doc = request(&worker, 8, 1, None, &graph);
+        assert_eq!(new_doc.outputs[&dam].as_ref().unwrap(), &Tree::default());
     }
 }
 
@@ -708,6 +829,7 @@ impl NodesApp {
                 .send(ComputeRequest {
                     revision: self.revision,
                     document_epoch: self.document_epoch,
+                    accepted_revision: self.evaluation.as_ref().map(|_| self.result_revision),
                     graph: self.project.graph.clone(),
                 })
                 .is_ok()
