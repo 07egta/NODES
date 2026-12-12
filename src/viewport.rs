@@ -1254,6 +1254,7 @@ impl Viewport {
             {
                 self.yaw -= f64::from(delta.x) * 0.008;
                 self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
+            }
             Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
                 self.orbit_by_screen(delta);
             }
