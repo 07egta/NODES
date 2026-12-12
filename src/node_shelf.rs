@@ -12,6 +12,8 @@ use nodes::model::{DataType, Graph, NodeId, NodeKind};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+pub(crate) mod palette_metadata;
+
 /// Most suggestions shown for the selected node.
 pub const SUGGESTION_LIMIT: usize = 6;
 /// Settings-file keys for the saved lists.
@@ -75,6 +77,36 @@ impl LibraryPurpose {
         use NodeKind::*;
         match kind {
             ImportMesh | Output | ExactStepImport | ExactStepExport | Exact3dmImport => Self::Files,
+            ParamMesh | ParamCurve | ParamPoint => Self::Data,
+            ExactVolume
+            | ExactArea
+            | ExactCentroid
+            | ExactContinuity
+            | ExactDiagnose
+            | ExactDraftAnalysis
+            | ExactZebra
+            | DisplayLinearDimension
+            | DisplayAngleArc
+            | DisplayMeshNormals
+            | CloudPlaneDeviation
+            | CloudDirectedDeviation
+            | CloudDeviationRms
+            | SolarDaylightHours
+            | SolarAzimuth
+            | SolarAltitude => Self::Measure,
+            ExactMove
+            | ExactMirror
+            | ExactFillet
+            | ExactChamfer
+            | ExactShell
+            | ExactOffsetSolid
+            | MeshRemesh
+            | MeshFillHoles
+            | CloudVoxelCentroids
+            | CloudStatisticalFilter
+            | CloudEstimateNormals => Self::Transform,
+            ExactLinearArray | ExactPolarArray | MeshGeodesicContours | MeshGeodesicRipple
+            | MeshDiffuseRelief => Self::Pattern,
             Distance
             | ClosestPoint
             | VectorLength
@@ -128,7 +160,8 @@ impl LibraryPurpose {
             | HexPanels | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField
             | LifeGrid => Self::Pattern,
             _ => match kind.spec().category {
-                "数値" | "データ" => Self::Data,
+                "数値" | "データ" | "時間" => Self::Data,
+                "日照" | "視点" => Self::Measure,
                 "配列" | "生成デザイン" | "物理" | "折り紙" | "生物造形" => {
                     Self::Pattern
                 }
