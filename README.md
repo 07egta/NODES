@@ -14,11 +14,12 @@
 
 ## 入手する
 
-- **検証済み開発版:** 数値・幾何・書き出し・直接数値入力のソース `25f981b794e3e0f037cd664915ce144347b49f40` の [Windows ZIP](https://github.com/07egta/NODES/actions/runs/45916077764/artifacts/15163120765) / [Linux ZIP](https://github.com/07egta/NODES/actions/runs/45916077764/artifacts/15162711183) を取得できます。CI成果物は安定リリースではありません。最新Windowsの実画面操作と実機造形は未検証です。
-- **旧公開版:** [NODES 0.1.0 Windows ZIP](https://github.com/07egta/NODES/releases/download/v0.1.0/NODES-0.1.0-Windows-x64.zip)。この旧版には現在の開発ブランチで追加した機能は含まれません。
-- **ソースから:** 下記のビルド手順を使います。実行ファイル名は互換性のため `NODES.exe` を維持しています。
-
-[Check 45916077764](https://github.com/07egta/NODES/actions/runs/45916077764) はLinux **523 passed**、Windows **521 passed**、各0 failed / 3 ignoredで成功しました。両OSのGUI/CLI release buildと、Linuxのfmt/check/strict Clippy・Python17件・独立数値oracle・依存監査も成功しています。件数差はUnix限定FIFO回帰2件です。`25f981b` の実GUIでは直接数値入力・保存・分割STL出力・light/darkの案内表示を確認しました。後続preview-cache修正の結果と混同せず、ソース別のCI・配布物を [検証記録](docs/development/OMEGA_CI_RESULTS.json) に記録します。
+- **Windows試用版（x64）:** [Windows ZIP](https://github.com/07egta/NODES/actions/runs/47332509836/artifacts/15846630868)。GitHubへのログインが必要です。外側のZIPを展開し、中の `NODES-windows.zip` も展開してから `NODES.exe` を起動します。
+- **検証の範囲:** Linuxは [`30f970d`](https://github.com/07egta/NODES/commit/30f970dbb9b0e0e39783980ad62e17600041b2ea) の [main CI](https://github.com/07egta/NODES/actions/runs/47342556548) で作成。Windowsは同じソース内容の [#781統合前候補](https://github.com/07egta/NODES/actions/runs/47332509836) です。Linux 1,912件、Windows 1,908件が成功、失敗0件。安定リリースではなく、Windows実機の画面操作、Intel Arc、実機造形は未確認です。操作盤、複数面を指定するシェル、曲面編み（Loom）、3DMの書き出しなど、このビルドより後にmainへ入った機能は含まれません。
+- **Linux試用版（x64）:** [Linux成果物](https://github.com/07egta/NODES/actions/runs/47342556548/artifacts/15845139347)。外側のZIPから `NODES-linux-x64.tar.gz` を取り出して展開します。
+- **リンクの期限:** Windowsは2027年1月3日 22:17、Linuxは2026年12月18日 22:39（日本時間）まで。期限切れの場合は [mainのActions](https://github.com/07egta/NODES/actions?query=branch%3Amain) で成功した `Check` を開き、Artifacts欄で使うOS向けの成果物を探してください。
+- **旧公開版:** [NODES 0.1.0 Windows ZIP](https://github.com/07egta/NODES/releases/download/v0.1.0/NODES-0.1.0-Windows-x64.zip)。試用版にある新機能は含まれません。
+- **ソースから:** [ビルド手順](#ソースからビルドする)を使います。
 
 WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の実行時ランタイム導入手順](docs/WINDOWS_RUNTIME.md)を参照してください。配布exeを使うためにRustやC++ Build Toolsを導入する必要はありません。
 
@@ -40,19 +41,29 @@ WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の
 
 > **リスト・式・印刷向けノード（20種類）の確認状況：** 作品例09・10、関連テストを含め、コンパイルもテスト実行もしていません。CIが最初の確認になります。対応表は [Grasshopperとの対応](docs/GH_COVERAGE.md) を参照してください。
 
+## 試験版の複数出力を試す
+
+同梱サンプルでは、点のX・Y・Zを別々に配線できます。Windowsでは、展開した `NODES.exe` と `examples` が並ぶフォルダーでPowerShellを開きます。
+
+```powershell
+& .\NODES.exe --edit-ports '.\examples\experimental\point-ports-v2.json'
+```
+
+最初はXが足し算 #1 の入力A、Zが足し算 #2 の入力Aにつながっています。2本目をZからXにつなぎ直し、試験形式のコピーを保存してください。コピーを `--inspect-ports` で開き、**結果を計算**を押すと、X（値は `2`）の接続先に `#1` と `#2` の両方が表示されます。この画面で確認できるのは出力元の値と接続先で、足し算の結果そのものは表示されません。通常形式にコピーすると、直接配線は通常のエディターで編集できる成分ノードに変わります。対応端子、保存方法、Linuxでの起動は [試験版ガイド](examples/experimental/README.md) を参照してください。
+
 ## 現在の実装範囲
 
 配布物の `nodes-cli.exe catalog` は、重複のない **723 種類**のノード `kind`（15 カテゴリ）を返します。これは CLI の許可リストであり、GUI の登録数や完全実装数、Grasshopper との互換性を示すものではありません。GUI 側の登録数と完全実装の内訳は未集計です。**精密曲面**には SolidCraft の機能を使う 33 種類があります。機能ごとの範囲は [ノード対応表](https://github.com/07egta/NODES/blob/main/NODE_COVERAGE.md) と [精密形状の範囲](docs/NURBS_ROADMAP.md) に記載しています。
 
 | 分野 | 実装した機能 | 主な制限 |
 |---|---|---|
-| グラフ評価 | 型付き入力、循環検出、決定的な順序、増分再計算、キャッシュ、キャンセル、古い結果の破棄、ノード別時間 | 単一出力モデル。計算ワーカーは1本。同じ階層のノードは並列評価（thread::scope） |
+| グラフ評価 | 型付き入力、循環検出、決定的な順序、増分再計算、キャッシュ、キャンセル、古い結果の破棄、ノード別時間 | 通常編集は主出力1つ。専用の[試験版エディタ](examples/experimental/README.md)では点・ベクトルのX/Y/Zを別々に配線可能。全ノードの複数出力は未対応 |
 | Data Tree | Path・枝、Flatten/Graft/Simplify、リスト演算、Path Mapper制限構文、Shortest/Longest/Cross | native Null、一般の混合アクセス、GH全件の期待値比較が未完了 |
 | 数学・ベクトル | 四則、三角/指数/対数、統計、集合、補間、行列、点と座標変換 | Boolean・Vector・Domainは専用の値型へ移行予定 |
 | 曲線 | 解析曲線、Bezier/B-spline/NURBS、評価、導関数、長さ、分割、変換 | 数学的な曲線と表示点列を分離。一般交差・オフセット・フィレットの対応は限定 |
 | 曲面・ソリッド | NURBS、曲面評価、SolidCraft の B-rep プリミティブ、ロフト、スイープ、ブーリアン、フィレット | 曲面交差はメッシュ近似。シェルなどは対応形状が限定。[精密形状の範囲](docs/NURBS_ROADMAP.md) |
 | Mesh / SubD | 構築、面積・体積、境界/非多様体診断、溶接、平滑化、細分化、限定修復 | 永続SubD/Crease、一般メッシュBoolean、完全な自己交差・肉厚判定は未完成 |
-| 曲面編み / Loom | 花器・シェル・リングの曲面に帯を縦横に編んだ閉じたメッシュ。3つの編集可能な作例 | 帯の組数は 1〜64。Rhino/Grasshopper のファイル互換ではなく、同じ数式を Rust へ移植したもの |
+| 曲面編み / Loom | 花器・シェル・リングの曲面に帯を縦横に編んだ閉じたメッシュ。3つの編集可能な作例 | 帯の組数は 1〜64。作例はデスクトップ版で開きます（制限付き CLI の評価・書き出しは未対応）。Rhino/Grasshopper のファイル互換ではなく、同じ数式を Rust へ移植したもの |
 | 生成デザイン | グリッド、2D Voronoi/Delaunay/Convex Hull、配置、場、ノイズ、変形 | 3D Voronoi、一般Morph/Flow/最適化は未完成 |
 | 編集・表示 | 日本語/英語検索、`Ctrl+Shift+P` の操作検索、最近使ったノード、Undo/Redo、複数選択、整列、グループ、注釈、ツリー表示、ライト/ダーク | 大規模画面のフレーム時間、各DPI、Intel Arc、最新Windows GUIの計測は未実施 |
 | 操作盤 | よく使う数値ノードを一画面に登録し、値の変更・並び替え・作品への保存 | 数値ノードのみ。古い実行ファイルは操作盤付き作品を開けない |
