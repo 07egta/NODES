@@ -9846,6 +9846,8 @@ mod coordinates_product_ui_tests;
 #[cfg(test)]
 #[path = "undo_operation_boundary_tests.rs"]
 mod undo_operation_boundary_tests;
+#[path = "evaluation_cancel_recovery_tests.rs"]
+mod evaluation_cancel_recovery_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
