@@ -61,8 +61,9 @@ fn floating_slab_columns_reach_explicit_bed_and_keep_top_gap() {
         near(c.end_mm[2], 4.8);
         assert_eq!(c.start_mm[..2], c.end_mm[..2]);
         let t = slab.triangles[c.face].map(|v| slab.vertices[v as usize]);
-        for k in 0..2 {
-            near(c.start_mm[k], (t[0][k] + t[1][k] + t[2][k]) / 3.);
+        let centre = [0, 1].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.);
+        for (actual, want) in c.start_mm.iter().zip(centre) {
+            near(*actual, want);
         }
         assert!(audit(&c.mesh, &|| false).unwrap().closed_oriented());
         let area = 16. * 0.5 * cfg.radius_mm.powi(2) * (std::f64::consts::TAU / 16.).sin();

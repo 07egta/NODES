@@ -312,15 +312,13 @@ fn rigid_fit(pairs: &[(Point, Point)]) -> Result<RigidTransform, String> {
         qmat[q][q] = aqq + t * apq;
         qmat[p][q] = 0.;
         qmat[q][p] = 0.;
-        for k in 0..4 {
-            if k != p && k != q {
-                let akp = qmat[k][p];
-                let akq = qmat[k][q];
-                qmat[k][p] = c * akp - sn * akq;
-                qmat[p][k] = qmat[k][p];
-                qmat[k][q] = sn * akp + c * akq;
-                qmat[q][k] = qmat[k][q];
-            }
+        for k in (0..4).filter(|&k| k != p && k != q) {
+            let akp = qmat[k][p];
+            let akq = qmat[k][q];
+            qmat[k][p] = c * akp - sn * akq;
+            qmat[p][k] = qmat[k][p];
+            qmat[k][q] = sn * akp + c * akq;
+            qmat[q][k] = qmat[k][q];
         }
         for row in &mut eig {
             let vp = row[p];
