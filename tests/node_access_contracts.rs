@@ -216,3 +216,318 @@ fn legacy_item_paths_remain_unchanged_until_matching_is_selected() {
         [(vec![0, 0], numbers(&[11.])), (vec![0, 1], numbers(&[22.])),].into()
     );
 }
+
+// Public GH1 component descriptions inform these fixtures; no Rhino runtime
+// oracle is claimed. GH2-specific Weave rules remain a separate contract.
+mod stream_routing_compatibility {
+    use super::{A, Evaluator, Graph, NodeId, NodeKind, Tree, for_input, numbers};
+    use nodes::gh_sets::{run_list, run_tree};
+    use serde_json::Value as Json;
+
+    fn fixture() -> Json {
+        serde_json::from_str(include_str!("fixtures/stream-routing-contracts.json"))
+            .expect("valid stream-routing fixture")
+    }
+
+    fn number_values(value: &Json) -> Vec<f64> {
+        value
+            .as_array()
+            .expect("number array")
+            .iter()
+            .map(|v| v.as_f64().expect("finite JSON number"))
+            .collect()
+    }
+
+    fn tree_from_fixture(value: &Json) -> Tree {
+        let branches = value["branches"]
+            .as_array()
+            .expect("tree branches")
+            .iter()
+            .map(|branch| {
+                let path = branch["path"]
+                    .as_array()
+                    .expect("path")
+                    .iter()
+                    .map(|v| v.as_u64().expect("nonnegative path index") as u32)
+                    .collect::<Vec<_>>();
+                (path, numbers(&number_values(&branch["values"])))
+            })
+            .collect();
+        Tree { branches }
+    }
+
+    fn number_tree(values: &[f64]) -> Tree {
+        Tree {
+            branches: [(vec![0], numbers(values))].into(),
+        }
+    }
+
+    fn setting_tree(value: f64) -> Tree {
+        number_tree(&[value])
+    }
+
+    fn baked(graph: &mut Graph, tree: &Tree) -> NodeId {
+        let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        graph.bake_node(id, tree).unwrap();
+        id
+    }
+
+    fn evaluate(graph: &Graph, node: NodeId) -> Result<Tree, String> {
+        let mut result = Evaluator::default().evaluate(graph, &|| false);
+        result
+            .outputs
+            .remove(&node)
+            .expect("the target node has an evaluator output")
+    }
+
+    fn input_keys(kind: NodeKind) -> Vec<&'static str> {
+        kind.spec().inputs.iter().map(|input| input.key).collect()
+    }
+
+    fn weave_graph(pattern: &[f64], a: &[f64], b: &[f64]) -> (Graph, NodeId) {
+        let mut graph = Graph::default();
+        let pattern_id = baked(&mut graph, &number_tree(pattern));
+        let a_id = baked(&mut graph, &number_tree(a));
+        let b_id = baked(&mut graph, &number_tree(b));
+        let weave = graph.add(NodeKind::SetWeave, [300., 0.]).unwrap();
+        graph.connect(pattern_id, weave, "pattern").unwrap();
+        graph.connect(a_id, weave, "a").unwrap();
+        graph.connect(b_id, weave, "b").unwrap();
+        (graph, weave)
+    }
+
+    fn filter_graph(gate: f64, a: Option<&Tree>, b: Option<&Tree>) -> (Graph, NodeId) {
+        let mut graph = Graph::default();
+        let filter = graph.add(NodeKind::StreamFilter, [300., 0.]).unwrap();
+        graph
+            .node_mut(filter)
+            .unwrap()
+            .params
+            .insert("gate".into(), gate);
+        if let Some(tree) = a {
+            let source = baked(&mut graph, tree);
+            graph.connect(source, filter, "a").unwrap();
+        }
+        if let Some(tree) = b {
+            let source = baked(&mut graph, tree);
+            graph.connect(source, filter, "b").unwrap();
+        }
+        (graph, filter)
+    }
+
+    fn stream_gate_graph(gate: f64, output: f64, data: Option<&Tree>) -> (Graph, NodeId) {
+        let mut graph = Graph::default();
+        let stream_gate = graph.add(NodeKind::StreamGate, [300., 0.]).unwrap();
+        graph
+            .node_mut(stream_gate)
+            .unwrap()
+            .params
+            .extend([("gate".into(), gate), ("output".into(), output)]);
+        if let Some(tree) = data {
+            let source = baked(&mut graph, tree);
+            graph.connect(source, stream_gate, "data").unwrap();
+        }
+        (graph, stream_gate)
+    }
+
+    #[test]
+    fn weave_uses_pattern_a_b_order_and_repeats_over_unequal_streams() {
+        let fixture = fixture();
+        assert_eq!(
+            input_keys(NodeKind::SetWeave),
+            fixture["weave"]["port_order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect::<Vec<_>>()
+        );
+        for index in 0..3 {
+            assert_eq!(for_input(NodeKind::SetWeave, index), Some(A::List));
+        }
+
+        for case in fixture["weave"]["cases"].as_array().unwrap() {
+            let pattern = numbers(&number_values(&case["pattern"]));
+            let a = numbers(&number_values(&case["a"]));
+            let b = numbers(&number_values(&case["b"]));
+            let expected = numbers(&number_values(&case["expected"]));
+            let actual = run_list(
+                NodeKind::SetWeave,
+                &[pattern.as_slice(), a.as_slice(), b.as_slice()],
+                &|| false,
+            )
+            .unwrap_or_else(|error| panic!("{}: {error}", case["id"]));
+            assert_eq!(actual, expected, "{}", case["id"]);
+        }
+
+        for case in fixture["weave"]["invalid_cases"].as_array().unwrap() {
+            let pattern = numbers(&number_values(&case["pattern"]));
+            let a = numbers(&number_values(&case["a"]));
+            let b = numbers(&number_values(&case["b"]));
+            let error = run_list(
+                NodeKind::SetWeave,
+                &[pattern.as_slice(), a.as_slice(), b.as_slice()],
+                &|| false,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains(case["error_contains"].as_str().unwrap()),
+                "{}: {error}",
+                case["id"]
+            );
+        }
+
+        // The graph adapter must retain the declared Pattern/A/B port order.
+        let (graph, weave) = weave_graph(&[1., 0.], &[1., 2.], &[10., 20.]);
+        let actual = evaluate(&graph, weave).unwrap();
+        assert_eq!(
+            actual
+                .branches
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>(),
+            numbers(&[10., 1., 20., 2.])
+        );
+    }
+
+    #[test]
+    fn stream_filter_and_gate_preserve_complete_tree_topology() {
+        let fixture = fixture();
+        let a = tree_from_fixture(&fixture["trees"]["a"]);
+        let b = tree_from_fixture(&fixture["trees"]["b"]);
+
+        assert_eq!(
+            input_keys(NodeKind::StreamFilter),
+            fixture["stream_filter"]["port_order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            input_keys(NodeKind::StreamGate),
+            fixture["stream_gate"]["port_order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect::<Vec<_>>()
+        );
+        for index in 0..3 {
+            assert_eq!(for_input(NodeKind::StreamFilter, index), Some(A::Tree));
+            assert_eq!(for_input(NodeKind::StreamGate, index), Some(A::Tree));
+        }
+
+        for case in fixture["stream_filter"]["cases"].as_array().unwrap() {
+            let expected = match case["expected_tree"].as_str().unwrap() {
+                "a" => a.clone(),
+                "b" => b.clone(),
+                other => panic!("unknown expected tree {other}"),
+            };
+            let (graph, filter) = filter_graph(case["gate"].as_f64().unwrap(), Some(&a), Some(&b));
+            assert_eq!(evaluate(&graph, filter), Ok(expected), "{}", case["id"]);
+        }
+
+        for case in fixture["stream_gate"]["cases"].as_array().unwrap() {
+            let expected = match case["expected_tree"].as_str().unwrap() {
+                "a" => a.clone(),
+                "empty" => Tree::default(),
+                other => panic!("unknown expected tree {other}"),
+            };
+            let (graph, stream_gate) = stream_gate_graph(
+                case["gate"].as_f64().unwrap(),
+                case["output"].as_f64().unwrap(),
+                Some(&a),
+            );
+            assert_eq!(
+                evaluate(&graph, stream_gate),
+                Ok(expected),
+                "{}",
+                case["id"]
+            );
+        }
+    }
+
+    #[test]
+    fn missing_required_wires_and_invalid_gate_indices_fail_closed() {
+        let fixture = fixture();
+        let a = tree_from_fixture(&fixture["trees"]["a"]);
+        let b = tree_from_fixture(&fixture["trees"]["b"]);
+
+        // A missing wire is not the same as a connected tree with an empty branch.
+        let mut graph = Graph::default();
+        let pattern = baked(&mut graph, &number_tree(&[0., 1.]));
+        let stream_a = baked(&mut graph, &number_tree(&[1., 2.]));
+        let weave = graph.add(NodeKind::SetWeave, [300., 0.]).unwrap();
+        graph.connect(pattern, weave, "pattern").unwrap();
+        graph.connect(stream_a, weave, "a").unwrap();
+        let missing_b = evaluate(&graph, weave).unwrap_err();
+        assert!(
+            missing_b.contains(
+                fixture["weave"]["missing_required_wire"]["error_contains"]
+                    .as_str()
+                    .unwrap()
+            ),
+            "{missing_b}"
+        );
+
+        let filter_case = &fixture["stream_filter"]["missing_selected_wire"];
+        let (graph, filter) = filter_graph(filter_case["gate"].as_f64().unwrap(), Some(&a), None);
+        let missing_selected = evaluate(&graph, filter).unwrap_err();
+        assert!(
+            missing_selected.contains(filter_case["error_contains"].as_str().unwrap()),
+            "{missing_selected}"
+        );
+
+        let gate_case = &fixture["stream_gate"]["missing_data_wire"];
+        let (graph, stream_gate) = stream_gate_graph(
+            gate_case["gate"].as_f64().unwrap(),
+            gate_case["output"].as_f64().unwrap(),
+            None,
+        );
+        let missing_data = evaluate(&graph, stream_gate).unwrap_err();
+        assert!(
+            missing_data.contains(gate_case["error_contains"].as_str().unwrap()),
+            "{missing_data}"
+        );
+
+        let mut filter_graph = Graph::default();
+        let filter_id = filter_graph.add(NodeKind::StreamFilter, [0., 0.]).unwrap();
+        let filter_node = filter_graph.node(filter_id).unwrap().clone();
+        for gate in fixture["stream_filter"]["invalid_gates"]
+            .as_array()
+            .unwrap()
+        {
+            let error = run_tree(
+                &filter_node,
+                &[setting_tree(gate.as_f64().unwrap()), a.clone(), b.clone()],
+                &|| false,
+            )
+            .unwrap_err();
+            assert!(error.contains("設定"), "{error}");
+        }
+
+        let mut stream_gate_graph = Graph::default();
+        let stream_gate_id = stream_gate_graph
+            .add(NodeKind::StreamGate, [0., 0.])
+            .unwrap();
+        let stream_gate_node = stream_gate_graph.node(stream_gate_id).unwrap().clone();
+        for index in fixture["stream_gate"]["invalid_indices"]
+            .as_array()
+            .unwrap()
+        {
+            let index = index.as_f64().unwrap();
+            for (gate, output) in [(index, 2.), (2., index)] {
+                let error = run_tree(
+                    &stream_gate_node,
+                    &[setting_tree(gate), a.clone(), setting_tree(output)],
+                    &|| false,
+                )
+                .unwrap_err();
+                assert!(error.contains("設定"), "{error}");
+            }
+        }
+    }
+}

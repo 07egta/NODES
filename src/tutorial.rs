@@ -830,4 +830,160 @@ mod tests {
         assert_eq!(STEPS.len(), 5);
         assert_eq!(tutorial.observe_graph(&Graph::default()), Some(0));
     }
+
+    // Unlike the desktop clean-profile fixture, exercise the existing guide's
+    // dismissal itself as the first settings write and verify it after restart.
+    #[test]
+    fn first_run_dismissal_persists_on_clean_profile() {
+        use std::fs;
+        use std::path::{Path, PathBuf};
+        use std::process::Command;
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        const TEST: &str = "tutorial::tests::first_run_dismissal_persists_on_clean_profile";
+        const PHASE: &str = "NODES_GUIDE_FIXTURE_PHASE";
+        const ROOT: &str = "NODES_GUIDE_FIXTURE_ROOT";
+        const OWNER: &str = "guide-fixture-owner";
+
+        fn settings(root: &Path) -> PathBuf {
+            if cfg!(windows) {
+                root.join("NODES/settings.txt")
+            } else {
+                root.join("morphlet/settings.txt")
+            }
+        }
+
+        fn child(root: &Path, phase: &str) {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+                .current_dir(root)
+                .env(PHASE, phase)
+                .env(ROOT, root);
+            for key in [
+                "LOCALAPPDATA",
+                "APPDATA",
+                "USERPROFILE",
+                "HOME",
+                "XDG_DATA_HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+            ] {
+                command.env(key, root);
+            }
+            let mut process = command.spawn().unwrap();
+            let started = Instant::now();
+            loop {
+                if let Some(status) = process.try_wait().unwrap() {
+                    assert!(status.success(), "{phase}: {status}");
+                    break;
+                }
+                if started.elapsed() >= Duration::from_secs(90) {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    panic!("{phase}: child timed out");
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert_eq!(
+                fs::read_to_string(root.join(format!("{phase}.receipt"))).unwrap(),
+                phase
+            );
+        }
+
+        if let Ok(phase) = std::env::var(PHASE) {
+            let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+            assert_eq!(fs::read_to_string(root.join(OWNER)).unwrap(), TEST);
+            assert_eq!(
+                std::env::current_dir().unwrap().canonicalize().unwrap(),
+                root.canonicalize().unwrap()
+            );
+            let path = settings(&root);
+            assert_eq!(ui_polish::settings_path().as_ref(), Some(&path));
+            let snapshot = ui_polish::SettingsSnapshot::load();
+            assert!(!Tutorial::first_run_from(false, &snapshot).active);
+            let mut tutorial = Tutorial::first_run_from(true, &snapshot);
+            let graph = nodes::templates::create(0).graph;
+            assert!(!graph.nodes.is_empty());
+            match phase.as_str() {
+                "missing-parent" | "existing-parent" => {
+                    assert!(!path.try_exists().unwrap());
+                    assert_eq!(
+                        path.parent().unwrap().try_exists().unwrap(),
+                        phase == "existing-parent"
+                    );
+                    assert!(tutorial.active);
+                    // Opening examples hides the card, but is not completion.
+                    let ctx = egui::Context::default();
+                    assert!(matches!(
+                        press_intro_button(&ctx, &mut tutorial, &graph, "作品例を見る"),
+                        Some(Action::Examples)
+                    ));
+                    assert!(!tutorial.active);
+                    assert!(!path.try_exists().unwrap());
+
+                    // Another normal start still offers the guide. Only an
+                    // explicit dismissal records the sparse tutorial setting.
+                    let mut tutorial =
+                        Tutorial::first_run_from(true, &ui_polish::SettingsSnapshot::load());
+                    assert!(tutorial.active);
+                    let ctx = egui::Context::default();
+                    let later = "あとで（もう出さない）";
+                    assert!(press_intro_button(&ctx, &mut tutorial, &graph, later).is_none());
+                    assert!(!tutorial.active);
+                    assert_eq!(fs::read_to_string(&path).unwrap(), "tutorial=done\n");
+                }
+                "reopen" => {
+                    assert_eq!(fs::read_to_string(&path).unwrap(), "tutorial=done\n");
+                    assert!(!tutorial.active, "dismissed guide reappeared after restart");
+                    let ctx = egui::Context::default();
+                    let (output, action) = intro_frame(&ctx, &mut tutorial, &graph, vec![]);
+                    assert!(action.is_none());
+                    let guide_visible = output
+                        .shapes
+                        .iter()
+                        .any(|shape| label_position(&shape.shape, "はじめての形づくり").is_some());
+                    assert!(!guide_visible);
+                    // The user can still open the existing guide manually.
+                    tutorial.start();
+                    assert!(tutorial.active);
+                    assert_eq!(fs::read_to_string(&path).unwrap(), "tutorial=done\n");
+                }
+                _ => panic!("unexpected phase: {phase}"),
+            }
+            assert!(!path.with_file_name("favorites.json").try_exists().unwrap());
+            assert!(!path.with_file_name("recovery.morph").try_exists().unwrap());
+            fs::write(root.join(format!("{phase}.receipt")), phase).unwrap();
+            return;
+        }
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nodes-guide-fixture-{}-{nonce}",
+            std::process::id()
+        ));
+        // Take ownership only after exclusive creation succeeds.
+        fs::create_dir(&root).unwrap();
+        let root = Scratch(root);
+        for phase in ["missing-parent", "existing-parent"] {
+            let profile = root.0.join(format!("{phase} 日本語"));
+            fs::create_dir(&profile).unwrap();
+            fs::write(profile.join(OWNER), TEST).unwrap();
+            if phase == "existing-parent" {
+                fs::create_dir(settings(&profile).parent().unwrap()).unwrap();
+            }
+            child(&profile, phase);
+            child(&profile, "reopen");
+        }
+    }
 }
