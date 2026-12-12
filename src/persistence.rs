@@ -5,7 +5,6 @@
 
 use crate::model::{Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
@@ -584,68 +583,8 @@ pub fn same_parameter_bits(a: &Graph, b: &Graph) -> bool {
             .all(|(a, b)| same_parameter_bits(&a.graph, &b.graph))
 }
 
-/// Call checkpoint immediately before an actual document edit.
-#[derive(Default)]
-pub struct History {
-    undo: Vec<Project>,
-    redo: Vec<Project>,
-}
-
-impl History {
-    pub fn checkpoint(&mut self, project: &Project) {
-        self.store_checkpoint(Cow::Borrowed(project));
-    }
-
-    /// Accept a pre-edit snapshot that the editor no longer needs to retain.
-    pub fn checkpoint_owned(&mut self, project: Project) {
-        self.store_checkpoint(Cow::Owned(project));
-    }
-
-    fn store_checkpoint(&mut self, project: Cow<'_, Project>) {
-        if self.undo.last().is_none_or(|previous| {
-            previous != project.as_ref() || !same_parameter_bits(&previous.graph, &project.graph)
-        }) {
-            self.undo.push(project.into_owned());
-            if self.undo.len() > HISTORY_LIMIT {
-                self.undo.remove(0);
-            }
-        }
-        self.redo.clear();
-    }
-
-    pub fn undo(&mut self, project: &mut Project) -> bool {
-        self.undo_replacing(project).is_some()
-    }
-
-    /// Returns the replaced project from the redo stack without cloning it.
-    pub fn undo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let previous = self.undo.pop()?;
-        self.redo.push(std::mem::replace(project, previous));
-        self.redo.last()
-    }
-
-    pub fn redo(&mut self, project: &mut Project) -> bool {
-        self.redo_replacing(project).is_some()
-    }
-
-    /// Returns the replaced project from the undo stack without cloning it.
-    pub fn redo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let next = self.redo.pop()?;
-        self.undo.push(std::mem::replace(project, next));
-        self.undo.last()
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-    pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-    }
-}
+mod history;
+pub use history::{History, same_history_document};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportReport {

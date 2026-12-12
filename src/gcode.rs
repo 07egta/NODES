@@ -61,8 +61,7 @@ impl Preset {
     }
 
     /// Build volume in mm. Check against the printer's own specification.
-    /// The FlashForge value is the smallest common size, so a model is never
-    /// placed outside a real bed by accident.
+    /// FlashForge and Marlin generic values are examples, not machine limits.
     pub fn bed_mm(self) -> [f64; 3] {
         match self {
             Preset::BambuA1Mini => [180.0, 180.0, 180.0],
@@ -125,11 +124,25 @@ impl GcodeSettings {
         if !self.bed_mm.iter().all(|v| in_range(*v, 20.0, 500.0)) {
             return Err("ベッドの大きさは 20〜500 mm の範囲で指定してください。".into());
         }
+        if self.preset.is_bambu()
+            && self
+                .bed_mm
+                .iter()
+                .zip(self.preset.bed_mm())
+                .any(|(size, rated)| *size > rated)
+        {
+            return Err("指定のベッドが機種の公表造形範囲を超えています。".into());
+        }
         if !in_range(self.nozzle_c, 150.0, 300.0) {
             return Err("ノズル温度は 150〜300 ℃ の範囲で指定してください。".into());
         }
-        if !in_range(self.bed_c, 0.0, 120.0) {
-            return Err("ベッド温度は 0〜120 ℃ の範囲で指定してください。".into());
+        // The Japanese A1 guide lists 80 C; use the conservative value
+        // for both Bambu presets rather than claiming firmware compatibility.
+        let max_bed_c = if self.preset.is_bambu() { 80.0 } else { 120.0 };
+        if !in_range(self.bed_c, 0.0, max_bed_c) {
+            return Err(format!(
+                "ベッド温度は 0〜{max_bed_c:.0} ℃ の範囲で指定してください。"
+            ));
         }
         if !in_range(self.layer_height_mm, 0.05, 0.6) {
             return Err("層の高さは 0.05〜0.6 mm の範囲で指定してください。".into());
@@ -291,6 +304,7 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
         output_bytes: text.len(),
         size_mm: size,
     };
+    crate::gcode_verify::verify_vase(settings, &text, &report)?;
     Ok((text, report))
 }
 
