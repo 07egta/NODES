@@ -1,0 +1,91 @@
+name: Windows offline smoke (scoped QA)
+
+on:
+  pull_request:
+    paths:
+      - 'tests/windows_offline_smoke/**'
+      - '.github/workflows/windows-offline-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-offline-smoke-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+env:
+  TEST_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  harness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TEST_SHA }}
+          persist-credentials: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "$TEST_SHA"
+          python3 -B -m unittest discover -s tests/windows_offline_smoke -v
+
+  packaged-windows-firewall:
+    runs-on: windows-2022
+    timeout-minutes: 65
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TEST_SHA }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          targets: x86_64-pc-windows-msvc
+      - name: Build and extract existing static CRT candidate (online preparation)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $source -cne $env:TEST_SHA) { throw 'Wrong checkout' }
+          cargo build --release --locked --bins --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          $id = $source.Substring(0,12)
+          $stage = Join-Path $env:RUNNER_TEMP 'nodes-offline-candidate'
+          python scripts/windows_distribution.py --binaries target/x86_64-pc-windows-msvc/release --output $stage --source $source --build-id $id
+          if ($LASTEXITCODE -ne 0) { throw 'Existing packaging helper failed' }
+          $archive = Join-Path $stage "NODES-$id-Windows-x64.zip"
+          $package = Join-Path $env:RUNNER_TEMP 'nodes-offline-extracted'
+          Expand-Archive -LiteralPath $archive -DestinationPath $package
+          "OFFLINE_ARCHIVE=$archive" >> $env:GITHUB_ENV
+          "OFFLINE_PACKAGE=$package" >> $env:GITHUB_ENV
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+          "OFFLINE_HASH=$hash" >> $env:GITHUB_ENV
+      - name: Real GUI probe and graph roundtrip with scoped outbound deny
+        shell: pwsh
+        run: |
+          python -B tests/windows_offline_smoke/smoke.py --archive "$env:OFFLINE_ARCHIVE" --sha256 "$env:OFFLINE_HASH" --package "$env:OFFLINE_PACKAGE" --source "$env:TEST_SHA" --output (Join-Path $env:RUNNER_TEMP 'nodes-offline-evidence') --mode firewall
+          if ($LASTEXITCODE -ne 0) { throw 'Offline smoke failed or not verified; inspect receipt' }
+      - name: Upload receipt even if probe fails
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-offline-smoke-${{ env.TEST_SHA }}
+          path: ${{ runner.temp }}/nodes-offline-evidence
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload exact tested candidate for disconnected VM reproduction
+        if: ${{ always() && env.OFFLINE_ARCHIVE != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-offline-candidate-${{ env.TEST_SHA }}
+          path: |
+            ${{ env.OFFLINE_ARCHIVE }}
+            ${{ env.OFFLINE_ARCHIVE }}.sha256
+          if-no-files-found: error
+          retention-days: 14
