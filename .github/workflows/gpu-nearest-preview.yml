@@ -48,3 +48,6 @@ jobs:
       - name: CPU EDT analytic benchmark (debug build)
         if: ${{ !cancelled() }}
         run: cargo run --manifest-path tools/gpu-compute/Cargo.toml --example voxel_edt -- 32 64
+      - name: Dense EDT CPU fallback analytic benchmark (debug build)
+        if: ${{ !cancelled() }}
+        run: cargo run --manifest-path tools/gpu-compute/Cargo.toml --example dense_edt -- --cpu 32 64

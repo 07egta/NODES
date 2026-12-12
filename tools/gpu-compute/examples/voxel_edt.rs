@@ -20,8 +20,7 @@ fn main() {
             dimensions: [n; 3],
         };
         let count = grid.count().unwrap();
-        let budget = count * 2 * size_of::<f64>()
-            + n * (size_of::<usize>() + size_of::<f64>());
+        let budget = count * 2 * size_of::<f64>() + n * (size_of::<usize>() + size_of::<f64>());
         let center = n / 2;
         for dense in [false, true] {
             let mut mask = vec![false; count];

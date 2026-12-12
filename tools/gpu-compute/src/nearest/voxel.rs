@@ -56,7 +56,11 @@ pub fn distance_transform(
     if occupied.len() != count {
         return Err(Failure::InvalidInput);
     }
-    let max_axis = grid.dimensions.into_iter().max().ok_or(Failure::InvalidInput)?;
+    let max_axis = grid
+        .dimensions
+        .into_iter()
+        .max()
+        .ok_or(Failure::InvalidInput)?;
     let bytes = count
         .checked_mul(2 * size_of::<f64>())
         .and_then(|n| n.checked_add(max_axis * (size_of::<usize>() + size_of::<f64>())))
@@ -72,9 +76,7 @@ pub fn distance_transform(
     if ratios.iter().any(|&r| r < 1e-100) {
         return Err(Failure::InvalidInput);
     }
-    let extents: Point = std::array::from_fn(|i| {
-        grid.spacing[i] * (grid.dimensions[i] - 1) as f64
-    });
+    let extents: Point = std::array::from_fn(|i| grid.spacing[i] * (grid.dimensions[i] - 1) as f64);
     if !extents[0].hypot(extents[1]).hypot(extents[2]).is_finite() {
         return Err(Failure::InvalidInput);
     }
@@ -236,7 +238,12 @@ pub fn sample_sparse_mask_distances(
     if occupied.len() != count {
         return Err(Failure::InvalidInput);
     }
-    let MaskPreviewOptions { target, mut limits, tolerance, validation } = options;
+    let MaskPreviewOptions {
+        target,
+        mut limits,
+        tolerance,
+        validation,
+    } = options;
     let mut targets = 0;
     for (i, &on) in occupied.iter().enumerate() {
         if i % 4096 == 0 {
@@ -275,11 +282,20 @@ pub fn sample_sparse_mask_distances(
             seeds.push(local.point(i));
         }
     }
-    sample_grid(local, &seeds, limits, tolerance, validation, gpu, cancel, |offset, values, report| {
-        let mut report = report.clone();
-        report.logical_host_scratch_bound += seed_bytes;
-        sink(offset, values, &report)
-    })
+    sample_grid(
+        local,
+        &seeds,
+        limits,
+        tolerance,
+        validation,
+        gpu,
+        cancel,
+        |offset, values, report| {
+            let mut report = report.clone();
+            report.logical_host_scratch_bound += seed_bytes;
+            sink(offset, values, &report)
+        },
+    )
 }
 
 #[cfg(test)]
@@ -302,16 +318,22 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let n = g.count().unwrap();
         for pattern in 0..9 {
-            let mask: Vec<bool> = (0..n).map(|i| (i * 17 + pattern * 13) % 11 < pattern).collect();
+            let mask: Vec<bool> = (0..n)
+                .map(|i| (i * 17 + pattern * 13) % 11 < pattern)
+                .collect();
             for target in [true, false] {
                 let actual = distance_transform(g, &mask, target, BUDGET, &cancel).unwrap();
                 for (i, &value) in actual.iter().enumerate() {
                     let p = g.point(i);
-                    let expected = mask.iter().enumerate().filter(|&(_, &on)| on == target)
+                    let expected = mask
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, &on)| on == target)
                         .map(|(j, _)| {
                             let q = g.point(j);
                             (p[0] - q[0]).hypot(p[1] - q[1]).hypot(p[2] - q[2])
-                        }).fold(f64::INFINITY, f64::min);
+                        })
+                        .fold(f64::INFINITY, f64::min);
                     assert!(value == expected || (value - expected).abs() < 1e-12);
                 }
             }
@@ -320,23 +342,76 @@ mod tests {
 
     #[test]
     fn finite_and_exterior_boundary_morphology() {
-        let g = Grid { origin: [0.; 3], spacing: [1.; 3], dimensions: [3; 3] };
+        let g = Grid {
+            origin: [0.; 3],
+            spacing: [1.; 3],
+            dimensions: [3; 3],
+        };
         let cancel = AtomicBool::new(false);
         let mut seed = vec![false; 27];
         seed[13] = true;
-        let expanded = morphology(g, &seed, Morphology::Dilate, 1.0,
-            Boundary::ExteriorEmpty, BUDGET, &cancel).unwrap();
+        let expanded = morphology(
+            g,
+            &seed,
+            Morphology::Dilate,
+            1.0,
+            Boundary::ExteriorEmpty,
+            BUDGET,
+            &cancel,
+        )
+        .unwrap();
         assert_eq!(expanded.iter().filter(|&&v| v).count(), 7);
         let full = vec![true; 27];
-        let eroded = morphology(g, &full, Morphology::Erode, 1.0,
-            Boundary::ExteriorEmpty, BUDGET, &cancel).unwrap();
+        let eroded = morphology(
+            g,
+            &full,
+            Morphology::Erode,
+            1.0,
+            Boundary::ExteriorEmpty,
+            BUDGET,
+            &cancel,
+        )
+        .unwrap();
         assert_eq!(eroded, seed);
-        assert_eq!(morphology(g, &full, Morphology::Erode, 1.0,
-            Boundary::FiniteDomain, BUDGET, &cancel).unwrap(), full);
-        assert_eq!(morphology(g, &seed, Morphology::Erode, 0.0,
-            Boundary::ExteriorEmpty, BUDGET, &cancel).unwrap(), seed);
-        assert_eq!(morphology(g, &[false; 27], Morphology::Dilate, 20.0,
-            Boundary::ExteriorEmpty, BUDGET, &cancel).unwrap(), vec![false; 27]);
+        assert_eq!(
+            morphology(
+                g,
+                &full,
+                Morphology::Erode,
+                1.0,
+                Boundary::FiniteDomain,
+                BUDGET,
+                &cancel
+            )
+            .unwrap(),
+            full
+        );
+        assert_eq!(
+            morphology(
+                g,
+                &seed,
+                Morphology::Erode,
+                0.0,
+                Boundary::ExteriorEmpty,
+                BUDGET,
+                &cancel
+            )
+            .unwrap(),
+            seed
+        );
+        assert_eq!(
+            morphology(
+                g,
+                &[false; 27],
+                Morphology::Dilate,
+                20.0,
+                Boundary::ExteriorEmpty,
+                BUDGET,
+                &cancel
+            )
+            .unwrap(),
+            vec![false; 27]
+        );
     }
 
     #[test]
@@ -346,25 +421,47 @@ mod tests {
         let mut mask = vec![false; g.count().unwrap()];
         mask[0] = true;
         mask[31] = true;
-        assert_eq!(distance_transform(g, &mask, true, 1, &cancel), Err(Failure::ResourceLimit));
-        assert_eq!(distance_transform(g, &mask[..2], true, BUDGET, &cancel), Err(Failure::InvalidInput));
+        assert_eq!(
+            distance_transform(g, &mask, true, 1, &cancel),
+            Err(Failure::ResourceLimit)
+        );
+        assert_eq!(
+            distance_transform(g, &mask[..2], true, BUDGET, &cancel),
+            Err(Failure::InvalidInput)
+        );
         let expected = distance_transform(g, &mask, true, BUDGET, &cancel).unwrap();
         let mut actual = Vec::new();
-        sample_sparse_mask_distances(g, &mask, MaskPreviewOptions {
-            target: true, limits: Limits { tile_samples: 7, host_scratch_bytes: BUDGET },
-            tolerance: 1e-6, validation: Validation::Full,
-        }, None, &cancel, |offset, values, report| {
-            assert_eq!(offset, actual.len());
-            assert!(report.logical_host_scratch_bound <= BUDGET);
-            actual.extend(values.iter().map(|v| v.distance));
-            Ok(())
-        }).unwrap();
+        sample_sparse_mask_distances(
+            g,
+            &mask,
+            MaskPreviewOptions {
+                target: true,
+                limits: Limits {
+                    tile_samples: 7,
+                    host_scratch_bytes: BUDGET,
+                },
+                tolerance: 1e-6,
+                validation: Validation::Full,
+            },
+            None,
+            &cancel,
+            |offset, values, report| {
+                assert_eq!(offset, actual.len());
+                assert!(report.logical_host_scratch_bound <= BUDGET);
+                actual.extend(values.iter().map(|v| v.distance));
+                Ok(())
+            },
+        )
+        .unwrap();
         assert_eq!(actual.len(), expected.len());
         for (a, b) in actual.iter().zip(expected) {
             assert!((a - b).abs() < 1e-12);
         }
         let stopped = AtomicBool::new(true);
-        assert_eq!(distance_transform(g, &mask, true, BUDGET, &stopped), Err(Failure::Cancelled));
+        assert_eq!(
+            distance_transform(g, &mask, true, BUDGET, &stopped),
+            Err(Failure::Cancelled)
+        );
     }
 
     #[test]
@@ -376,18 +473,36 @@ mod tests {
         mask[0] = true;
         mask[31] = true;
         let expected = distance_transform(g, &mask, true, BUDGET, &cancel).unwrap();
-        let mut engine = crate::GpuEngine::new(wgpu::Backends::DX12 | wgpu::Backends::VULKAN, 32, 32 * 64 + 64).unwrap();
+        let mut engine = crate::GpuEngine::new(
+            wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
+            32,
+            32 * 64 + 64,
+        )
+        .unwrap();
         let mut kernel = NearestKernel::new(&mut engine).unwrap();
         let mut actual = Vec::new();
-        sample_sparse_mask_distances(g, &mask, MaskPreviewOptions {
-            target: true, limits: Limits { tile_samples: 7, host_scratch_bytes: BUDGET },
-            tolerance: 1e-5, validation: Validation::Full,
-        }, Some(&mut kernel), &cancel, |offset, values, report| {
-            assert_eq!(offset, actual.len());
-            assert_eq!(report.route, crate::nearest::Route::GpuVerified);
-            actual.extend(values.iter().map(|v| v.distance));
-            Ok(())
-        }).unwrap();
+        sample_sparse_mask_distances(
+            g,
+            &mask,
+            MaskPreviewOptions {
+                target: true,
+                limits: Limits {
+                    tile_samples: 7,
+                    host_scratch_bytes: BUDGET,
+                },
+                tolerance: 1e-5,
+                validation: Validation::Full,
+            },
+            Some(&mut kernel),
+            &cancel,
+            |offset, values, report| {
+                assert_eq!(offset, actual.len());
+                assert_eq!(report.route, crate::nearest::Route::GpuVerified);
+                actual.extend(values.iter().map(|v| v.distance));
+                Ok(())
+            },
+        )
+        .unwrap();
         for (a, b) in actual.iter().zip(expected) {
             assert!((a - b).abs() <= 1e-5);
         }

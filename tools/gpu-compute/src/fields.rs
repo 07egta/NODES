@@ -474,10 +474,7 @@ impl Grid {
     }
 
     pub fn sample_count(self) -> Result<usize, Failure> {
-        if !finite(&self.origin)
-            || !self.step.into_iter().all(positive)
-            || self.dims.contains(&0)
-        {
+        if !finite(&self.origin) || !self.step.into_iter().all(positive) || self.dims.contains(&0) {
             return Err(Failure::InvalidInput);
         }
         if self.dims.iter().any(|&n| n > MAX_AXIS) {
