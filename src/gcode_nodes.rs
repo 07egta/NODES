@@ -1373,11 +1373,6 @@ fn spiral_paths(
         } else {
             // Z rises with the distance travelled, so the pitch is equal everywhere.
             let count = ring.len();
-            if spiral.len().saturating_add(count).saturating_add(1) > MAX_POINTS {
-                return Err(
-                    "らせんの点が多すぎます。層の高さやサンプル間隔を大きくしてください。".into(),
-                );
-            }
             let perimeter: f64 = ring
                 .iter()
                 .zip(ring.iter().cycle().skip(1))
