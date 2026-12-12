@@ -176,7 +176,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::StreamFilter => node_spec!(
             "ストリームの切り替え",
-            "ゲートの番号（0 か 1）で、A と B のどちらのデータ（ツリー）を通すか選びます。選ばれなかった側は使われません。",
+            "ゲートの番号（0 か 1）で、A と B のどちらのデータ（ツリー）を通すか選びます。選ばれなかった側の接続は不要です。接続済みの上流ノードは通常どおり計算します。",
             "stream filter switch select gate 切り替え 選択 ゲート",
             DataType::Any,
             [
@@ -332,15 +332,21 @@ fn weave(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     let mut order = Vec::with_capacity(pattern.len());
-    for v in pattern {
+    let mut selected = [false; 2];
+    for (index, v) in pattern.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            cancelled(stop)?;
+        }
         let x = v.number()?;
-        if x == 0. {
-            order.push(0usize);
+        let side = if x == 0. {
+            0usize
         } else if x == 1. {
-            order.push(1usize);
+            1usize
         } else {
             return Err("パターンは 0（A）か 1（B）にしてください。".into());
-        }
+        };
+        order.push(side);
+        selected[side] = true;
     }
     if order.is_empty() {
         return Err("パターンが空です。".into());
@@ -349,64 +355,61 @@ fn weave(
     let (mut taken_a, mut taken_b) = (0usize, 0usize);
     let mut out = Vec::with_capacity(a.len().saturating_add(b.len()));
     let mut step = 0usize;
-    let mut stalled = 0usize;
-    while taken_a < a.len() || taken_b < b.len() {
+    while taken_a < a.len() && taken_b < b.len() {
         if step.is_multiple_of(256) {
             cancelled(stop)?;
         }
-        let side = order.get(step % order.len()).copied().unwrap_or(0);
+        let side = order[step % order.len()];
         step += 1;
-        let next = if side == 0 {
-            let v = a.get(taken_a);
-            if v.is_some() {
-                taken_a += 1;
-            }
-            v
+        if side == 0 {
+            out.push(a[taken_a].clone());
+            taken_a += 1;
         } else {
-            let v = b.get(taken_b);
-            if v.is_some() {
-                taken_b += 1;
-            }
-            v
-        };
-        match next {
-            Some(v) => {
-                out.push(v.clone());
-                stalled = 0;
-            }
-            None => {
-                // The pattern only names a list that has run out: nothing more can be taken.
-                stalled += 1;
-                if stalled > order.len() {
-                    break;
+            out.push(b[taken_b].clone());
+            taken_b += 1;
+        }
+    }
+
+    // Once one stream is exhausted, skipping its selectors cannot change the
+    // order of the surviving stream. Do not repeatedly scan a sparse pattern.
+    // A stream never named by the pattern must still remain unconsumed.
+    for (is_selected, rest) in [(selected[0], &a[taken_a..]), (selected[1], &b[taken_b..])] {
+        if is_selected {
+            for (index, value) in rest.iter().enumerate() {
+                if index.is_multiple_of(256) {
+                    cancelled(stop)?;
                 }
+                out.push(value.clone());
             }
         }
     }
     Ok(out)
 }
 
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
-enum Gap {
-    Finite(f64),
-    // Every overflowed distance is larger than a finite one. The stored
-    // magnitude is one quarter of the separation so even the longest
-    // 3D diagonal between finite coordinates fits in f64.
-    OverflowScaled(f64),
-}
-
-fn gap(a: &Value, b: &Value) -> Result<Gap, String> {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) if x.is_finite() && y.is_finite() => {
-            let d = (x - y).abs();
-            Ok(if d.is_finite() {
-                Gap::Finite(d)
-            } else {
-                Gap::OverflowScaled((0.25 * x - 0.25 * y).abs())
-            })
-        }
+fn scalar_candidate(v: &Value) -> Result<f64, String> {
+    match v {
+        Value::Number(x) if x.is_finite() => Ok(*x),
         _ => Err("数値どうし、または点どうしで比べてください。".into()),
     }
+}
+
+fn tied_scalar_is_closer(target: f64, candidate: f64, previous: f64) -> bool {
+    if candidate <= target && previous <= target {
+        return candidate > previous;
+    }
+    if candidate >= target && previous >= target {
+        return candidate < previous;
+    }
+    // The exact midpoint of opposite symmetric values is zero. A zero
+    // query is a true tie and keeps the previously selected member.
+    if candidate == -previous {
+        return target != 0. && candidate.is_sign_negative() == target.is_sign_negative();
+    }
+    crate::robust_geometry::compare_squared_distances(
+        [target, 0., 0.],
+        [candidate, 0., 0.],
+        [previous, 0., 0.],
+    ) == Some(std::cmp::Ordering::Less)
 }
 
 /// A normal rounded squared distance is a cheap approximation. Subtractions,
@@ -494,11 +497,18 @@ fn closest_indices(
             )?);
             continue;
         }
-        let mut best = (0, gap(first, target)?);
+        let target = scalar_candidate(target)?;
+        let first = scalar_candidate(first)?;
+        let mut best = (0, first, (first - target).abs());
         for (index, candidate) in remaining.iter().enumerate() {
-            let d = gap(candidate, target)?;
-            if d < best.1 {
-                best = (index + 1, d);
+            if index.is_multiple_of(256) {
+                cancelled(stop)?;
+            }
+            let x = scalar_candidate(candidate)?;
+            let d = (x - target).abs();
+            // Correct rounding preserves order unless the rounded gaps tie.
+            if d < best.2 || (d == best.2 && tied_scalar_is_closer(target, x, best.1)) {
+                best = (index + 1, x, d);
             }
         }
         out.push(best.0);
@@ -697,6 +707,10 @@ fn whole_setting(inputs: &[Tree], index: usize, max: usize) -> Result<usize, Str
     Ok(x as usize)
 }
 
+pub(crate) fn stream_filter_input(gate: &Tree) -> Result<usize, String> {
+    Ok(1 + whole_setting(std::slice::from_ref(gate), 0, 1)?)
+}
+
 fn number_branches(tree: &Tree, f: impl Fn(&[u32]) -> Result<f64, String>) -> Result<Tree, String> {
     let mut out = Tree::default();
     for path in tree.branches.keys() {
@@ -717,13 +731,10 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
     }
     let tree = inputs.first().ok_or("ツリーがありません。")?;
     let result = match node.kind {
-        K::StreamFilter => {
-            let gate = whole_setting(inputs, 0, 1)?;
-            inputs
-                .get(1 + gate)
-                .cloned()
-                .ok_or("選んだ入力がありません。")?
-        }
+        K::StreamFilter => inputs
+            .get(stream_filter_input(tree)?)
+            .cloned()
+            .ok_or("選んだ入力がありません。")?,
         K::StreamGate => {
             if whole_setting(inputs, 0, 1000)? == whole_setting(inputs, 2, 1000)? {
                 inputs.get(1).cloned().ok_or("データがありません。")?
