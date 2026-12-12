@@ -363,6 +363,91 @@ mod trig_near_origin_graph {
             for id in [2, 3] {
                 let error = output.outputs[&id].as_ref().unwrap_err();
                 assert!(error.contains("sin が 0"), "{error}");
+            }
+        }
+    }
+}
+
+/// Regression tests moved from golden_ratio_subnormal_graph.rs.
+mod golden_ratio_subnormal_graph {
+    use nodes::engine::Evaluator;
+    use nodes::persistence;
+
+    #[test]
+    fn saved_golden_ratio_rounds_subnormal_factors_only_once() {
+        let mut project =
+            persistence::decode_project(include_bytes!("fixtures/golden-ratio-subnormal.morph"))
+                .unwrap();
+        let mut evaluator = Evaluator::default();
+        let mut run = |p: &persistence::Project| {
+            let reopened = persistence::decode_project(&serde_json::to_vec(p).unwrap()).unwrap();
+            evaluator.evaluate(&reopened.graph, &|| false)
+        };
+        let output = run(&project);
+        let input = output.outputs[&3].as_ref().unwrap();
+        let result = output.outputs[&4].as_ref().unwrap();
+        assert_eq!(result.branches.len(), 2);
+        for (index, sign) in [(0, 1 << 63), (1, 0)] {
+            let path = vec![0, index];
+            assert_eq!(
+                input.branches[&path][0].number().unwrap().to_bits(),
+                sign | 7
+            );
+            assert_eq!(
+                result.branches[&path][0].number().unwrap().to_bits(),
+                sign | 11
+            );
+        }
+
+        project
+            .graph
+            .node_mut(1)
+            .unwrap()
+            .params
+            .insert("x".into(), 0.);
+        let normal = run(&project);
+        let result = normal.outputs[&4].as_ref().unwrap();
+        assert_eq!(
+            result.branches[&vec![0, 0]][0].number().unwrap(),
+            -11.326_237_921_249_264
+        );
+        assert_eq!(
+            result.branches[&vec![0, 1]][0].number().unwrap(),
+            11.326_237_921_249_264
+        );
+    }
+    #[test]
+    fn saved_golden_ratio_uses_exact_rounding_near_half_a_subnormal_tick() {
+        // Compose the input in three 18-bit chunks so graph parameters
+        // stay within their declared ranges, even near the normal boundary.
+        let fixture = include_bytes!("fixtures/golden-ratio-boundary-limb-inputs.morph");
+        let project = persistence::decode_project(fixture).unwrap();
+        let saved = serde_json::to_vec(&project).unwrap();
+        let reopened = persistence::decode_project(&saved).unwrap();
+        let evaluation = Evaluator::default().evaluate(&reopened.graph, &|| false);
+        let input = evaluation.outputs[&50].as_ref().unwrap();
+        let result = evaluation.outputs[&51].as_ref().unwrap();
+        let examples = [
+            (0x8009_e377_9b97_f4a8_u64, 0x8010_0000_0000_0000_u64),
+            (0x8009_e377_9b97_f4a7_u64, 0x800f_ffff_ffff_ffff_u64),
+            (0x8000_0000_07fc_061c_u64, 0x8000_0000_0ceb_4cd2_u64),
+            (0x8000_0000_0000_0007_u64, 0x8000_0000_0000_000b_u64),
+            (0x0000_0000_0000_0007_u64, 0x0000_0000_0000_000b_u64),
+            (0x0000_0000_07fc_061c_u64, 0x0000_0000_0ceb_4cd2_u64),
+            (0x0009_e377_9b97_f4a7_u64, 0x000f_ffff_ffff_ffff_u64),
+            (0x0009_e377_9b97_f4a8_u64, 0x0010_0000_0000_0000_u64),
+        ];
+        assert_eq!(input.branches.len(), examples.len());
+        assert_eq!(result.branches.len(), examples.len());
+        for (index, (wanted_input, wanted_result)) in examples.into_iter().enumerate() {
+            let path = vec![0, index as u32];
+            let before = input.branches[&path][0].number().unwrap();
+            let after = result.branches[&path][0].number().unwrap();
+            assert_eq!(before.to_bits(), wanted_input, "branch {index}");
+            assert_eq!(after.to_bits(), wanted_result, "branch {index}");
+        }
+    }
+}
 
 // Numeric sequence edge cases, independently derived from binary64 units.
 // The smallest positive subnormal is 2^-1074; no decimal tolerance can
@@ -523,85 +608,3 @@ mod sequence_subnormal_graph {
         }
     }
 }
-
-/// Regression tests moved from golden_ratio_subnormal_graph.rs.
-mod golden_ratio_subnormal_graph {
-    use nodes::engine::Evaluator;
-    use nodes::persistence;
-
-    #[test]
-    fn saved_golden_ratio_rounds_subnormal_factors_only_once() {
-        let mut project =
-            persistence::decode_project(include_bytes!("fixtures/golden-ratio-subnormal.morph"))
-                .unwrap();
-        let mut evaluator = Evaluator::default();
-        let mut run = |p: &persistence::Project| {
-            let reopened = persistence::decode_project(&serde_json::to_vec(p).unwrap()).unwrap();
-            evaluator.evaluate(&reopened.graph, &|| false)
-        };
-        let output = run(&project);
-        let input = output.outputs[&3].as_ref().unwrap();
-        let result = output.outputs[&4].as_ref().unwrap();
-        assert_eq!(result.branches.len(), 2);
-        for (index, sign) in [(0, 1 << 63), (1, 0)] {
-            let path = vec![0, index];
-            assert_eq!(
-                input.branches[&path][0].number().unwrap().to_bits(),
-                sign | 7
-            );
-            assert_eq!(
-                result.branches[&path][0].number().unwrap().to_bits(),
-                sign | 11
-            );
-        }
-
-        project
-            .graph
-            .node_mut(1)
-            .unwrap()
-            .params
-            .insert("x".into(), 0.);
-        let normal = run(&project);
-        let result = normal.outputs[&4].as_ref().unwrap();
-        assert_eq!(
-            result.branches[&vec![0, 0]][0].number().unwrap(),
-            -11.326_237_921_249_264
-        );
-        assert_eq!(
-            result.branches[&vec![0, 1]][0].number().unwrap(),
-            11.326_237_921_249_264
-        );
-    }
-    #[test]
-    fn saved_golden_ratio_uses_exact_rounding_near_half_a_subnormal_tick() {
-        // Compose the input in three 18-bit chunks so graph parameters
-        // stay within their declared ranges, even near the normal boundary.
-        let fixture = include_bytes!("fixtures/golden-ratio-boundary-limb-inputs.morph");
-        let project = persistence::decode_project(fixture).unwrap();
-        let saved = serde_json::to_vec(&project).unwrap();
-        let reopened = persistence::decode_project(&saved).unwrap();
-        let evaluation = Evaluator::default().evaluate(&reopened.graph, &|| false);
-        let input = evaluation.outputs[&50].as_ref().unwrap();
-        let result = evaluation.outputs[&51].as_ref().unwrap();
-        let examples = [
-            (0x8009_e377_9b97_f4a8_u64, 0x8010_0000_0000_0000_u64),
-            (0x8009_e377_9b97_f4a7_u64, 0x800f_ffff_ffff_ffff_u64),
-            (0x8000_0000_07fc_061c_u64, 0x8000_0000_0ceb_4cd2_u64),
-            (0x8000_0000_0000_0007_u64, 0x8000_0000_0000_000b_u64),
-            (0x0000_0000_0000_0007_u64, 0x0000_0000_0000_000b_u64),
-            (0x0000_0000_07fc_061c_u64, 0x0000_0000_0ceb_4cd2_u64),
-            (0x0009_e377_9b97_f4a7_u64, 0x000f_ffff_ffff_ffff_u64),
-            (0x0009_e377_9b97_f4a8_u64, 0x0010_0000_0000_0000_u64),
-        ];
-        assert_eq!(input.branches.len(), examples.len());
-        assert_eq!(result.branches.len(), examples.len());
-        for (index, (wanted_input, wanted_result)) in examples.into_iter().enumerate() {
-            let path = vec![0, index as u32];
-            let before = input.branches[&path][0].number().unwrap();
-            let after = result.branches[&path][0].number().unwrap();
-            assert_eq!(before.to_bits(), wanted_input, "branch {index}");
-            assert_eq!(after.to_bits(), wanted_result, "branch {index}");
-        }
-    }
-}
-
