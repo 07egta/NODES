@@ -2531,47 +2531,192 @@ impl Viewport {
     }
 
     fn paint_axes(&self, painter: &egui::Painter, rect: Rect, camera: Camera, dark: bool) {
-        if rect.width() < 250.0 || rect.height() < 160.0 {
+        let Some(overlay) = axis_overlay_layout(rect, camera) else {
             return;
+        };
+        let (backing, colors) = axis_overlay_palette(dark);
+        let origin = overlay.origin;
+        painter.circle_filled(origin, AXIS_OVERLAY_RADIUS, backing);
+
+        // Dotted leaders are annotations, not projected world axes. Keep the
+        // actual rays at their original projected endpoints.
+        for (mark, color) in overlay.marks.iter().zip(colors) {
+            for fraction in [0.25, 0.5, 0.75] {
+                let p = mark.end + (mark.label - mark.end) * fraction;
+                painter.circle_filled(p, 0.9, color);
+            }
         }
-        let origin = Pos2::new(rect.max.x - 48.0, rect.max.y - 65.0);
+        let mut order = [0, 1, 2];
+        order.sort_by(|&a, &b| overlay.marks[a].depth.total_cmp(&overlay.marks[b].depth));
+        for index in order {
+            let mark = &overlay.marks[index];
+            let color = colors[index];
+            if !mark.end_on {
+                painter.line_segment([origin, mark.end], Stroke::new(2.2, color));
+                painter.circle_filled(mark.end, 2.8, color);
+            }
+        }
         painter.circle_filled(
             origin,
-            36.0,
+            2.0,
             if dark {
-                Color32::from_rgba_unmultiplied(25, 40, 48, 180)
+                Color32::from_gray(220)
             } else {
-                Color32::from_rgba_unmultiplied(250, 253, 253, 175)
+                Color32::from_gray(72)
             },
         );
-        let axes = [
-            ([1.0, 0.0, 0.0], "X", Color32::from_rgb(202, 111, 103)),
-            ([0.0, 1.0, 0.0], "Y", Color32::from_rgb(91, 156, 121)),
-            ([0.0, 0.0, 1.0], "Z", Color32::from_rgb(96, 140, 194)),
-        ];
-        for (axis, label, color) in axes {
-            let delta = Vec2::new(dot(axis, camera.right) as f32, -dot(axis, camera.up) as f32);
-            let end = origin + delta * 22.0;
-            painter.line_segment([origin, end], Stroke::new(1.8_f32, color));
-            painter.circle_filled(end, 3.0, color);
+        // A nearly end-on axis has no meaningful screen direction. A ring
+        // with a dot (towards the eye) or cross (away) avoids inventing a ray.
+        for (mark, color) in overlay.marks.iter().zip(colors) {
+            if mark.end_on {
+                painter.circle_filled(mark.end, 5.0, backing);
+                painter.circle_stroke(mark.end, 4.4, Stroke::new(1.2, color));
+                if mark.depth >= 0.0 {
+                    painter.circle_filled(mark.end, 1.7, color);
+                } else {
+                    for diagonal in [Vec2::new(1.7, 1.7), Vec2::new(1.7, -1.7)] {
+                        painter.line_segment(
+                            [mark.end - diagonal, mark.end + diagonal],
+                            Stroke::new(1.0, color),
+                        );
+                    }
+                }
+            }
+        }
+        // Text is the last layer, with an opaque local backing even where
+        // an annotation passes nearby. XYZ are distinguishable without color.
+        for ((mark, color), label) in overlay.marks.iter().zip(colors).zip(["X", "Y", "Z"]) {
+            painter.rect_filled(axis_label_rect(mark.label), 2.0, backing);
             painter.text(
-                origin + delta * 30.0,
+                mark.label,
                 Align2::CENTER_CENTER,
                 label,
-                FontId::proportional(9.5),
+                FontId::proportional(11.0),
                 color,
             );
         }
-        painter.circle_filled(
-            origin,
-            2.5,
-            if dark {
-                Color32::from_gray(180)
-            } else {
-                Color32::from_gray(125)
-            },
-        );
     }
+}
+
+// All dimensions are egui logical points; no physical pixel assumptions.
+const AXIS_OVERLAY_RADIUS: f32 = 46.0;
+const AXIS_RAY_LENGTH: f32 = 22.0;
+const AXIS_LABEL_RADIUS: f32 = 35.0;
+const AXIS_LABEL_SIZE: f32 = 14.0;
+const AXIS_LABEL_SEPARATION: f32 = 22.0;
+
+struct AxisOverlayMark {
+    end: Pos2,
+    label: Pos2,
+    depth: f64,
+    end_on: bool,
+}
+
+struct AxisOverlayLayout {
+    origin: Pos2,
+    marks: [AxisOverlayMark; 3],
+}
+
+fn axis_label_rect(center: Pos2) -> Rect {
+    Rect::from_center_size(center, Vec2::splat(AXIS_LABEL_SIZE))
+}
+
+/// The opaque backing isolates this local palette from arbitrary scene colors.
+fn axis_overlay_palette(dark: bool) -> (Color32, [Color32; 3]) {
+    if dark {
+        (
+            Color32::from_rgb(25, 40, 48),
+            [
+                Color32::from_rgb(255, 143, 136),
+                Color32::from_rgb(135, 222, 170),
+                Color32::from_rgb(150, 194, 255),
+            ],
+        )
+    } else {
+        (
+            Color32::from_rgb(250, 253, 253),
+            [
+                Color32::from_rgb(157, 45, 43),
+                Color32::from_rgb(22, 112, 66),
+                Color32::from_rgb(32, 85, 160),
+            ],
+        )
+    }
+}
+
+fn axis_overlay_layout(rect: Rect, camera: Camera) -> Option<AxisOverlayLayout> {
+    // Preserve the existing small-viewport suppression and bottom-right anchor.
+    let width = rect.width();
+    let height = rect.height();
+    if !width.is_finite() || !height.is_finite() || width < 250.0 || height < 160.0 {
+        return None;
+    }
+    let origin = Pos2::new(rect.max.x - 48.0, rect.max.y - 65.0);
+    if !origin.x.is_finite()
+        || !origin.y.is_finite()
+        || camera
+            .right
+            .iter()
+            .chain(&camera.up)
+            .chain(&camera.eye)
+            .any(|component| !component.is_finite())
+    {
+        return None;
+    }
+    // Same orientation and screen-Y sign as Camera::project, but independent
+    // of target, zoom and perspective foreshortening of world positions.
+    let mut marks: [AxisOverlayMark; 3] = std::array::from_fn(|axis| {
+        let delta = Vec2::new(camera.right[axis] as f32, -camera.up[axis] as f32);
+        let end = origin + delta * AXIS_RAY_LENGTH;
+        AxisOverlayMark {
+            end,
+            label: origin,
+            depth: camera.eye[axis],
+            end_on: delta.length() < 0.10,
+        }
+    });
+    // Give the most visible rays first choice; tie order is stable XYZ.
+    let mut order = [0, 1, 2];
+    order.sort_by(|&a, &b| {
+        marks[b]
+            .end
+            .distance(origin)
+            .total_cmp(&marks[a].end.distance(origin))
+    });
+    let mut placed: [Option<Pos2>; 3] = [None; 3];
+    for index in order {
+        let mark = &marks[index];
+        let delta = mark.end - origin;
+        let desired = origin
+            + if mark.end_on {
+                Vec2::new(0.0, AXIS_LABEL_RADIUS)
+            } else {
+                delta.normalized() * AXIS_LABEL_RADIUS
+            };
+        let fits = |p: Pos2| {
+            placed
+                .iter()
+                .flatten()
+                .all(|other| p.distance(*other) >= AXIS_LABEL_SEPARATION)
+        };
+        let label = if fits(desired) {
+            desired
+        } else {
+            // Eight equally spaced fallback slots. At this radius a label can
+            // exclude at most two neighboring slots; two placed labels cannot
+            // exhaust the ring. Prefer the nearest free slot.
+            (0..8)
+                .map(|i| {
+                    let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                    origin + Vec2::new(angle.cos(), angle.sin()) * AXIS_LABEL_RADIUS
+                })
+                .filter(|&p| fits(p))
+                .min_by(|a, b| a.distance(desired).total_cmp(&b.distance(desired)))?
+        };
+        marks[index].label = label;
+        placed[index] = Some(label);
+    }
+    Some(AxisOverlayLayout { origin, marks })
 }
 
 /// Coloured toolpath lines of a G-code job (colours follow the パスプレビュー node).
@@ -4094,6 +4239,195 @@ mod box_select_gesture_tests {
 #[cfg(test)]
 mod rendering_tests {
     use super::*;
+
+    #[test]
+    fn axis_overlay_camera_basis_and_label_bounds() {
+        let rect = Rect::from_min_size(Pos2::new(18.0, 27.0), Vec2::new(250.0, 160.0));
+        let mut view = Viewport::default();
+        // Real camera state: axial, opposite, oblique and near-polar views.
+        for orthographic in [false, true] {
+            view.orthographic = orthographic;
+            for yaw_step in 0..72 {
+                view.yaw = f64::from(yaw_step) * TAU / 72.0;
+                for pitch_step in -18..=18 {
+                    view.pitch = f64::from(pitch_step) * FRAC_PI_2 / 18.0;
+                    let camera = view.camera(rect);
+                    let overlay = axis_overlay_layout(rect, camera).unwrap();
+                    let repeat = axis_overlay_layout(rect, camera).unwrap();
+                    for (i, mark) in overlay.marks.iter().enumerate() {
+                        let mut world_axis = camera.target;
+                        world_axis[i] += 1.0;
+                        let projected = camera.project(world_axis) - camera.project(camera.target);
+                        let delta = mark.end - overlay.origin;
+                        // Perspective may change magnitude, never screen direction.
+                        if delta.length() > 0.01 {
+                            assert!(delta.normalized().dot(projected.normalized()) > 0.999);
+                        }
+                        assert!((delta.x - camera.right[i] as f32 * AXIS_RAY_LENGTH).abs() < 0.001);
+                        assert!((delta.y + camera.up[i] as f32 * AXIS_RAY_LENGTH).abs() < 0.001);
+                        assert_eq!(mark.label, repeat.marks[i].label);
+                        let bounds = axis_label_rect(mark.label);
+                        assert!(rect.contains(bounds.min) && rect.contains(bounds.max));
+                        assert!(
+                            mark.label.distance(overlay.origin) + bounds.size().length() * 0.5
+                                <= AXIS_OVERLAY_RADIUS
+                        );
+                        // The label backing must not cover any projected axis tip.
+                        assert!(
+                            mark.label.distance(overlay.origin) - bounds.size().length() * 0.5
+                                > AXIS_RAY_LENGTH + 2.8
+                        );
+                        for previous in &overlay.marks[..i] {
+                            assert!(!bounds.intersects(axis_label_rect(previous.label)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn axis_overlay_end_on_and_overlap_are_distinct() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut view = Viewport {
+            pitch: 0.0,
+            ..Viewport::default()
+        };
+        for (yaw, sign) in [(0.0, 1.0), (PI, -1.0)] {
+            view.yaw = yaw;
+            let overlay = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+            assert!(overlay.marks[0].end_on);
+            assert!((overlay.marks[0].depth - sign).abs() < 1e-10);
+            assert!(!overlay.marks[1].end_on && !overlay.marks[2].end_on);
+            assert!(overlay.marks[0].end.distance(overlay.origin) < 0.001);
+        }
+        view.yaw = -FRAC_PI_4;
+        let overlay = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+        assert!(overlay.marks[0].end.distance(overlay.marks[1].end) < 0.001);
+        assert!(overlay.marks[0].label.distance(overlay.marks[1].label) >= AXIS_LABEL_SEPARATION);
+        assert!(
+            axis_overlay_layout(
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(249.0, 160.0)),
+                view.camera(rect)
+            )
+            .is_none()
+        );
+        assert!(
+            axis_overlay_layout(
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(250.0, 159.0)),
+                view.camera(rect)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn axis_overlay_ignores_pan_zoom_and_projection_mode() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut view = Viewport::default();
+        let original = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+        view.target = [123.0, -456.0, 789.0];
+        view.span = 1.0;
+        view.orthographic = !view.orthographic;
+        let changed = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+        for (before, after) in original.marks.iter().zip(&changed.marks) {
+            assert_eq!(before.end, after.end);
+            assert_eq!(before.label, after.label);
+            assert_eq!(before.end_on, after.end_on);
+        }
+    }
+
+    #[test]
+    fn axis_overlay_palette_has_text_contrast_on_opaque_backing() {
+        fn luminance(color: Color32) -> f64 {
+            let linear = |channel: u8| {
+                let value = f64::from(channel) / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+        }
+        for dark in [false, true] {
+            let (background, colors) = axis_overlay_palette(dark);
+            assert_eq!(background.a(), 255);
+            for color in colors {
+                assert_eq!(color.a(), 255);
+                let a = luminance(background);
+                let b = luminance(color);
+                assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn axis_overlay_painter_emits_three_separated_visible_labels() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(250.0, 160.0));
+        let mut view = Viewport {
+            pitch: 0.0,
+            ..Viewport::default()
+        };
+        let ctx = egui::Context::default();
+        fn collect(shape: &Shape, clip: Rect, labels: &mut Vec<(String, Rect)>) {
+            match shape {
+                Shape::Text(text) => {
+                    let label = text.galley.text();
+                    if matches!(label, "X" | "Y" | "Z") {
+                        let bounds = text.visual_bounding_rect();
+                        assert!(clip.contains(bounds.min) && clip.contains(bounds.max));
+                        labels.push((label.to_owned(), bounds));
+                    }
+                }
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, clip, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for dark in [false, true] {
+            for yaw in [0.0, -FRAC_PI_4, PI] {
+                view.yaw = yaw;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            view.paint_axes(&ui.painter_at(rect), rect, view.camera(rect), dark);
+                        });
+                    },
+                );
+                let mut labels = Vec::new();
+                for shape in &output.shapes {
+                    collect(&shape.shape, shape.clip_rect, &mut labels);
+                }
+                labels.sort_by(|a, b| a.0.cmp(&b.0));
+                let layout = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+                for ((_, bounds), mark) in labels.iter().zip(&layout.marks) {
+                    let chip = axis_label_rect(mark.label);
+                    assert!(chip.contains(bounds.min) && chip.contains(bounds.max));
+                }
+                assert_eq!(
+                    labels
+                        .iter()
+                        .map(|(label, _)| label.as_str())
+                        .collect::<Vec<_>>(),
+                    ["X", "Y", "Z"]
+                );
+                for (i, (_, bounds)) in labels.iter().enumerate() {
+                    assert!(rect.contains(bounds.min) && rect.contains(bounds.max));
+                    for (_, other) in &labels[..i] {
+                        assert!(!bounds.intersects(*other));
+                    }
+                }
+            }
+        }
+    }
 
     fn render_input(
         view: &mut Viewport,
