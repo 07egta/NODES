@@ -98,6 +98,7 @@ pub mod curve_geometry;
 pub mod curve_nodes;
 pub mod math_nodes;
 pub mod surface_curvature;
+pub mod surface_development;
 pub mod surface_kernel;
 pub mod surface_nodes;
 
