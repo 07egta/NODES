@@ -1,3 +1,6 @@
+#[path = "canvas_midpoint_insert.rs"]
+mod midpoint_insert;
+
 use crate::data_view;
 use crate::melt;
 use crate::theme;
@@ -12,6 +15,10 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_card_layout.rs"]
+mod card_layout;
+use card_layout::CardLayout;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -22,6 +29,9 @@ const DOT_H: f32 = 26.0;
 pub const GRID: f32 = 24.0;
 /// How many numeric inputs of a card are drawn as sliders.
 const CARD_SLIDERS: usize = 3;
+
+#[path = "canvas_grid_layout.rs"]
+mod grid_layout;
 
 const EXTRACT_POINT_COORDINATES: &str = "X・Y・Z 座標を取り出す";
 const POINT_COORDINATE_NAMES: [&str; 3] = ["X 座標", "Y 座標", "Z 座標"];
@@ -50,6 +60,10 @@ pub struct GraphCanvas {
     /// Hide the faint dot grid.
     pub hide_grid: bool,
     dragging: Option<NodeId>,
+    /// Last consumed screen position of the captured primary node drag.
+    drag_pointer: Option<Pos2>,
+    /// Middle-button navigation has its own pointer capture.
+    middle_pan_pointer: Option<Pos2>,
     /// A wire was pulled out of an output port and the mouse button is still held.
     wire_drag: bool,
     box_start: Option<Pos2>,
@@ -60,6 +74,7 @@ pub struct GraphCanvas {
     /// World position of the last right-click on the empty canvas.
     menu_at: [f32; 2],
     node_indices: NodeIndices,
+    card_layout: CardLayout,
     minimap: Option<MinimapDrawing>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
@@ -369,23 +384,25 @@ fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
     })
 }
 
+// Measure from the actual painted card, not a separately transformed world
+// endpoint. In particular, cancellation against a large pan must not shift the
+// anchor off the card edge. Additional output rows need a correspondingly
+// taller card; the ordinary canvas currently displays only the bottom row.
+fn output_row_anchor(card: Rect, zoom: f32, row_from_bottom: usize) -> Pos2 {
+    egui::pos2(
+        card.right(),
+        card.bottom() - (13. + ROW * row_from_bottom as f32) * zoom,
+    )
+}
+
 // Reserve the bottom row for the output so the port cannot overlap an input
 // slider or direct-entry field. Use the same anchor for wires and hit testing.
 fn output_pos(n: &Node, rect: Rect, pan: [f32; 2], zoom: f32) -> Pos2 {
+    let card = Rect::from_min_size(to_screen(n.position, rect, pan, zoom), node_size(n) * zoom);
     if n.kind == NodeKind::Reroute {
-        return to_screen(
-            [n.position[0] + DOT_W, n.position[1] + DOT_H / 2.],
-            rect,
-            pan,
-            zoom,
-        );
+        return egui::pos2(card.right(), card.center().y);
     }
-    to_screen(
-        [n.position[0] + WIDTH, n.position[1] + height(n) - 13.],
-        rect,
-        pan,
-        zoom,
-    )
+    output_row_anchor(card, zoom, 0)
 }
 fn input_pos(n: &Node, index: usize, rect: Rect, pan: [f32; 2], zoom: f32) -> Pos2 {
     if n.kind == NodeKind::Reroute {
@@ -429,18 +446,41 @@ impl WireStatus {
     }
 }
 
-/// All ancestors of the output, including itself. Connecting its output to any
-/// of these nodes would create a cycle. Walk once per active frame, not once per port.
+/// All ancestors of the output, including itself, and live remote senders whose
+/// publication would feed back into these ancestors after a new connection.
+/// Walk once per active frame, not once per port.
 fn wire_ancestors(graph: &Graph, indices: &NodeIndices, source: NodeId) -> BTreeSet<NodeId> {
     let mut blocked = BTreeSet::new();
     let mut pending = vec![source];
+    let mut publication_targets = Vec::new();
     while let Some(id) = pending.pop() {
         if blocked.insert(id)
             && let Some(index) = indices.get(id)
         {
-            pending.extend(graph.nodes[index].inputs.values().copied());
+            let node = &graph.nodes[index];
+            pending.extend(node.inputs.values().copied());
+            // Match the model's hidden dependency semantics. A live receiver
+            // reads the unique sender's input (or the sender itself if fixed).
+            // Ambiguous or missing senders and fixed receivers have no edge.
+            if node.kind == NodeKind::RemoteReceive
+                && node.baked.is_none()
+                && let Ok(sender) = nodes::remote_nodes::sender_of(graph, node)
+            {
+                if sender.baked.is_some() {
+                    pending.push(sender.id);
+                } else {
+                    // Connecting to the sender's value port creates a new hidden
+                    // edge to this receiver, even if the sender has no input yet.
+                    publication_targets.push(sender.id);
+                    if let Some(&source) = sender.inputs.get(nodes::remote_nodes::VALUE_KEY) {
+                        pending.push(source);
+                    }
+                }
+            }
         }
     }
+    // Hypothetical targets must not act as the traversal's visited set.
+    blocked.extend(publication_targets);
     blocked
 }
 
@@ -637,9 +677,12 @@ fn insert_point_coordinates(graph: &mut Graph, from: NodeId) -> Result<[NodeId; 
 impl GraphCanvas {
     /// Discard gestures that refer to a previous graph snapshot.
     pub fn restore_graph(&mut self, graph: &nodes::model::Graph) {
-        self.selected.retain(|id| graph.node(*id).is_some());
+        self.node_indices.update(&graph.nodes);
+        self.selected
+            .retain(|id| self.node_indices.get(*id).is_some());
         self.connecting = None;
-        self.dragging = None;
+        self.clear_node_drag();
+        self.middle_pan_pointer = None;
         self.wire_drag = false;
         self.box_start = None;
         self.box_base.clear();
@@ -666,6 +709,66 @@ impl GraphCanvas {
         self.selected.clear();
         self.selected.insert(id);
     }
+    /// Context actions on an already selected node keep the whole selection.
+    fn select_for_action(&mut self, id: NodeId) {
+        if !self.selected.contains(&id) {
+            self.select_only(id);
+        }
+    }
+
+    fn clear_node_drag(&mut self) {
+        self.dragging = None;
+        self.drag_pointer = None;
+    }
+
+    fn start_node_drag(&mut self, ui: &egui::Ui, p: &mut Project, id: NodeId) {
+        if self.dragging.is_some() {
+            return;
+        }
+        let Some(origin) = ui.input(|i| i.pointer.press_origin()) else {
+            return;
+        };
+        self.select_for_action(id);
+        self.dragging = Some(id);
+        self.drag_pointer = Some(origin);
+        // Include movement before egui crossed its drag threshold.
+        self.advance_node_drag(ui, p);
+    }
+
+    fn advance_node_drag(&mut self, ui: &egui::Ui, p: &mut Project) {
+        if !self
+            .dragging
+            .is_some_and(|id| self.node_indices.get(id).is_some())
+        {
+            self.clear_node_drag();
+            return;
+        }
+        let Some((at, released)) = pointer_drag_sample(ui, egui::PointerButton::Primary) else {
+            self.clear_node_drag();
+            return;
+        };
+        let Some(previous) = self.drag_pointer.replace(at) else {
+            self.clear_node_drag();
+            return;
+        };
+        let delta = (at - previous) / p.zoom;
+        if delta.x.is_finite() && delta.y.is_finite() && delta != Vec2::ZERO {
+            for id in &self.selected {
+                if let Some(index) = self.node_indices.get(*id) {
+                    let node = &mut p.graph.nodes[index];
+                    node.position[0] = (node.position[0] + delta.x).clamp(-1e6, 1e6);
+                    node.position[1] = (node.position[1] + delta.y).clamp(-1e6, 1e6);
+                }
+            }
+        }
+        if released {
+            if self.snap {
+                self.snap_selected(p);
+            }
+            self.clear_node_drag();
+        }
+    }
+
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
     fn snap_selected(&self, p: &mut Project) {
         // The nearest grid point can lie outside the persisted coordinate
@@ -1061,11 +1164,25 @@ impl GraphCanvas {
             }
         }
         let pointer = ui.input(|i| i.pointer.hover_pos());
+        let node_gesture_active = self.dragging.is_some() || self.box_start.is_some();
+        let middle_pan_active = self.middle_pan_pointer.is_some();
         // Cancel before processing any release in the same frame.
         let cancel_wire = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if cancel_wire {
             self.connecting = None;
             self.wire_drag = false;
+        }
+        let cancel_node_gesture = cancel_wire
+            || ui.input(|i| {
+                !i.raw.focused
+                    || i.raw
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::WindowFocused(false)))
+            });
+        if cancel_node_gesture {
+            self.clear_node_drag();
+            self.middle_pan_pointer = None;
             self.box_start = None;
             self.box_base.clear();
         }
@@ -1093,14 +1210,18 @@ impl GraphCanvas {
                     && !input.pointer.any_down()
                     && !input.pointer.any_pressed()
             });
-        if !over_map && response.hovered() && !ui.ctx().wants_keyboard_input() {
+        if !over_map
+            && !node_gesture_active
+            && !middle_pan_active
+            && response.hovered()
+            && !ui.ctx().wants_keyboard_input()
+        {
             let preset = ui_polish::nav_preset();
             let (scroll, command, pinch) =
                 ui.input(|i| (i.smooth_scroll_delta, i.modifiers.command, i.zoom_delta()));
             if ui_polish::scroll_action(preset, command) == ui_polish::NavAction::Pan {
                 if scroll.length() > 0.1 {
-                    p.pan[0] = (p.pan[0] + scroll.x).clamp(-1.0e7, 1.0e7);
-                    p.pan[1] = (p.pan[1] + scroll.y).clamp(-1.0e7, 1.0e7);
+                    pan_by(p, scroll);
                 }
             } else if scroll.y.abs() > 0.1
                 && let Some(pos) = pointer
@@ -1185,15 +1306,60 @@ impl GraphCanvas {
         }
         let keyboard_pan =
             space_down && !self.space_pan_blocked_until_release && !mixed_repress_motion;
-        let pan_active =
-            ui.input(|i| i.pointer.middle_down() || (keyboard_pan && i.pointer.primary_down()));
-        let pan_captured = response.dragged_by(egui::PointerButton::Middle)
-            || (keyboard_pan && response.dragged_by(egui::PointerButton::Primary));
-        if pan_active && (pan_captured || (!over_map && response.hovered())) {
-            let d = ui.input(|i| i.pointer.delta());
-            p.pan[0] = (p.pan[0] + d.x).clamp(-1.0e7, 1.0e7);
-            p.pan[1] = (p.pan[1] + d.y).clamp(-1.0e7, 1.0e7);
+        let middle_down = ui.input(|i| i.pointer.middle_down());
+        let pan_active = !node_gesture_active
+            && (middle_down
+                || middle_pan_active
+                || (keyboard_pan && ui.input(|i| i.pointer.primary_down())));
+        if !cancel_node_gesture && !node_gesture_active && (middle_down || middle_pan_active) {
+            if self.middle_pan_pointer.is_none() && middle_down {
+                // Start only on a fresh middle press in this canvas, even
+                // above a node card; never recapture a canceled held button.
+                let origin = ui.input(|i| {
+                    i.raw.events.iter().rev().find_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Middle,
+                            pressed: true,
+                            ..
+                        } => Some(*pos),
+                        _ => None,
+                    })
+                });
+                if let Some(origin) = origin
+                    && rect.contains(origin)
+                    && !map_rect.is_some_and(|map| map.contains(origin))
+                    && (response.hovered()
+                        || ui.ctx().layer_id_at(origin) == Some(response.layer_id))
+                {
+                    self.middle_pan_pointer = Some(origin);
+                }
+            }
+            if let Some(previous) = self.middle_pan_pointer
+                && let Some((at, released)) = pointer_drag_sample(ui, egui::PointerButton::Middle)
+            {
+                pan_by(p, at - previous);
+                self.middle_pan_pointer = (!released).then_some(at);
+                if !released {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grabbing);
+                }
+            } else {
+                self.middle_pan_pointer = None;
+            }
+        } else if !cancel_node_gesture
+            && pan_active
+            && keyboard_pan
+            && (response.dragged_by(egui::PointerButton::Primary)
+                || (!over_map && response.hovered()))
+        {
+            // Retain the existing IME-aware Space chord and its event ordering.
+            pan_by(p, ui.input(|i| i.pointer.delta()));
             ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grabbing);
+        }
+        // Advance captured node drags even when the source card is offscreen.
+        // Updating before drawing keeps every selected card at the same frame's position.
+        if self.dragging.is_some() {
+            self.advance_node_drag(ui, p);
         }
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, theme::canvas_bg());
@@ -1286,7 +1452,9 @@ impl GraphCanvas {
         if response.drag_started_by(egui::PointerButton::Primary)
             && !pan_active
             && self.connecting.is_none()
-            && !cancel_wire
+            && !cancel_node_gesture
+            && !node_gesture_active
+            && !space_down
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && rect.contains(origin)
             && !map_rect.is_some_and(|map| map.contains(origin))
@@ -1300,15 +1468,12 @@ impl GraphCanvas {
             };
         }
         if let Some(a) = self.box_start {
-            let (down, released) =
-                ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released()));
-            // Include the final release position even if the last move arrived
-            // in the same frame, and never select hidden cards outside the canvas.
-            if (down || released)
-                && let Some(b) = response.interact_pointer_pos().or(pointer)
-            {
+            let sample = pointer_drag_sample(ui, egui::PointerButton::Primary);
+            // Use the actual release event, not any pointer move after mouse-up.
+            // Never select hidden cards outside the canvas.
+            if let Some((b, released)) = sample {
                 let box_rect = Rect::from_two_pos(a, b).intersect(rect);
-                if down {
+                if !released {
                     painter.rect_filled(
                         box_rect,
                         2,
@@ -1323,16 +1488,21 @@ impl GraphCanvas {
                 }
                 self.selected.clone_from(&self.box_base);
                 for n in &p.graph.nodes {
-                    let nr = Rect::from_min_size(
-                        to_screen(n.position, rect, p.pan, zoom),
-                        node_size(n) * zoom,
-                    );
+                    let pos = to_screen(n.position, rect, p.pan, zoom);
+                    // Reject far-away columns before resolving the card's height.
+                    if pos.x > box_rect.right()
+                        || pos.x + WIDTH * zoom < box_rect.left()
+                        || pos.y > box_rect.bottom()
+                    {
+                        continue;
+                    }
+                    let nr = Rect::from_min_size(pos, node_size(n) * zoom);
                     if box_rect.intersects(nr) {
                         self.selected.insert(n.id);
                     }
                 }
             }
-            if !down {
+            if sample.is_none_or(|(_, released)| released) {
                 self.box_start = None;
                 self.box_base.clear();
             }
@@ -1344,6 +1514,7 @@ impl GraphCanvas {
         // Count every connection, including hidden and off-screen wires.
         let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
+        let mut to_insert_node = None;
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
         let any_selected = !self.selected.is_empty();
@@ -1436,6 +1607,29 @@ impl GraphCanvas {
                                     to_disconnect_wire = Some((n.id, key.clone()));
                                     ui.close();
                                 }
+                                ui.menu_button("ノードを途中に挿入", |ui| {
+                                    let edge = midpoint_insert::Edge {
+                                        from: *from,
+                                        to: n.id,
+                                        input: key.clone(),
+                                    };
+                                    let candidates = midpoint_insert::candidates(&p.graph, &edge);
+                                    if candidates.is_empty() {
+                                        ui.label("型に対応する候補がありません。");
+                                    }
+                                    for candidate in candidates {
+                                        let label = format!(
+                                            "{} / 入力 {}",
+                                            candidate.kind.spec().label,
+                                            candidate.label
+                                        );
+                                        if ui.button(label).clicked() {
+                                            to_insert_node = Some((edge.clone(), candidate, mid));
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.label("型候補です。演算結果は挿入後に確認してください。");
+                                });
                             });
                             if hit.context_menu_opened() {
                                 self.wire_menu = Some(id);
@@ -1481,6 +1675,12 @@ impl GraphCanvas {
             )
             .on_hover_ui(|ui| {
                 ui.label("配線の値");
+                if let Some(source) = p.graph.node(probe.from) {
+                    ui.label(format!(
+                        "出力ポートの型: {}",
+                        source.kind.spec().output.label()
+                    ));
+                }
                 if probe.at_midpoint {
                     ui.label(theme::small("クリックで中継点 · Shift＋クリックで値を見る"));
                     ui.label(theme::small("右クリックで切断／プローブ"));
@@ -1510,22 +1710,13 @@ impl GraphCanvas {
         } else {
             None
         };
-        // Avoid cloning invisible nodes, including potentially large script strings.
-        let cards: Vec<_> = p
-            .graph
-            .nodes
+        // Query cached world-space layout before cloning any visible card.
+        // Keep the graph's original order and pre-interaction snapshots.
+        let cards: Vec<_> = self
+            .card_layout
+            .visible(&p.graph.nodes, rect, p.pan, p.zoom)
             .iter()
-            .enumerate()
-            .filter_map(|(index, n)| {
-                let bounds = Rect::from_min_size(
-                    to_screen(n.position, rect, p.pan, p.zoom),
-                    node_size(n) * p.zoom,
-                );
-                bounds
-                    .expand(28.)
-                    .intersects(rect)
-                    .then(|| (index, n.clone(), bounds))
-            })
+            .map(|&(index, bounds)| (index, p.graph.nodes[index].clone(), bounds))
             .collect();
         // One lazy diagnostic index for all failed cards; successful and
         // stale frames never inspect remote channels.
@@ -1596,31 +1787,13 @@ impl GraphCanvas {
                         self.select_only(n.id);
                     }
                 }
-                if body.drag_started_by(egui::PointerButton::Primary) && !pan_active && !over_map {
-                    if !selected {
-                        self.select_only(n.id);
-                    }
-                    self.dragging = Some(n.id);
-                }
-                if body.dragged_by(egui::PointerButton::Primary)
-                    && self.dragging == Some(n.id)
+                if body.drag_started_by(egui::PointerButton::Primary)
                     && !pan_active
                     && !over_map
+                    && !cancel_node_gesture
+                    && !node_gesture_active
                 {
-                    let d = ui.input(|i| i.pointer.delta()) / p.zoom;
-                    for id in &self.selected {
-                        if let Some(index) = self.node_indices.get(*id) {
-                            let m = &mut p.graph.nodes[index];
-                            m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
-                            m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
-                        }
-                    }
-                }
-                if body.drag_stopped_by(egui::PointerButton::Primary)
-                    && self.dragging == Some(n.id)
-                    && self.snap
-                {
-                    self.snap_selected(p);
+                    self.start_node_drag(ui, p, n.id);
                 }
                 if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
                     body.on_hover_ui(|ui| {
@@ -1726,11 +1899,13 @@ impl GraphCanvas {
                 }
                 continue;
             }
-            painter.rect_filled(
-                nr.translate(egui::vec2(0., 3.)),
-                9,
-                Color32::from_rgba_unmultiplied(39, 60, 48, 15),
-            );
+            if !overview {
+                painter.rect_filled(
+                    nr.translate(egui::vec2(0., 3.)),
+                    9,
+                    Color32::from_rgba_unmultiplied(39, 60, 48, 15),
+                );
+            }
             painter.rect_filled(
                 nr,
                 9,
@@ -1755,25 +1930,27 @@ impl GraphCanvas {
                 ),
                 egui::StrokeKind::Inside,
             );
-            // Header tinted with the category colour, so categories are visible at a glance.
-            let header_band = Rect::from_min_size(pos, egui::vec2(WIDTH, HEADER) * p.zoom);
-            painter.rect_filled(
-                header_band,
-                egui::CornerRadius {
-                    nw: 9,
-                    ne: 9,
-                    sw: 0,
-                    se: 0,
-                },
-                col.gamma_multiply(if n.off { 0.06 } else { 0.18 }),
-            );
-            painter.line_segment(
-                [
-                    pos + egui::vec2(12., HEADER - 2.) * p.zoom,
-                    pos + egui::vec2(WIDTH - 12., HEADER - 2.) * p.zoom,
-                ],
-                Stroke::new(1_f32, theme::line()),
-            );
+            if !overview {
+                // Header tinted with the category colour, so categories are visible at a glance.
+                let header_band = Rect::from_min_size(pos, egui::vec2(WIDTH, HEADER) * p.zoom);
+                painter.rect_filled(
+                    header_band,
+                    egui::CornerRadius {
+                        nw: 9,
+                        ne: 9,
+                        sw: 0,
+                        se: 0,
+                    },
+                    col.gamma_multiply(if n.off { 0.06 } else { 0.18 }),
+                );
+                painter.line_segment(
+                    [
+                        pos + egui::vec2(12., HEADER - 2.) * p.zoom,
+                        pos + egui::vec2(WIDTH - 12., HEADER - 2.) * p.zoom,
+                    ],
+                    Stroke::new(1_f32, theme::line()),
+                );
+            }
             let col = if n.off { Color32::from_gray(170) } else { col };
             painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
             if !overview {
@@ -1804,50 +1981,34 @@ impl GraphCanvas {
                     self.select_only(n.id);
                 }
             }
-            if hr.drag_started_by(egui::PointerButton::Primary) && !pan_active && !over_map {
-                if !selected {
-                    self.select_only(n.id);
-                }
-                self.dragging = Some(n.id);
-            }
-            if hr.dragged_by(egui::PointerButton::Primary)
-                && self.dragging == Some(n.id)
+            if hr.drag_started_by(egui::PointerButton::Primary)
                 && !pan_active
                 && !over_map
+                && !cancel_node_gesture
+                && !node_gesture_active
             {
-                let d = ui.input(|i| i.pointer.delta()) / p.zoom;
-                for id in &self.selected {
-                    if let Some(index) = self.node_indices.get(*id) {
-                        let m = &mut p.graph.nodes[index];
-                        m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
-                        m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
-                    }
-                }
-            }
-            if hr.drag_stopped_by(egui::PointerButton::Primary)
-                && self.dragging == Some(n.id)
-                && self.snap
-            {
-                self.snap_selected(p);
+                self.start_node_drag(ui, p, n.id);
             }
             let fixed_note = if n.baked.is_some() {
                 " · 固定中"
             } else {
                 ""
             };
-            hr.clone().on_hover_text(format!(
-                "{}{} · {}{fixed_note}",
-                if type_hints { "ノード · " } else { "" },
-                n.name,
-                n.kind.spec().description
-            ));
+            hr.clone().on_hover_ui(|ui| {
+                ui.label(format!(
+                    "{}{} · {}{fixed_note}",
+                    if type_hints { "ノード · " } else { "" },
+                    n.name,
+                    n.kind.spec().description
+                ));
+            });
             hr.context_menu(|ui| {
                 if ui.button("このノードを選択").clicked() {
                     self.select_only(n.id);
                     ui.close();
                 }
                 if ui.button("複製  Ctrl+D").clicked() {
-                    self.select_only(n.id);
+                    self.select_for_action(n.id);
                     out.duplicate = true;
                     ui.close();
                 }
@@ -2406,10 +2567,25 @@ impl GraphCanvas {
                 Err(e) => out.error = Some(e),
             }
         }
+        if let Some((edge, candidate, at)) = to_insert_node {
+            let world = to_world(at, rect, p.pan, p.zoom);
+            let position = [world[0] - WIDTH / 2., world[1] - HEADER / 2.];
+            match midpoint_insert::commit(&mut p.graph, &edge, candidate, position) {
+                Ok(id) => self.select_only(id),
+                Err(e) => out.error = Some(e),
+            }
+        }
         if let (Some(id), Some(pointer)) = (self.connecting, pointer)
             && let Some(index) = self.node_indices.get(id)
         {
-            let n = &p.graph.nodes[index];
+            // Cards and committed wires were painted from the pre-drag frame.
+            // A header drag or snap can already have updated the live graph.
+            // Prefer the same snapshot as the visible marker for this preview.
+            // An off-screen source has no painted marker; use its live node.
+            let n = cards
+                .iter()
+                .find(|(_, node, _)| node.id == id)
+                .map_or(&p.graph.nodes[index], |(_, node, _)| node);
             let target = wire_target.filter(|_| active_source.is_some_and(|(from, _)| from == id));
             let end = target.map_or(pointer, |target| target.position);
             let color = target.map_or_else(theme::teal, |target| {
@@ -2449,7 +2625,7 @@ impl GraphCanvas {
             );
         }
         if !ui.input(|i| i.pointer.primary_down()) {
-            self.dragging = None;
+            self.clear_node_drag();
         }
         if p.graph.nodes.is_empty() {
             painter.text(
@@ -2899,6 +3075,34 @@ impl GraphCanvas {
     }
 }
 
+/// First release belongs to the captured gesture, even if another pointer
+/// event follows in this repaint. Losing the pointer/focus before release
+/// terminates the gesture without inventing movement.
+fn pointer_drag_sample(ui: &egui::Ui, button: egui::PointerButton) -> Option<(Pos2, bool)> {
+    ui.input(|i| {
+        if !i.raw.focused {
+            return None;
+        }
+        for event in &i.raw.events {
+            match event {
+                egui::Event::PointerGone | egui::Event::WindowFocused(false) => return None,
+                egui::Event::PointerButton {
+                    pos,
+                    button: released_button,
+                    pressed: false,
+                    ..
+                } if *released_button == button => return Some((*pos, true)),
+                _ => {}
+            }
+        }
+        if i.pointer.button_down(button) {
+            i.pointer.interact_pos().map(|pos| (pos, false))
+        } else {
+            None
+        }
+    })
+}
+
 /// Mouse modifiers are captured at the release event, before subsequent keys.
 fn primary_click_has_shift(ui: &egui::Ui, hit: &egui::Response) -> bool {
     if !hit.clicked_by(egui::PointerButton::Primary) {
@@ -2960,7 +3164,10 @@ fn show_probe_result(ui: &mut egui::Ui, evaluation: Option<&Evaluation>, stale: 
     match evaluation.and_then(|evaluation| evaluation.outputs.get(&id)) {
         Some(Ok(tree)) => data_view::show_probe(ui, tree),
         Some(Err(message)) => {
-            ui.colored_label(theme::error(), short(message, 96));
+            ui.colored_label(
+                theme::error(),
+                format!("評価エラー: {}", short(message, 96)),
+            );
         }
         None => {
             ui.label(theme::small("未計算"));
@@ -3041,9 +3248,23 @@ fn keyboard_zoom_delta(i: &egui::InputState) -> f32 {
     (i32::from(steps.0) - i32::from(steps.1)) as f32 * scroll_10pct
 }
 
+fn pan_by(p: &mut Project, delta: Vec2) {
+    if delta.x.is_finite() && delta.y.is_finite() {
+        p.pan[0] = (p.pan[0] + delta.x).clamp(-1.0e7, 1.0e7);
+        p.pan[1] = (p.pan[1] + delta.y).clamp(-1.0e7, 1.0e7);
+    }
+}
+
 fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
+    if !scroll.is_finite() || !pos.x.is_finite() || !pos.y.is_finite() {
+        return;
+    }
+    let zoom = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(0.1, 2.5);
+    if zoom == p.zoom {
+        return;
+    }
     let old = to_world(pos, rect, p.pan, p.zoom);
-    p.zoom = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(0.1, 2.5);
+    p.zoom = zoom;
     let v = pos - rect.min - egui::vec2(old[0], old[1]) * p.zoom;
     p.pan = [v.x.clamp(-1.0e7, 1.0e7), v.y.clamp(-1.0e7, 1.0e7)];
 }
@@ -3427,6 +3648,10 @@ mod layout_tests;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+#[path = "canvas_wire_anchor_tests.rs"]
+mod wire_anchor_tests;
 
 #[cfg(test)]
 mod keyboard_zoom_tests {
@@ -3867,6 +4092,60 @@ mod premium_tests {
     }
 
     #[test]
+    fn wire_candidates_include_live_remote_ancestors() {
+        let mut graph = Graph::default();
+        let upstream = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let sender = graph.add(NodeKind::RemoteSend, [260., 0.]).unwrap();
+        let receiver = graph.add(NodeKind::RemoteReceive, [520., 0.]).unwrap();
+        let end = graph.add(NodeKind::Add, [780., 0.]).unwrap();
+        nodes::remote_nodes::set_channel(&mut graph, sender, "channel").unwrap();
+        nodes::remote_nodes::set_channel(&mut graph, receiver, "channel").unwrap();
+        graph.connect(upstream, sender, "value").unwrap();
+        graph.connect(receiver, end, "a").unwrap();
+        let mut indices = NodeIndices::default();
+        indices.update(&graph.nodes);
+
+        let blocked = wire_ancestors(&graph, &indices, end);
+        assert_eq!(blocked, BTreeSet::from([upstream, sender, receiver, end]));
+        let input = &NodeKind::Add.spec().inputs[0];
+        assert_eq!(
+            wire_status(DataType::Number, &blocked, upstream, input),
+            WireStatus::Cycle
+        );
+        let before = graph.clone();
+        assert!(graph.connect(end, upstream, "a").is_err());
+        assert_eq!(graph, before);
+
+        let sender_input = &NodeKind::RemoteSend.spec().inputs[0];
+        assert_eq!(
+            wire_status(DataType::Number, &blocked, sender, sender_input),
+            WireStatus::Cycle
+        );
+        graph.disconnect(sender, "value");
+        let blocked = wire_ancestors(&graph, &indices, end);
+        assert_eq!(blocked, BTreeSet::from([sender, receiver, end]));
+        let before = graph.clone();
+        assert_eq!(
+            wire_status(DataType::Number, &blocked, sender, sender_input),
+            WireStatus::Cycle
+        );
+        assert!(graph.connect(end, sender, "value").is_err());
+        assert_eq!(graph, before);
+        graph.connect(upstream, sender, "value").unwrap();
+
+        let duplicate = graph.add(NodeKind::RemoteSend, [260., 100.]).unwrap();
+        nodes::remote_nodes::set_channel(&mut graph, duplicate, "channel").unwrap();
+        indices.update(&graph.nodes);
+        let blocked = wire_ancestors(&graph, &indices, end);
+        assert_eq!(blocked, BTreeSet::from([receiver, end]));
+        assert_eq!(
+            wire_status(DataType::Number, &blocked, upstream, input),
+            WireStatus::Compatible
+        );
+        graph.connect(end, upstream, "a").unwrap();
+    }
+
+    #[test]
     fn wire_target_is_screen_space_nearest_and_stable() {
         let mut graph = Graph::default();
         let source = graph.add(NodeKind::Sphere, [0., 0.]).unwrap();
@@ -4174,6 +4453,8 @@ mod premium_tests {
             connecting: Some(removed),
             probe_source: Some(kept),
             dragging: Some(kept),
+            drag_pointer: Some(Pos2::ZERO),
+            middle_pan_pointer: Some(Pos2::ZERO),
             wire_drag: true,
             box_start: Some(Pos2::ZERO),
             box_base: BTreeSet::from([removed]),
@@ -4190,6 +4471,8 @@ mod premium_tests {
         assert!(canvas.connecting.is_none());
         assert!(canvas.probe_source.is_none());
         assert!(canvas.dragging.is_none());
+        assert!(canvas.drag_pointer.is_none());
+        assert!(canvas.middle_pan_pointer.is_none());
         assert!(!canvas.wire_drag);
         assert!(canvas.box_start.is_none());
         assert!(canvas.box_base.is_empty());
@@ -4220,6 +4503,22 @@ mod premium_tests {
         let new = to_world(point, r, p.pan, p.zoom);
         assert!((old[0] - new[0]).abs() < 0.001);
         assert!((old[1] - new[1]).abs() < 0.001);
+    }
+
+    #[test]
+    fn saturated_or_invalid_zoom_does_not_drift_the_camera() {
+        let mut project = Project::new("zoom limit", Graph::default());
+        project.pan = [12_345.678, -9_876.543];
+        project.zoom = 2.5;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.));
+        let pos = rect.center();
+        let original = (project.pan, project.zoom);
+        for _ in 0..100 {
+            zoom_about(&mut project, rect, pos, 120.);
+        }
+        zoom_about(&mut project, rect, pos, f32::NAN);
+        zoom_about(&mut project, rect, egui::pos2(f32::INFINITY, 0.), -120.);
+        assert_eq!((project.pan, project.zoom), original);
     }
 
     #[test]
@@ -4797,6 +5096,320 @@ mod premium_tests {
         );
     }
 
+    fn primary_event(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn node_drag_keeps_threshold_and_release_motion_for_the_entire_selection() {
+        for (kind, zoom, dx) in [
+            (NodeKind::Number, 1., 35.),
+            (NodeKind::Number, 0.3, 35.),
+            (NodeKind::Reroute, 0.7, DOT_W / 2.),
+        ] {
+            for offsets in [
+                vec![egui::vec2(18., 6.)],
+                vec![
+                    egui::vec2(2., 0.),
+                    egui::vec2(4., 0.),
+                    egui::vec2(9., 1.),
+                    egui::vec2(18., 6.),
+                ],
+            ] {
+                let (ctx, mut canvas, mut project, first, second) =
+                    canvas_selection_fixture(kind, zoom);
+                canvas.selected.insert(second);
+                let start = to_screen(
+                    [340. + dx, 120. + DOT_H / 2.],
+                    canvas.last_rect.unwrap(),
+                    project.pan,
+                    zoom,
+                );
+                let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+                frame(vec![egui::Event::PointerMoved(start)]);
+                frame(vec![primary_event(start, true)]);
+                for offset in offsets {
+                    frame(vec![egui::Event::PointerMoved(start + offset)]);
+                }
+                let delta = egui::vec2(34., 12.);
+                frame(vec![
+                    primary_event(start + delta, false),
+                    egui::Event::PointerMoved(start + egui::vec2(90., 60.)),
+                ]);
+                for (id, x) in [(first, 60.), (second, 340.)] {
+                    let pos = project.graph.node(id).unwrap().position;
+                    let actual = egui::vec2(pos[0] - x, pos[1] - 120.);
+                    assert!(
+                        (actual - delta / zoom).length() < 0.001,
+                        "{kind:?} at {zoom}: {actual:?}"
+                    );
+                }
+                assert_eq!(canvas.selected, BTreeSet::from([first, second]));
+                assert!(canvas.dragging.is_none() && canvas.drag_pointer.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn node_drag_keeps_capture_after_source_leaves_the_visible_canvas() {
+        let (ctx, mut canvas, mut project, first, second) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let start = to_screen(
+            [375., 133.],
+            canvas.last_rect.unwrap(),
+            project.pan,
+            project.zoom,
+        );
+        let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![primary_event(start, true)]);
+        frame(vec![egui::Event::PointerMoved(start + egui::vec2(18., 0.))]);
+        frame(vec![egui::Event::PointerMoved(
+            start + egui::vec2(1_000., 0.),
+        )]);
+        frame(vec![egui::Event::PointerMoved(
+            start + egui::vec2(1_200., 0.),
+        )]);
+        frame(vec![primary_event(start + egui::vec2(1_300., 0.), false)]);
+        assert_eq!(project.graph.node(second).unwrap().position, [1_640., 120.]);
+        assert_eq!(project.graph.node(first).unwrap().position, [60., 120.]);
+        assert_eq!(canvas.selected, BTreeSet::from([second]));
+        assert!(canvas.dragging.is_none() && canvas.drag_pointer.is_none());
+    }
+
+    #[test]
+    fn marquee_uses_the_release_position_not_later_pointer_motion() {
+        let (ctx, mut canvas, mut project, first, _) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let rect = canvas.last_rect.unwrap();
+        let start = rect.min + egui::vec2(20., 75.);
+        let end = rect.min + egui::vec2(160., 180.);
+        let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![primary_event(start, true)]);
+        frame(vec![egui::Event::PointerMoved(
+            start + egui::vec2(20., 30.),
+        )]);
+        frame(vec![
+            primary_event(end, false),
+            egui::Event::PointerMoved(rect.min + egui::vec2(750., 450.)),
+        ]);
+        assert_eq!(canvas.selected, BTreeSet::from([first]));
+        assert!(canvas.box_start.is_none());
+    }
+
+    #[test]
+    fn losing_pointer_clears_node_capture_without_moving_it_again() {
+        let (ctx, mut canvas, mut project, _, second) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let start = to_screen(
+            [375., 133.],
+            canvas.last_rect.unwrap(),
+            project.pan,
+            project.zoom,
+        );
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![primary_event(start, true)],
+        );
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![egui::Event::PointerMoved(start + egui::vec2(18., 0.))],
+        );
+        assert!(canvas.dragging.is_some());
+        let previous = project.graph.node(second).unwrap().position;
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![egui::Event::PointerGone],
+        );
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![primary_event(start + egui::vec2(90., 0.), false)],
+        );
+        assert_eq!(project.graph.node(second).unwrap().position, previous);
+        assert!(canvas.dragging.is_none() && canvas.drag_pointer.is_none());
+    }
+
+    #[test]
+    fn middle_pan_consumes_only_motion_between_press_and_release() {
+        let (ctx, mut canvas, mut project, first, _) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let start = canvas.last_rect.unwrap().min + egui::vec2(500., 340.);
+        let middle = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Middle,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+        frame(vec![egui::Event::PointerMoved(
+            start - egui::vec2(300., 0.),
+        )]);
+        frame(vec![egui::Event::PointerMoved(start), middle(start, true)]);
+        frame(vec![egui::Event::PointerMoved(start + egui::vec2(20., 5.))]);
+        frame(vec![
+            middle(start + egui::vec2(45., 10.), false),
+            egui::Event::PointerMoved(start + egui::vec2(100., 50.)),
+        ]);
+        assert_eq!(project.pan, [45., 10.]);
+        assert_eq!(canvas.selected, BTreeSet::from([first]));
+        assert!(canvas.middle_pan_pointer.is_none());
+    }
+
+    /// Headless CPU frame benchmark with real pointer events and tessellation.
+    /// cargo test --release --locked --bin NODES benchmark_canvas_selection_gestures -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual release benchmark; no machine-dependent timing assertion"]
+    fn benchmark_canvas_selection_gestures() {
+        use std::{hint::black_box, time::Instant};
+
+        for (count, zoom) in [(1_000, 1.), (4_000, 0.3)] {
+            let mut graph = Graph::default();
+            for i in 0..count {
+                graph
+                    .add(
+                        NodeKind::Number,
+                        [60. + (i % 80) as f32 * 300., 120. + (i / 80) as f32 * 165.],
+                    )
+                    .unwrap();
+            }
+            assert!(graph.validate().is_ok());
+            for scenario in ["selected-drag", "marquee", "middle-pan"] {
+                let ctx = egui::Context::default();
+                let mut canvas = GraphCanvas {
+                    hide_minimap: true,
+                    ..Default::default()
+                };
+                let mut project = Project::new("canvas gesture benchmark", graph.clone());
+                project.pan = [0., 0.];
+                project.zoom = zoom;
+                if scenario == "selected-drag" {
+                    canvas
+                        .selected
+                        .extend(project.graph.nodes.iter().map(|node| node.id));
+                }
+                wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+                let rect = canvas.last_rect.unwrap();
+                let start = if scenario == "selected-drag" {
+                    to_screen([95., 133.], rect, project.pan, zoom)
+                } else {
+                    rect.min + egui::vec2(12., 10.)
+                };
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: if scenario == "middle-pan" {
+                        egui::PointerButton::Middle
+                    } else {
+                        egui::PointerButton::Primary
+                    },
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let offset = |frame| {
+                    if scenario == "marquee" {
+                        egui::vec2(500. + (frame % 2) as f32 * 40., 350.)
+                    } else {
+                        egui::vec2(18. + (frame % 2) as f32 * 12., 6.)
+                    }
+                };
+                wire_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    false,
+                    vec![egui::Event::PointerMoved(start)],
+                );
+                wire_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    false,
+                    vec![button(start, true)],
+                );
+                let mut elapsed = Vec::with_capacity(60);
+                for frame in 0..70 {
+                    let started = Instant::now();
+                    let output = wire_frame(
+                        &ctx,
+                        &mut canvas,
+                        &mut project,
+                        false,
+                        vec![egui::Event::PointerMoved(start + offset(frame))],
+                    );
+                    black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+                    if frame >= 10 {
+                        elapsed.push(started.elapsed().as_secs_f64() * 1_000.);
+                    }
+                }
+                wire_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    false,
+                    vec![button(start + offset(69), false)],
+                );
+                match scenario {
+                    "selected-drag" => {
+                        assert_eq!(canvas.selected.len(), count);
+                        let pos = project.graph.nodes[count - 1].position;
+                        let before = graph.nodes[count - 1].position;
+                        let expected = offset(69) / zoom;
+                        let actual = egui::vec2(pos[0] - before[0], pos[1] - before[1]);
+                        assert!((actual - expected).length() < 0.05);
+                    }
+                    "marquee" => assert!(!canvas.selected.is_empty()),
+                    _ => assert_eq!(project.pan, [offset(69).x, offset(69).y]),
+                }
+                elapsed.sort_unstable_by(f64::total_cmp);
+                let percentile =
+                    |percent: usize| elapsed[(elapsed.len() * percent).div_ceil(100) - 1];
+                println!(
+                    "{scenario} nodes={count} zoom={zoom} frames={} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3}",
+                    elapsed.len(),
+                    percentile(50),
+                    percentile(95),
+                    percentile(99)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn context_action_preserves_an_existing_multi_selection() {
+        let mut canvas = GraphCanvas {
+            selected: BTreeSet::from([1, 2]),
+            ..Default::default()
+        };
+        canvas.select_for_action(2);
+        assert_eq!(canvas.selected, BTreeSet::from([1, 2]));
+        canvas.select_for_action(3);
+        assert_eq!(canvas.selected, BTreeSet::from([3]));
+    }
+
     #[test]
     fn canvas_shift_click_uses_release_on_full_overview_and_reroute_cards() {
         for (kind, zoom, dx) in [
@@ -4903,6 +5516,37 @@ mod premium_tests {
             shift,
         );
         (canvas, project, from, to)
+    }
+
+    #[test]
+    fn midpoint_insert_menu_can_be_dismissed_without_an_edit() {
+        fn has_label(shape: &Shape) -> bool {
+            match shape {
+                Shape::Text(text) => text.galley.text().contains("ノードを途中に挿入"),
+                Shape::Vec(shapes) => shapes.iter().any(has_label),
+                _ => false,
+            }
+        }
+
+        let (ctx, mut canvas, mut project, _, _, midpoint) = wire_midpoint_fixture();
+        let before = project.graph.clone();
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            midpoint,
+            egui::PointerButton::Secondary,
+            false,
+        );
+        let menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        assert!(menu.shapes.iter().any(|s| has_label(&s.shape)));
+        assert_eq!(project.graph, before);
+        // Opening a menu and clicking outside it must never create a node.
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            egui::pos2(60., 450.),
+            egui::PointerButton::Primary,
+            false,
+        );
+        assert_eq!(project.graph, before);
     }
 
     #[test]
@@ -6029,5 +6673,63 @@ mod japanese_gcode_camera_tests {
         let (middle_pan, middle_zoom, ..) = run(vec![Event::PointerMoved(moved)]);
         assert_eq!(middle_pan, [prior_middle[0] + 23., prior_middle[1] - 9.]);
         assert_eq!(middle_zoom, before_middle_zoom);
+    }
+}
+
+#[cfg(test)]
+mod port_inspection_status_tests {
+    use super::*;
+
+    fn labels(result: Option<Result<nodes::model::Tree, String>>, stale: bool) -> Vec<String> {
+        fn gather(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        gather(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let eval = Evaluation {
+            outputs: result.into_iter().map(|result| (1, result)).collect(),
+            ..Evaluation::default()
+        };
+        let ctx = egui::Context::default();
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 550.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_pinned_probe_result(ui, Some(&eval), stale, 1);
+                });
+            },
+        );
+        let mut labels = Vec::new();
+        for shape in &out.shapes {
+            gather(&shape.shape, &mut labels);
+        }
+        labels
+    }
+
+    #[test]
+    fn ordinary_pinned_probe_distinguishes_missing_empty_error_and_stale() {
+        let missing = labels(None, false);
+        assert!(missing.iter().any(|s| s == "未計算"));
+        let empty = labels(Some(Ok(nodes::model::Tree::default())), false);
+        assert!(empty.iter().any(|s| s == "値はありません。"));
+        assert!(empty.iter().any(|s| s == "型（全要素）: 値なし"));
+        let error = labels(Some(Err("fixture failure".into())), false);
+        assert!(error.iter().any(|s| s == "評価エラー: fixture failure"));
+        let stale = labels(Some(Err("fixture failure".into())), true);
+        assert!(stale.iter().any(|s| s.contains("最新の値を待っています")));
+        assert!(!stale.iter().any(|s| s.contains("fixture failure")));
     }
 }

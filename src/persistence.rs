@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod ports;
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_CONTROLS: usize = 1024;
@@ -291,23 +293,28 @@ pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
             decode_project(&previous).map_err(|e| {
                 format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
             })?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            let backup_root = parent.join(".nodes-backups");
-            ensure_backup_directory(&backup_root)?;
-            let directory = backup_root.join(name);
-            ensure_backup_directory(&directory)?;
-            let backup = directory.join("previous.morph");
-            atomic_write(&backup, |file| file.write_all(&previous))
-                .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
+            backup_project_bytes(path, &previous)?;
         }
         Ok(())
     })
+}
+
+/// Retain already-validated source bytes, without re-encoding or normalizing.
+fn backup_project_bytes(path: &Path, previous: &[u8]) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let backup_root = parent.join(".nodes-backups");
+    ensure_backup_directory(&backup_root)?;
+    let directory = backup_root.join(name);
+    ensure_backup_directory(&directory)?;
+    let backup = directory.join("previous.morph");
+    atomic_write(&backup, |file| file.write_all(previous))
+        .map_err(|e| format!("バックアップに失敗しました: {e}"))
 }
 
 /// Do not follow a symlink into an unrelated backup directory.
@@ -1126,6 +1133,53 @@ mod atomic_save_regression {
         assert_eq!(load(&destination).unwrap(), project);
         // The abandoned temporary file remains unpublished.
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn storage_full_after_partial_staging_write_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-storage-full-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write(&destination, |file| {
+            file.write_all(b"partial replacement bytes")?;
+            file.flush()?;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "injected ENOSPC",
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn pre_publish_failure_removes_staging_and_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-pre-publish-failure-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write_after_staging(
+            &destination,
+            |file| file.write_all(b"fully staged replacement"),
+            || Err("injected publication permission failure".into()),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
     }
 }

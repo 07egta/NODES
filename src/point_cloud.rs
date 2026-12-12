@@ -1,8 +1,10 @@
 //! Bounded point-cloud preprocessing, independent of the graph representation.
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 use std::io::Write;
+
+pub mod downsample;
 
 pub type Point = [f64; 3];
 pub const MAX_POINTS: usize = 1_000_000;
@@ -65,31 +67,13 @@ pub fn parse_xyz(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Vec<Point>, St
 }
 
 /// Deterministic voxel centroid sampling, with a world-origin anchored grid.
+/// Uses compensated local-coordinate sums; see `downsample` for source indices.
 pub fn voxel_centroids(
     points: &[Point],
     size: f64,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Point>, String> {
-    if points.len() > MAX_POINTS || !size.is_finite() || !(1e-9..=1e9).contains(&size) {
-        return Err("点群の点数またはボクセル寸法が不正です。".into());
-    }
-    let mut cells = BTreeMap::<[i64; 3], (Point, usize)>::new();
-    for (i, &p) in points.iter().enumerate() {
-        tick(i, stop)?;
-        check(p)?;
-        let key = p.map(|v| (v / size).floor() as i64);
-        let (sum, count) = cells.entry(key).or_insert(([0.; 3], 0));
-        for (s, v) in sum.iter_mut().zip(p) {
-            *s += v;
-        }
-        *count += 1;
-    }
-    let mut result = Vec::with_capacity(cells.len());
-    for (i, (sum, count)) in cells.into_values().enumerate() {
-        tick(i, stop)?;
-        result.push(sum.map(|v| v / count as f64));
-    }
-    Ok(result)
+    downsample::centroid_points(points, size, stop)
 }
 
 fn distance2(a: Point, b: Point) -> f64 {
@@ -661,19 +645,11 @@ pub fn estimate_normals(
     Ok(result)
 }
 
+mod coordinate_batch;
+
 pub fn plane_deviations(points: &[Point], stop: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
     let plane = fit_plane(points, stop)?;
-    points
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            tick(i, stop)?;
-            Ok((0..3)
-                .map(|j| (p[j] - plane.origin[j]) * plane.normal[j])
-                .sum::<f64>()
-                .abs())
-        })
-        .collect()
+    coordinate_batch::plane_distances(points, plane.origin, plane.normal, stop)
 }
 
 // Graph adapter: existing point lists remain limited by model::MAX_ITEMS.
