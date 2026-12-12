@@ -73,6 +73,34 @@ fn uv(t: f64) -> R<f64> {
         fail("U/V は 0〜1 の範囲です。")
     }
 }
+// Reduce a normalized periodic angle relative to its nearest seam endpoint.
+// In particular, multiplying a U/V just below 1 by TAU loses the small
+// negative angle that distinguishes it from the seam.
+fn periodic_sin_cos(t: f64) -> (f64, f64) {
+    let angle = if t > 0.5 { TAU * (t - 1.) } else { TAU * t };
+    angle.sin_cos()
+}
+
+// Use distance from the nearest pole rather than subtracting 1/2 before
+// taking cos(latitude). The latter loses tiny but nonzero parallels.
+fn sphere_latitude_sin_cos(v: f64) -> (f64, f64) {
+    if v < 0.25 {
+        let (s, c) = (PI * v).sin_cos();
+        (-c, s)
+    } else if v > 0.75 {
+        let (s, c) = (PI * (1. - v)).sin_cos();
+        (c, s)
+    } else {
+        (PI * (v - 0.5)).sin_cos()
+    }
+}
+
+// Positive convex interpolation avoids subtracting nearly equal large
+// numbers at a narrow end of a frustum and preserves both exact radii.
+fn frustum_radius(r0: f64, r1: f64, v: f64) -> f64 {
+    r0 * (1. - v) + r1 * v
+}
+
 fn check_cancel(stop: &dyn Fn() -> bool) -> R<()> {
     if stop() {
         fail("計算を停止しました。")
@@ -1490,13 +1518,12 @@ impl Surface {
     }
     pub fn evaluate(&self, u: f64, v: f64) -> R<Sample> {
         let (u, v) = (uv(u)?, uv(v)?);
-        let t = if u == 1. { 0. } else { TAU * u };
-        let (s, c) = t.sin_cos();
+        let (s, c) = periodic_sin_cos(u);
         let sample = match &self.0 {
             Geometry::Plane(p) => return p.evaluate(u, v),
             Geometry::Nurbs(n) => return n.evaluate(u, v),
             Geometry::Frustum { r0, r1, h } => {
-                let r = r0 + (r1 - r0) * v;
+                let r = frustum_radius(*r0, *r1, v);
                 Sample {
                     point: [r * c, r * s, h * v],
                     du: [-TAU * r * s, TAU * r * c, 0.],
@@ -1504,13 +1531,7 @@ impl Surface {
                 }
             }
             Geometry::Sphere { r } => {
-                // cos(±π/2) is not exactly zero in binary64. At the exact
-                // endpoints all longitudes are the same point with no U tangent.
-                let (sl, cl) = match v {
-                    0. => (-1., 0.),
-                    1. => (1., 0.),
-                    _ => (PI * (v - 0.5)).sin_cos(),
-                };
+                let (sl, cl) = sphere_latitude_sin_cos(v);
                 Sample {
                     point: [r * cl * c, r * cl * s, r * sl],
                     du: [-TAU * r * cl * s, TAU * r * cl * c, 0.],
@@ -1518,7 +1539,7 @@ impl Surface {
                 }
             }
             Geometry::Torus { major, minor } => {
-                let (sv, cv) = (if v == 1. { 0. } else { TAU * v }).sin_cos();
+                let (sv, cv) = periodic_sin_cos(v);
                 let r = major + minor * cv;
                 Sample {
                     point: [r * c, r * s, minor * sv],
@@ -1555,11 +1576,11 @@ impl Surface {
             return fail("球の極はUV特異点です。曲率は極から離れた点で評価してください。");
         }
         let first = self.evaluate(u, v)?;
-        let (s, c) = (if u == 1. { 0. } else { TAU * u }).sin_cos();
+        let (s, c) = periodic_sin_cos(u);
         let (duu, duv, dvv) = match &self.0 {
             Geometry::Plane(_) => ([0.; 3], [0.; 3], [0.; 3]),
             Geometry::Frustum { r0, r1, .. } => {
-                let r = r0 + (r1 - r0) * v;
+                let r = frustum_radius(*r0, *r1, v);
                 let dr = r1 - r0;
                 (
                     [-TAU * TAU * r * c, -TAU * TAU * r * s, 0.],
@@ -1568,7 +1589,7 @@ impl Surface {
                 )
             }
             Geometry::Sphere { r } => {
-                let (sl, cl) = (PI * (v - 0.5)).sin_cos();
+                let (sl, cl) = sphere_latitude_sin_cos(v);
                 (
                     [-TAU * TAU * r * cl * c, -TAU * TAU * r * cl * s, 0.],
                     [TAU * PI * r * sl * s, -TAU * PI * r * sl * c, 0.],
@@ -1580,7 +1601,7 @@ impl Surface {
                 )
             }
             Geometry::Torus { major, minor } => {
-                let (sv, cv) = (if v == 1. { 0. } else { TAU * v }).sin_cos();
+                let (sv, cv) = periodic_sin_cos(v);
                 let r = major + minor * cv;
                 (
                     [-TAU * TAU * r * c, -TAU * TAU * r * s, 0.],
@@ -1659,7 +1680,7 @@ impl Surface {
                 let length2 = dr.mul_add(dr, h * h);
                 let t = dr.mul_add(rho - r0, h * p[2]) / length2;
                 let t = t.clamp(0., 1.);
-                let radius = dr.mul_add(t, *r0);
+                let radius = frustum_radius(*r0, *r1, t);
                 Ok([radius * radial[0], radius * radial[1], h * t])
             }
             Geometry::Torus { major, minor } => {
@@ -1826,7 +1847,7 @@ impl Surface {
             )?))
         };
         let radial = |u: f64| {
-            let (s, c) = (if u == 1. { 0. } else { TAU * u }).sin_cos();
+            let (s, c) = periodic_sin_cos(u);
             [c, s, 0.]
         };
         match &self.0 {
@@ -1844,8 +1865,8 @@ impl Surface {
                 } else {
                     CurveGeometry::arc(
                         [0., 0., h * t],
-                        [r0 + (r1 - r0) * t, 0., 0.],
-                        [0., r0 + (r1 - r0) * t, 0.],
+                        [frustum_radius(*r0, *r1, t), 0., 0.],
+                        [0., frustum_radius(*r0, *r1, t), 0.],
                         0.,
                         TAU,
                     )
@@ -1858,7 +1879,7 @@ impl Surface {
                     if t == 0. || t == 1. {
                         return fail("球の極では等値曲線が一点に縮退します。");
                     }
-                    let (s, c) = (PI * (t - 0.5)).sin_cos();
+                    let (s, c) = sphere_latitude_sin_cos(t);
                     CurveGeometry::arc([0., 0., r * s], [r * c, 0., 0.], [0., r * c, 0.], 0., TAU)
                 }
             }
@@ -1867,7 +1888,7 @@ impl Surface {
                     let q = radial(t);
                     CurveGeometry::arc(mul(q, *major), mul(q, *minor), [0., 0., *minor], 0., TAU)
                 } else {
-                    let (s, c) = (if t == 1. { 0. } else { TAU * t }).sin_cos();
+                    let (s, c) = periodic_sin_cos(t);
                     let r = major + minor * c;
                     CurveGeometry::arc([0., 0., minor * s], [r, 0., 0.], [0., r, 0.], 0., TAU)
                 }

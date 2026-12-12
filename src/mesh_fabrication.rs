@@ -613,6 +613,10 @@ pub fn smooth(
     if r.non_manifold_edges > 0 || r.non_manifold_vertices > 0 || r.duplicate_faces > 0 {
         return Err("平滑化には多様体メッシュが必要です。".into());
     }
+    if iterations == 0 || amount == 0. {
+        cancelled(stop)?;
+        return Ok(m.clone());
+    }
     let edges = topology(m, stop)?;
     let mut neighbors = vec![Vec::<usize>::new(); m.vertices.len()];
     let mut fixed = vec![false; m.vertices.len()];
@@ -626,10 +630,13 @@ pub fn smooth(
             fixed[b] = true;
         }
     }
+    // Release the temporary edge map and reuse two Jacobi buffers. Fixed and
+    // isolated vertices are initialized identically in both and never written.
+    drop(edges);
     let mut out = m.clone();
+    let mut next = out.vertices.clone();
     for _ in 0..iterations {
         cancelled(stop)?;
-        let mut next = out.vertices.clone();
         for (i, ns) in neighbors.iter().enumerate() {
             tick(i, stop)?;
             if fixed[i] || ns.is_empty() {
@@ -641,7 +648,7 @@ pub fn smooth(
             );
             next[i] = add(mul(out.vertices[i], 1. - amount), mul(mean, amount));
         }
-        out.vertices = next;
+        std::mem::swap(&mut out.vertices, &mut next);
         validate_mesh(&out, stop)?;
     }
     Ok(out)
@@ -1252,7 +1259,13 @@ pub fn run_item(
             as_mesh(out, stop)
         }
         MeshUnify => as_mesh(unify(m, stop)?, stop),
-        MeshSmooth => as_mesh(smooth(m, num(a, 1)? as usize, num(a, 2)?, stop)?, stop),
+        MeshSmooth => {
+            let iterations = num(a, 1)?;
+            if !(0.0..=20.0).contains(&iterations) || iterations.fract() != 0. {
+                return Err("平滑化の反復回数は0〜20の整数です。".into());
+            }
+            as_mesh(smooth(m, iterations as usize, num(a, 2)?, stop)?, stop)
+        }
         MeshSubdivide => as_mesh(subdivide(m, num(a, 1)? as usize, stop)?, stop),
         MeshCatmullClark => as_mesh(catmull_clark(m, num(a, 1)? as usize, stop)?, stop),
         MeshOnBed => {
