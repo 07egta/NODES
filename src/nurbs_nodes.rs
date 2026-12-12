@@ -101,6 +101,8 @@ pub const KINDS: &[K] = &[
     K::ExactMutualTrim,
     K::Exact3dmImport,
     K::ExactTrimRegions,
+    K::ExactTrimByCurve,
+    K::ExactHealReport,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -116,6 +118,7 @@ pub fn is_list_kind(kind: K) -> bool {
             | K::ExactFilletEach
             | K::ExactShellMulti
             | K::ExactTrimRegions
+            | K::ExactTrimByCurve
     )
 }
 const B: crate::model::InputSpec = g("brep", "B-rep", D::Brep);
@@ -328,7 +331,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepMesh => spec!(
             "B-rep → メッシュ",
-            "B-rep を水密な三角形メッシュにします（STL・メッシュ系ノード用）。",
+            "B-rep の表示用三角形メッシュを取り出します。開いた面は閉じません。水密性や印刷可否は保証しません。",
             "brep mesh meshbrep tessellate stl メッシュ化",
             Mesh,
             [B]
@@ -578,8 +581,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             ]
         ),
         K::ExactOffsetCurve => spec!(
-            "オフセット曲線（厳密）",
-            "平らな曲線を、その平面内で指定の距離だけずらしたなめらかな NURBS 曲線にします。",
+            "オフセット曲線（直線・円／一般近似）",
+            "平面内の直線・円弧は解析的に移動します。一般の滑らかな曲線は標本誤差 0.01 mm を目標とする NURBS 近似で、連続区間全体の厳密保証はありません。折り返しや確認できない形状は拒否します。直線の方向は +Z（鉛直時は +Y）を基準にします。",
             "offset curve offsetcrv オフセット",
             Curve,
             [C, n("distance", "距離", 5., -1e5, 1e5, 0.5)]
@@ -899,9 +902,16 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactHeal => spec!(
             "B-rep の修復（隙間の溶接）",
-            "開いた B-rep の、許容差以内で離れている頂点と稜線を 1 つにつなぎ（溶接）、閉じる立体にします。すでに閉じた立体はそのまま返します。溶接できる隙間がないときは、その理由を返します。",
+            "既存の縫合で開いた稜線を修復します。元の面と境界を検証し、許容差を超える候補や改善のない候補は拒否します。部分修復もあり、閉殻・水密性は保証しません。修復前後の比較は「B-rep 修復レポート」を使用してください。",
             "heal weld naked edge stitch repair 修復 溶接 隙間 開いた稜線",
             Brep,
+            [B, n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)]
+        ),
+        K::ExactHealReport => spec!(
+            "B-rep 修復レポート",
+            "元の形状を変えず修復候補を比較します。数値列: [変更あり(0/1), 前の8値, 後の8値, 最大境界変位mm, 変更面数, 元の面番号…]。各8値は [位相閉殻, 表示水密, 頂点数, 稜線数, 面数, 開いた稜線数, 向き不整合数, その他の辺異常数]。番号は0始まり。拒否時は理由を表示します。",
+            "heal repair report preview brep 修復 レポート 検証",
+            Number,
             [B, n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)]
         ),
         K::ExactReverseSheet => spec!(
@@ -962,6 +972,20 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 B,
                 g("tool", "ツールの B-rep", D::Brep),
                 i("face", "ツールの面番号", 0., 0., 100000.),
+                g("keep", "残す点のリスト", D::Point)
+            ]
+        ),
+        K::ExactTrimByCurve => spec!(
+            "曲線でトリム",
+            "平面曲線を、指定した方向（0,0,0 なら曲線の平面の法線）へ掃引した面で B-rep を切り、点のリストが指す領域を残します。結果は開いたトリム面になることがあります。直線だけの曲線では、0,0,0 のとき Z に近い向きへ掃引します。",
+            "trim curve sweep sketch project トリム 曲線 掃引 スイープ 切り取り 投影 分割",
+            Brep,
+            [
+                B,
+                C,
+                n("dx", "掃引方向 X", 0., -1., 1., 0.1),
+                n("dy", "掃引方向 Y", 0., -1., 1., 0.1),
+                n("dz", "掃引方向 Z", 0., -1., 1., 0.1),
                 g("keep", "残す点のリスト", D::Point)
             ]
         ),
@@ -1248,6 +1272,12 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             stop,
         )?),
         K::ExactHeal => out(ko::heal_brep(brep(a, 0)?, num(a, 1)?, stop)?),
+        K::ExactHealReport => Ok(ko::preview_brep_heal(brep(a, 0)?, num(a, 1)?, stop)?
+            .1
+            .numbers()
+            .into_iter()
+            .map(Value::Number)
+            .collect()),
         K::ExactStitch => out(ko::stitch_surfaces(
             brep(a, 0)?,
             brep(a, 1)?,
@@ -1461,6 +1491,51 @@ pub fn run_list(
                 .collect::<Result<Vec<[f64; 3]>, String>>()?;
             out(ko::trim_by_face_regions(body, tool, face, &keep, stop)?)
         }
+        K::ExactTrimByCurve => {
+            let [Value::Brep(body)] = first else {
+                return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
+            };
+            let curve = match lists.get(1).copied().unwrap_or(&[]) {
+                [Value::Curve(curve)] => curve,
+                [] => return Err("曲線を指定してください。".into()),
+                [other] => {
+                    return Err(format!(
+                        "曲線には曲線を指定してください（現在: {}）。",
+                        other.kind().label()
+                    ));
+                }
+                _ => {
+                    return Err(
+                        "曲線は枝ごとに1本だけ指定してください。複数の曲線は「枝を分ける」で1本ずつ分けてください。"
+                            .into(),
+                    );
+                }
+            };
+            let mut along = [0.; 3];
+            for (slot, (index, name)) in
+                along
+                    .iter_mut()
+                    .zip([(2, "掃引方向 X"), (3, "掃引方向 Y"), (4, "掃引方向 Z")])
+            {
+                *slot = match lists.get(index).copied().unwrap_or(&[]) {
+                    [value] => value.number()?,
+                    [] => return Err(format!("{name}を指定してください。")),
+                    _ => return Err(format!("{name}は枝ごとに1個だけ指定してください。")),
+                };
+            }
+            let keep_values = lists.get(5).copied().unwrap_or(&[]);
+            if keep_values.is_empty() {
+                return Err("残す点を 1 個以上指定してください。".into());
+            }
+            let keep = keep_values
+                .iter()
+                .map(|value| match value {
+                    Value::Point(point) => Ok(*point),
+                    _ => Err("残す点は点のリストで指定してください。".into()),
+                })
+                .collect::<Result<Vec<[f64; 3]>, String>>()?;
+            out(ko::trim_by_curve(body, curve, along, &keep, stop)?)
+        }
         _ => Err("このノードはリスト評価に対応していません。".into()),
     }
 }
@@ -1611,6 +1686,44 @@ pub fn run_cage_edit(
 }
 
 #[cfg(test)]
+mod brep_mesh_boundary_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{box_solid, patch_region};
+
+    #[test]
+    fn brep_to_preview_mesh_does_not_close_an_open_sheet() {
+        let stop = &|| false;
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(2., 0.),
+                Vec2::new(2., 2.),
+                Vec2::new(0., 2.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = patch_region(&Plane::XY, &region).unwrap();
+        let solid = box_solid(Vec3::ZERO, Vec3::new(2., 2., 2.)).unwrap();
+        for (body, closed) in [(sheet, false), (solid, true)] {
+            let source = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+            let rendered = run(K::ExactBrepMesh, &[&source], stop).unwrap();
+            let [mesh @ Value::Mesh(_)] = rendered.as_slice() else {
+                panic!("one preview mesh expected");
+            };
+            let report = crate::persistence::mesh_stats(&[Tree::single(mesh.clone())]).unwrap();
+            assert_eq!(report.is_closed(), closed);
+            assert_eq!(report.open_edges, if closed { 0 } else { 4 });
+        }
+        assert!(
+            spec(K::ExactBrepMesh)
+                .description
+                .contains("開いた面は閉じません")
+        );
+    }
+}
+
+#[cfg(test)]
 mod shell_thickness_tests {
     use super::*;
     use solidcraft_geom::Vec3;
@@ -1695,5 +1808,68 @@ mod trim_regions_input_tests {
             );
         }
         assert_eq!(for_input(K::ExactTrimRegions, 3), Some(InputAccess::List));
+    }
+}
+
+#[cfg(test)]
+mod trim_by_curve_input_tests {
+    use super::*;
+    use crate::node_access::{InputAccess, for_input};
+    use solidcraft_geom::Vec3;
+
+    fn line_curve(a: [f64; 3], b: [f64; 3]) -> Value {
+        Value::Curve(Arc::new(crate::model::Curve {
+            points: vec![a, b],
+            closed: false,
+            geometry: None,
+        }))
+    }
+
+    #[test]
+    fn trim_by_curve_rejects_multiple_fields_but_keeps_a_point_list() {
+        let stop = &|| false;
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
+        let body = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+        let bodies = [body];
+        let one = [line_curve([0., 5., 10.], [10., 5., 10.])];
+        let two = [
+            line_curve([0., 5., 10.], [10., 5., 10.]),
+            line_curve([0., 6., 10.], [10., 6., 10.]),
+        ];
+        let zero = [Value::Number(0.)];
+        let points = [Value::Point([2., 2., 2.]), Value::Point([8., 2., 2.])];
+
+        let error = run_list(
+            K::ExactTrimByCurve,
+            &[&bodies, &two, &zero, &zero, &zero, &points],
+            stop,
+        )
+        .expect_err("two curves must not silently use the first field");
+        assert!(error.contains("1本だけ"), "{error}");
+
+        let other_zero = [Value::Number(0.), Value::Number(0.)];
+        let error = run_list(
+            K::ExactTrimByCurve,
+            &[&bodies, &one, &other_zero, &zero, &zero, &points],
+            stop,
+        )
+        .expect_err("two sweep directions must not silently use the first");
+        assert!(error.contains("掃引方向 Xは枝ごとに1個"), "{error}");
+
+        let error = run_list(
+            K::ExactTrimByCurve,
+            &[&bodies, &[], &zero, &zero, &zero, &points],
+            stop,
+        )
+        .expect_err("the missing curve needs a diagnostic");
+        assert!(error.contains("曲線を指定"), "{error}");
+
+        for index in 0..=4 {
+            assert_eq!(
+                for_input(K::ExactTrimByCurve, index),
+                Some(InputAccess::SingleItem)
+            );
+        }
+        assert_eq!(for_input(K::ExactTrimByCurve, 5), Some(InputAccess::List));
     }
 }

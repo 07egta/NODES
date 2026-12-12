@@ -1,10 +1,26 @@
-//! Loading planar B-rep solids and sheets from a `.3dm` archive.
+//! Loading exact B-rep solids and sheets from a `.3dm` archive.
 //!
-//! The Rhino codec decodes trim curves and exact surface carriers. This reader accepts only a
-//! single-shell body whose faces are planes and whose edges lie on straight lines; the exact
-//! topology is handed to the kernel's planar body builder. Curved or NURBS bodies, several
-//! shells and bodies made only of meshes are refused with Japanese messages. A curved body is
-//! never replaced by its display mesh.
+//! The Rhino codec decodes trim curves and exact surface carriers. A single-shell body whose
+//! faces are planes and whose edges lie on straight lines goes through the kernel's planar
+//! builder; every other exact body is mapped to [`solidcraft_geom::brep::Brep`] and handed to
+//! [`solidcraft_kernel::from_portable_brep`], which keeps planes, rational NURBS, seams and
+//! closed edges. A curved face is never replaced by its display mesh.
+//!
+//! Rhino 9 stores a curved face as a `RevSurface`; the pinned codec turns that into an exact
+//! rational NURBS surface (full turn: degree 2 in u, nine poles, twelve knots). Its caps stay
+//! degree-1 planar NURBS. Edges are NURBS carriers with a proxy parameter range; a range that is
+//! exactly the curve's own domain is the whole curve, and a proper subrange is only accepted
+//! where it can be reparameterized exactly (a straight degree-1 segment or a circle/ellipse arc).
+//! Anything else is refused with a Japanese reason, never silently widened to the whole curve.
+//!
+//! A whole closed revolution (a sphere) has one seam loop through both poles. The kernel's
+//! tessellation plan cannot bound a loop that passes through a pole twice, so that one face is
+//! split at the opposite meridian into two faces on the same surface. The split is an exact
+//! re-expression of the same geometry (area and volume do not change); the source's face and
+//! edge counts for such a body are therefore refined.
+//!
+//! Unsupported surface carriers, several shells and mesh-only files are refused with Japanese
+//! messages; a display mesh is never substituted for an exact face.
 
 use super::rhino::{decode_3dm_archive, reject_blocks};
 use super::{FileReadError, check_import_size, file_read_message, read_bounded_file};
@@ -12,13 +28,25 @@ use crate::engine::cancelled;
 use crate::kernel_bridge::BrepValue;
 use cadmpeg_ir::document::Model;
 use cadmpeg_ir::geometry::{
-    CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, Surface, SurfaceGeometry,
-    nurbs::NurbsSurface,
+    CurveGeometry, ProceduralSurfaceDefinition, SolvedCurveGeometry, SolvedSurfaceGeometry,
+    Surface, SurfaceGeometry,
+    nurbs::{NurbsCurve, NurbsSurface},
 };
-use cadmpeg_ir::topology::{Body, BodyKind, Coedge, Edge, EdgeCarrier, Point, Sense, Vertex};
+use cadmpeg_ir::ids::FaceId;
+use cadmpeg_ir::topology::{
+    Body, BodyKind, Coedge, Edge, EdgeCarrier, Point, Sense, Shell, Vertex,
+};
 use solidcraft_geom::Vec3;
-use solidcraft_kernel::{PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace, PlanarBodyInput};
+use solidcraft_geom::brep::{
+    Brep, Curve as PortableCurve, Edge as PortableEdge, EdgeUse as PortableEdgeUse,
+    Face as PortableFace, Frame as PortableFrame, Shell as PortableShell,
+    Surface as PortableSurface,
+};
+use solidcraft_kernel::{
+    PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace, PlanarBodyInput, from_portable_brep,
+};
 use std::collections::HashMap;
+use std::f64::consts::TAU;
 
 /// What one B-rep import read and what it could not read.
 #[derive(Debug)]
@@ -28,8 +56,8 @@ pub struct BrepScene {
     pub warnings: Vec<String>,
 }
 
-/// Reads every planar body in `bytes`. A body that is curved, has several shells, is a wire or
-/// carries a placement is skipped with a warning; the caller decides whether any body was read.
+/// Reads every exact body in `bytes`. A body with several shells, a placement, a wire or a
+/// general mix is skipped with a warning; the caller decides whether any body was read.
 pub fn parse_3dm_brep_scene(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<BrepScene, String> {
     check_import_size(bytes.len())?;
     cancelled(cancel)?;
@@ -67,16 +95,32 @@ pub fn parse_3dm_brep_scene(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<B
                         .push(format!("3DM: B-rep {} は{error}。", number + 1)),
                 }
             }
-            Err(reason) => scene.warnings.push(format!(
-                "3DM: B-rep {} は{reason}。メッシュには変換しません。",
-                number + 1
-            )),
+            Err(planar_reason) => {
+                cancelled(cancel)?;
+                match curved_brep(model, body).and_then(|brep| {
+                    from_portable_brep(brep).map_err(|error| format!("形を作れませんでした（{error}）"))
+                }) {
+                    Ok(body) => {
+                        cancelled(cancel)?;
+                        match BrepValue::new(body, cancel) {
+                            Ok(brep) => scene.breps.push(brep),
+                            Err(error) => scene
+                                .warnings
+                                .push(format!("3DM: B-rep {} は{error}。", number + 1)),
+                        }
+                    }
+                    Err(reason) => scene.warnings.push(format!(
+                        "3DM: B-rep {} は{reason}。メッシュには変換しません。（平面経路: {planar_reason}）",
+                        number + 1
+                    )),
+                }
+            }
         }
     }
 
     if scene.breps.is_empty() {
         let mut error =
-            "3DM に読み込める平面 B-rep がありません。曲面・NURBS の B-rep と複数シェルは未対応です。"
+            "3DM に読み込める B-rep がありません。曲面・NURBS の B-rep も試しましたが、未対応の形が含まれています。"
                 .to_string();
         if !scene.warnings.is_empty() {
             error.push(' ');
@@ -92,7 +136,7 @@ pub fn parse_3dm_breps(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Vec<Br
     parse_3dm_brep_scene(bytes, cancel).map(|scene| scene.breps)
 }
 
-/// Reads a `.3dm` file from disk and returns its planar B-rep bodies.
+/// Reads a `.3dm` file from disk and returns its exact B-rep bodies.
 pub fn read_brep_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Vec<BrepValue>, String> {
     let path = path.trim();
     if path.is_empty() {
@@ -118,11 +162,14 @@ pub fn read_brep_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Vec<BrepV
     parse_3dm_breps(&bytes, cancel)
 }
 
-/// One shell of exact planar topology, gathered from the decoded model.
-fn planar_input(model: &Model, body: &Body) -> Result<PlanarBodyInput, String> {
+/// The one region and face shell of a body this reader accepts, plus its faces in source order.
+///
+/// Several shells (voids, disjoint solids), a placement and a body that is only a wire or a
+/// general mix are refused here for both the planar and the curved path.
+fn single_shell<'a>(model: &'a Model, body: &'a Body) -> Result<(&'a Shell, &'a [FaceId]), String> {
     match body.kind {
         BodyKind::Solid | BodyKind::Sheet => {}
-        BodyKind::Wire => return Err("線のみのボディは平面 B-rep ではありません".into()),
+        BodyKind::Wire => return Err("線のみのボディは B-rep ではありません".into()),
         BodyKind::General => return Err("線と面が混在するボディは未対応です".into()),
     }
     if body.transform.is_some() {
@@ -151,6 +198,12 @@ fn planar_input(model: &Model, body: &Body) -> Result<PlanarBodyInput, String> {
     if !shell.wire_edges().is_empty() || !shell.free_vertices().is_empty() {
         return Err("面のほかに線または点を含むシェルは未対応です".into());
     }
+    Ok((shell, face_ids))
+}
+
+/// One shell of exact planar topology, gathered from the decoded model.
+fn planar_input(model: &Model, body: &Body) -> Result<PlanarBodyInput, String> {
+    let (_, face_ids) = single_shell(model, body)?;
 
     let mut lookup = Lookup::new(model);
     let mut vertices = Vec::new();
@@ -214,6 +267,634 @@ fn planar_input(model: &Model, body: &Body) -> Result<PlanarBodyInput, String> {
         faces,
         closed: body.kind == BodyKind::Solid,
     })
+}
+
+/// One shell of exact curved topology as the kernel's portable B-rep record.
+///
+/// Planes, NURBS surfaces and NURBS curves keep the producer's own numbers. Face and coedge
+/// senses are preserved. A singular trim (a zero-length edge at a pole or a cone apex) carries
+/// no curve and is dropped from its loop: Rhino does not count it as an edge either. A loop then
+/// remains connected because the singular edge starts and ends at the same vertex.
+fn curved_brep(model: &Model, body: &Body) -> Result<Brep, String> {
+    let (_, face_ids) = single_shell(model, body)?;
+
+    let mut lookup = Lookup::new(model);
+    let mut vertices = Vec::new();
+    let mut edges: Vec<PortableEdge> = Vec::new();
+    let mut faces = Vec::with_capacity(face_ids.len());
+    for face_id in face_ids {
+        let face = lookup.face(face_id)?;
+        let face_surface = lookup.surface(&face.surface)?;
+        let (portable_surface_value, reversed) = portable_surface(&face_surface.geometry)?;
+        let mut loops = Vec::with_capacity(face.loops.iter().count());
+        for loop_id in face.loops.iter() {
+            let loop_ = lookup.loop_(loop_id)?;
+            let coedge_ids = loop_.coedges();
+            let mut coedges = Vec::with_capacity(coedge_ids.len());
+            for coedge_id in coedge_ids {
+                let coedge = lookup.coedge(coedge_id)?;
+                if coedge.owner_loop != loop_.id {
+                    return Err("ループに属さない稜線の使用があります".into());
+                }
+                if coedge.use_curve.is_some() {
+                    return Err("面ごとの別曲線（use curve）付きの稜線は未対応です".into());
+                }
+                let edge_number = match lookup.edge_index(&coedge.edge) {
+                    Some(number) => number,
+                    None => {
+                        let edge = lookup.edge(&coedge.edge)?;
+                        if singular_edge(&lookup, edge) {
+                            // A zero-length trim at a pole or apex is not an edge; skip its use.
+                            continue;
+                        }
+                        let curve = portable_edge_curve(model, &lookup, edge)?;
+                        let start = lookup.vertex_number(edge.start.clone(), &mut vertices)?;
+                        let end = lookup.vertex_number(edge.end.clone(), &mut vertices)?;
+                        edges.push(PortableEdge {
+                            vertices: [start as u32, end as u32],
+                            curve,
+                        });
+                        lookup.set_edge_index(&coedge.edge, edges.len() - 1);
+                        edges.len() - 1
+                    }
+                };
+                coedges.push(PortableEdgeUse {
+                    edge: edge_number as u32,
+                    forward: coedge.sense == Sense::Forward,
+                });
+            }
+            if coedges.is_empty() {
+                return Err("読み込める稜線が 1 本もないループがあります".into());
+            }
+            loops.push(coedges);
+        }
+        let forward = (face.sense == Sense::Forward) != reversed;
+        // A whole closed surface (a sphere) has one seam loop and no second boundary. The
+        // kernel's tessellator cannot mesh a loop that passes through a pole twice, so split
+        // that face at the opposite meridian: the same surface, cut at a second exact isocurve.
+        // The split changes face/edge counts, never the geometry.
+        if let Some((first, second)) =
+            split_closed_seam(model, &face_surface.geometry, &loops, &mut edges)?
+        {
+            faces.push(PortableFace {
+                loops: vec![first],
+                surface: portable_surface_value.clone(),
+                forward,
+            });
+            faces.push(PortableFace {
+                loops: vec![second],
+                surface: portable_surface_value,
+                forward,
+            });
+        } else {
+            faces.push(PortableFace {
+                loops,
+                surface: portable_surface_value,
+                forward,
+            });
+        }
+    }
+
+    Ok(Brep {
+        version: solidcraft_geom::brep::VERSION,
+        shells: vec![PortableShell {
+            vertices: vertices
+                .into_iter()
+                .map(|point| [point.x, point.y, point.z])
+                .collect(),
+            edges,
+            faces,
+        }],
+    })
+}
+
+/// The two loops a closed seam is split into.
+type SplitSeam = (Vec<PortableEdgeUse>, Vec<PortableEdgeUse>);
+
+/// Split a face whose only boundary is one seam used twice (a whole closed revolution, such as a
+/// sphere) into two faces at the opposite meridian.
+///
+/// The kernel's tessellation plan cannot bound a face whose loop passes through a pole twice:
+/// projecting the return seam picks the same parameter line, and the loop encloses no area. The
+/// split adds the exactly rotated directrix as a second edge and two rectangular faces that tile
+/// the same closed surface, so the body stays closed and its area and volume do not change.
+/// `None` means the face is not such a closed seam.
+fn split_closed_seam(
+    model: &Model,
+    geometry: &SurfaceGeometry,
+    loops: &[Vec<PortableEdgeUse>],
+    edges: &mut Vec<PortableEdge>,
+) -> Result<Option<SplitSeam>, String> {
+    let [loop_] = loops else {
+        return Ok(None);
+    };
+    let [first, second] = loop_.as_slice() else {
+        return Ok(None);
+    };
+    if first.edge != second.edge || first.forward == second.forward {
+        return Ok(None);
+    }
+    let Some((origin, axis)) = revolution_axis(model, geometry) else {
+        // A closed seam on a surface with no source revolution cannot be split exactly; refuse it
+        // instead of importing a body the kernel cannot display.
+        return Err(
+            "球のように閉じた 1 面の曲面を、カーネル用の正確な 2 面へ分割できません".into(),
+        );
+    };
+    let Some(seam) = edges.get(first.edge as usize) else {
+        return Err("分割する稜線の参照が壊れています".into());
+    };
+    let rotated = rotate_curve_pi(&seam.curve, origin, axis)
+        .ok_or("閉じた 1 面の曲面の継ぎ目を、正確に 180 度回転できません")?;
+    let vertices = seam.vertices;
+    edges.push(PortableEdge {
+        vertices,
+        curve: rotated,
+    });
+    let added = u32::try_from(edges.len() - 1).map_err(|_| "稜線が多すぎます")?;
+    let first_forward = first.forward;
+    let other_forward = !first_forward;
+    Ok(Some((
+        vec![
+            PortableEdgeUse {
+                edge: first.edge,
+                forward: first_forward,
+            },
+            PortableEdgeUse {
+                edge: added,
+                forward: other_forward,
+            },
+        ],
+        vec![
+            PortableEdgeUse {
+                edge: added,
+                forward: first_forward,
+            },
+            PortableEdgeUse {
+                edge: first.edge,
+                forward: other_forward,
+            },
+        ],
+    )))
+}
+
+/// The axis of a source full-turn revolution, when the face carrier is one.
+fn revolution_axis(model: &Model, geometry: &SurfaceGeometry) -> Option<(Vec3, Vec3)> {
+    let SurfaceGeometry::Procedural { construction, .. } = geometry else {
+        return None;
+    };
+    let procedural = model
+        .procedural_surfaces
+        .iter()
+        .find(|surface| surface.id == *construction)?;
+    let ProceduralSurfaceDefinition::Revolution(revolution) = procedural.definition() else {
+        return None;
+    };
+    let [start, end] = revolution.angular_interval().endpoints();
+    if (end - start - TAU).abs() > 1e-9 {
+        return None;
+    }
+    let origin = point3(revolution.axis_origin().get())?;
+    let axis = unit(*revolution.axis_direction().as_raw());
+    Some((origin, axis))
+}
+
+/// Rotate a NURBS control net by half a turn about an axis. Half a turn is exact: the axial part
+/// stays and the radial part changes sign, so no trigonometric rounding enters the control points.
+fn rotate_curve_pi(curve: &PortableCurve, origin: Vec3, axis: Vec3) -> Option<PortableCurve> {
+    let rotate = |point: [f64; 3]| -> [f64; 3] {
+        let vector = Vec3::new(point[0], point[1], point[2]) - origin;
+        let axial = axis * vector.dot(axis);
+        let rotated = axial - (vector - axial);
+        [
+            origin.x + rotated.x,
+            origin.y + rotated.y,
+            origin.z + rotated.z,
+        ]
+    };
+    match curve {
+        PortableCurve::Spline { knots, points } => Some(PortableCurve::Spline {
+            knots: knots.clone(),
+            points: points.iter().map(|point| rotate(*point)).collect(),
+        }),
+        PortableCurve::RationalSpline { knots, homogeneous } => {
+            Some(PortableCurve::RationalSpline {
+                knots: knots.clone(),
+                homogeneous: homogeneous
+                    .iter()
+                    .map(|point| {
+                        let rotated = rotate([point[0], point[1], point[2]]);
+                        [rotated[0], rotated[1], rotated[2], point[3]]
+                    })
+                    .collect(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Map one face carrier to the portable record, and report whether its natural normal is the
+/// opposite of the IR surface normal (`NurbsSurface::normal_reversed`).
+fn portable_surface(geometry: &SurfaceGeometry) -> Result<(PortableSurface, bool), String> {
+    match geometry.solved() {
+        Some(SolvedSurfaceGeometry::Plane(plane)) => {
+            let origin =
+                point3(plane.origin().get()).ok_or("面の平面の原点が有限ではありません")?;
+            let normal = unit(*plane.frame().axis().as_raw());
+            let u_axis = unit(*plane.frame().reference().as_raw());
+            let v_axis = normal.cross(u_axis);
+            Ok((
+                PortableSurface::PlaneThrough {
+                    origin: [origin.x, origin.y, origin.z],
+                    u_point: add(origin, u_axis),
+                    v_point: add(origin, v_axis),
+                },
+                false,
+            ))
+        }
+        Some(SolvedSurfaceGeometry::Nurbs(nurbs)) => {
+            let surface = nurbs_surface(nurbs)?;
+            Ok((surface, nurbs.normal_reversed()))
+        }
+        Some(other) => Err(format!(
+            "面のキャリアが未対応です（{}）",
+            surface_kind(other)
+        )),
+        None => Err("面の形状（NURBS キャッシュ）がありません".into()),
+    }
+}
+
+/// The exact NURBS surface record: polynomial stays polynomial, rational keeps every weight.
+fn nurbs_surface(nurbs: &NurbsSurface) -> Result<PortableSurface, String> {
+    let u_knots = nurbs.u_knots().as_slice().to_vec();
+    let v_knots = nurbs.v_knots().as_slice().to_vec();
+    if nurbs.u_count() < 2 || nurbs.v_count() < 2 {
+        return Err("NURBS 面の制御点が 2×2 未満です".into());
+    }
+    if !clamped_domain(&u_knots, nurbs.u_degree() as usize, nurbs.u_count())
+        || !clamped_domain(&v_knots, nurbs.v_degree() as usize, nurbs.v_count())
+    {
+        return Err(
+            "クランプされていない NURBS 面は、定義域の外まで評価されるため未対応です".into(),
+        );
+    }
+    let grid = nurbs.control_grid();
+    match nurbs.weights() {
+        Some(weights) => {
+            let mut homogeneous = Vec::with_capacity(grid.len());
+            for (row, row_weights) in grid.iter().zip(weights.iter()) {
+                let mut out = Vec::with_capacity(row.len());
+                for (point, weight) in row.iter().zip(row_weights.iter()) {
+                    let weight = weight.get();
+                    if !(weight.is_finite() && weight > 0.0) {
+                        return Err("NURBS 面の有理重みが正の有限値ではありません".into());
+                    }
+                    let point = point.get();
+                    out.push([point.x * weight, point.y * weight, point.z * weight, weight]);
+                }
+                homogeneous.push(out);
+            }
+            Ok(PortableSurface::RationalSpline {
+                u_knots,
+                v_knots,
+                homogeneous,
+            })
+        }
+        None => {
+            let points = grid
+                .into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|point| {
+                            let point = point.get();
+                            [point.x, point.y, point.z]
+                        })
+                        .collect()
+                })
+                .collect();
+            Ok(PortableSurface::Spline {
+                u_knots,
+                v_knots,
+                points,
+            })
+        }
+    }
+}
+
+/// Whether a curve edge carries no length: a trim at a sphere pole or a cone apex.
+fn singular_edge(lookup: &Lookup<'_>, edge: &Edge) -> bool {
+    if edge.start != edge.end {
+        return false;
+    }
+    match &edge.carrier {
+        EdgeCarrier::Free | EdgeCarrier::Endpoints(_) => true,
+        EdgeCarrier::Curve(id) | EdgeCarrier::Bounded(id, _) => {
+            lookup.curve(id).is_ok_and(|curve| {
+                matches!(
+                    curve.geometry.solved(),
+                    Some(SolvedCurveGeometry::Degenerate(_))
+                )
+            })
+        }
+    }
+}
+
+/// The exact curve record of one edge.
+///
+/// A carrier range that is the curve's own domain uses the whole curve unchanged. A proper
+/// subrange is only represented when that is exact: a straight degree-1 segment becomes the exact
+/// segment between the range's evaluated endpoints, and a circle or ellipse range becomes the
+/// corresponding arc. Every other trimmed curve is refused; the whole curve is never substituted.
+fn portable_edge_curve(
+    model: &Model,
+    lookup: &Lookup<'_>,
+    edge: &Edge,
+) -> Result<PortableCurve, String> {
+    let (curve_id, range) = match &edge.carrier {
+        EdgeCarrier::Curve(id) => (id, None),
+        EdgeCarrier::Bounded(id, interval) => (id, Some(interval.endpoints())),
+        EdgeCarrier::Free => return Err("曲線のない稜線は未対応です".into()),
+        EdgeCarrier::Endpoints(_) => return Err("曲線のない稜線（端点のみ）は未対応です".into()),
+    };
+    let curve = lookup.curve(curve_id)?;
+    let solved = curve
+        .geometry
+        .solved()
+        .ok_or("稜線の曲線形状（NURBS キャッシュ）がありません")?;
+    match solved {
+        SolvedCurveGeometry::Line(_) => line_between_vertices(model, edge),
+        SolvedCurveGeometry::Circle(circle) => circle_arc(circle, range),
+        SolvedCurveGeometry::Ellipse(ellipse) => ellipse_arc(ellipse, range),
+        SolvedCurveGeometry::Nurbs(nurbs) => {
+            if range.is_some_and(|range| !whole_nurbs_domain(nurbs, range)) {
+                return trimmed_nurbs_edge(model, edge, nurbs, range.expect("checked"));
+            }
+            nurbs_curve(nurbs)
+        }
+        SolvedCurveGeometry::Degenerate(_) => Err("長さのない退化した稜線は未対応です".into()),
+        other => Err(format!(
+            "稜線の曲線キャリアが未対応です（{}）",
+            curve_kind(other)
+        )),
+    }
+}
+
+/// Whitespace-separated warning pieces stay Japanese-first and name the exact unsupported case.
+fn trimmed_nurbs_edge(
+    model: &Model,
+    edge: &Edge,
+    nurbs: &NurbsCurve,
+    range: [f64; 2],
+) -> Result<PortableCurve, String> {
+    if nurbs.degree() == 1
+        && nurbs.pole_count() == 2
+        && !nurbs.periodic()
+        && nurbs.pole_rows().weights().is_none()
+    {
+        return trimmed_line(model, edge, nurbs, range);
+    }
+    Err(format!(
+        "稜線が曲線の一部分（範囲 [{}, {}]）で、厳密な切り詰め表現がないため未対応です。\
+         曲線全体で代用しません",
+        number(range[0]),
+        number(range[1])
+    ))
+}
+
+/// A straight degree-1 NURBS subrange as the exact segment between the range's two points.
+///
+/// The interpolation is the polynomial B-spline's own affine parameter, so the two points are
+/// exact; the edge's vertices must be those points (in either order) or the source range and its
+/// topology disagree, and the range is refused instead of widened to the whole segment.
+fn trimmed_line(
+    model: &Model,
+    edge: &Edge,
+    nurbs: &NurbsCurve,
+    range: [f64; 2],
+) -> Result<PortableCurve, String> {
+    let domain = cadmpeg_ir::eval::nurbs_curve_parameter_domain(nurbs)
+        .ok_or("直線の NURBS 稜線の定義域が求まりません")?
+        .endpoints();
+    let poles = nurbs.control_points();
+    let (Some(first), Some(last)) = (poles.first(), poles.get(1)) else {
+        return Err("直線の NURBS 稜線の制御点が不足しています".into());
+    };
+    let at = |parameter: f64| -> Option<Vec3> {
+        let t = (parameter - domain[0]) / (domain[1] - domain[0]);
+        if !t.is_finite() {
+            return None;
+        }
+        let first = point3(first.get())?;
+        let last = point3(last.get())?;
+        Some(first + (last - first) * t)
+    };
+    let (Some(start), Some(end)) = (at(range[0]), at(range[1])) else {
+        return Err("直線の NURBS 稜線の範囲を評価できません".into());
+    };
+    let (Some(edge_start), Some(edge_end)) = (
+        vertex_position(model, &edge.start),
+        vertex_position(model, &edge.end),
+    ) else {
+        return Err("稜線の端点の座標が見つかりません".into());
+    };
+    let tolerance = 1e-9 * (1.0 + start.dist(end));
+    let forward = start.dist(edge_start) <= tolerance && end.dist(edge_end) <= tolerance;
+    let reversed = start.dist(edge_end) <= tolerance && end.dist(edge_start) <= tolerance;
+    if !forward && !reversed {
+        return Err(format!(
+            "稜線の範囲 [{}, {}] の端点が稜線の頂点と一致しないため未対応です。\
+             曲線全体で代用しません",
+            number(range[0]),
+            number(range[1])
+        ));
+    }
+    Ok(PortableCurve::Line {
+        start: [start.x, start.y, start.z],
+        end: [end.x, end.y, end.z],
+    })
+}
+
+fn line_between_vertices(model: &Model, edge: &Edge) -> Result<PortableCurve, String> {
+    let start = vertex_position(model, &edge.start).ok_or("稜線の始点の座標が見つかりません")?;
+    let end = vertex_position(model, &edge.end).ok_or("稜線の終点の座標が見つかりません")?;
+    if start.dist(end) == 0.0 {
+        return Err("長さのない直線の稜線は未対応です".into());
+    }
+    Ok(PortableCurve::Line {
+        start: [start.x, start.y, start.z],
+        end: [end.x, end.y, end.z],
+    })
+}
+
+/// Map a circle edge range to its exact arc. The carrier is a circle, so a subrange is the arc
+/// between its two angles; the frame is rotated to the range start and the angle span kept.
+fn circle_arc(
+    circle: &cadmpeg_ir::geometry::analytic::CircleCurve,
+    range: Option<[f64; 2]>,
+) -> Result<PortableCurve, String> {
+    let (start, span) = arc_range(range)?;
+    let frame = circle.frame();
+    let axis = unit(*frame.axis().as_raw());
+    let x_axis = unit(*frame.reference().as_raw());
+    let y_axis = axis.cross(x_axis);
+    let (sin, cos) = start.sin_cos();
+    let rotated_x = x_axis * cos + y_axis * sin;
+    let rotated_y = y_axis * cos - x_axis * sin;
+    let center = circle.center().get();
+    Ok(PortableCurve::CircleArc {
+        frame: PortableFrame {
+            origin: [center.x, center.y, center.z],
+            x_axis: [rotated_x.x, rotated_x.y, rotated_x.z],
+            y_axis: [rotated_y.x, rotated_y.y, rotated_y.z],
+        },
+        radius: circle.radius().get(),
+        angle: [0.0, span],
+    })
+}
+
+fn ellipse_arc(
+    ellipse: &cadmpeg_ir::geometry::analytic::EllipseCurve,
+    range: Option<[f64; 2]>,
+) -> Result<PortableCurve, String> {
+    let (start, span) = arc_range(range)?;
+    let frame = ellipse.frame();
+    let axis = unit(*frame.axis().as_raw());
+    let major = unit(*frame.reference().as_raw());
+    let minor_axis = axis.cross(major);
+    let (sin, cos) = start.sin_cos();
+    let rotated_major = major * cos + minor_axis * sin;
+    let rotated_minor = minor_axis * cos - major * sin;
+    let center = ellipse.center().get();
+    Ok(PortableCurve::EllipseArc {
+        frame: PortableFrame {
+            origin: [center.x, center.y, center.z],
+            x_axis: [rotated_major.x, rotated_major.y, rotated_major.z],
+            y_axis: [rotated_minor.x, rotated_minor.y, rotated_minor.z],
+        },
+        radii: [ellipse.major_radius().get(), ellipse.minor_radius().get()],
+        angle: [0.0, span],
+    })
+}
+
+/// One full turn for an unbounded circle/ellipse carrier, otherwise the range's start and span.
+fn arc_range(range: Option<[f64; 2]>) -> Result<(f64, f64), String> {
+    let (start, span) = match range {
+        None => (0.0, TAU),
+        Some([start, end]) => (start, end - start),
+    };
+    if !(span.is_finite() && span > 0.0 && span <= TAU + 1e-12) {
+        return Err(format!(
+            "円弧の範囲が 1 回転を超えているか空です（範囲 [{}, {}]）",
+            number(start),
+            number(start + span)
+        ));
+    }
+    Ok((start, span))
+}
+
+/// The exact NURBS curve record: polynomial stays polynomial, rational keeps every weight.
+fn nurbs_curve(nurbs: &NurbsCurve) -> Result<PortableCurve, String> {
+    let knots = nurbs.knots().as_slice().to_vec();
+    if nurbs.periodic() {
+        return Err("周期的な NURBS 稜線は未対応です".into());
+    }
+    if !clamped_domain(&knots, nurbs.degree() as usize, nurbs.pole_count()) {
+        return Err(
+            "クランプされていない NURBS 稜線は、定義域の外まで評価されるため未対応です".into(),
+        );
+    }
+    match nurbs.pole_rows().weights() {
+        Some(weights) => {
+            let mut homogeneous = Vec::with_capacity(nurbs.pole_count());
+            for (point, weight) in nurbs.control_points().iter().zip(weights.iter().copied()) {
+                if !(weight.is_finite() && weight > 0.0) {
+                    return Err("NURBS 稜線の有理重みが正の有限値ではありません".into());
+                }
+                let point = point.get();
+                homogeneous.push([point.x * weight, point.y * weight, point.z * weight, weight]);
+            }
+            Ok(PortableCurve::RationalSpline { knots, homogeneous })
+        }
+        None => Ok(PortableCurve::Spline {
+            knots,
+            points: nurbs
+                .control_points()
+                .into_iter()
+                .map(|point| {
+                    let point = point.get();
+                    [point.x, point.y, point.z]
+                })
+                .collect(),
+        }),
+    }
+}
+
+/// Whether `range` is the clamped curve's own domain (to float rounding).
+fn whole_nurbs_domain(nurbs: &NurbsCurve, range: [f64; 2]) -> bool {
+    let Some(domain) = cadmpeg_ir::eval::nurbs_curve_parameter_domain(nurbs) else {
+        return false;
+    };
+    let domain = domain.endpoints();
+    let scale = domain
+        .iter()
+        .chain(range.iter())
+        .fold(1.0_f64, |scale, value| scale.max(value.abs()));
+    (domain[0] - range[0]).abs() <= 1e-12 * scale && (domain[1] - range[1]).abs() <= 1e-12 * scale
+}
+
+/// A clamped knot vector, as the kernel adapter evaluates only its full domain.
+fn clamped_domain(knots: &[f64], degree: usize, count: usize) -> bool {
+    matches!(
+        (knots.first(), knots.get(degree), knots.get(count), knots.last()),
+        (Some(first), Some(lower), Some(upper), Some(last)) if first == lower && last == upper
+    )
+}
+
+fn surface_kind(geometry: &SolvedSurfaceGeometry) -> &'static str {
+    match geometry {
+        SolvedSurfaceGeometry::Plane(_) => "平面",
+        SolvedSurfaceGeometry::Cylinder(_) => "円柱面",
+        SolvedSurfaceGeometry::Cone(_) => "円錐面",
+        SolvedSurfaceGeometry::Sphere(_) => "球面",
+        SolvedSurfaceGeometry::Torus(_) => "トーラス面",
+        SolvedSurfaceGeometry::Nurbs(_) => "NURBS 面",
+        SolvedSurfaceGeometry::Polygonal(_) => "ポリゴン面",
+        SolvedSurfaceGeometry::Transformed(_) => "配置付き面",
+        SolvedSurfaceGeometry::Unknown { .. } => "未知の面",
+    }
+}
+
+fn curve_kind(geometry: &SolvedCurveGeometry) -> &'static str {
+    match geometry {
+        SolvedCurveGeometry::Line(_) => "直線",
+        SolvedCurveGeometry::Circle(_) => "円",
+        SolvedCurveGeometry::Ellipse(_) => "楕円",
+        SolvedCurveGeometry::Parabola(_) => "放物線",
+        SolvedCurveGeometry::Hyperbola(_) => "双曲線",
+        SolvedCurveGeometry::Degenerate(_) => "退化曲線",
+        SolvedCurveGeometry::Composite { .. } => "複合曲線",
+        SolvedCurveGeometry::Nurbs(_) => "NURBS 曲線",
+        SolvedCurveGeometry::Polyline(_) => "ポリライン",
+        SolvedCurveGeometry::Transformed(_) => "配置付き曲線",
+        SolvedCurveGeometry::Unknown { .. } => "未知の曲線",
+    }
+}
+
+fn unit(vector: cadmpeg_ir::math::Vector3) -> Vec3 {
+    Vec3::new(vector.x, vector.y, vector.z)
+}
+
+fn add(point: Vec3, direction: Vec3) -> [f64; 3] {
+    [
+        point.x + direction.x,
+        point.y + direction.y,
+        point.z + direction.z,
+    ]
+}
+
+/// A number for a Japanese diagnostic without exposing the whole float debug form.
+fn number(value: f64) -> String {
+    format!("{value:.6}")
 }
 
 /// The exact plane of one face carrier: a point on it and its oriented normal.
@@ -388,6 +1069,7 @@ struct Lookup<'a> {
     vertices_by_id: HashMap<&'a str, &'a Vertex>,
     points_by_id: HashMap<&'a str, &'a Point>,
     edges_by_id: HashMap<&'a str, &'a Edge>,
+    curves_by_id: HashMap<&'a str, &'a cadmpeg_ir::geometry::Curve>,
     loops_by_id: HashMap<&'a str, &'a cadmpeg_ir::topology::Loop>,
     coedges_by_id: HashMap<&'a str, &'a Coedge>,
     surfaces_by_id: HashMap<&'a str, &'a Surface>,
@@ -410,6 +1092,10 @@ impl<'a> Lookup<'a> {
         for edge in &model.edges {
             edges_by_id.insert(edge.id.as_str(), edge);
         }
+        let mut curves_by_id = HashMap::new();
+        for curve in &model.curves {
+            curves_by_id.insert(curve.id.as_str(), curve);
+        }
         let mut loops_by_id = HashMap::new();
         for loop_ in &model.loops {
             loops_by_id.insert(loop_.id.as_str(), loop_);
@@ -430,6 +1116,7 @@ impl<'a> Lookup<'a> {
             vertices_by_id,
             points_by_id,
             edges_by_id,
+            curves_by_id,
             loops_by_id,
             coedges_by_id,
             surfaces_by_id,
@@ -487,6 +1174,16 @@ impl<'a> Lookup<'a> {
             .ok_or_else(|| "稜線の参照が壊れています".into())
     }
 
+    fn curve(
+        &self,
+        id: &cadmpeg_ir::ids::CurveId,
+    ) -> Result<&'a cadmpeg_ir::geometry::Curve, String> {
+        self.curves_by_id
+            .get(id.as_str())
+            .copied()
+            .ok_or_else(|| "稜線の曲線参照が壊れています".into())
+    }
+
     fn vertex_number(
         &mut self,
         id: cadmpeg_ir::ids::VertexId,
@@ -524,12 +1221,12 @@ mod tests {
     use super::*;
     use cadmpeg_ir::document::CadIr;
     use cadmpeg_ir::features::FinitePoint3;
-    use cadmpeg_ir::geometry::analytic::CylinderSurface;
+    use cadmpeg_ir::geometry::analytic::{CylinderSurface, PlaneSurface};
     use cadmpeg_ir::geometry::nurbs::{NurbsPoleGrid, NurbsSurfaceAxis, WeightedPole3};
     use cadmpeg_ir::ids::{BodyId, FaceId, RegionId, ShellId, SurfaceId};
     use cadmpeg_ir::math::{Point3, Vector3};
     use cadmpeg_ir::scalar::NonZeroReal;
-    use cadmpeg_ir::topology::{Body, Face, FaceLoops, Region, Shell};
+    use cadmpeg_ir::topology::{Body, Face, FaceLoops, ParameterInterval, Region, Shell};
 
     /// Rhino stores a cylinder lateral face as a NURBS or analytic carrier, never as a plane.
     /// The reader must refuse it before any face or edge is built.
@@ -758,5 +1455,156 @@ mod tests {
         let reason =
             planar_input(&model, &model.bodies[0]).expect_err("a bowed face is not flattenable");
         assert!(reason.contains("平面でない面"), "{reason}");
+    }
+
+    /// The first curved edge carrier (a Rhino circle is a degree-2 rational NURBS).
+    fn first_curved_bounded_edge(model: &Model) -> Option<(usize, cadmpeg_ir::ids::CurveId)> {
+        model.edges.iter().enumerate().find_map(|(index, edge)| {
+            let EdgeCarrier::Bounded(id, _) = &edge.carrier else {
+                return None;
+            };
+            let curve = model.curves.iter().find(|curve| curve.id == *id)?;
+            match curve.geometry.solved()? {
+                SolvedCurveGeometry::Nurbs(nurbs) if nurbs.degree() == 2 => {
+                    Some((index, id.clone()))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// A proper subrange of a curved NURBS carrier has no exact portable curve record, so the
+    /// body is refused with a Japanese reason; the full curve is never substituted.
+    #[test]
+    fn a_bounded_curved_nurbs_edge_range_is_refused_not_widened() {
+        let bytes = include_bytes!("../../tests/fixtures/rhino/cylinder_r5_h20_a80.3dm");
+        let ir = decode_3dm_archive(bytes).expect("the Rhino cylinder decodes");
+        let mut model = ir.model;
+        let (index, id) =
+            first_curved_bounded_edge(&model).expect("the cylinder has a circular NURBS edge");
+        model.edges[index].carrier = EdgeCarrier::Bounded(
+            id,
+            ParameterInterval::new([0.25, 1.25]).expect("a finite increasing range"),
+        );
+
+        let reason = curved_brep(&model, &model.bodies[0])
+            .expect_err("a partial curved edge has no exact representation");
+        assert!(reason.contains("一部分"), "{reason}");
+        assert!(reason.contains("曲線全体で代用しません"), "{reason}");
+    }
+
+    /// A proper subrange of a straight degree-1 NURBS is exact only when its evaluated endpoints
+    /// are the edge's own vertices. A range that disagrees with the vertices is refused.
+    #[test]
+    fn a_bounded_line_range_that_disagrees_with_its_vertices_is_refused() {
+        let bytes = include_bytes!("../../tests/fixtures/rhino/cylinder_r5_h20_a80.3dm");
+        let ir = decode_3dm_archive(bytes).expect("the Rhino cylinder decodes");
+        let mut model = ir.model;
+        let (index, id) = model
+            .edges
+            .iter()
+            .enumerate()
+            .find_map(|(index, edge)| {
+                let EdgeCarrier::Bounded(id, _) = &edge.carrier else {
+                    return None;
+                };
+                let curve = model.curves.iter().find(|curve| curve.id == *id)?;
+                match curve.geometry.solved()? {
+                    SolvedCurveGeometry::Nurbs(nurbs)
+                        if nurbs.degree() == 1 && nurbs.pole_count() == 2 =>
+                    {
+                        Some((index, id.clone()))
+                    }
+                    _ => None,
+                }
+            })
+            .expect("the cylinder has a straight seam");
+        model.edges[index].carrier = EdgeCarrier::Bounded(
+            id,
+            ParameterInterval::new([2.0, 6.0]).expect("a finite increasing range"),
+        );
+
+        let reason = curved_brep(&model, &model.bodies[0])
+            .expect_err("a range that leaves its vertices is not the same edge");
+        assert!(reason.contains("頂点と一致しない"), "{reason}");
+        assert!(reason.contains("曲線全体で代用しません"), "{reason}");
+    }
+
+    /// Rhino's cylinder lateral face keeps the codec's exact rational revolution NURBS:
+    /// 12 u knots, 9 u poles and the half-angle weights `1, cos(π/4), 1, ...`.
+    #[test]
+    fn a_rhino_cylinder_keeps_the_exact_revolution_nurbs() {
+        let bytes = include_bytes!("../../tests/fixtures/rhino/cylinder_r5_h20_a80.3dm");
+        let ir = decode_3dm_archive(bytes).expect("the Rhino cylinder decodes");
+        let brep = curved_brep(&ir.model, &ir.model.bodies[0]).expect("the cylinder maps");
+        let lateral = brep.shells[0]
+            .faces
+            .iter()
+            .find_map(|face| match &face.surface {
+                PortableSurface::RationalSpline {
+                    u_knots,
+                    v_knots,
+                    homogeneous,
+                } => Some((u_knots, v_knots, homogeneous)),
+                _ => None,
+            })
+            .expect("the lateral face is a rational NURBS surface");
+        let (u_knots, v_knots, homogeneous) = lateral;
+        assert_eq!(u_knots.len(), 12, "a full turn is four quarter spans");
+        assert_eq!(homogeneous.len(), 9, "degree 2 with four spans");
+        assert_eq!(v_knots.len(), 4, "the profile is a degree-1 segment");
+        assert!(homogeneous.iter().all(|row| row.len() == 2));
+        let half_angle = std::f64::consts::FRAC_1_SQRT_2;
+        assert_eq!(homogeneous[0][0][3], 1.0);
+        assert!((homogeneous[1][0][3] - half_angle).abs() < 1e-15);
+        assert_eq!(homogeneous[2][0][3], 1.0);
+    }
+
+    /// A plane carrier becomes the three exact points `PlaneThrough` keeps: the origin, one step
+    /// along the reference axis, and one step along `normal × reference`.
+    #[test]
+    fn a_plane_carrier_maps_to_plane_through_points() {
+        let plane = PlaneSurface::try_new(
+            Point3::new(1.0, 2.0, 3.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .expect("an orthonormal plane frame");
+        let geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane));
+        let (surface, reversed) = portable_surface(&geometry).expect("the plane maps");
+        assert!(!reversed);
+        let PortableSurface::PlaneThrough {
+            origin,
+            u_point,
+            v_point,
+        } = surface
+        else {
+            panic!("a plane must map to PlaneThrough");
+        };
+        assert_eq!(origin, [1.0, 2.0, 3.0]);
+        assert_eq!(u_point, [2.0, 2.0, 3.0], "the reference axis is +x");
+        assert_eq!(v_point, [1.0, 3.0, 3.0], "normal × reference is +y");
+    }
+
+    /// A closed sphere face (one seam used twice) is split at the opposite meridian into two
+    /// exact faces so the kernel can mesh it; the surface itself is unchanged.
+    #[test]
+    fn a_closed_sphere_face_is_split_into_two_exact_faces() {
+        let bytes = include_bytes!("../../tests/fixtures/rhino/sphere_r5_a80.3dm");
+        let ir = decode_3dm_archive(bytes).expect("the Rhino sphere decodes");
+        let brep = curved_brep(&ir.model, &ir.model.bodies[0]).expect("the sphere maps");
+        assert_eq!(brep.shells.len(), 1);
+        assert_eq!(brep.shells[0].faces.len(), 2);
+        assert_eq!(brep.shells[0].edges.len(), 2);
+        assert_eq!(brep.shells[0].vertices.len(), 2);
+        assert!(
+            brep.shells[0]
+                .faces
+                .iter()
+                .all(|face| matches!(face.surface, PortableSurface::RationalSpline { .. })),
+            "both halves keep the same exact rational NURBS surface"
+        );
+        brep.validate()
+            .expect("the split is a valid portable record");
     }
 }
