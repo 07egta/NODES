@@ -1,0 +1,49 @@
+cadmpeg-codec-rhino 0.6.12
+License: Apache-2.0
+
+Upstream repository: https://github.com/cadmpeg/cadmpeg
+Published package source: crates.io registry package cadmpeg-codec-rhino 0.6.12
+Registry package checksum (Cargo.lock before the temporary path patch):
+  dc9f134b98b6cb4aa9b32237596d4db9ad657c1b81c05265841447b4d164ba83
+Published package VCS commit (from .cargo_vcs_info.json):
+  9d7592c64b11bd8dcdac7794087f050506619b75
+Path in VCS: crates/cadmpeg-codec-rhino
+Published Cargo.toml SHA-256:
+  5773a14b348620078dffc904534ad2144051c89d7f9803266958665323cb31e2
+
+The published crate does not contain an upstream LICENSE file. The license text
+in this directory is the official upstream LICENSE at the published package's
+VCS commit, not a reconstruction:
+  URL: https://raw.githubusercontent.com/cadmpeg/cadmpeg/9d7592c64b11bd8dcdac7794087f050506619b75/LICENSE
+  Git blob: 581cf5ee9346df3f54aad81657f6f723cbaaac41
+  Local file: LICENSE
+  Local SHA-256: db7332814a00615b025608278dc1cc53148209baaa4d71073e5f67cac82f979e
+
+NODES temporarily vendors this package through [patch.crates-io]. The patch
+changes exactly these files from the published 0.6.12 source (canonical LF
+content hashes, including the Apache-2.0 section 4(b) modification notices):
+
+  src/container.rs             97e4cf99236b1c9a70614d1c0e5747ac404abe8ca59eb346400c6c28d3b379c0
+  src/writer.rs                d781b7e5fc77d622b49dd70e300d48ced4de2d8b7de27ce83666c00de2848083
+  src/writer/model.rs          4a47936c40d7cb49739790a827fd2e913c551a5fba2d04d9f03f1d72b5486135
+  src/writer/tests/planar.rs   a67c90513ffd4f0bdda43b07c09043f499aa7dba77c52d11527d164709875f8f
+
+The published .crate contains 110 files. The vendor tree contains the same 110
+files: 106 are byte-identical, the four files above are modified, and there are
+no extra files. The nested Cargo.lock is retained
+(SHA-256 d26fb8b637d8b9c23b39deaf4e4f0c1ba3891bcbdd02a316b4e70b02e304c935).
+`.cargo-ok` is a registry cache marker, not a file in the .crate, so it is not
+included.
+
+The combined change is the already verified union of:
+  archive-90 empty V9 table registration, gated to archive 90 exactly
+  (src/container.rs), and
+  native trim ISO serialization with per-axis boundary neighborhoods and
+  active-domain adjacent-span tolerance for NURBS carriers
+  (src/writer.rs, src/writer/model.rs, src/writer/tests/planar.rs).
+
+Because the package is path-vendored, Cargo.lock no longer carries a registry
+source or checksum for cadmpeg-codec-rhino. scripts/audit_dependencies.py
+attributes checked-in license text by registry checksum, so it cannot attribute
+this file to the path package. That limitation is recorded in
+docs/development/RHINO9_CODEC_VENDOR.md; the audit script is not changed.

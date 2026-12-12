@@ -27,6 +27,7 @@ pub(super) struct Part {
     pub body: Body,
     /// The shells are closed.
     pub closed: bool,
+    pub intentional_open: bool,
     /// Faces the file had.
     pub file_faces: usize,
     /// The file face of each kernel face.
@@ -72,12 +73,30 @@ fn prepare(ex: &Exchange, job: &Job) -> Prepared {
                 .map_err(|e| Failure { read: true, msg: e.to_string().trim_start_matches("the operation failed: ").to_string() })?;
             // Orient once where the file defines the solid; each placement then takes its
             // orientation from the matrix instead of meshing the whole part again.
-            let body = guard("STEP body preparation", || Body::new(out.solid)).map_err(|e| Failure { read: false, msg: e.to_string() })?;
+            let body = guard("STEP body preparation", || {
+                if out.intentional_open {
+                    // Open sheets have no enclosed signed volume: the imported
+                    // orientation, already applied to their faces, is authoritative.
+                    Body::new_placed(out.solid, false, None, false)
+                } else {
+                    Body::new(out.solid)
+                }
+            })
+            .map_err(|e| Failure { read: false, msg: e.to_string() })?;
             // The file's tolerance is set on the part itself, before anything meshes it: the
             // unmeshed-face count below is the import's own warning and must judge the body by
             // the file's uncertainty too, and every placement of the part carries the figure on.
             let body = body.with_boundary_tol(Some(job.tol));
-            (Arc::new(Part { body, closed: out.closed, file_faces: out.file_faces, face_origin: out.face_origin }), Some(out.failed))
+            (
+                Arc::new(Part {
+                    body,
+                    closed: out.closed,
+                    intentional_open: out.intentional_open,
+                    file_faces: out.file_faces,
+                    face_origin: out.face_origin,
+                }),
+                Some(out.failed),
+            )
         }
     };
     guard("STEP body preparation", || {

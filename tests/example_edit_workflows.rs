@@ -71,6 +71,7 @@ example_cases! {
     (offset_preview, "curves/14-offset-preview.morph", 1, "distance", 5.0, 1, Curve, false),
     (line_intersection, "curves/15-line-intersection.morph", 2, "x", -10.0, 6, Point, false),
     (trimmed_loft, "curves/16-trim-loft.morph", 1, "end", 72.0, 4, Mesh, false),
+    (analytic_ring_offset, "curves/17-analytic-ring-offset.morph", 0, "radius", 30.0, 2, Curve, false),
     (twisted_tower, "generative/01-twisted-tower.morph", 1, "height", 180.0, 4, Mesh, false),
     (voronoi_lamp, "generative/02-voronoi-lamp.morph", 2, "radius", 32.0, 3, Curve, false),
     (wave_facade, "generative/03-wave-facade.morph", 2, "amplitude", 12.0, 4, Mesh, true),
@@ -118,6 +119,7 @@ example_cases! {
     (implicit_lattice, "implicit/lattice.morph", 0, "strut_radius", 5.0, 1, Mesh, false),
     (implicit_metaballs, "implicit/metaballs.morph", 0, "radius", 15.0, 1, Mesh, false),
     (implicit_perlin, "implicit/perlin.morph", 0, "amplitude", 7.0, 1, Mesh, false),
+    (implicit_rounded_box_intersection, "implicit/rounded-box-intersection.morph", 0, "round_intersection", 0.0, 1, Mesh, false),
     (implicit_schwarz_d, "implicit/schwarz-d.morph", 0, "band", 0.55, 1, Mesh, false),
     (implicit_schwarz_p, "implicit/schwarz-p.morph", 0, "band", 0.5, 1, Mesh, false),
     (implicit_smooth_difference, "implicit/smooth-difference.morph", 0, "smoothness", 4.0, 1, Mesh, false),
@@ -139,6 +141,9 @@ example_cases! {
     (reality_accessory, "reality/14-accessory.morph", 0, "major", 12.0, 2, Mesh, true),
     (reality_mathematical_knot, "reality/15-mathematical-knot.morph", 0, "minor", 10.0, 2, Mesh, true),
     (omega_expansion11_brep_edit, "omega-expansion11-brep-edit.morph", 0, "width", 50.0, 2, Point, false),
+    (loom_vase, "loom-vase.morph", 0, "value", 2.0, 6, Mesh, false),
+    (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
+    (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
