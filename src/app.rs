@@ -35,6 +35,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod about;
 mod cad_command_ui;
 mod cold_open;
 mod node_name_edit;
@@ -405,6 +406,7 @@ pub struct NodesApp {
     part_target: Option<u64>,
     /// Offline node dictionary (F1 / ?).
     help_window: HelpWindow,
+    about_open: bool,
     /// 値を見る window for the selected node.
     values_open: bool,
     /// File import node waiting for the picker.
@@ -592,6 +594,7 @@ impl NodesApp {
             replaced_document_this_frame: false,
             part_target: None,
             help_window: HelpWindow::default(),
+            about_open: false,
             values_open: false,
             import_target: None,
             wire_source: None,
@@ -2421,6 +2424,10 @@ impl NodesApp {
                                 ui.close();
                             }
                             ui.separator();
+                            if ui.button("NODES について").clicked() {
+                                self.about_open = true;
+                                ui.close();
+                            }
                             release_info::show(ui);
                         });
                         ui.separator();
@@ -4943,6 +4950,12 @@ impl eframe::App for NodesApp {
         }
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
+        match about::show(ctx, &mut self.about_open) {
+            Some(about::Action::Examples) => self.template_open = true,
+            Some(about::Action::Dictionary) => self.help_window.open_index(),
+            Some(about::Action::GettingStarted) => self.help_open = true,
+            None => {}
+        }
         self.help_dialog(ctx);
         crate::operation_manual::show(ctx, &mut self.manual_open);
         if let Some(kind) = self.help_window.show(ctx) {
@@ -7726,6 +7739,88 @@ mod tests {
     }
 
     #[test]
+    fn viewport_display_controls_preserve_canvas_snap_and_project() {
+        fn find_label(shape: &egui::Shape, caption: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == caption => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_label(s, caption)),
+                _ => None,
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-grid-fixture.png")));
+        let project = serde_json::to_vec(&app.project).unwrap();
+        let selection = app.canvas.selected.clone();
+        let revision = app.revision;
+        let dirty = app.dirty;
+        let undo = app.history.can_undo();
+        let frame = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.viewport.controls(ui));
+                },
+            )
+        };
+        let click = |app: &mut NodesApp, caption| {
+            let _ = frame(app, vec![]);
+            let output = frame(app, vec![]);
+            let point = output
+                .shapes
+                .iter()
+                .find_map(|s| find_label(&s.shape, caption))
+                .expect("viewport control must be visible");
+            let _ = frame(app, vec![egui::Event::PointerMoved(point)]);
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        for snap in [false, true] {
+            app.canvas.snap = snap;
+            app.canvas.hide_grid = !snap;
+            assert!(app.viewport.show_grid);
+            app.execute_command(CommandAction::ToggleViewportGrid, &ctx);
+            assert!(!app.viewport.show_grid);
+            assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "グリッド");
+            assert!(app.viewport.show_grid);
+            assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "床XY軸");
+            assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "床XY軸");
+            click(&mut app, "XYZ方向軸");
+            click(&mut app, "XYZ方向軸");
+            assert_eq!(app.canvas.snap, snap);
+            assert_eq!(app.canvas.hide_grid, !snap);
+            assert_eq!(app.canvas.selected, selection);
+            assert_eq!(app.revision, revision);
+            assert_eq!(app.dirty, dirty);
+            assert_eq!(app.history.can_undo(), undo);
+            assert_eq!(serde_json::to_vec(&app.project).unwrap(), project);
+        }
+    }
+
+    #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
         let saved = (true, true);
         assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
@@ -8220,6 +8315,113 @@ mod tests {
             tracker.finish(&project, false, false, &mut history),
             (true, true)
         );
+    }
+
+    #[test]
+    fn group_membership_edits_undo_redo_without_recalculating() {
+        use annotations::MembershipEdit::{Add, Remove};
+
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Add, [240., 0.]).unwrap();
+        let c = graph.add(NodeKind::Number, [0., 200.]).unwrap();
+        graph.connect(a, b, "a").unwrap();
+        annotations::add_group(&mut graph, &[a], "同名").unwrap();
+        annotations::add_group(&mut graph, &[a, b], "同名").unwrap();
+        graph.groups.push(annotations::Group {
+            name: "旧空グループ".into(),
+            color: annotations::GROUP_COLORS[5],
+            nodes: vec![],
+        });
+        let mut project = Project::new("group edit fixture", graph);
+        let mut states = vec![project.clone()];
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+
+        tracker.begin(&project, false);
+        project.graph.groups[0].name = "別の名前".into();
+        project.graph.groups[0].color = annotations::GROUP_COLORS[3];
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        states.push(project.clone());
+
+        tracker.begin(&project, false);
+        assert!(annotations::edit_group_members(
+            &mut project.graph,
+            0,
+            &BTreeSet::from([b]),
+            Add,
+        ));
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        states.push(project.clone());
+
+        tracker.begin(&project, false);
+        assert!(!annotations::edit_group_members(
+            &mut project.graph,
+            0,
+            &BTreeSet::from([b]),
+            Add,
+        ));
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (false, false)
+        );
+
+        tracker.begin(&project, false);
+        assert!(annotations::edit_group_members(
+            &mut project.graph,
+            0,
+            &BTreeSet::from([a, b]),
+            Remove,
+        ));
+        assert_eq!(project.graph.groups, states[0].graph.groups[1..]);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        states.push(project.clone());
+
+        tracker.begin(&project, false);
+        assert!(annotations::edit_group_members(
+            &mut project.graph,
+            1,
+            &BTreeSet::from([c]),
+            Add,
+        ));
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        states.push(project.clone());
+
+        for state in &states {
+            assert_eq!(state.graph.nodes, states[0].graph.nodes);
+            assert_eq!(state.graph.next_id, states[0].graph.next_id);
+            state.validate().unwrap();
+        }
+        for expected in states[..states.len() - 1].iter().rev() {
+            assert!(history.undo(&mut project));
+            assert_eq!(&project, expected);
+            assert_eq!(
+                tracker.finish(&project, false, true, &mut history),
+                (false, false)
+            );
+        }
+        assert!(!history.can_undo(), "no-op must not create a checkpoint");
+        for expected in &states[1..] {
+            assert!(history.redo(&mut project));
+            assert_eq!(&project, expected);
+            assert_eq!(
+                tracker.finish(&project, false, true, &mut history),
+                (false, false)
+            );
+        }
+        assert!(!history.redo(&mut project));
     }
 
     #[test]

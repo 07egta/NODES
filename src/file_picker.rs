@@ -1411,6 +1411,68 @@ mod directory_listing_tests {
     }
 
     #[test]
+    fn project_save_as_path_and_overwrite_fixture() {
+        let directory = temp_directory("project-save-as");
+        let existing = directory.0.join("既存作品.morph");
+        fs::write(&existing, b"do not change before confirmation").unwrap();
+
+        for (name, expected) in [
+            ("新規作品", "新規作品.morph"),
+            ("mixed.MORPH", "mixed.MORPH"),
+            ("my work 2026", "my work 2026.morph"),
+        ] {
+            let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
+            assert!(
+                matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join(expected))
+            );
+            assert!(picker.overwrite.is_none());
+        }
+
+        for name in ["既存作品", "既存作品.morph"] {
+            let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
+            assert!(picker.choose().is_none());
+            assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
+            assert_eq!(
+                fs::read(&existing).unwrap(),
+                b"do not change before confirmation"
+            );
+        }
+
+        for name in ["other.stl", "trailing.morph.bak", "invalid.txt"] {
+            let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
+            assert!(picker.choose().is_none());
+            assert!(picker.error.is_some());
+            assert!(picker.overwrite.is_none());
+        }
+
+        for name in ["", "  ", "bad\\0name"] {
+            let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
+            assert!(picker.choose().is_none());
+            assert!(picker.overwrite.is_none());
+        }
+    }
+
+    #[test]
+    fn save_as_overwrite_escape_retains_existing_bytes() {
+        let directory = temp_directory("save-as-cancel");
+        let existing = directory.0.join("作品.morph");
+        fs::write(&existing, b"unchanged").unwrap();
+        let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), "作品".into());
+        assert!(picker.choose().is_none());
+        assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
+        let ctx = egui::Context::default();
+        assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
+        let cancelled = keyboard_picker_frame(
+            &ctx,
+            &mut picker,
+            egui::Modifiers::NONE,
+            vec![picker_key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(matches!(cancelled, Some(PickerEvent::Cancelled)));
+        assert_eq!(fs::read(existing).unwrap(), b"unchanged");
+    }
+
+    #[test]
     fn explicit_wrong_extension_never_redirects_save_to_another_file() {
         let id = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

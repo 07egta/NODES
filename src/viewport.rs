@@ -427,6 +427,10 @@ impl NamedViews {
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
+    /// Visibility of the colored floor axes when the world grid is visible.
+    show_floor_axes: bool,
+    /// Session-only visibility of the screen-space XYZ orientation indicator.
+    show_orientation_axes: bool,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
     pub orthographic: bool,
@@ -486,6 +490,8 @@ impl Default for Viewport {
         Self {
             wireframe: false,
             show_grid: true,
+            show_floor_axes: true,
+            show_orientation_axes: true,
             auto_rotate: false,
             orthographic: true,
             printer: Printer::Off,
@@ -1417,7 +1423,9 @@ impl Viewport {
             FontId::proportional(10.0),
             muted,
         );
-        self.paint_axes(&painter, rect, camera, dark);
+        if self.show_orientation_axes {
+            self.paint_axes(&painter, rect, camera, dark);
+        }
 
         // Probe the current projection once, not the previous scene on every
         // moving frame. show_previous has no live items and is never labeled.
@@ -1642,6 +1650,20 @@ impl Viewport {
             });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
+            ui.checkbox(&mut self.show_grid, "グリッド")
+                .on_hover_text(format!(
+                    "床の格子を表示します。通常はズームに応じた自動間隔、造形台は固定{} mm。キャンバスの格子吸着とは別の設定です。",
+                    BED_GRID_MM
+                ));
+            ui.add_enabled(
+                self.printer == Printer::Off,
+                egui::Checkbox::new(&mut self.show_floor_axes, "床XY軸"),
+            )
+            .on_hover_text("通常グリッドの色付きXY軸だけを切り替えます。格子を非表示にすると軸も隠れます。");
+            ui.checkbox(&mut self.show_orientation_axes, "XYZ方向軸")
+                .on_hover_text("画面右下の方向表示だけを切り替えます。床の格子や形状には影響しません。");
+            ui.checkbox(&mut self.orthographic, "正投影")
+                .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.show_grid, "グリッド");
             let mut orthographic = self.orthographic;
             if ui
@@ -2190,6 +2212,9 @@ impl Viewport {
         }
         self.wireframe.hash(&mut h);
         self.show_grid.hash(&mut h);
+        if self.show_grid && self.printer == Printer::Off {
+            self.show_floor_axes.hash(&mut h);
+        }
         dark.hash(&mut h);
         self.orthographic.hash(&mut h);
         self.printer.hash(&mut h);
@@ -2213,7 +2238,14 @@ impl Viewport {
         );
         match bed {
             Some(plan) => paint_bed(&mut under, &mut over, camera, plan, self.show_grid, dark),
-            None if self.show_grid => paint_grid(&mut under, camera, self.span, ground, dark),
+            None if self.show_grid => paint_grid(
+                &mut under,
+                camera,
+                self.span,
+                ground,
+                dark,
+                self.show_floor_axes,
+            ),
             None => {}
         }
         if let Some(bounds) = self.scene.bounds {
@@ -2910,7 +2942,14 @@ fn skip_tiny(lod: bool, index: usize, width: f32, height: f32) -> bool {
     lod && width < 1.0 && height < 1.0 && index & (LOD_KEEP_EVERY - 1) != 0
 }
 
-fn paint_grid(shapes: &mut Vec<Shape>, camera: Camera, span: f64, z: f64, dark: bool) {
+fn paint_grid(
+    shapes: &mut Vec<Shape>,
+    camera: Camera,
+    span: f64,
+    z: f64,
+    dark: bool,
+    show_axes: bool,
+) {
     let desired = (span / 13.0).max(1.0e-9);
     let power = 10.0_f64.powf(desired.log10().floor());
     let fraction = desired / power;
@@ -2948,6 +2987,9 @@ fn paint_grid(shapes: &mut Vec<Shape>, camera: Camera, span: f64, z: f64, dark: 
             ],
             Stroke::new(width, color),
         ));
+    }
+    if !show_axes {
+        return;
     }
     let axis_alpha = if dark { 66 } else { 83 };
     shapes.push(Shape::line_segment(
@@ -4412,6 +4454,138 @@ mod rendering_tests {
         assert_eq!(f.volume_lines(), 0);
         f.click("グリッド");
         assert!(f.floor_lines() > 4);
+    }
+
+    #[test]
+    fn viewport_grid_and_orientation_controls_are_independent() {
+        fn axis_labels(shape: &Shape) -> usize {
+            match shape {
+                Shape::Text(text) if matches!(text.galley.text(), "X" | "Y" | "Z") => 1,
+                Shape::Vec(shapes) => shapes.iter().map(axis_labels).sum(),
+                _ => 0,
+            }
+        }
+
+        let mut f = BedGridFixture::new();
+        for printer in [Printer::Off, Printer::BambuA1] {
+            f.viewport.printer = printer;
+            f.frame(vec![]);
+            let initial = f.frame(vec![]);
+            let labels = |output: &egui::FullOutput| {
+                output
+                    .shapes
+                    .iter()
+                    .map(|s| axis_labels(&s.shape))
+                    .sum::<usize>()
+            };
+            assert_eq!(labels(&initial), 3);
+            let floor = f.floor_lines();
+            let volume = f.volume_lines();
+            let generation = f.viewport.generation;
+            let geometry = f.viewport.geometry_hash;
+            let selection = f.viewport.selection_hash;
+            let world = &f.viewport.scene.points[0];
+            let world_point = (world.p, world.node_id, world.selected);
+            let projection = f.viewport.projected.as_ref().unwrap();
+            let hash = projection.hash;
+            let screen_point = projection.points[0].p;
+            let camera = (
+                f.viewport.yaw,
+                f.viewport.pitch,
+                f.viewport.target,
+                f.viewport.span,
+            );
+            assert_eq!(f.viewport.pick(screen_point), Some(world_point.1));
+
+            f.click("XYZ方向軸");
+            assert!(!f.viewport.show_orientation_axes);
+            assert_eq!(labels(&f.frame(vec![])), 0);
+            assert_eq!(f.floor_lines(), floor);
+            assert_eq!(f.volume_lines(), volume);
+            assert_eq!(f.viewport.projected.as_ref().unwrap().hash, hash);
+
+            f.click("グリッド");
+            assert!(!f.viewport.show_grid);
+            assert_eq!(labels(&f.frame(vec![])), 0);
+            assert_eq!(f.floor_lines(), if printer == Printer::Off { 0 } else { 4 });
+            assert_eq!(f.volume_lines(), volume);
+
+            f.click("XYZ方向軸");
+            assert!(f.viewport.show_orientation_axes);
+            assert_eq!(labels(&f.frame(vec![])), 3);
+            assert!(!f.viewport.show_grid);
+            f.click("グリッド");
+            assert!(f.viewport.show_grid);
+            assert_eq!(f.floor_lines(), floor);
+            assert_eq!(f.volume_lines(), volume);
+            assert_eq!(f.viewport.generation, generation);
+            assert_eq!(f.viewport.geometry_hash, geometry);
+            assert_eq!(f.viewport.selection_hash, selection);
+            let world = &f.viewport.scene.points[0];
+            assert_eq!((world.p, world.node_id, world.selected), world_point);
+            assert_eq!(
+                (
+                    f.viewport.yaw,
+                    f.viewport.pitch,
+                    f.viewport.target,
+                    f.viewport.span,
+                ),
+                camera
+            );
+            assert_eq!(
+                f.viewport.projected.as_ref().unwrap().points[0].p,
+                screen_point
+            );
+            assert_eq!(f.viewport.pick(screen_point), Some(world_point.1));
+            assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
+        }
+    }
+
+    #[test]
+    fn floor_axes_toggle_preserves_ruling_and_printer_outline() {
+        let mut f = BedGridFixture::new();
+        f.frame(vec![]);
+        let floor = f.floor_lines();
+        let generation = f.viewport.generation;
+        let geometry = f.viewport.geometry_hash;
+        let selection = f.viewport.selection_hash;
+        let point = f.viewport.projected.as_ref().unwrap().points[0].p;
+        assert!(f.viewport.show_floor_axes);
+        assert!(floor > 2);
+
+        f.click("床XY軸");
+        assert!(!f.viewport.show_floor_axes);
+        assert_eq!(f.floor_lines(), floor - 2);
+        assert!(f.viewport.show_grid);
+        assert!(f.viewport.show_orientation_axes);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), 0);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), floor - 2);
+
+        f.viewport.printer = Printer::BambuA1;
+        f.frame(vec![]);
+        let bed = f.floor_lines();
+        let volume = f.volume_lines();
+        f.click("床XY軸");
+        assert!(
+            !f.viewport.show_floor_axes,
+            "printer has no world XY axis setting"
+        );
+        assert_eq!(f.floor_lines(), bed);
+        assert_eq!(f.volume_lines(), volume);
+
+        f.viewport.printer = Printer::Off;
+        f.frame(vec![]);
+        assert_eq!(f.floor_lines(), floor - 2);
+        f.click("床XY軸");
+        assert!(f.viewport.show_floor_axes);
+        assert_eq!(f.floor_lines(), floor);
+        assert_eq!(f.viewport.generation, generation);
+        assert_eq!(f.viewport.geometry_hash, geometry);
+        assert_eq!(f.viewport.selection_hash, selection);
+        assert_eq!(f.viewport.projected.as_ref().unwrap().points[0].p, point);
+        assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
     }
 
     #[test]
