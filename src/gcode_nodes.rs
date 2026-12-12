@@ -138,6 +138,14 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                     0.,
                     0.,
                     1.
+                ),
+                n(
+                    "density",
+                    "底の充填密度 (%)（0=充填しない）",
+                    100.,
+                    0.,
+                    100.,
+                    1.
                 )
             ]
         ),
@@ -545,7 +553,11 @@ fn apply(
                     .ok_or("底の充填は 0〜2 で指定してください。")?,
                 angle_deg: s(7)?.clamp(0., 180.),
                 alternate: index_of(inputs, 8)? == 1,
+                density: s(9)?,
             };
+            if !(0.0..=100.0).contains(&cfg.density) {
+                return Err("底の充填密度は 0〜100 % で指定してください。".into());
+            }
             job.paths = contour_paths(&job, cfg, cancel)?;
             job.notes.clear();
         }
@@ -947,6 +959,8 @@ struct ContourConfig {
     pattern: gcode::FillPattern,
     angle_deg: f64,
     alternate: bool,
+    /// Fill density in percent. Line spacing is the line width divided by it; 0 fills nothing.
+    density: f64,
 }
 
 fn point_in(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
@@ -1126,9 +1140,10 @@ fn contour_paths(
                 closed: true,
             });
         }
-        if layer < cfg.bottom {
+        if layer < cfg.bottom && cfg.density > 0.0 {
             let angle = gcode::fill_angle(cfg.angle_deg, cfg.alternate, layer);
-            for (a, b) in gcode::infill_pattern(&innermost, width, cfg.pattern, angle) {
+            let spacing = width * 100.0 / cfg.density;
+            for (a, b) in gcode::infill_pattern(&innermost, spacing, cfg.pattern, angle) {
                 points += 2;
                 paths.push(PathSeg {
                     pts: vec![[a[0], a[1], z], [b[0], b[1], z]],
@@ -1369,6 +1384,43 @@ mod tests {
     }
 
     #[test]
+    fn infill_density_sets_the_line_spacing_and_zero_fills_nothing() {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let job = GcodeJob::new(printer);
+        let mesh = cube_mesh(20.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let mut j = job.clone();
+        j.slices = slices;
+        j.profile.layer_h = 1.0;
+        let base = ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 1,
+            spacing: 1.0,
+            inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            density: 100.,
+        };
+        let infill_count = |density: f64| {
+            let cfg = ContourConfig { density, ..base };
+            contour_paths(&j, cfg, &never)
+                .unwrap()
+                .iter()
+                .filter(|p| p.kind == PathKind::Infill)
+                .count()
+        };
+        let full = infill_count(100.);
+        let fifth = infill_count(20.);
+        assert!(full > 0);
+        // Spacing is width / density, so 20 % gives about five times as many spaces.
+        assert!(fifth * 4 <= full && full <= fifth * 6, "{full} vs {fifth}");
+        assert_eq!(infill_count(0.), 0);
+    }
+
+    #[test]
     fn slice_contour_of_a_cube_gives_walls_and_a_filled_bottom() {
         let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
         let job = GcodeJob::new(printer);
@@ -1391,6 +1443,7 @@ mod tests {
             pattern: gcode::FillPattern::Zigzag,
             angle_deg: 0.,
             alternate: false,
+            density: 100.,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         let outer = paths.iter().filter(|p| p.kind == PathKind::Outer).count();
