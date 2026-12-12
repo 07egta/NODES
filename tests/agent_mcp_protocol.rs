@@ -532,6 +532,53 @@ fn unterminated_frame_is_rejected_on_eof() {
 }
 
 #[test]
+fn mixed_envelopes_and_id_bearing_notifications_cannot_select_or_unlock_era() {
+    let mut server = Server::start(false);
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    server.send(json!({
+        "jsonrpc":"2.0","id":"mixed","method":"ping",
+        "params":{"_meta":meta},"result":null
+    }));
+    let rejected = server.receive();
+    assert_eq!(rejected["id"], "mixed");
+    assert_eq!(rejected["error"]["code"], -32600);
+    for method in ["notifications/initialized", "notifications/cancelled"] {
+        server.send(json!({
+            "jsonrpc":"2.0","id":method,"method":method,
+            "params":{"_meta":meta,"requestId":"mixed"}
+        }));
+        let rejected = server.receive();
+        assert_eq!(rejected["id"], method);
+        assert_eq!(rejected["error"]["code"], -32600);
+    }
+    // Neither invalid frame should have pinned the connection to modern.
+    server.send(json!({
+        "jsonrpc":"2.0","id":"init","method":"initialize",
+        "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                  "clientInfo":{"name":"fixture","version":"1"}}
+    }));
+    assert_eq!(server.receive()["result"]["protocolVersion"], "2025-11-25");
+
+    server.send(json!({
+        "jsonrpc":"2.0","method":"notifications/initialized","result":{}
+    }));
+    server.send(json!({"jsonrpc":"2.0","id":"blocked","method":"tools/list"}));
+    let blocked = server.receive();
+    assert_eq!(blocked["id"], "blocked");
+    assert_eq!(blocked["error"]["code"], -32602);
+
+    server.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    server.send(json!({"jsonrpc":"2.0","id":"ready","method":"tools/list"}));
+    let ready = server.receive();
+    assert_eq!(ready["id"], "ready");
+    assert!(ready["result"]["tools"].is_array());
+    assert!(ready["result"].get("resultType").is_none());
+}
+
+#[test]
 fn discovery_probe_allows_legacy_fallback() {
     let mut server = Server::start(false);
     let discovery = server.request("server/discover", json!({}));

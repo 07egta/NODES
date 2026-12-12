@@ -829,6 +829,15 @@ fn valid_id(id: &Value) -> bool {
     id.is_i64() || id.is_u64() || id.as_str().is_some_and(|text| text.len() <= 128)
 }
 
+// A frame cannot simultaneously be a request/notification and a response.
+fn request_envelope_valid(message: &Value) -> bool {
+    message.is_object()
+        && message["jsonrpc"] == "2.0"
+        && message["method"].is_string()
+        && message.get("result").is_none()
+        && message.get("error").is_none()
+}
+
 // Cancellation is a notification, not an RPC. Ignore malformed notifications
 // instead of allowing an invalid request to change the active job's state.
 fn notification_params_valid(message: &Value) -> bool {
@@ -838,7 +847,7 @@ fn notification_params_valid(message: &Value) -> bool {
 }
 
 fn cancellation_id(message: &Value) -> Option<&Value> {
-    if message["jsonrpc"] != "2.0"
+    if !request_envelope_valid(message)
         || message["method"] != "notifications/cancelled"
         || message.get("id").is_some()
         || !notification_params_valid(message)
@@ -858,10 +867,18 @@ fn client_info_valid(info: &Value) -> bool {
 
 fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Value {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
-    if message["jsonrpc"] != "2.0" || !valid_id(&id) || !message["method"].is_string() {
+    if !request_envelope_valid(message) || !valid_id(&id) {
         return rpc_error(Value::Null, -32600, "Invalid Request");
     }
     let method = message["method"].as_str().unwrap_or_default();
+    // These methods are notifications only. An ID-bearing variant must not
+    // change the wire era, initialize a session, or cancel another request.
+    if matches!(
+        method,
+        "notifications/initialized" | "notifications/cancelled"
+    ) {
+        return rpc_error(id, -32600, "Notification must not have an ID");
+    }
     let params = &message["params"];
     if message.get("params").is_some() && !params.is_object() {
         return rpc_error(id, -32602, "params must be an object");
@@ -1105,7 +1122,7 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: &mpsc::SyncSender<Job>)
         let mut slot = active
             .lock()
             .map_err(|_| io::Error::other("active request poisoned"))?;
-        if message["jsonrpc"] != "2.0" || !message["method"].is_string() {
+        if !request_envelope_valid(&message) {
             // Invalid cancellation/initialized notifications have no reply.
             if message.get("id").is_none()
                 && matches!(
@@ -1314,6 +1331,8 @@ mod tests {
             json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active","_meta":[]}}),
             json!({"jsonrpc":"2.0","id":5,"method":"notifications/cancelled","params":{"requestId":"active"}}),
             json!({"jsonrpc":"1.0","method":"notifications/cancelled","params":{"requestId":"active"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active"},"result":null}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active"},"error":{}}),
         ] {
             assert!(cancellation_id(&invalid).is_none(), "{invalid}");
         }
