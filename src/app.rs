@@ -2646,7 +2646,7 @@ impl NodesApp {
                         }
                     }
                 });
-                let mut base = ordered_kinds();
+                let mut base = ordered_kinds().to_vec();
                 if self.library_filter == 1 {
                     base.retain(|k| self.favorites.contains(k));
                 }
@@ -4048,7 +4048,7 @@ impl NodesApp {
                 if wire_type.is_none() {
                     ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
                 }
-                let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
+                let matches = ui_polish::rank(ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
                 if down && !r.changed() {
                     self.palette_cursor = (self.palette_cursor + 1).min(last);
@@ -5732,10 +5732,29 @@ fn matches_search(kind: NodeKind, query: &str) -> bool {
     ui_polish::query_score(kind, query).is_some()
 }
 /// Node kinds in library order: by category, then by the order in `NodeKind::all`.
-fn ordered_kinds() -> Vec<NodeKind> {
-    let mut ordered: Vec<_> = NodeKind::library();
-    ordered.sort_by_key(|kind| category_rank(kind.spec().category));
-    ordered
+/// The built-in catalog never changes while the app runs, so it is sorted once
+/// on first use instead of on every frame the palette or library is open.
+fn ordered_kinds() -> &'static [NodeKind] {
+    static ORDERED: std::sync::OnceLock<Vec<NodeKind>> = std::sync::OnceLock::new();
+    ORDERED.get_or_init(|| {
+        let mut ordered: Vec<_> = NodeKind::library();
+        ordered.sort_by_key(|kind| category_rank(kind.spec().category));
+        ordered
+    })
+}
+#[cfg(test)]
+mod ordered_kinds_tests {
+    use super::*;
+
+    #[test]
+    fn library_order_is_sorted_once_and_unchanged() {
+        let mut expected = NodeKind::library();
+        expected.sort_by_key(|kind| category_rank(kind.spec().category));
+        let first = ordered_kinds();
+        assert_eq!(first, expected.as_slice());
+        // Later frames reuse the same sorted list instead of sorting again.
+        assert!(std::ptr::eq(first, ordered_kinds()));
+    }
 }
 /// Explicitly connecting a new node must never pick an arbitrary member of a selection.
 fn single_connection_source<'a>(graph: &'a Graph, selected: &BTreeSet<NodeId>) -> Option<&'a Node> {
