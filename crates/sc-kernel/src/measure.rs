@@ -121,6 +121,73 @@ fn add_compensated(sum: &mut f64, error: &mut f64, value: f64) {
     *sum = next;
 }
 
+/// Preserve both the large part and remainder across face and shell reductions.
+#[derive(Default)]
+struct MomentSum {
+    sum: f64,
+    error: f64,
+}
+
+impl MomentSum {
+    fn add(&mut self, value: f64) {
+        add_compensated(&mut self.sum, &mut self.error, value);
+    }
+
+    fn add_product(&mut self, a: f64, b: f64) {
+        let product = a * b;
+        self.add(product);
+        if product.is_finite() {
+            // Recover the rounding error before a later opposite shell cancels the product.
+            self.add(a.mul_add(b, -product));
+        }
+    }
+
+    fn total(&self) -> f64 {
+        self.sum + self.error
+    }
+}
+
+/// Reduce each shell in its own frame before translating its first moment.
+/// The returned moment is in world coordinates, scaled by six, not twenty-four.
+/// Never combine a small local moment with a large translation before compensation.
+/// In particular, the assembly AABB midpoint need not be near its volume centroid.
+fn closed_shell_moments(fine: &[FaceSums], medium: &[FaceSums], coarse: &[FaceSums], counts: &[usize], origins: &[Vec3]) -> (f64, f64, Vec3) {
+    let mut area = 0.0;
+    let mut volume = MomentSum::default();
+    let mut world: [MomentSum; 3] = Default::default();
+    let mut selected = fine.iter().zip(medium).zip(coarse).map(|((f, m), c)| pick_face(f, m, c));
+    let mut face = 0;
+    for &count in counts {
+        if count == 0 {
+            continue;
+        }
+        let origin = origins[face];
+        face += count;
+        let mut shell_volume = MomentSum::default();
+        let mut shell_moment: [MomentSum; 3] = Default::default();
+        for pick in selected.by_ref().take(count) {
+            area += pick.0;
+            shell_volume.add(pick.1);
+            for (sum, component) in shell_moment.iter_mut().zip([pick.2.x, pick.2.y, pick.2.z]) {
+                sum.add(component);
+            }
+        }
+        volume.add(shell_volume.sum);
+        volume.add(shell_volume.error);
+        for ((sum, local), coordinate) in world.iter_mut().zip(shell_moment).zip([origin.x, origin.y, origin.z]) {
+            // Keep signed cavities and the low parts of both local sums. Multiplying
+            // the rounded total instead would discard a remainder before cancellation.
+            sum.add_product(coordinate, shell_volume.sum);
+            sum.add_product(coordinate, shell_volume.error);
+            sum.add(local.sum * 0.25);
+            sum.add(local.error * 0.25);
+        }
+    }
+    debug_assert_eq!(face, origins.len());
+    debug_assert_eq!(selected.len(), 0);
+    (area, volume.total(), Vec3::new(world[0].total(), world[1].total(), world[2].total()))
+}
+
 /// Smallest radius of curvature along the mesh's edge polylines (straight edges ignored).
 fn min_edge_radius(m: &Mesh) -> Option<f64> {
     let mut best: Option<f64> = None;
@@ -331,6 +398,18 @@ fn mass_at_size(b: &Body, topology: bool, size: f64, require_closed: bool) -> Re
     let [sf, sm, sc] = checked_quadratures([&fine, &medium, &coarse], nf, o, &counts, &mut local_origins);
     if require_closed && local_origins.is_empty() {
         return Err(crate::KernelError::Failed("measure: incomplete local shell tessellation".into()));
+    }
+    if !local_origins.is_empty() {
+        let (area, v6, world_moment) = closed_shell_moments(&sf, &sm, &sc, &counts, &local_origins);
+        if v6.is_finite() && world_moment.is_finite() {
+            let centroid = if v6.abs() > 1e-12 { world_moment / v6 } else { fine.bounds().center() };
+            if centroid.is_finite() {
+                let volume = v6 / 6.0;
+                return Ok((MassMeasure { volume, area, centroid, bbox: coarse.bounds().union(&fine.bounds()) }, topo));
+            }
+        }
+        // Extremely large first moments can overflow. Retain the old shared-frame
+        // arithmetic as a fallback rather than introducing a new failure mode.
     }
     let (mut area, mut v6, mut mom) = (0.0, 0.0, Vec3::ZERO);
     let (mut volume_error, mut moment_error) = (0.0, Vec3::ZERO);
@@ -562,5 +641,154 @@ mod tests {
         assert_eq!(local.len(), 8);
         assert_ne!(fixed[0], f);
         assert!((fixed[0].iter().map(|face| face.1).sum::<f64>() - 2.0).abs() < 1e-12);
+    }
+
+    fn centred_cube(center: Vec3, side: f64, reverse: bool) -> Mesh {
+        let mut mesh = cube(Vec3::ZERO, 1, 0);
+        for point in &mut mesh.positions {
+            *point = (*point - Vec3::new(5.0, 5.0, 5.0)) * (side / 10.0) + center;
+        }
+        if reverse {
+            for triangle in &mut mesh.triangles {
+                triangle.swap(1, 2);
+            }
+        }
+        mesh
+    }
+
+    // Exercise the production face integration and shell reducer on exactly
+    // representable closed triangle geometry without relying on tessellator tolerances.
+    #[test]
+    fn unequal_distant_shell_centroid_keeps_the_small_world_remainder() {
+        let large = Vec3::new(0.123046875, 2.5, -2.5);
+        let side = 2_f64.powi(-8);
+        let tiny = Vec3::new(2_f64.powi(40) + side * 0.5, side * 0.5, side * 0.5);
+        let (large_v, tiny_v) = (37_f64.powi(3), side.powi(3));
+        let expected = (large * large_v + tiny * tiny_v) / (large_v + tiny_v);
+        for reverse in [false, true] {
+            for reorder in [false, true] {
+                let a = centred_cube(large, 37.0, reverse);
+                let b = centred_cube(tiny, side, reverse);
+                let mut mesh = if reorder { b.clone() } else { a.clone() };
+                mesh.append(if reorder { &a } else { &b }, 6);
+                let origins = shell_face_origins(&mesh, &[6, 6], 12).unwrap();
+                let sums = face_sums(&mesh, 12, mesh.bounds().center(), &origins);
+                assert!(closed_shell_meshes_usable(&[6, 6], sums.iter()));
+                let (area, v6, moment) = closed_shell_moments(&sums, &sums, &sums, &[6, 6], &origins);
+                let sign = if reverse { -1.0 } else { 1.0 };
+                assert!((area - 6.0 * (37.0 * 37.0 + side * side)).abs() < 1e-9);
+                assert!((v6 / 6.0 - sign * (large_v + tiny_v)).abs() < 1e-9);
+                assert!((moment / v6 - expected).len() < 1e-11, "{:?} vs {expected:?}", moment / v6);
+            }
+        }
+    }
+
+    #[test]
+    fn shell_reducer_preserves_signed_cavity_and_small_cancelling_moments() {
+        let far = 2_f64.powi(40);
+        let tiny_side = 2_f64.powi(-8);
+        let tiny_center = Vec3::new(0.125, 0.25, -0.5);
+        let tiny_v = tiny_side.powi(3);
+        for reverse in [false, true] {
+            let left = centred_cube(Vec3::new(-far, 0.0, 0.0), 1.0, reverse);
+            let right = centred_cube(Vec3::new(far, 0.0, 0.0), 1.0, reverse);
+            let mut mesh = left;
+            mesh.append(&right, 6);
+            mesh.append(&centred_cube(tiny_center, tiny_side, reverse), 12);
+            // A centred inner shell removes equal volumes from the two far boxes.
+            mesh.append(&centred_cube(Vec3::new(-far, 0.0, 0.0), 0.5, !reverse), 18);
+            mesh.append(&centred_cube(Vec3::new(far, 0.0, 0.0), 0.5, !reverse), 24);
+            let counts = [6; 5];
+            let origins = shell_face_origins(&mesh, &counts, 30).unwrap();
+            let sums = face_sums(&mesh, 30, mesh.bounds().center(), &origins);
+            assert!(closed_shell_meshes_usable(&counts, sums.iter()));
+            let (_, v6, moment) = closed_shell_moments(&sums, &sums, &sums, &counts, &origins);
+            let expected_v = 1.75 + tiny_v;
+            let sign = if reverse { -1.0 } else { 1.0 };
+            assert!((v6 / 6.0 - sign * expected_v).abs() < 1e-14);
+            let expected = tiny_center * (tiny_v / expected_v);
+            assert!((moment / v6 - expected).len() < 1e-15, "{:?} vs {expected:?}", moment / v6);
+        }
+    }
+
+    #[test]
+    fn separated_box_and_sphere_measure_against_analytic_reference() {
+        let box_center = Vec3::new(0.125, 2.0, -3.0);
+        let half = Vec3::new(4.0, 3.0, 2.0);
+        let block = crate::box_solid(box_center - half, box_center + half).unwrap();
+        let ball_center = Vec3::new(4096.0, 1.0, -1.0);
+        let ball = crate::sphere(ball_center, 1.0).unwrap();
+        let compound = crate::union_apart(&[block, ball]).unwrap().unwrap();
+        let result = measure_mass(&compound).unwrap();
+        let box_v = 8.0 * 6.0 * 4.0;
+        let ball_v = 4.0 * PI / 3.0;
+        let expected = (box_center * box_v + ball_center * ball_v) / (box_v + ball_v);
+        // Curved surfaces are still tessellated; allow the existing approximation.
+        assert!((result.volume - (box_v + ball_v)).abs() < 0.02, "{result:?}");
+        assert!((result.centroid - expected).len() < 0.5, "{result:?} vs {expected:?}");
+    }
+
+    #[test]
+    fn moment_sum_retains_product_rounding_and_signed_remainders() {
+        let mut sum = MomentSum::default();
+        sum.add_product(1e16, 1.0000000000000002);
+        sum.add_product(-1e16, 1.0);
+        assert_eq!(sum.total(), 1e16 * f64::EPSILON);
+
+        let mut volume = MomentSum::default();
+        volume.add(1e16);
+        volume.add(1.0);
+        volume.add(-1e16);
+        assert_eq!(volume.total(), 1.0);
+    }
+
+    #[test]
+    #[ignore = "informational reducer-only timing; run in release mode with --ignored --nocapture"]
+    fn distant_shell_reducer_timing() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let counts = [6000; 16];
+        let mut origins = Vec::new();
+        let mut faces = Vec::new();
+        for (shell, count) in counts.into_iter().enumerate() {
+            let origin = Vec3::new(shell as f64 * 1e9, shell as f64 * 1e8, -(shell as f64) * 2e7);
+            for i in 0..count {
+                origins.push(origin);
+                faces.push((1.0, (i % 17 + 1) as f64, Vec3::new((i % 9) as f64, 0.5, -0.5), Vec3::ZERO));
+            }
+        }
+        let o = Vec3::ZERO;
+        let legacy = || {
+            let mut volume = MomentSum::default();
+            let mut moment: [MomentSum; 3] = Default::default();
+            let mut area = 0.0;
+            for ((f, m), (c, &origin)) in faces.iter().zip(&faces).zip(faces.iter().zip(&origins)) {
+                let pick = pick_face(f, m, c);
+                let translated = pick.2 + (origin - o) * (4.0 * pick.1);
+                area += pick.0;
+                volume.add(pick.1);
+                for (sum, component) in moment.iter_mut().zip([translated.x, translated.y, translated.z]) {
+                    sum.add(component);
+                }
+            }
+            (area, volume.total(), Vec3::new(moment[0].total(), moment[1].total(), moment[2].total()) * 0.25)
+        };
+        let new = || closed_shell_moments(&faces, &faces, &faces, &counts, &origins);
+        let (old, new_value) = (legacy(), new());
+        assert_eq!(old.0, new_value.0);
+        assert_eq!(old.1, new_value.1);
+        for trial in 0..5 {
+            let start = Instant::now();
+            for _ in 0..200 {
+                black_box(legacy());
+            }
+            let old_time = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..200 {
+                black_box(new());
+            }
+            println!("trial {trial}: legacy {old_time:?}, shell reducer {:?}", start.elapsed());
+        }
     }
 }
