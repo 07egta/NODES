@@ -30,7 +30,11 @@ fn settings(width: f64, height: f64, gap: f64) -> NestingSettings {
 fn alternate_split_recovers_material_without_overlapping() {
     // The original adaptive split leaves the 2 x 5 part unplaced (35/64).
     // A horizontal split fits all three (45/64).
-    let parts = [rectangle(2.0, 5.0), rectangle(3.0, 5.0), rectangle(4.0, 5.0)];
+    let parts = [
+        rectangle(2.0, 5.0),
+        rectangle(3.0, 5.0),
+        rectangle(4.0, 5.0),
+    ];
     let s = settings(8.0, 8.0, 0.0);
     let result = nest(&parts, &s).unwrap();
     assert!(result.unplaced.is_empty());
@@ -80,7 +84,10 @@ fn cancellation_does_not_publish_partial_layouts() {
         checks.set(checks.get() + 1);
         checks.get() >= 80
     };
-    assert_eq!(nest_with_stop(&parts, &s, &stop), Err(NestingError::Cancelled));
+    assert_eq!(
+        nest_with_stop(&parts, &s, &stop),
+        Err(NestingError::Cancelled)
+    );
     assert_eq!(checks.get(), 80);
     assert_eq!(nest(&parts, &s), nest_with_stop(&parts, &s, &|| false));
 }
