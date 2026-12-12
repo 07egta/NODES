@@ -13,6 +13,7 @@ mod high_order;
 mod scalar_length_fast;
 mod scalar_quadratic_length;
 mod scalar_quadrature;
+mod scalar_rational_length;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
 pub type Point3 = [f64; 3];
@@ -1373,6 +1374,9 @@ impl CurveGeometry {
     pub fn length_value(&self, cancel: &dyn Fn() -> bool) -> R<f64> {
         if let Some(length) = scalar_quadratic_length::try_length(self) {
             stopped(cancel)?;
+            return Ok(length);
+        }
+        if let Some(length) = scalar_rational_length::try_length(self, cancel, &mut 0)? {
             return Ok(length);
         }
         stopped(cancel)?;
