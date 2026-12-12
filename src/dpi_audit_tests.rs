@@ -35,7 +35,7 @@ fn run_at_dpi(dpi: f32, zoom: f32) -> (egui::FullOutput, f32, egui::Rect, egui::
                     .default_size(vec2(320.0, 180.0))
                     .show(ctx, |ui| {
                         ui.label("日本語・アイコン・文字");
-                        ui.button("OK");
+                        let _ = ui.button("OK");
                     });
             });
         },
