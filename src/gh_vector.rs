@@ -187,7 +187,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::ConstructPlane => node_spec!(
             "平面値を作る",
-            "原点と X 方向・Y 方向の 3 点から、平面の値を作ります。X と Y が平行なら作れません。",
+            "原点と、X 方向・Y 方向のベクトルから平面の値を作ります。X と Y が平行なら作れません。",
             "construct plane value origin axes frame 平面 作る 値 原点",
             DataType::Plane,
             [
@@ -895,7 +895,7 @@ mod tests {
         let origin = [2., -3., 4.];
         let made = items(
             K::ConstructPlane,
-            &pts(&[origin, [7., -3., 4.], [2., 1., 4.]]),
+            &pts(&[origin, [5., 0., 0.], [0., 2., 0.]]),
         )
         .unwrap();
         let plane = match made.as_slice() {
