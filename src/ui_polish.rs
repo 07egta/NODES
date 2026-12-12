@@ -1305,6 +1305,23 @@ pub fn save_hover_labels(on: bool) -> Result<(), String> {
     })
 }
 
+/// The view cube is opt-in; missing or unknown settings keep the old layout.
+pub fn load_view_cube(settings: &SettingsSnapshot) -> bool {
+    matches!(settings.get("viewport_view_cube").as_deref(), Some("on"))
+}
+
+fn view_cube_setting(shown: bool) -> &'static str {
+    if shown {
+        "viewport_view_cube=on"
+    } else {
+        "viewport_view_cube=off"
+    }
+}
+
+pub fn save_view_cube(shown: bool) -> Result<(), String> {
+    save_setting_line(view_cube_setting(shown))
+}
+
 /// Missing and unrecognized values retain the historical animation behavior.
 pub fn load_reduce_motion(settings: &SettingsSnapshot) -> bool {
     matches!(settings.get("reduce_motion").as_deref(), Some("on"))
@@ -1596,6 +1613,19 @@ mod tests {
     }
 
     #[test]
+    fn view_cube_preference_preserves_unrelated_settings_and_old_defaults() {
+        let old = "theme=dark\nunknown=a=b\n";
+        assert!(!load_view_cube(&SettingsSnapshot::from_text(old)));
+        assert!(!load_view_cube(&SettingsSnapshot::from_text(
+            "viewport_view_cube=invalid\n"
+        )));
+        let on = replace_settings(old, &[view_cube_setting(true)]).unwrap();
+        assert!(load_view_cube(&SettingsSnapshot::from_text(&on)));
+        let off = replace_settings(&on, &[view_cube_setting(false)]).unwrap();
+        assert!(!load_view_cube(&SettingsSnapshot::from_text(&off)));
+        assert_eq!(off, "theme=dark\nunknown=a=b\nviewport_view_cube=off\n");
+    }
+
     fn reduce_motion_defaults_off_for_legacy_or_invalid_settings() {
         for text in [
             "",

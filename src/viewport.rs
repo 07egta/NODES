@@ -26,6 +26,8 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 use crate::{theme, ui_polish};
 
 mod camera_navigation;
+#[path = "viewport_orientation.rs"]
+mod orientation;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
@@ -437,6 +439,7 @@ pub struct Viewport {
     /// Colour faces steeper than `overhang_limit_deg` in orange.
     pub overhang_preview: bool,
     pub overhang_limit_deg: f64,
+    show_orientation_cube: bool,
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
     /// Control net of the ケージ編集 node being edited (set by the app every frame).
@@ -492,6 +495,7 @@ impl Default for Viewport {
             custom_bed: [200.0; 3],
             overhang_preview: false,
             overhang_limit_deg: 45.0,
+            show_orientation_cube: false,
             accurate_depth: true,
             cage_overlay: None,
             cage_events: Vec::new(),
@@ -1061,6 +1065,29 @@ impl Viewport {
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        let cube_rect = self
+            .show_orientation_cube
+            .then(|| orientation::region(rect))
+            .flatten();
+        let cube_response = cube_rect.map(|area| {
+            ui.interact(
+                area,
+                response.id.with("orientation-cube"),
+                Sense::click_and_drag(),
+            )
+        });
+        let cube_input = cube_response.as_ref().is_some_and(|cube| {
+            cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked() || cube.hovered()
+        });
+        if let (Some(area), Some(cube)) = (cube_rect, cube_response.as_ref())
+            && cube.clicked_by(PointerButton::Primary)
+            && let Some(pointer) = cube.interact_pointer_pos()
+            && let Some(look) = orientation::hit(area, self.camera(rect), pointer)
+        {
+            (self.yaw, self.pitch) = orientation::angles(look);
+            self.auto_rotate = false;
+            self.projected = None;
+        }
         self.last_size = rect.size();
         self.keyboard_orbit(ui, &response);
         if self.first_fit && self.scene.bounds.is_some() {
@@ -1075,7 +1102,7 @@ impl Viewport {
         self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        if response.hovered() {
+        if response.hovered() && !cube_input {
             let options = ui.ctx().options(|options| options.input_options);
             let preset = ui_polish::nav_preset();
             let wheel = ui.input(|input| Self::wheel_zoom(input, options));
@@ -1124,8 +1151,11 @@ impl Viewport {
                 i.pointer.primary_down(),
             )
         });
-        let box_available =
-            focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
+        let box_available = focused
+            && !cube_input
+            && self.box_select_enabled
+            && items.is_some()
+            && self.cage_overlay.is_none();
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -1168,7 +1198,7 @@ impl Viewport {
         }
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
-        if let Some(overlay) = &self.cage_overlay {
+        if !cube_input && let Some(overlay) = &self.cage_overlay {
             let camera = self.camera(rect);
             let project = move |p: V3| camera.project(p);
             let view = crate::cage_edit::View {
@@ -1217,10 +1247,12 @@ impl Viewport {
             },
         );
         match drag {
-            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active => {
+            Some(ui_polish::NavAction::Pan) if !cube_input && !cage_used && !box_drag_active => {
                 self.pan_by_screen(rect, delta)
             }
-            Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
+            Some(ui_polish::NavAction::Orbit)
+                if !cube_input && !cage_used && !cage_drag && !box_drag_active =>
+            {
                 self.orbit_by_screen(delta);
             }
             _ => {}
@@ -1418,6 +1450,9 @@ impl Viewport {
             muted,
         );
         self.paint_axes(&painter, rect, camera, dark);
+        if let Some(area) = cube_rect {
+            orientation::paint(&painter, area, camera, ui.visuals(), pointer);
+        }
 
         // Probe the current projection once, not the previous scene on every
         // moving frame. show_previous has no live items and is never labeled.
@@ -1436,6 +1471,7 @@ impl Viewport {
                 items.is_some()
                     && labels_enabled
                     && response.hovered()
+                    && !cube_input
                     && !response.dragged()
                     && !blocked
                     && !self.auto_rotate
@@ -1519,7 +1555,7 @@ impl Viewport {
             );
         }
 
-        if cage_used {
+        if cage_used || cube_input {
             return None;
         }
         if response.clicked()
@@ -1545,6 +1581,16 @@ impl Viewport {
     pub fn clear(&mut self) {
         self.empty_box_press = None;
         self.ensure_scene(&[]);
+    }
+
+    /// Set the application-wide display preference on a fresh viewport.
+    pub fn with_view_cube(mut self, shown: bool) -> Self {
+        self.show_orientation_cube = shown;
+        self
+    }
+
+    pub fn view_cube_enabled(&self) -> bool {
+        self.show_orientation_cube
     }
 
     pub fn set_view(&mut self, view: &str) {
@@ -1653,6 +1699,8 @@ impl Viewport {
             }
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
+            ui.checkbox(&mut self.show_orientation_cube, "視点キューブ")
+                .on_hover_text("面をクリックすると正投影の向き、角で斜めの向きに切り替えます");
         });
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
@@ -3724,6 +3772,28 @@ mod box_select_gesture_tests {
     }
 
     #[test]
+    fn orientation_corner_click_changes_view_without_box_selection_or_rebuilding_scene() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.set_view("front");
+        fixture.view.show_orientation_cube = true;
+        let none = egui::Modifiers::NONE;
+        fixture.frame(none, vec![]);
+        let viewport = fixture.view.test_viewport_rect().unwrap();
+        let area = orientation::region(viewport).unwrap();
+        let corner = area.center() + Vec2::new(14., -14.);
+        let generation = fixture.view.generation;
+        fixture.press(corner, none);
+        fixture.release(corner, none);
+        assert!((fixture.view.yaw + FRAC_PI_4).abs() < 1e-12);
+        assert!((fixture.view.pitch - (1_f64 / 2_f64.sqrt()).atan()).abs() < 1e-12);
+        assert_eq!(fixture.view.generation, generation);
+        assert!(fixture.view.take_box_selection().is_none());
+        assert_eq!(
+            orientation::region(fixture.view.test_viewport_rect().unwrap()),
+            Some(area)
+        );
+    }
+
     fn arrow_orbit_uses_three_step_sizes_and_declines_unrelated_modifiers() {
         assert_eq!(
             orbit_key_delta(egui::Key::ArrowLeft, egui::Modifiers::NONE),
