@@ -1064,6 +1064,8 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Cantilever snap-fit hook profile with a strain check, appended.
+    SnapFitHook,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1951,6 +1953,7 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::SnapFitHook,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
