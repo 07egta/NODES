@@ -23,6 +23,7 @@ use solidcraft_geom::tspline::TSpline;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+mod direct_edit;
 mod sculpt;
 pub use sculpt::{BrushAction, BrushEdit, Falloff};
 
@@ -1118,10 +1119,30 @@ impl Cage {
         best.filter(|(_, d)| *d <= eps).map(|(i, _)| i)
     }
 
+    /// Reject an indexed edit when the upstream control connectivity or tags changed.
+    fn check_direct_topology(&self, topology: u64) -> R<()> {
+        if self.brush_topology_key() != topology {
+            return Err("上流のケージ位相が変わりました。編集を戻して選び直してください。".into());
+        }
+        Ok(())
+    }
+
     /// Apply one edit.
     pub fn edit(&self, op: &EditOp, stop: Stop) -> R<Cage> {
         match op {
             EditOp::Brush { brush } => self.apply_brush(brush, stop),
+            EditOp::InsertRing { topology, seed } => {
+                self.check_direct_topology(*topology)?;
+                self.insert_edge_ring(*seed, stop)
+            }
+            EditOp::ExtrudeRegion { topology, faces, d } => {
+                self.check_direct_topology(*topology)?;
+                self.extrude_region(faces, *d, stop)
+            }
+            EditOp::MoveInterior { topology, verts, d } => {
+                self.check_direct_topology(*topology)?;
+                self.move_interior(verts, *d, stop)
+            }
             EditOp::Move { verts, d, sym } => {
                 if d.iter()
                     .any(|x| !x.is_finite() || x.abs() > kb::limits::MAX_COORDINATE)
@@ -1259,6 +1280,20 @@ pub enum EditOp {
     Uncrease,
     /// One subdivision step.
     Subdivide,
+    /// Cut a full quad edge ring at its midpoints.
+    InsertRing { topology: u64, seed: usize },
+    /// Extrude connected faces as one cap, keeping the original rim.
+    ExtrudeRegion {
+        topology: u64,
+        faces: Vec<usize>,
+        d: f64,
+    },
+    /// Move selected interior controls with open-boundary vertices pinned.
+    MoveInterior {
+        topology: u64,
+        verts: Vec<usize>,
+        d: [f64; 3],
+    },
 }
 
 impl EditOp {
@@ -1273,6 +1308,9 @@ impl EditOp {
             Self::SemiSharp { .. } => "有限折り目",
             Self::Uncrease => "折り目を消す",
             Self::Subdivide => "細分",
+            Self::InsertRing { .. } => "辺リング挿入",
+            Self::ExtrudeRegion { .. } => "面領域の押し出し",
+            Self::MoveInterior { .. } => "境界固定移動",
         }
     }
 }
