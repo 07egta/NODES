@@ -22,6 +22,7 @@ pub mod friendly;
 pub mod gcode;
 pub mod gcode_job;
 pub mod gcode_nodes;
+pub mod gcode_verify;
 pub mod generative;
 pub mod genesis;
 pub mod gh_coordinates;
