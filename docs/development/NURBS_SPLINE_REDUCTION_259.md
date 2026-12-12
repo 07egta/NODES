@@ -99,3 +99,19 @@ tolerance, or node integration. Rejection may be conservative for extreme
 translations, weight ratios, or ill-conditioned spans. No claim that a rejected
 candidate is impossible. Repeated reductions need cumulative tolerance
 accounting; individual bounds cannot be silently reused as a total budget.
+
+## Adaptive curve reduction in NODES
+
+The curve node takes one position tolerance in millimetres for the whole
+operation. It uses the original homogeneous data and compares positions at
+the same native parameter. Each removal is checked by reinserting the knot
+in interval arithmetic. Only the spans touched by that removal spend error
+budget. When a knot disappears, the merged span inherits the larger of the
+two bounds. Independent removals can therefore share a tolerance without
+adding unrelated errors or resetting the budget on overlapping edits.
+
+The test cases cover narrow features between preview samples, rational
+arcs, repeated knots, overlapping and disjoint changes, and preservation of
+the active interval on reversed trims. The position tolerance concerns the
+mathematical curve. It does not bound derivative changes or rounding in
+subsequent evaluation. Periodic splines require a cyclic reduction algorithm.
