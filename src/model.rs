@@ -1068,6 +1068,11 @@ pub enum NodeKind {
     // Three-point orientation and affine matrix application, appended.
     OrientThreePoints,
     ApplyAffineMatrix,
+    // Surface analysis adapters (no new geometry representations).
+    SurfaceFrameAt,
+    SurfaceClosestDistance,
+    SurfaceDomainBounds,
+    SurfacePrincipalDirection,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -1985,6 +1990,10 @@ impl NodeKind {
             Self::ExactTrimByCurve,
             Self::OrientThreePoints,
             Self::ApplyAffineMatrix,
+            Self::SurfaceFrameAt,
+            Self::SurfaceClosestDistance,
+            Self::SurfaceDomainBounds,
+            Self::SurfacePrincipalDirection,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
