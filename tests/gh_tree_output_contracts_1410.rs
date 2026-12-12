@@ -133,10 +133,7 @@ fn tree_statistics_handles_maximum_sparse_mixed_depth_tree_without_mutation() {
         };
         let items = match i % 10 {
             0 | 1 => vec![],
-            2 => vec![
-                Value::Number(i as f64),
-                Value::Point([i as f64, 1.0, -1.0]),
-            ],
+            2 => vec![Value::Number(i as f64), Value::Point([i as f64, 1.0, -1.0])],
             _ => vec![Value::Number(i as f64)],
         };
         expected_item_count += items.len();
