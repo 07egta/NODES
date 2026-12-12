@@ -3001,6 +3001,7 @@ impl NodesApp {
             return;
         };
         if self.canvas.selected.len() > 1 {
+            crate::cad_multi_properties::show(ui, &self.project.graph, &self.canvas.selected);
             self.multi_selection_tools(ui, node.kind);
             ui.label(theme::small(format!("以下は個別設定（#{id} のみ）")));
         }
