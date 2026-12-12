@@ -19,6 +19,9 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+#[path = "nodes_workflow/mod.rs"]
+mod workflow;
+
 const CLI_VERSION: u32 = 1;
 // The graph API independently enforces the same request limit.
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
@@ -38,10 +41,12 @@ Usage:
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
+  nodes-cli migration-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
+  nodes-cli workflow WORKSPACE PLAN.json [--validate|--evaluate-only]
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
@@ -57,6 +62,7 @@ apply preserves project metadata and supports saving back to the input project.
 export-stl requires explicit, enabled, nonempty Output nodes containing only Mesh.
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
+GHX migration reports retain unsupported objects and unverified replacement candidates.
 Package commands inspect or copy data-only Cluster parts without evaluating them.
 vector-add accepts two arrays of f32 vectors (lhs and rhs). The gpu mode checks
 each result against the CPU and reports the backend that produced the output.
@@ -511,7 +517,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" | "vector-add" => 2,
+        | "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
@@ -603,6 +609,16 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
                 "evaluation_performed": false
             }))
         }
+        "migration-ghx" => {
+            let input = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[1]);
+            nodes::ghx_migration::write_report(input, destination)
+                .map_err(|message| problem("ghx_migration_failed", message))?;
+            Ok(json!({
+                "destination": destination.to_string_lossy(),
+                "evaluation_performed": false
+            }))
+        }
         "convert-ghx" => {
             let input = Path::new(&arguments[0]);
             let destination = Path::new(&arguments[1]);
@@ -677,6 +693,9 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let command = arguments[0].to_str().unwrap_or("<invalid-command>");
+    if command == "workflow" {
+        return workflow::entry(&arguments[1..]);
+    }
     let (result, status) = match run(command, &arguments[1..]) {
         Ok(value) => (
             json!({
