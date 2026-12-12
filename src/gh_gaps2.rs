@@ -780,7 +780,22 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             if y == 0. {
                 return Err("0 では割れません。B を 0 以外にしてください。".into());
             }
-            number((x / y).trunc())
+            let rounded = x / y;
+            let magnitude = rounded.abs();
+            let truncated = magnitude.trunc();
+            const MAX_UNIT_QUOTIENT: f64 = (1_u64 << 53) as f64;
+            // Division may round a value just below an integer up to that
+            // integer. A fused residual detects the side without rounding
+            // the product first. Only correct where subtracting one is exact.
+            let corrected = if magnitude == truncated
+                && (1. ..=MAX_UNIT_QUOTIENT).contains(&magnitude)
+                && (-magnitude).mul_add(y.abs(), x.abs()) < 0.
+            {
+                truncated - 1.
+            } else {
+                truncated
+            };
+            number(corrected.copysign(rounded))
         }
         K::MathSimilar => {
             let (x, y, tolerance) = (num(a, 0)?, num(a, 1)?, num(a, 2)?);
@@ -1068,18 +1083,20 @@ pub fn run_list(
         K::SetIsSubset => crate::set_ops::run(kind, list, other, MAX_ITEMS, stop),
         K::PointCentroid => {
             let points = points_of(list)?;
-            let Some(&origin) = points.first() else {
+            if points.is_empty() {
                 return Ok(Vec::new());
-            };
-            // Averaging offsets from the first point keeps large coordinates accurate.
-            let mut sum = [0.; 3];
-            for p in &points {
-                for (slot, (c, o)) in sum.iter_mut().zip(p.iter().zip(origin.iter())) {
-                    *slot += c - o;
-                }
             }
-            let count = points.len() as f64;
-            point(std::array::from_fn(|k| origin[k] + sum[k] / count))
+            // Sum the original coordinates exactly, without losing small
+            // coordinates when large offsets of opposite signs cancel.
+            let mut coordinates = vec![0.; points.len()];
+            let mut centroid = [0.; 3];
+            for (axis, mean) in centroid.iter_mut().enumerate() {
+                for (coordinate, p) in coordinates.iter_mut().zip(&points) {
+                    *coordinate = p[axis];
+                }
+                *mean = crate::number_aggregates::sum_divided(&coordinates, points.len(), stop)?;
+            }
+            point(centroid)
         }
         K::PointSort => {
             let mut points = points_of(list)?;
