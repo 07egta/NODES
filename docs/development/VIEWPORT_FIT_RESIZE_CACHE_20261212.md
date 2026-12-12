@@ -62,10 +62,20 @@ git rev-parse HEAD
 cargo fmt --all -- --check
 cargo test --locked --bin NODES camera_navigation::tests -- --nocapture
 cargo test --locked --bin NODES repeated_fit_reuses_projection_and_texture -- --nocapture
-cargo test --locked --bin NODES object_snap -- --nocapture
+cargo test --locked --lib object_snap -- --nocapture
+cargo test --locked --bin NODES camera_resize_and_logical_dpi_preserve_feature_snap_coordinates -- --nocapture
 cargo test --release --locked --bin NODES benchmark_repeated_fit_cache -- --ignored --nocapture --test-threads=1
 cargo test --release --locked --bin NODES benchmark_viewport_frame_scaling -- --ignored --nocapture --test-threads=1
 ```
+
+An additional adapter-level regression builds a source polyline and exact
+circle through the real preview scene and queries endpoint, midpoint,
+center and legacy XY grid through ViewportSnap using the actual fitted
+camera before/after aspect change. Both projection modes, four synthetic
+physical-to-logical DPI conversions (100/125/150/200%), expected owner
+and world coordinate, screen agreement and current approximate-grid label
+are checked. This is not native Windows DPI/input replay; no CPlane support
+or precision claim beyond these fixtures.
 
 New fixture alternates explicit forced invalidation (former Fit behavior)
 with actual cached Fit using identical camera, geometry and resolution;
