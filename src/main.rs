@@ -295,3 +295,5 @@ fn export_demos(dir: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod search_port_contract_tests;
+#[cfg(test)]
+mod windows_hidpi_tests;
