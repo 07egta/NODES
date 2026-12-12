@@ -1,0 +1,77 @@
+name: Canvas card exact-head comparison
+
+on:
+  pull_request:
+    branches: ["perf/canvas-card-layout-10000-dec08"]
+    paths:
+      - "src/canvas.rs"
+      - "src/canvas_card_layout.rs"
+      - "src/canvas_perf.rs"
+      - ".github/workflows/canvas-card-comparison.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canvas-card-comparison-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  RUST_BACKTRACE: 1
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Confirm exact PR head
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_TOOLCHAIN }}-canvas-card-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Format and focused regression checks
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked --bin NODES cached_card_layout -- --nocapture --test-threads=1
+          cargo test --locked --bin NODES offscreen_selected_members_keep_crossing_group_visible -- --nocapture --test-threads=1
+          cargo test --locked --bin NODES card_culling_preserves_selected_ring_on_reentry -- --nocapture --test-threads=1
+      - name: Paired CPU frame comparison (dev/test profile, headless)
+        run: |
+          set -o pipefail
+          cargo test --locked --bin NODES benchmark_canvas_card_frame_comparison -- --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/card-frame.txt"
+          {
+            echo "### Headless CPU canvas frame comparison (dev/test profile)"
+            echo "Exact head: `$EXPECTED_SHA`"
+            echo
+            echo 'CPU wall time including egui tessellation, not CPU utilization or native GPU FPS.'
+            echo '~~~text'
+            grep 'card-frame nodes=' "$RUNNER_TEMP/card-frame.txt"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"

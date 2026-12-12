@@ -128,10 +128,17 @@ impl CardLayout {
             // A tall single column or a wide single row should not force
             // a full scan. Query the more selective axis, then test both.
             let (axis, range) = if x.len() <= y.len() { (0, x) } else { (1, y) };
-            self.visible
-                .extend(self.axes[axis][range].iter().copied().filter_map(bounds));
-            // Preserve layering, egui widget order and gesture semantics.
-            self.visible.sort_unstable_by_key(|&(index, _)| index);
+            if range.len() == entries.len() {
+                // When both axes cover every card, use graph order directly.
+                // Avoid an index-order permutation and O(N log N) resort
+                // when the view is dense or fully zoomed out.
+                self.visible.extend((0..entries.len()).filter_map(bounds));
+            } else {
+                self.visible
+                    .extend(self.axes[axis][range].iter().copied().filter_map(bounds));
+                // Preserve layering, egui widget order and gesture semantics.
+                self.visible.sort_unstable_by_key(|&(index, _)| index);
+            }
         } else {
             // Degenerate camera or imported nonfinite positions: use the
             // exact previous scalar predicate, never a nonmonotonic search.
