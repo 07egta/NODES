@@ -368,6 +368,7 @@ pub struct NodesApp {
     started: Instant,
     screenshot_requested: bool,
     suppress_history: bool,
+    history_restored_this_frame: bool,
     replaced_document_this_frame: bool,
     /// Cluster definition waiting for a `.morphpart` file name.
     part_target: Option<u64>,
@@ -548,6 +549,7 @@ impl NodesApp {
             started: Instant::now(),
             screenshot_requested: false,
             suppress_history: false,
+            history_restored_this_frame: false,
             replaced_document_this_frame: false,
             part_target: None,
             help_window: HelpWindow::default(),
@@ -1792,10 +1794,17 @@ impl NodesApp {
             self.notify(e, true);
         }
     }
+    fn start_history_restore(&mut self) {
+        // The restored graph itself is not a new edit. Later actions in this
+        // frame (for example, dropping a mesh) are edits to the restored graph.
+        self.edits = EditTracker::new(&self.project);
+        self.history_restored_this_frame = true;
+        self.suppress_history = true;
+    }
     fn undo(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
-            self.suppress_history = true;
+            self.start_history_restore();
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
@@ -1806,7 +1815,7 @@ impl NodesApp {
     fn redo(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
-            self.suppress_history = true;
+            self.start_history_restore();
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
@@ -4574,6 +4583,7 @@ impl eframe::App for NodesApp {
         self.cage_edit
             .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
+        self.history_restored_this_frame = false;
         self.replaced_document_this_frame = false;
         let mut save_shortcut = None;
         self.edits
@@ -4745,10 +4755,12 @@ impl eframe::App for NodesApp {
         if save_shortcut.is_some() {
             crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
         }
+        let suppress_checkpoint = self.suppress_history
+            && (!self.history_restored_this_frame || self.replaced_document_this_frame);
         let (edited, recalculate) = self.edits.finish(
             &self.project,
             ctx.input(|i| i.pointer.any_down()),
-            self.suppress_history,
+            suppress_checkpoint,
             &mut self.history,
         );
         self.dirty |= edited;
@@ -5598,6 +5610,11 @@ mod save_shortcut_ui_tests {
         assert!(!app.dirty);
         let backup = root.0.join(".nodes-backups/test.morph/previous.morph");
         assert_eq!(std::fs::read(backup).unwrap(), after);
+        assert!(
+            app.history.can_redo(),
+            "an isolated undo must preserve redo"
+        );
+
         frame(
             &mut app,
             vec![],
@@ -5627,6 +5644,37 @@ mod save_shortcut_ui_tests {
         assert_eq!(app.project.graph, external.graph);
         assert_eq!(std::fs::read(&path).unwrap(), unchanged);
         assert_eq!(std::fs::read(backup).unwrap(), after);
+
+        // Check history branching after the original save/reopen assertions.
+        // Undo restores the last saved document, then the drop adds a new edit.
+        app.history.checkpoint(&external);
+        app.project.graph.add(NodeKind::Add, [90., 120.]).unwrap();
+        app.dirty = true;
+        let dropped_path = root.0.join("same-frame.stl");
+        std::fs::write(
+            &dropped_path,
+            b"solid triangle\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid triangle\n",
+        )
+        .unwrap();
+        frame(
+            &mut app,
+            vec![key(egui::Key::Z)],
+            vec![egui::DroppedFile {
+                path: Some(dropped_path),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(app.project.graph.nodes.len(), 2);
+        assert_eq!(app.project.graph.nodes[0].kind, NodeKind::Number);
+        assert_eq!(app.project.graph.nodes[1].kind, NodeKind::ImportMesh);
+        assert!(!app.history.can_redo());
+        let with_import = app.project.graph.clone();
+        frame(&mut app, vec![key(egui::Key::Z)], vec![]);
+        assert_eq!(app.project.graph, external.graph);
+        assert!(app.history.can_redo());
+        frame(&mut app, vec![key(egui::Key::Y)], vec![]);
+        assert_eq!(app.project.graph, with_import);
+        assert_eq!(std::fs::read(&path).unwrap(), unchanged);
     }
     #[test]
     fn mixed_file_drop_keeps_import_in_current_document_until_open_is_confirmed() {
