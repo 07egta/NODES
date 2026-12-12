@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+// Every `unsafe` block must state its invariant in a `// SAFETY:` comment (#1391).
+#![deny(clippy::undocumented_unsafe_blocks)]
 mod app;
 mod cad_multi_properties;
 mod cage_edit;

@@ -1,3 +1,5 @@
+// Every `unsafe` block must state its invariant in a `// SAFETY:` comment (#1391).
+#![deny(clippy::undocumented_unsafe_blocks)]
 pub mod ai_plan;
 pub mod annotations;
 pub mod assembly;
