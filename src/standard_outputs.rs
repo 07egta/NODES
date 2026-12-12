@@ -124,30 +124,93 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> Result<f64, String> {
     Ok(value)
 }
 
+/// Explicit input clock for Evaluate Curve. The native option follows GH1's
+/// curve-domain parameter; the normalized option corresponds to reparameterize.
+/// Neither option changes the geometry or interprets the parameter as arc length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurveParameterSpace {
+    Native,
+    Normalized,
+}
+
 /// Point, oriented tangent and unsigned kink angle from existing derivative jets.
 /// Open endpoints have one inward side; a closed seam compares both ends.
 fn curve_evaluation(
     geometry: &crate::curve_geometry::CurveGeometry,
     parameter: f64,
+    space: CurveParameterSpace,
 ) -> Result<Vec<Vec<Value>>, String> {
-    use crate::curve_geometry::{KnotSide, cross, dot, norm, unit};
-    let current = geometry.derivative_jet(parameter, 1, KnotSide::Right)?;
+    use crate::curve_geometry::{KnotSide, Point3, cross, dot, norm, unit};
+    let [start, end] = match space {
+        CurveParameterSpace::Native => geometry.domain(),
+        CurveParameterSpace::Normalized => [0., 1.],
+    };
+    if !parameter.is_finite()
+        || start == end
+        || !start.is_finite()
+        || !end.is_finite()
+        || parameter < start.min(end)
+        || parameter > start.max(end)
+    {
+        return Err("曲線パラメータが区間外です。".into());
+    }
+    let jet = |t: f64, side: KnotSide| -> Result<Vec<Point3>, String> {
+        if space == CurveParameterSpace::Normalized {
+            return geometry.derivative_jet(t, 1, side);
+        }
+        if let Some(curve) = geometry.as_nurbs() {
+            // Do not round-trip an exact native knot through [0, 1].
+            // Select the inward side of a trim and orient the tangent along
+            // traversal. The native derivative magnitude is immaterial.
+            let side = if t == start {
+                KnotSide::Right
+            } else if t == end {
+                KnotSide::Left
+            } else {
+                side
+            };
+            let side = match (start > end, side) {
+                (true, KnotSide::Left) => KnotSide::Right,
+                (true, KnotSide::Right) => KnotSide::Left,
+                (_, side) => side,
+            };
+            let mut result = curve.derivative_jet(t, 1, side)?;
+            if start > end {
+                let derivative = result
+                    .get_mut(1)
+                    .ok_or("曲線の微分結果が不足しています。")?;
+                *derivative = derivative.map(|x| -x);
+            }
+            return Ok(result);
+        }
+        // Analytic non-NURBS curves have no knot-side ambiguity. Use the
+        // existing normalized evaluator without changing their geometry.
+        let normalized = if t == start {
+            0.
+        } else if t == end {
+            1.
+        } else {
+            (t - start) / (end - start)
+        };
+        geometry.derivative_jet(normalized, 1, side)
+    };
+    let current = jet(parameter, KnotSide::Right)?;
     let [point, derivative] = current.as_slice() else {
         return Err("曲線の微分結果が不足しています。".into());
     };
     let tangent = unit(*derivative)?;
-    let endpoint = parameter == 0. || parameter == 1.;
+    let endpoint = parameter == start || parameter == end;
     let angle = if endpoint && !geometry.closed()? {
         0.
     } else {
-        let (other_t, side) = if parameter == 1. {
-            (0., KnotSide::Right)
-        } else if parameter == 0. {
-            (1., KnotSide::Left)
+        let (other_t, side) = if parameter == end {
+            (start, KnotSide::Right)
+        } else if parameter == start {
+            (end, KnotSide::Left)
         } else {
             (parameter, KnotSide::Left)
         };
-        let other = geometry.derivative_jet(other_t, 1, side)?;
+        let other = jet(other_t, side)?;
         let [_, derivative] = other.as_slice() else {
             return Err("曲線の微分結果が不足しています。".into());
         };
@@ -164,6 +227,7 @@ fn curve_evaluation(
 fn item_values(
     kind: K,
     args: &[&Value],
+    curve_space: CurveParameterSpace,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Vec<Value>>, String> {
     cancelled(stop)?;
@@ -190,7 +254,7 @@ fn item_values(
                 ]));
             }
             if kind == K::CurveEvaluate {
-                return curve_evaluation(&geometry, args[1].number()?);
+                return curve_evaluation(&geometry, args[1].number()?, curve_space);
             }
             // Preserve the legacy arc-length inversion and tangent convention.
             let table = geometry.length_table(stop)?;
@@ -409,6 +473,38 @@ pub fn solve(
     mask: Option<&str>,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<(OutputPort, Tree)>, String> {
+    // Preserve the existing grouped API's normalized input convention.
+    solve_with_curve_space(
+        kind,
+        inputs,
+        mode,
+        mask,
+        CurveParameterSpace::Normalized,
+        stop,
+    )
+}
+
+/// GH1-facing Evaluate Curve adapter. Inputs are C and t, outputs are P, T, A.
+/// The caller selects the curve input's parameter space explicitly rather than
+/// guessing from the numeric value. The existing matching and output budgets
+/// apply unchanged; there is no third component input or new graph port.
+pub fn solve_evaluate_curve(
+    inputs: &[Tree],
+    mode: MatchMode,
+    space: CurveParameterSpace,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<(OutputPort, Tree)>, String> {
+    solve_with_curve_space(K::CurveEvaluate, inputs, mode, None, space, stop)
+}
+
+fn solve_with_curve_space(
+    kind: K,
+    inputs: &[Tree],
+    mode: MatchMode,
+    mask: Option<&str>,
+    curve_space: CurveParameterSpace,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<(OutputPort, Tree)>, String> {
     cancelled(stop)?;
     let ports = ports(kind);
     if ports.is_empty() || inputs.len() != input_count(kind) {
@@ -473,7 +569,7 @@ pub fn solve(
                             &mut branch,
                             &mut counts,
                             &mut weights,
-                            item_values(kind, &args, stop)?,
+                            item_values(kind, &args, curve_space, stop)?,
                         )?;
                     }
                     args.clear();
