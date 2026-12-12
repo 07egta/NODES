@@ -260,8 +260,7 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let [edit, apply, cancel] =
-                            panel_editor_impl(ui, &mut self.graph, self.id, self.revision)
-                                .unwrap();
+                            panel_editor_impl(ui, &mut self.graph, self.id, self.revision).unwrap();
                         self.rects = [edit.rect, apply.rect, cancel.rect];
                         self.editor_id = edit.id;
                     });
@@ -384,7 +383,10 @@ mod tests {
     fn empty_and_exact_byte_limit_are_valid_applied_values() {
         let mut f = Fixture::new("original");
         f.focus();
-        f.frame(vec![key(Key::A, ctrl()), key(Key::Backspace, Modifiers::NONE)]);
+        f.frame(vec![
+            key(Key::A, ctrl()),
+            key(Key::Backspace, Modifiers::NONE),
+        ]);
         f.click(1);
         assert_eq!(f.saved(), "");
 

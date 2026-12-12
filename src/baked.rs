@@ -216,8 +216,6 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
             }
             Ok(ItemRef::Text { text: t })
         }
-        other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・文字列です。",
         Value::Curve(c) => encode_curve(c).map(|curve| ItemRef::Curve { curve }),
         Value::Surface(s) => {
             let surface = s
@@ -237,7 +235,7 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
         }
         Value::Cage(c) => encode_cage(c).map(|cage| ItemRef::Cage { cage }),
         other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
+            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・文字列・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
             other.kind().label()
         )),
     }
@@ -308,6 +306,7 @@ fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, Strin
             vertices,
             triangles,
         })),
+        ItemJson::Text { text } => Value::Text(Arc::from(text)),
         ItemJson::Curve { curve } => Value::Curve(Arc::new(decode_curve(curve)?)),
         ItemJson::Surface { surface } => {
             let geometry = Surface::from_exact_form(surface)?;
@@ -407,19 +406,6 @@ pub(crate) fn decode_tree(
         let items = branch
             .items
             .into_iter()
-            .map(|item| match item {
-                ItemJson::Number { value } => Value::Number(value),
-                ItemJson::Point { point } => Value::Point(point),
-                ItemJson::Mesh {
-                    vertices,
-                    triangles,
-                } => Value::Mesh(Arc::new(Mesh {
-                    vertices,
-                    triangles,
-                })),
-                ItemJson::Text { text } => Value::Text(Arc::from(text)),
-            })
-            .collect();
             .map(|item| decode_item(item, cancel))
             .collect::<Result<Vec<_>, String>>()?;
         if branches.insert(branch.path, items).is_some() {

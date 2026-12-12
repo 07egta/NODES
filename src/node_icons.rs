@@ -3144,6 +3144,8 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.12, 0.46], [0.5, 0.46]]),
             Part::Ring([0.7, 0.66, 0.14]),
             Part::Line(&[[0.12, 0.66], [0.4, 0.66]]),
+        ],
+    ),
     (
         NodeKind::ExactTrimByFace,
         &[

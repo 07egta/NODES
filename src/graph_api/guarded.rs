@@ -458,6 +458,7 @@ fn stats(
                     "brep"
                 }
                 Value::Cage(_) => "cage",
+                Value::Text(_) => "text",
                 Value::Gcode(_) => "gcode",
             };
             stats.items = stats.items.saturating_add(1);
