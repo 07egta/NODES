@@ -43,8 +43,10 @@ fn check(
 
 #[test]
 fn high_id_sequential_slot_reused_by_point_and_dispatch_adapters() {
-    let mut graph = Graph::default();
-    graph.next_id = (1_u64 << 63) + 1;
+    let mut graph = Graph {
+        next_id: (1_u64 << 63) + 1,
+        ..Default::default()
+    };
     let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
     let list = graph.add(NodeKind::Number, [0., 0.]).unwrap();
     let mask = graph.add(NodeKind::Number, [0., 0.]).unwrap();
