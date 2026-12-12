@@ -473,6 +473,94 @@ pub fn example(kind: NodeKind) -> String {
     text
 }
 
+/// A curated navigation hint, not a claim that the node occurs in that file.
+/// These paths refer only to checked-in, editable .morph examples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExampleGuide {
+    path: &'static str,
+    title: &'static str,
+    focus: &'static str,
+}
+
+fn guided_example(kind: NodeKind) -> Option<ExampleGuide> {
+    use NodeKind::*;
+    let (path, title, focus) = match kind {
+        Box | LinearArray | Wave => (
+            "examples/05.morph",
+            "波打つブロック",
+            "配列の間隔・個数と波の振幅",
+        ),
+        Star | Extrude => (
+            "examples/03.morph",
+            "星のトーテム",
+            "頂点数と押し出しの高さ",
+        ),
+        Helix => ("examples/04.morph", "螺旋のスケッチ", "半径・巻数・高さ"),
+        Circle | Loft | Series => (
+            "examples/06.morph",
+            "輪郭からロフト",
+            "円の半径と高さの数列",
+        ),
+        Sine | Range | Cylinder => (
+            "examples/07.morph",
+            "サイン波の塔",
+            "範囲と波の振幅・周波数・位相",
+        ),
+        Power | Cone | Mirror => (
+            "examples/08.morph",
+            "べき乗の山脈",
+            "指数・円錐の分割数とミラー軸",
+        ),
+        NoiseDeform | Shell | Twist => {
+            ("examples/09.morph", "ノイズの花器", "ノイズ・ねじり・厚み")
+        }
+        Populate | Remap => (
+            "examples/10.morph",
+            "引力点のパターン",
+            "点の個数と再マップ範囲",
+        ),
+        Pipe => (
+            "examples/11.morph",
+            "パイプのらせんランプ",
+            "管の半径と周の分割",
+        ),
+        Vase => ("examples/01.morph", "ねじれの花器", "半径・高さ・ねじり角"),
+        Sphere | RadialArray | Move => (
+            "examples/02.morph",
+            "光のリング",
+            "球の大きさ・移動量・円形配列",
+        ),
+        _ => return None,
+    };
+    Some(ExampleGuide { path, title, focus })
+}
+
+/// Explicitly distinguishes documented registration from verified execution.
+/// No blanket supported/compatible claim is made for unverified node kinds.
+fn basic_steps(kind: NodeKind) -> String {
+    let spec = kind.spec();
+    let required: Vec<_> = spec
+        .inputs
+        .iter()
+        .filter(|input| input.default.is_none())
+        .map(|input| input.label)
+        .collect();
+    if kind == NodeKind::Cluster {
+        return "既存の部品定義を選び、実際の入出力を確認してください。部品ごとにポート構成が異なります。".into();
+    }
+    if spec.inputs.is_empty() {
+        return "登録上の入力ポートはありません。ノード固有の設定・実行条件は別途確認してください。".into();
+    }
+    if required.is_empty() {
+        "登録された入力の初期値を確認し、必要に応じて変更・接続します。ノード固有の設定が必要な場合もあります。出力の結果を確認してください。".into()
+    } else {
+        format!(
+            "まず「{}」の入力またはノード固有の設定を確認します。出力を接続し、結果を確認してください。既定値なしは動作保証を意味しません。",
+            required.join("・")
+        )
+    }
+}
+
 /// The help page of one node kind, built from its spec.
 pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
     let spec = kind.spec();
@@ -483,6 +571,12 @@ pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
     ui.add_space(4.);
     ui.label(RichText::new("説明").strong());
     ui.label(spec.description);
+    ui.add_space(6.);
+    ui.label(RichText::new("基本操作").strong());
+    ui.label(theme::small(basic_steps(kind)));
+    ui.label(theme::small(
+        "以下は登録済みの入出力仕様です。ノードの計算成功や他製品との互換性を保証するものではありません。",
+    ));
     ui.add_space(8.);
     ui.label(RichText::new("入力").strong());
     if kind == NodeKind::Cluster {
@@ -536,6 +630,21 @@ pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
     ui.label(RichText::new(example_heading).strong());
     ui.label(theme::small(example(kind)));
     ui.add_space(8.);
+    ui.add_space(8.);
+    ui.label(RichText::new("既存の作品例").strong());
+    if let Some(guide) = guided_example(kind) {
+        ui.label(theme::small(format!(
+            "{} — {}（着目点: {}）",
+            guide.path, guide.title, guide.focus
+        )));
+        ui.label(theme::small(
+            "上部の「作品例」または「開く」から該当する .morph を開き、ノードと接続を確認してください。作例の案内は、このノードの実行成功や全機能の対応を保証しません。",
+        ));
+    } else {
+        ui.label(theme::small(
+            "このノードに対応づけた作例は未登録です。作品例一覧から近い題材を探してください。対応・動作確認済みとは限りません。",
+        ));
+    }
     egui::Frame::new()
         .fill(theme::card_bg())
         .corner_radius(8)
@@ -906,6 +1015,106 @@ mod tests {
         assert!(help.open);
         assert_eq!(help.kind, Some(NodeKind::Box));
         assert!(help.search.is_empty());
+    }
+
+    #[test]
+    fn curated_guides_reference_checked_in_examples_only() {
+        // Independent expected fixture: labels and file paths from examples/README.md.
+        let expectations = [
+            (NodeKind::Box, "examples/05.morph", "波打つブロック"),
+            (NodeKind::Star, "examples/03.morph", "星のトーテム"),
+            (NodeKind::Helix, "examples/04.morph", "螺旋のスケッチ"),
+            (NodeKind::Loft, "examples/06.morph", "輪郭からロフト"),
+            (NodeKind::Sine, "examples/07.morph", "サイン波の塔"),
+            (NodeKind::Power, "examples/08.morph", "べき乗の山脈"),
+            (NodeKind::Twist, "examples/09.morph", "ノイズの花器"),
+            (NodeKind::Populate, "examples/10.morph", "引力点のパターン"),
+            (NodeKind::Pipe, "examples/11.morph", "パイプのらせんランプ"),
+            (NodeKind::Vase, "examples/01.morph", "ねじれの花器"),
+            (NodeKind::Sphere, "examples/02.morph", "光のリング"),
+        ];
+        let index = include_str!("../examples/README.md");
+        for (kind, path, title) in expectations {
+            let guide = guided_example(kind).expect("curated node");
+            assert_eq!(guide.path, path);
+            assert_eq!(guide.title, title);
+            assert!(index.contains(&format!(r#"`{}`"#, path.trim_start_matches("examples/"))));
+            assert!(index.contains(title));
+        }
+        for kind in NodeKind::all() {
+            if let Some(guide) = guided_example(*kind) {
+                assert!(guide.path.starts_with("examples/"));
+                assert!(guide.path.ends_with(".morph"));
+                assert!(std::path::Path::new(guide.path).is_file(), "{guide:?}");
+                assert!(!guide.focus.is_empty());
+            }
+        }
+        assert_eq!(guided_example(NodeKind::Cluster), None);
+        assert_eq!(guided_example(NodeKind::RemoteReceive), None);
+    }
+
+    #[test]
+    fn render_shows_basic_steps_and_curated_example_without_claiming_success() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1800., 1600.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    node_page(ui, NodeKind::Box);
+                });
+            },
+        );
+        let mut strings = Vec::new();
+        fn collect(shape: &egui::Shape, strings: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => strings.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        collect(child, strings);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut strings);
+        }
+        assert!(strings.iter().any(|s| s == "基本操作"));
+        assert!(strings.iter().any(|s| s == "既存の作品例"));
+        assert!(strings.iter().any(|s| s.contains("examples/05.morph")));
+        assert!(strings.iter().any(|s| s.contains("登録済みの入出力仕様")));
+        assert!(strings.iter().any(|s| s.contains("実行成功")));
+    }
+
+    #[test]
+    fn guidance_does_not_invent_required_inputs_or_claim_execution() {
+        let required = NodeKind::Move
+            .spec()
+            .inputs
+            .iter()
+            .filter(|input| input.default.is_none())
+            .map(|input| input.label)
+            .collect::<Vec<_>>();
+        let steps = basic_steps(NodeKind::Move);
+        for label in required {
+            assert!(steps.contains(label));
+        }
+        assert!(steps.contains("既定値なし"));
+        assert!(basic_steps(NodeKind::Cluster).contains("部品ごと"));
+        assert!(basic_steps(NodeKind::RemoteReceive).contains("ノード固有の設定"));
+        for kind in NodeKind::all() {
+            let text = basic_steps(*kind);
+            assert!(!text.contains("実装済み"));
+            assert!(!text.contains("動作確認済み"));
+            assert!(!text.trim().is_empty());
+        }
     }
 
     #[test]
