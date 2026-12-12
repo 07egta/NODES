@@ -16,6 +16,7 @@ mod node_icons;
 mod node_icons_pm;
 mod node_shelf;
 mod port_inspector;
+mod recent_projects_ui;
 mod script_ui;
 mod sketch_ui;
 mod startup;

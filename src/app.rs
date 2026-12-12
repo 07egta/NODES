@@ -350,6 +350,7 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    recent_projects: crate::recent_projects_ui::RecentProjects,
     external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
@@ -542,6 +543,10 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
+            recent_projects: crate::recent_projects_ui::RecentProjects::load(
+                &settings,
+                screenshot.is_none(),
+            ),
             external_open_failure,
             file_picker: None,
             after_save: None,
@@ -616,10 +621,21 @@ impl NodesApp {
             .get("wire_focus")
             .and_then(|v| crate::canvas::WireFocus::parse(&v))
             .unwrap_or_default();
+        if let Some(path) = app.file_path.clone() {
+            app.record_recent_project(&path);
+        }
         if let Some(e) = initial_error {
             app.notify(e, true);
         }
         app
+    }
+    fn record_recent_project(&mut self, path: &Path) {
+        if let Err(error) = self.recent_projects.record(path) {
+            self.notify(
+                format!("作品は開きましたが、履歴を更新できません: {error}"),
+                true,
+            );
+        }
     }
     fn notify(&mut self, message: impl Into<String>, error: bool) {
         self.toast = Some((message.into(), error, Instant::now()));
@@ -850,6 +866,7 @@ impl NodesApp {
     fn save_to(&mut self, path: PathBuf) -> bool {
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
+                let history_error = self.recent_projects.record(&path).err();
                 self.file_path = Some(path);
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
@@ -857,6 +874,11 @@ impl NodesApp {
                     && let Err(error) = slot.clear()
                 {
                     self.notify(format!("作品は保存済みですが、{error}"), true);
+                } else if let Some(error) = history_error {
+                    self.notify(
+                        format!("作品は保存済みですが、履歴を更新できません: {error}"),
+                        true,
+                    );
                 } else {
                     self.notify("作品を保存しました", false);
                 }
@@ -933,6 +955,9 @@ impl NodesApp {
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
+            if let Some(path) = self.file_path.clone() {
+                self.record_recent_project(&path);
+            }
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
             // not reuse its path for the next document.
@@ -2154,6 +2179,23 @@ impl NodesApp {
                                 self.open_dialog(ctx);
                                 ui.close();
                             }
+                            ui.menu_button("最近開いた作品", |ui| {
+                                use crate::recent_projects_ui::Action;
+                                if let Some(action) = self.recent_projects.menu(ui) {
+                                    let result = match action {
+                                        Action::Open(path) => {
+                                            self.request(PendingAction::Open(path), ctx);
+                                            Ok(())
+                                        }
+                                        Action::Remove(path) => self.recent_projects.remove(&path),
+                                        Action::Clear => self.recent_projects.clear(),
+                                    };
+                                    if let Err(error) = result {
+                                        self.notify(format!("履歴を更新できません: {error}"), true);
+                                    }
+                                    ui.close();
+                                }
+                            });
                             if ui.button("保存  Ctrl+S").clicked() {
                                 self.save(false);
                                 ui.close();
