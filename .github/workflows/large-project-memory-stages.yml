@@ -1,0 +1,62 @@
+name: Large project memory stages
+on:
+  pull_request:
+    paths:
+      - 'examples/large_project_memory.rs'
+      - '.github/workflows/large-project-memory-stages.yml'
+      - 'docs/development/LARGE_PROJECT_MEMORY_STAGES.md'
+permissions:
+  contents: read
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+jobs:
+  memory-windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Verify head and build release example
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) { throw "SHA mismatch" }
+          $env:NODES_MEMORY_SOURCE_SHA = $actual
+          rustc --version --verbose
+          cargo build --locked --release --example large_project_memory
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+      - name: Generate and measure separately
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP "large-project-memory"
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          $exe = Resolve-Path target/release/examples/large_project_memory.exe
+          foreach ($profile in @("medium", "large")) {
+            $file = Join-Path $folder "$profile.morph"
+            & $exe generate $profile $file
+            if ($LASTEXITCODE -ne 0) { throw "Fixture generation failed: $profile" }
+            & $exe measure $profile $file | Tee-Object -FilePath (Join-Path $folder "$profile.json")
+            if ($LASTEXITCODE -ne 0) { throw "Measurement failed: $profile" }
+            $receipt = Get-Content (Join-Path $folder "$profile.json") -Raw | ConvertFrom-Json
+            if ($receipt.source_sha -ne $env:EXPECTED_SHA -or $receipt.profile -ne $profile -or $receipt.samples.Count -ne 5) { throw "Receipt mismatch" }
+            if (($receipt.samples.stage -join ',') -ne 'baseline,loaded,evaluated,closed,closed_after_2s') { throw "Stage mismatch" }
+            if (@($receipt.samples | Where-Object { $_.memory.private_commit_bytes -le 0 -or $_.memory.working_set_bytes -le 0 }).Count -ne 0) { throw "Missing process counters" }
+            Get-FileHash -Algorithm SHA256 $file | Format-List | Out-File -Encoding utf8 (Join-Path $folder "$profile.sha256.txt")
+          }
+          Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,TotalPhysicalMemory | ConvertTo-Json | Out-File -Encoding utf8 (Join-Path $folder "machine.json")
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | ConvertTo-Json | Out-File -Encoding utf8 (Join-Path $folder "os.json")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: large-project-memory-${{ env.EXPECTED_SHA }}
+          path: |
+            ${{ runner.temp }}/large-project-memory/*.json
+            ${{ runner.temp }}/large-project-memory/*.sha256.txt
+          if-no-files-found: warn

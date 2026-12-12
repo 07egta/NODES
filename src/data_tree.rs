@@ -2,6 +2,7 @@
 //! GH1-inspired matching; see docs/DATA_TREE_ENGINE.md for deliberate differences.
 use crate::model::{MAX_ITEMS, MAX_TOTAL_WEIGHT, Tree, Value};
 use std::collections::{BTreeMap, btree_map};
+use std::fmt::Write as _;
 
 pub type Path = Vec<u32>;
 pub const MAX_DEPTH: usize = 32;
@@ -64,13 +65,19 @@ pub enum Slot<T> {
 }
 
 pub fn path_text(path: &[u32]) -> String {
-    format!(
-        "{{{}}}",
-        path.iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(";")
-    )
+    // Write directly into one string rather than allocating one string per
+    // index and a temporary vector. Reserve the minimum common-case length.
+    let mut text = String::with_capacity(path.len().saturating_mul(2).saturating_add(2));
+    text.push('{');
+    for (i, index) in path.iter().enumerate() {
+        if i != 0 {
+            text.push(';');
+        }
+        // Formatting into a String cannot return a formatting error.
+        let _ = write!(&mut text, "{index}");
+    }
+    text.push('}');
+    text
 }
 
 pub fn validate_path(path: &[u32]) -> Result<(), String> {
@@ -86,15 +93,35 @@ pub fn validate_topology(tree: &Tree) -> Result<(), String> {
 
 /// Return the already checked logical weight so repacking can reuse it.
 fn validated_weight(tree: &Tree) -> Result<usize, String> {
-    if tree.branches.len() > MAX_ITEMS || tree.item_count() > MAX_ITEMS {
+    if tree.branches.len() > MAX_ITEMS {
         return Err("データツリーが容量の上限を超えました。".into());
     }
-    let weight = tree.weight();
-    if weight > MAX_TOTAL_WEIGHT / 2 {
-        return Err("データツリーが容量の上限を超えました。".into());
+    // Count, weigh and inspect paths in a single ordered traversal. Keep the
+    // old capacity-error precedence even when an earlier path is invalid.
+    let mut count = 0usize;
+    let mut weight = 0usize;
+    let mut path_error = None;
+    for (path, items) in &tree.branches {
+        count = count.saturating_add(items.len());
+        if count > MAX_ITEMS {
+            return Err("データツリーが容量の上限を超えました。".into());
+        }
+        weight = weight.saturating_add(path.len()).saturating_add(1);
+        if weight > MAX_TOTAL_WEIGHT / 2 {
+            return Err("データツリーが容量の上限を超えました。".into());
+        }
+        for item in items {
+            weight = weight.saturating_add(item.weight());
+            if weight > MAX_TOTAL_WEIGHT / 2 {
+                return Err("データツリーが容量の上限を超えました。".into());
+            }
+        }
+        if path_error.is_none() {
+            path_error = validate_path(path).err();
+        }
     }
-    for path in tree.branches.keys() {
-        validate_path(path)?;
+    if let Some(error) = path_error {
+        return Err(error);
     }
     Ok(weight)
 }
@@ -124,8 +151,12 @@ struct Builder {
 impl Builder {
     fn append(&mut self, path: &[u32], items: &[Value]) -> Result<(), String> {
         validate_path(path)?;
-        let new = !self.tree.branches.contains_key(path);
-        if new && self.tree.branches.len() >= MAX_ITEMS {
+        // One borrowed lookup for existing branches; on a miss, allocate a
+        // key only after all preflight checks. Do not clone keys on hits.
+        let at_capacity = self.tree.branches.len() >= MAX_ITEMS;
+        let branch = self.tree.branches.get_mut(path);
+        let new = branch.is_none();
+        if new && at_capacity {
             return Err("枝数の上限を超えました。".into());
         }
         let count = self
@@ -143,7 +174,7 @@ impl Builder {
             return Err("データツリーが容量の上限を超えました。".into());
         }
         // Allocate an owned path only when the branch is first inserted.
-        if let Some(branch) = self.tree.branches.get_mut(path) {
+        if let Some(branch) = branch {
             branch.extend_from_slice(items);
         } else {
             self.tree.branches.insert(path.to_vec(), items.to_vec());
@@ -179,16 +210,21 @@ pub fn flatten_to(tree: &Tree, destination: &[u32]) -> Result<Tree, String> {
 pub fn graft(tree: &Tree) -> Result<Tree, String> {
     validate_topology(tree)?;
     let mut b = Builder::default();
+    // One extra slot allows Builder to reject over-depth children exactly
+    // as before, without allocating a temporary owned path for each item.
+    let mut scratch = [0; MAX_DEPTH + 1];
     for (path, values) in &tree.branches {
         // NODES deliberately retains explicit empty branches.
         if values.is_empty() {
             b.append(path, &[])?;
+            continue;
         }
+        let p = &mut scratch[..=path.len()];
+        p[..path.len()].copy_from_slice(path);
         for (i, value) in values.iter().enumerate() {
-            let mut p = path.clone();
-            p.push(u32::try_from(i).map_err(|_| "枝番号が大きすぎます。")?);
+            p[path.len()] = u32::try_from(i).map_err(|_| "枝番号が大きすぎます。")?;
             // Mixed-depth paths can collide: append, never overwrite.
-            b.append(&p, std::slice::from_ref(value))?;
+            b.append(p, std::slice::from_ref(value))?;
         }
     }
     Ok(b.finish())
@@ -217,21 +253,23 @@ pub fn simplify(tree: &Tree) -> Result<Tree, String> {
     if tree.branches.len() == 1 {
         return remap_paths(tree, |_| Ok(vec![*first.last().unwrap_or(&0)]));
     }
-    // Equal-depth paths: remove all invariant columns. Mixed-depth paths:
-    // remove only a shared prefix, retaining at least one index per path.
+    // Only compare columns that exist in every path. A shared column
+    // need not be a prefix: it can follow a varying column at mixed depths.
     let min_depth = tree.branches.keys().map(Vec::len).min().unwrap_or(1);
-    let same_depth = tree.branches.keys().all(|p| p.len() == first.len());
-    if same_depth {
-        let keep: Vec<_> = (0..first.len())
-            .filter(|&i| tree.branches.keys().any(|p| p[i] != first[i]))
-            .collect();
-        remap_paths(tree, |p| Ok(keep.iter().map(|&i| p[i]).collect()))
-    } else {
-        let common = (0..min_depth.saturating_sub(1))
-            .take_while(|&i| tree.branches.keys().all(|p| p[i] == first[i]))
-            .count();
-        remap_paths(tree, |p| Ok(p[common..].to_vec()))
+    let mut remove: Vec<_> = (0..min_depth)
+        .filter(|&i| tree.branches.keys().all(|p| p[i] == first[i]))
+        .collect();
+    // A path may never be empty. If the shortest path is a shared prefix,
+    // retain its last index, as in the previous mixed-depth policy.
+    if remove.len() == min_depth {
+        remove.truncate(min_depth.saturating_sub(1));
     }
+    remap_paths(tree, |p| {
+        Ok(p.iter()
+            .enumerate()
+            .filter_map(|(i, &index)| (!remove.contains(&i)).then_some(index))
+            .collect())
+    })
 }
 
 pub fn trim(tree: &Tree, levels: usize) -> Result<Tree, String> {
@@ -283,13 +321,15 @@ pub fn merge(trees: &[Tree]) -> Result<Tree, String> {
 
 pub fn entwine(trees: &[Tree]) -> Result<Tree, String> {
     let mut b = Builder::default();
+    let mut scratch = [0; MAX_DEPTH + 1];
     for (i, t) in trees.iter().enumerate() {
         validate_topology(t)?;
         let prefix = u32::try_from(i).map_err(|_| "入力数が多すぎます。")?;
+        scratch[0] = prefix;
         for (p, v) in &t.branches {
-            let mut path = vec![prefix];
-            path.extend_from_slice(p);
-            b.append(&path, v)?;
+            let path = &mut scratch[..=p.len()];
+            path[1..].copy_from_slice(p);
+            b.append(path, v)?;
         }
     }
     Ok(b.finish())
@@ -584,10 +624,15 @@ fn branch_matches_with_topology<'a>(
 /// Cardinality is checked before any combination is emitted. No Cartesian matrix
 /// is materialised. For Cross, the last port varies fastest (NODES policy).
 pub struct ItemMatches<'a> {
-    lists: Vec<&'a [Value]>,
+    lists: Vec<ItemLane<'a>>,
     mode: MatchMode,
     next: usize,
     count: usize,
+}
+
+struct ItemLane<'a> {
+    values: &'a [Value],
+    index: usize,
 }
 impl<'a> ItemMatches<'a> {
     pub fn new(lists: &[&'a [Value]], mode: MatchMode, remaining: usize) -> Result<Self, String> {
@@ -610,7 +655,10 @@ impl<'a> ItemMatches<'a> {
             return Err("データ照合の件数が上限を超えました。".into());
         }
         Ok(Self {
-            lists: lists.to_vec(),
+            lists: lists
+                .iter()
+                .map(|&values| ItemLane { values, index: 0 })
+                .collect(),
             mode,
             next: 0,
             count,
@@ -630,15 +678,32 @@ impl<'a> ItemMatches<'a> {
         }
         let index = self.next;
         self.next += 1;
-        if self.mode == MatchMode::Cross {
-            let mut n = index;
-            for list in self.lists.iter().rev() {
-                args.push(&list[n % list.len()]);
-                n /= list.len();
+        match self.mode {
+            MatchMode::Cross => {
+                // The mixed-radix cursor has the same order as decoding the
+                // tuple number: the last input varies fastest. Reuse a
+                // caller's buffer even when it is different from last time.
+                args.extend(self.lists.iter().map(|lane| &lane.values[lane.index]));
+                if self.next < self.count {
+                    for lane in self.lists.iter_mut().rev() {
+                        lane.index += 1;
+                        if lane.index < lane.values.len() {
+                            break;
+                        }
+                        lane.index = 0;
+                    }
+                }
             }
-            args.reverse();
-        } else {
-            args.extend(self.lists.iter().map(|l| &l[index.min(l.len() - 1)]));
+            MatchMode::Shortest => {
+                args.extend(self.lists.iter().map(|lane| &lane.values[index]));
+            }
+            MatchMode::Longest => {
+                args.extend(
+                    self.lists
+                        .iter()
+                        .map(|lane| &lane.values[index.min(lane.values.len() - 1)]),
+                );
+            }
         }
         true
     }
@@ -901,6 +966,7 @@ pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
         return Err("分割サイズは 1 以上です。".into());
     }
     let mut b = Builder::default();
+    let mut scratch = [0; MAX_DEPTH + 1];
     for (p, v) in &tree.branches {
         if v.is_empty() {
             b.append(p, &[])?;
@@ -909,15 +975,16 @@ pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
         // At most MAX_ITEMS chunks and MAX_ITEMS existing branch keys
         // can advance this counter, well within the valid path-index range.
         let mut index = 0u32;
-        let mut path = p.clone();
-        path.push(0);
         let last = p.len();
+        let path = &mut scratch[..=last];
+        path[..last].copy_from_slice(p);
+        path[last] = 0;
         for chunk in v.chunks(size) {
-            while tree.branches.get(&path).is_some_and(Vec::is_empty) {
+            while tree.branches.get(&*path).is_some_and(Vec::is_empty) {
                 index += 1;
                 path[last] = index;
             }
-            b.append(&path, chunk)?;
+            b.append(path, chunk)?;
             index += 1;
             path[last] = index;
         }
@@ -936,15 +1003,23 @@ pub fn dispatch(list: &[Value], pattern: &[bool]) -> Result<(Vec<Value>, Vec<Val
     if list.len() > MAX_ITEMS {
         return Err("リストが長すぎます。".into());
     }
+    // Count both output sizes during the existing weight preflight.
+    // No additional pass over the values or unused pattern suffix is needed.
+    let mut yes_count = 0;
     let weight = list
         .iter()
-        .fold(0usize, |sum, value| sum.saturating_add(value.weight()));
+        .zip(pattern.iter().cycle())
+        .fold(0usize, |sum, (value, &selected)| {
+            yes_count += usize::from(selected);
+            sum.saturating_add(value.weight())
+        });
     if weight > MAX_TOTAL_WEIGHT / 2 {
         return Err("リストの容量が上限を超えました。".into());
     }
-    let (mut yes, mut no) = (Vec::new(), Vec::new());
-    for (i, v) in list.iter().enumerate() {
-        if pattern[i % pattern.len()] {
+    let mut yes = Vec::with_capacity(yes_count);
+    let mut no = Vec::with_capacity(list.len() - yes_count);
+    for (v, &selected) in list.iter().zip(pattern.iter().cycle()) {
+        if selected {
             yes.push(v.clone());
         } else {
             no.push(v.clone());
@@ -1480,5 +1555,182 @@ mod reparameterize_tests {
             PortTransform::from_number(5.),
             Ok(PortTransform::Reparameterize)
         );
+    }
+}
+
+#[cfg(test)]
+mod branch_storage_tests {
+    use super::*;
+
+    // The old multi-pass validation is an independent regression oracle.
+    fn legacy_weight(tree: &Tree) -> Result<usize, String> {
+        if tree.branches.len() > MAX_ITEMS || tree.item_count() > MAX_ITEMS {
+            return Err("データツリーが容量の上限を超えました。".into());
+        }
+        let weight = tree.weight();
+        if weight > MAX_TOTAL_WEIGHT / 2 {
+            return Err("データツリーが容量の上限を超えました。".into());
+        }
+        for path in tree.branches.keys() {
+            validate_path(path)?;
+        }
+        Ok(weight)
+    }
+
+    #[test]
+    fn borrowed_append_preserves_prefix_order_empty_branches_and_collisions() {
+        let mut builder = Builder::default();
+        let mut expected = BTreeMap::<Path, Vec<Value>>::new();
+        for i in 0..4096u32 {
+            let path = if i % 5 == 0 {
+                vec![i % 7]
+            } else {
+                vec![i % 7, (i * 17) % 97]
+            };
+            let items = if i % 3 == 0 {
+                Vec::new()
+            } else {
+                vec![Value::Number(f64::from(i)), Value::Number(-0.0)]
+            };
+            builder.append(&path, &items).unwrap();
+            expected.entry(path).or_default().extend(items);
+        }
+        let tree = builder.finish();
+        assert_eq!(tree.branches, expected);
+        assert_eq!(validated_weight(&tree), legacy_weight(&tree));
+        for (path, values) in &expected {
+            assert_eq!(branch(&tree, path), Some(values.as_slice()));
+            if let Some(Value::Number(n)) = item(&tree, path, 1) {
+                assert_eq!(n.to_bits(), (-0.0f64).to_bits());
+            }
+        }
+        assert!(branch(&tree, &[i32::MAX as u32]).is_none());
+
+        let mut empty = Builder::default();
+        empty.append(&[1, 2], &[]).unwrap();
+        empty.append(&[1], &[]).unwrap();
+        let tree = empty.finish();
+        assert_eq!(branch(&tree, &[1]), Some(&[][..]));
+        assert_eq!(branch(&tree, &[1, 2]), Some(&[][..]));
+        assert_eq!(branch(&tree, &[1, 3]), None);
+        assert_eq!(statistics(&tree), vec![(vec![1], 0), (vec![1, 2], 0)]);
+    }
+
+    #[test]
+    fn failed_append_is_atomic_and_existing_branch_can_be_used_at_limit() {
+        let mut builder = Builder::default();
+        for i in 0..MAX_ITEMS {
+            builder.append(&[i as u32], &[]).unwrap();
+        }
+        builder.append(&[0], &[Value::Number(1.0)]).unwrap();
+        let weight = builder.weight;
+        assert!(builder.append(&[MAX_ITEMS as u32], &[]).is_err());
+        assert!(builder.append(&[], &[Value::Number(2.0)]).is_err());
+        assert_eq!(builder.weight, weight);
+        assert_eq!(builder.items, 1);
+        assert_eq!(builder.tree.branches.len(), MAX_ITEMS);
+        assert_eq!(
+            branch(&builder.tree, &[0]),
+            Some([Value::Number(1.0)].as_slice())
+        );
+
+        let mut full = Builder::default();
+        let items = vec![Value::Number(1.0); MAX_ITEMS];
+        full.append(&[3], &items).unwrap();
+        assert!(full.append(&[3], &[Value::Number(2.0)]).is_err());
+        assert!(full.append(&[4], &[Value::Number(2.0)]).is_err());
+        assert_eq!(full.items, MAX_ITEMS);
+        assert_eq!(full.tree.branches.len(), 1);
+        assert_eq!(branch(&full.tree, &[3]), Some(items.as_slice()));
+        assert_eq!(validated_weight(&full.tree), legacy_weight(&full.tree));
+
+        let mut weighted = Builder {
+            weight: MAX_TOTAL_WEIGHT / 2,
+            ..Default::default()
+        };
+        assert!(weighted.append(&[5], &[]).is_err());
+        assert!(weighted.tree.branches.is_empty());
+        assert_eq!(weighted.weight, MAX_TOTAL_WEIGHT / 2);
+    }
+
+    #[test]
+    fn validation_preserves_error_precedence_and_boundary_paths() {
+        let valid = Tree {
+            branches: BTreeMap::from([
+                (vec![0], vec![]),
+                (vec![0, i32::MAX as u32], vec![Value::Number(2.0)]),
+                (vec![3; MAX_DEPTH], vec![]),
+            ]),
+        };
+        assert_eq!(validated_weight(&valid), legacy_weight(&valid));
+        for path in [vec![], vec![0; MAX_DEPTH + 1], vec![u32::MAX]] {
+            let invalid = Tree {
+                branches: BTreeMap::from([(path, vec![])]),
+            };
+            assert_eq!(validated_weight(&invalid), legacy_weight(&invalid));
+            assert!(validate_topology(&invalid).is_err());
+        }
+        let over_items = Tree {
+            branches: BTreeMap::from([
+                (vec![], vec![]),
+                (vec![1], vec![Value::Number(0.0); MAX_ITEMS + 1]),
+            ]),
+        };
+        assert_eq!(validated_weight(&over_items), legacy_weight(&over_items));
+        let over_weight = Tree {
+            branches: BTreeMap::from([(vec![], vec![]), (vec![1; MAX_TOTAL_WEIGHT / 2], vec![])]),
+        };
+        assert_eq!(validated_weight(&over_weight), legacy_weight(&over_weight));
+    }
+
+    #[test]
+    fn path_formatting_matches_previous_join_for_all_boundary_shapes() {
+        for path in [
+            vec![],
+            vec![0],
+            vec![1, 2, 10, 123],
+            vec![0, i32::MAX as u32, u32::MAX],
+            vec![u32::MAX; MAX_DEPTH],
+        ] {
+            let legacy = format!(
+                "{{{}}}",
+                path.iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(";")
+            );
+            assert_eq!(path_text(&path), legacy);
+        }
+    }
+
+    #[test]
+    fn raw_map_lookup_and_order_at_one_hundred_thousand_branches() {
+        // Direct storage supports this shape; validated graph operations still
+        // intentionally reject it under the existing MAX_ITEMS safety budget.
+        let tree = Tree {
+            branches: (0..100_000u32)
+                .rev()
+                .map(|i| {
+                    let values = if i % 3 == 0 {
+                        vec![]
+                    } else {
+                        vec![Value::Number(f64::from(i))]
+                    };
+                    (vec![i / 100, i % 100], values)
+                })
+                .collect(),
+        };
+        for (i, (path, values)) in tree.branches.iter().enumerate() {
+            let i = i as u32;
+            assert_eq!(path.as_slice(), &[i / 100, i % 100]);
+            assert_eq!(branch(&tree, path), Some(values.as_slice()));
+            if i.is_multiple_of(3) {
+                assert!(item(&tree, path, 0).is_none());
+            } else {
+                assert_eq!(item(&tree, path, 0), Some(&Value::Number(f64::from(i))));
+            }
+        }
+        assert!(branch(&tree, &[1000, 0]).is_none());
+        assert!(validate_topology(&tree).is_err());
     }
 }

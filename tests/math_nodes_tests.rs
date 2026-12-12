@@ -35,7 +35,11 @@ fn registered_specs_have_stable_unique_serde_names() {
             assert_eq!(kind.spec().label, spec.label);
         }
     }
-    assert_eq!(count, 90);
+    // Keep a floor instead of an exact count while independent math families are added.
+    assert!(
+        count >= 90,
+        "math node registry unexpectedly shrank: {count}"
+    );
     assert_eq!(serde_json::to_string(&Range).unwrap(), "\"range\"");
     assert_eq!(serde_json::to_string(&Sine).unwrap(), "\"sine\"");
 }
@@ -104,6 +108,192 @@ fn numeric_domain_and_vector_are_composable() {
         ev.outputs[&cross].as_ref().unwrap().branches[&vec![0]],
         vec![Value::Point([0.0, 0.0, 1.0])]
     );
+}
+
+#[test]
+fn boolean_gate_truth_tables_cover_binary_operators() {
+    fn evaluate(kind: NodeKind, values: &[f64]) -> f64 {
+        let owned: Vec<Value> = values.iter().copied().map(Value::Number).collect();
+        let refs: Vec<&Value> = owned.iter().collect();
+        math_nodes::run_item(kind, &refs, &|| false).unwrap()[0]
+            .number()
+            .unwrap()
+    }
+
+    let cases = [
+        (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+        (0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0),
+        (1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0),
+    ];
+    for (a, b, and, or, xor, nand, nor, xnor) in cases {
+        for (kind, expected) in [
+            (BoolAnd, and),
+            (BoolOr, or),
+            (BoolXor, xor),
+            (BoolNand, nand),
+            (BoolNor, nor),
+            (BoolXnor, xnor),
+        ] {
+            assert_eq!(evaluate(kind, &[a, b]), expected, "{kind:?} for ({a}, {b})");
+        }
+    }
+    for (input, expected) in [(0.0, 1.0), (1.0, 0.0)] {
+        assert_eq!(evaluate(BoolNot, &[input]), expected);
+    }
+
+    for kind in [
+        BoolAnd, BoolOr, BoolXor, BoolNot, BoolNand, BoolNor, BoolXnor,
+    ] {
+        assert!(
+            NodeKind::all().contains(&kind),
+            "{kind:?} missing from catalog"
+        );
+        assert!(math_nodes::spec(kind).is_some(), "{kind:?} has no spec");
+        assert!(
+            kind.spec()
+                .inputs
+                .iter()
+                .all(|input| { !input.integer && input.min == -1e12 && input.max == 1e12 }),
+            "{kind:?} must accept the ParamBoolean numeric domain"
+        );
+    }
+    assert_eq!(serde_json::to_string(&BoolNand).unwrap(), "\"bool_nand\"");
+    assert_eq!(serde_json::to_string(&BoolNor).unwrap(), "\"bool_nor\"");
+    assert_eq!(serde_json::to_string(&BoolXnor).unwrap(), "\"bool_xnor\"");
+}
+
+#[test]
+fn boolean_gates_match_param_boolean_nonzero_conversion() {
+    let cases = [
+        (0.0, 0.0),
+        (-0.0, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (0.5, 1.0),
+        (-0.5, 1.0),
+        (f64::from_bits(1), 1.0),
+        (-f64::from_bits(1), 1.0),
+    ];
+    let mut graph = Graph::default();
+    let mut checks = Vec::new();
+    for (input, expected) in cases {
+        let source = node(&mut graph, Number, &[("value", input)]);
+        let cast = node(&mut graph, ParamBoolean, &[]);
+        let not = node(&mut graph, BoolNot, &[]);
+        link(&mut graph, source, cast, "value");
+        link(&mut graph, source, not, "x");
+        checks.push((cast, not, expected));
+    }
+    let evaluated = Evaluator::default().evaluate(&graph, &|| false);
+    for (cast, not, expected) in checks {
+        assert_eq!(
+            evaluated.outputs[&cast].as_ref().unwrap().branches[&vec![0]],
+            vec![Value::Number(expected)]
+        );
+        assert_eq!(
+            evaluated.outputs[&not].as_ref().unwrap().branches[&vec![0]],
+            vec![Value::Number(1.0 - expected)]
+        );
+    }
+
+    let half = Value::Number(0.5);
+    let negative = Value::Number(-2.0);
+    let zero = Value::Number(0.0);
+    assert_eq!(
+        math_nodes::run_item(BoolAnd, &[&half, &negative], &|| false).unwrap(),
+        vec![Value::Number(1.0)]
+    );
+    assert_eq!(
+        math_nodes::run_item(BoolXor, &[&half, &zero], &|| false).unwrap(),
+        vec![Value::Number(1.0)]
+    );
+}
+
+#[test]
+fn boolean_gates_reject_nonfinite_wrong_type_and_missing_inputs() {
+    let zero = Value::Number(0.0);
+    let invalid_values = [
+        Value::Number(f64::NAN),
+        Value::Number(f64::INFINITY),
+        Value::Number(f64::NEG_INFINITY),
+        Value::Point([0.0; 3]),
+    ];
+    for invalid in invalid_values {
+        for kind in [BoolAnd, BoolOr, BoolXor, BoolNand, BoolNor, BoolXnor] {
+            assert!(
+                math_nodes::run_item(kind, &[&invalid, &zero], &|| false).is_err(),
+                "{kind:?} accepted {invalid:?}"
+            );
+        }
+        assert!(
+            math_nodes::run_item(BoolNot, &[&invalid], &|| false).is_err(),
+            "NOT accepted {invalid:?}"
+        );
+    }
+    assert!(math_nodes::run_item(BoolAnd, &[], &|| false).is_err());
+    assert!(math_nodes::run_item(BoolAnd, &[&zero], &|| false).is_err());
+    assert!(math_nodes::run_item(BoolNot, &[], &|| false).is_err());
+}
+
+#[test]
+fn boolean_gate_graph_maps_two_inputs_and_preserves_empty_branches() {
+    let mut graph = Graph::default();
+    let a = node(
+        &mut graph,
+        Series,
+        &[("start", 0.0), ("step", 1.0), ("count", 2.0)],
+    );
+    let b = node(
+        &mut graph,
+        Series,
+        &[("start", 1.0), ("step", -1.0), ("count", 2.0)],
+    );
+    let and = node(&mut graph, BoolAnd, &[]);
+    let or = node(&mut graph, BoolOr, &[]);
+    let xor = node(&mut graph, BoolXor, &[]);
+    let nand = node(&mut graph, BoolNand, &[]);
+    let nor = node(&mut graph, BoolNor, &[]);
+    let xnor = node(&mut graph, BoolXnor, &[]);
+    let not = node(&mut graph, BoolNot, &[]);
+    for gate in [and, or, xor, nand, nor, xnor] {
+        link(&mut graph, a, gate, "a");
+        link(&mut graph, b, gate, "b");
+    }
+    link(&mut graph, a, not, "x");
+    graph.validate().unwrap();
+
+    let evaluated = Evaluator::default().evaluate(&graph, &|| false);
+    for (gate, expected) in [
+        (and, vec![0.0, 0.0]),
+        (or, vec![1.0, 1.0]),
+        (xor, vec![1.0, 1.0]),
+        (nand, vec![1.0, 1.0]),
+        (nor, vec![0.0, 0.0]),
+        (xnor, vec![0.0, 0.0]),
+        (not, vec![1.0, 0.0]),
+    ] {
+        assert_eq!(
+            evaluated.outputs[&gate].as_ref().unwrap().branches[&vec![0]],
+            expected.into_iter().map(Value::Number).collect::<Vec<_>>()
+        );
+    }
+
+    graph
+        .node_mut(a)
+        .unwrap()
+        .params
+        .insert("count".into(), 0.0);
+    let empty = Evaluator::default().evaluate(&graph, &|| false);
+    for gate in [and, or, xor, nand, nor, xnor, not] {
+        let tree = empty.outputs[&gate].as_ref().unwrap();
+        assert_eq!(tree.item_count(), 0, "{gate:?}");
+        assert_eq!(tree.branches.len(), 1, "{gate:?}");
+        assert!(
+            tree.branches[&vec![0]].is_empty(),
+            "{gate:?} must preserve the empty branch"
+        );
+    }
 }
 
 #[test]
