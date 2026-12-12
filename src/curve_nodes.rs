@@ -1,7 +1,9 @@
 //! Native curve nodes. Single-output adapters for NODES's existing graph and data trees.
 //! The geometry module is independent of the renderer. Only explicitly marked preview operations
 //! use sampled polylines. Node labels and semantics are original, not GH file compatibility.
-use crate::curve_geometry::{self as cg, CurveGeometry, NurbsCurve, Point3};
+use crate::curve_geometry::{
+    self as cg, CurveGeometry, InterpolationParameterization, NurbsCurve, Point3,
+};
 use crate::engine::{cancelled, num};
 use crate::model::*;
 use std::{f64::consts::TAU, sync::Arc};
@@ -200,10 +202,10 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         ),
         CurveInterpolate => spec!(
             "補間曲線",
-            "interpolate curve",
-            "枝内の点を通過する弦長パラメータB-spline（最大128点）。",
+            "interpolate curve uniform chord centripetal",
+            "枝内の点を通過する非周期B-spline（最大128点）。0=一様、1=弦長、2=弦長平方根。",
             Curve,
-            [P, DEG, SEG]
+            [P, DEG, SEG, i("knot_style", "ノット間隔", 1., 0., 2.)]
         ),
         CurveLength => spec!(
             "曲線長",
@@ -539,15 +541,29 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
             setting(l, 4)? as usize,
             cancel,
         )?],
-        CurveInterpolate => vec![preview(
-            CurveGeometry::nurbs(NurbsCurve::interpolate(
-                &pts(first)?,
-                setting(l, 1)? as usize,
+        CurveInterpolate => {
+            // The former three-input adapter used chord length unconditionally.
+            let parameterization = if l.len() == 3 {
+                InterpolationParameterization::ChordLength
+            } else {
+                match setting(l, 3)? {
+                    0. => InterpolationParameterization::Uniform,
+                    1. => InterpolationParameterization::ChordLength,
+                    2. => InterpolationParameterization::Centripetal,
+                    _ => return Err("ノット間隔は0、1、2から選んでください。".into()),
+                }
+            };
+            vec![preview(
+                CurveGeometry::nurbs(NurbsCurve::interpolate_with_parameterization(
+                    &pts(first)?,
+                    setting(l, 1)? as usize,
+                    parameterization,
+                    cancel,
+                )?),
+                setting(l, 2)? as usize,
                 cancel,
-            )?),
-            setting(l, 2)? as usize,
-            cancel,
-        )?],
+            )?]
+        }
         CurveShatter => {
             let mut t = numbers(l[1])?;
             if t.iter().any(|v| *v < 0. || *v > 1.) {
