@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "name": "外周と両端を固定するソフト移動",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "nurbs_panel",
+        "name": "外周 80 × 60 mm",
+        "position": [
+          0,
+          220
+        ],
+        "params": {
+          "width": 80,
+          "depth": 60,
+          "rise": 12
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "surface_soft_move",
+        "name": "外周を固定して 8 mm 上げる",
+        "position": [
+          260,
+          10
+        ],
+        "params": {
+          "u": 0.5,
+          "v": 0.5,
+          "radius": 60,
+          "dx": 0,
+          "dy": 0,
+          "dz": 8,
+          "lock": 1
+        },
+        "inputs": {
+          "surface": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "evaluate_surface",
+        "name": "上げた点 Z = 11 mm",
+        "position": [
+          520,
+          10
+        ],
+        "params": {
+          "u": 0.5,
+          "v": 0.5,
+          "uv_mode": 0
+        },
+        "inputs": {
+          "surface": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "surface_iso_curve",
+        "name": "元の中央断面",
+        "position": [
+          260,
+          440
+        ],
+        "params": {
+          "axis": 0,
+          "t": 0.5,
+          "steps": 80
+        },
+        "inputs": {
+          "surface": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "curve_soft_move",
+        "name": "両端を固定して 4 mm 下げる",
+        "position": [
+          520,
+          400
+        ],
+        "params": {
+          "t": 0.5,
+          "radius": 40,
+          "dx": 0,
+          "dy": 0,
+          "dz": -4,
+          "lock": 1,
+          "segments": 96
+        },
+        "inputs": {
+          "curve": 3
+        },
+        "preview": true
+      },
+      {
+        "id": 5,
+        "kind": "curve_evaluate",
+        "name": "下げた点 Z = −1 mm",
+        "position": [
+          780,
+          410
+        ],
+        "params": {
+          "t": 0.5,
+          "native_domain": 0
+        },
+        "inputs": {
+          "curve": 4
+        },
+        "preview": true
+      }
+    ]
+  },
+  "pan": [
+    30,
+    40
+  ],
+  "zoom": 0.78
+}
