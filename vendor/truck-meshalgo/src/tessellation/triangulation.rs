@@ -440,7 +440,7 @@ where
         };
         let preboundary: Option<Vec<_>> = boundaries.iter().map(create_boundary).collect();
         let polygon: Option<PolygonMesh> = (|| {
-            let boundary = PolyBoundary::new(preboundary?, &surface, tol);
+            let boundary = PolyBoundary::new(preboundary?, &surface, tol)?;
             Some(trimming_tessellation(&surface, &boundary, tol, cap))
         })();
         CompressedFace {
@@ -481,7 +481,7 @@ fn shell_create_polygon<S: PreMeshableSurface>(
         })
         .collect::<Option<Vec<_>>>();
     let polygon: Option<PolygonMesh> = (|| {
-        let boundary = PolyBoundary::new(preboundary?, &surface, tol);
+        let boundary = PolyBoundary::new(preboundary?, &surface, tol)?;
         let mut mesh = trimming_tessellation(surface, &boundary, tol, cap);
         // Display and export meshes only, as the ruling grid lines: the meshes Boolean
         // operations intersect keep truck's points.
@@ -713,14 +713,14 @@ fn loop_orientation(curve: &[Point2]) -> bool {
 }
 
 impl PolyBoundary {
-    fn new(pieces: Vec<PolyBoundaryPiece>, surface: &impl PreMeshableSurface, tol: Deflection) -> Self {
+    fn new(pieces: Vec<PolyBoundaryPiece>, surface: &impl PreMeshableSurface, tol: Deflection) -> Option<Self> {
         Self::with_steps(pieces, surface, tol, None)
     }
     // SolidCraft: only the disposable preview supplies fixed seam subdivisions.
-    fn with_steps<S: PreMeshableSurface>(pieces: Vec<PolyBoundaryPiece>, surface: &S, tol: Deflection, steps: Option<usize>) -> Self {
+    fn with_steps<S: PreMeshableSurface>(pieces: Vec<PolyBoundaryPiece>, surface: &S, tol: Deflection, steps: Option<usize>) -> Option<Self> {
         let polyline_on_surface = |surface: &S, p: Point2, q: Point2, tol| {
             if let Some(n) = steps {
-                (0..=n).map(|i| p + (q - p) * (i as f64 / n as f64)).collect()
+                Some((0..=n).map(|i| p + (q - p) * (i as f64 / n as f64)).collect())
             } else {
                 polyline_on_surface(surface, p, q, tol)
             }
@@ -754,9 +754,9 @@ impl PolyBoundary {
                         let q = curve[curve.len() - 1];
                         let x = Point2::new(u0, v1);
                         let y = Point2::new(u1, v1);
-                        let vec0 = polyline_on_surface(surface, q, y, tol);
-                        let vec1 = polyline_on_surface(surface, y, x, tol);
-                        let vec2 = polyline_on_surface(surface, x, p, tol);
+                        let vec0 = polyline_on_surface(surface, q, y, tol)?;
+                        let vec1 = polyline_on_surface(surface, y, x, tol)?;
+                        let vec2 = polyline_on_surface(surface, x, p, tol)?;
                         closed.push(connect_edges([vec0, vec1, vec2, curve]));
                     } else if q.x < p.x - TOLERANCE {
                         normalize_range(&mut curve, 0, (u0, u1));
@@ -764,9 +764,9 @@ impl PolyBoundary {
                         let q = curve[curve.len() - 1];
                         let x = Point2::new(u1, v0);
                         let y = Point2::new(u0, v0);
-                        let vec0 = polyline_on_surface(surface, q, y, tol);
-                        let vec1 = polyline_on_surface(surface, y, x, tol);
-                        let vec2 = polyline_on_surface(surface, x, p, tol);
+                        let vec0 = polyline_on_surface(surface, q, y, tol)?;
+                        let vec1 = polyline_on_surface(surface, y, x, tol)?;
+                        let vec2 = polyline_on_surface(surface, x, p, tol)?;
                         closed.push(connect_edges([vec0, vec1, vec2, curve]));
                     } else if p.y < q.y - TOLERANCE {
                         normalize_range(&mut curve, 1, (v0, v1));
@@ -774,9 +774,9 @@ impl PolyBoundary {
                         let q = curve[curve.len() - 1];
                         let x = Point2::new(u0, v0);
                         let y = Point2::new(u0, v1);
-                        let vec0 = polyline_on_surface(surface, q, y, tol);
-                        let vec1 = polyline_on_surface(surface, y, x, tol);
-                        let vec2 = polyline_on_surface(surface, x, p, tol);
+                        let vec0 = polyline_on_surface(surface, q, y, tol)?;
+                        let vec1 = polyline_on_surface(surface, y, x, tol)?;
+                        let vec2 = polyline_on_surface(surface, x, p, tol)?;
                         closed.push(connect_edges([vec0, vec1, vec2, curve]));
                     } else if q.y < p.y - TOLERANCE {
                         normalize_range(&mut curve, 1, (v0, v1));
@@ -784,9 +784,9 @@ impl PolyBoundary {
                         let q = curve[curve.len() - 1];
                         let x = Point2::new(u1, v1);
                         let y = Point2::new(u1, v0);
-                        let vec0 = polyline_on_surface(surface, q, y, tol);
-                        let vec1 = polyline_on_surface(surface, y, x, tol);
-                        let vec2 = polyline_on_surface(surface, x, p, tol);
+                        let vec0 = polyline_on_surface(surface, q, y, tol)?;
+                        let vec1 = polyline_on_surface(surface, y, x, tol)?;
+                        let vec2 = polyline_on_surface(surface, x, p, tol)?;
                         closed.push(connect_edges([vec0, vec1, vec2, curve]));
                     }
                 }
@@ -808,8 +808,8 @@ impl PolyBoundary {
                     }
                 }
                 let ((p0, p1), (q0, q1)) = (end_pts(&curve0), end_pts(&curve1));
-                let vec0 = polyline_on_surface(surface, p1, q0, tol);
-                let vec1 = polyline_on_surface(surface, q1, p0, tol);
+                let vec0 = polyline_on_surface(surface, p1, q0, tol)?;
+                let vec1 = polyline_on_surface(surface, q1, p0, tol)?;
                 closed.push(connect_edges([curve0, vec0, curve1, vec1]));
             }
             _ => {}
@@ -822,16 +822,16 @@ impl PolyBoundary {
                     Point2::new(u1, v1),
                     Point2::new(u0, v1),
                 ];
-                let vec0 = polyline_on_surface(surface, p[0], p[1], tol);
-                let vec1 = polyline_on_surface(surface, p[1], p[2], tol);
-                let vec2 = polyline_on_surface(surface, p[2], p[3], tol);
-                let vec3 = polyline_on_surface(surface, p[3], p[0], tol);
+                let vec0 = polyline_on_surface(surface, p[0], p[1], tol)?;
+                let vec1 = polyline_on_surface(surface, p[1], p[2], tol)?;
+                let vec2 = polyline_on_surface(surface, p[2], p[3], tol)?;
+                let vec3 = polyline_on_surface(surface, p[3], p[0], tol)?;
                 closed.push(connect_edges([vec0, vec1, vec2, vec3]));
             }
         }
         let boxes = closed.iter().map(|curve| curve.iter().collect()).collect();
         let runs = closed.iter().map(|curve| run_boxes(curve)).collect();
-        Self(closed, boxes, runs)
+        Some(Self(closed, boxes, runs))
     }
 
     /// whether `c` is included in the domain with boundary = `self`.
@@ -1057,7 +1057,7 @@ pub(super) fn preview_face<S: RobustMeshableSurface>(surface: &S, loops: &[Vec<P
     let pieces = loops.iter().map(|w| {
         PolyBoundaryPiece::try_new(surface, std::iter::once(PolylineCurve(w.clone())), search, 1e-3)
     }).collect::<Option<Vec<_>>>()?;
-    let boundary = PolyBoundary::with_steps(pieces, surface, Deflection::chord(1e-3), Some(steps));
+    let boundary = PolyBoundary::with_steps(pieces, surface, Deflection::chord(1e-3), Some(steps))?;
     // Projection can duplicate points at singularities; periodic seams add at most
     // eight fixed polylines. Reject non-finite parameters before spade sees them.
     if boundary.0.iter().map(Vec::len).sum::<usize>() > 8192 + 8 * (steps + 1)
@@ -1630,39 +1630,99 @@ fn polyline_on_surface(
     p: Point2,
     q: Point2,
     tol: Deflection,
-) -> Vec<Point2> {
-    use truck_geometry::prelude::*;
-    let line = Line(p, q);
-    let pcurve = PCurve::new(line, surface);
-    let (vec, _) = pcurve.parameter_division(pcurve.range_tuple(), tol.chord);
-    let vec = halved_while_turning(|t| pcurve.subs(t), vec, tol);
-    vec.into_iter().map(|t| line.subs(t)).collect()
+) -> Option<Vec<Point2>> {
+    let uv = |t: f64| p + (q - p) * t;
+    let evaluate = |t: f64| {
+        let x = uv(t);
+        surface.subs(x.x, x.y)
+    };
+    let parameters = bounded_seam_parameters(evaluate, tol, MAX_EDGE_POINTS)?;
+    Some(parameters.into_iter().map(uv).collect())
 }
 
-/// SolidCraft: `params` with every interval halved while the curve turns more over it than the
-/// deflection's angle (at most 12 times each, and `MAX_EDGE_POINTS` in all). Unchanged without
-/// an angle.
-fn halved_while_turning(curve: impl Fn(f64) -> Point3, params: Vec<f64>, d: Deflection) -> Vec<f64> {
-    let turn2 = d.turn2();
-    if !turn2.is_finite() || params.len() < 2 {
-        return params;
+/// Divide the synthetic UV seam without invoking PCurve's unbounded subdivision.
+/// Unlike a disposable preview, a modelling mesh must not silently accept a
+/// seam segment which failed the sampled deflection check at the work limit.
+fn bounded_seam_parameters(
+    curve: impl Fn(f64) -> Point3,
+    d: Deflection,
+    cap: usize,
+) -> Option<Vec<f64>> {
+    const MAX_DEPTH: usize = 24;
+    if cap < 2 || !d.chord.is_finite() || d.chord <= 0.0 {
+        return None;
     }
-    let mut out = vec![params[0]];
-    for w in params.windows(2) {
-        let mut stack: Vec<(f64, f64, usize)> = vec![(w[0], w[1], 0)];
-        while let Some((a, b, depth)) = stack.pop() {
-            let (pa, pb, tm) = (curve(a), curve(b), 0.5 * (a + b));
-            let sag2 = curve(tm).distance2(pa.midpoint(pb));
-            let split = d.turns(turn2, sag2, pa.distance2(pb));
-            if split && depth < 12 && out.len() + stack.len() < MAX_EDGE_POINTS {
-                stack.push((tm, b, depth + 1));
-                stack.push((a, tm, depth + 1));
-            } else {
-                out.push(b);
+    let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+    let (p0, p1) = (curve(0.0), curve(1.0));
+    if !finite(p0) || !finite(p1) {
+        return None;
+    }
+    let mut out = vec![0.0];
+    let mut stack = vec![(0.0, 1.0, p0, p1, 0usize)];
+    let chord2 = d.chord * d.chord;
+    let turn2 = d.turn2();
+    while let Some((a, b, pa, pb, depth)) = stack.pop() {
+        let t = a + (b - a) * 0.4729;
+        let mid = a + (b - a) * 0.5;
+        let (probe, pm) = (curve(t), curve(mid));
+        if !finite(probe) || !finite(pm) {
+            return None;
+        }
+        let sag2 = probe.distance2(pa + (pb - pa) * 0.4729)
+            .max(pm.distance2(pa.midpoint(pb)));
+        let len2 = pa.distance2(pb);
+        if !sag2.is_finite() || !len2.is_finite() {
+            return None;
+        }
+        if sag2 <= chord2 && !d.turns(turn2, sag2, len2) {
+            out.push(b);
+        } else {
+            // Every pending interval needs one endpoint; splitting needs two.
+            // Check before allocation, keeping both work and output bounded.
+            if depth >= MAX_DEPTH || out.len() + stack.len() + 2 > cap {
+                return None;
             }
+            stack.push((mid, b, pm, pb, depth + 1));
+            stack.push((a, mid, pa, pm, depth + 1));
         }
     }
-    out
+    Some(out)
+}
+
+#[cfg(test)]
+mod bounded_seam_tests {
+    use super::*;
+
+    #[test]
+    fn straight_and_parabolic_seams_have_independent_expected_error() {
+        let line = |t| Point3::new(t, 0.0, 0.0);
+        assert_eq!(bounded_seam_parameters(line, Deflection::chord(1e-6), 2), Some(vec![0.0, 1.0]));
+        let parabola = |t| Point3::new(t, t * t, 0.0);
+        let tol = 0.005;
+        let params = bounded_seam_parameters(parabola, Deflection::chord(tol), 64).unwrap();
+        assert_eq!(params.first(), Some(&0.0));
+        assert_eq!(params.last(), Some(&1.0));
+        for pair in params.windows(2) {
+            let h = pair[1] - pair[0];
+            assert!(h > 0.0);
+            // For y=t² the maximum vertical distance from the secant is h²/4.
+            assert!(h * h / 4.0 <= tol);
+        }
+    }
+
+    #[test]
+    fn exhausted_or_nonfinite_seam_is_refused_not_coarsened() {
+        use std::cell::Cell;
+        let calls = Cell::new(0usize);
+        let curve = |t| {
+            calls.set(calls.get() + 1);
+            Point3::new(t, t * t, 0.0)
+        };
+        assert!(bounded_seam_parameters(curve, Deflection::chord(1e-12), 8).is_none());
+        assert!(calls.get() <= 2 + 2 * (2 * 8 - 3));
+        let broken = |t| Point3::new(t, if t == 0.0 || t == 1.0 { 0.0 } else { f64::NAN }, 0.0);
+        assert!(bounded_seam_parameters(broken, Deflection::chord(0.01), 64).is_none());
+    }
 }
 
 #[test]
