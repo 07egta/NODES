@@ -597,7 +597,14 @@ mod tests {
             ..Default::default()
         };
         v.ensure_scene(&[item(1, &[[0.0; 3], [20.0; 3]])]);
-        let before = (v.target, v.span, v.yaw, v.pitch, v.auto_rotate, v.generation);
+        let before = (
+            v.target,
+            v.span,
+            v.yaw,
+            v.pitch,
+            v.auto_rotate,
+            v.generation,
+        );
         for (ids, current) in [
             (BTreeSet::new(), true),
             (BTreeSet::from([99]), true),
@@ -606,7 +613,14 @@ mod tests {
             v.selected_camera_request = Some((ids, SelectedCameraAction::Frame));
             v.apply_selected_camera_request(current);
             assert_eq!(
-                (v.target, v.span, v.yaw, v.pitch, v.auto_rotate, v.generation),
+                (
+                    v.target,
+                    v.span,
+                    v.yaw,
+                    v.pitch,
+                    v.auto_rotate,
+                    v.generation
+                ),
                 before
             );
             assert!(v.selected_camera_request.is_none());
