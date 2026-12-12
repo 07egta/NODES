@@ -13,6 +13,8 @@ pub mod face_fillet;
 #[path = "surface_projection.rs"]
 mod projection;
 pub use adaptive::AdaptiveMesh;
+mod control_edit;
+pub use control_edit::SurfaceEditPoint;
 
 pub type Point3 = [f64; 3];
 type R<T> = Result<T, String>;

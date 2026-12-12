@@ -26,6 +26,8 @@ const DEFAULT_ARC_TOLERANCE: ArcTolerance = ArcTolerance {
 };
 const ARC_NONCONVERGENCE: &str = "弧長計算が収束しません。曲線を分割してください。";
 
+pub mod control_edit;
+
 pub fn add(a: Point3, b: Point3) -> Point3 {
     std::array::from_fn(|i| a[i] + b[i])
 }
