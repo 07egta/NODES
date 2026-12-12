@@ -3101,6 +3101,7 @@ dependencies = [
 name = "solidcraft-kernel"
 version = "0.26.0"
 dependencies = [
+ "flate2",
  "log",
  "rayon",
  "serde",
