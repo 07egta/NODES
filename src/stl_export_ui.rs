@@ -1,6 +1,6 @@
 //! The Japanese STL / 3MF / OBJ export dialog. Logic lives in `nodes::stl_export`.
 
-use crate::file_picker::FileTask;
+use crate::file_picker::{FileTask, export_destination_exists};
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, RichText};
 use nodes::model::{Mesh, NodeId, Tree};
@@ -378,6 +378,11 @@ impl StlExportUi {
     ) -> Result<Vec<PathBuf>, String> {
         let mut existing = Vec::new();
         if !self.options.split_bodies {
+            // Ordinary picker approval covers this exact base. Quick export
+            // bypasses the picker and must check even a single-file destination.
+            if include_single_base && export_destination_exists(base)? {
+                existing.push(base.to_path_buf());
+            }
             return Ok(existing);
         }
         let (bodies, _) = self.prepared(sources)?;
@@ -388,29 +393,8 @@ impl StlExportUi {
         }
         for index in 1..=bodies.len() {
             let target = numbered_path(base, index, bodies.len());
-            match std::fs::symlink_metadata(&target) {
-                Ok(metadata) if metadata.is_file() && !metadata.permissions().readonly() => {
-                    existing.push(target);
-                }
-                Ok(metadata) if metadata.is_file() => {
-                    return Err(format!(
-                        "分割の保存先が読み取り専用です: {}",
-                        target.display()
-                    ));
-                }
-                Ok(_) => {
-                    return Err(format!(
-                        "分割の保存先が通常のファイルではありません: {}",
-                        target.display()
-                    ));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!(
-                        "分割の保存先を確認できませんでした: {}: {error}",
-                        target.display()
-                    ));
-                }
+            if export_destination_exists(&target)? {
+                existing.push(target);
             }
         }
         Ok(existing)
@@ -693,11 +677,7 @@ impl StlExportUi {
         let mut action: Option<Action> = None;
         let mut request: Option<UiRequest> = None;
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("対象").strong());
-            ui.radio_value(&mut self.mode, SourceMode::Output, "完成形（出力ノード）");
-            ui.radio_value(&mut self.mode, SourceMode::Selected, "選択ノード");
-        });
+        source_mode_row(ui, &mut self.mode);
 
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("形式").strong());
@@ -799,6 +779,10 @@ impl StlExportUi {
             &mut self.options.split_bodies,
             "離れた部品ごとに別ファイルにする（部品が複数あるとき）",
         );
+        ui.checkbox(
+            &mut self.options.refuse_contacts,
+            "接触・重なりがあれば書き出さない（既定は警告のみ。近似判定）",
+        );
         if matches!(
             self.options.format,
             OutputFormat::ThreeMf | OutputFormat::Ply
@@ -884,20 +868,21 @@ impl StlExportUi {
                         ui.end_row();
                     });
                 has_error = analysis.checks.iter().any(|c| c.level == Level::Error);
-                let (verdict, color) = if has_error {
+                let (level, verdict) = if has_error {
                     (
+                        Level::Error,
                         "印刷には向かない箇所があります。「自動修復」を試してから書き出してください。",
-                        theme::error(),
                     )
                 } else if analysis.checks.iter().any(|c| c.level == Level::Warn) {
-                    ("注意があります。内容を確認してください。", warning_color())
+                    (Level::Warn, "注意があります。内容を確認してください。")
                 } else {
                     (
+                        Level::Ok,
                         "この検査では問題は見つかりませんでした。自己交差・最小肉厚は未検査です。",
-                        theme::teal(),
                     )
                 };
-                ui.colored_label(color, verdict);
+                let (label, color) = check_presentation(level);
+                ui.colored_label(color, format!("{label}：{verdict}"));
                 for check in analysis.checks.iter().filter(|c| c.level != Level::Ok) {
                     check_row(ui, check);
                 }
@@ -909,7 +894,7 @@ impl StlExportUi {
                 }
             }
             Err(error) => {
-                ui.colored_label(theme::error(), error);
+                ui.colored_label(theme::error(), format!("検査未完了：{error}"));
                 ui.label(theme::small(
                     "立体を作り、「出力」ノードにつないでください。",
                 ));
@@ -943,18 +928,40 @@ impl StlExportUi {
     }
 }
 
-fn check_row(ui: &mut egui::Ui, check: &Check) {
-    let color = match check.level {
-        Level::Ok => theme::teal(),
-        Level::Warn => warning_color(),
-        Level::Error => theme::error(),
-    };
+fn source_mode_row(ui: &mut egui::Ui, mode: &mut SourceMode) {
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(color, "●");
+        ui.label(RichText::new("対象").strong());
+        ui.radio_value(mode, SourceMode::Output, "完成形（出力ノード）");
+        ui.radio_value(mode, SourceMode::Selected, "選択ノード");
+        // Read the mode after the controls so the text updates on the same frame.
+        ui.label(theme::small(match *mode {
+            SourceMode::Output => "選択中：完成形",
+            SourceMode::Selected => "選択中：選択ノード",
+        }));
+    });
+}
+
+/// The same explicit severity is shown in the summary and each detail row.
+/// Keep the existing palette; text, not hue, distinguishes the three states.
+fn check_presentation(level: Level) -> (&'static str, Color32) {
+    match level {
+        Level::Ok => ("正常", theme::teal()),
+        Level::Warn => ("警告", warning_color()),
+        Level::Error => ("エラー", theme::error()),
+    }
+}
+
+fn check_row(ui: &mut egui::Ui, check: &Check) {
+    let (label, color) = check_presentation(check.level);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(label).strong().color(color));
         ui.label(RichText::new(check.title).strong());
         ui.add(egui::Label::new(theme::small(check.detail.as_str())).wrap());
     });
 }
+
+#[cfg(test)]
+mod status_display_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1318,6 +1325,43 @@ mod split_overwrite_tests {
         // After this project explicitly wrote the base, hot reload is one step again.
         assert!(ui.quick(&src).is_none());
         assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+    }
+
+    #[test]
+    fn quick_after_disabling_split_requires_approval_for_unwritten_base() {
+        let dir = Temp::new("quick-disable-split");
+        let base = dir.0.join("part.stl");
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        assert!(!base.exists());
+
+        std::fs::write(&base, b"unrelated base").unwrap();
+        ui.options.split_bodies = false;
+        assert!(ui.quick(&src).is_none());
+        assert_eq!(
+            ui.split_overwrite.as_ref().unwrap().existing.as_slice(),
+            std::slice::from_ref(&base)
+        );
+        ui.cancel_picker();
+        ui.approve_split_overwrite(&src);
+        assert_eq!(std::fs::read(&base).unwrap(), b"unrelated base");
+        assert!(!ui.take_output_stl_success());
+
+        assert!(ui.quick(&src).is_none());
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.is_none());
+        assert!(ui.take_output_stl_success());
+        assert!(
+            std::fs::read(&base)
+                .unwrap()
+                .starts_with(b"NODES binary STL")
+        );
+        assert!(ui.quick(&src).is_none());
+        assert!(ui.split_overwrite.is_none());
+        assert!(ui.take_output_stl_success());
     }
 
     #[cfg(unix)]

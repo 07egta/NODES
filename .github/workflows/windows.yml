@@ -2,8 +2,18 @@ name: Check
 
 on:
   pull_request:
+    # 既定の opened / synchronize / reopened に加え、Draft から Ready にした時も検証し、
+    # その完了で自動マージのキュー（workflow_run）を起動する。
+    types: [opened, synchronize, reopened, ready_for_review]
+  # `develop/**` はこのリポジトリでは PR のヘッドブランチ名として使われている
+  # （例: develop/render-pipeline-trace-audit-20261208）。push と pull_request の
+  # 両方が同じ concurrency グループに入るため、同じコミットに対して 2 本の実行が
+  # 走り、後から来た方が先の実行をキャンセルする。キャンセルされた run は
+  # ステータス上は失敗として扱われ、テスト・clippy が成功していても PR が赤くなる。
+  # PR のヘッドは pull_request 側で必ず検証されるので、push 側からは外す。
+  # evolve/** と unify/** は PR を作らずに直接 push する統合ブランチなので残す。
   push:
-    branches: [main, "evolve/**", "develop/**", "unify/**"]
+    branches: [main, "evolve/**", "unify/**"]
   workflow_dispatch:
 
 permissions:
@@ -11,7 +21,11 @@ permissions:
 
 concurrency:
   group: check-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  # PR では同じブランチへの追加 push で古い実行を打ち切る（フィードバックを早くする）。
+  # main への push は打ち切らない。マージが数十分おきに続くと、実行中の Check が
+  # 毎回キャンセルされて main の検証が一度も完了しないため。待機中に次のマージが
+  # 来た場合は GitHub が待機中の実行を置き換えるので、キューは実行中 1 件 + 待機 1 件に保たれる。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   RUST_TOOLCHAIN: 1.100.0
@@ -62,6 +76,7 @@ jobs:
       - name: Test inventory and checkpoint scripts
         run: |
           python3 scripts/update_gh2_inventory.py --self-test
+          python3 scripts/run_resilience_soak.py self-test
           python3 scripts/export_ci_checkpoint.py --self-test
           python3 scripts/audit_dependencies.py --self-test
           python3 scripts/test_release_archive.py
@@ -142,6 +157,8 @@ jobs:
         run: cargo build --release --locked --bins
       - name: Test archive helper on Windows
         run: |
+          python scripts/run_resilience_soak.py self-test
+          if ($LASTEXITCODE -ne 0) { throw "Soak supervisor telemetry self-test failed" }
           python scripts/test_release_archive.py
           if ($LASTEXITCODE -ne 0) { throw "Archive self-tests failed" }
           python scripts/test_release_evidence.py

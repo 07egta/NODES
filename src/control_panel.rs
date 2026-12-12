@@ -12,6 +12,13 @@ use std::collections::BTreeSet;
 pub(crate) const EMPTY_MESSAGE: &str =
     "操作盤に登録された数値はありません。数値ノードを選び「操作盤に出す」を押してください。";
 
+const PANEL_TITLE: &str = "操作盤（Control Panel）";
+const RANGE_KIND_LABELS: [(&str, &str); 2] = [("実数", "Real"), ("整数", "Integer")];
+
+fn range_kind_label(integer: bool) -> (&'static str, &'static str) {
+    RANGE_KIND_LABELS[if integer { 1 } else { 0 }]
+}
+
 #[derive(Default)]
 pub struct ControlPanelWindow {
     pub open: bool,
@@ -87,12 +94,9 @@ pub(crate) fn display_name(name: &str, id: NodeId) -> String {
 }
 
 pub(crate) fn range_text(row: &ControlRow) -> String {
-    format!(
-        "範囲 {} 〜 {}（{}）",
-        row.spec.min,
-        row.spec.max,
-        if row.spec.integer { "整数" } else { "小数" }
-    )
+    // A non-integer-only range accepts both integral and fractional real values.
+    let (ja, en) = range_kind_label(row.spec.integer);
+    format!("範囲 {} 〜 {}（{ja} / {en}）", row.spec.min, row.spec.max)
 }
 
 /// Clamp to the Number's agreed downstream range and write its single canonical
@@ -138,7 +142,7 @@ impl ControlPanelWindow {
         let rows = control_rows(project);
         let mut open = self.open;
         let mut pending = None;
-        egui::Window::new("操作盤")
+        egui::Window::new(PANEL_TITLE)
             .id(egui::Id::new("operation_control_panel"))
             .open(&mut open)
             .default_width(430.)
@@ -193,7 +197,7 @@ impl ControlPanelWindow {
                                 set_control_value(project, row.id, value);
                             }
                         });
-                        ui.label(theme::small(range_text(row)));
+                        ui.add(egui::Label::new(theme::small(range_text(row))).wrap());
                     });
                     ui.separator();
                 }
@@ -286,6 +290,21 @@ mod tests {
         assert_eq!(project.graph.node(first).unwrap().params["value"], spec.max);
         assert!(!set_control_value(&mut project, first, f64::NAN));
         assert_eq!(project.graph.node(first).unwrap().params["value"], spec.max);
+    }
+
+    #[test]
+    fn numeric_range_translations_cover_both_kinds_without_calling_reals_decimals() {
+        assert_eq!(range_kind_label(false), ("実数", "Real"));
+        assert_eq!(range_kind_label(true), ("整数", "Integer"));
+        let (project, _, _) = marked_project();
+        let mut row = control_rows(&project).remove(0);
+        row.spec.min = -2.0;
+        row.spec.max = 3.0;
+        row.spec.integer = false;
+        assert_eq!(range_text(&row), "範囲 -2 〜 3（実数 / Real）");
+        row.spec.integer = true;
+        assert_eq!(range_text(&row), "範囲 -2 〜 3（整数 / Integer）");
+        assert_eq!(PANEL_TITLE, "操作盤（Control Panel）");
     }
 
     #[test]

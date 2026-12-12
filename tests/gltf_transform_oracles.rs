@@ -61,7 +61,11 @@ fn verify_native(mesh: &Mesh) {
         let [a, b, c] = face.map(|i| mesh.vertices[i as usize]);
         let [x, y, z] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let [u, v, w] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-        close(unit([y * w - z * v, z * u - x * w, x * v - y * u]), unit(expected), 1e-8);
+        close(
+            unit([y * w - z * v, z * u - x * w, x * v - y * u]),
+            unit(expected),
+            1e-8,
+        );
     }
 }
 
@@ -77,9 +81,19 @@ fn independent_gltf_and_glb_import_geometry_winding_and_face_normals() {
 fn document_cross_container_preserves_local_normals_and_hierarchy() {
     for input in [GLTF, GLB] {
         let original = Document::decode(input, &|| false).unwrap();
-        for encoded in [original.encode_gltf().unwrap(), original.encode_glb().unwrap()] {
+        for encoded in [
+            original.encode_gltf().unwrap(),
+            original.encode_glb().unwrap(),
+        ] {
             let decoded = Document::decode(&encoded, &|| false).unwrap();
-            for key in ["nodes", "scenes", "scene", "meshes", "accessors", "bufferViews"] {
+            for key in [
+                "nodes",
+                "scenes",
+                "scene",
+                "meshes",
+                "accessors",
+                "bufferViews",
+            ] {
                 assert_eq!(decoded.json()[key], original.json()[key], "{key}");
             }
             assert_eq!(decoded.buffers(), original.buffers());
@@ -106,7 +120,8 @@ fn native_export_uses_expected_world_coordinates_and_correct_winding() {
     let json = document.json();
     let primitive = &json["meshes"][0]["primitives"][0];
     assert!(primitive["attributes"].get("NORMAL").is_none());
-    let positions = &json["accessors"][primitive["attributes"]["POSITION"].as_u64().unwrap() as usize];
+    let positions =
+        &json["accessors"][primitive["attributes"]["POSITION"].as_u64().unwrap() as usize];
     let indices = &json["accessors"][primitive["indices"].as_u64().unwrap() as usize];
     assert_eq!(positions["componentType"], 5126);
     assert_eq!(positions["count"], 12);
@@ -118,7 +133,10 @@ fn native_export_uses_expected_world_coordinates_and_correct_winding() {
         let len = view["byteLength"].as_u64().unwrap() as usize;
         &document.buffers()[view["buffer"].as_u64().unwrap() as usize][offset..offset + len]
     };
-    for (chunk, expected) in read_view(positions).chunks_exact(12).zip(WORLD.into_iter().flatten()) {
+    for (chunk, expected) in read_view(positions)
+        .chunks_exact(12)
+        .zip(WORLD.into_iter().flatten())
+    {
         let actual = std::array::from_fn(|i| {
             f32::from_le_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap()) as f64
         });
@@ -128,8 +146,14 @@ fn native_export_uses_expected_world_coordinates_and_correct_winding() {
         .chunks_exact(2)
         .map(|b| u16::from_le_bytes(b.try_into().unwrap()) as u32)
         .collect();
-    assert_eq!(actual_indices, FACES.into_iter().flatten().collect::<Vec<_>>());
-    for encoded in [document.encode_gltf().unwrap(), document.encode_glb().unwrap()] {
+    assert_eq!(
+        actual_indices,
+        FACES.into_iter().flatten().collect::<Vec<_>>()
+    );
+    for encoded in [
+        document.encode_gltf().unwrap(),
+        document.encode_glb().unwrap(),
+    ] {
         let decoded = Document::decode(&encoded, &|| false).unwrap();
         verify_native(&decoded.to_mesh(&|| false).unwrap());
     }

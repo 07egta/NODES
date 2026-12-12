@@ -1,0 +1,43 @@
+name: GPU preview dynamics fixtures
+on:
+  pull_request:
+    paths:
+      - 'tools/gpu-compute/**'
+      - 'src/xpbd.rs'
+      - 'src/compute.rs'
+      - '.github/workflows/gpu-preview-dynamics.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exact-head-cpu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Verify exact checkout and test CPU fallback plus WGSL validation
+        shell: bash
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          rustc --version
+          cargo test --manifest-path tools/gpu-compute/Cargo.toml --all-targets
+          cargo run --release --manifest-path tools/gpu-compute/Cargo.toml --example preview_dynamics -- --cpu > preview-dynamics-cpu.txt
+          cat preview-dynamics-cpu.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: preview-dynamics-cpu-${{ matrix.os }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: preview-dynamics-cpu.txt
+          if-no-files-found: error

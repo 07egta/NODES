@@ -1,0 +1,48 @@
+name: Windows UI resource short fixture
+'on':
+  pull_request:
+    paths:
+      - 'src/ui_resource_fixture_tests.rs'
+      - 'src/main.rs'
+      - 'scripts/ui_resource_observation.ps1'
+      - '.github/workflows/ui-resource-short.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  short-ui-lifetime:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: pwsh
+        run: |
+          $sha = (git rev-parse HEAD).Trim()
+          if ($sha -ne "${{ github.event.pull_request.head.sha || github.sha }}") { throw "Wrong checkout SHA: $sha" }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt
+      - name: Format and execute focused UI fixture
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { throw "Formatting failed" }
+          cargo test --locked --bin NODES ui_resource_fixture_tests -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "UI fixture failed" }
+      - name: Observe Windows short-lived UI host process (control only)
+        shell: pwsh
+        run: |
+          ./scripts/ui_resource_observation.ps1 -Cycles 40 -Output "$env:RUNNER_TEMP/ui-resource-observation.json"
+          if ($LASTEXITCODE -ne 0) { throw "Control observation failed" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-resource-short-${{ github.sha }}
+          path: ${{ runner.temp }}/ui-resource-observation.json
+          if-no-files-found: error
