@@ -83,6 +83,7 @@ pub mod subd;
 pub mod templates;
 mod threemf_import;
 pub mod time_view_nodes;
+pub mod tolerance_analysis;
 pub mod visual_color;
 mod weave;
 

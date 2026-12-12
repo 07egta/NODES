@@ -1,0 +1,7 @@
+# #1249: dimensional tolerance analysis (increment)
+
+Public Rust API: `nodes::tolerance_analysis`. Explicit signed deviations, mm/cm/m/inch, signed serial terms, worst-case, separate asymmetric RSS, hole-minus-shaft fit and seeded uniform Monte Carlo. RSS is a root-sum-of-squared limit estimate, NOT a statistical confidence interval. Unknown or correlated terms get worst-case only; Monte Carlo requires explicit independence and uniform nonzero tolerance distributions. No inferred distribution, ISO fit lookup, normal distribution, covariance matrix, GUI, .morph serialization, or manufacturing guarantee. Numerical roundoff is not a certified interval bound. Geometry approximation errors are not inputs to this model; keep them separate. Repeated dimensions with common sources must not be passed as independent terms.
+
+Independent fixture: 20 + 10 - 25.4 = 4.6 mm, signed limits 3.392 and 5.654 mm. Hole 10 +0.04/-0 vs shaft 9.98 +0/-0.02 gives 0.02–0.08 mm clearance. Uniform [-1,3] has mean 1 and population standard deviation sqrt(4/3). SplitMix64 fixed seed 42. Bounds: 256 terms, 100,000 samples, 5,000,000 term-samples; cancel checked per sample.
+
+Run `cargo test --locked --test tolerance_analysis_contract` and existing Check workflow. No Rust toolchain in authoring environment; Rust results and Windows physical verification are pending. Do not close #1249 or merge from this increment alone.
