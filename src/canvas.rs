@@ -60,6 +60,7 @@ pub struct GraphCanvas {
     /// World position of the last right-click on the empty canvas.
     menu_at: [f32; 2],
     node_indices: NodeIndices,
+    wire_samples: WireSampleCache,
     minimap: Option<MinimapDrawing>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
@@ -648,6 +649,7 @@ impl GraphCanvas {
         self.fit_selection_requested = false;
         self.probe_source = None;
         self.wire_menu = None;
+        self.wire_samples.entries.clear();
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
     }
 
@@ -1351,7 +1353,8 @@ impl GraphCanvas {
                     let src = &p.graph.nodes[source_index];
                     let a = output_pos(src, rect, p.pan, p.zoom);
                     let b = input_pos(n, index, rect, p.pan, p.zoom);
-                    let bounds = wire_bounds(a, b);
+                    let controls = wire_control_points(a, b);
+                    let bounds = wire_control_bounds(controls);
                     if !bounds.intersects(rect) {
                         continue;
                     }
@@ -1381,10 +1384,19 @@ impl GraphCanvas {
                         color
                     };
                     let color = focus_wire_color(color, self.wire_focus, any_selected, selected);
-                    wire(&painter, a, b, shape, color, selected, p.zoom);
+                    let probe_at = probe_pointer.filter(|&pos| bounds.expand(8.).contains(pos));
+                    let mut scratch = None;
+                    let points = if matches!(shape, Some(WireStyle::Tree | WireStyle::Empty))
+                        || probe_at.is_some()
+                    {
+                        Some(self.wire_samples.get(controls, &mut scratch))
+                    } else {
+                        None
+                    };
+                    wire(&painter, controls, points, shape, color, selected, p.zoom);
                     let mid = a.lerp(b, 0.5);
-                    if let Some(pos) = probe_pointer
-                        && let Some(distance) = wire_probe_distance(a, b, bounds, pos)
+                    if let (Some(pos), Some(points)) = (probe_at, points)
+                        && let Some(distance) = wire_sample_distance(points, pos)
                     {
                         let candidate = WireProbe {
                             from: *from,
@@ -1442,6 +1454,7 @@ impl GraphCanvas {
                 }
             }
         }
+        self.wire_samples.finish_frame();
         if !kept_wire_menu && let Some(id) = self.wire_menu.take() {
             egui::Popup::close_id(ui.ctx(), id.with("popup"));
         }
@@ -3037,25 +3050,150 @@ fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
     p.pan = [v.x.clamp(-1.0e7, 1.0e7), v.y.clamp(-1.0e7, 1.0e7)];
 }
 
-// A cubic Bezier lies inside the bounding box of its four control points.
-fn wire_bounds(a: Pos2, b: Pos2) -> Rect {
-    Rect::from_two_pos(a, b).expand2(egui::vec2(165., 8.))
+// All drawing and sampling use the same screen-space cubic controls.
+fn wire_control_points(a: Pos2, b: Pos2) -> [Pos2; 4] {
+    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
+    [a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b]
 }
 
-// The renderer uses 41 fixed samples. Keep them on the stack rather than
-// allocating a Vec for every visible dashed or empty wire on every frame.
-fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
-    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
-    let (p0, p1, p2, p3) = (a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b);
-    std::array::from_fn(|i| {
-        let t = i as f32 / N.saturating_sub(1).max(1) as f32;
+// A cubic lies inside its control hull, but a reverse wire's horizontal handles
+// can bend back outside the endpoint span. Bound the curve itself so distant
+// reverse wires are culled instead of expanding towards the viewport.
+fn wire_control_bounds([p0, p1, p2, p3]: [Pos2; 4]) -> Rect {
+    // Exact axis extrema of the cubic. Derivative roots give the turning points;
+    // endpoints cover monotone spans.
+    fn extents(p0: f32, p1: f32, p2: f32, p3: f32) -> (f32, f32) {
+        let (p0, p1, p2, p3) = (f64::from(p0), f64::from(p1), f64::from(p2), f64::from(p3));
+        let (mut lo, mut hi) = (p0.min(p3), p0.max(p3));
+        let a = p1 - p0;
+        let b = p2 - p1;
+        let c = p3 - p2;
+        let q2 = a - 2.0 * b + c;
+        let q1 = 2.0 * (b - a);
+        let q0 = a;
+        let mut visit = |t: f64| {
+            if t > 0.0 && t < 1.0 {
+                let u = 1.0 - t;
+                let value =
+                    u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
+                lo = lo.min(value);
+                hi = hi.max(value);
+            }
+        };
+        if q2 == 0.0 {
+            if q1 != 0.0 {
+                visit(-q0 / q1);
+            }
+        } else {
+            let discriminant = q1 * q1 - 4.0 * q2 * q0;
+            if discriminant >= 0.0 {
+                let root = discriminant.sqrt();
+                visit((-q1 - root) / (2.0 * q2));
+                visit((-q1 + root) / (2.0 * q2));
+            }
+        }
+        (lo as f32, hi as f32)
+    }
+    let (x0, x1) = extents(p0.x, p1.x, p2.x, p3.x);
+    let (y0, y1) = extents(p0.y, p1.y, p2.y, p3.y);
+    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)).expand(14.)
+}
+
+#[cfg(test)]
+fn wire_bounds(a: Pos2, b: Pos2) -> Rect {
+    wire_control_bounds(wire_control_points(a, b))
+}
+
+const fn cubic_weights<const N: usize>() -> [[f32; 4]; N] {
+    let mut weights = [[0.; 4]; N];
+    let denom = if N > 1 { N - 1 } else { 1 };
+    let mut i = 0;
+    while i < N {
+        let t = i as f32 / denom as f32;
         let u = 1. - t;
-        let v = p0.to_vec2() * (u * u * u)
-            + p1.to_vec2() * (3. * u * u * t)
-            + p2.to_vec2() * (3. * u * t * t)
-            + p3.to_vec2() * (t * t * t);
-        v.to_pos2()
+        weights[i] = [u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t];
+        i += 1;
+    }
+    weights
+}
+
+const WIRE_SAMPLE_WEIGHTS: [[f32; 4]; 41] = cubic_weights::<41>();
+
+fn cubic_points<const N: usize>([p0, p1, p2, p3]: [Pos2; 4], weights: &[[f32; 4]; N]) -> [Pos2; N] {
+    std::array::from_fn(|i| {
+        let [a, b, c, d] = weights[i];
+        (p0.to_vec2() * a + p1.to_vec2() * b + p2.to_vec2() * c + p3.to_vec2() * d).to_pos2()
     })
+}
+
+#[cfg(test)]
+fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
+    cubic_points(wire_control_points(a, b), &cubic_weights::<N>())
+}
+
+// Only geometry is cached: identity, colour, style, connection and selection
+// still come from the live edge. Bit-exact screen endpoints preserve the
+// existing f32 sampling and hit test, including when projects reuse node IDs.
+const MAX_WIRE_SAMPLE_CACHE: usize = 16_384;
+
+struct WireSamples {
+    points: [Pos2; 41],
+    frame: u64,
+}
+
+#[derive(Default)]
+struct WireSampleCache {
+    entries: HashMap<[u32; 4], WireSamples>,
+    frame: u64,
+    #[cfg(test)]
+    generated: usize,
+}
+
+impl WireSampleCache {
+    fn get<'a>(
+        &'a mut self,
+        controls: [Pos2; 4],
+        scratch: &'a mut Option<[Pos2; 41]>,
+    ) -> &'a [Pos2; 41] {
+        use std::collections::hash_map::Entry;
+
+        let a = controls[0];
+        let b = controls[3];
+        let key = [a.x.to_bits(), a.y.to_bits(), b.x.to_bits(), b.y.to_bits()];
+        let admit = self.entries.len() < MAX_WIRE_SAMPLE_CACHE;
+        match self.entries.entry(key) {
+            Entry::Occupied(entry) => {
+                let value = entry.into_mut();
+                value.frame = self.frame;
+                &value.points
+            }
+            Entry::Vacant(entry) if admit => {
+                #[cfg(test)]
+                {
+                    self.generated += 1;
+                }
+                &entry
+                    .insert(WireSamples {
+                        points: cubic_points(controls, &WIRE_SAMPLE_WEIGHTS),
+                        frame: self.frame,
+                    })
+                    .points
+            }
+            Entry::Vacant(_) => {
+                #[cfg(test)]
+                {
+                    self.generated += 1;
+                }
+                scratch.insert(cubic_points(controls, &WIRE_SAMPLE_WEIGHTS))
+            }
+        }
+    }
+
+    fn finish_frame(&mut self) {
+        self.entries
+            .retain(|_, samples| samples.frame == self.frame);
+        self.frame = self.frame.wrapping_add(1);
+    }
 }
 
 /// Value preview only. Ties use immutable edge identity instead of draw order.
@@ -3079,12 +3217,16 @@ impl WireProbe<'_> {
     }
 }
 
+#[cfg(test)]
 fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<f32> {
-    const RADIUS: f32 = 8.;
-    if !bounds.expand(RADIUS).contains(pointer) {
+    if !bounds.expand(8.).contains(pointer) {
         return None;
     }
-    let points = cubic::<41>(a, b);
+    wire_sample_distance(&cubic::<41>(a, b), pointer)
+}
+
+fn wire_sample_distance(points: &[Pos2; 41], pointer: Pos2) -> Option<f32> {
+    const RADIUS: f32 = 8.;
     let distance = points.windows(2).fold(f32::INFINITY, |best, segment| {
         let delta = segment[1] - segment[0];
         let length_sq = delta.length_sq();
@@ -3329,8 +3471,8 @@ fn focus_wire_color(
 /// one item = thin solid, list = double line, tree = dashed, empty = thin grey dots.
 fn wire(
     painter: &egui::Painter,
-    a: Pos2,
-    b: Pos2,
+    controls: [Pos2; 4],
+    points: Option<&[Pos2; 41]>,
     shape: Option<WireStyle>,
     color: Color32,
     selected: bool,
@@ -3345,13 +3487,13 @@ fn wire(
     };
     match shape {
         Some(WireStyle::List) => {
-            bezier(painter, a, b, Stroke::new(w + 2.8, color));
-            bezier(painter, a, b, Stroke::new(1.3_f32, theme::canvas_bg()));
+            bezier_controls(painter, controls, Stroke::new(w + 2.8, color));
+            bezier_controls(painter, controls, Stroke::new(1.3_f32, theme::canvas_bg()));
         }
         Some(WireStyle::Tree) => {
-            let points = cubic::<41>(a, b);
+            let points = points.expect("tree wire samples");
             painter.extend(dashed_wire_shapes(
-                &points,
+                points,
                 painter.clip_rect(),
                 Stroke::new(w + 0.6, color),
                 8. * zoom.max(0.5),
@@ -3359,24 +3501,27 @@ fn wire(
             ));
         }
         Some(WireStyle::Empty) => {
-            let points = cubic::<41>(a, b);
+            let points = points.expect("empty wire samples");
             painter.extend(dashed_wire_shapes(
-                &points,
+                points,
                 painter.clip_rect(),
                 Stroke::new(1.2_f32, Color32::from_gray(175)),
                 3.,
                 4.,
             ));
         }
-        _ => bezier(painter, a, b, Stroke::new(w, color)),
+        _ => bezier_controls(painter, controls, Stroke::new(w, color)),
     }
 }
 
 fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
-    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
+    bezier_controls(painter, wire_control_points(a, b), stroke);
+}
+
+fn bezier_controls(painter: &egui::Painter, controls: [Pos2; 4], stroke: Stroke) {
     painter.add(Shape::CubicBezier(
         egui::epaint::CubicBezierShape::from_points_stroke(
-            [a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b],
+            controls,
             false,
             Color32::TRANSPARENT,
             stroke,

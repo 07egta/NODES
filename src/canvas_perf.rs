@@ -153,3 +153,157 @@ fn report_canvas_pan(name: &str, graph: Graph, evaluation: Option<&Evaluation>, 
         shape_count as f64 / elapsed.len() as f64
     );
 }
+
+fn wire_fixture(index: usize) -> [egui::Pos2; 2] {
+    let a = egui::pos2((index % 100) as f32 * 3., (index / 100) as f32 * 4.);
+    [a, a + egui::vec2(300., 65.)]
+}
+
+// Independent legacy sampling formula: check bit-for-bit vertex equality.
+fn legacy_wire_samples(a: egui::Pos2, b: egui::Pos2) -> [egui::Pos2; 41] {
+    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
+    let p1 = a + egui::vec2(handle, 0.);
+    let p2 = b - egui::vec2(handle, 0.);
+    std::array::from_fn(|i| {
+        let t = i as f32 / 40.;
+        let u = 1. - t;
+        (a.to_vec2() * (u * u * u)
+            + p1.to_vec2() * (3. * u * u * t)
+            + p2.to_vec2() * (3. * u * t * t)
+            + b.to_vec2() * (t * t * t))
+            .to_pos2()
+    })
+}
+
+#[test]
+fn wire_cache_10000_incremental() {
+    let mut cache = super::WireSampleCache::default();
+    for (pass, expected) in [10_000, 0, 100].into_iter().enumerate() {
+        let before = cache.generated;
+        let started = Instant::now();
+        for i in 0..10_000 {
+            let [a, mut b] = wire_fixture(i);
+            if pass == 2 && i % 100 == 0 {
+                b.y += 0.5;
+            }
+            let mut scratch = None;
+            let points = cache.get(super::wire_control_points(a, b), &mut scratch);
+            for (actual, expected) in points.iter().zip(legacy_wire_samples(a, b)) {
+                assert_eq!(actual.x.to_bits(), expected.x.to_bits());
+                assert_eq!(actual.y.to_bits(), expected.y.to_bits());
+            }
+        }
+        cache.finish_frame();
+        let generated = cache.generated - before;
+        assert_eq!(generated, expected);
+        assert_eq!(cache.entries.len(), 10_000);
+        println!(
+            "wire_cache_10000 pass={pass} generated={generated} including_oracle_ms={:.3}",
+            started.elapsed().as_secs_f64() * 1000.
+        );
+    }
+    cache.finish_frame();
+    assert!(cache.entries.is_empty());
+}
+
+#[test]
+fn wire_cache_bounded_and_culling_conservative() {
+    let mut cache = super::WireSampleCache::default();
+    for i in 0..super::MAX_WIRE_SAMPLE_CACHE + 10 {
+        let a = egui::pos2(i as f32, 0.);
+        let b = a + egui::vec2(-100., 10.);
+        let mut scratch = None;
+        let controls = super::wire_control_points(a, b);
+        assert_eq!(
+            *cache.get(controls, &mut scratch),
+            legacy_wire_samples(a, b)
+        );
+    }
+    assert_eq!(cache.entries.len(), super::MAX_WIRE_SAMPLE_CACHE);
+    let clip = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(800., 600.));
+    for (a, b) in [
+        (egui::pos2(-700., 40.), egui::pos2(-100., 100.)),
+        (egui::pos2(1200., 30.), egui::pos2(900., 50.)),
+    ] {
+        assert!(!super::wire_control_bounds(super::wire_control_points(a, b)).intersects(clip));
+    }
+    for (a, b) in [
+        (egui::pos2(-900., 100.), egui::pos2(900., 300.)),
+        (egui::pos2(900., 100.), egui::pos2(-900., 300.)),
+        (egui::pos2(810., 100.), egui::pos2(820., 100.)),
+        (egui::pos2(40., 40.), egui::pos2(40., 40.)),
+    ] {
+        let bounds = super::wire_control_bounds(super::wire_control_points(a, b));
+        assert!(bounds.intersects(clip));
+        assert!(
+            legacy_wire_samples(a, b)
+                .iter()
+                .all(|p| bounds.contains(*p))
+        );
+    }
+}
+
+/// Exact 10,000-edge canvas fixture, including native egui tessellation.
+#[test]
+#[ignore = "manual 10,000-edge canvas CPU benchmark"]
+fn benchmark_canvas_wires_10000() {
+    let graph = grid(10_100, 101);
+    assert_eq!(
+        graph.nodes.iter().map(|n| n.inputs.len()).sum::<usize>(),
+        10_000
+    );
+    let mut evaluation = Evaluation::default();
+    for node in &graph.nodes {
+        evaluation.outputs.insert(node.id, Ok(Tree::default()));
+    }
+    report_canvas_pan("10k-empty-wires-pan", graph.clone(), Some(&evaluation), 0.3);
+    let ctx = egui::Context::default();
+    let mut canvas = GraphCanvas::default();
+    let mut project = Project::new("10k-empty-wires-stationary", graph);
+    project.zoom = 0.3;
+    let mut elapsed = Vec::new();
+    for frame in 0..90 {
+        let started = Instant::now();
+        let output = canvas_frame(&ctx, &mut canvas, &mut project, Some(&evaluation));
+        black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+        if frame >= 10 {
+            elapsed.push(started.elapsed().as_secs_f64() * 1000.);
+        }
+    }
+    elapsed.sort_unstable_by(f64::total_cmp);
+    println!(
+        "10k-empty-wires-stationary p50_ms={:.3} p95_ms={:.3} generated={} cached={}",
+        elapsed[elapsed.len() / 2],
+        elapsed[(elapsed.len() * 95).div_ceil(100) - 1],
+        canvas.wire_samples.generated,
+        canvas.wire_samples.entries.len()
+    );
+
+    // Isolate sampling cost from egui drawing and graph traversal.
+    let mut cache = super::WireSampleCache::default();
+    let mut baseline = Vec::new();
+    let mut cached = Vec::new();
+    for _ in 0..30 {
+        let started = Instant::now();
+        for i in 0..10_000 {
+            let [a, b] = wire_fixture(i);
+            black_box(legacy_wire_samples(black_box(a), black_box(b)));
+        }
+        baseline.push(started.elapsed().as_secs_f64() * 1000.);
+        let started = Instant::now();
+        for i in 0..10_000 {
+            let [a, b] = wire_fixture(i);
+            let mut scratch = None;
+            black_box(cache.get(super::wire_control_points(a, b), &mut scratch));
+        }
+        cache.finish_frame();
+        cached.push(started.elapsed().as_secs_f64() * 1000.);
+    }
+    baseline.sort_unstable_by(f64::total_cmp);
+    cached.sort_unstable_by(f64::total_cmp);
+    println!(
+        "10k-sample-only legacy_p50_ms={:.3} cached_p50_ms={:.3}",
+        baseline[baseline.len() / 2],
+        cached[cached.len() / 2]
+    );
+}
