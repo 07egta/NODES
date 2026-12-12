@@ -33,8 +33,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-mod cad_workspace;
 mod cad_command_ui;
+mod cad_workspace;
 mod cold_open;
 mod release_info;
 
@@ -3546,56 +3546,6 @@ impl NodesApp {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                     self.show_primary_preview(ui, rect, &items, current);
-                    self.viewport.cage_overlay = if current {
-                        self.cage_edit
-                            .overlay(&self.project.graph, self.evaluation.as_ref())
-                    } else {
-                        None
-                    };
-                    self.viewport.box_select_enabled = current;
-                    self.viewport.keyboard_orbit_enabled = self.coordinate_popup_allowed()
-                        && !self.command_palette.open
-                        && !ctx.input(|input| input.viewport().close_requested());
-                    let picked = if let Some(items) = &items {
-                        let picked = self.viewport.show_shared(ui, items);
-                        self.preview_revision = Some(self.result_revision);
-                        picked
-                    } else {
-                        self.viewport.show_previous(ui)
-                    };
-                    let box_selection = self.viewport.take_box_selection();
-                    if current && let Some(selection) = box_selection {
-                        self.apply_box_selection(selection);
-                    }
-                    let events = std::mem::take(&mut self.viewport.cage_events);
-                    if current && !events.is_empty() {
-                        self.cage_edit.handle(
-                            events,
-                            &mut self.project.graph,
-                            self.evaluation.as_ref(),
-                        );
-                    }
-                    // Undo can reuse a previous shape's node ID for a different
-                    // node. Only a completed current preview may select nodes;
-                    // camera controls remain live while showing adopted geometry.
-                    if current
-                        && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some())
-                    {
-                        self.canvas.select_only(id);
-                    }
-                    if items.is_none() {
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            if self.preview_revision.is_some() {
-                                "更新中\n前回の形状を表示"
-                            } else {
-                                "形を更新しています…"
-                            },
-                            FontId::proportional(13.),
-                            theme::muted(),
-                        );
-                    }
                 });
                 ui.add_space(2.);
                 ui.checkbox(&mut self.show_inspector, "詳細設定を表示");
@@ -3628,6 +3578,9 @@ impl NodesApp {
             None
         };
         self.viewport.box_select_enabled = current;
+        self.viewport.keyboard_orbit_enabled = self.coordinate_popup_allowed()
+            && !self.command_palette.open
+            && !ui.input(|input| input.viewport().close_requested());
         let picked = if let Some(items) = items {
             let picked = self.viewport.show_shared(ui, items);
             self.preview_revision = Some(self.result_revision);
@@ -4884,21 +4837,18 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        match if self.workspace_mode.is_cad() {
-            None
-        } else {
-            self.tutorial.show(ctx, &self.project.graph)
-        } {
         let tutorial_evaluation =
             if !self.stale() && same_calculation(&self.edits.previous.graph, &self.project.graph) {
                 self.evaluation.as_ref()
             } else {
                 None
             };
-        match self
-            .tutorial
-            .show(ctx, &self.project.graph, tutorial_evaluation)
-        {
+        match if self.workspace_mode.is_cad() {
+            None
+        } else {
+            self.tutorial
+                .show(ctx, &self.project.graph, tutorial_evaluation)
+        } {
             Some(crate::tutorial::Action::Examples) => self.template_open = true,
             Some(crate::tutorial::Action::NewPractice) => {
                 self.request(PendingAction::New, ctx);
