@@ -6,6 +6,61 @@ fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs().max(1e-9)
 }
 
+fn conic_ellipse_fixture(conic: &str, from: [f64; 2], to: [f64; 2], full: bool) -> String {
+    let plane = (108, 0, "0.,0.,1.,0.,0,0.,0.,0.,0.".into());
+    let ellipse = (104, 1, format!("{conic},0.,{},{},{},{}", from[0], from[1], to[0], to[1]));
+    let mut items = vec![plane, ellipse];
+    let boundary = if full {
+        3
+    } else {
+        items.push((110, 0, format!("{},{},0.,{},{},0.", to[0], to[1], from[0], from[1])));
+        items.push((102, 0, "2,3,5".into()));
+        7
+    };
+    let cos = 2 * items.len() + 1;
+    items.push((142, 0, format!("0,1,0,{boundary},2")));
+    items.push((144, 0, format!("1,1,0,{cos}")));
+    iges_file(&items)
+}
+
+#[test]
+fn rotated_and_translated_conic_coefficients_make_an_exact_iges_ellipse() {
+    const ROTATED: &str = "52.,-72.,73.,-240.,-3680.,76300.";
+    const NEGATED: &str = "-52.,72.,-73.,240.,3680.,-76300.";
+    let major = [34.8, 43.6];
+    let minor = [28.2, 42.4];
+    let cases = [
+        ("canonical full", "1.,0.,4.,0.,0.,-36.", [6., 0.], [6., 0.], true, 18.0 * std::f64::consts::PI),
+        ("oblique full", ROTATED, major, major, true, 18.0 * std::f64::consts::PI),
+        ("oblique half", ROTATED, major, [25.2, 36.4], false, 9.0 * std::f64::consts::PI),
+        ("oblique quarter (counterclockwise)", ROTATED, major, minor, false, 9.0 * (std::f64::consts::FRAC_PI_2 - 1.0)),
+        ("negated coefficients, same quarter", NEGATED, major, minor, false, 9.0 * (std::f64::consts::FRAC_PI_2 - 1.0)),
+    ];
+    for (label, co, start, end, full, want) in cases {
+        let source = conic_ellipse_fixture(co, start, end, full);
+        let parsed = iges_import(&source).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let [body] = parsed.bodies.as_slice() else { panic!("{label}: {:?}", parsed.warnings) };
+        assert!(!body.closed && body.file_faces == 1);
+        let m = measure(&body.body).unwrap();
+        assert!(rel(m.area, want) < 1e-3, "{label}: {} vs {want}", m.area);
+        if label == "oblique full" {
+            let x = 5.126402247;
+            let y = 4.326661531;
+            assert!((m.bbox.min.x - (30.0 - x)).abs() < 0.015);
+            assert!((m.bbox.max.y - (40.0 + y)).abs() < 0.015);
+        }
+        eprintln!("{label}: area={:.8}, analytic={want:.8}; bounds={:?}", m.area, m.bbox);
+    }
+}
+
+#[test]
+fn conic_ellipse_does_not_invent_geometry_for_nonelliptical_coefficients() {
+    for co in ["1.,0.,-1.,0.,0.,-1.", "1.,2.,1.,0.,0.,-1.", "1.,0.,1.,0.,0.,1."] {
+        let input = conic_ellipse_fixture(co, [1., 0.], [1., 0.], true);
+        assert!(iges_import(&input).is_err(), "{co}");
+    }
+}
+
 /// Export a body to IGES and read it back: same volume and area, its name and colour.
 fn round_trip(b: &Body) -> crate::StepImport {
     let body = ExportBody { name: "Bracket left 1".into(), body: b, color: Some([1.0, 0.5, 0.0]) };
