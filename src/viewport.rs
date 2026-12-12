@@ -244,7 +244,7 @@ impl NamedCamera {
         self.yaw.is_finite()
             && self.pitch.is_finite()
             && self.target.iter().all(|v| v.is_finite())
-            && (MIN_CAMERA_SPAN..=MAX_CAMERA_SPAN).contains(&self.span)
+            && (MIN_CAMERA_SPAN..=MAX_NAV_SPAN).contains(&self.span)
     }
 
     fn projection_name(self) -> &'static str {
