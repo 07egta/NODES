@@ -1443,12 +1443,8 @@ pub fn split_body(body: &Body, tool: &SplitTool) -> Result<Vec<Body>> {
             // A plane's tangential origin is arbitrary. Construct the cap chart near the
             // actual body, so even very distant equivalent origins cannot collapse its axes.
             let n = n.normalized().ok_or_else(|| KernelError::Invalid("invalid split plane normal".into()))?;
-            let anchor = body
-                .solid
-                .vertex_iter()
-                .next()
-                .map(|v| from_p3(v.point()))
-                .ok_or_else(|| KernelError::Invalid("empty split body".into()))?;
+            let anchor = body.solid.vertex_iter().next().ok_or_else(|| KernelError::Invalid("empty split body".into()))?;
+            let anchor = from_p3(anchor.point());
             let local_origin = anchor - n * (anchor - *o).dot(n);
             if !local_origin.is_finite() {
                 return Err(KernelError::Invalid("non-finite split plane".into()));
