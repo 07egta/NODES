@@ -7,6 +7,7 @@ use crate::surface_kernel::{ClosedSolid, NurbsSurface, Surface, SurfaceValue};
 use std::sync::Arc;
 
 pub mod brep_edges;
+pub mod divide_surface;
 
 pub const KINDS: &[K] = &[
     K::PlaneSurface,
