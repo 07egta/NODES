@@ -4,6 +4,8 @@ use super::{MAX_PROJECT_BYTES, PortProject, PortRef, declared_outputs};
 use crate::model::NodeId;
 use std::{collections::VecDeque, sync::Arc};
 
+pub mod wire_batch;
+
 const HISTORY_SNAPSHOTS: usize = 8;
 const HISTORY_BYTES: usize = 16 * 1024 * 1024;
 

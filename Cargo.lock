@@ -1918,13 +1918,16 @@ dependencies = [
  "manifold-rust",
  "miniz_oxide 0.9.1",
  "rapier3d-f64",
+ "rayon",
  "rhai",
  "serde",
  "serde_json",
+ "sha2",
  "solidcraft-geom",
  "solidcraft-kernel",
  "solidcraft-sketch",
  "spade",
+ "ttf-parser",
  "wgpu",
  "xml-rs 1.0.0",
 ]
@@ -3099,6 +3102,7 @@ dependencies = [
 name = "solidcraft-kernel"
 version = "0.26.0"
 dependencies = [
+ "flate2",
  "log",
  "rayon",
  "serde",
