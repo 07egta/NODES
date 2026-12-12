@@ -1,5 +1,5 @@
-pub mod ai_plan;
 pub mod advanced_generation;
+pub mod ai_plan;
 pub mod annotations;
 pub mod assembly;
 pub mod baked;

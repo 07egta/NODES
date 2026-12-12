@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
-pub mod graph;
 pub mod demand;
+pub mod graph;
 mod legacy_copy;
 pub mod preview;
 pub mod session;
