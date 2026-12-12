@@ -3,10 +3,22 @@
 use super::parse_with_sources;
 use solidcraft_geom::Vec2;
 use solidcraft_sketch::{
-    Budget, Sketch, SolveReport, constraint_residual, flips_from_stored, move_point_towards, solve,
-    solve_after_edit,
+    Budget, DimensionConflict, Sketch, SolveReport, conflicting_dimensions, constraint_residual,
+    flips_from_stored, move_point_towards, solve, solve_after_edit,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Outcome of a full transactional solve. Redundancy is orthogonal to freedom: see
+/// the report's redundant IDs (analysis is bounded for large components).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SketchSolveState {
+    FullyConstrained,
+    UnderConstrained,
+    ConflictingDimensions,
+    OrientationRejected,
+    ComponentTooLarge,
+    Unresolved,
+}
 
 /// An attempted solve. A rejected attempt never changes the session's stored sketch.
 /// Its report describes the attempted solve, not necessarily the retained geometry.
@@ -14,9 +26,30 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct SolveAttempt {
     pub committed: bool,
     pub report: SolveReport,
+    /// Proven incompatible literal dimensions on a rejected candidate, if any.
+    /// Other failed solves remain unresolved rather than proven impossible.
+    pub conflicts: Vec<DimensionConflict>,
 }
 
 impl SolveAttempt {
+    pub fn state(&self) -> SketchSolveState {
+        if self.committed {
+            if self.report.dof == 0 {
+                SketchSolveState::FullyConstrained
+            } else {
+                SketchSolveState::UnderConstrained
+            }
+        } else if !self.conflicts.is_empty() {
+            SketchSolveState::ConflictingDimensions
+        } else if self.report.oversized.is_some() {
+            SketchSolveState::ComponentTooLarge
+        } else if !self.report.folded.is_empty() {
+            SketchSolveState::OrientationRejected
+        } else {
+            SketchSolveState::Unresolved
+        }
+    }
+
     /// Rank-based local degrees of freedom; absent for rejected attempts.
     pub fn dof(&self) -> Option<usize> {
         self.committed.then_some(self.report.dof)
@@ -34,6 +67,7 @@ pub struct ConstraintDiagnostic {
 
 /// Runtime editing session. Constraint IDs remain stable within one session; reparsing a
 /// different source text can generate different IDs. The original text is not rewritten.
+#[derive(Clone)]
 pub struct SketchSession {
     sketch: Sketch,
     sources: BTreeMap<String, usize>,
@@ -49,6 +83,22 @@ impl SketchSession {
             sources,
             solved: false,
         })
+    }
+
+    /// Typed entry point for direct CAD and other callers using the same solver as nodes.
+    /// Use a Sketch built through the model's validated constructors. This is not a
+    /// validator for arbitrary deserialized or manually corrupted Sketch internals.
+    pub fn from_sketch(sketch: Sketch) -> Self {
+        Self {
+            sketch,
+            sources: BTreeMap::new(),
+            solved: false,
+        }
+    }
+
+    /// Return the retained (never a rejected candidate) typed geometry to the owner.
+    pub fn into_sketch(self) -> Sketch {
+        self.sketch
     }
 
     pub fn sketch(&self) -> &Sketch {
@@ -74,11 +124,20 @@ impl SketchSession {
 
     fn finish(&mut self, candidate: Sketch, report: SolveReport) -> SolveAttempt {
         let committed = report.keeps_orientation() && report.max_residual.is_finite();
+        let conflicts = if committed {
+            Vec::new()
+        } else {
+            conflicting_dimensions(&candidate)
+        };
         if committed {
             self.sketch = candidate;
             self.solved = true;
         }
-        SolveAttempt { committed, report }
+        SolveAttempt {
+            committed,
+            report,
+            conflicts,
+        }
     }
 
     pub fn solve(&mut self) -> SolveAttempt {
@@ -171,12 +230,24 @@ impl SketchSession {
     /// converge is not a proof that the dimensions are mathematically inconsistent.
     pub fn failure_message(&self, attempt: &SolveAttempt) -> String {
         let report = &attempt.report;
-        let why = report.failure(|names| names.to_owned());
+        let why = if let Some(conflict) = attempt.conflicts.first() {
+            format!(
+                "同じ測定量に矛盾する駆動寸法 {}={} / {}={}",
+                conflict.first_id, conflict.first_value, conflict.second_id, conflict.second_value
+            )
+        } else {
+            report.failure(|names| names.to_owned())
+        };
         let mut seen = BTreeSet::new();
+        let conflict_ids = attempt
+            .conflicts
+            .iter()
+            .flat_map(|c| [&c.first_id, &c.second_id]);
         let lines: Vec<_> = report
             .failing
             .iter()
             .chain(&report.folded)
+            .chain(conflict_ids)
             .filter(|id| seen.insert(id.as_str()))
             .filter_map(|id| {
                 self.source_line(id)
