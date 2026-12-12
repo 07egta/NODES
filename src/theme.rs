@@ -11,7 +11,7 @@ pub const INK: Color32 = Color32::from_rgb(35, 52, 57);
 pub const MUTED: Color32 = Color32::from_rgb(83, 99, 104);
 pub const TEAL: Color32 = Color32::from_rgb(21, 108, 94);
 pub const TEAL_PALE: Color32 = Color32::from_rgb(220, 239, 231);
-pub const LINE: Color32 = Color32::from_rgb(220, 226, 222);
+pub const LINE: Color32 = Color32::from_rgb(124, 143, 128);
 pub const CANVAS: Color32 = Color32::from_rgb(240, 243, 245);
 pub const ERROR: Color32 = Color32::from_rgb(159, 52, 49);
 
@@ -157,7 +157,7 @@ pub fn muted() -> Color32 {
     match mode() {
         Mode::Oled => c(180, 180, 180),
         Mode::HighContrast => c(224, 224, 224),
-        _ => pick3(MUTED, c(140, 158, 160), MELT_DIM),
+        _ => pick3(MUTED, c(169, 183, 183), MELT_DIM),
     }
 }
 pub fn teal() -> Color32 {
@@ -188,7 +188,7 @@ pub fn line() -> Color32 {
     match mode() {
         Mode::Oled => c(75, 75, 80),
         Mode::HighContrast => c(180, 180, 180),
-        _ => pick3(LINE, c(62, 72, 74), c(58, 58, 60)),
+        _ => pick3(LINE, c(119, 133, 136), c(58, 58, 60)),
     }
 }
 pub fn canvas_bg() -> Color32 {
@@ -251,7 +251,7 @@ pub fn card_border() -> Color32 {
     match mode() {
         Mode::Oled => c(90, 90, 96),
         Mode::HighContrast => c(200, 200, 200),
-        _ => pick3(c(211, 220, 211), c(68, 78, 80), MELT_BORDER),
+        _ => pick3(c(124, 143, 128), c(121, 136, 138), MELT_BORDER),
     }
 }
 pub fn wire_idle() -> Color32 {
@@ -265,7 +265,7 @@ pub fn error() -> Color32 {
     match mode() {
         Mode::Oled => c(255, 148, 155),
         Mode::HighContrast => c(255, 178, 126),
-        _ => pick3(ERROR, c(255, 153, 143), MELT_ERROR),
+        _ => pick3(ERROR, c(255, 168, 155), MELT_ERROR),
     }
 }
 pub fn error_fill() -> Color32 {
@@ -313,6 +313,23 @@ pub fn configure(ctx: &egui::Context, mode: Mode) {
     apply_style(ctx);
 }
 
+/// The preference belongs to this egui context, not a global or a project.
+pub fn reduce_motion(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(egui::Id::new("reduce_motion")))
+        .unwrap_or(false)
+}
+
+pub fn set_reduce_motion(ctx: &egui::Context, enabled: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("reduce_motion"), enabled));
+    let mut style = (*ctx.style()).clone();
+    apply_motion_preference(ctx, &mut style);
+    ctx.set_style(style);
+}
+
+fn apply_motion_preference(ctx: &egui::Context, style: &mut egui::Style) {
+    style.animation_time = if reduce_motion(ctx) { 0.0 } else { 0.12 };
+}
+
 /// Re-applies colours and spacing for the current mode. Called again when the toggle changes.
 pub fn apply_style(ctx: &egui::Context) {
     if is_melt() {
@@ -346,7 +363,15 @@ pub fn apply_style(ctx: &egui::Context) {
         Color32::from_rgb(243, 246, 241),
         Color32::from_rgb(30, 35, 37),
     );
-    style.visuals.override_text_color = if dark { None } else { Some(INK) };
+    style.visuals.override_text_color = Some(ink());
+    style.visuals.hyperlink_color = teal();
+    style.visuals.window_stroke = Stroke::new(1.0_f32, card_border());
+    // Preserve enabled/disabled semantics, while using explicit text tokens.
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, muted());
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, ink());
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, ink());
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, ink());
+    style.visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, ink());
     style.visuals.selection.bg_fill = pick(TEAL_PALE, Color32::from_rgb(28, 76, 66));
     style.visuals.selection.stroke = Stroke::new(1.0_f32, teal());
     let idle = pick(
@@ -356,17 +381,24 @@ pub fn apply_style(ctx: &egui::Context) {
     let hover = pick(TEAL_PALE, Color32::from_rgb(40, 68, 62));
     style.visuals.widgets.inactive.bg_fill = idle;
     style.visuals.widgets.inactive.weak_bg_fill = idle;
-    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, line());
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, card_border());
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, card_border());
+    style.visuals.widgets.noninteractive.bg_fill = card_off_bg();
+    style.visuals.widgets.noninteractive.weak_bg_fill = card_off_bg();
     style.visuals.widgets.hovered.bg_fill = hover;
     style.visuals.widgets.hovered.weak_bg_fill = hover;
     style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, teal());
     style.visuals.widgets.active.bg_fill = hover;
-    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, teal());
+    style.visuals.widgets.open.bg_fill = hover;
+    style.visuals.widgets.open.weak_bg_fill = hover;
+    style.visuals.widgets.active.bg_stroke = Stroke::new(2.0_f32, teal());
+    style.visuals.widgets.open.bg_stroke = Stroke::new(2.0_f32, teal());
     style.visuals.window_corner_radius = egui::CornerRadius::same(12);
     style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
     style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
     style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
     apply_shared_layout(&mut style);
+    apply_motion_preference(ctx, &mut style);
     ctx.set_style(style);
 }
 
@@ -427,6 +459,7 @@ fn apply_accessible_dark(ctx: &egui::Context) {
             FontId::proportional(SMALL_TEXT_SIZE + 1.0),
         );
     }
+    apply_motion_preference(ctx, &mut style);
     ctx.set_style(style);
 }
 
@@ -482,6 +515,7 @@ fn apply_melt(ctx: &egui::Context) {
     v.widgets.open.weak_bg_fill = MELT_HOVER;
     style.visuals = v;
     apply_shared_layout(&mut style);
+    apply_motion_preference(ctx, &mut style);
     ctx.set_style(style);
 }
 
@@ -620,7 +654,7 @@ mod tests {
                 dark_configured.wait();
                 (mode(), muted())
             });
-            assert_eq!(dark.join().unwrap(), (Mode::Dark, c(140, 158, 160)));
+            assert_eq!(dark.join().unwrap(), (Mode::Dark, c(169, 183, 183)));
             assert_eq!(melt.join().unwrap(), (Mode::Melt, MELT_DIM));
         });
     }
@@ -657,6 +691,107 @@ mod tests {
         ] {
             assert!(contrast(text, surface) >= floor);
         }
+    }
+
+    // WCAG 2.x relative-luminance fixtures for semantic pairs. UI borders
+    // require 3:1; body, muted, warning and disabled labels require 4.5:1.
+    #[test]
+    fn legacy_dark_light_contrast_fixtures() {
+        for selected in [Mode::Dark, Mode::Light] {
+            set_mode(selected);
+            let ctx = egui::Context::default();
+            apply_style(&ctx);
+            let visuals = &ctx.style().visuals;
+            for (label, foreground, background, minimum) in [
+                ("body/panel", ink(), panel_bg(), 4.5),
+                ("body/card", ink(), card_bg(), 4.5),
+                ("muted/panel", muted(), panel_bg(), 4.5),
+                ("disabled/card", muted(), card_off_bg(), 4.5),
+                ("warning/banner", error(), error_fill(), 4.5),
+                ("accent/card", teal(), card_bg(), 4.5),
+                ("border/card", card_border(), card_bg(), 3.0),
+                ("border/panel", card_border(), panel_bg(), 3.0),
+                (
+                    "widget/idle",
+                    visuals.widgets.inactive.fg_stroke.color,
+                    visuals.widgets.inactive.bg_fill,
+                    4.5,
+                ),
+                (
+                    "widget/hover",
+                    visuals.widgets.hovered.fg_stroke.color,
+                    visuals.widgets.hovered.bg_fill,
+                    4.5,
+                ),
+            ] {
+                let ratio = contrast(foreground, background);
+                assert!(
+                    ratio >= minimum,
+                    "{selected:?} {label}: {ratio:.2}:1 below {minimum}:1"
+                );
+            }
+            // Non-colour cues: active/open edges are thicker; noninteractive
+            // surface remains distinct. Interaction semantics are unchanged.
+            assert!(
+                visuals.widgets.active.bg_stroke.width > visuals.widgets.inactive.bg_stroke.width
+            );
+            assert!(
+                visuals.widgets.open.bg_stroke.width > visuals.widgets.inactive.bg_stroke.width
+            );
+            assert_ne!(
+                visuals.widgets.noninteractive.bg_fill,
+                visuals.widgets.inactive.bg_fill
+            );
+            assert_eq!(visuals.override_text_color, Some(ink()));
+        }
+    }
+
+    #[test]
+    fn full_strength_port_markers_contrast_with_card_and_canvas() {
+        use nodes::model::DataType;
+
+        let kinds = [
+            DataType::Number,
+            DataType::Point,
+            DataType::Curve,
+            DataType::Surface,
+            DataType::Mesh,
+            DataType::Brep,
+            DataType::Geometry,
+            DataType::Solid,
+            DataType::DisplayGeometry,
+            DataType::Cage,
+            DataType::Any,
+            DataType::Gcode,
+        ];
+        for mode in Mode::ALL {
+            set_mode(mode);
+            for kind in kinds {
+                for background in [card_bg(), canvas_bg()] {
+                    assert!(
+                        contrast(port_color(kind), background) >= 3.0,
+                        "{mode:?} {kind:?}"
+                    );
+                }
+            }
+        }
+        set_mode(Mode::Melt);
+    }
+
+    #[test]
+    fn reduce_motion_is_context_local_and_survives_every_theme() {
+        let ctx = egui::Context::default();
+        let other = egui::Context::default();
+        set_reduce_motion(&ctx, true);
+        assert!(!reduce_motion(&other));
+        for mode in Mode::ALL {
+            set_mode(mode);
+            apply_style(&ctx);
+            assert_eq!(ctx.style().animation_time, 0.0);
+        }
+        set_reduce_motion(&ctx, false);
+        assert_eq!(ctx.style().animation_time, 0.12);
+        set_mode(Mode::Melt);
     }
 
     #[test]
