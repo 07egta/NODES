@@ -1,0 +1,81 @@
+{
+  "provenance": "Hand-authored independent numeric oracle; not measured in Rhino/Grasshopper.",
+  "points": [
+    [
+      2,
+      11,
+      101
+    ],
+    [
+      4,
+      13,
+      103
+    ],
+    [
+      6,
+      17,
+      107
+    ],
+    [
+      8,
+      19,
+      109
+    ]
+  ],
+  "pattern": [
+    1,
+    0
+  ],
+  "expected": {
+    "x": [
+      2,
+      4,
+      6,
+      8
+    ],
+    "y": [
+      11,
+      13,
+      17,
+      19
+    ],
+    "z": [
+      101,
+      103,
+      107,
+      109
+    ],
+    "a": [
+      2,
+      6
+    ],
+    "b": [
+      4,
+      8
+    ],
+    "b_divided": [
+      2,
+      4
+    ],
+    "reordered_ba": [
+      4,
+      8,
+      2,
+      6
+    ],
+    "ordered_ab": [
+      2,
+      6,
+      4,
+      8
+    ]
+  },
+  "native_acceptance": {
+    "fan_in": "Concatenate source trees in authored wire order (A,B then B,A); preserve path {0}.",
+    "undo_redo": "Restore exact ordered endpoints and values after reorder; redo restores changed order.",
+    "cluster": "Expose XYZ/Dispatch endpoints independently in nested reusable cluster.",
+    "error": "A B and unrelated Y/Z remain available while only B consumer fails; report actual failing endpoint and recover after repair.",
+    "normal_save": "Native regular .morph preserves endpoint IDs and order; no flattening to adapters.",
+    "mcp": "Same active GUI session, revision, endpoint IDs and ordered wires; rejected edits leave graph and revision unchanged."
+  }
+}
