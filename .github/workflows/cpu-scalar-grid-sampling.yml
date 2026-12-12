@@ -1,0 +1,49 @@
+name: CPU scalar grid sampling
+
+on:
+  pull_request:
+    paths:
+      - 'src/nodes_shape.rs'
+      - 'src/nodes_shape/scalar_sampling.rs'
+      - '.github/workflows/cpu-scalar-grid-sampling.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpu-scalar-grid-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  sampling:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Verify exact source and compile sampling-only test
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          rustc --version --verbose
+          rustc --edition=2024 --test -O src/nodes_shape/scalar_sampling.rs -o scalar-sampling-test.exe
+      - name: Verify coordinate mapping and errors
+        shell: bash
+        run: ./scalar-sampling-test.exe --test-threads=1
+      - name: Compare baseline and candidate (informational)
+        shell: bash
+        run: ./scalar-sampling-test.exe --ignored --nocapture --test-threads=1

@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+mod scalar_sampling;
+
 /// Longest curve the quadratic self-intersection check will examine.
 const MAX_OFFSET_POINTS: usize = 2_000;
 /// Copies made by 格子配列 for one item.
@@ -1591,37 +1593,17 @@ pub(crate) fn mesh_scalar_field(
     field: impl Fn([f64; 3]) -> Result<f64, String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Mesh, String> {
-    if !extent.is_finite() || !(0.1..=1000.).contains(&extent) || !(8..=64).contains(&res) {
-        return Err("陰関数の範囲または分解能が無効です。".into());
-    }
-    let side = res + 2;
+    let samples = scalar_sampling::ScalarGrid::new(extent, res)?;
+    let side = samples.side();
     let plane = side * side;
     let mut lattice = Lattice {
         origin: [-extent; 3],
-        step: [2. * extent / res as f64; 3],
+        step: [samples.step(); 3],
         dims: [side; 3],
         values: vec![0.; 2 * plane],
     };
-    let fill = |grid: &mut Lattice, z: usize| -> Result<(), String> {
-        for y in 0..side {
-            cancelled(cancel)?;
-            for x in 0..side {
-                let p = grid.point_at(x, y, z);
-                let clip = p
-                    .into_iter()
-                    .map(|v| v.abs() - extent)
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let f = field(p)?;
-                if !f.is_finite() || f.abs() > 1e100 {
-                    return Err("陰関数が有限の評価範囲を超えました。".into());
-                }
-                let v = f.max(clip);
-                let slot = grid.index(x, y, z) % grid.values.len();
-                // Consistent tie policy avoids an exactly zero endpoint.
-                grid.values[slot] = if v.abs() < 1e-9 { 1e-9 } else { v };
-            }
-        }
-        Ok(())
+    let fill = |grid: &mut Lattice, z: usize| {
+        samples.fill_plane(&mut grid.values, z, &field, &|| cancelled(cancel))
     };
     fill(&mut lattice, 0)?;
     let mut mesh = Mesh::default();
