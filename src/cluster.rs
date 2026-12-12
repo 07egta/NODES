@@ -8,6 +8,8 @@
 //!   definition and 4096 inner node evaluations per cluster node.
 //! * `.morphpart` files hold one definition plus the definitions it needs (JSON, validated,
 //!   1 MiB cap). Ids are renumbered on import so parts can move between works.
+pub mod boundary;
+
 use crate::engine;
 use crate::model::*;
 use crate::script::MAX_SCRIPT_BYTES;
@@ -320,7 +322,10 @@ pub fn evaluate_any(
                 &graph.clusters,
                 node,
                 outputs,
-                1,
+                RunMode {
+                    depth: 1,
+                    fatal: None,
+                },
                 &mut stack,
                 &budget,
                 cancel,
@@ -352,16 +357,39 @@ pub fn port_default(def: &ClusterDef, port: &ClusterPort) -> Option<f64> {
         .then_some(default)
 }
 
+/// The legacy evaluator stays fail-fast. A boundary call can keep independent
+/// output errors while sharing a fatal resource-limit flag across nesting.
+#[derive(Clone, Copy)]
+struct RunMode<'a> {
+    depth: usize,
+    fatal: Option<&'a Cell<bool>>,
+}
+
+impl RunMode<'_> {
+    fn descend(self) -> Self {
+        Self {
+            depth: self.depth + 1,
+            ..self
+        }
+    }
+
+    fn mark_fatal(self) {
+        if let Some(flag) = self.fatal {
+            flag.set(true);
+        }
+    }
+}
+
 fn eval_cluster_node(
     defs: &[ClusterDef],
     node: &Node,
     outputs: &BTreeMap<NodeId, Result<Tree, String>>,
-    depth: usize,
+    mode: RunMode<'_>,
     stack: &mut Vec<u64>,
     budget: &Cell<usize>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
-    if depth > MAX_CLUSTER_DEPTH {
+    if mode.depth > MAX_CLUSTER_DEPTH {
         return Err(format!(
             "まとめノードの入れ子が深すぎます（上限 {MAX_CLUSTER_DEPTH} 段）。"
         ));
@@ -373,6 +401,18 @@ fn eval_cluster_node(
     if stack.contains(&id) {
         return Err("まとめノードが自分自身を含んでいます（循環）。".into());
     }
+    let slots = resolve_slots(def, node, outputs)?;
+    stack.push(id);
+    let result = run_def(defs, def, slots, mode, stack, budget, cancel);
+    stack.pop();
+    result
+}
+
+fn resolve_slots(
+    def: &ClusterDef,
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+) -> Result<Vec<Tree>, String> {
     let mut slots = Vec::with_capacity(def.inputs.len());
     for (k, port) in def.inputs.iter().enumerate() {
         let key = format!("in{k}");
@@ -396,21 +436,35 @@ fn eval_cluster_node(
         };
         slots.push(tree);
     }
-    stack.push(id);
-    let result = run_def(defs, def, slots, depth, stack, budget, cancel);
-    stack.pop();
-    result
+    Ok(slots)
 }
 
 fn run_def(
     defs: &[ClusterDef],
     def: &ClusterDef,
     slots: Vec<Tree>,
-    depth: usize,
+    mode: RunMode<'_>,
     stack: &mut Vec<u64>,
     budget: &Cell<usize>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
+    let mut local = run_def_all(defs, def, slots, mode, stack, budget, cancel)?;
+    local
+        .remove(&def.output)
+        .ok_or_else(|| "まとめノードの出力ノードが見つかりません。".to_owned())?
+}
+
+type LocalResults = BTreeMap<NodeId, Result<Tree, String>>;
+
+fn run_def_all(
+    defs: &[ClusterDef],
+    def: &ClusterDef,
+    slots: Vec<Tree>,
+    mode: RunMode<'_>,
+    stack: &mut Vec<u64>,
+    budget: &Cell<usize>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<LocalResults, String> {
     let order = def.graph.topological_nodes()?;
     // Exposed inputs are fed through "virtual" source ids so lists/trees keep working.
     let mut local: BTreeMap<NodeId, Result<Tree, String>> = BTreeMap::new();
@@ -424,6 +478,7 @@ fn run_def(
         }
         let left = budget.get();
         if left == 0 {
+            mode.mark_fatal();
             return Err(format!(
                 "まとめノードの計算量が上限（内部ノード {MAX_CLUSTER_EVAL_NODES} 個分）を超えました。"
             ));
@@ -436,7 +491,9 @@ fn run_def(
             local.insert(id, Ok(Tree::default()));
             continue;
         }
-        if let Some(baked) = &original.baked {
+        if let Some(baked) = &original.baked
+            && mode.fatal.is_none()
+        {
             local.insert(id, crate::baked::decode_tree(&baked.data, cancel));
             continue;
         }
@@ -446,33 +503,46 @@ fn run_def(
                 node.inputs.insert(key.to_owned(), VIRTUAL_BASE + k as u64);
             }
         }
-        let result = match node.kind {
-            NodeKind::Script => crate::script::evaluate_node(&node, &local, cancel),
-            NodeKind::Cluster => {
-                eval_cluster_node(defs, &node, &local, depth + 1, stack, budget, cancel)
+        let result = if let Some(baked) = &node.baked {
+            crate::baked::decode_tree(&baked.data, cancel)
+        } else {
+            match node.kind {
+                NodeKind::Script => crate::script::evaluate_node(&node, &local, cancel),
+                NodeKind::Cluster => {
+                    eval_cluster_node(defs, &node, &local, mode.descend(), stack, budget, cancel)
+                }
+                NodeKind::RemoteSend | NodeKind::RemoteReceive => Err(format!(
+                    "「{}」の無線入力は、まとめノードの内部では使えません。",
+                    def.name
+                )),
+                _ => engine::evaluate_node(&node, &local, cancel),
             }
-            NodeKind::RemoteSend | NodeKind::RemoteReceive => Err(format!(
-                "「{}」の無線入力は、まとめノードの内部では使えません。",
-                def.name
-            )),
-            _ => engine::evaluate_node(&node, &local, cancel),
         };
-        let tree = result.map_err(|e| {
+        if mode.fatal.is_some() {
+            engine::cancelled(cancel)?;
+        }
+        let result = result.map_err(|e| {
             format!(
                 "部品「{}」(ID {}) の「{}」(ID {}): {e}",
                 def.name, def.id, node.name, id
             )
-        })?;
+        });
+        let tree = match result {
+            Ok(tree) => tree,
+            Err(error) if mode.fatal.is_some_and(|flag| !flag.get()) => {
+                local.insert(id, Err(error));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         weight = weight.saturating_add(tree.weight());
         if weight > MAX_TOTAL_WEIGHT {
+            mode.mark_fatal();
             return Err("まとめノードの中間結果が大きすぎます。".into());
         }
         local.insert(id, Ok(tree));
     }
-    match local.remove(&def.output) {
-        Some(result) => result,
-        None => Err("まとめノードの出力ノードが見つかりません。".into()),
-    }
+    Ok(local)
 }
 
 // ---------------------------------------------------------------- UI helpers
@@ -549,10 +619,23 @@ pub fn validate_graph(graph: &Graph) -> Result<(), String> {
         validate_def(def)?;
     }
     check_nodes(&graph.nodes, defs)?;
+    validate_cluster_wires(&graph.nodes, defs)?;
     let mut depths = BTreeMap::new();
     for def in defs {
         check_nodes(&def.graph.nodes, defs)?;
         def_depth_cached(defs, def.id, &mut Vec::new(), &mut depths)?;
+        validate_cluster_wires(&def.graph.nodes, defs)
+            .map_err(|e| format!("部品「{}」: {e}", def.name))?;
+        for port in &def.inputs {
+            for (id, key) in port.targets() {
+                let node = def
+                    .graph
+                    .node(id)
+                    .ok_or("公開する入力のノードが見つかりません。")?;
+                validate_cluster_slot(node, key, defs)
+                    .map_err(|e| format!("部品「{}」: {e}", def.name))?;
+            }
+        }
     }
     Ok(())
 }
@@ -619,6 +702,40 @@ fn validate_def(def: &ClusterDef) -> Result<(), String> {
     }
     Ok(())
 }
+// NodeKind::Cluster advertises eight static slots, but a concrete instance
+// only accepts the declared prefix of its referenced definition. Check both
+// ordinary wires and exposed targets; parameters may retain unused defaults
+// from legacy Node::new and are not treated as connections.
+fn validate_cluster_slot(node: &Node, key: &str, defs: &[ClusterDef]) -> Result<(), String> {
+    if node.kind != NodeKind::Cluster {
+        return Ok(());
+    }
+    let child = node
+        .cluster
+        .and_then(|id| find(defs, id))
+        .ok_or_else(|| format!("「{}」の部品の定義が見つかりません。", node.name))?;
+    if !CLUSTER_INPUTS
+        .iter()
+        .take(child.inputs.len())
+        .any(|slot| slot.key == key)
+    {
+        return Err(format!(
+            "「{}」の公開入力「{key}」は部品「{}」に存在しません。",
+            node.name, child.name
+        ));
+    }
+    Ok(())
+}
+
+fn validate_cluster_wires(nodes: &[Node], defs: &[ClusterDef]) -> Result<(), String> {
+    for node in nodes.iter().filter(|n| n.kind == NodeKind::Cluster) {
+        for key in node.inputs.keys() {
+            validate_cluster_slot(node, key, defs)?;
+        }
+    }
+    Ok(())
+}
+
 /// Nesting depth of a definition (1 for a flat one). Errors on cycles, missing definitions
 /// and anything deeper than `MAX_CLUSTER_DEPTH`.
 pub fn def_depth(defs: &[ClusterDef], id: u64, stack: &mut Vec<u64>) -> Result<usize, String> {
@@ -886,13 +1003,13 @@ fn group_inner(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<NodeId, 
     let mut numbers = Vec::new();
     for (k, port) in def.inputs.iter().enumerate() {
         let key = format!("in{k}");
-        match graph.node(port.node).and_then(|n| n.inputs.get(&port.key)) {
-            Some(source) => links.push((key, *source)),
-            None => {
-                if let Some(v) = port_default(&def, port) {
-                    numbers.push((key, v));
-                }
-            }
+        // A wire overrides the stored default, but disconnecting it must
+        // reveal the same default as a fresh instance of this definition.
+        if let Some(v) = port_default(&def, port) {
+            numbers.push((key.clone(), v));
+        }
+        if let Some(source) = graph.node(port.node).and_then(|n| n.inputs.get(&port.key)) {
+            links.push((key, *source));
         }
     }
     let consumers: Vec<(NodeId, String)> = graph

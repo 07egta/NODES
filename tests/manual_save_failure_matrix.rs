@@ -108,16 +108,16 @@ fn readonly_destination_denial_preserves_document_and_prior_backup() {
     let backup = fixture.path(".nodes-backups/readonly.morph/previous.morph");
     assert_eq!(fs::read(&backup).unwrap(), first_bytes);
 
-    let mut permissions = fs::metadata(&path).unwrap().permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(&path, permissions.clone()).unwrap();
+    let permissions = fs::metadata(&path).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&path, readonly).unwrap();
     let failure = persistence::save_with_backup(&path, &attempted);
+    fs::set_permissions(&path, permissions).unwrap();
     assert!(failure.is_err(), "read-only target was replaced");
     assert_last_good(&path, &second_bytes, &second);
     assert_eq!(fs::read(&backup).unwrap(), first_bytes);
 
-    permissions.set_readonly(false);
-    fs::set_permissions(&path, permissions).unwrap();
     persistence::save_with_backup(&path, &attempted).unwrap();
     assert_eq!(persistence::load(&path).unwrap(), attempted);
     assert_eq!(fs::read(&backup).unwrap(), second_bytes);
@@ -139,4 +139,36 @@ fn missing_parent_denial_never_creates_or_overwrites_existing_document() {
     fs::create_dir(missing.parent().unwrap()).unwrap();
     persistence::save_with_backup(&missing, &document("now saved")).unwrap();
     assert_eq!(persistence::load(&missing).unwrap().name, "now saved");
+}
+
+#[test]
+fn readonly_previous_backup_keeps_both_generations_and_retry_is_safe() {
+    let fixture = Scratch::new();
+    let path = fixture.path("バックアップ保護.morph");
+    let backup = fixture.path(".nodes-backups/バックアップ保護.morph/previous.morph");
+    let first = document("first");
+    let second = document("second");
+    let third = document("third");
+
+    persistence::save_with_backup(&path, &first).unwrap();
+    let first_bytes = fs::read(&path).unwrap();
+    persistence::save_with_backup(&path, &second).unwrap();
+    let second_bytes = fs::read(&path).unwrap();
+    assert_last_good(&backup, &first_bytes, &first);
+
+    let permissions = fs::metadata(&backup).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&backup, readonly).unwrap();
+    let failure = persistence::save_with_backup(&path, &third);
+    fs::set_permissions(&backup, permissions).unwrap();
+
+    assert!(failure.is_err(), "read-only previous backup was replaced");
+    assert_last_good(&path, &second_bytes, &second);
+    assert_last_good(&backup, &first_bytes, &first);
+
+    persistence::save_with_backup(&path, &third).unwrap();
+    assert_eq!(persistence::load(&path).unwrap(), third);
+    assert_last_good(&backup, &second_bytes, &second);
+    assert!(stage_files(&fixture.0).is_empty());
 }

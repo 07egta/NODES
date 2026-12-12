@@ -1,0 +1,32 @@
+name: Local LLM settings cancellation observer (mock only)
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/test_local_llm_settings_cancellation.py'
+      - 'tests/fixtures/local-llm-settings/**'
+      - '.github/workflows/local-llm-settings-cancellation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  observer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Synthetic loopback observer only (no product provider)
+        run: python scripts/test_local_llm_settings_cancellation.py
