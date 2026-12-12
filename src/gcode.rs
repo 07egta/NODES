@@ -71,6 +71,27 @@ impl Preset {
         }
     }
 
+    /// The table entry for this legacy preset.
+    pub fn spec(self) -> &'static crate::printer_presets::PrinterSpec {
+        let id = match self {
+            Preset::BambuA1Mini => "bambu_a1_mini",
+            Preset::BambuA1 => "a1",
+            Preset::FlashForge => "flashforge_creator5",
+            Preset::Marlin => crate::printer_presets::GENERIC_MARLIN_ID,
+        };
+        crate::printer_presets::by_id(id).unwrap_or(&crate::printer_presets::PRINTERS[0])
+    }
+
+    /// The closest legacy preset for a table entry (used for the Bambu checks).
+    pub fn for_spec(spec: &crate::printer_presets::PrinterSpec) -> Self {
+        match spec.firmware {
+            crate::printer_presets::Firmware::Bambu if spec.bed_mm[0] > 180.0 => Preset::BambuA1,
+            crate::printer_presets::Firmware::Bambu => Preset::BambuA1Mini,
+            _ if spec.brand == "FlashForge" => Preset::FlashForge,
+            _ => Preset::Marlin,
+        }
+    }
+
     pub fn is_bambu(self) -> bool {
         matches!(self, Preset::BambuA1Mini | Preset::BambuA1)
     }
@@ -79,6 +100,8 @@ impl Preset {
 /// 花瓶モードの設定（書き出し前に画面で決める値）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct GcodeSettings {
+    /// 選んだ機種（機種表の 1 件）。ベッド・温度・速度の上限はこれから読みます。
+    pub printer: &'static crate::printer_presets::PrinterSpec,
     /// 機種（プリセット）
     pub preset: Preset,
     /// ベッドの大きさ X・Y・Z（mm）。プリセットを選ぶと自動で入ります。
@@ -106,6 +129,7 @@ pub struct GcodeSettings {
 impl GcodeSettings {
     pub fn for_preset(preset: Preset) -> Self {
         Self {
+            printer: preset.spec(),
             preset,
             bed_mm: preset.bed_mm(),
             nozzle_c: 220.0,
@@ -128,7 +152,7 @@ impl GcodeSettings {
             && self
                 .bed_mm
                 .iter()
-                .zip(self.preset.bed_mm())
+                .zip(self.printer.bed_mm)
                 .any(|(size, rated)| *size > rated)
         {
             return Err("指定のベッドが機種の公表造形範囲を超えています。".into());
@@ -138,7 +162,13 @@ impl GcodeSettings {
         }
         // The Japanese A1 guide lists 80 C; use the conservative value
         // for both Bambu presets rather than claiming firmware compatibility.
-        let max_bed_c = if self.preset.is_bambu() { 80.0 } else { 120.0 };
+        let max_bed_c = if self.printer.bed_c_max > 0.0 {
+            self.printer.bed_c_max
+        } else if self.preset.is_bambu() {
+            80.0
+        } else {
+            120.0
+        };
         if !in_range(self.bed_c, 0.0, max_bed_c) {
             return Err(format!(
                 "ベッド温度は 0〜{max_bed_c:.0} ℃ の範囲で指定してください。"
@@ -932,7 +962,7 @@ fn emit_ring(w: &mut Writer, ring: &[[f64; 2]], z0: f64, z1: f64) -> Result<[f64
 fn write_start(w: &mut Writer, s: &GcodeSettings) -> Result<(), String> {
     let h = s.layer_height_mm;
     w.line("; NODES 花瓶モード G-code（未検証）")?;
-    w.line(&format!("; 機種: {}", s.preset.label()))?;
+    w.line(&format!("; 機種: {}", s.printer.name_ja))?;
     w.line("; 開始・終了の G-code は一般的な例です。機種の説明書と照らして確認してください。")?;
     if s.preset.is_bambu() {
         w.line("; Bambu Lab 機種は Bambu Studio の .gcode.3mf 書き出しが公式の方法です。この生の G-code は動作未確認です。")?;
