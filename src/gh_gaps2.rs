@@ -148,7 +148,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             DataType::Any,
             [
                 g("list", "リスト", DataType::Any),
-                i("index", "分割位置", 3., 0., MAX_ITEMS as f64)
+                i("index", "分割位置", 3., 0., i32::MAX as f64)
             ]
         ),
         K::SetSplitTail => node_spec!(
@@ -159,7 +159,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             DataType::Any,
             [
                 g("list", "リスト", DataType::Any),
-                i("index", "分割位置", 3., 0., MAX_ITEMS as f64)
+                i("index", "分割位置", 3., 0., i32::MAX as f64)
             ]
         ),
         K::SetStack => node_spec!(
@@ -495,6 +495,16 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
         .and_then(|l| l.first())
         .ok_or("設定の値がありません。")?
         .number()
+}
+
+// Split List uses a signed 32-bit integer index. Negative indices are not
+// tail-relative; reject invalid values instead of relying on saturating casts.
+fn split_index(lists: &[&[Value]]) -> Result<usize, String> {
+    let value = setting(lists, 1)?;
+    if !value.is_finite() || value.fract() != 0. || value < 0. || value > i32::MAX as f64 {
+        return Err("分割位置は 0 以上の 32-bit 整数にしてください。".into());
+    }
+    Ok(value as usize)
 }
 
 fn numbers(list: &[Value]) -> Result<Vec<f64>, String> {
@@ -1062,12 +1072,14 @@ pub fn run_list(
                 .collect())
         }
         K::SetSplitHead => {
-            let at = setting(lists, 1)? as usize;
-            Ok(list.iter().take(at).cloned().collect())
+            let at = split_index(lists)?;
+            let (head, _) = crate::data_tree::split_list(list, at);
+            Ok(head.to_vec())
         }
         K::SetSplitTail => {
-            let at = setting(lists, 1)? as usize;
-            Ok(list.iter().skip(at).cloned().collect())
+            let at = split_index(lists)?;
+            let (_, tail) = crate::data_tree::split_list(list, at);
+            Ok(tail.to_vec())
         }
         K::SetStack => {
             let counts = numbers(other)?;

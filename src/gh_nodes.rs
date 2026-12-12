@@ -66,11 +66,17 @@ static CULL_PATTERN: NodeSpec = NodeSpec {
 static SHIFT_LIST: NodeSpec = NodeSpec {
     label: "シフト",
     category: "データ",
-    description: "要素の位置を指定した数だけ前へずらします。「折り返す」が 1 ならはみ出した要素を反対側へ回し、0 なら取り除きます。",
+    description: "正の数で先頭側、負の数で末尾側へずらします。「折り返す」が 1 ならはみ出した要素を反対側へ回し、0 なら取り除きます。",
     keywords: "shift list offset rotate ずらす シフト 回す 隣",
     inputs: &[
         LIST,
-        i("offset", "ずらす数", 1., -8192., 8192.),
+        i(
+            "offset",
+            "ずらす数",
+            1.,
+            -(MAX_ITEMS as f64),
+            MAX_ITEMS as f64,
+        ),
         i("wrap", "折り返す", 1., 0., 1.),
     ],
     output: DataType::Any,
@@ -89,12 +95,19 @@ static CONCAT_LIST: NodeSpec = NodeSpec {
 static SUB_LIST: NodeSpec = NodeSpec {
     label: "部分リスト",
     category: "データ",
-    description: "開始番号から指定した個数だけ取り出します。リストの終わりを越える分は無視します。",
+    description: "開始番号から指定した個数だけ取り出します。「折り返す」が 1 なら範囲外の番号を循環させ、0 なら範囲外の要素を除きます。",
     keywords: "sub list slice range part 部分 切り出し 一部 スライス",
     inputs: &[
         LIST,
-        i("start", "開始番号", 0., 0., 8192.),
-        i("count", "個数", 3., 0., 8192.),
+        i(
+            "start",
+            "開始番号",
+            0.,
+            -(MAX_ITEMS as f64),
+            MAX_ITEMS as f64,
+        ),
+        i("count", "個数", 3., 0., MAX_ITEMS as f64),
+        i("wrap", "折り返す", 0., 0., 1.),
     ],
     output: DataType::Any,
 };
@@ -329,6 +342,16 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
         .ok_or("設定の値がありません。")?
         .number()
 }
+// Reject integers outside the contiguous exact f64 range before casting.
+// In particular, a saturating cast must not silently select a different item.
+fn list_integer(value: f64) -> Result<i64, String> {
+    const MAX_EXACT: f64 = 9_007_199_254_740_992.;
+    if value.fract() != 0. || !(-MAX_EXACT..=MAX_EXACT).contains(&value) {
+        return Err("リストの番号と個数は範囲内の整数にしてください。".into());
+    }
+    Ok(value as i64)
+}
+
 fn numbers(list: &[Value]) -> Result<Vec<f64>, String> {
     list.iter().map(Value::number).collect()
 }
@@ -371,7 +394,7 @@ pub fn run_list(
             too_many(indices.len())?;
             let mut out = Vec::with_capacity(indices.len());
             for value in indices {
-                let raw = value.number()?.round() as i64;
+                let raw = list_integer(value.number()?)?;
                 let index = if wrap {
                     raw.rem_euclid(len as i64) as usize
                 } else if raw >= 0 && (raw as usize) < len {
@@ -404,7 +427,7 @@ pub fn run_list(
                 .collect())
         }
         ShiftList => {
-            let offset = setting(lists, 1)?.round() as i64;
+            let offset = list_integer(setting(lists, 1)?)?;
             let wrap = setting(lists, 2)? != 0.;
             if wrap {
                 let start = offset.rem_euclid(len as i64) as usize;
@@ -414,18 +437,47 @@ pub fn run_list(
                     .cloned()
                     .collect())
             } else if offset >= 0 {
-                let start = (offset as usize).min(len);
+                let start = usize::try_from(offset).unwrap_or(usize::MAX).min(len);
                 Ok(list[start..].to_vec())
             } else {
-                let cut = (offset.unsigned_abs() as usize).min(len);
+                let cut = usize::try_from(offset.unsigned_abs())
+                    .unwrap_or(usize::MAX)
+                    .min(len);
                 Ok(list[..len - cut].to_vec())
             }
         }
         SubList => {
-            let start = (setting(lists, 1)?.max(0.) as usize).min(len);
-            let count = setting(lists, 2)?.max(0.) as usize;
-            let end = start.saturating_add(count).min(len);
-            Ok(list[start..end].to_vec())
+            let start = list_integer(setting(lists, 1)?)?;
+            let count = list_integer(setting(lists, 2)?)?;
+            if count < 0 {
+                return Err("部分リストの個数は 0 以上にしてください。".into());
+            }
+            // A missing fourth port is the legacy three-input adapter.
+            let wrap = if lists.len() > 3 {
+                setting(lists, 3)? != 0.
+            } else {
+                false
+            };
+            if wrap {
+                let count =
+                    usize::try_from(count).map_err(|_| "部分リストの個数が上限を超えています。")?;
+                too_many(count)?;
+                let first = start.rem_euclid(len as i64) as usize;
+                Ok(list[first..]
+                    .iter()
+                    .chain(&list[..first])
+                    .cycle()
+                    .take(count)
+                    .cloned()
+                    .collect())
+            } else {
+                // Intersect the requested half-open range with the list, rather
+                // than clamping the start before adding the requested count.
+                let end = start.saturating_add(count);
+                let clip =
+                    |index: i64| usize::try_from(index.max(0)).unwrap_or(usize::MAX).min(len);
+                Ok(list[clip(start)..clip(end)].to_vec())
+            }
         }
         Bounds => {
             let values = numbers(list)?;
