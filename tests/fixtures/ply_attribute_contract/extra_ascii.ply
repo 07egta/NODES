@@ -1,0 +1,21 @@
+ply
+format ascii 1.0
+comment independent analytical PLY fixture
+element vertex 4
+property double x
+property double y
+property double z
+property float confidence
+property ushort intensity
+property uchar alpha
+element face 4
+property list uchar uint vertex_indices
+end_header
+1.25 -2.5 0.125 0.125 256 255
+4.75 -2.5 0.125 0.25 1256 224
+1.25 2 0.125 0.375 2256 193
+1.25 -2.5 3.625 0.5 3256 162
+3 0 2 1
+3 0 1 3
+3 0 3 2
+3 1 2 3
