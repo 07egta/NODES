@@ -78,18 +78,11 @@ fn finite_extreme_derivatives_still_produce_unit_tangents() {
 fn tapered_elliptic_helix_has_radial_derivative_in_both_clocks() {
     // H(u)=(2(1+u) cos(2 pi u), (1+u) sin(2 pi u), 3u).
     // Unlike a cylindrical helix, its derivative includes radial growth.
-    let geometry = CurveGeometry::helix(
-        [0.; 3],
-        [2., 0., 0.],
-        [0., 1., 0.],
-        [0., 0., 3.],
-        1.,
-        1.,
-    )
-    .unwrap()
-    .subcurve(0.25, 0.75)
-    .unwrap()
-    .reversed();
+    let geometry = CurveGeometry::helix([0.; 3], [2., 0., 0.], [0., 1., 0.], [0., 0., 3.], 1., 1.)
+        .unwrap()
+        .subcurve(0.25, 0.75)
+        .unwrap()
+        .reversed();
     let native = evaluate(
         geometry.clone(),
         &[0.75, 0.5, 0.25],
