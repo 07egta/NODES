@@ -428,6 +428,97 @@ mod tests {
     }
 
     #[test]
+    fn camera_resize_and_logical_dpi_preserve_feature_snap_coordinates() {
+        use eframe::egui::{Rect, Vec2};
+        use nodes::curve_geometry::CurveGeometry;
+        use nodes::model::Tree;
+        use std::sync::Arc;
+
+        let center = [8.0, 8.0, 0.0];
+        let circle = CurveGeometry::circle(center, [0.0, 0.0, 1.0], 3.0).unwrap();
+        let circle_points = (0..32)
+            .map(|i| circle.point(f64::from(i) / 32.0).unwrap())
+            .collect();
+        let items = [
+            PreviewItem {
+                node_id: 1,
+                selected: false,
+                tree: Tree::single(Value::Curve(Arc::new(Curve {
+                    points: vec![[-12.0, -8.0, 0.0], [-4.0, -8.0, 0.0]],
+                    closed: false,
+                    geometry: None,
+                }))),
+            },
+            PreviewItem {
+                node_id: 2,
+                selected: false,
+                tree: Tree::single(Value::Curve(Arc::new(Curve {
+                    points: circle_points,
+                    closed: true,
+                    geometry: Some(circle),
+                }))),
+            },
+        ];
+        let tall = Vec2::new(240.0, 800.0);
+        let wide = Vec2::new(800.0, 240.0);
+        for orthographic in [true, false] {
+            let mut view = Viewport {
+                first_fit: false,
+                last_size: tall,
+                orthographic,
+                ..Default::default()
+            };
+            view.set_view("top");
+            view.ensure_scene(&items);
+            view.fit_cached();
+            let mut snap = ViewportSnap::default();
+            snap.settings.enabled = true;
+            let generation = view.generation;
+            for size in [tall, wide] {
+                view.resize_camera(size);
+                let rect = Rect::from_min_size(Pos2::new(24.0, 32.0), size);
+                let camera = view.camera(rect);
+                for (kind, expected, owner) in [
+                    (SnapKind::Endpoint, [-12.0, -8.0, 0.0], Some(1)),
+                    (SnapKind::Midpoint, [-8.0, -8.0, 0.0], Some(1)),
+                    (SnapKind::Center, center, Some(2)),
+                    (SnapKind::Grid, [0.0; 3], None),
+                ] {
+                    snap.settings.modes = [false; 11];
+                    snap.settings.modes[kind as usize] = true;
+                    let rendered = camera.project(expected);
+                    assert!(rect.contains(rendered));
+                    // Synthetic physical -> logical input conversion. The
+                    // adapter consumes the same camera as the rasterizer.
+                    for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
+                        let physical = (rendered.to_vec2() + Vec2::new(3.0, -2.0)) * dpi;
+                        let cursor = Pos2::new(physical.x / dpi, physical.y / dpi);
+                        let hit = snap
+                            .resolve(SnapFrame {
+                                scene: &view.scene,
+                                items: &items,
+                                geometry_hash: view.geometry_hash,
+                                camera,
+                                cursor,
+                                grid: grid_for(&view, camera),
+                            })
+                            .expect("visible feature must snap");
+                        assert_eq!(hit.kind, kind);
+                        assert_eq!(hit.owner, owner);
+                        for (actual, target) in hit.position.into_iter().zip(expected) {
+                            assert!((actual - target).abs() < 1.0e-9);
+                        }
+                        let hint = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
+                        assert!(hint.distance(rendered) < 0.001);
+                        assert_eq!(hit.approximate, kind == SnapKind::Grid);
+                    }
+                }
+            }
+            assert_eq!(view.generation, generation);
+        }
+    }
+
+    #[test]
     fn invalid_polyline_is_not_advertised_as_an_exact_feature() {
         let mut features = Vec::new();
         add_polyline_features(&mut features, 7, &[[0.; 3], [f64::NAN, 1., 0.]]);
