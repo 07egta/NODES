@@ -172,47 +172,6 @@ pub fn decode_native_body(bytes: &[u8]) -> Result<Body> {
     })
 }
 
-/// Import a body from the portable B-rep in [`solidcraft_geom::brep`].
-///
-/// The record is validated (structure, references and budgets), then decoded by the same
-/// checked adapter that reads native cache data, so a Rhino or STEP snapshot keeps its exact
-/// surfaces and topology: seam edges, closed edges, analytic surfaces and rational NURBS.
-/// The result keeps the record's own orientation, like [`decode_native_body`]; it is not
-/// re-meshed or re-oriented.
-///
-/// The portable record stores each edge's whole curve and has no bounded edge-range field, so a
-/// source edge with a bounded range is represented by its underlying curve.
-pub fn from_portable_brep(brep: solidcraft_geom::brep::Brep) -> Result<Body> {
-    guard("import portable B-rep", || {
-        brep.validate().map_err(invalid)?;
-        let solid = adapter::decode(brep)?;
-        Ok(Body {
-            solid: Arc::new(solid),
-            size: 0.0,
-            boundary_tol: None,
-            volume: Some(Arc::new(std::sync::Mutex::new(None))),
-            coarse_missing: None,
-            mesh: None,
-            color: None,
-            paint: None,
-            splits: None,
-            face_sources: None,
-            regularization_protected: false,
-            history: None,
-            display_of: None,
-            meshes: None,
-            phased: false,
-        })
-    })
-    .map_err(portable_invalid)
-}
-
-/// A rejected portable record is user input, so its message is Japanese-first like the rest of
-/// the application's diagnostics; the adapter's English detail follows for developers.
-fn portable_invalid(error: impl std::fmt::Display) -> KernelError {
-    KernelError::Invalid(format!("移植可能なB-repを取り込めません: {error}"))
-}
-
 fn validate_topology(saved: &SavedBody) -> Result<()> {
     saved.solid.validate().map_err(invalid)?;
     let faces: usize = saved.solid.shells.iter().map(|s| s.faces.len()).sum();

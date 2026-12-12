@@ -152,7 +152,7 @@ fn default_surface_positions_match_the_grasshopper_definition() {
         let rows = steps + usize::from(!closed);
         let layer = rows * 3;
         for (index, expected) in [(0, first), ((steps / 2) * 3 + 1, middle)] {
-            for axis in [0, 1, 2] {
+            for axis in 0..3 {
                 let actual =
                     (mesh.vertices[index][axis] + mesh.vertices[layer + index][axis]) * 0.5;
                 assert!(

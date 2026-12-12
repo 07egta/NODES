@@ -652,7 +652,8 @@ impl Mesh {
 
     /// Point inside a closed mesh (majority vote of three skewed rays).
     pub fn contains(&self, p: Vec3) -> bool {
-        majority_ray_vote(|i| self.ray_crossings(p, RAY_DIRS[i]) % 2 == 1)
+        let dirs = [Vec3::new(0.5773, 0.5774, 0.5776), Vec3::new(-0.6123, 0.3141, 0.7254), Vec3::new(0.2718, -0.8414, 0.4673)];
+        dirs.iter().filter(|d| self.ray_crossings(p, **d) % 2 == 1).count() >= 2
     }
 
     /// Whether the surfaces of two meshes pass through each other by more than `tol`: some
@@ -795,7 +796,7 @@ impl RayFrame {
 /// whose shadow covers its cell. Answers exactly as `Mesh::contains` does.
 pub struct InsideIndex<'a> {
     mesh: &'a Mesh,
-    rays: [RayGrid; RAY_DIRS.len()],
+    rays: Vec<RayGrid>,
 }
 
 struct RayGrid {
@@ -810,55 +811,51 @@ struct RayGrid {
 
 const RAY_DIRS: [Vec3; 3] = [Vec3::new(0.5773, 0.5774, 0.5776), Vec3::new(-0.6123, 0.3141, 0.7254), Vec3::new(0.2718, -0.8414, 0.4673)];
 
-// All three directions and their order are shared by the indexed and
-// unindexed queries. Two agreeing votes settle the existing majority rule.
-fn majority_ray_vote(mut odd: impl FnMut(usize) -> bool) -> bool {
-    let first = odd(0);
-    if first == odd(1) { first } else { odd(2) }
-}
-
 impl Mesh {
     /// An index for many `contains` queries on this mesh.
     pub fn inside_index(&self) -> InsideIndex<'_> {
-        let rays = RAY_DIRS.map(|d| {
-            let u = d.any_perp();
-            let v = d.cross(u);
-            let tris: Vec<[(f64, f64); 3]> = self
-                .triangles
-                .iter()
-                .map(|t| match self.tri(t) {
-                    Some([a, b, c]) => [(a.dot(u), a.dot(v)), (b.dot(u), b.dot(v)), (c.dot(u), c.dot(v))],
-                    None => [(0.0, 0.0); 3],
-                })
-                .collect();
-            let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
-            for t in &tris {
-                for p in t {
-                    lo = (lo.0.min(p.0), lo.1.min(p.1));
-                    hi = (hi.0.max(p.0), hi.1.max(p.1));
+        let rays = RAY_DIRS
+            .iter()
+            .map(|d| {
+                let u = d.any_perp();
+                let v = d.cross(u);
+                let tris: Vec<[(f64, f64); 3]> = self
+                    .triangles
+                    .iter()
+                    .map(|t| match self.tri(t) {
+                        Some([a, b, c]) => [(a.dot(u), a.dot(v)), (b.dot(u), b.dot(v)), (c.dot(u), c.dot(v))],
+                        None => [(0.0, 0.0); 3],
+                    })
+                    .collect();
+                let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+                for t in &tris {
+                    for p in t {
+                        lo = (lo.0.min(p.0), lo.1.min(p.1));
+                        hi = (hi.0.max(p.0), hi.1.max(p.1));
+                    }
                 }
-            }
-            let span = (hi.0 - lo.0).max(hi.1 - lo.1).max(1e-9);
-            let side = ((tris.len() as f64).sqrt().ceil() as usize).clamp(1, 256);
-            let cell = span / side as f64 * (1.0 + 1e-9);
-            let n = (side + 1, side + 1);
-            let mut cells = vec![Vec::new(); n.0 * n.1];
-            if lo.0.is_finite() {
-                for (i, t) in tris.iter().enumerate() {
-                    let (x0, x1) = (t.iter().map(|p| p.0).fold(f64::INFINITY, f64::min), t.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max));
-                    let (y0, y1) = (t.iter().map(|p| p.1).fold(f64::INFINITY, f64::min), t.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max));
-                    let c = |x: f64, o: f64, m: usize| (((x - o) / cell).floor().max(0.0) as usize).min(m - 1);
-                    for gx in c(x0, lo.0, n.0)..=c(x1, lo.0, n.0) {
-                        for gy in c(y0, lo.1, n.1)..=c(y1, lo.1, n.1) {
-                            if let Some(slot) = cells.get_mut(gx * n.1 + gy) {
-                                slot.push(i as u32);
+                let span = (hi.0 - lo.0).max(hi.1 - lo.1).max(1e-9);
+                let side = ((tris.len() as f64).sqrt().ceil() as usize).clamp(1, 256);
+                let cell = span / side as f64 * (1.0 + 1e-9);
+                let n = (side + 1, side + 1);
+                let mut cells = vec![Vec::new(); n.0 * n.1];
+                if lo.0.is_finite() {
+                    for (i, t) in tris.iter().enumerate() {
+                        let (x0, x1) = (t.iter().map(|p| p.0).fold(f64::INFINITY, f64::min), t.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max));
+                        let (y0, y1) = (t.iter().map(|p| p.1).fold(f64::INFINITY, f64::min), t.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max));
+                        let c = |x: f64, o: f64, m: usize| (((x - o) / cell).floor().max(0.0) as usize).min(m - 1);
+                        for gx in c(x0, lo.0, n.0)..=c(x1, lo.0, n.0) {
+                            for gy in c(y0, lo.1, n.1)..=c(y1, lo.1, n.1) {
+                                if let Some(slot) = cells.get_mut(gx * n.1 + gy) {
+                                    slot.push(i as u32);
+                                }
                             }
                         }
                     }
                 }
-            }
-            RayGrid { dir: d, u, v, min: lo, cell, n, cells }
-        });
+                RayGrid { dir: *d, u, v, min: lo, cell, n, cells }
+            })
+            .collect();
         InsideIndex { mesh: self, rays }
     }
 }
@@ -909,24 +906,6 @@ impl InsideIndex<'_> {
 
     /// Same answer as `Mesh::contains`.
     pub fn contains(&self, p: Vec3) -> bool {
-        majority_ray_vote(|i| self.crossings(&self.rays[i], p) % 2 == 1)
-    }
-}
-
-#[cfg(test)]
-mod ray_vote_tests {
-    use super::majority_ray_vote;
-
-    #[test]
-    fn third_ray_is_used_only_for_a_tie() {
-        for mask in 0_u8..8 {
-            let mut calls = 0;
-            let answer = majority_ray_vote(|i| {
-                calls += 1;
-                mask & (1 << i) != 0
-            });
-            assert_eq!(answer, mask.count_ones() >= 2);
-            assert_eq!(calls, if mask & 1 == (mask >> 1) & 1 { 2 } else { 3 });
-        }
+        self.rays.iter().filter(|g| self.crossings(g, p) % 2 == 1).count() >= 2
     }
 }

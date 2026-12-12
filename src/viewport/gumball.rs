@@ -823,7 +823,7 @@ impl Gumball {
         ];
         for (i, color) in colors.into_iter().enumerate() {
             let end = screen.origin + screen.axes[i];
-            painter.line_segment([screen.origin, end], Stroke::new(1.5, color));
+            painter.line_segment([screen.origin, end], Stroke::new(1.5_f32, color));
             painter.text(
                 end,
                 egui::Align2::CENTER_CENTER,
@@ -847,14 +847,17 @@ impl Gumball {
                         screen.origin + a * t.cos() + b * t.sin()
                     })
                     .collect();
-                painter.add(egui::Shape::line(ring, Stroke::new(2., color)));
+                painter.add(egui::Shape::line(ring, Stroke::new(2_f32, color)));
             }
         } else {
             let h = screen.handle(self.constraint);
-            painter.line_segment([screen.origin, screen.origin + h], Stroke::new(2., color));
+            painter.line_segment(
+                [screen.origin, screen.origin + h],
+                Stroke::new(2_f32, color),
+            );
             painter.circle_filled(screen.origin + h, 6., color);
         }
-        painter.circle_stroke(screen.origin, 4., Stroke::new(1.5, color));
+        painter.circle_stroke(screen.origin, 4., Stroke::new(1.5_f32, color));
         if let Some(target) = &self.target
             && let Some(operation) = self.operation()
             && let Ok(steps) = operation.plan()
@@ -866,9 +869,9 @@ impl Gumball {
                 let b = project(b);
                 if [a.x, a.y, b.x, b.y].into_iter().all(f32::is_finite) {
                     if a == b {
-                        painter.circle_stroke(a, 4., Stroke::new(1.5, color));
+                        painter.circle_stroke(a, 4., Stroke::new(1.5_f32, color));
                     } else {
-                        painter.line_segment([a, b], Stroke::new(1., color));
+                        painter.line_segment([a, b], Stroke::new(1_f32, color));
                     }
                 }
             }

@@ -189,30 +189,9 @@ def prepare(binaries, output, build_id, source):
         win_name = name.replace("/", "\\")
         install.extend([f'  SetOutPath "{dest}"', '  IfErrors failed',
                         f'  File "${{PAYLOAD}}\\{win_name}"', '  IfErrors failed'])
-        # A shipped project can be edited by the user. Embed the pristine bytes
-        # in the uninstaller; compare before deleting, not by time or filename.
-        if p.parts[0] == "examples" and p.suffix == ".morph":
-            tag = len(uninstall)
-            preserve = f"preserve_example_{tag}"
-            done = f"example_done_{tag}"
-            uninstall.extend([
-                f'  IfFileExists "$INSTDIR\\{win_name}" 0 {done}',
-                '  ClearErrors',
-                f'  File "/oname=$PLUGINSDIR\\original-example.morph" "${{PAYLOAD}}\\{win_name}"',
-                f'  IfErrors {preserve}',
-                f'  Push "$INSTDIR\\{win_name}"',
-                '  Call un.RemoveUnchangedExample',
-                '  IfErrors busy',
-                f'  Goto {done}',
-                f'  {preserve}:',
-                f'  DetailPrint "Preserving user project: $INSTDIR\\{win_name}"',
-                '  ClearErrors',
-                f'  {done}:',
-            ])
-        else:
-            # Ignore missing files after a failed partial install, not locks.
-            uninstall.extend([f'  IfFileExists "$INSTDIR\\{win_name}" 0 +3',
-                              f'  Delete "$INSTDIR\\{win_name}"', '  IfErrors busy'])
+        # A failed partial install may not have every file. Ignore missing files, not locks.
+        uninstall.extend([f'  IfFileExists "$INSTDIR\\{win_name}" 0 +3',
+                          f'  Delete "$INSTDIR\\{win_name}"', '  IfErrors busy'])
     uninstall.extend(f'  RMDir "$INSTDIR\\{p.replace("/", chr(92))}"'
                      for p in sorted(parents, key=lambda p: (-p.count("/"), p)))
     # Nonempty directories may contain user files; leave them and clear RMDir errors.
@@ -288,10 +267,7 @@ def packaging_fixture():
                     assert hashlib.sha256(z.read(entry["path"])).hexdigest() == entry["sha256"]
             include = (a / "payload.nsh").read_text(encoding="utf-8-sig")
             assert 'File "${PAYLOAD}\\examples\\日本語.morph"' in include
-            assert 'Push "$INSTDIR\\examples\\日本語.morph"' in include
-            assert 'Call un.RemoveUnchangedExample' in include
-            assert 'Delete "$INSTDIR\\examples\\日本語.morph"' not in include
-            assert 'Delete "$INSTDIR\\NODES.exe"' in include
+            assert 'Delete "$INSTDIR\\examples\\日本語.morph"' in include
             assert "RMDir /r" not in include
             # Both direct and delay imports must cause rejection before archive output.
             for i, raw in enumerate((synthetic_pe(direct=b"VCRUNTIME140.dll"),

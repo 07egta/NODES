@@ -38,7 +38,6 @@ Usage:
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
-  nodes-cli migration-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
@@ -58,7 +57,6 @@ apply preserves project metadata and supports saving back to the input project.
 export-stl requires explicit, enabled, nonempty Output nodes containing only Mesh.
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
-GHX migration reports retain unsupported objects and unverified replacement candidates.
 Package commands inspect or copy data-only Cluster parts without evaluating them.
 vector-add accepts two arrays of f32 vectors (lhs and rhs). The gpu mode checks
 each result against the CPU and reports the backend that produced the output.
@@ -513,7 +511,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "migration-ghx" | "unpack-part" | "vector-add" => 2,
+        | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
@@ -600,16 +598,6 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             let destination = Path::new(&arguments[1]);
             ghx::inspect_file(input, destination)
                 .map_err(|message| problem("ghx_inspection_failed", message))?;
-            Ok(json!({
-                "destination": destination.to_string_lossy(),
-                "evaluation_performed": false
-            }))
-        }
-        "migration-ghx" => {
-            let input = Path::new(&arguments[0]);
-            let destination = Path::new(&arguments[1]);
-            nodes::ghx_migration::write_report(input, destination)
-                .map_err(|message| problem("ghx_migration_failed", message))?;
             Ok(json!({
                 "destination": destination.to_string_lossy(),
                 "evaluation_performed": false
