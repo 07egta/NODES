@@ -132,11 +132,18 @@ fn compare_quadratic_seed_grid_time() {
         before.push(start.elapsed());
         let start = Instant::now();
         for _ in 0..100 {
-            black_box(curve.closest_parameter(black_box(query), &|| false).unwrap());
+            black_box(
+                curve
+                    .closest_parameter(black_box(query), &|| false)
+                    .unwrap(),
+            );
         }
         after.push(start.elapsed());
     }
     before.sort_unstable();
     after.sort_unstable();
-    println!("100 queries: prior {:?}, candidate {:?}", before[3], after[3]);
+    println!(
+        "100 queries: prior {:?}, candidate {:?}",
+        before[3], after[3]
+    );
 }
