@@ -1288,9 +1288,9 @@ fn write_file(
 ) -> Result<usize, String> {
     match format {
         OutputFormat::StlBinary => {
-            persistence::export_stl(path, &to_trees(bodies)).map(|r| r.triangles)
+            persistence::export_stl_bodies(path, bodies).map(|r| r.triangles)
         }
-        OutputFormat::Obj => persistence::export_obj(path, &to_trees(bodies)).map(|r| r.triangles),
+        OutputFormat::Obj => persistence::export_obj_bodies(path, bodies).map(|r| r.triangles),
         OutputFormat::StlAscii => {
             let triangles = ensure_writable(bodies)?;
             write_ascii(path, bodies)?;

@@ -992,12 +992,19 @@ fn box_array(a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String
     if ![nx, ny, nz].iter().all(|c| (1. ..=64.).contains(c)) {
         return Err("個数は 1〜64 にしてください。".into());
     }
-    let (nx, ny, nz) = (nx as usize, ny as usize, nz as usize);
-    if nx * ny * nz > MAX_COPIES {
-        return Err("複製の合計が 1024 個を超えています。".into());
+    let nx = crate::engine::generation_count(nx, 64)?;
+    let ny = crate::engine::generation_count(ny, 64)?;
+    let nz = crate::engine::generation_count(nz, 64)?;
+    let count = nx
+        .checked_mul(ny)
+        .and_then(|n| n.checked_mul(nz))
+        .filter(|&n| n <= MAX_COPIES)
+        .ok_or("複製の合計が 1024 個を超えています。")?;
+    if source.weight().saturating_mul(count) > MAX_TOTAL_WEIGHT / 2 {
+        return Err("配列の形状が大きすぎます。".into());
     }
     let step = [num(a, 4)?, num(a, 5)?, num(a, 6)?];
-    let mut out = Vec::with_capacity(nx * ny * nz);
+    let mut out = crate::engine::generation_buffer(count)?;
     for iz in 0..nz {
         for iy in 0..ny {
             for ix in 0..nx {
