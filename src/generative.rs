@@ -902,6 +902,88 @@ fn clip_half_plane(poly: &[P2], f: impl Fn(P2) -> f64) -> Vec<P2> {
     }
     clipped
 }
+
+// Compare points in a total, coordinate-based order. The input is normalized
+// and signed zero is canonicalized before reaching this comparator.
+fn compare_voronoi_points(a: P2, b: P2) -> Ordering {
+    a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]))
+}
+
+// Half of |p-a|^2 - |p-b|^2, evaluated without constructing a rounded
+// midpoint. a/b are always passed in canonical order by the caller.
+fn voronoi_bisector_value(p: P2, a: P2, b: P2) -> f64 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let half_distance_squared = 0.5 * dx.mul_add(dx, dy * dy);
+    (p[0] - a[0]).mul_add(dx, (p[1] - a[1]).mul_add(dy, -half_distance_squared))
+}
+
+// Clip against the exact nearest-site half-plane. Membership is decided by
+// the existing exact binary64 distance predicate; the floating value is used
+// only to locate the intersection. Canonical site and edge orientations make
+// both sides of a shared edge compute the same intersection coordinates.
+fn clip_voronoi_half_plane(poly: &[P2], site: P2, other: P2) -> Result<Vec<P2>, String> {
+    let (a, b, keep_negative) = if compare_voronoi_points(site, other) == Ordering::Less {
+        (site, other, true)
+    } else {
+        (other, site, false)
+    };
+    let mut clipped = Vec::with_capacity(poly.len() + 1);
+    for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+        let order = |point: P2| {
+            crate::robust_geometry::compare_squared_distances(
+                [point[0], point[1], 0.],
+                [a[0], a[1], 0.],
+                [b[0], b[1], 0.],
+            )
+            .ok_or_else(|| "ボロノイの距離判定に有限でない座標が渡されました。".to_owned())
+        };
+        let (order_p, order_q) = (order(p)?, order(q)?);
+        let inside_p = if keep_negative {
+            order_p != Ordering::Greater
+        } else {
+            order_p != Ordering::Less
+        };
+        if inside_p {
+            clipped.push(p);
+        }
+        let crosses = matches!(
+            (order_p, order_q),
+            (Ordering::Less, Ordering::Greater) | (Ordering::Greater, Ordering::Less)
+        );
+        if crosses {
+            // Use the same endpoint order in both neighboring cells.
+            let (start, end) = if compare_voronoi_points(p, q) == Ordering::Greater {
+                (q, p)
+            } else {
+                (p, q)
+            };
+            let f_start = voronoi_bisector_value(start, a, b);
+            let f_end = voronoi_bisector_value(end, a, b);
+            let denominator = f_start - f_end;
+            if !f_start.is_finite()
+                || !f_end.is_finite()
+                || !denominator.is_finite()
+                || denominator == 0.
+            {
+                return Err("ボロノイ境界の交点を計算できません。".into());
+            }
+            let t = (f_start / denominator).clamp(0., 1.);
+            let intersection = [
+                (end[0] - start[0]).mul_add(t, start[0]),
+                (end[1] - start[1]).mul_add(t, start[1]),
+            ];
+            if intersection
+                .iter()
+                .any(|coordinate| !coordinate.is_finite())
+            {
+                return Err("ボロノイ境界の交点が有限値ではありません。".into());
+            }
+            clipped.push(intersection);
+        }
+    }
+    Ok(clipped)
+}
 fn voronoi(
     input: &[[f64; 3]],
     w: f64,
@@ -919,33 +1001,45 @@ fn voronoi(
     let mut sites: Vec<P2> = Vec::new();
     for p in input {
         cancelled(cancel)?;
-        let q = [p[0] / scale, p[1] / scale];
+        if !p[0].is_finite() || !p[1].is_finite() {
+            return Err("点の座標が有限値ではありません。".into());
+        }
+        let q = [p[0] / scale, p[1] / scale].map(
+            |coordinate| {
+                if coordinate == 0. { 0. } else { coordinate }
+            },
+        );
         if q[0].abs() > wx || q[1].abs() > hy {
             return Err("点を境界の長方形内に配置してください。".into());
         }
+        // Preserve the established near-duplicate merge tolerance and first
+        // unique input order; Z is intentionally ignored for a planar diagram.
         if !sites.iter().any(|s| d2(*s, q) <= 1e-18) {
             sites.push(q);
         }
     }
+    // Keep output cells aligned with the first occurrence of each input site,
+    // but apply clipping constraints in a canonical order.
+    let mut clipping_sites = sites.clone();
+    clipping_sites.sort_by(|a, b| compare_voronoi_points(*a, *b));
+
     let mut out = Vec::with_capacity(sites.len());
-    for (i, &a) in sites.iter().enumerate() {
+    for &a in &sites {
         cancelled(cancel)?;
         let mut poly = vec![[-wx, -hy], [wx, -hy], [wx, hy], [-wx, hy]];
-        for (j, &b) in sites.iter().enumerate() {
+        for (j, &b) in clipping_sites.iter().enumerate() {
             if j % 16 == 0 {
                 cancelled(cancel)?;
             }
-            if i == j || poly.is_empty() {
+            if a == b || poly.is_empty() {
                 continue;
             }
-            let normal = [b[0] - a[0], b[1] - a[1]];
-            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-            let f = |p: P2| (p[0] - mid[0]) * normal[0] + (p[1] - mid[1]) * normal[1];
-            poly = clip_half_plane(&poly, f);
+            poly = clip_voronoi_half_plane(&poly, a, b)?;
         }
         let poly = clean(poly);
-        if poly.len() < 3 || area(&poly) <= 1e-16 {
-            return Err("極小ボロノイセルができました。点の間隔を広げてください。".into());
+        let cell_area = area(&poly);
+        if poly.len() < 3 || !cell_area.is_finite() || cell_area <= 0. {
+            return Err("ボロノイセルが退化しました。点の配置を確認してください。".into());
         }
         out.push(curve(
             poly.into_iter()
@@ -1357,6 +1451,26 @@ mod tests {
     fn area_xy(v: &Value) -> f64 {
         area(&c(v).points.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>())
     }
+    fn same_xy(a: [f64; 3], b: [f64; 3]) -> bool {
+        (a[0] - b[0]).abs() <= 1e-12 && (a[1] - b[1]).abs() <= 1e-12
+    }
+    fn shares_edge(a: &Value, b: &Value) -> bool {
+        let a = &c(a).points;
+        let b = &c(b).points;
+        for i in 0..a.len() {
+            let (a0, a1) = (a[i], a[(i + 1) % a.len()]);
+            for j in 0..b.len() {
+                let (b0, b1) = (b[j], b[(j + 1) % b.len()]);
+                if same_xy(a0, b1)
+                    && same_xy(a1, b0)
+                    && (a1[0] - a0[0]).hypot(a1[1] - a0[1]) > 1e-10
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
     #[test]
     fn two_voronoi_cells_cover_boundary_and_duplicates_are_merged() {
         let sites = [[-2., 0., 0.], [2., 0., 0.], [-2., 0., 9.]];
@@ -1388,6 +1502,57 @@ mod tests {
             assert!(c(cell).closed);
             assert!(area_xy(cell) > 0.);
         }
+    }
+
+    #[test]
+    fn voronoi_boundary_corner_seeds_are_clipped_to_the_rectangle() {
+        let sites = [[-5., -4., 0.], [5., -4., 0.], [-5., 4., 0.], [5., 4., 0.]];
+        let cells = voronoi(&sites, 10., 8., &|| false).unwrap();
+        assert_eq!(cells.len(), 4);
+        for cell in &cells {
+            assert!(c(cell).closed);
+            assert!((area_xy(cell) - 20.).abs() < 1e-10);
+            assert!(
+                c(cell).points.iter().all(|p| {
+                    p[0].abs() <= 5. + 1e-12 && p[1].abs() <= 4. + 1e-12 && p[2] == 0.
+                })
+            );
+        }
+        assert!((cells.iter().map(area_xy).sum::<f64>() - 80.).abs() < 1e-10);
+    }
+
+    #[test]
+    fn voronoi_cells_share_only_the_expected_neighbor_edges() {
+        let sites = [[-1., -1., 0.], [1., -1., 0.], [-1., 1., 0.], [1., 1., 0.]];
+        let cells = voronoi(&sites, 10., 10., &|| false).unwrap();
+        assert_eq!(cells.len(), 4);
+        assert!((cells.iter().map(area_xy).sum::<f64>() - 100.).abs() < 1e-10);
+        for (a, b) in [(0, 1), (0, 2), (1, 3), (2, 3)] {
+            assert!(shares_edge(&cells[a], &cells[b]), "cells {a} and {b}");
+        }
+        for (a, b) in [(0, 3), (1, 2)] {
+            assert!(!shares_edge(&cells[a], &cells[b]), "cells {a} and {b}");
+        }
+    }
+
+    #[test]
+    fn voronoi_retains_positive_cells_below_the_previous_area_cutoff() {
+        let sites = [[50000., 0., 0.], [49999.99989, 0., 0.]];
+        let cells = voronoi(&sites, 100000., 0.01, &|| false).unwrap();
+        assert_eq!(cells.len(), 2);
+        let thin_area = area_xy(&cells[0]);
+        assert!(thin_area > 0. && thin_area < 1e-6, "{thin_area}");
+        assert!((cells.iter().map(area_xy).sum::<f64>() - 1000.).abs() < 1e-8);
+    }
+
+    #[test]
+    fn voronoi_cell_geometry_is_permutation_stable_and_output_follows_input() {
+        let sites = [[-2., -1., 0.], [2., -1., 0.], [-1., 2., 0.], [1., 2., 0.]];
+        let forward = voronoi(&sites, 12., 10., &|| false).unwrap();
+        assert_eq!(forward, voronoi(&sites, 12., 10., &|| false).unwrap());
+        let reversed_sites = sites.into_iter().rev().collect::<Vec<_>>();
+        let reversed = voronoi(&reversed_sites, 12., 10., &|| false).unwrap();
+        assert_eq!(forward.into_iter().rev().collect::<Vec<_>>(), reversed);
     }
 
     #[test]
