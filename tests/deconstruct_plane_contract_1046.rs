@@ -12,24 +12,9 @@ use nodes::standard_outputs::solve;
 
 type Frame = [[f64; 3]; 4];
 
-const XY: Frame = [
-    [3., -4., 5.],
-    [1., 0., 0.],
-    [0., 1., 0.],
-    [0., 0., 1.],
-];
-const ROTATED: Frame = [
-    [-7., 2., -9.],
-    [0., 1., 0.],
-    [-1., 0., 0.],
-    [0., 0., 1.],
-];
-const FLIPPED: Frame = [
-    [-7., 2., -9.],
-    [0., 1., 0.],
-    [1., 0., 0.],
-    [0., 0., -1.],
-];
+const XY: Frame = [[3., -4., 5.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+const ROTATED: Frame = [[-7., 2., -9.], [0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]];
+const FLIPPED: Frame = [[-7., 2., -9.], [0., 1., 0.], [1., 0., 0.], [0., 0., -1.]];
 const TILTED: Frame = [
     [11., -13., 17.],
     [2. / 3., -2. / 3., 1. / 3.],
@@ -46,7 +31,13 @@ fn inputs(frame: Frame) -> [Tree; 3] {
 }
 
 fn deconstruct(inputs: &[Tree]) -> Result<Vec<(OutputPort, Tree)>, String> {
-    solve(K::PlaneDeconstruct, inputs, MatchMode::Longest, None, &|| false)
+    solve(
+        K::PlaneDeconstruct,
+        inputs,
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
 }
 
 fn assert_point(value: &Value, expected: [f64; 3]) {
@@ -132,7 +123,14 @@ fn invalid_frame_inputs_fail_atomically_and_legacy_parts_remain_compatible() {
         assert!(deconstruct(&bad).is_err());
     }
     assert!(
-        solve(K::PlaneDeconstruct, &input, MatchMode::Longest, None, &|| true).is_err()
+        solve(
+            K::PlaneDeconstruct,
+            &input,
+            MatchMode::Longest,
+            None,
+            &|| true
+        )
+        .is_err()
     );
 
     // Compare the legacy selector to independent expectations, not to the
