@@ -12,6 +12,9 @@
 
 use crate::bspline::{Dir, HPoint, MAX_SPLINE_DEGREE, NurbsSurface, SplineError, SplineResult, check_knots, find_span, invalid};
 
+mod adaptive;
+pub use adaptive::reduce_curve_knots;
+
 /// A reduced spline and an upper bound in model units on its position change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplineReduction<T> {
@@ -278,7 +281,8 @@ fn components(h: HPoint) -> [f64; 4] {
 
 fn inverse(q: HPoint, known: HPoint, a: f64, b: f64) -> HPoint {
     // q = a * unknown + b * known
-    let f = |x: f64, y: f64| (-b).mul_add(y, x) / a;
+    // Preserve constant components (in particular polynomial weights) exactly.
+    let f = |x: f64, y: f64| if x == y { x } else { (-b).mul_add(y, x) / a };
     HPoint { x: f(q.x, known.x), y: f(q.y, known.y), z: f(q.z, known.z), w: f(q.w, known.w) }
 }
 
@@ -291,6 +295,12 @@ struct Coeff {
 }
 
 impl Coeff {
+    // The index is the last occurrence of the knot being removed. Each
+    // right-hand denominator knot lies after that slot in the original space.
+    fn for_removal(knots: &[f64], degree: usize, index: usize) -> Option<Vec<Self>> {
+        (index - degree..index).map(|i| Self::new(knots[i], knots[i + degree + 1], knots[index])).collect()
+    }
+
     fn new(lo: f64, hi: f64, u: f64) -> Option<Self> {
         if lo > u || hi < u || lo >= hi {
             return None;
@@ -345,13 +355,9 @@ impl Plan {
         };
         let left = k - p;
         let right = k;
-        let mut coeffs = Vec::with_capacity(p);
-        for i in left + 1..=right {
-            let Some(c) = Coeff::new(reduced[i], reduced[i + p], u) else {
-                return Ok(None);
-            };
-            coeffs.push(c);
-        }
+        let Some(coeffs) = Coeff::for_removal(knots, p, pos - 1) else {
+            return Ok(None);
+        };
         Ok(Some(Self { knots: reduced, left, right, coeffs }))
     }
 
@@ -387,25 +393,7 @@ impl Plan {
         p[..=self.left].copy_from_slice(&q[..=self.left]);
         p[self.right..].copy_from_slice(&q[self.right + 1..]);
 
-        // The insertion coefficients are nonincreasing in i. Sweep from
-        // either end using the better-conditioned coefficient, leaving one
-        // middle equation as a residual rather than amplifying small divisors.
-        let mut i = self.left + 1;
-        while i < self.right {
-            let c = self.coeff(i);
-            if c.a < c.b {
-                break;
-            }
-            p[i] = inverse(q[i], p[i - 1], c.a, c.b);
-            i += 1;
-        }
-        for j in (i + 1..=self.right).rev() {
-            let c = self.coeff(j);
-            if c.b < c.a {
-                return None;
-            }
-            p[j - 1] = inverse(q[j], p[j], c.b, c.a);
-        }
+        solve_interior(&self.coeffs, &q[self.left..=self.right + 1], &mut p[self.left..=self.right])?;
         if p.iter().any(|h| !h.is_finite() || h.w <= f64::MIN_POSITIVE) {
             return None;
         }
@@ -419,6 +407,29 @@ impl Plan {
         }
         Some(p)
     }
+}
+
+// Both endpoints of the shorter row are known. Invert from either end
+// using the better-conditioned coefficient. One middle equation remains
+// as a residual for the independent reinsertion check.
+fn solve_interior(coeffs: &[Coeff], q: &[HPoint], p: &mut [HPoint]) -> Option<()> {
+    let mut i = 1;
+    while i < coeffs.len() {
+        let c = coeffs[i - 1];
+        if c.a < c.b {
+            break;
+        }
+        p[i] = inverse(q[i], p[i - 1], c.a, c.b);
+        i += 1;
+    }
+    for j in (i + 1..=coeffs.len()).rev() {
+        let c = coeffs[j - 1];
+        if c.b < c.a {
+            return None;
+        }
+        p[j - 1] = inverse(q[j], p[j], c.b, c.a);
+    }
+    Some(())
 }
 
 // The original H_i and reinserted G_i use the same nonnegative partition of
