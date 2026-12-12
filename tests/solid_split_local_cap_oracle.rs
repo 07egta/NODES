@@ -14,8 +14,8 @@ fn equivalent_plane_origins_preserve_both_native_parts() {
     let b = box_solid(Vec3::ZERO, Vec3::new(10., 20., 30.)).unwrap();
     for shift in [0., 1e9, 1e16, -1e16] {
         for sign in [1., -1.] {
-            let plane = Plane::new(Vec3::new(4., shift, -shift), Vec3::Y, Vec3::Z * sign)
-                .unwrap();
+            let origin = Vec3::new(4., shift, -shift);
+            let plane = Plane::new(origin, Vec3::Y, Vec3::Z * sign).unwrap();
             let parts = split_body(&b, &SplitTool::Plane(plane)).unwrap();
             assert_eq!(parts.len(), 2, "shift={shift:e}, sign={sign}");
             let mut total = 0.;
