@@ -5613,21 +5613,10 @@ mod import_path_ui_tests {
             answer
         };
         let _ = frame(vec![], &mut picker);
-        let _ = frame(vec![], &mut picker);
-        let _ = frame(
-            vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: Some(egui::Key::Escape),
-                pressed: false,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            &mut picker,
-        );
         let result = frame(
             vec![egui::Event::Key {
                 key: egui::Key::Escape,
-                physical_key: Some(egui::Key::Escape),
+                physical_key: None,
                 pressed: true,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
@@ -5637,6 +5626,9 @@ mod import_path_ui_tests {
         assert!(matches!(result, Some(PickerEvent::Cancelled)));
         assert_eq!(graph, before);
         assert_eq!(graph.node(id).unwrap().script, old.to_str().unwrap());
+    }
+}
+
 fn recovery_modal_choice(ctx: &egui::Context, recovery: &[PathBuf]) -> (Option<PathBuf>, bool) {
     let mut selected = None;
     let mut skip = false;
@@ -8597,6 +8589,10 @@ mod recovery_prompt_tests {
         let (_, selected, skip) = fixture.frame(vec![escape()]);
         assert_eq!(selected, None);
         assert!(!skip);
+    }
+}
+
+#[cfg(test)]
 mod checked_canvas_delete_tests {
     use super::*;
 
