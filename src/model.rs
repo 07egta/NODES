@@ -1067,6 +1067,8 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Split a curve at its intersections with another curve, appended.
+    CurveSplitByCurve,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1957,6 +1959,7 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::CurveSplitByCurve,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
