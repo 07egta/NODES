@@ -124,7 +124,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::PlaneFromNormal => node_spec!(
             "原点と法線から平面",
-            "原点と法線から平面を作り、選んだ部品を返します。X 軸は世界の Z 軸と法線の外積から決めます。法線が Z 軸にほぼ平行なら、世界の X 軸を平面へ投影して使います。Y 軸は右手系で決まります。",
+            "原点と法線から平面を作り、選んだ部品を返します。X 軸は法線との内積の絶対値が最小となる世界軸を平面へ投影して決めます（同値時は X→Y→Z）。Y 軸は法線×X 軸で作り、X×Y=法線となる右手系を保ちます。",
             "plane normal origin construct frame 平面 法線 原点 作る",
             DataType::Point,
             [
@@ -171,8 +171,8 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::PlaneFromLinePoint => node_spec!(
             "直線と点から平面",
-            "直線（始点 A と終点 B）と、その外にある点 P を通る平面を作り、選んだ部品を返します。原点は A、X 軸は A から B、Y 軸は P のほうを向きます。P が直線上ならエラーです。",
-            "plane line point through frame 平面 直線 点 通る",
+            "点 A・B・P の3点から平面を作り、選んだ部品を返します。原点は A、+X 軸は A から B、法線は (B−A)×(P−A) の向きです。点の順序で法線の向きが決まり、3点が共線またはほぼ共線ならエラーです。",
+            "plane line point three points through frame 平面 3点 直線 点 通る",
             DataType::Point,
             [
                 g("a", "直線の始点 A", DataType::Point),
@@ -336,22 +336,51 @@ impl PlaneFrame {
         Ok(Self { origin, x, y, z })
     }
 
-    /// Use the same axis convention as the legacy Plane From Normal node.
+    /// Build a deterministic right-handed frame from an origin and normal.
+    /// X is the projection of the least-aligned positive world axis; ties use X, Y, Z.
+    /// This avoids the ill-conditioned cross product with world Z near either Z pole.
     pub fn from_normal(origin: [f64; 3], normal: [f64; 3]) -> Result<Self, String> {
         if origin.iter().any(|v| !v.is_finite()) {
             return Err("平面の原点は有限の数値にしてください。".into());
         }
+        if normal.iter().any(|v| !v.is_finite()) {
+            return Err("平面の法線は有限の数値にしてください。".into());
+        }
         let z = unit(normal)?;
-        let side = cross([0., 0., 1.], z);
-        let (x, y) = if length(side) <= 1e-9 {
-            // Project the world X guide into the plane near either Z pole.
-            let y = unit(cross(z, [1., 0., 0.]))?;
-            (unit(cross(y, z))?, y)
+        let reference = if z[0].abs() <= z[1].abs() && z[0].abs() <= z[2].abs() {
+            [1., 0., 0.]
+        } else if z[1].abs() <= z[2].abs() {
+            [0., 1., 0.]
         } else {
-            let x = unit(side)?;
-            (x, unit(cross(z, x))?)
+            [0., 0., 1.]
         };
-        Ok(Self { origin, x, y, z })
+        let x = unit(sub(reference, scale(z, dot(reference, z))))?;
+        let y = unit(cross(z, x))?;
+        Self::from_axes(origin, x, y)
+    }
+
+    /// Build a frame from three ordered points: origin A, X guide B, and plane point P.
+    /// The dimensionless sine test is independent of the model's uniform scale.
+    pub fn from_points(
+        origin: [f64; 3],
+        x_point: [f64; 3],
+        plane_point: [f64; 3],
+    ) -> Result<Self, String> {
+        if origin
+            .iter()
+            .chain(x_point.iter())
+            .chain(plane_point.iter())
+            .any(|v| !v.is_finite())
+        {
+            return Err("平面を作る3点は有限の座標にしてください。".into());
+        }
+        let x = unit(sub(x_point, origin))?;
+        let guide = unit(sub(plane_point, origin))?;
+        let sine = length(cross(x, guide));
+        if !sine.is_finite() || sine <= 1e-9 {
+            return Err("3点がほぼ一直線上にあり、平面を決められません。".into());
+        }
+        Self::from_axes(origin, x, guide)
     }
 
     /// Origin, X, Y and Z in the public Deconstruct Plane order.
@@ -462,14 +491,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         K::PlaneDeconstruct => frame_args(a)?.part(part_of(a, 3)?),
         K::PlaneFromLinePoint => {
-            let origin = pt(a, 0)?;
-            let x = unit(sub(pt(a, 1)?, origin))?;
-            let to_p = sub(pt(a, 2)?, origin);
-            let y = sub(to_p, scale(x, dot(to_p, x)));
-            if length(y) <= 1e-9 * length(to_p).max(1.) {
-                return Err("点が直線の上にあり、平面が決まりません。".into());
-            }
-            PlaneFrame::from_axes(origin, x, y)?.part(part_of(a, 3)?)
+            PlaneFrame::from_points(pt(a, 0)?, pt(a, 1)?, pt(a, 2)?)?.part(part_of(a, 3)?)
         }
         K::PlaneSignedDistance => {
             let n = unit(pt(a, 2)?)?;
@@ -696,19 +718,27 @@ pub fn run_list(
             if !count.is_finite() || count < 1. {
                 return Err("個数は 1 以上にしてください。".into());
             }
-            let mut order: Vec<(f64, usize)> = points
+            let mut order: Vec<(bool, f64, usize)> = points
                 .iter()
                 .enumerate()
                 .map(|(k, p)| {
                     let d = sub(*p, target);
-                    (dot(d, d), k)
+                    let squared = dot(d, d);
+                    // Retain the ordinary squared comparison, but use a stable
+                    // length below its normal range, where distinct distances
+                    // can round to the same subnormal value (or to zero).
+                    if squared < f64::MIN_POSITIVE {
+                        (false, d[0].hypot(d[1]).hypot(d[2]), k)
+                    } else {
+                        (true, squared, k)
+                    }
                 })
                 .collect();
-            order.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+            order.sort_by(|p, q| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)).then(p.2.cmp(&q.2)));
             Ok(order
                 .into_iter()
                 .take(count as usize)
-                .filter_map(|(_, k)| points.get(k).map(|p| Value::Point(*p)))
+                .filter_map(|(_, _, k)| points.get(k).map(|p| Value::Point(*p)))
                 .collect())
         }
         K::PointGroups => group_points(&points_of(list)?, setting(lists, 1)?, stop),
@@ -879,6 +909,125 @@ mod tests {
         assert!(PlaneFrame::from_normal(o, o).is_err());
         assert!(PlaneFrame::from_normal(o, [0., 0., f64::INFINITY]).is_err());
         assert!(PlaneFrame::from_normal([f64::NAN, 0., 0.], y).is_err());
+    }
+
+    #[test]
+    fn plane_frame_from_normal_is_deterministic_right_handed_and_pole_stable() {
+        let origin = [2., -3., 4.];
+        let normals = [
+            [0., 0., 1.],
+            [2f64.powi(-40), -2f64.powi(-39), 1.],
+            [2f64.powi(-40), -2f64.powi(-39), -1.],
+            [1., 0., 0.],
+            [-1., 0., 0.],
+            [0., 1., 0.],
+            [0., -1., 0.],
+            [1., 2., 3.],
+            [-1., 2., 3.],
+            [1., -2., 3.],
+            [1., 2., -3.],
+            [-1., -2., 3.],
+            [-1., 2., -3.],
+            [1., -2., -3.],
+            [-1., -2., -3.],
+            [1e200, -2e200, 3e200],
+        ];
+        for normal in normals {
+            let [o, x, y, z] = PlaneFrame::from_normal(origin, normal).unwrap().parts();
+            assert_eq!(o, origin);
+            let expected_z = unit(normal).unwrap();
+            assert!(
+                dot(z, expected_z) > 1. - 1e-12,
+                "normal={normal:?}, z={z:?}"
+            );
+            assert!((length(x) - 1.).abs() < 1e-12);
+            assert!((length(y) - 1.).abs() < 1e-12);
+            assert!((length(z) - 1.).abs() < 1e-12);
+            assert!(dot(x, y).abs() < 1e-12);
+            assert!(dot(x, z).abs() < 1e-12);
+            assert!(dot(y, z).abs() < 1e-12);
+            near(cross(x, y), z);
+            let opposite = PlaneFrame::from_normal(origin, [-normal[0], -normal[1], -normal[2]])
+                .unwrap()
+                .parts();
+            near(opposite[1], x);
+            near(opposite[2], scale(y, -1.));
+            near(opposite[3], scale(z, -1.));
+        }
+        let north = PlaneFrame::from_normal(origin, [2f64.powi(-40), -2f64.powi(-39), 1.])
+            .unwrap()
+            .parts();
+        near(north[1], [1., 0., 0.]);
+        near(north[2], [0., 1., 0.]);
+        let south = PlaneFrame::from_normal(origin, [2f64.powi(-40), -2f64.powi(-39), -1.])
+            .unwrap()
+            .parts();
+        near(south[1], [1., 0., 0.]);
+        near(south[2], [0., -1., 0.]);
+        near(
+            PlaneFrame::from_normal(origin, [1., 0., 0.])
+                .unwrap()
+                .parts()[1],
+            [0., 1., 0.],
+        );
+        let tied = PlaneFrame::from_normal(origin, [1., 1., 1.])
+            .unwrap()
+            .parts();
+        let tie_z = unit([1., 1., 1.]).unwrap();
+        let tie_x = unit(sub([1., 0., 0.], scale(tie_z, dot([1., 0., 0.], tie_z)))).unwrap();
+        near(tied[1], tie_x);
+    }
+
+    #[test]
+    fn plane_frame_from_points_is_scale_invariant_and_preserves_order() {
+        let origin = [2., -3., 4.];
+        for scale in [1e-4, 1., 1e4] {
+            let x_point = [origin[0] + scale, origin[1], origin[2]];
+            let plane_point = [origin[0] + scale, origin[1] + scale * 1e-6, origin[2]];
+            let [o, x, y, z] = PlaneFrame::from_points(origin, x_point, plane_point)
+                .unwrap()
+                .parts();
+            assert_eq!(o, origin);
+            near(x, [1., 0., 0.]);
+            near(y, [0., 1., 0.]);
+            near(z, [0., 0., 1.]);
+            near(cross(x, y), z);
+
+            let node_parts: Vec<_> = (0..=3)
+                .map(|part| {
+                    p(items(
+                        K::PlaneFromLinePoint,
+                        &mixed(&[origin, x_point, plane_point], &[part as f64]),
+                    ))
+                })
+                .collect();
+            assert_eq!(node_parts[0], origin);
+            near(node_parts[1], x);
+            near(node_parts[2], y);
+            near(node_parts[3], z);
+        }
+        let reversed = PlaneFrame::from_points(
+            origin,
+            [origin[0] + 1., origin[1], origin[2]],
+            [origin[0] + 1., origin[1] - 1e-6, origin[2]],
+        )
+        .unwrap()
+        .parts();
+        near(reversed[1], [1., 0., 0.]);
+        near(reversed[2], [0., -1., 0.]);
+        near(reversed[3], [0., 0., -1.]);
+    }
+
+    #[test]
+    fn plane_frame_from_points_rejects_degenerate_and_nonfinite_inputs() {
+        let origin = [0.; 3];
+        assert!(PlaneFrame::from_points(origin, origin, [0., 1., 0.]).is_err());
+        assert!(PlaneFrame::from_points(origin, [1., 0., 0.], [2., 0., 0.]).is_err());
+        assert!(PlaneFrame::from_points(origin, [1., 0., 0.], [2., 1e-10, 0.]).is_err());
+        assert!(PlaneFrame::from_points(origin, [1., 0., 0.], [2., 1e-8, 0.]).is_ok());
+        assert!(PlaneFrame::from_points(origin, [f64::INFINITY, 0., 0.], [0., 1., 0.]).is_err());
+        assert!(PlaneFrame::from_points(origin, [1., 0., 0.], [f64::NAN, 1., 0.]).is_err());
+        assert!(PlaneFrame::from_points([f64::NAN, 0., 0.], [1., 0., 0.], [0., 1., 0.]).is_err());
     }
 
     #[test]
