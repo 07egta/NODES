@@ -598,6 +598,9 @@ fn straight(c: &Curve) -> R<(Point3, Point3)> {
     Ok((a, b))
 }
 fn line_line(a: &Curve, b: &Curve, tol: f64) -> R<Vec<Value>> {
+    if !tol.is_finite() || tol < 0. {
+        return Err("許容距離は有限の非負値にしてください。".into());
+    }
     let (p, p1) = straight(a)?;
     let (q, q1) = straight(b)?;
     let u = cg::sub(p1, p);
@@ -608,45 +611,93 @@ fn line_line(a: &Curve, b: &Curve, tol: f64) -> R<Vec<Value>> {
     let u = cg::unit(u)?;
     let v = cg::unit(v)?;
     let n = cg::cross(u, v);
-    let den = cg::dot(n, n);
-    if den <= 1e-24 {
+    let sin = cg::norm(n);
+    if sin == 0. {
         return Err("線分は平行または重複しています。単一交点を返せません。".into());
     }
-    let s = cg::dot(cg::cross(w, v), n) / den;
-    let t = cg::dot(cg::cross(w, u), n) / den;
+    // Divide by the sine once, not its square: shallow crossings can
+    // have a well-defined finite intersection even when sin^2 underflows.
+    let normal = n.map(|x| x / sin);
+    let s = cg::dot(cg::cross(w, v), normal) / sin;
+    let t = cg::dot(cg::cross(w, u), normal) / sin;
+    if !s.is_finite() || !t.is_finite() {
+        return Err("線分の交差計算が有限ではありません。".into());
+    }
     if s < -tol || s > lu + tol || t < -tol || t > lv + tol {
         return Ok(vec![]);
     }
     let x = cg::add(p, cg::scale(u, s.clamp(0., lu)));
     let y = cg::add(q, cg::scale(v, t.clamp(0., lv)));
-    if cg::norm(cg::sub(x, y)) > tol {
+    let delta = cg::sub(y, x);
+    let residual = cg::norm(delta);
+    if !residual.is_finite() {
+        return Err("線分の交差残差が有限ではありません。".into());
+    }
+    if residual > tol {
         return Ok(vec![]);
     }
-    Ok(vec![Value::Point(cg::scale(cg::add(x, y), 0.5))])
+    // Avoid overflowing x+y when both points are far from the origin.
+    let hit = cg::add(x, cg::scale(delta, 0.5));
+    Ok(vec![Value::Point(hit)])
 }
 fn line_plane(c: &Curve, origin: Point3, normal: Point3, tol: f64) -> R<Vec<Value>> {
+    if !tol.is_finite() || tol < 0. {
+        return Err("許容距離は有限の非負値にしてください。".into());
+    }
     let (a, b) = straight(c)?;
-    let u = cg::sub(b, a);
-    let len = cg::norm(u);
-    let u = cg::unit(u)?;
+    let delta = cg::sub(b, a);
+    let u = cg::unit(delta)?;
     let n = cg::unit(normal)?;
-    let den = cg::dot(n, u);
-    let d = cg::dot(n, cg::sub(origin, a));
-    if den.abs() < 1e-12 {
-        return if d.abs() <= tol {
-            Err("線分が平面に重複しています。".into())
+    let distance = |p| cg::dot(n, cg::sub(p, origin));
+    let da = distance(a);
+    let db = distance(b);
+    if !da.is_finite() || !db.is_finite() {
+        return Err("平面との符号付き距離が有限ではありません。".into());
+    }
+    let hit = if da == 0. && db == 0. {
+        return Err("線分が平面に重複しています。".into());
+    } else if da == 0. {
+        a
+    } else if db == 0. {
+        b
+    } else if da.is_sign_positive() != db.is_sign_positive() {
+        // Opposite endpoint signs establish a crossing even for a nearly
+        // parallel segment. Scale the distances before summing and evaluate
+        // from the closer endpoint to avoid subtracting nearly equal values.
+        let scale = da.abs().max(db.abs());
+        let wa = da.abs() / scale;
+        let wb = db.abs() / scale;
+        if wa <= wb {
+            cg::add(a, cg::scale(delta, wa / (wa + wb)))
         } else {
-            Ok(vec![])
+            cg::sub(b, cg::scale(delta, wb / (wa + wb)))
+        }
+    } else {
+        // Preserve the existing finite-segment endpoint tolerance, without
+        // interpreting an arbitrary small nonzero angle as parallel.
+        let den = cg::dot(n, u).abs();
+        if den == 0. {
+            return if da.abs() <= tol && db.abs() <= tol {
+                Err("線分が平面に重複しています。".into())
+            } else {
+                Ok(vec![])
+            };
+        }
+        let (end, d) = if da.abs() <= db.abs() {
+            (a, da)
+        } else {
+            (b, db)
         };
+        if d.abs() / den > tol {
+            return Ok(vec![]);
+        }
+        end
+    };
+    let residual = distance(hit).abs();
+    if !residual.is_finite() || residual > tol {
+        return Err("交点の平面残差が許容距離を超えています。".into());
     }
-    let s = d / den;
-    if s < -tol || s > len + tol {
-        return Ok(vec![]);
-    }
-    Ok(vec![Value::Point(cg::add(
-        a,
-        cg::scale(u, s.clamp(0., len)),
-    ))])
+    Ok(vec![Value::Point(hit)])
 }
 fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
     let p = &c.points;
@@ -897,4 +948,73 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         }
     };
     Ok(vec![one])
+}
+
+#[cfg(test)]
+mod analytic_intersection_regressions {
+    use super::*;
+
+    fn segment(a: Point3, b: Point3) -> Curve {
+        Curve {
+            points: vec![a, b],
+            closed: false,
+            geometry: None,
+        }
+    }
+
+    #[test]
+    fn shallow_line_and_plane_crossings_keep_the_interior_root() {
+        let a = segment([0., 0., 0.], [1., 0., 0.]);
+        for exponent in (1..=950).step_by(7) {
+            let h = 2.0_f64.powi(-exponent);
+            let b = segment([0., -h, 0.], [1., h, 0.]);
+            let hits = line_line(&a, &b, 1e-12).unwrap();
+            assert_eq!(hits.len(), 1);
+            let Value::Point(p) = hits[0] else {
+                panic!("expected a point");
+            };
+            assert!((p[0] - 0.5).abs() <= 1e-12);
+            assert!(p[1].abs() <= h * 1e-12);
+            assert_eq!(p[2], 0.);
+            let hits = line_plane(&b, [0.; 3], [0., 1., 0.], 1e-12).unwrap();
+            assert_eq!(hits, vec![Value::Point([0.5, 0., 0.])]);
+        }
+    }
+
+    #[test]
+    fn line_plane_endpoint_overlap_and_disjoint_controls() {
+        let normal = [0., 0., 1.];
+        let tol = 1e-9;
+        let a = segment([0.; 3], [1., 0., 1.]);
+        assert_eq!(
+            line_plane(&a, [0.; 3], normal, tol).unwrap(),
+            vec![Value::Point([0.; 3])]
+        );
+        let coplanar = segment([0.; 3], [1., 0., 0.]);
+        assert!(line_plane(&coplanar, [0.; 3], normal, tol).is_err());
+        let disjoint = segment([0., 0., 1.], [1., 0., 2.]);
+        assert!(
+            line_plane(&disjoint, [0.; 3], normal, tol)
+                .unwrap()
+                .is_empty()
+        );
+        let near = segment([0., 0., 1e-10], [0., 0., 1.]);
+        assert_eq!(
+            line_plane(&near, [0.; 3], normal, tol).unwrap(),
+            vec![Value::Point([0., 0., 1e-10])]
+        );
+    }
+
+    #[test]
+    fn line_line_midpoint_does_not_overflow_at_large_coordinates() {
+        let s = 1e308;
+        let a = segment([s, -1., 0.], [s, 1., 0.]);
+        let b = segment([s, 0., -1.], [s, 0., 1.]);
+        assert_eq!(
+            line_line(&a, &b, 1e-12).unwrap(),
+            vec![Value::Point([s, 0., 0.])]
+        );
+        let parallel = segment([s, -1., 1.], [s, 1., 1.]);
+        assert!(line_line(&a, &parallel, 1e-12).is_err());
+    }
 }
