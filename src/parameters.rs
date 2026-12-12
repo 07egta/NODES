@@ -7,6 +7,8 @@ use crate::model::{Graph, NodeId, NodeKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod document_precision;
+
 pub const MAX_PARAMETERS: usize = 256;
 pub const MAX_BINDINGS: usize = 1024;
 pub const MAX_TABLE_BYTES: usize = 256 * 1024;
