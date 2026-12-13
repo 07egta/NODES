@@ -916,7 +916,7 @@ mod tests {
             device_type: wgpu::DeviceType::Cpu,
             driver: String::new(),
             driver_info: "fixture OpenGL 4.5".into(),
-            backend: wgpu::Backend::Gl,
+            ..wgpu::AdapterInfo::new(wgpu::DeviceType::Cpu, wgpu::Backend::Gl)
         };
         assert_eq!(
             vector_adapter_report(&info),

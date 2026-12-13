@@ -2965,7 +2965,7 @@ impl Viewport {
             } else {
                 SurfaceKind::Normal
             };
-            let shade = |mut normal: V3| {
+            let shade = |mut normal: V3, at: V3| -> Color32 {
                 if dot(normal, camera.eye) < 0.0 {
                     normal = mul(normal, -1.0);
                 }
@@ -2973,14 +2973,13 @@ impl Viewport {
                     && matches!(kind, SurfaceKind::Normal)
                     && let Some(lighting) = &lighting
                 {
-                    let brightness = lighting.brightness(normal, triangle.p[i]);
+                    let brightness = lighting.brightness(normal, at);
                     let base = surface_color(kind, dark, 1.0, false);
                     let rgb = [base.r(), base.g(), base.b()];
                     let rgb: [u8; 3] = std::array::from_fn(|j| {
                         (f64::from(rgb[j]) * brightness[j]).clamp(0.0, 255.0) as u8
                     });
-                    *color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                    continue;
+                    return Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                 }
                 let diffuse = dot(normal, light).max(0.0);
                 let facing = dot(normal, camera.eye).abs().clamp(0.0, 1.0);
@@ -2996,9 +2995,11 @@ impl Viewport {
             // Reduced shading still submits every retained triangle at exactly
             // the same screen positions, depth keys and source ownership.
             let colors = if reduced_shading {
-                [shade(triangle.face); 3]
+                // One sample at the centroid keeps viewport lighting consistent.
+                let [a, b, c] = triangle.p;
+                [shade(triangle.face, mul(add(add(a, b), c), 1.0 / 3.0)); 3]
             } else {
-                triangle.normals.map(shade)
+                std::array::from_fn(|i| shade(triangle.normals[i], triangle.p[i]))
             };
             match frame.as_mut() {
                 Some(frame) => {

@@ -114,7 +114,7 @@ impl WgpuVectorAccelerator {
         let max_binding_bytes = limits.as_ref().map_or(0, |limits| {
             limits
                 .max_buffer_size
-                .min(u64::from(limits.max_storage_buffer_binding_size))
+                .min(limits.max_storage_buffer_binding_size)
                 .min(MAX_BUFFER_BYTES)
         });
         let capacity = self
@@ -486,7 +486,7 @@ impl Session {
         let workgroups = (lhs.len() as u32).div_ceil(WORKGROUP);
         let limits = self.device.limits();
         if bytes > limits.max_buffer_size
-            || bytes > u64::from(limits.max_storage_buffer_binding_size)
+            || bytes > limits.max_storage_buffer_binding_size
             || workgroups > limits.max_compute_workgroups_per_dimension
         {
             return Err(Failure::ResourceLimit);
@@ -494,7 +494,7 @@ impl Session {
 
         let max_bytes = limits
             .max_buffer_size
-            .min(u64::from(limits.max_storage_buffer_binding_size));
+            .min(limits.max_storage_buffer_binding_size);
         let capacity = buffer_capacity(bytes, max_bytes).ok_or(Failure::ResourceLimit)?;
         if self.buffers.as_ref().is_none_or(|b| b.capacity < bytes) {
             // The previous successful dispatch has been read back and unmapped.

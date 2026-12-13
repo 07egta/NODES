@@ -337,7 +337,7 @@ mod tests {
         let inputs = std::mem::take(&mut graph.nodes[1].inputs);
         graph.nodes[1].baked = Some(Baked {
             inputs,
-            data: serde_json::Value::Null,
+            data: serde_json::Value::Null.into(),
         });
         assert_eq!(
             ids(&mut cache, &graph).unwrap(),
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(cache.sorts, 4);
         graph.nodes[0].baked = Some(Baked {
             inputs: BTreeMap::new(),
-            data: serde_json::Value::Null,
+            data: serde_json::Value::Null.into(),
         });
         assert_eq!(
             ids(&mut cache, &graph).unwrap(),

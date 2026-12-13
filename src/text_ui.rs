@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(f.saved(), "");
 
         f.focus();
-        let boundary = "界".repeat(MAX_TEXT_BYTES / 3) + &"x".repeat(MAX_TEXT_BYTES % 3);
+        let boundary = "界".repeat(MAX_TEXT_BYTES / 3) + "x".repeat(MAX_TEXT_BYTES % 3).as_str();
         f.frame(vec![Event::Paste(boundary.clone())]);
         assert!(f.draft().valid());
         f.click(1);

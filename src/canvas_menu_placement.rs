@@ -95,7 +95,7 @@ mod tests {
         let japanese = "入力パラメータを複数の枝ごとに再構成する（詳細な日本語の操作名）";
         assert!(japanese.chars().count() > 25);
         for vp in [rect(0., 0., 420., 320.), rect(0., 0., 180., 140.)] {
-            let requested_width = 600.;
+            let requested_width: f32 = 600.;
             let size = egui::vec2(requested_width.min(menu_max_width(vp)), 90.);
             let placed = expected_popup_rect(
                 vp,

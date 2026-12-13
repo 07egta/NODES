@@ -82,7 +82,7 @@ fn vector_ceiling(limits: &wgpu::Limits, compute_shaders: bool) -> u64 {
     }
     (compute::MAX_VECTOR_COUNT as u64)
         .min(limits.max_buffer_size / PADDED_VECTOR_BYTES)
-        .min(u64::from(limits.max_storage_buffer_binding_size) / PADDED_VECTOR_BYTES)
+        .min(limits.max_storage_buffer_binding_size / PADDED_VECTOR_BYTES)
         .min(u64::from(limits.max_compute_workgroups_per_dimension) * WORKGROUP)
 }
 
@@ -279,7 +279,7 @@ fn mock_report() -> Value {
         device_type: wgpu::DeviceType::IntegratedGpu,
         driver: "fixture driver".into(),
         driver_info: "not a measured driver version".into(),
-        backend: wgpu::Backend::Gl,
+        ..wgpu::AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Gl)
     };
     let software = wgpu::AdapterInfo {
         name: "Synthetic CPU adapter".into(),
@@ -288,7 +288,7 @@ fn mock_report() -> Value {
         device_type: wgpu::DeviceType::Cpu,
         driver: String::new(),
         driver_info: String::new(),
-        backend: wgpu::Backend::Gl,
+        ..wgpu::AdapterInfo::new(wgpu::DeviceType::Cpu, wgpu::Backend::Gl)
     };
     let limits = wgpu::Limits::downlevel_defaults();
     let constrained = wgpu::Limits {

@@ -4,8 +4,6 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const MAX_PENDING: usize = 16;
-const SUCCESS_DURATION: Duration = Duration::from_secs(4);
-const ERROR_DURATION: Duration = Duration::from_secs(9);
 
 #[derive(Clone, Debug)]
 pub(super) struct Toast {
@@ -15,14 +13,6 @@ pub(super) struct Toast {
 }
 
 impl Toast {
-    pub fn duration(&self) -> Duration {
-        if self.error {
-            ERROR_DURATION
-        } else {
-            SUCCESS_DURATION
-        }
-    }
-
     pub fn remaining(&self, now: Instant) -> Duration {
         // Same deadline as the app's wake scheduling (see toast_wake_delay).
         super::toast_wake_delay(self.error, now.saturating_duration_since(self.started))
@@ -87,6 +77,7 @@ impl ToastQueue {
         self.active.as_ref()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.active.is_none() && self.pending.is_empty()
     }
