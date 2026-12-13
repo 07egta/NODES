@@ -1,0 +1,50 @@
+name: Viewport resize fixtures
+
+on:
+  pull_request:
+    paths:
+      - 'src/viewport.rs'
+      - 'src/viewport_resize_tests.rs'
+      - '.github/workflows/viewport-resize-fixtures.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  viewport-resize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact checked-out commit SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt, clippy
+      - name: Install egui desktop system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Resize integration fixtures
+        run: cargo test --locked --bin NODES viewport_resize_tests -- --nocapture
+      - name: Viewport cache regression fixtures
+        run: cargo test --locked --bin NODES viewport_cache_tests -- --nocapture
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings

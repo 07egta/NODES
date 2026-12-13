@@ -1092,6 +1092,9 @@ impl Viewport {
             self.hover.0 = None;
             self.empty_box_press = None;
             self.box_drag = None;
+            // The previous frame's projection must not remain interactive while
+            // the surface is minimized or collapsed. Scene geometry is retained.
+            self.projected = None;
             self.gumball.suspend();
             return None;
         }
@@ -3754,6 +3757,10 @@ fn normalize(a: V3) -> V3 {
         [0.0, 0.0, 1.0]
     }
 }
+
+#[cfg(test)]
+#[path = "viewport_resize_tests.rs"]
+mod viewport_resize_tests;
 
 #[cfg(test)]
 mod box_select_tests {
