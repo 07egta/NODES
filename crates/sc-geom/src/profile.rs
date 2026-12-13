@@ -319,8 +319,10 @@ impl Seg2 {
                 }
                 d
             }
-            Seg2::Cubic { p0, p1, p2, p3 } => bezier_derivatives(&[p0, p1, p2, p3], t, MAX_DERIVATIVE_ORDER)?,
-            Seg2::Bezier { n, ref p } => bezier_derivatives(Self::bez(n, p), t, MAX_DERIVATIVE_ORDER)?,
+            // Each order is computed from the lower ones only, so asking for just `order` gives
+            // the same values.
+            Seg2::Cubic { p0, p1, p2, p3 } => bezier_derivatives(&[p0, p1, p2, p3], t, order)?,
+            Seg2::Bezier { n, ref p } => bezier_derivatives(Self::bez(n, p), t, order)?,
             Seg2::Conic { a, apex, b, w } => {
                 if !a.is_finite() || !apex.is_finite() || !b.is_finite() || !w.is_finite() {
                     return None;

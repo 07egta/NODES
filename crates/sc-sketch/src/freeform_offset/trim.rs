@@ -520,11 +520,11 @@ fn clearly_shorter(sa: f64, sb: f64) -> Option<bool> {
 
 /// Is any point of the source nearer to `q` than `|d|`? The sampled source gives the
 /// candidates; Newton on each nearby local minimum gives the exact distance. `near` are the
-/// source samples to look at, in increasing order, and must include every sample within
+/// source samples to look at, as increasing runs of indices, and must include every sample within
 /// `|d| + spacing` of `q` (`spacing` being the widest step between samples): no other
 /// sample can be nearer than `|d|` or be a candidate, so the answer is the same as over all
 /// the samples.
-fn nearer_among(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2, near: impl Iterator<Item = usize>, spacing: f64) -> Result<bool> {
+fn nearer_among(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2, near: impl Iterator<Item = std::ops::Range<usize>>, spacing: f64) -> Result<bool> {
     // A kept point's nearest source point is its own foot, exactly `|d|` away (to rounding);
     // a point inside a small inner corner is nearer by about `|d|·θ²/8`, which for any
     // corner not joined directly is far above this slack.
@@ -538,23 +538,33 @@ fn nearer_among(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2, near: impl Iterato
     // decide the rest, so every answer is the one the exact lengths give.
     let sq = |i: usize| src.get(i).map_or(f64::INFINITY, |p| (*p - q).len2());
     let lt = |i: usize, si: f64, bound: f64| clearly_shorter(si, bound * bound).unwrap_or_else(|| at(i) < bound);
-    let le = |i: usize, si: f64, j: Option<usize>| match j.filter(|j| *j < src.len()) {
-        Some(j) => clearly_shorter(si, sq(j)).unwrap_or_else(|| at(i) <= at(j)),
+    // `at(i) <= at(j)` for a neighbour `j` (with its square), or past either end.
+    let le = |i: usize, si: f64, j: Option<(usize, f64)>| match j {
+        Some((j, sj)) => clearly_shorter(si, sj).unwrap_or_else(|| at(i) <= at(j)),
         None => at(i) <= f64::INFINITY,
     };
     let screen = reach * reach * (1.0 + 1e-6);
     let mut candidates = Vec::new();
-    for i in near {
-        let si = sq(i);
-        // Plainly farther than `reach`: neither nearer than the distance nor a candidate.
-        if si > screen {
-            continue;
-        }
-        if lt(i, si, limit) {
-            return Ok(true);
-        }
-        if lt(i, si, reach) && le(i, si, i.checked_sub(1)) && le(i, si, Some(i + 1)) && on_piece(i) {
-            candidates.push((at(i), i));
+    for run in near {
+        let end = run.end.min(src.len());
+        // Each square is taken once and handed on to its neighbours.
+        let mut previous = run.start.checked_sub(1).filter(|_| run.start < end).map(|j| (j, sq(j)));
+        let mut si = sq(run.start);
+        for i in run.start..end {
+            let next = (i + 1 < src.len()).then(|| (i + 1, sq(i + 1)));
+            let before = previous.replace((i, si));
+            let here = si;
+            si = next.map_or(f64::INFINITY, |(_, s)| s);
+            // Plainly farther than `reach`: neither nearer than the distance nor a candidate.
+            if here > screen {
+                continue;
+            }
+            if lt(i, here, limit) {
+                return Ok(true);
+            }
+            if lt(i, here, reach) && le(i, here, before) && le(i, here, next) && on_piece(i) {
+                candidates.push((at(i), i));
+            }
         }
     }
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -627,9 +637,9 @@ impl NearIndex {
         Self { spacing, reach, levels, len: src.len() }
     }
 
-    /// The samples whose run's box is within `reach` of `q`, in increasing order.
-    fn near(&self, q: Vec2) -> Vec<usize> {
-        let mut out = Vec::with_capacity(16 * Self::RUN);
+    /// The samples whose run's box is within `reach` of `q`, as increasing runs of indices.
+    fn near(&self, q: Vec2) -> Vec<std::ops::Range<usize>> {
+        let mut out: Vec<std::ops::Range<usize>> = Vec::with_capacity(16);
         let Some(top) = self.levels.len().checked_sub(1) else { return out };
         let mut stack: Vec<(usize, usize)> = Vec::with_capacity(2 * self.levels.len() + 2);
         stack.extend((0..self.levels[top].len()).rev().map(|k| (top, k)));
@@ -642,7 +652,11 @@ impl NearIndex {
                 continue;
             }
             if level == 0 {
-                out.extend(k * Self::RUN..((k + 1) * Self::RUN).min(self.len));
+                let run = k * Self::RUN..((k + 1) * Self::RUN).min(self.len);
+                match out.last_mut() {
+                    Some(last) if last.end == run.start => last.end = run.end,
+                    _ => out.push(run),
+                }
             } else {
                 stack.push((level - 1, 2 * k + 1));
                 stack.push((level - 1, 2 * k));
@@ -653,7 +667,7 @@ impl NearIndex {
 
     fn nearer(&self, raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2) -> Result<bool> {
         if !(q.x.is_finite() && q.y.is_finite()) {
-            return nearer_among(raw, us, src, q, 0..src.len(), self.spacing);
+            return nearer_among(raw, us, src, q, std::iter::once(0..src.len()), self.spacing);
         }
         nearer_among(raw, us, src, q, self.near(q).into_iter(), self.spacing)
     }
