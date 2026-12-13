@@ -84,8 +84,15 @@ fn num(p: Option<&Param>, what: &str) -> R<f64> {
     if x.is_finite() && x.abs() < MAX_COORD { Ok(x) } else { Err(format!("{what}: {x} out of range")) }
 }
 
+/// `x` in the file's length unit, as millimetres, bounded like a raw coordinate: a huge
+/// conversion factor must not carry in-range numbers past what a model can hold.
+fn scaled(cx: &Ctx, x: f64, what: &str) -> R<f64> {
+    let mm = x * cx.len;
+    if mm.is_finite() && mm.abs() < MAX_COORD { Ok(mm) } else { Err(format!("{what}: {x} × {} mm length unit out of range", cx.len)) }
+}
+
 fn length(cx: &Ctx, p: Option<&Param>, what: &str) -> R<f64> {
-    Ok(num(p, what)? * cx.len)
+    scaled(cx, num(p, what)?, what)
 }
 
 pub(crate) fn point(cx: &Ctx, id: u64) -> R<mt::Point3> {
@@ -98,7 +105,7 @@ pub(crate) fn point(cx: &Ctx, id: u64) -> R<mt::Point3> {
     if c.is_empty() || c.len() > 3 {
         return Err(format!("#{id}: point with {} coordinates", c.len()));
     }
-    Ok(mt::Point3::new(g(0)?, g(1)?, g(2)?) * cx.len)
+    Ok(mt::Point3::new(scaled(cx, g(0)?, "coordinate")?, scaled(cx, g(1)?, "coordinate")?, scaled(cx, g(2)?, "coordinate")?))
 }
 
 pub(super) fn direction(cx: &Ctx, id: u64) -> R<mt::Vector3> {

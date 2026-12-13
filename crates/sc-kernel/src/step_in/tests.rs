@@ -2567,3 +2567,21 @@ fn edge_loop_repeating_an_oriented_edge_is_refused() {
         }
     }
 }
+
+/// A conversion-based length unit of absurd size scales in-range coordinates far past what any
+/// model can hold; such a file once stalled tessellation and asked for gigabytes. Scaled
+/// coordinates and lengths are bounded the same way as raw ones.
+#[test]
+fn absurd_length_unit_scale_is_refused() {
+    let inch = step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_inch.step.gz"));
+    assert!(inch.contains("LENGTH_MEASURE(25.4)"));
+    assert_eq!(step_import(&inch).expect("the inch cylinder").bodies.len(), 1);
+    for factor in ["1.E300", "1.E12"] {
+        let t0 = std::time::Instant::now();
+        let text = inch.replace("LENGTH_MEASURE(25.4)", &format!("LENGTH_MEASURE({factor})"));
+        let err = step_import(&text).err().map(|e| e.to_string()).unwrap_or_default();
+        // Each face is refused for its out-of-range coordinates, which leaves no solid.
+        assert!(err.contains("out of range") || err.contains("no face could be imported"), "factor {factor}: {err:?}");
+        assert!(t0.elapsed().as_secs_f64() < 5.0, "factor {factor} took {:?}", t0.elapsed());
+    }
+}

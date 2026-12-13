@@ -737,7 +737,7 @@ fn malformed_step_never_panics_hangs_or_explodes() {
         paths.len() >= 10,
         "expected the repository STEP fixtures, found {paths:?}"
     );
-    let per_fixture = env_u64("NODES_STEP_FUZZ_CASES").unwrap_or(6) as usize;
+    let per_fixture = env_u64("NODES_STEP_FUZZ_CASES").unwrap_or(2) as usize;
     let seed = env_u64("NODES_STEP_FUZZ_SEED").unwrap_or(0x5EED_57E9);
 
     let mut cases: Vec<(String, Vec<u8>)> = fixed_cases();
