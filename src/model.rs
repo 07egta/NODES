@@ -1083,6 +1083,12 @@ pub enum NodeKind {
     // Read-only manufacturing diagnostics (append-only).
     PrintPreflight,
     PrintRiskFaces,
+    // Structured mesh generation (triangle-backed, legacy primitives unchanged).
+    MeshPlaneGrid,
+    MeshBoxGrid,
+    MeshCylinderGrid,
+    MeshFromGrid,
+    MeshConstructQuads,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -2024,6 +2030,11 @@ impl NodeKind {
             Self::SurfaceReparameterize,
             Self::PrintPreflight,
             Self::PrintRiskFaces,
+            Self::MeshPlaneGrid,
+            Self::MeshBoxGrid,
+            Self::MeshCylinderGrid,
+            Self::MeshFromGrid,
+            Self::MeshConstructQuads,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
@@ -2753,6 +2764,7 @@ impl NodeKind {
             | Self::MeshVertexFacets
             | Self::MeshEdgeFacets
             | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
+            other if crate::mesh_generation::is_kind(other) => crate::mesh_generation::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
