@@ -1834,6 +1834,7 @@ dependencies = [
  "solidcraft-kernel",
  "solidcraft-sketch",
  "spade",
+ "toml_edit",
  "ttf-parser",
  "wgpu",
  "windows-sys 0.61.2",

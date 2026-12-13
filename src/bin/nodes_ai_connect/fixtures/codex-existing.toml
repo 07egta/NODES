@@ -1,0 +1,9 @@
+# Existing user settings
+model = "example/model"
+
+[mcp_servers.other]
+command = "other"
+args = ["with space", "日本語"]
+
+[mcp_servers.other.env]
+TEST_VALUE = "FIXTURE_NOT_A_REAL_SECRET" # fictional, never display in preview
