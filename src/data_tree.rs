@@ -256,18 +256,21 @@ pub fn simplify(tree: &Tree) -> Result<Tree, String> {
     // Only compare columns that exist in every path. A shared column
     // need not be a prefix: it can follow a varying column at mixed depths.
     let min_depth = tree.branches.keys().map(Vec::len).min().unwrap_or(1);
-    let mut remove: Vec<_> = (0..min_depth)
+    let remove: Vec<_> = (0..min_depth)
         .filter(|&i| tree.branches.keys().all(|p| p[i] == first[i]))
         .collect();
-    // A path may never be empty. If the shortest path is a shared prefix,
-    // retain its last index, as in the previous mixed-depth policy.
-    if remove.len() == min_depth {
-        remove.truncate(min_depth.saturating_sub(1));
-    }
+    // A path may never be empty. Every invariant column is removed, but a
+    // shortest path keeps its final index. Longer paths still lose the full
+    // shared prefix, so {5} and {5;6} become {5} and {6}, not an unchanged pair.
     remap_paths(tree, |p| {
+        let keep_last = p.len() == min_depth;
         Ok(p.iter()
             .enumerate()
-            .filter_map(|(i, &index)| (!remove.contains(&i)).then_some(index))
+            .filter_map(|(i, &index)| {
+                let invariant = remove.contains(&i);
+                let retained_last = keep_last && i + 1 == p.len();
+                (!invariant || retained_last).then_some(index)
+            })
             .collect())
     })
 }

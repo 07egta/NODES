@@ -797,8 +797,8 @@ pub fn run_list(
                 _ => return Err("基準の点を接続してください。".into()),
             };
             let count = setting(lists, 2)?;
-            if !count.is_finite() || count < 1. {
-                return Err("個数は 1 以上にしてください。".into());
+            if !count.is_finite() || count < 1. || count.fract() != 0. {
+                return Err("個数は 1 以上の整数にしてください。".into());
             }
             let mut order: Vec<(bool, f64, usize)> = points
                 .iter()
@@ -1211,6 +1211,8 @@ mod tests {
         assert_eq!(all.map(|v| v.len()), Ok(4));
         assert!(list(K::PointClosestN, &[&cloud, &[], &nums(&[1.])]).is_err());
         assert!(list(K::PointClosestN, &[&cloud, &target, &nums(&[0.])]).is_err());
+        // The public adapter must not truncate a fractional count to an integer.
+        assert!(list(K::PointClosestN, &[&cloud, &target, &nums(&[2.5])]).is_err());
 
         let group = pts(&[
             [0., 0., 0.],

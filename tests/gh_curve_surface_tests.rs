@@ -124,6 +124,28 @@ fn chord_division_dashes_and_contours() {
 }
 
 #[test]
+fn contour_reports_a_tangent_vertex_once_from_either_side() {
+    // Both Vs touch y = 1 only at the apex, one from below and one from above.
+    // The contour must not depend on which side the tangent approaches from.
+    for points in [
+        [[-1., 0., 0.], [0., 1., 0.], [1., 0., 0.]],
+        [[-1., 2., 0.], [0., 1., 0.], [1., 2., 0.]],
+    ] {
+        let hits = item(
+            K::CurveContour,
+            &[
+                poly(&points, false),
+                Value::Number(1.),
+                Value::Number(1.),
+                Value::Number(10.),
+            ],
+        )
+        .unwrap();
+        assert_eq!(hits, vec![Value::Point([0., 1., 0.])]);
+    }
+}
+
+#[test]
 fn trim_extend_fillet_seam() {
     let line = poly(&[[0., 0., 0.], [10., 0., 0.]], false);
     let trimmed = item(

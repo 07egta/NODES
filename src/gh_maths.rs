@@ -873,7 +873,16 @@ pub fn run_list(
             if values.is_empty() {
                 return Ok(Vec::new());
             }
-            let total: f64 = weights.iter().sum();
+            let weight_scale = weights.iter().map(|w| w.abs()).fold(0., f64::max);
+            if weight_scale == 0. {
+                return Err("重みの合計が 0 です。".into());
+            }
+            // Scale both operands before summing. A finite weighted mean must
+            // not be rejected just because the direct products or partial sums
+            // overflow, and a genuinely overflowing weight total still errors.
+            let scaled_total =
+                stable_sum(&weights.iter().map(|w| w / weight_scale).collect::<Vec<_>>());
+            let total = weight_scale * scaled_total;
             if !total.is_finite() {
                 return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
             }
@@ -892,8 +901,26 @@ pub fn run_list(
                     stop,
                 )?);
             }
-            let weighted: f64 = values.iter().zip(&weights).map(|(v, w)| v * w).sum();
-            many(vec![weighted / total])
+            let value_scale = values.iter().map(|v| v.abs()).fold(0., f64::max);
+            if value_scale == 0. {
+                return number(0.);
+            }
+            let scaled_sum = stable_sum(
+                &values
+                    .iter()
+                    .zip(&weights)
+                    .map(|(v, w)| (v / value_scale) * (w / weight_scale))
+                    .collect::<Vec<_>>(),
+            );
+            let numerator = value_scale * scaled_sum;
+            let weighted = if numerator.is_finite() {
+                numerator / scaled_total
+            } else {
+                // Division first keeps a representable result when the scaled
+                // total is tiny but the numerator itself would overflow.
+                value_scale * (scaled_sum / scaled_total)
+            };
+            many(vec![weighted])
         }
         K::MathBlur => {
             let mut v = numbers(list)?;
@@ -1376,6 +1403,16 @@ mod tests {
         });
         assert!(interrupted.is_err());
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn weighted_average_scales_representable_large_results() {
+        // Direct products overflow while the weighted mean itself is finite.
+        for value in [1e308, f64::MAX] {
+            let got = list(K::MathWeightedAverage, &[&[value, value], &[1., 2.]]).unwrap();
+            assert_eq!(got.len(), 1);
+            assert!((got[0] / value - 1.).abs() < 1e-12, "{got:?}");
+        }
     }
 
     #[test]

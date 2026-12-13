@@ -321,8 +321,8 @@ fn pattern_numbers(pattern: &[Value]) -> Result<Vec<i64>, String> {
         .iter()
         .map(|v| {
             let x = v.number()?.round();
-            if x.abs() > 1e9 {
-                Err("パターンの値が大きすぎます。".to_string())
+            if !(0. ..=1e9).contains(&x) {
+                Err("パターンの値は 0 以上の整数にしてください。".to_string())
             } else {
                 Ok(x as i64)
             }
@@ -939,6 +939,9 @@ mod tests {
             list(K::SetSift, &[&items, &groups, &nums(&[9.])]),
             Ok(Vec::new())
         );
+        // A negative pattern cannot name any output. Reject it instead of
+        // silently dropping the affected items.
+        assert!(list(K::SetSift, &[&items, &nums(&[-1.]), &nums(&[0.])]).is_err());
     }
 
     #[test]
