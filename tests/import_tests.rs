@@ -1135,6 +1135,8 @@ mod obj_named_bodies_regressions {
         };
         assert_eq!(bodies.len(), 1);
         assert!(!bodies[0].preview().triangles.is_empty());
+    }
+
     fn tetra(sign: f64) -> Mesh {
         Mesh {
             vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., sign, 0.], [0., 0., sign]],
