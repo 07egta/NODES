@@ -354,14 +354,14 @@ fn run(count: usize, seed: u64) -> Tally {
         let b = arc(c, r, a0 + PI * 0.5, PI, &m);
         let (ca, cb) = (curve(a.clone()), curve(b.clone()));
         for (x, y) in [(&ca, &cb), (&cb, &ca)] {
-            if let Ok(h) = kb::curve_curve(x, y, &|| false) {
-                if h.len() > 2 {
-                    t.clouds += 1;
-                    t.failures.push(format!(
-                        "overlap #{case}: {} points on coincident arcs",
-                        h.len()
-                    ));
-                }
+            if let Ok(h) = kb::curve_curve(x, y, &|| false)
+                && h.len() > 2
+            {
+                t.clouds += 1;
+                t.failures.push(format!(
+                    "overlap #{case}: {} points on coincident arcs",
+                    h.len()
+                ));
             }
         }
     }
@@ -371,7 +371,7 @@ fn run(count: usize, seed: u64) -> Tally {
 #[test]
 fn curve_curve_matches_analytic_references() {
     let start = std::time::Instant::now();
-    let t = run(400, 0x5eed_cc);
+    let t = run(400, 0x005e_edcc);
     eprintln!(
         "ccx oracle: cases {} expected {} misses {} duplicates {} spurious {} clouds {} \
          worst transverse {:e} worst tangent {:e} worst on-curve {:e} in {:?}",
@@ -402,12 +402,11 @@ fn curve_curve_matches_analytic_references() {
     // shallow line/circle crossing is missed, and degree-7/8 graphs with roots
     // at both ends stop at the 1e-5 residual allowance instead of converging.
     assert!(t.misses <= MISSES, "{}", t.misses);
-    assert!(t.spurious <= SPURIOUS, "{}", t.spurious);
+    assert_eq!(t.spurious, 0);
     assert!(t.worst_transverse <= 5e-5, "{:e}", t.worst_transverse);
 }
 
 const MISSES: usize = 2;
-const SPURIOUS: usize = 0;
 
 #[test]
 fn tangent_just_past_a_piece_joint_is_one_exact_point() {
