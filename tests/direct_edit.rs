@@ -97,6 +97,8 @@ fn exact_curve_transform_and_split_keep_the_mathematical_geometry() {
     let Value::Curve(c) = &moved[0] else { panic!() };
     let g = c.geometry.as_ref().unwrap();
     let [a, b] = g.domain();
+    // The exact circle keeps its clamped native clock [0, 1] through Move.
+    assert_eq!([a, b], [0., 1.]);
     let mid = (a + b) / 2.;
     let p = circle.point(mid).unwrap();
     near_point(g.point(mid).unwrap(), [p[0] + 2., p[1] + 3., p[2] + 4.]);
@@ -106,8 +108,25 @@ fn exact_curve_transform_and_split_keep_the_mathematical_geometry() {
         let Value::Curve(c) = value else { panic!() };
         let part = c.geometry.as_ref().unwrap();
         assert_eq!(part.domain(), interval);
-        near_point(part.point(mid).unwrap(), g.point(mid).unwrap());
+        // `domain()` is the native interval, but `point()` takes the piece's own
+        // normalized parameter. `g` has the native domain [0, 1], so a piece's
+        // normalized s corresponds to g's parameter lerp(interval, s).
+        for s in [0., 0.25, 0.5, 0.75, 1.] {
+            let t = interval[0] + s * (interval[1] - interval[0]);
+            near_point(part.point(s).unwrap(), g.point(t).unwrap());
+        }
     }
+    // Both pieces meet exactly at the split point.
+    let ends: Vec<_> = pieces
+        .iter()
+        .zip([1., 0.])
+        .map(|(value, s)| {
+            let Value::Curve(c) = value else { panic!() };
+            c.geometry.as_ref().unwrap().point(s).unwrap()
+        })
+        .collect();
+    near_point(ends[0], g.point(mid).unwrap());
+    near_point(ends[1], g.point(mid).unwrap());
     let trimmed = edit(&moved, Cmd::TrimCurve { start: a, end: mid });
     let Value::Curve(c) = &trimmed[0] else {
         panic!()

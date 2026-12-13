@@ -119,23 +119,27 @@ fn replaced_document_recovers_through_pending_edit_and_late_results() {
         Err(std::sync::mpsc::TryRecvError::Empty)
     ));
 
+    // Only the current revision may publish: the superseded replacement
+    // snapshot releases its slot without replacing the (empty) preview.
+    let serial = app.evaluation_serial;
     deliver(&results, completion(&first, &mut evaluator));
     app.compute_tick(&ctx);
-    assert_number(&app, id, 41.);
+    assert_eq!(app.evaluation_serial, serial);
+    assert!(app.evaluation.is_none());
+    assert!(app.diagnostics.is_none());
     assert!(app.stale());
     assert!(!interactions_are_current(app.stale()));
     let latest = requests.try_recv().expect("coalesced edit submitted");
     assert_eq!(app.in_flight, Some(latest.revision));
     assert_eq!(latest.revision, app.revision);
 
-    // A result from the cancelled document must not displace even a valid
-    // intermediate result of the replacement document.
+    // A late result from the cancelled document must not publish either.
     let serial = app.evaluation_serial;
     deliver(&results, completion(&old, &mut evaluator));
     app.compute_tick(&ctx);
     assert_eq!(app.evaluation_serial, serial);
     assert_eq!(app.in_flight, Some(latest.revision));
-    assert_number(&app, id, 41.);
+    assert!(app.evaluation.is_none());
 
     let fresh = completion(&latest, &mut evaluator);
     // Compare actual reused-evaluator outputs with a clean evaluator.

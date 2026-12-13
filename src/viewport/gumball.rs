@@ -179,6 +179,15 @@ impl Operation {
             }
         }
         for step in &steps {
+            // Scale XYZ accepts signed factors, but the engine still rejects
+            // magnitudes below 0.01; the slider range alone cannot express that gap.
+            // Mirrors the library's `gh_affine::validate_legacy_scale`, which is
+            // crate-private there.
+            if let Step::Scale(f) = step
+                && f.iter().any(|x| x.abs() < 0.01)
+            {
+                return Err("倍率の絶対値は 0.01 以上にしてください。".into());
+            }
             for (key, value) in step.params() {
                 let spec = step
                     .kind()

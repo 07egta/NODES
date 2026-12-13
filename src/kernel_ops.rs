@@ -650,6 +650,10 @@ fn variable_fillet_refusal(message: String) -> String {
         "曲線の稜線では、端の半径を 0 にできません。端の半径を正の値にするか、直線の稜線で試してください。"
     } else if message.contains("accuracy and section limits") {
         "曲線に沿って半径が変わる形を、許容差の中で作れませんでした。両端の半径の差を小さくするか、稜線を分けて別々に丸めてください。"
+    } else if message.contains("larger than the neighbouring faces") {
+        // The law is carried past each end of the edge with its own end slope,
+        // so a steep law can push the end of the blend beyond the side faces.
+        "曲線の稜線では、半径の変化に沿って端の先まで伸ばした丸めが両側の面に収まりません。両端の半径の差を小さくするか、半径を小さくしてください。"
     } else {
         "曲線の稜線では、稜線の形と両側の面の組み合わせによって計算できない場合があります。両側の面を確かめるか、半径を変えて試してください。"
     };

@@ -221,6 +221,7 @@ impl Region {
             .map(|r| r.into_iter().map(|p| [p.x, p.y]).collect())
             .collect();
         insert_contact_vertices(&mut pending, cancel)?;
+        cancel_shared_edges(&mut pending, cancel)?;
         let mut rings = Vec::new();
         // Clipper can produce a contour that visits a point contact twice.
         // Separate those cycles without perturbing coordinates or winding.
@@ -595,6 +596,71 @@ fn insert_contact_vertices(rings: &mut [Ring], cancel: &dyn Fn() -> bool) -> Res
         }
         *ring = split;
     }
+    Ok(())
+}
+
+// Clipper can return two output contours that still share part of an edge,
+// traversed in opposite directions (e.g. the union of squares that meet along
+// one grid unit). After contact vertices are inserted those parts are exact
+// opposite edge pairs; they bound no area, so drop them and re-link the rest
+// into closed cycles. Repeated vertices are separated by the caller as usual.
+fn cancel_shared_edges(rings: &mut Vec<Ring>, cancel: &dyn Fn() -> bool) -> Result<(), String> {
+    let mut count: BTreeMap<(IPoint, IPoint), usize> = BTreeMap::new();
+    for ring in rings.iter() {
+        check_cancel(cancel)?;
+        for (a, b) in ring_edges(ring) {
+            if a != b {
+                *count.entry((a, b)).or_default() += 1;
+            }
+        }
+    }
+    let shared: Vec<_> = count
+        .iter()
+        .filter(|((a, b), _)| a < b)
+        .filter_map(|(&(a, b), &n)| count.get(&(b, a)).map(|&m| ((a, b), n.min(m))))
+        .collect();
+    if shared.is_empty() {
+        return Ok(());
+    }
+    for ((a, b), n) in shared {
+        for key in [(a, b), (b, a)] {
+            if let Some(c) = count.get_mut(&key) {
+                *c -= n;
+            }
+        }
+    }
+    let mut out: BTreeMap<IPoint, Vec<IPoint>> = BTreeMap::new();
+    let mut total = 0usize;
+    for ((a, b), n) in count {
+        for _ in 0..n {
+            out.entry(a).or_default().push(b);
+            total += 1;
+        }
+    }
+    let mut linked = Vec::new();
+    let mut used = 0usize;
+    while let Some((&start, _)) = out.iter().find(|(_, ends)| !ends.is_empty()) {
+        check_cancel(cancel)?;
+        let mut ring = vec![start];
+        let mut at = start;
+        loop {
+            let next = out
+                .get_mut(&at)
+                .and_then(Vec::pop)
+                .ok_or_else(|| "Boolean の出力輪郭を閉じられません。".to_owned())?;
+            used += 1;
+            if used > total {
+                return Err("Boolean の出力輪郭を閉じられません。".into());
+            }
+            if next == start {
+                break;
+            }
+            ring.push(next);
+            at = next;
+        }
+        linked.push(ring);
+    }
+    *rings = linked;
     Ok(())
 }
 
