@@ -241,7 +241,7 @@ impl Dem {
             ]
         };
         if !lower_center.iter().all(|&v| finite(v, 1e9))
-            || lower_center.iter().any(|&v| v + cell == v)
+            || lower_center.iter().any(|&v| (v + cell) - v == 0.0)
         {
             return Err("DEM原点または座標分解能が範囲外です。".into());
         }
@@ -945,7 +945,7 @@ mod tests {
         // Independent PROJ WGS84 cart -> topocentric reference, height=0.
         let p = frame.project([139.01, 35.01], 123.).unwrap();
         assert!((p[0] - 912.770_617_534).abs() < 1e-6);
-        assert!((p[1] - 1109.452_342_821).abs() < 1e-6);
+        assert!((p[1] - 1_109.452_342_821).abs() < 1e-6);
         assert_eq!(p[2], 23.);
         assert!(frame.project([-41., -35.], 123.).is_err());
         let xy = mercator_forward([139.01, 35.01]).unwrap();

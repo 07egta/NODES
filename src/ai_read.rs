@@ -1361,7 +1361,7 @@ fn inspect_shape(value: &Value, detailed: bool, stop: &dyn Fn() -> bool, out: &m
             out.topology.faces = Some(cage.faces().len());
             out.topology.source = Some("control_cage");
         }
-        Value::Gcode(_) => {}
+        Value::Gcode(_) | Value::Plane(_) => {}
     }
 }
 

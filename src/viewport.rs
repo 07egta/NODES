@@ -2883,10 +2883,6 @@ impl Viewport {
             .then(|| Frame::with_picking(raster_size[0], raster_size[1]));
         #[cfg(test)]
         let start = PreviewPhases::mark();
-        let mut frame = raster_on.then(|| {
-            let [width, height] = raster_dimensions(rect, scale);
-            Frame::with_picking(width, height)
-        });
         #[cfg(test)]
         let mut raster_time = start.map(|start| start.elapsed());
         let raster_size = frame.as_ref().map_or([0, 0], Frame::size);
@@ -3231,7 +3227,7 @@ impl Viewport {
             let mark = &overlay.marks[index];
             let color = colors[index];
             if !mark.end_on {
-                painter.line_segment([origin, mark.end], Stroke::new(2.2, color));
+                painter.line_segment([origin, mark.end], Stroke::new(2.2_f32, color));
                 painter.circle_filled(mark.end, 2.8, color);
             }
         }
@@ -3249,14 +3245,14 @@ impl Viewport {
         for (mark, color) in overlay.marks.iter().zip(colors) {
             if mark.end_on {
                 painter.circle_filled(mark.end, 5.0, backing);
-                painter.circle_stroke(mark.end, 4.4, Stroke::new(1.2, color));
+                painter.circle_stroke(mark.end, 4.4, Stroke::new(1.2_f32, color));
                 if mark.depth >= 0.0 {
                     painter.circle_filled(mark.end, 1.7, color);
                 } else {
                     for diagonal in [Vec2::new(1.7, 1.7), Vec2::new(1.7, -1.7)] {
                         painter.line_segment(
                             [mark.end - diagonal, mark.end + diagonal],
-                            Stroke::new(1.0, color),
+                            Stroke::new(1.0_f32, color),
                         );
                     }
                 }

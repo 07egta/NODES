@@ -1663,6 +1663,7 @@ mod tests {
         assert_eq!(off, "theme=dark\nunknown=a=b\nviewport_view_cube=off\n");
     }
 
+    #[test]
     fn reduce_motion_defaults_off_for_legacy_or_invalid_settings() {
         for text in [
             "",

@@ -157,8 +157,10 @@ mod tests {
             (false, true, None),
         ] {
             let ctx = egui::Context::default();
-            let mut viewport = super::super::Viewport::default();
-            viewport.box_select_enabled = enabled;
+            let mut viewport = super::super::Viewport {
+                box_select_enabled: enabled,
+                ..Default::default()
+            };
             let items = [super::super::PreviewItem {
                 node_id: 47,
                 tree: Tree::single(Value::Point([0.0, 0.0, 0.0])),
@@ -192,8 +194,10 @@ mod tests {
 
     #[test]
     fn viewport_context_document_clear_discards_captured_source_and_actions() {
-        let mut viewport = super::super::Viewport::default();
-        viewport.context_target = Some(47);
+        let mut viewport = super::super::Viewport {
+            context_target: Some(47),
+            ..Default::default()
+        };
         viewport.pending_context_selection = Some(47);
         viewport.pending_context_action = Some((47, ViewportContextAction::DeleteSourceNode));
         viewport.clear();

@@ -10,7 +10,7 @@ use nodes::multi_port::{
     PRIMARY_PORT, PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT, declared_outputs,
     is_copyable_xyz_source,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
     Arc,
@@ -1349,6 +1349,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -1727,6 +1728,7 @@ mod tests {
                 filename: String::new(),
                 copy_ime: CopyIme::default(),
                 node_filter: NodeFilter::default(),
+                folded_nodes: HashSet::new(),
                 notice: String::new(),
                 last_copy: None,
                 close: CloseState::default(),

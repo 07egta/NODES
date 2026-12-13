@@ -103,6 +103,7 @@ fn circle_seam_and_arc_native_parameter_lanes_are_aligned() {
         let [start, end] = g.domain();
         let out = grouped(K::CurveDivide, &value(g), 4.);
         assert_eq!(out.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 4, 4]);
+        #[allow(clippy::needless_range_loop)] // indexes three parallel output lists
         for i in 0..4 {
             let sign = if reverse { -1. } else { 1. };
             let theta = sign * i as f64 * FRAC_PI_2;
