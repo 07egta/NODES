@@ -43,6 +43,11 @@ const MAX_COORDINATE: f64 = 1.0e14;
 /// Pixel budget for the z-buffer texture. Above this the supersampling scale
 /// is reduced so that large windows keep a usable frame rate.
 const MAX_RASTER_PIXELS: usize = 1_500_000;
+/// egui refuses (panics on) a texture with a side above the backend's
+/// limit. 2048 is egui's default `max_texture_side` and the guaranteed
+/// minimum on every wgpu/WebGL2 target, so a tall or wide preview is
+/// shrunk to it instead of crashing the frame.
+const MAX_RASTER_SIDE: usize = 2048;
 /// Scenes with more triangles than this thin out triangles smaller than one pixel (LOD).
 const LOD_MIN_TRIANGLES: usize = 100_000;
 /// Of those sub-pixel triangles, every n-th one is still drawn so the shape does not vanish.
@@ -3165,6 +3170,12 @@ fn raster_dimensions(rect: Rect, scale: f32) -> [usize; 2] {
             height = height.min(MAX_RASTER_PIXELS / width);
         }
     }
+    let longest = width.max(height);
+    if longest > MAX_RASTER_SIDE {
+        let ratio = MAX_RASTER_SIDE as f64 / longest as f64;
+        width = ((width as f64 * ratio).floor() as usize).clamp(1, MAX_RASTER_SIDE);
+        height = ((height as f64 * ratio).floor() as usize).clamp(1, MAX_RASTER_SIDE);
+    }
     [width, height]
 }
 
@@ -4988,6 +4999,28 @@ mod rendering_tests {
             viewport.accurate_depth = false;
             viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 0));
             assert_eq!(viewport.pick(Pos2::new(15.0, 15.0)), Some(2));
+        }
+    }
+
+    #[test]
+    fn raster_never_exceeds_the_texture_side_limit() {
+        // A tall side panel at 2× once produced a 648×2313 depth image,
+        // which egui rejects with a panic for sides above 2048.
+        for (w, h, ppp) in [
+            (324.0, 1156.5, 2.0),
+            (1156.5, 324.0, 2.0),
+            (400.0, 6000.0, 1.0),
+            (10_000_000.0, 0.1, 1.0),
+            (3000.0, 20.0, 1.0),
+        ] {
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let [width, height] = raster_dimensions(rect, raster_scale(rect, ppp));
+            assert!(width > 0 && height > 0, "{w}×{h} at {ppp}");
+            assert!(
+                width <= MAX_RASTER_SIDE && height <= MAX_RASTER_SIDE,
+                "{w}×{h} at {ppp}: {width}×{height}"
+            );
+            assert!(width * height <= MAX_RASTER_PIXELS);
         }
     }
 

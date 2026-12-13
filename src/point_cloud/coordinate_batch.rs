@@ -97,7 +97,9 @@ fn try_simd(
     {
         return false;
     }
-    // SAFETY: CPU support and matching, bounded slice lengths were checked.
+    // SAFETY: AVX2 support was checked above; it is the kernel's only
+    // precondition. The length checks select the fast path, they are not
+    // needed for memory safety (the kernel handles any lengths).
     unsafe { avx2_block(points, origin, normal, output) };
     true
 }
@@ -113,12 +115,19 @@ fn try_simd(
     false
 }
 
+/// Safe `#[target_feature]` kernel: its body contains no `unsafe`, so the
+/// only obligation on callers is AVX2 support. Any slice lengths are sound:
+/// at most `min(points, output)` results are written, the vector part covers
+/// at most one `BLOCK` tile and the scalar loop finishes the rest. Lanes move
+/// through `bytemuck::cast` (by-value, no alignment or pointer requirement).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn avx2_block(points: &[Point], origin: Point, normal: Point, output: &mut [f64]) {
+fn avx2_block(points: &[Point], origin: Point, normal: Point, output: &mut [f64]) {
+    use bytemuck::cast;
     use std::arch::x86_64::*;
 
-    let full = points.len() / 4 * 4;
+    let len = points.len().min(output.len());
+    let full = len.min(BLOCK) / 4 * 4;
     let mut x = [0.; BLOCK];
     let mut y = [0.; BLOCK];
     let mut z = [0.; BLOCK];
@@ -135,19 +144,22 @@ unsafe fn avx2_block(points: &[Point], origin: Point, normal: Point, output: &mu
     let ny = _mm256_set1_pd(normal[1]);
     let nz = _mm256_set1_pd(normal[2]);
     let sign = _mm256_set1_pd(-0.0);
-    for i in (0..full).step_by(4) {
-        // SAFETY: full is a multiple of four, bounded by BLOCK and output.len().
-        // All loads/stores are within their arrays; unaligned access is allowed.
-        unsafe {
-            let a = _mm256_mul_pd(_mm256_sub_pd(_mm256_loadu_pd(x.as_ptr().add(i)), ox), nx);
-            let b = _mm256_mul_pd(_mm256_sub_pd(_mm256_loadu_pd(y.as_ptr().add(i)), oy), ny);
-            let c = _mm256_mul_pd(_mm256_sub_pd(_mm256_loadu_pd(z.as_ptr().add(i)), oz), nz);
-            // Same left-to-right products and sums. No FMA or reduction across points.
-            let d = _mm256_add_pd(_mm256_add_pd(a, b), c);
-            _mm256_storeu_pd(output.as_mut_ptr().add(i), _mm256_andnot_pd(sign, d));
-        }
+    let lanes = x[..full]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(y[..full].as_chunks::<4>().0)
+        .zip(z[..full].as_chunks::<4>().0)
+        .zip(output[..full].as_chunks_mut::<4>().0);
+    for (((&px, &py), &pz), out) in lanes {
+        let a = _mm256_mul_pd(_mm256_sub_pd(cast(px), ox), nx);
+        let b = _mm256_mul_pd(_mm256_sub_pd(cast(py), oy), ny);
+        let c = _mm256_mul_pd(_mm256_sub_pd(cast(pz), oz), nz);
+        // Same left-to-right products and sums. No FMA or reduction across points.
+        let d = _mm256_add_pd(_mm256_add_pd(a, b), c);
+        *out = cast(_mm256_andnot_pd(sign, d));
     }
-    scalar_block(&points[full..], origin, normal, &mut output[full..]);
+    scalar_block(&points[full..len], origin, normal, &mut output[full..len]);
 }
 
 #[cfg(test)]
@@ -264,6 +276,47 @@ mod tests {
             &mut output[..3],
             true
         ));
+    }
+
+    /// Unsafe-boundary edge cases (#1391): the AVX2 kernel is called directly
+    /// with empty input, unaligned sub-slices, inputs longer than one tile and
+    /// mismatched output lengths. Only `min(points, output)` slots are written.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_kernel_is_sound_for_any_slice_shape() {
+        if !avx2_available() {
+            return;
+        }
+        let origin = [1.5, -2., 3.];
+        let normal = [0.2, -0.8, 0.4];
+        let points = cloud(3 * BLOCK + 7);
+        let sentinel = -12345.;
+        for (offset, n, out_len) in [
+            (0, 0, 0),
+            (0, 0, 5),
+            (0, 5, 0),
+            (1, 7, 7),
+            (3, 4, 3),
+            (2, 9, 13),
+            (1, BLOCK, BLOCK),
+            (0, BLOCK + 1, BLOCK + 1),
+            (5, 3 * BLOCK, 3 * BLOCK + 2),
+            (0, 2 * BLOCK + 3, BLOCK - 1),
+        ] {
+            let input = &points[offset..offset + n];
+            let mut storage = vec![sentinel; out_len + 2];
+            // Start the output one f64 in, off any 32-byte boundary.
+            // SAFETY: AVX2 detected on this CPU.
+            unsafe { avx2_block(input, origin, normal, &mut storage[1..1 + out_len]) };
+            let written = n.min(out_len);
+            let expected: Vec<_> = input[..written]
+                .iter()
+                .map(|p| scalar(p, origin, normal))
+                .collect();
+            assert_same(&storage[1..1 + written], &expected);
+            assert!(storage[1 + written..].iter().all(|&v| v == sentinel));
+            assert_eq!(storage[0], sentinel);
+        }
     }
 
     #[test]

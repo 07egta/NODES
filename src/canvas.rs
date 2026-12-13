@@ -18,6 +18,8 @@ use std::collections::{BTreeSet, HashMap};
 #[path = "canvas_card_layout.rs"]
 mod card_layout;
 use card_layout::CardLayout;
+#[path = "canvas_annotation_order.rs"]
+mod annotation_order;
 
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
@@ -52,6 +54,12 @@ pub struct GraphCanvas {
     pub connecting: Option<NodeId>,
     pub fit_requested: bool,
     pub fit_selection_requested: bool,
+    /// The rect and camera of the last automatic fit. If the canvas rect
+    /// changes on a later frame before anyone moves the camera (a window
+    /// still settling its size or DPI right after opening), fit again so
+    /// the whole graph stays in view instead of keeping a camera computed
+    /// for a size the canvas never kept.
+    fitted_view: Option<(Rect, [f32; 2], f32, bool)>,
     pub last_rect: Option<Rect>,
     /// 格子に吸着: nodes snap to the grid when a drag ends.
     pub snap: bool,
@@ -1228,13 +1236,28 @@ impl GraphCanvas {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
         self.last_rect = Some(rect);
+        if let Some((fitted_rect, pan, zoom, selected_only)) = self.fitted_view.take()
+            && !self.fit_requested
+            && !self.fit_selection_requested
+            && p.pan == pan
+            && p.zoom == zoom
+            && (fitted_rect.size() - rect.size()).abs().max_elem() > 0.5
+        {
+            if selected_only {
+                self.fit_selection_requested = true;
+            } else {
+                self.fit_requested = true;
+            }
+        }
         if self.fit_selection_requested {
             self.fit_nodes(p, rect, true);
             self.fit_selection_requested = false;
             self.fit_requested = false;
+            self.fitted_view = Some((rect, p.pan, p.zoom, true));
         } else if self.fit_requested {
             self.fit(p, rect);
             self.fit_requested = false;
+            self.fitted_view = Some((rect, p.pan, p.zoom, false));
         } else if keyboard_idle
             && keyboard_zoom_focus_free
             && self.keyboard_output_popup.is_none()
@@ -1506,6 +1529,7 @@ impl GraphCanvas {
         }
         let menu_at = self.menu_at;
         let has_selection = !self.selected.is_empty();
+        let mut annotation_action = None;
         response.context_menu(|ui| {
             if ui.button("ここにノードを追加").clicked() {
                 out.add_at = Some(menu_at);
@@ -1524,7 +1548,19 @@ impl GraphCanvas {
                 out.help_index = true;
                 ui.close();
             }
+            annotation_action = annotation_order::show(ui, &mut p.graph);
         });
+        if let Some(action) = annotation_action
+            && action.apply(&mut p.graph, &mut self.selected)
+        {
+            // Note widgets use vector indices for their egui IDs. Never carry an
+            // active editor/focus across a reorder to a different note.
+            if let Some(index) = self.editing_note.take() {
+                let text_id = ui.make_persistent_id(("note_text", index));
+                ui.memory_mut(|memory| memory.surrender_focus(text_id));
+            }
+            self.note_focus = false;
+        }
         self.draw_groups(ui, &painter, p, rect, pan_active);
         self.draw_notes(ui, &painter, p, rect, pan_active);
         if response.clicked() && !card_under && !self.wire_drag {
