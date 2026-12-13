@@ -45,6 +45,8 @@ mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
+mod manual_backup;
+mod operation_status;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -1088,6 +1090,19 @@ impl NodesApp {
             .unwrap_or_else(|| PathBuf::from("."))
     }
     fn file_dialog(&mut self, ctx: &egui::Context) {
+        // An unaccepted backup belongs to the document for which it was opened.
+        if self
+            .file_picker
+            .as_ref()
+            .is_some_and(|picker| picker.task == FileTask::ManualBackup)
+            && (self.replaced_document_this_frame
+                || self.confirm_action.is_some()
+                || self.after_save.is_some()
+                || ctx.input(|i| i.viewport().close_requested()))
+        {
+            self.file_picker = None;
+            return;
+        }
         let response = self
             .file_picker
             .as_mut()
@@ -1095,6 +1110,7 @@ impl NodesApp {
         if let Some((task, event)) = response {
             self.file_picker = None;
             match event {
+                PickerEvent::Cancelled if task == FileTask::ManualBackup => {}
                 PickerEvent::Cancelled => {
                     self.after_save = None;
                     self.import_target = None;
@@ -1103,6 +1119,19 @@ impl NodesApp {
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
+                    FileTask::Save => {
+                        if self.save_to(path) {
+                            if let Some(action) = self.after_save.take() {
+                                self.perform(action, ctx);
+                            }
+                        } else {
+                            self.after_save = None;
+                        }
+                    }
+                    FileTask::ManualBackup => {
+                        self.apply_departing_gcode_drafts(ctx);
+                        self.manual_backup_to(&path);
+                    }
                     FileTask::Save => self.finish_save_picker(path, ctx),
                     FileTask::SavePart => {
                         let result = self
@@ -2262,6 +2291,10 @@ impl NodesApp {
                             }
                             if ui.button("名前を付けて保存").clicked() {
                                 self.save(true);
+                                ui.close();
+                            }
+                            if ui.button("バックアップを作成").clicked() {
+                                self.open_manual_backup_dialog();
                                 ui.close();
                             }
                             ui.separator();
@@ -3900,6 +3933,17 @@ impl NodesApp {
                             ui.label(theme::small(current))
                                 .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut self.viewport.wireframe, false, "シェード")
+                                .on_hover_text("面をシェーディング表示します");
+                            ui.selectable_value(&mut self.viewport.wireframe, true, "ワイヤー")
+                                .on_hover_text("従来の半透明面とメッシュの辺を表示します");
+                            ui.label(theme::small(if self.viewport.wireframe {
+                                "現在：ワイヤー"
+                            } else {
+                                "現在：シェード"
+                            }));
+                        });
                     });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
@@ -5352,6 +5396,7 @@ impl eframe::App for NodesApp {
         }
         self.statusbar(ctx);
         self.timeline_window(ctx);
+        self.operation_statusbar(ctx);
         self.show_partial_3dm_notice(ctx);
         let (library, workspace) = visible_panels(
             self.focus_mode,

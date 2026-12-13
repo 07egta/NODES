@@ -1122,6 +1122,8 @@ pub enum NodeKind {
     MirrorInPlane,
     ShearInFrame,
     BoxMapOriented,
+    // Equal circles packed inside a rectangle on a hex lattice, appended.
+    CirclePack,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2049,6 +2051,7 @@ impl NodeKind {
             Self::MirrorInPlane,
             Self::ShearInFrame,
             Self::BoxMapOriented,
+            Self::CirclePack,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
