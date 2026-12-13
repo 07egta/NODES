@@ -29,6 +29,16 @@ Changes:
   the polygon loops and followed by the geometry loops). Taking the first visit of each end
   joined wires that are different regions of a face and left a wire visiting a vertex twice.
   With no direction to go by, the edge goes where both of its ends are in one wire.
+- `transversal/polyline_construction/mod.rs`: interference points are one node of the chain when
+  they are within `TOLERANCE` (`near`), found by looking in the 27 hashing cells about a point,
+  instead of when they fall in one cell. Two coordinates of one point on either side of a cell
+  wall were two nodes (a loop came out in open pieces), and two points 1–2 `TOLERANCE`s apart in
+  one cell were one node with an edge to itself, which put that point into the chain twice (a
+  zero-length segment, so `try_new` dropped the whole intersection curve). At a branch point a
+  chain goes on along the segment closest to straight ahead (truck took any, in hash order), so
+  crossing branches stay smooth; chains start at nodes with an odd number of segments, so an open
+  branch is one chain end to end. A hidden re-export lets
+  `crates/sc-kernel/tests/intersection_polyline_topology.rs` exercise it.
 - `transversal/divide_face/mod.rs`: a face piece whose wire is not simple makes the operation
   give up (`Face::try_new`) instead of panicking.
 - `transversal/divide_face/mod.rs`: a loop whose polygon in the face's parameters has no area
