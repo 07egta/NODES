@@ -1023,6 +1023,8 @@ pub enum NodeKind {
     RemoteReceive,
     // Differential surface measurements, appended.
     SurfacePrincipalLines,
+    SurfaceCurvatureDirections,
+    SurfacePrincipalTrace,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
     // Quaternion and coordinate adapters, appended.
@@ -1424,6 +1426,8 @@ impl NodeKind {
             Self::SurfaceMeanCurvature,
             Self::SurfacePrincipalCurvatures,
             Self::SurfacePrincipalLines,
+            Self::SurfaceCurvatureDirections,
+            Self::SurfacePrincipalTrace,
             Self::SurfaceNormalCurvature,
             Self::SurfaceUvCondition,
             Self::SurfaceInsertKnot,

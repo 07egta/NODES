@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "name": "主曲率線と漸近方向",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "torus_surface",
+        "name": "トーラスの内側を解析",
+        "position": [
+          0,
+          240
+        ],
+        "params": {
+          "major": 35,
+          "minor": 8
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "surface_principal_trace",
+        "name": "断面の円を一周",
+        "position": [
+          260,
+          0
+        ],
+        "params": {
+          "u": 0.96,
+          "v": 0.5,
+          "family": 0,
+          "length": 60,
+          "tolerance": 0.01
+        },
+        "inputs": {
+          "surface": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "surface_principal_trace",
+        "name": "内側の円を一周",
+        "position": [
+          260,
+          380
+        ],
+        "params": {
+          "u": 0.96,
+          "v": 0.5,
+          "family": 1,
+          "length": 180,
+          "tolerance": 0.01
+        },
+        "inputs": {
+          "surface": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "surface_curvature_directions",
+        "name": "法曲率がゼロの2方向",
+        "position": [
+          540,
+          160
+        ],
+        "params": {
+          "u": 0.96,
+          "v": 0.5,
+          "target": 0,
+          "length": 9
+        },
+        "inputs": {
+          "surface": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    50,
+    60
+  ],
+  "zoom": 0.8
+}

@@ -276,7 +276,14 @@ fn all_precise_nodes_have_stable_specs_and_evaluate_on_examples() {
         assert_eq!(serde_json::from_str::<K>(&encoded).unwrap(), kind);
         for s in kind.spec().inputs.iter().filter(|s| s.default.is_none()) {
             let from = match s.key {
-                "surface" if kind == SurfacePrincipalLines => cylinder,
+                "surface"
+                    if matches!(
+                        kind,
+                        SurfacePrincipalLines | SurfaceCurvatureDirections | SurfacePrincipalTrace
+                    ) =>
+                {
+                    cylinder
+                }
                 "surface" => plane,
                 "solid" => solid,
                 "other" => shifted,

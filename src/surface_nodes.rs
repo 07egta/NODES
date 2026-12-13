@@ -44,6 +44,8 @@ pub const KINDS: &[K] = &[
     K::SurfaceMeanCurvature,
     K::SurfacePrincipalCurvatures,
     K::SurfacePrincipalLines,
+    K::SurfaceCurvatureDirections,
+    K::SurfacePrincipalTrace,
     K::SurfaceNormalCurvature,
     K::SurfaceUvCondition,
     K::SurfaceInsertKnot,
@@ -192,6 +194,33 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "surface principal directions curvature lines 主曲率 方向",
             Curve,
             [S, U, V, n("length", "表示の半長", 5., 0.001, 1e6, 0.5)]
+        ),
+        K::SurfaceCurvatureDirections => spec!(
+            "法曲率から方向を求める",
+            "目標法曲率になる接線を0〜2本表示。0を指定すると漸近方向。全方向が解になる点では方向を特定できません。",
+            "inverse normal curvature asymptotic directions euler 法曲率 漸近方向 接線",
+            Curve,
+            [
+                S,
+                U,
+                V,
+                n("target", "目標法曲率 (1/mm)", 0., -1e9, 1e9, 0.01),
+                n("length", "表示の半長", 5., 0.001, 1e6, 0.5)
+            ]
+        ),
+        K::SurfacePrincipalTrace => spec!(
+            "主曲率線をたどる",
+            "曲面上で符号付き主曲率の小さい側か大きい側を追跡し、折れ線を返します。負の長さで逆向き。許容差は各区間での目安。等曲率点や非C2ノットでは停止します。",
+            "principal curvature trace line streamline 曲率線 主曲率 追跡 方向場",
+            Curve,
+            [
+                S,
+                U,
+                V,
+                i("family", "主曲率 (0=小 1=大)", 0., 0., 1.),
+                n("length", "追跡距離 (mm)", 30., -1e7, 1e7, 1.),
+                n("tolerance", "局所許容差 (mm)", 0.01, 1e-9, 1e3, 0.001)
+            ]
         ),
         K::SurfaceNormalCurvature => spec!(
             "法曲率",
@@ -551,14 +580,34 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             };
             Ok(values.into_iter().map(Value::Number).collect())
         }
-        K::SurfacePrincipalLines => {
+        K::SurfacePrincipalTrace => {
+            let family = match num(a, 3)? {
+                0. => 0,
+                1. => 1,
+                _ => return Err("主曲率の選択は 0 または 1 にしてください。".into()),
+            };
+            Ok(vec![Value::Curve(Arc::new(surface(a)?.trace_principal(
+                [num(a, 1)?, num(a, 2)?],
+                family,
+                num(a, 4)?,
+                num(a, 5)?,
+                stop,
+            )?))])
+        }
+        K::SurfacePrincipalLines | K::SurfaceCurvatureDirections => {
             let jet = surface(a)?.derivatives2(num(a, 1)?, num(a, 2)?, stop)?;
-            let length = num(a, 3)?;
+            let inverse = kind == K::SurfaceCurvatureDirections;
+            let length = num(a, if inverse { 4 } else { 3 })?;
             if !(0.001..=1e6).contains(&length) {
                 return Err("表示の半長は0.001〜1000000 mmにしてください。".into());
             }
             let p = jet.first.point;
-            jet.principal_directions()?
+            let directions = if inverse {
+                jet.curvature_directions(num(a, 3)?)?
+            } else {
+                jet.principal_directions()?.to_vec()
+            };
+            directions
                 .into_iter()
                 .map(|d| {
                     let lo = std::array::from_fn(|i| (-length).mul_add(d[i], p[i]));
