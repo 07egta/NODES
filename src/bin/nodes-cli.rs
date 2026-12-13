@@ -1,5 +1,8 @@
 //! Offline console entry point. Keep the Windows console subsystem default:
 //! the separate NODES GUI binary intentionally uses the Windows GUI subsystem.
+#[path = "nodes_ai_files/mod.rs"]
+mod ai_files;
+
 use nodes::compute::{self, AcceleratorFailure, Backend, ComputeError, ComputeMode, Vector};
 use nodes::compute_wgpu::WgpuVectorAccelerator;
 use nodes::diagnostics::{self, DiagnosticReport};
@@ -37,6 +40,7 @@ Usage:
   nodes-cli capability-apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli port-edit TAGGED.morph REQUEST.json OUTPUT.morph
   nodes-cli cad PROJECT.morph REQUEST.json OUTPUT.stl
+  nodes-cli files load|create|save|apply|import|export ... (host-scoped workspace)
   nodes-cli validate PROJECT.morph
   nodes-cli evaluate PROJECT.morph
   nodes-cli diagnose PROJECT.morph
@@ -529,6 +533,9 @@ fn export_stl(
 }
 
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    if command == "files" {
+        return ai_files::run(arguments);
+    }
     let expected = match command {
         "catalog" | "capabilities" | "version" | "--version" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
