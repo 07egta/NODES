@@ -1,0 +1,35 @@
+name: Toast transition fixtures
+
+on:
+  pull_request:
+    paths:
+      - 'src/app.rs'
+      - 'src/app/toast.rs'
+      - '.github/workflows/toast-fixtures.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  toast-fixtures:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pin validation to actual checked-out SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$GITHUB_SHA"
+          printf 'Verified checkout: %s\n' "$actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Run toast state-transition fixtures
+        run: cargo test --locked --bin NODES app::toast::tests -- --nocapture
