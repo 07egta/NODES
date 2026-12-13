@@ -177,8 +177,20 @@ fn improve(
             if seed.uv != start.uv {
                 continue;
             }
-            // A positive definite stationary point to rounding: converged.
-            if delta.iter().all(|x| x.abs() <= 1e-14) {
+            // A positive definite Newton step too short to reduce the
+            // rounded distance: the remaining decrease is below rounding,
+            // so pattern probes cannot resolve it either. Keep the Newton
+            // point unless it is strictly farther, then stop.
+            if delta.iter().all(|x| x.abs() <= 1e-7) {
+                let uv = [
+                    (start.uv[0] + delta[0]).clamp(0., 1.),
+                    (start.uv[1] + delta[1]).clamp(0., 1.),
+                ];
+                let sample = start.cell.sample(surface, uv)?;
+                if !better(start.sample.point, sample.point, target) {
+                    seed.uv = uv;
+                    seed.sample = sample;
+                }
                 break;
             }
         }

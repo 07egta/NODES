@@ -255,9 +255,10 @@ fn random_query(rng: &mut Rng, s: &NurbsSurface) -> (&'static str, Point3) {
     }
 }
 
-/// Seeds whose cases are reported. Returns (worst normalized excess, count of
-/// failures, cases, seconds in projection).
-fn sweep(cases: usize, seed: u64, verbose: bool) -> (f64, usize, usize, f64) {
+/// Runs `cases` random cases (or only the listed indices) and prints each
+/// failure. Returns (worst normalized excess, failures, cases, seconds in
+/// projection).
+fn sweep(cases: usize, seed: u64, only: Option<&[usize]>) -> (f64, usize, usize, f64) {
     let mut rng = Rng(seed);
     let kinds = [Kind::Wavy, Kind::Pole, Kind::TwoPoles, Kind::Seam];
     let mut worst = 0_f64;
@@ -267,6 +268,9 @@ fn sweep(cases: usize, seed: u64, verbose: bool) -> (f64, usize, usize, f64) {
         let kind = kinds[case % kinds.len()];
         let surface = random_surface(&mut rng, kind);
         let (label, q) = random_query(&mut rng, &surface);
+        if only.is_some_and(|only| !only.contains(&case)) {
+            continue;
+        }
         let wrapped = Surface::nurbs(surface.clone());
         let start = std::time::Instant::now();
         let point = wrapped.closest_point_cancellable(q, &|| false).unwrap();
@@ -289,7 +293,7 @@ fn sweep(cases: usize, seed: u64, verbose: bool) -> (f64, usize, usize, f64) {
         if bad {
             failures += 1;
         }
-        if bad && verbose {
+        if bad {
             println!(
                 "case {case} {kind:?}/{label}: got {got:.15e} want {want:.15e} excess {excess:.3e} uv_gap {uv_gap:.3e} uv {uv:?} ref_uv {ref_uv:?} q {q:?}"
             );
@@ -298,13 +302,15 @@ fn sweep(cases: usize, seed: u64, verbose: bool) -> (f64, usize, usize, f64) {
     (worst, failures, cases, seconds)
 }
 
+const SEED: u64 = 0x5EED_0025;
+
 #[test]
 fn random_rational_surfaces_match_dense_reference() {
     let cases = std::env::var("NODES_PROJ_CASES")
         .ok()
         .and_then(|x| x.parse().ok())
-        .unwrap_or(240);
-    let (worst, failures, cases, seconds) = sweep(cases, 0x5EED_0025, true);
+        .unwrap_or(500);
+    let (worst, failures, cases, seconds) = sweep(cases, SEED, None);
     println!(
         "closest-point property: cases={cases} failures={failures} worst_rel_excess={worst:.3e} projection_ms_per_query={:.3}",
         seconds * 1e3 / cases as f64
@@ -354,37 +360,12 @@ fn far_and_polar_sphere_queries_converge_to_the_radial_foot() {
 }
 
 #[test]
-fn far_query_over_one_wrapped_cell_finds_the_global_basin() {
-    // One Bezier cell whose v rows trace a closed degree-6 loop (first ==
-    // last control): seen from far away the whole cell is small against
-    // the distance, which the old leaf test took as a single basin.
-    let mut points = Vec::new();
-    for i in 0..2 {
-        for j in 0..7 {
-            let a = std::f64::consts::TAU * f64::from(j) / 6.;
-            let r = 3. + f64::from(j % 2);
-            points.push([r * a.cos(), r * a.sin(), 4. * f64::from(i)]);
-        }
-    }
-    let k = |p: usize| {
-        let mut k = vec![0.; p + 1];
-        k.extend(vec![1.; p + 1]);
-        k
-    };
-    let surface = NurbsSurface::new(2, 7, 1, 6, k(1), k(6), points, vec![1.; 14]).unwrap();
-    let wrapped = Surface::nurbs(surface.clone());
-    for query in [
-        [92.75, -170.35, 205.2],
-        [-300., 10., -40.],
-        [0.5, 250., 2.],
-        [40., 41., 3.],
-    ] {
-        let point = wrapped.closest_point_cancellable(query, &|| false).unwrap();
-        let (want, _) = reference(&surface, query);
-        let got = length(sub(point, query));
-        assert!(
-            got - want <= 1e-10 * want,
-            "{query:?}: {got:.15e} > {want:.15e}"
-        );
-    }
+fn recorded_random_cases_that_failed_before() {
+    // Indices of this generator's sweep that the previous projection got
+    // wrong: wrong basin far from wrapped or polar patches (289, 1222,
+    // 2943) and Gauss-Newton stalls short of the foot (615, 1720, 3053,
+    // 3473, and 82 on a two-pole boundary).
+    let only = [82, 289, 615, 1222, 1720, 2943, 3053, 3473];
+    let (worst, failures, ..) = sweep(3474, SEED, Some(&only));
+    assert_eq!(failures, 0, "worst relative excess {worst:e}");
 }
