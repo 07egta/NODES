@@ -2651,6 +2651,65 @@ fn signed_xy_area(points: &[[f64; 3]]) -> f64 {
         / 2.
 }
 
+/// Matches each closed loft section to the one before it: the same winding and the
+/// cyclic start point (seam) that best lines the points up, so the walls join
+/// corresponding points instead of twisting round. The score is the correlation of the
+/// centred points, which ignores a section's size and position; ties keep the given
+/// order, so already-matched sections are unchanged.
+fn align_closed_sections(
+    sections: &mut [Vec<[f64; 3]>],
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    fn centred(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+        let n = points.len().max(1) as f64;
+        let c = points.iter().fold([0.; 3], |a, p| {
+            [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]
+        });
+        points.iter().map(|p| sub(*p, c)).collect()
+    }
+    for row in 1..sections.len() {
+        let previous = centred(&sections[row - 1]);
+        let current = centred(&sections[row]);
+        let n = current.len();
+        let score = |reversed: bool, shift: usize| -> f64 {
+            (0..n)
+                .map(|j| {
+                    let k = if reversed {
+                        (n + shift - j % n) % n
+                    } else {
+                        (j + shift) % n
+                    };
+                    dot(previous[j], current[k])
+                })
+                .sum()
+        };
+        let mut best = (false, 0, score(false, 0));
+        for reversed in [false, true] {
+            for shift in 0..n {
+                cancelled(cancel)?;
+                let s = score(reversed, shift);
+                if s > best.2 + 1e-9 * best.2.abs().max(1e-300) {
+                    best = (reversed, shift, s);
+                }
+            }
+        }
+        let (reversed, shift, _) = best;
+        if reversed || shift != 0 {
+            let old = std::mem::take(&mut sections[row]);
+            sections[row] = (0..n)
+                .map(|j| {
+                    if reversed {
+                        old[(n + shift - j % n) % n]
+                    } else {
+                        old[(j + shift) % n]
+                    }
+                })
+                .collect();
+        }
+    }
+    Ok(())
+}
+
 fn loft(values: &[Value], cap: bool, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     if values.len() < 2 {
         return Err(
@@ -2675,10 +2734,14 @@ fn loft(values: &[Value], cap: bool, cancel: &dyn Fn() -> bool) -> Result<Mesh, 
         return Err("ロフトの断面は点数と開閉状態をそろえてください。".into());
     }
     checked_size(n * curves.len(), n * (curves.len() - 1) * 2 + n * 2)?;
+    let mut sections: Vec<Vec<[f64; 3]>> = curves.iter().map(|c| c.points.clone()).collect();
+    if closed {
+        align_closed_sections(&mut sections, cancel)?;
+    }
     let mut m = Mesh::default();
-    for c in &curves {
+    for section in &sections {
         cancelled(cancel)?;
-        m.vertices.extend(&c.points);
+        m.vertices.extend(section);
     }
     let edges = if closed { n } else { n - 1 };
     for row in 0..curves.len() - 1 {
@@ -2692,8 +2755,8 @@ fn loft(values: &[Value], cap: bool, cancel: &dyn Fn() -> bool) -> Result<Mesh, 
         }
     }
     if cap && closed {
-        let first = triangulate_polygon(&curves[0].points, cancel)?;
-        let last = triangulate_polygon(&curves[curves.len() - 1].points, cancel)?;
+        let first = triangulate_polygon(&sections[0], cancel)?;
+        let last = triangulate_polygon(&sections[sections.len() - 1], cancel)?;
         for [a, b, c] in first {
             m.triangles.push([c, b, a]);
         }

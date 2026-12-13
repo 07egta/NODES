@@ -268,7 +268,8 @@ fn pipe_properties(rng: &mut Rng, tally: &mut Tally) {
 fn sweep_properties(rng: &mut Rng, tally: &mut Tally) {
     let closed = rng.next() < 0.4;
     let path = random_rail(rng, closed);
-    let profile = random_profile(rng, rng.range(0.5, 4.));
+    let scale = rng.range(0.5, 4.);
+    let profile = random_profile(rng, scale);
     let seam = rng.below(profile.len());
     let mut lifted: Vec<P> = profile.iter().map(|q| [q[0], q[1], 0.]).collect();
     lifted.rotate_left(seam);
@@ -323,18 +324,15 @@ fn loft_properties(rng: &mut Rng, tally: &mut Tally) {
     let mut labels: Vec<Vec<usize>> = Vec::new();
     let mut origin = [0.; 3];
     let mut z = [0., 0., 1.];
+    let mut x = [1., 0., 0.];
     for _ in 0..count {
         let tilt = unit(axpy(
             z,
             rng.range(-0.6, 0.6),
             [rng.range(-1., 1.), rng.range(-1., 1.), 0.],
         ));
-        let x = unit(cross([0., 1., 0.], tilt));
-        let x = if x.iter().all(|v| v.is_finite()) {
-            x
-        } else {
-            [1., 0., 0.]
-        };
+        // Carry the in-plane axis without roll, so the intended matching is unambiguous.
+        x = unit(transport(x, z, tilt));
         let y = cross(tilt, x);
         let s = rng.range(0.6, 1.4);
         let mut pts: Vec<P> = profile
@@ -428,7 +426,8 @@ fn exact_properties(rng: &mut Rng, tally: &mut Tally) {
                 .map(|k| {
                     let mut pts: Vec<P> =
                         placed.iter().map(|p| axpy(*p, 6. * k as f64, t)).collect();
-                    pts.rotate_left(k * 2 % pts.len());
+                    let count = pts.len();
+                    pts.rotate_left(k * 2 % count);
                     curve(pts, true)
                 })
                 .collect();
@@ -439,7 +438,10 @@ fn exact_properties(rng: &mut Rng, tally: &mut Tally) {
         return;
     };
     match result {
-        Err(_) => tally.errors += 1,
+        Err(e) => {
+            eprintln!("exact case {which} refused: {e}");
+            tally.errors += 1;
+        }
         Ok(b) => {
             if b.is_closed() && !b.volume().is_some_and(|v| v.is_finite() && v > 0.) {
                 tally.open_or_misoriented += 1;
@@ -475,7 +477,7 @@ fn sweep_pipe_loft_randomized_properties() {
         sweep_properties(&mut rng, &mut sweep);
         loft_properties(&mut rng, &mut lofts);
     }
-    for _ in 0..12 {
+    for _ in 0..16 {
         exact_properties(&mut rng, &mut exact);
     }
     report("pipe", &pipe);
@@ -493,4 +495,64 @@ fn sweep_pipe_loft_randomized_properties() {
     // Mesh nodes accept every generated input; only the exact kernel may refuse some.
     assert_eq!(pipe.errors + sweep.errors + lofts.errors, 0);
     assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+/// Regression: a section whose seam starts one point later and runs the other way was
+/// joined index-to-index, so the walls crossed through the middle of the loft.
+#[test]
+fn loft_matches_shifted_and_reversed_seams() {
+    let square = |z: f64| -> Vec<P> { vec![[0., 0., z], [10., 0., z], [10., 6., z], [0., 6., z]] };
+    let mut top = square(20.);
+    top.rotate_left(1);
+    top.reverse();
+    let values = [square(0.), top]
+        .map(|p| Value::Curve(Arc::new(curve(p, true))))
+        .to_vec();
+    let mesh = loft(&values, true, &|| false).unwrap();
+    for j in 0..4 {
+        let (a, b) = (mesh.vertices[j], mesh.vertices[4 + j]);
+        assert!(len(sub(sub(b, a), [0., 0., 20.])) < 1e-12, "{a:?} -> {b:?}");
+    }
+    assert_eq!(closed_and_oriented(&mesh), (true, true));
+    assert!((volume(&mesh) - 1200.).abs() < 1e-9);
+}
+
+/// Regression: a pipe around a closed non-planar rail came back with its frame rotated
+/// by the rail's holonomy, all of it in the closing segment.
+#[test]
+fn closed_pipe_rail_has_no_closing_twist() {
+    let n = 24;
+    let path: Vec<P> = (0..n)
+        .map(|k| {
+            let t = TAU * k as f64 / n as f64;
+            [30. * t.cos(), 30. * t.sin(), 25. * (2. * t).sin()]
+        })
+        .collect();
+    let c = Value::Curve(Arc::new(curve(path.clone(), true)));
+    let (r, s, k) = (Value::Number(2.), Value::Number(8.), Value::Number(1.));
+    let out = crate::nodes_shape::run_item(NodeKind::Pipe, &[&c, &r, &s, &k], &|| false).unwrap();
+    let Some(Value::Mesh(mesh)) = out.first() else {
+        panic!("pipe should give a mesh");
+    };
+    let frame = |i: usize| {
+        let normal = unit(sub(mesh.vertices[i * 8], path[i]));
+        let binormal = unit(sub(mesh.vertices[i * 8 + 2], path[i]));
+        (cross(normal, binormal), normal)
+    };
+    let step = |i: usize, j: usize| {
+        let ((t0, n0), (t1, n1)) = (frame(i), frame(j));
+        let carried = transport(n0, t0, t1);
+        dot(cross(carried, n1), t1).atan2(dot(carried, n1))
+    };
+    let closing = step(n - 1, 0);
+    for i in 0..n - 1 {
+        assert!(
+            (step(i, i + 1) - closing).abs() < 1e-9,
+            "uneven twist at {i}"
+        );
+    }
+    assert!(
+        closing.abs() <= PI / n as f64 + 1e-12,
+        "closing twist {closing}"
+    );
 }
