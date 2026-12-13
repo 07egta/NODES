@@ -1,114 +1,132 @@
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::collections::VecDeque;
+use rustc_hash::FxHashMap as HashMap;
 use truck_base::{cgmath64::*, tolerance::*};
 use truck_meshalgo::prelude::PolylineCurve;
 
+/// Chains the interference segments of two meshes into polylines.
+///
+/// SolidCraft: points are one node when they are within `TOLERANCE` of each other (`near`),
+/// found through a hashing grid of cells `2 · TOLERANCE` wide by looking in the 27 cells about a
+/// point. truck took a point's cell for the node itself: two coordinates of one interference
+/// point on either side of a cell wall were two nodes (a loop came out in open pieces), and two
+/// points farther apart than `TOLERANCE` in one cell were one node with an edge to itself, which
+/// put that point twice into the chain (a zero-length segment that made the whole intersection
+/// curve fail to project) or cut the chain short. At a node where more than two segments meet
+/// (a branch point) a chain goes on along the segment closest to straight ahead, so crossing
+/// branches each stay smooth; chains start at the ends of branches, then at other nodes with an
+/// odd number of segments, so an open branch is one chain from end to end, and every segment ends
+/// up in exactly one chain.
 pub fn construct_polylines(lines: &[(Point3, Point3)]) -> Vec<PolylineCurve<Point3>> {
-    let mut graph: Graph = lines.iter().collect();
-    let mut res = Vec::new();
-    while !graph.is_empty() {
-        let (mut idx, node) = graph.get_one();
-        let mut wire: VecDeque<_> = vec![node.coord].into();
-        while let Some((idx0, pt)) = graph.get_a_next_node(idx) {
-            idx = idx0;
-            wire.push_back(pt);
-        }
-        let mut idx = PointIndex::from(wire[0]);
-        while let Some((idx0, pt)) = graph.get_a_next_node(idx) {
-            idx = idx0;
-            wire.push_front(pt);
-        }
-        res.push(PolylineCurve(wire.into()));
+    let mut graph = Graph::default();
+    for &(p0, p1) in lines {
+        graph.add_edge(p0, p1);
     }
-    res
+    graph.into_polylines()
 }
 
-#[derive(Clone, Debug, Copy, Hash, PartialEq, Eq)]
-struct PointIndex([i64; 3]);
+type Cell = [i64; 3];
 
-impl From<Point3> for PointIndex {
-    #[inline(always)]
-    fn from(pt: Point3) -> PointIndex {
-        let idx = pt.add_element_wise(TOLERANCE) / (2.0 * TOLERANCE);
-        PointIndex(idx.cast::<i64>().unwrap().into())
-    }
+fn cell(pt: Point3) -> Option<Cell> {
+    let idx = pt.add_element_wise(TOLERANCE) / (2.0 * TOLERANCE);
+    let idx = idx.map(f64::floor).cast::<i64>()?;
+    Some(idx.into())
 }
 
-struct Node {
-    coord: Point3,
-    adjacency: HashSet<PointIndex>,
-}
-
-impl Node {
-    #[inline(always)]
-    fn new(coord: Point3, adjacency: HashSet<PointIndex>) -> Node { Node { coord, adjacency } }
-
-    fn pop_one_adjacency(&mut self) -> PointIndex {
-        let idx = *self.adjacency.iter().next().unwrap();
-        self.adjacency.remove(&idx);
-        idx
-    }
-}
-
-struct Graph(HashMap<PointIndex, Node>);
-
-impl std::ops::Deref for Graph {
-    type Target = HashMap<PointIndex, Node>;
-    #[inline(always)]
-    fn deref(&self) -> &Self::Target { &self.0 }
-}
-
-impl std::ops::DerefMut for Graph {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 }
+#[derive(Default)]
+struct Graph {
+    coords: Vec<Point3>,
+    adjacency: Vec<Vec<usize>>,
+    cells: HashMap<Cell, Vec<usize>>,
 }
 
 impl Graph {
-    fn add_half_edge(&mut self, pt0: Point3, pt1: Point3) {
-        let idx0 = pt0.into();
-        let idx1 = pt1.into();
-        if let Some(node) = self.get_mut(&idx0) {
-            node.adjacency.insert(idx1);
-        } else {
-            let mut set = HashSet::default();
-            set.insert(idx1);
-            self.insert(idx0, Node::new(pt0, set));
+    /// The node within `TOLERANCE` of `pt`, made if there is none. `None` for a point too far
+    /// out (or not finite) to hash.
+    fn node(&mut self, pt: Point3) -> Option<usize> {
+        let [x, y, z] = cell(pt)?;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let found = self.cells.get(&[x + dx, y + dy, z + dz]).and_then(|nodes| {
+                        nodes.iter().copied().find(|&i| self.coords[i].near(&pt))
+                    });
+                    if found.is_some() {
+                        return found;
+                    }
+                }
+            }
+        }
+        let idx = self.coords.len();
+        self.coords.push(pt);
+        self.adjacency.push(Vec::new());
+        self.cells.entry([x, y, z]).or_default().push(idx);
+        Some(idx)
+    }
+
+    fn add_edge(&mut self, p0: Point3, p1: Point3) {
+        let (Some(i0), Some(i1)) = (self.node(p0), self.node(p1)) else {
+            return;
+        };
+        if i0 != i1 && !self.adjacency[i0].contains(&i1) {
+            self.adjacency[i0].push(i1);
+            self.adjacency[i1].push(i0);
         }
     }
 
-    fn add_edge(&mut self, line: (Point3, Point3)) {
-        if !line.0.near(&line.1) {
-            self.add_half_edge(line.0, line.1);
-            self.add_half_edge(line.1, line.0);
-        }
+    fn remove_edge(&mut self, i0: usize, i1: usize) {
+        self.adjacency[i0].retain(|&i| i != i1);
+        self.adjacency[i1].retain(|&i| i != i0);
     }
 
-    #[inline(always)]
-    fn get_one(&self) -> (PointIndex, &Node) {
-        let (idx, node) = self.iter().next().unwrap();
-        (*idx, node)
+    /// Follows unused segments from `start` until a node has none left.
+    fn walk(&mut self, start: usize) -> PolylineCurve<Point3> {
+        let mut wire = vec![self.coords[start]];
+        let (mut prev, mut current) = (None, start);
+        while !self.adjacency[current].is_empty() {
+            let here = self.coords[current];
+            let next = match prev {
+                Some(prev) if self.adjacency[current].len() > 1 => {
+                    let ahead: Vector3 = here - self.coords[prev];
+                    let straightness = |i: usize| {
+                        let step: Vector3 = self.coords[i] - here;
+                        ahead.dot(step) / (ahead.magnitude() * step.magnitude())
+                    };
+                    self.adjacency[current]
+                        .iter()
+                        .copied()
+                        .max_by(|&a, &b| straightness(a).total_cmp(&straightness(b)))
+                        .unwrap()
+                }
+                _ => self.adjacency[current][0],
+            };
+            self.remove_edge(current, next);
+            wire.push(self.coords[next]);
+            (prev, current) = (Some(current), next);
+        }
+        PolylineCurve(wire)
     }
 
-    fn get_a_next_node(&mut self, idx: PointIndex) -> Option<(PointIndex, Point3)> {
-        let node = self.get_mut(&idx)?;
-        let idx0 = node.pop_one_adjacency();
-        if node.adjacency.is_empty() {
-            self.remove(&idx);
+    fn into_polylines(mut self) -> Vec<PolylineCurve<Point3>> {
+        let mut res = Vec::new();
+        // Each chain from a node with an odd number of unused segments ends at another such
+        // node, so afterwards every node has an even number and every chain is closed.
+        // Ends of branches go first, so a chain through a branch point goes straight on there.
+        for ends_only in [true, false] {
+            for start in 0..self.coords.len() {
+                let degree = |graph: &Self| graph.adjacency[start].len();
+                while degree(&self) % 2 == 1 && (!ends_only || degree(&self) == 1) {
+                    res.push(self.walk(start));
+                }
+            }
         }
-        let node = self.get_mut(&idx0)?;
-        node.adjacency.remove(&idx);
-        let pt = node.coord;
-        if node.adjacency.is_empty() {
-            self.remove(&idx0);
+        // Closed chains start where they pass through no branch point, if they can.
+        for pass in [true, false] {
+            for start in 0..self.coords.len() {
+                let degree = |graph: &Self| graph.adjacency[start].len();
+                while degree(&self) > 0 && (!pass || degree(&self) == 2) {
+                    res.push(self.walk(start));
+                }
+            }
         }
-        Some((idx0, pt))
-    }
-}
-
-impl<'a> FromIterator<&'a (Point3, Point3)> for Graph {
-    fn from_iter<I: IntoIterator<Item = &'a (Point3, Point3)>>(iter: I) -> Graph {
-        let mut res = Graph(HashMap::default());
-        iter.into_iter().for_each(|line| res.add_edge(*line));
         res
     }
 }
