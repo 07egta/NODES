@@ -127,7 +127,10 @@ impl Key {
 fn same_baked(a: &Option<Baked>, b: &Option<Baked>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.inputs == b.inputs && same_baked_json(&a.data, &b.data),
+        (Some(a), Some(b)) => {
+            a.inputs == b.inputs
+                && (std::sync::Arc::ptr_eq(&a.data, &b.data) || same_baked_json(&a.data, &b.data))
+        }
         _ => false,
     }
 }
@@ -180,6 +183,7 @@ fn same_output(a: &Tree, b: &Tree) -> bool {
                         (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
                         (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
                         (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+                        (Value::Plane(a), Value::Plane(b)) => a == b,
                         _ => false,
                     })
             })
@@ -949,6 +953,15 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
+    if node.kind == NodeKind::InsertItems
+        && inputs
+            .first()
+            .is_some_and(|target| target.branches.is_empty())
+    {
+        // Index and payload settings cannot create a missing target path.
+        // A present empty branch still accepts an insertion at index zero.
+        return checked_tree(Tree::default(), cancel);
+    }
     let formula = if node.kind == NodeKind::Expression {
         Some(crate::expr::CompiledExpr::compile(&node.script)?)
     } else {
@@ -1083,6 +1096,8 @@ pub(crate) fn evaluate_node(
                 crate::nurbs_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nodes_shape::is_list_kind(node.kind) {
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_display::is_list_kind(node.kind) {
+                crate::gh_display::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_coordinates::is_list_kind(node.kind) {
                 crate::gh_coordinates::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_curve_surface::is_list_kind(node.kind) {
@@ -1228,6 +1243,7 @@ fn preflight_run(
     remaining_items: usize,
 ) -> Result<(), String> {
     let (weight, items) = match kind {
+        NodeKind::OrientThreePoints | NodeKind::ApplyAffineMatrix => (shape(args)?.weight(), 1),
         NodeKind::LinearArray | NodeKind::RadialArray => {
             let count = num(args, 1)? as usize;
             (shape(args)?.weight().saturating_mul(count), count)
@@ -1241,6 +1257,13 @@ fn preflight_run(
         | NodeKind::ProjectPlane
         | NodeKind::ProjectAlongPlane
         | NodeKind::BoxMapAxisAligned
+        | NodeKind::MoveByVector
+        | NodeKind::RotateInPlane
+        | NodeKind::ScaleAtPoint
+        | NodeKind::ScaleInFrame
+        | NodeKind::MirrorInPlane
+        | NodeKind::ShearInFrame
+        | NodeKind::BoxMapOriented
         | NodeKind::Twist
         | NodeKind::Wave => (shape(args)?.weight(), 1),
         NodeKind::Mirror => {
@@ -1389,6 +1412,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             crate::gh_coordinates::run_item(k, a, cancel)
         }
         k if crate::gh_params_mesh::is_kind(k) => crate::gh_params_mesh::run_item(k, a, cancel),
+        k if crate::gh_display::is_item_kind(k) => crate::gh_display::run_item(k, a, cancel),
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
         }
@@ -1686,17 +1710,21 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         Scale => {
             let factor = num(a, 1)?;
-            Ok(vec![map_affine_shape(
+            crate::gh_affine::validate_legacy_scale([factor; 3])?;
+            Ok(vec![crate::gh_affine::map_oriented(
                 shape(a)?,
                 |p| [p[0] * factor, p[1] * factor, p[2] * factor],
+                factor < 0.,
                 cancel,
             )?])
         }
         ScaleXyz => {
             let f = [num(a, 1)?, num(a, 2)?, num(a, 3)?];
-            Ok(vec![map_affine_shape(
+            crate::gh_affine::validate_legacy_scale(f)?;
+            Ok(vec![crate::gh_affine::map_oriented(
                 shape(a)?,
                 |p| [p[0] * f[0], p[1] * f[1], p[2] * f[2]],
+                crate::gh_affine::reverses(f),
                 cancel,
             )?])
         }
@@ -1813,7 +1841,13 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfaceInsertKnot
         | SurfaceTranspose
         | SurfaceDomain
-        | SurfaceDomainV => crate::surface_nodes::run(kind, a, cancel),
+        | SurfaceDomainV
+        | SurfaceFrameAt
+        | SurfaceClosestDistance
+        | SurfaceDomainBounds
+        | SurfacePrincipalDirection
+        | SurfaceReverseUv
+        | SurfaceReparameterize => crate::surface_nodes::run(kind, a, cancel),
         MeshArea
         | MeshVolume
         | MeshCenter
@@ -1831,6 +1865,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshUnweld
         | MeshUnify
         | MeshSmooth
+        | MeshTolerance
         | MeshSubdivide
         | MeshCatmullClark
         | MeshOnBed
@@ -1848,7 +1883,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshExactContactPairs
         | MeshBoundaryLoops
         | MeshIslands
-        | MeshTopologyStats => crate::mesh_fabrication::run_item(kind, a, cancel),
+        | MeshTopologyStats
+        | MeshMinThickness => crate::mesh_fabrication::run_item(kind, a, cancel),
+        PrintPreflight | PrintRiskFaces => crate::print_preflight::run(kind, a, cancel),
         MeshVertexNeighbours | MeshVertexFacets | MeshEdgeFacets | MeshFacetNeighbours => {
             crate::mesh_topology_queries::run(kind, a, cancel)
         }
@@ -1983,7 +2020,9 @@ fn map_shape_impl(
             "精密曲面・B-rep・ケージは専用ノードで変換するか、明示的にメッシュ化してください。"
                 .into(),
         ),
-        Value::Gcode(_) => Err("点・曲線・メッシュのいずれかを接続してください。".into()),
+        Value::Gcode(_) | Value::Plane(_) => {
+            Err("点・曲線・メッシュのいずれかを接続してください。".into())
+        }
     }
 }
 pub(crate) fn map_affine_shape(
@@ -3170,7 +3209,7 @@ mod tests {
         let base_bytes = cache_key_bytes(node, &extra);
         node.baked = Some(Baked {
             inputs: BTreeMap::new(),
-            data: serde_json::json!({"branches": [], "padding": "x".repeat(8192)}),
+            data: serde_json::json!({"branches": [], "padding": "x".repeat(8192)}).into(),
         });
         let bytes = cache_key_bytes(node, &extra);
         assert!(bytes >= base_bytes + 8192);

@@ -114,5 +114,12 @@ fn existing_exact_plane_and_degenerate_path_contract_remains() {
         hits(&[[-1., 0., 0.], [0., 1., 0.]], 0, 0.).unwrap(),
         [[0., 1., 0.]]
     );
-    assert!(hits(&[[-1e-10, 0., 0.], [1e-10, 0., 0.]], 0, 0.).is_err());
+    // A tiny but nonzero transverse path is a real crossing: the micro-path
+    // contract (tests/curve_plane_micro_path.rs) keeps it instead of
+    // rejecting it as zero-length. Only an all-equal path is degenerate.
+    assert_eq!(
+        hits(&[[-1e-10, 0., 0.], [1e-10, 0., 0.]], 0, 0.).unwrap(),
+        [[0., 0., 0.]]
+    );
+    assert!(hits(&[[1., 2., 3.], [1., 2., 3.]], 0, 0.).is_err());
 }

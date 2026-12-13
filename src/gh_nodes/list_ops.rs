@@ -280,11 +280,13 @@ pub(crate) fn sub_list(
             cancel,
         )
     } else {
-        let start = usize::try_from(start.max(0))
-            .unwrap_or(usize::MAX)
-            .min(list.len());
-        let end = start.saturating_add(count).min(list.len());
-        copy_items(list[start..end].iter(), end - start, cancel)
+        // Intersect the half-open window [start, start + count) with the list,
+        // so a negative start consumes part of the requested count.
+        let len = list.len() as i128;
+        let lo = i128::from(start).clamp(0, len);
+        let hi = (i128::from(start) + count as i128).clamp(lo, len);
+        let (lo, hi) = (lo as usize, hi as usize);
+        copy_items(list[lo..hi].iter(), hi - lo, cancel)
     }
 }
 
