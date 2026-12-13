@@ -1285,7 +1285,7 @@ mod tests {
         assert_eq!(window.safety_notes.len(), 1);
         assert_eq!(window.safety_revision, Some(1));
         let fixed = Evaluation {
-            outputs: BTreeMap::from([(id, Ok(Tree::default()))]),
+            outputs: BTreeMap::from([(id, Ok(Tree::default()))]).into(),
             ..Default::default()
         };
         let fixed_report = diagnose(&graph, &fixed);

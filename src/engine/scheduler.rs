@@ -21,7 +21,7 @@ thread_local! {
 /// Only bypass parallel dispatch for provably small arithmetic work. Unknown
 /// node kinds, fixed values and non-scalar inputs remain eligible; do not walk
 /// large trees or estimate the cost of geometry in the scheduling hot path.
-fn cheap_scalar(node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>) -> bool {
+fn cheap_scalar(node: &Node, outputs: &crate::engine::Outputs) -> bool {
     if node.baked.is_some()
         || !matches!(
             node.kind,
@@ -50,7 +50,7 @@ fn cheap_scalar(node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>) -
 pub(super) fn should_parallelize<'a>(
     threads: usize,
     nodes: impl Iterator<Item = &'a Node>,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
 ) -> bool {
     // A single expensive miss plus a handful of scalar operations does not
     // justify dispatch. Two expensive misses can benefit even in a tiny graph.

@@ -306,7 +306,7 @@ impl CacheKeys {
 pub fn evaluate_any(
     graph: &Graph,
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
     match node.kind {
@@ -383,7 +383,7 @@ impl RunMode<'_> {
 fn eval_cluster_node(
     defs: &[ClusterDef],
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
     mode: RunMode<'_>,
     stack: &mut Vec<u64>,
     budget: &Cell<usize>,
@@ -411,7 +411,7 @@ fn eval_cluster_node(
 fn resolve_slots(
     def: &ClusterDef,
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
 ) -> Result<Vec<Tree>, String> {
     let mut slots = Vec::with_capacity(def.inputs.len());
     for (k, port) in def.inputs.iter().enumerate() {
@@ -454,7 +454,7 @@ fn run_def(
         .ok_or_else(|| "まとめノードの出力ノードが見つかりません。".to_owned())?
 }
 
-type LocalResults = BTreeMap<NodeId, Result<Tree, String>>;
+type LocalResults = crate::engine::Outputs;
 
 fn run_def_all(
     defs: &[ClusterDef],
@@ -467,7 +467,7 @@ fn run_def_all(
 ) -> Result<LocalResults, String> {
     let order = def.graph.topological_nodes()?;
     // Exposed inputs are fed through "virtual" source ids so lists/trees keep working.
-    let mut local: BTreeMap<NodeId, Result<Tree, String>> = BTreeMap::new();
+    let mut local = LocalResults::new();
     for (k, tree) in slots.into_iter().enumerate() {
         local.insert(VIRTUAL_BASE + k as u64, Ok(tree));
     }
