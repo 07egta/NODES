@@ -547,7 +547,9 @@ fn mutate(s: &[u8], v: &View, kind: Kind, r: &mut Rng) -> Vec<u8> {
             if item.is_empty() {
                 return s.to_vec();
             }
-            let n = [10usize, 1000, 20_000][r.below(3)];
+            // Bounded so a long item (say, one already nested 100 000 deep) is not copied into
+            // gigabytes of text by the harness itself.
+            let n = [10usize, 1000, 20_000][r.below(3)].min((4 << 20) / (item.len() + 1)).max(2);
             let mut add = Vec::with_capacity((item.len() + 1) * n);
             for _ in 0..n {
                 add.push(b',');

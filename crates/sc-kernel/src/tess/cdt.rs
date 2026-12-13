@@ -55,6 +55,38 @@ pub(crate) struct Fill<'a> {
     pub lenient: bool,
 }
 
+/// Boundaries with more nodes than this are inserted in a biased randomized order. Inserting
+/// nodes one after another along the loop is quadratic when the loop is a long, nearly
+/// straight sliver (each insertion flips edges back along the whole chain): a 27 m sliver of a
+/// face with 20 000 nodes took 7 s per triangulation. Smaller boundaries keep loop order, so
+/// their triangles are exactly what they were.
+const SPREAD_BOUNDARY: usize = 1024;
+
+/// The order to insert `n` boundary nodes in. Up to [`SPREAD_BOUNDARY`] nodes: loop order.
+/// Beyond it: a biased randomized insertion order (Amenta, Choi & Rote 2003) — each node gets a
+/// round from a fixed pseudo-random sequence (round k holds about half the nodes of round
+/// k + 1), rounds go from the sparsest, and nodes keep loop order within a round so each
+/// insertion starts its search beside the previous one. Randomized insertion bounds the
+/// expected edge flips to O(n) whatever the shape; deterministic, so a face always meshes the
+/// same way.
+fn insertion_order(n: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..n).collect();
+    if n > SPREAD_BOUNDARY {
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        let round: Vec<u32> = (0..n)
+            .map(|_| {
+                // xorshift64
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.trailing_zeros()
+            })
+            .collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(round[i]));
+    }
+    order
+}
+
 /// Triangulate the region bounded by `loops` (ranges of `boundary`, each closed). Boundary
 /// vertices keep their indices; added points follow. Triangles are counter-clockwise in
 /// (u, v). `None` when a loop cannot be kept as constraints (it crosses itself or another).
@@ -71,13 +103,12 @@ pub(crate) fn triangulate(boundary: &[[f64; 2]], loops: &[std::ops::Range<usize>
     let to = |p: &[f64; 2]| spade::mitigate_underflow(Point2::new(p[0] * scale[0], p[1] * scale[1]));
     let from = |p: Point2<f64>| [p.x / scale[0], p.y / scale[1]];
     let mut cdt = Cdt::new();
-    let mut index: HashMap<FixedVertexHandle, u32> = HashMap::new();
-    let mut handles: Vec<FixedVertexHandle> = Vec::with_capacity(boundary.len());
-    for (i, p) in boundary.iter().enumerate() {
-        let h = cdt.insert(to(p)).ok()?;
-        index.entry(h).or_insert(u32::try_from(i).ok()?);
-        handles.push(h);
+    // Each insertion starts its search at the vertex inserted before it.
+    let mut handles: Vec<Option<FixedVertexHandle>> = vec![None; boundary.len()];
+    for i in insertion_order(boundary.len()) {
+        *handles.get_mut(i)? = Some(cdt.insert(to(boundary.get(i)?)).ok()?);
     }
+    let handles: Vec<FixedVertexHandle> = handles.into_iter().collect::<Option<_>>()?;
     for r in loops {
         let n = r.len();
         for k in 0..n {
@@ -93,6 +124,10 @@ pub(crate) fn triangulate(boundary: &[[f64; 2]], loops: &[std::ops::Range<usize>
             }
             cdt.add_constraint(a, b);
         }
+    }
+    let mut index: HashMap<FixedVertexHandle, u32> = HashMap::new();
+    for (i, h) in handles.iter().enumerate() {
+        index.entry(*h).or_insert(u32::try_from(i).ok()?);
     }
     for s in fill.seeds {
         if s.iter().all(|x| x.is_finite()) {
@@ -790,6 +825,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_long_sliver_boundary_triangulates_in_near_linear_time() {
+        // A 27 m long, 10 mm wide face outline with 40 000 nodes (as a malformed B-spline
+        // edge produced): inserted in loop order this was quadratic, about half a minute.
+        let n = 20_000;
+        let out = (0..n).map(|i| i as f64 / n as f64).map(|t| [10.0 + 27_000.0 * t, 6.0 * t.powf(1.5)]);
+        let back = (0..n).map(|i| 1.0 - i as f64 / n as f64).map(|t| [10.0 + 27_000.0 * t, 10.0 - 2.0 * (1.0 - t).powi(2)]);
+        let b: Vec<[f64; 2]> = out.chain(back).collect();
+        let whole = std::slice::from_ref(&(0..b.len()));
+        let started = std::time::Instant::now();
+        let Some((extra, tris)) = triangulate(&b, whole, Fill { seeds: &[], refine: None, shape: false, lenient: false }) else { panic!("meshes") };
+        let took = started.elapsed();
+        // A simple polygon of m nodes and no inner points: m - 2 triangles, every side kept.
+        assert!(extra.is_empty());
+        assert_eq!(tris.len(), b.len() - 2);
+        let sides: std::collections::HashSet<(u32, u32)> = tris.iter().flat_map(|t| (0..3).map(move |k| (t[k], t[(k + 1) % 3]))).collect();
+        let m = b.len() as u32;
+        assert!((0..m).all(|i| sides.contains(&(i, (i + 1) % m))), "a boundary side is missing or reversed");
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     #[test]
