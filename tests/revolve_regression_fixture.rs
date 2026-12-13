@@ -5,7 +5,7 @@ use nodes::kernel_bridge::{self as kb, BrepValue};
 use nodes::model::{Curve, NodeKind, Value};
 use nodes::nurbs_nodes;
 use solidcraft_geom::Vec3;
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 const OUTER: f64 = 5.0;
@@ -52,6 +52,8 @@ fn check_body(body: &BrepValue, origin: Vec3, radial: Vec3, axis: Vec3, inner: f
         "sector volume",
     );
 
+    let faces = body.body().faces(0.01).expect("native face measurements");
+
     // Measure in an axis-aligned local frame, including when the world axis
     // is tilted and translated. No world AABB or control hull approximation.
     let azimuth = axis.cross(radial);
@@ -72,8 +74,32 @@ fn check_body(body: &BrepValue, origin: Vec3, radial: Vec3, axis: Vec3, inner: f
     }
     near(lo[2], 0.0, DIM_TOL, "axial start");
     near(hi[2], HEIGHT, DIM_TOL, "axial end");
-    near(lo[3], inner, DIM_TOL, "inner radius");
     near(hi[3], OUTER, DIM_TOL, "outer radius");
+    if angle == TAU {
+        // A full turn's end caps are disks/annuli, and a disk cap may be
+        // triangulated from its rim only: then no preview vertex sits on the
+        // axis even though the solid reaches it. Measure the analytic cap area
+        // instead; it also separates inner = 0 (area 2*pi*OUTER^2) from an
+        // inner wall at OUTER (zero area).
+        let end_area: f64 = faces
+            .iter()
+            .filter(|f| {
+                f.plane_normal
+                    .is_some_and(|n| n.dot(axis).abs() > 1.0 - 1e-6)
+            })
+            .map(|f| f.area)
+            .sum();
+        near(
+            end_area,
+            2.0 * PI * (OUTER * OUTER - inner * inner),
+            0.01 * 2.0 * PI * OUTER * OUTER,
+            "full-turn end-cap area",
+        );
+    } else {
+        // Partial turns have radial closure faces, so their vertices reach the
+        // inner radius and the vertex bound is a valid direct check.
+        near(lo[3], inner, DIM_TOL, "inner radius");
+    }
 
     if angle == TAU {
         near(lo[0], -OUTER, DIM_TOL, "full radial min");
@@ -97,7 +123,6 @@ fn check_body(body: &BrepValue, origin: Vec3, radial: Vec3, axis: Vec3, inner: f
     // A partial sweep must have two radial closure faces; a full sweep
     // must have none. Sum their area rather than assume a face-count
     // invariant across native patch splitting/healing.
-    let faces = body.body().faces(0.01).expect("native face measurements");
     let cap_area: f64 = faces
         .iter()
         .filter(|f| f.plane_normal.is_some_and(|n| n.dot(axis).abs() < 1e-6))
