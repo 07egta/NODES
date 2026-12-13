@@ -4874,12 +4874,6 @@ impl NodesApp {
             .and_then(|id| ui_polish::wire_output_type(&self.project.graph, id));
         let wire_name: Option<String> = wire_source.map(|n| n.name.clone());
         let composing = ime_input::search_guard(ctx, &mut self.palette_ime);
-        let down = !composing
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
-        let up = !composing
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
-        let enter =
-            !composing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let escape = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         // Keep plain left/right available for moving the search caret.
@@ -4900,6 +4894,15 @@ impl NodesApp {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 let id = ui.make_persistent_id("node_palette_query");
+                // Only the editor owns the virtual cursor. Tab hands Enter to
+                // the focused result or title-bar close button, not row zero.
+                let editing = !composing && ui.memory(|m| m.has_focus(id));
+                let take = |key| {
+                    editing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+                };
+                let down = take(egui::Key::ArrowDown);
+                let up = take(egui::Key::ArrowUp);
+                let enter = take(egui::Key::Enter);
                 let (r, committed) = ime_input::singleline(
                     ui, id, &self.palette_query,
                     |ui, text, id| {
@@ -4921,6 +4924,31 @@ impl NodesApp {
                     self.palette_cursor = 0;
                     self.palette_wire_port = 0;
                 }
+                let query_active = r.has_focus();
+                // search_guard strips held Enter. A focused button can also
+                // receive repeated Space; leave spaces in text edits alone.
+                let repeat_space = ui.input(|i| i.events.iter().any(|event| matches!(event,
+                    egui::Event::Key { key: egui::Key::Space, pressed: true, repeat: true, .. }
+                )));
+                let activate = |ui: &egui::Ui, row: &egui::Response, selected: bool| {
+                    if selected && (first || up || down || query_changed) {
+                        row.scroll_to_me(None);
+                    }
+                    let requested = !query_changed && !composing
+                        && (row.clicked() || (selected && enter));
+                    if requested && row.clicked_by(egui::PointerButton::Primary) {
+                        return true;
+                    }
+                    // A wheel gesture can leave either kind of keyboard cursor
+                    // offscreen. Reveal it first, then require a fresh press.
+                    if (requested || row.gained_focus())
+                        && !ui.clip_rect().contains_rect(row.rect)
+                    {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                        return false;
+                    }
+                    requested && !repeat_space
+                };
                 if let Some(name) = &wire_name {
                     ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
                 }
@@ -4935,17 +4963,15 @@ impl NodesApp {
                         self.palette_cursor = self.palette_cursor.saturating_sub(1);
                     }
                     self.palette_cursor = self.palette_cursor.min(last);
-                    if enter && !query_changed {
-                        command = commands.get(self.palette_cursor).copied();
-                    }
                     ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
-                    egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                    egui::ScrollArea::vertical().animated(false).max_height(max_height).show(ui, |ui| {
                         for (index, item) in commands.iter().enumerate() {
-                            let response = ui.selectable_label(index == self.palette_cursor, item.label());
-                            if index == self.palette_cursor && (first || up || down || query_changed) {
-                                response.scroll_to_me(None);
+                            let selected = query_active && index == self.palette_cursor;
+                            let response = ui.selectable_label(selected, item.label());
+                            if response.has_focus() {
+                                self.palette_cursor = index;
                             }
-                            if response.clicked() {
+                            if activate(ui, &response, selected) {
                                 command = Some(*item);
                             }
                         }
@@ -4992,18 +5018,18 @@ impl NodesApp {
                         )));
                     }
                 }
-                if enter && !query_changed { add = matches.get(self.palette_cursor).copied(); }
                 ui.label(theme::small(format!("{} 件 · ↑↓ / Enter", matches.len())));
                 let cursor = self.palette_cursor;
-                egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                egui::ScrollArea::vertical().animated(false).max_height(max_height).show(ui, |ui| {
                     for (index, kind) in matches.iter().enumerate() {
+                        let selected = query_active && index == cursor;
                         let spec = kind.spec();
                         let favorite = self.favorites.contains(kind);
                         let response = ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
                             node_icons::paint(ui.painter(), r, *kind, spec.category, theme::category_color(spec.category));
                             let star = if favorite { "★ " } else { "" };
-                            let row = ui.selectable_label(index == cursor, format!("{star}{}", spec.label))
+                            let row = ui.selectable_label(selected, format!("{star}{}", spec.label))
                                 .on_hover_text(spec.description);
                             theme::pill(ui, spec.category, theme::category_color(spec.category));
                             ui.label(theme::small(ui_polish::signature(*kind)));
@@ -5016,12 +5042,13 @@ impl NodesApp {
                                 ui.close();
                             }
                         });
-                        if index == cursor && (first || up || down || query_changed) { response.scroll_to_me(None); }
-                        if response.clicked() {
-                            if self.palette_cursor != index {
-                                self.palette_wire_port = 0;
-                            }
+                        let choose = activate(ui, &response, selected);
+                        if (choose || response.has_focus()) && self.palette_cursor != index {
+                            self.palette_wire_port = 0;
                             self.palette_cursor = index;
+                            ui.ctx().request_repaint();
+                        }
+                        if choose {
                             add = Some(*kind);
                         }
                     }

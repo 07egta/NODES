@@ -146,3 +146,57 @@ fn wire_palette_escape_cancels_without_touching_graph() {
     assert!(!edited);
     assert!(!app.history.can_undo());
 }
+
+#[test]
+fn palette_tab_honors_focused_wire_result_and_close_buttons() {
+    use egui::Key::{Enter, Tab};
+
+    // One match: Tab to its label and then ×. With many results, the
+    // scroll area itself is an extra Tab stop before the result labels.
+    for (query, tabs, wire, choose) in [
+        ("足し算", 2, true, false),
+        ("円", 3, true, true),
+        ("> キー", 2, false, false),
+    ] {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-tab-palette.png")));
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        app.project = Project::new("palette focus", graph);
+        app.recent = Recent::default();
+        let before = app.project.graph.clone();
+        app.open_palette([200., 100.], wire.then_some(source));
+        app.palette_query = query.into();
+        for _ in 0..3 {
+            palette_frame(&ctx, &mut app, vec![]);
+        }
+        for _ in 0..tabs {
+            palette_frame(&ctx, &mut app, vec![press(Tab), release(Tab)]);
+            palette_frame(&ctx, &mut app, vec![]);
+        }
+        palette_frame(&ctx, &mut app, vec![press(Enter), release(Enter)]);
+        assert!(!app.palette_open && app.wire_source.is_none(), "{query}");
+        assert!(
+            !app.shortcuts_open,
+            "closing > キー must not run the command"
+        );
+        if choose {
+            assert_eq!(app.project.graph.nodes.len(), 2);
+            let node = app
+                .project
+                .graph
+                .nodes
+                .iter()
+                .find(|n| n.id != source)
+                .unwrap();
+            assert_eq!(node.kind, NodeKind::Cylinder, "focused 円柱, not 円");
+            assert!(node.inputs.values().any(|id| *id == source));
+        } else {
+            assert_eq!(
+                app.project.graph, before,
+                "closing {query} must not connect"
+            );
+        }
+    }
+}

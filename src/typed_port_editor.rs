@@ -83,6 +83,35 @@ fn reveal_port_focus(ui: &egui::Ui, response: &egui::Response) {
     }
 }
 
+// A wheel gesture can hide the focused input again. A keyboard action
+// must reveal the exact row before either replacing or removing its wire.
+fn input_action(ui: &egui::Ui, response: &egui::Response) -> bool {
+    reveal_port_focus(ui, response);
+    if !response.clicked() {
+        return false;
+    }
+    if response.clicked_by(egui::PointerButton::Primary) {
+        return true;
+    }
+    if !ui.clip_rect().contains_rect(response.rect) {
+        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+        return false;
+    }
+    !ui.input(|i| {
+        i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space,
+                    pressed: true,
+                    repeat: true,
+                    ..
+                }
+            )
+        })
+    })
+}
+
 fn source_caption(source_kinds: &HashMap<NodeId, NodeKind>, endpoint: PortRef) -> String {
     // Port IDs are scoped to a kind; Dispatch A (port 1) is not Point X.
     if let Some(&kind) = source_kinds.get(&endpoint.node)
@@ -989,18 +1018,8 @@ impl eframe::App for Editor {
                             let input = ui.push_id(("target", id, key), |ui| {
                                 ui.add_enabled(selection.is_some(), egui::Button::new(action))
                             }).inner;
-                            reveal_port_focus(ui, &input);
-                            if input.clicked() {
-                                // A wheel gesture can hide the focused target again.
-                                // Keyboard activation must reveal it before rewiring.
-                                let pointer = input.clicked_by(egui::PointerButton::Primary);
-                                if !pointer && !ui.clip_rect().contains_rect(input.rect) {
-                                    input.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
-                                } else if pointer || !ui.input(|i| i.events.iter().any(|event| matches!(event,
-                                    egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat: true, .. }
-                                ))) {
-                                    self.target(id, key, name, replacing);
-                                }
+                            if input_action(ui, &input) {
+                                self.target(id, key, name, replacing);
                             }
                             if move_to_match && first_input.is_none() && input.enabled() {
                                 first_input = Some(input);
@@ -1011,7 +1030,7 @@ impl eframe::App for Editor {
                                 let remove = ui.push_id(("disconnect", id, key), |ui|
                                     ui.add_enabled(self.pending.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線を外す")))
                                 ).inner;
-                                if remove.clicked() {
+                                if input_action(ui, &remove) {
                                     self.disconnect(id, key, name, source);
                                 }
                             }

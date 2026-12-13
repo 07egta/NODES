@@ -130,6 +130,40 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.5, 0.25], [0.5, 0.05]]),
         ],
     ),
+    // A parameter chart, not world axes. Mark the endpoints of
+    // the primary interval: U below the chart or V to its left.
+    (
+        NodeKind::SurfaceDomain,
+        &[
+            Part::Line(&[
+                [0.10, 0.06],
+                [0.90, 0.06],
+                [0.90, 0.56],
+                [0.10, 0.56],
+                [0.10, 0.06],
+            ]),
+            Part::Line(&[[0.5, 0.06], [0.5, 0.56]]),
+            Part::Line(&[[0.10, 0.90], [0.90, 0.90]]),
+            Part::Dot([0.10, 0.90]),
+            Part::Dot([0.90, 0.90]),
+        ],
+    ),
+    (
+        NodeKind::SurfaceDomainV,
+        &[
+            Part::Line(&[
+                [0.94, 0.10],
+                [0.94, 0.90],
+                [0.44, 0.90],
+                [0.44, 0.10],
+                [0.94, 0.10],
+            ]),
+            Part::Line(&[[0.94, 0.5], [0.44, 0.5]]),
+            Part::Line(&[[0.10, 0.10], [0.10, 0.90]]),
+            Part::Dot([0.10, 0.10]),
+            Part::Dot([0.10, 0.90]),
+        ],
+    ),
     (
         NodeKind::SurfaceUvCondition,
         &[
@@ -4234,6 +4268,7 @@ mod tests {
 
     #[test]
     fn shelf_lines_and_dots_match_their_svg() {
+        let domains = include_str!("../assets/ui/surface-domains.svg");
         let trees = include_str!("../assets/ui/tree-combine.svg");
         let sections = include_str!("../assets/ui/shell-cap.svg");
         let intersections = include_str!("../assets/ui/curve-intersections.svg");
@@ -4242,6 +4277,8 @@ mod tests {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
         for (sheet, kind, counts) in [
+            (domains, NodeKind::SurfaceDomain, (3, 2)),
+            (domains, NodeKind::SurfaceDomainV, (3, 2)),
             (trees, NodeKind::MergeTree, (2, 2)),
             (trees, NodeKind::EntwineTree, (2, 2)),
             (sections, NodeKind::ExactShell, (1, 0)),

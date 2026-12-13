@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" role="img" aria-labelledby="title">
+  <title id="title">NODES 曲面のU区間とV区間</title>
+  <g id="u-domain" transform="translate(0 0)">
+    <title>曲面のU区間</title>
+    <polyline points="4.55000,3.70500 21.45000,3.70500 21.45000,14.26750 4.55000,14.26750 4.55000,3.70500"/>
+    <polyline points="13.00000,3.70500 13.00000,14.26750"/>
+    <polyline points="4.55000,21.45000 21.45000,21.45000"/>
+    <circle cx="4.55000" cy="21.45000" r="1.58438" fill="currentColor" stroke="none"/>
+    <circle cx="21.45000" cy="21.45000" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+  <g id="v-domain" transform="translate(30 0)">
+    <title>曲面のV区間</title>
+    <polyline points="22.29500,4.55000 22.29500,21.45000 11.73250,21.45000 11.73250,4.55000 22.29500,4.55000"/>
+    <polyline points="22.29500,13.00000 11.73250,13.00000"/>
+    <polyline points="4.55000,4.55000 4.55000,21.45000"/>
+    <circle cx="4.55000" cy="4.55000" r="1.58438" fill="currentColor" stroke="none"/>
+    <circle cx="4.55000" cy="21.45000" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+</svg>

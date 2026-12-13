@@ -784,3 +784,75 @@ fn filtered_dispatch_shows_read_only_outputs_without_stealing_the_pending_wire()
     assert_eq!(h.editor.session.encoded(), doc.encode().unwrap());
     assert!(!h.editor.session.can_undo());
 }
+
+#[test]
+fn hidden_disconnect_reveals_the_input_before_a_fresh_key_can_remove_it() {
+    use egui::{Event, Key, Modifiers};
+    let mut graph = Graph::default();
+    let source = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+    let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+    for _ in 0..12 {
+        graph.add(NodeKind::Add, [0.; 2]).unwrap();
+    }
+    let mut doc = PortProject::from_legacy(Project::new("入力の配線", graph)).unwrap();
+    let a = PortRef {
+        node: source,
+        port: nodes::multi_port::DISPATCH_A_PORT,
+    };
+    let b = PortRef {
+        node: source,
+        port: nodes::multi_port::DISPATCH_B_PORT,
+    };
+    doc.connect(a, target, "a").unwrap();
+    doc.connect(b, target, "b").unwrap();
+    let before = doc.encode().unwrap();
+    let mut h = Harness::new(&doc, 360.);
+    h.height = 600.;
+    h.ppp = 2.;
+    let key = |key, pressed, repeat| Event::Key {
+        key,
+        pressed,
+        repeat,
+        physical_key: None,
+        modifiers: Modifiers::NONE,
+    };
+    let _ = h.draw(vec![]);
+    // Filter, filename, scroll area, then remove the A wire.
+    for _ in 0..4 {
+        let _ = h.draw(vec![key(Key::Tab, true, false)]);
+        let _ = h.draw(vec![key(Key::Tab, false, false)]);
+    }
+    let label = format!("#{target} 入力 A の配線を外す");
+    let at = visible(&h.draw(vec![]), &label);
+    let focused = h.ctx.memory(|m| m.focused()).unwrap();
+    let button = h.ctx.read_response(focused).unwrap();
+    assert!(button.rect.center().distance(at) < 3.);
+    let _ = h.draw(vec![
+        Event::PointerMoved(egui::pos2(180., 580.)),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -1400.),
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    for _ in 0..20 {
+        let _ = h.draw(vec![]);
+    }
+    assert!(!whole_label(&h.draw(vec![]), &label));
+    let _ = h.draw(vec![key(Key::Enter, true, false)]);
+    assert_eq!(h.editor.input_source(target, "a"), Some(a));
+    for _ in 0..4 {
+        let _ = h.draw(vec![]);
+    }
+    assert!(whole_label(&h.draw(vec![]), &label));
+    let _ = h.draw(vec![key(Key::Enter, true, true)]);
+    let _ = h.draw(vec![key(Key::Enter, false, false)]);
+    assert_eq!(h.editor.session.encoded(), before);
+    assert!(!h.editor.session.can_undo());
+    let _ = h.draw(vec![key(Key::Enter, true, false)]);
+    let _ = h.draw(vec![key(Key::Enter, false, false)]);
+    assert_eq!(h.editor.input_source(target, "a"), None);
+    assert_eq!(h.editor.input_source(target, "b"), Some(b));
+    h.click("元に戻す", egui::PointerButton::Primary);
+    assert_eq!(h.editor.session.encoded(), before);
+}
