@@ -20,6 +20,8 @@ rapier3d-f64 = { version = "=0.36.1", features = ["enhanced-determinism"] }
 # Reuse the already locked work-stealing runtime for bounded graph batches.
 rayon = "=1.12.0"
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11"] }
+# Reuse egui's existing locked version for whole-grapheme path labels.
+unicode-segmentation = "=1.13.3"
 serde = { version = "1", features = ["derive", "rc"] }
 # Already locked through cadmpeg; verify offline package bytes.
 sha2 = "=0.11.2"

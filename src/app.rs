@@ -2432,7 +2432,7 @@ impl NodesApp {
                             }
                             ui.menu_button("最近開いた作品", |ui| {
                                 use crate::recent_projects_ui::Action;
-                                if let Some(action) = self.recent_projects.menu(ui) {
+                                if let Some(action) = self.recent_projects.menu(ui, self.keyboard_bindings.ime_blocked) {
                                     let result = match action {
                                         Action::Open(path) => {
                                             self.request(PendingAction::Open(path), ctx);
@@ -4117,6 +4117,9 @@ impl NodesApp {
                             );
                         });
                         ui.horizontal_wrapped(|ui| {
+                            // Keep the focusable toggle and both direct choices in one tab order.
+                            ui.spacing_mut().button_padding.x = 4.0;
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                             if ui
                                 .small_button("表示切替")
                                 .on_hover_text("シェーディングと従来のワイヤー表示を切り替えます")
@@ -4124,24 +4127,17 @@ impl NodesApp {
                             {
                                 self.viewport.wireframe = !self.viewport.wireframe;
                             }
-                            let current = if self.viewport.wireframe {
-                                "現在: ワイヤー（面＋辺）"
-                            } else {
-                                "現在: シェーディング"
-                            };
-                            ui.label(theme::small(current))
-                                .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
-                        });
-                        ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut self.viewport.wireframe, false, "シェード")
                                 .on_hover_text("面をシェーディング表示します");
                             ui.selectable_value(&mut self.viewport.wireframe, true, "ワイヤー")
                                 .on_hover_text("従来の半透明面とメッシュの辺を表示します");
-                            ui.label(theme::small(if self.viewport.wireframe {
+                            let current = if self.viewport.wireframe {
                                 "現在：ワイヤー"
                             } else {
                                 "現在：シェード"
-                            }));
+                            };
+                            ui.add(egui::Label::new(theme::small(current)).extend())
+                                .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
                         });
                         status_slot
                     })

@@ -4,6 +4,7 @@ use crate::ui_polish::{self, SettingsSnapshot};
 use eframe::egui::{self, RichText};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use unicode_segmentation::UnicodeSegmentation;
 
 const KEY: &str = "recent_projects_v1";
 const LIMIT: usize = 12;
@@ -75,6 +76,72 @@ fn folder_hint(path: &Path, paths: &[PathBuf]) -> Option<PathBuf> {
         .max()?;
     let skip = parent.components().count().saturating_sub(shared + 1);
     Some(parent.components().skip(skip).collect())
+}
+
+// Keep filenames on one line and make direction controls visible. Quote a
+// literal token opener too, so a name containing "[U+200E]" remains distinct
+// from a name containing the actual mark. Never use these labels for actions.
+fn path_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for (i, c) in raw.char_indices() {
+        if c.is_control()
+            || matches!(c, '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
+                | '\u{2028}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+            || (c == '[' && raw[i..].starts_with("[U+"))
+        {
+            out.push_str(&format!("[U+{:04X}]", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+// An end ellipsis can hide the only difference between two long folder
+// names. Shorten the shared prefix instead; leave the full tooltip intact.
+fn row_text(ui: &egui::Ui, width: f32, prefix: &str, label: &str, others: &[String]) -> String {
+    let full = format!("{prefix}{}", path_text(label));
+    let branches: Vec<_> = others
+        .iter()
+        .filter(|other| other.as_str() != label)
+        .map(|other| {
+            label
+                .graphemes(true)
+                .zip(other.graphemes(true))
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+        .collect();
+    let shared = branches.iter().copied().max().unwrap_or_default();
+    if shared < 8 {
+        return full;
+    }
+    let galley = egui::WidgetText::from(full.as_str()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (width - 2. * ui.spacing().button_padding.x).max(1.),
+        egui::TextStyle::Button,
+    );
+    if !galley.elided {
+        return full;
+    }
+    // Preserve earlier branch points too: A/B groups may both have the
+    // same pair of suffixes. Keep combining marks and joiner sequences with their base.
+    let skip = shared.min(label.graphemes(true).count().saturating_sub(4));
+    let mut short = String::new();
+    let mut gap = false;
+    for (i, cluster) in label.graphemes(true).enumerate() {
+        if i < 4 || i >= skip || branches.iter().any(|&at| i == at || i == at + 1) {
+            if gap {
+                short.push('…');
+                gap = false;
+            }
+            short.push_str(cluster);
+        } else {
+            gap = true;
+        }
+    }
+    format!("{prefix}{}", path_text(&short))
 }
 
 fn path_help(response: egui::Response, message: &str) -> egui::Response {
@@ -194,14 +261,16 @@ impl RecentProjects {
         Ok(())
     }
 
-    pub fn menu(&self, ui: &mut egui::Ui) -> Option<Action> {
+    pub fn menu(&self, ui: &mut egui::Ui, app_ime_blocked: bool) -> Option<Action> {
         if self.paths.is_empty() {
             ui.label("最近開いた作品はありません");
             return None;
         }
+        // Preedit may have begun in a text field before the submenu existed.
         let ime_blocked = menu_ime_blocked(ui);
+        let block_activation = ime_blocked || app_ime_blocked;
         let activated = |r: egui::Response| {
-            r.clicked() && (!ime_blocked || r.clicked_by(egui::PointerButton::Primary))
+            r.clicked() && (!block_activation || r.clicked_by(egui::PointerButton::Primary))
         };
         // The main canvas uses an unfocused Tab to add a node. Give a
         // pointer-opened submenu a neutral starting point, never an action.
@@ -220,24 +289,25 @@ impl RecentProjects {
                 hint.request_focus();
             }
         }
+        let labels: Vec<_> = self
+            .paths
+            .iter()
+            .map(|path| {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                match folder_hint(path, &self.paths) {
+                    Some(folder) => format!("{} › {name}", folder.display()),
+                    None => name.into_owned(),
+                }
+            })
+            .collect();
         let mut action = None;
         for (index, path) in self.paths.iter().enumerate() {
             let exists = path.is_file();
-            let name = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy();
-            let name = match folder_hint(path, &self.paths) {
-                Some(folder) => format!("{} › {name}", folder.display()).into(),
-                None => name,
-            };
-            let full_path = path.display().to_string();
+            let full_path = path_text(&path.to_string_lossy());
             ui.horizontal(|ui| {
-                let label = if exists {
-                    RichText::new(format!("{}. {}", index + 1, name))
-                } else {
-                    RichText::new(format!("欠落：{}. {}", index + 1, name)).weak()
-                };
                 // Bound the name button and reserve room for history removal.
                 // The full name and path remain available even when truncated.
                 let remove_width = 56.;
@@ -245,6 +315,13 @@ impl RecentProjects {
                 let available = ui.available_width().min(360.);
                 let spacing = ui.spacing().item_spacing.x;
                 let width = (available - remove_width - spacing).max(1.);
+                let prefix = if exists {
+                    format!("{}. ", index + 1)
+                } else {
+                    format!("欠落：{}. ", index + 1)
+                };
+                let label = RichText::new(row_text(ui, width, &prefix, &labels[index], &labels));
+                let label = if exists { label } else { label.weak() };
                 let open = ui
                     .add_enabled_ui(exists, |ui| {
                         ui.add_sized([width, height], egui::Button::new(label).truncate())
@@ -449,7 +526,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        action = history.menu(ui);
+                        action = history.menu(ui, false);
                     });
                 },
             );
@@ -618,7 +695,8 @@ mod tests {
                 .unwrap();
         }
         for folder in ["学校用", "自宅用"] {
-            std::fs::create_dir_all(scratch.0.join(folder).join("提出先")).unwrap();
+            let folder = format!("造形表現・共同制作プロジェクトの提出作品・{folder}");
+            std::fs::create_dir_all(scratch.0.join(&folder).join("提出先")).unwrap();
             let p = scratch.file(&format!("{folder}/提出先/{name}"));
             history.record(&p).unwrap();
         }
@@ -669,6 +747,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::theme::configure(&ctx, crate::theme::Mode::Melt);
             let mut t = 0.;
+            let inherited_preedit = std::cell::Cell::new(false);
             let mut frame = |events| {
                 t += 0.08;
                 let mut input = egui::RawInput {
@@ -695,7 +774,7 @@ mod tests {
                                     let _ = ui.button("新規作品");
                                     let _ = ui.button("開く");
                                     ui.menu_button("最近開いた作品", |ui| {
-                                        action = history.menu(ui);
+                                        action = history.menu(ui, inherited_preedit.get());
                                         if action.is_some() {
                                             ui.close();
                                         }
@@ -765,6 +844,10 @@ mod tests {
                 "no full path at {dpi}x, Tab {tabs}"
             );
 
+            inherited_preedit.set(true);
+            assert!(frame(press(Key::Enter)).1.is_none());
+            assert!(egui::Popup::is_any_open(&ctx));
+            inherited_preedit.set(false);
             // Input methods can finish a conversion in the same event batch
             // as Enter or Space. Neither the file nor the history may change.
             for (ime, key) in [
@@ -791,5 +874,48 @@ mod tests {
             }
             assert_eq!(history.paths, original);
         }
+    }
+
+    #[test]
+    fn recent_path_text_identifies_line_and_direction_marks_without_token_collisions() {
+        assert_eq!(path_text("日本語 01.morph"), "日本語 01.morph");
+        assert_eq!(path_text("設計案\n青.morph"), "設計案[U+000A]青.morph");
+        assert_eq!(path_text("造形\u{200f}図.morph"), "造形[U+200F]図.morph");
+        assert_ne!(
+            path_text("造形\u{200f}図.morph"),
+            path_text("造形[U+200F]図.morph")
+        );
+        for marker in [
+            '\t', '\r', '\u{061c}', '\u{200e}', '\u{2028}', '\u{202e}', '\u{2066}', '\u{2069}',
+        ] {
+            assert_eq!(
+                path_text(&marker.to_string()),
+                format!("[U+{:04X}]", marker as u32)
+            );
+        }
+    }
+
+    #[test]
+    fn compact_recent_names_preserve_each_distinguishing_folder_branch() {
+        let labels:Vec<_>=["A班","B班"].into_iter().flat_map(|team|["東京","佐賀"].map(|city| format!("造形表現・{team}・共同制作プロジェクトの提出作品・{city}工房/提出用 › 春の展示作品.morph"))).collect();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let unique: HashSet<_> = labels
+                    .iter()
+                    .map(|label| row_text(ui, 240., "", label, &labels))
+                    .collect();
+                assert_eq!(unique.len(), labels.len());
+                assert_eq!(row_text(ui, 1000., "", &labels[0], &labels), labels[0]);
+                for glyph in ["は\u{3099}", "か\u{309A}", "👩\u{200D}💻"] {
+                    let rows = ["東京", "佐賀"].map(|city| {
+                        format!("作品の{glyph}構造のデザイン表現・造形研究会の課題・{city}.morph")
+                    });
+                    let shown = row_text(ui, 240., "", &rows[0], &rows);
+                    assert!(shown.starts_with(&format!("作品の{glyph}…")), "{shown:?}");
+                }
+            });
+        });
     }
 }

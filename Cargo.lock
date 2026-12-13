@@ -1836,6 +1836,7 @@ dependencies = [
  "solidcraft-sketch",
  "spade",
  "ttf-parser",
+ "unicode-segmentation",
  "wgpu",
  "windows-sys 0.61.2",
  "xml-rs 1.0.0",

@@ -628,7 +628,13 @@ fn preview_display_controls_preserve_selection_and_scene() {
         test.app.preview_mode = filter;
         test.frame(vec![]);
         let initial = test.frame(vec![]);
-        display_label_pos(&initial, "現在：シェード");
+        // At the default 420 pt workspace width the complete display row
+        // belongs on one line, leaving the next row for the preview.
+        let current = display_label_pos(&initial, "現在：シェード");
+        for label in ["表示切替", "シェード", "ワイヤー"] {
+            let pos = display_label_pos(&initial, label);
+            assert!((pos.y - current.y).abs() < 5.0, "wrapped: {label}");
+        }
         let before = test.app.viewport.test_cache_state();
         let mesh = test.mesh();
         let revision = test.app.revision;
@@ -775,9 +781,9 @@ fn viewport_display_mode_header_and_command_preserve_selection() {
 
     fn assert_mode(output: &egui::FullOutput, wireframe: bool) {
         let (current, other) = if wireframe {
-            ("現在: ワイヤー（面＋辺）", "現在: シェーディング")
+            ("現在：ワイヤー", "現在：シェード")
         } else {
-            ("現在: シェーディング", "現在: ワイヤー（面＋辺）")
+            ("現在：シェード", "現在：ワイヤー")
         };
         assert!(visible_label(output, current).is_some(), "{current}");
         assert!(visible_label(output, other).is_none(), "{other}");
