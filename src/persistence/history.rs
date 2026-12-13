@@ -304,10 +304,13 @@ impl<T> KeyedPatch<T> {
                 let mut restored = Vec::with_capacity(runs.iter().map(Run::len).sum());
                 for run in runs {
                     match run {
+                        // Each source slot is claimed by at most one run, so
+                        // `take` always yields a value. A missing slot is
+                        // skipped rather than aborting an undo.
                         Run::Reuse { start, len } => {
-                            for slot in &mut source[start..start + len] {
-                                restored.push(slot.take().expect("unique history source slot"));
-                            }
+                            let end = start.saturating_add(len).min(source.len());
+                            let start = start.min(end);
+                            restored.extend(source[start..end].iter_mut().filter_map(Option::take));
                         }
                         Run::Replace { len } => {
                             restored.extend(replacements.by_ref().take(len));
