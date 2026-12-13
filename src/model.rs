@@ -1189,6 +1189,8 @@ pub enum NodeKind {
     CurveFilletAtParameter,
     // Cantilever snap-fit hook profile with a strain check, appended.
     SnapFitHook,
+    // G-code path and travel optimisation (`gcode_job`), appended.
+    GcodeOptimize,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2173,6 +2175,7 @@ impl NodeKind {
             Self::CurveSideInPlane,
             Self::CurveFilletAtParameter,
             Self::SnapFitHook,
+            Self::GcodeOptimize,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
