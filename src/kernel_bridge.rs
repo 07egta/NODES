@@ -2593,20 +2593,45 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
         (u, v) = (nu, nv);
     }
     (u, v) = polish_curve_pair(a, b, u, v, origin, stop)?;
-    let (p, da) = jet(a, u)?;
-    let (q, db) = jet(b, v)?;
+    let (p, q) = (jet(a, u)?.0, jet(b, v)?.0);
     let r = sub(p, q);
-    // d|r|^2/2 along each parameter. A clamped end whose gap still decreases
-    // outward is only the piece's nearest point to a contact in the next piece.
-    let (ga, gb) = (dot(r, da), -dot(r, db));
-    // The descent line search approaches a clamped end geometrically without
+    // Whether the gap still decreases past a clamped piece end, judged with
+    // the other parameter at its own nearest point (the joint search may stop
+    // before that 1D optimum, which can flip the sign of the derivative).
+    // The descent search approaches a clamped end geometrically without
     // always landing on it, so "at the end" allows a 1e-6 parameter margin.
-    let outward = |t: f64, g: f64| (t >= 1. - 1e-6 && g < 0., t <= 1e-6 && g > 0.);
+    let outward = |fixed: &Piece, t: f64, free: &Piece, s: f64| -> (bool, bool) {
+        let (at_end, at_start) = (t >= 1. - 1e-6, t <= 1e-6);
+        if !at_end && !at_start {
+            return (false, false);
+        }
+        let Some([p, dp, _]) = intersection_jet2(fixed, t, origin) else {
+            return (false, false);
+        };
+        let mut s = s;
+        for _ in 0..16 {
+            let Some([q, dq, ddq]) = intersection_jet2(free, s, origin) else {
+                break;
+            };
+            let r = sub(p, q);
+            let h = dot(dq, dq) - dot(r, ddq);
+            let next = (s + dot(r, dq) / h).clamp(0., 1.);
+            if !next.is_finite() || h <= 0. || next == s {
+                break;
+            }
+            s = next;
+        }
+        let Some((q, _)) = intersection_jet(free, s, origin) else {
+            return (false, false);
+        };
+        let g = dot(sub(p, q), dp);
+        (at_end && g < 0., at_start && g > 0.)
+    };
     Ok(Refined {
         point: add(origin, add(scale(p, 0.5), scale(q, 0.5))),
         residual: intersection_norm(r),
-        a_out: outward(u, ga),
-        b_out: outward(v, gb),
+        a_out: outward(a, u, b, v),
+        b_out: outward(b, v, a, u),
     })
 }
 
