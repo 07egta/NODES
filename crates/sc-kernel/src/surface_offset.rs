@@ -2,10 +2,10 @@
 //! their normals, as a new surface body. Planes and circular cylinders move exactly (as Thicken
 //! moves them); any other face gets a B-spline surface fitted through offset samples on a grid,
 //! refined until it is within a tolerance of the true offset everywhere it is checked. An
-//! offset as deep as a face's smallest concave radius would fold it over, and is refused,
-//! naming that radius. Neighbouring faces moved to the same place along their shared edge
-//! (meeting smoothly) keep sharing it; across a sharp edge they come apart. Faces that close up
-//! make a solid.
+//! offset approaching a sampled concave radius is refused to avoid folding the face over.
+//! Sampling does not certify the absence of folds. Neighbouring faces moved to the
+//! same place along their shared edge (meeting smoothly) keep sharing it; across a sharp edge
+//! they come apart. Faces that close up make a solid.
 
 use std::collections::HashMap;
 
@@ -289,15 +289,64 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
     let s = f.surface();
     let sign = if f.orientation() { 1.0 } else { -1.0 };
     let d = sign * distance;
+    // Folding over: moving a point by d along its normal shrinks lengths along a principal
+    // direction by 1 - d·k (k > 0 where the surface bends toward its normal); at zero the
+    // offset reaches the centre of curvature and folds. Refused with a margin, naming the
+    // tightest sampled radius on that side.
+    let mut tightest: Option<f64> = None;
+    let mut check_fold = |u, v| {
+        let (k1, k2) = principal_curvatures(&s, u, v)?;
+        let k = if d > 0.0 { k1.max(k2) } else { k1.min(k2) };
+        if d * k > 0.0 && 1.0 - d * k <= 0.05 {
+            let r = 1.0 / k.abs();
+            tightest = Some(tightest.map_or(r, |t: f64| t.min(r)));
+        }
+        Some(d * k)
+    };
+    // A slow chart can leave the initial projection in the wrong grid cell.
+    // Only trust a parameter that maps back to this trim point within 1e-6 mm.
+    let (ur, vr) = s.try_range_tuple();
+    let on_edge = |q: mt::Point3, hint: (f64, f64)| {
+        let matches = |&(u, v): &(f64, f64)| {
+            ur.is_none_or(|(lo, hi)| (lo..=hi).contains(&u))
+                && vr.is_none_or(|(lo, hi)| (lo..=hi).contains(&v))
+                && (s.subs(u, v) - q).magnitude2() <= 1e-12
+        };
+        Some(hint).filter(matches).or_else(|| refine_parameter(&s, from_p3(q), hint).filter(matches))
+    };
     // The face's span in its surface's parameters: its boundary, found on the surface.
     let (mut u0, mut u1, mut v0, mut v1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for e in f.absolute_boundaries().iter().flat_map(|w| w.edge_iter()) {
         let c = e.curve();
         let (t0, t1) = c.range_tuple();
-        for k in 0..=16 {
-            let q = c.subs(t0 + (t1 - t0) * k as f64 / 16.0);
+        let mut samples = [None; 17];
+        for (i, slot) in samples.iter_mut().enumerate() {
+            let q = c.subs(t0 + (t1 - t0) * i as f64 / 16.0);
             if let Some((u, v)) = s.search_nearest_parameter(q, None, 100) {
                 (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
+                if (1..16).contains(&i)
+                    && let Some((a, b)) = on_edge(q, (u, v))
+                {
+                    *slot = check_fold(a, b).map(|ratio| (ratio, (a, b)));
+                }
+            }
+        }
+        // Probe a narrow peak between grid lines. Three trim samples suggest a
+        // parabolic vertex, never a reason to refuse without an actual witness.
+        // Break equal peaks to the left. At most seven extra probes per edge.
+        for (i, triple) in samples.windows(3).enumerate() {
+            let [Some((left, _)), Some((peak, uv)), Some((right, _))] = *triple else { continue };
+            if peak <= 0.0 || peak <= left || peak < right {
+                continue;
+            }
+            let (a, b) = (peak - left, peak - right);
+            let shift = 0.5 * (a - b) / (a + b);
+            if !shift.is_finite() || shift == 0.0 {
+                continue;
+            }
+            let q = c.subs(t0 + (t1 - t0) * ((i + 1) as f64 + shift) / 16.0);
+            if let Some((u, v)) = on_edge(q, uv) {
+                let _ = check_fold(u, v);
             }
         }
     }
@@ -312,26 +361,15 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
             .ok_or_else(|| KernelError::Invalid("the face has a point with no normal (a pole or a crease): not supported yet".into()))?;
         Ok(from_p3(s.subs(u, v)) + n * d)
     };
-    // Folding over: moving a point by d along its normal shrinks lengths along a principal
-    // direction by 1 - d·k (k > 0 where the surface bends toward its normal); at zero the
-    // offset reaches the centre of curvature and folds. Refused with a margin, naming the
-    // tightest radius on that side.
-    let mut tightest: Option<f64> = None;
     for i in 0..=START_GRID {
         for j in 0..=START_GRID {
             let (u, v) = (u0 + (u1 - u0) * i as f64 / START_GRID as f64, v0 + (v1 - v0) * j as f64 / START_GRID as f64);
-            let Some((k1, k2)) = principal_curvatures(&s, u, v) else { continue };
-            for k in [k1, k2] {
-                if d * k > 0.0 && 1.0 - d * k <= 0.05 {
-                    let r = 1.0 / k.abs();
-                    tightest = Some(tightest.map_or(r, |t: f64| t.min(r)));
-                }
-            }
+            let _ = check_fold(u, v);
         }
     }
     if let Some(r) = tightest {
         return Err(KernelError::Invalid(format!(
-            "the offset is as deep as the face's smallest concave radius on that side ({r:.4} mm): it would fold the face over"
+            "the offset approaches or exceeds a sampled concave radius ({r:.4} mm) on that side: risk of a fold"
         )));
     }
     let mut n = START_GRID;

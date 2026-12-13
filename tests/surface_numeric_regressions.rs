@@ -388,6 +388,48 @@ mod offset_parameter_scale {
     }
 
     #[test]
+    fn a_fold_between_grid_lines_is_visible_on_a_trim_curve() {
+        // S=(x,3v,x²), x=-2.75+6u. The signed radius is (1+4x²)^(3/2)/2.
+        // The 12-interval grid misses x=0 at u=11/24: even its nearest
+        // samples have R=.69877 mm. The trim at u=7/16 has R=.54760 mm.
+        let lo = -2.75;
+        let mut pts = Vec::new();
+        for y in [0., 3.] {
+            for i in 0..4 {
+                let i = f64::from(i);
+                pts.push(Vec3::new(
+                    lo + 2. * i,
+                    y,
+                    lo * lo + 4. * lo * i + 6. * i * (i - 1.),
+                ));
+            }
+        }
+        for span in [1., 1e10] {
+            let u = vec![0., 0., 0., 0., span, span, span, span];
+            let v = vec![0., 0., 1., 1.];
+            let surface = NurbsSurface::new([3, 1], [u, v], &pts, &[1.; 8]).unwrap();
+            let sheet = tspline_sheet(&TSpline::from_nurbs(&surface).unwrap()).unwrap();
+            let reversed = solidcraft_kernel::reverse_faces(&sheet, &[]).unwrap();
+            for (body, sign) in [(&sheet, 1.), (&reversed, -1.)] {
+                // .52 still folds, but it is below .95 * .54760. A rejection
+                // based on only the nearest 1/16 sample would miss it.
+                for distance in [0.6, 0.52] {
+                    assert!(matches!(
+                        offset_surface(body, &[0], sign * distance, 0.01),
+                        Err(KernelError::Invalid(reason)) if reason.contains("fold")
+                    ));
+                }
+                if span == 1.0 {
+                    for distance in [0.47, -0.6] {
+                        let out = offset_surface(body, &[0], sign * distance, 0.01).unwrap();
+                        assert!(out.is_surface() && out.face_count() == 1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_slow_u_parameter_does_not_hide_a_real_fold() {
         for span in [1.0, 1e10] {
             let b = parabola_sheet(span);
