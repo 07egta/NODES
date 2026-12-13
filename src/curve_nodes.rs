@@ -974,6 +974,11 @@ fn map_division_samples<T>(
     if len <= 0. {
         return Err("長さゼロの曲線を分割できません。".into());
     }
+    if k == NodeKind::CurveDivide
+        && (v.fract() != 0. || !(1.0..=MAX_CURVE_DIVISIONS as f64).contains(&v))
+    {
+        return Err("分割数を1〜512にしてください。".into());
+    }
     let count = if k == NodeKind::CurveDivide {
         v as usize
     } else {
