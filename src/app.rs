@@ -2472,8 +2472,9 @@ impl NodesApp {
                 let full = ui.available_rect_before_wrap();
                 let wide = full.width() >= 1100.;
                 let labels = full.width() >= 900.;
-                // File commands on the left, view controls on the right.
-                ui.scope_builder(
+                // Measure the file/menu row first. The right-hand actions must
+                // not paint or accept clicks over it at a larger UI scale.
+                let left = ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(full)
                         .layout(Layout::left_to_right(Align::Center)),
@@ -2658,6 +2659,18 @@ impl NodesApp {
                                 ui.checkbox(&mut self.show_inspector, "詳細設定");
                             });
                             ui.separator();
+                            if !self.workspace_mode.is_cad() {
+                                ui.menu_button("キャンバスの表示", |ui| {
+                                    let mut grid = !self.canvas.hide_grid;
+                                    if ui.checkbox(&mut grid, "背景の格子").changed() {
+                                        self.toggle_canvas_grid();
+                                    }
+                                    let mut minimap = !self.canvas.hide_minimap;
+                                    if ui.checkbox(&mut minimap, "ミニマップ").changed() {
+                                        self.canvas.hide_minimap = !minimap;
+                                    }
+                                });
+                            }
                             ui.menu_button("選択外の配線表示", |ui| {
                                 for (mode, label) in [
                                     (crate::canvas::WireFocus::Off, "そのまま"),
@@ -2846,25 +2859,42 @@ impl NodesApp {
                         }
                     },
                 );
+                let right = egui::Rect::from_min_max(
+                    egui::pos2(
+                        (left.response.rect.right() + 8.).clamp(full.left(), full.right()),
+                        full.top(),
+                    ),
+                    full.right_bottom(),
+                );
+                let slot = 28. + ui.spacing().item_spacing.x;
+                if right.width() < slot {
+                    return;
+                }
+                // On narrow rows prefer icon-only; secondary controls still
+                // live in the Display menu, including grid and minimap.
+                let right_wide = wide && right.width() >= 510.;
+                let right_labels = labels && right.width() >= 360.;
+                let full_view_tools = right.width() >= slot * 6. + 6.;
                 ui.scope_builder(
                     egui::UiBuilder::new()
-                        .max_rect(full)
+                        .max_rect(right)
                         .layout(Layout::right_to_left(Align::Center)),
                     |ui| {
+                        ui.set_clip_rect(ui.clip_rect().intersect(right));
                         let fit_tool = melt::tool_button_focused(
                             ui,
                             melt::Tool::Fit,
                             "全体",
                             "全体を画面に収める  F",
                             false,
-                            wide,
+                            right_wide,
                             focus_view_tools,
                         );
                         if toolbar_activation(ctx, &fit_tool, focus_view_tools, self.keyboard_bindings.ime_blocked) {
                             self.canvas.fit_requested = true;
                             self.fit_preview();
                         }
-                        if self.workspace_mode.is_cad() {
+                        if self.workspace_mode.is_cad() || right.width() < slot * 2. + 4. {
                             return;
                         }
                         if melt::tool_button(
@@ -2873,11 +2903,14 @@ impl NodesApp {
                             "診断",
                             "エラーの原因と、時間のかかったノードを見る",
                             self.diagnostics_window.open,
-                            labels,
+                            right_labels,
                         )
                         .clicked()
                         {
                             self.diagnostics_window.open = !self.diagnostics_window.open;
+                        }
+                        if !full_view_tools {
+                            return;
                         }
                         if melt::tool_button(
                             ui,
@@ -2885,7 +2918,7 @@ impl NodesApp {
                             "地図",
                             "全体の小さな地図を出す・隠す",
                             !self.canvas.hide_minimap,
-                            wide,
+                            right_wide,
                         )
                         .clicked()
                         {
@@ -2897,19 +2930,11 @@ impl NodesApp {
                             "格子",
                             "背景の点（格子）を出す・隠す",
                             !self.canvas.hide_grid,
-                            wide,
+                            right_wide,
                         )
                         .clicked()
                         {
-                            self.canvas.hide_grid = !self.canvas.hide_grid;
-                            let line = if self.canvas.hide_grid {
-                                "grid=off"
-                            } else {
-                                "grid=on"
-                            };
-                            if let Err(e) = ui_polish::save_setting_line(line) {
-                                self.notify(e, true);
-                            }
+                            self.toggle_canvas_grid();
                         }
                         if melt::tool_button(
                             ui,
@@ -2917,7 +2942,7 @@ impl NodesApp {
                             "3D",
                             "3D プレビューと設定パネルを出す・隠す",
                             self.show_workspace && !self.focus_mode,
-                            labels,
+                            right_labels,
                         )
                         .clicked()
                         {
@@ -2934,7 +2959,7 @@ impl NodesApp {
                             "ライブラリ",
                             "ノード一覧（ライブラリ）を出す・隠す",
                             self.show_library && !self.focus_mode,
-                            labels,
+                            right_labels,
                         )
                         .clicked()
                         {
@@ -3144,127 +3169,159 @@ impl NodesApp {
                     .inner_margin(egui::Margin::symmetric(14, 5)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if self.worker_failed {
-                        ui.colored_label(theme::error(), "計算停止 · 保存して再起動してください");
-                    } else if self.stale() {
-                        // A static busy indicator does not drive the render loop.
-                        ui.label(theme::small("計算中…"))
-                            .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
-                    } else if let Some(e) = &self.evaluation {
-                        let errors = e.outputs.values().filter(|r| r.is_err()).count();
-                        if errors == 0 {
-                            ui.label(RichText::new("●").size(9.).color(theme::teal()));
-                            ui.label(theme::small("更新済み"));
+                // Place the actions first. Error messages and timings may use
+                // only the space that is actually left, even at high UI zoom.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.available_width() < 710. {
+                        ui.spacing_mut().button_padding.x = 4.;
+                        ui.spacing_mut().item_spacing.x = 4.;
+                    }
+                    let ctrl = ui.input(|i| i.modifiers.ctrl && i.pointer.primary_down());
+                    let snap_status = self.canvas.snap_status(ctrl);
+                    ui.menu_button(snap_status, |ui| {
+                        let toggle = if self.canvas.snap {
+                            "吸着をOFF"
                         } else {
-                            // Output errors are counted per node, not per input.
-                            // Put the diagnosis action next to its signal, even
-                            // when the secondary toolbar items are crowded.
-                            let cause = self.error_line(e);
-                            let tip = cause.as_ref().map_or_else(
-                                || "診断を開く".to_owned(),
-                                |line| {
-                                    format!(
-                                        "診断を開く
-{line}"
-                                    )
-                                },
-                            );
-                            if ui
-                                .small_button(
-                                    RichText::new(format!("{errors} ノードでエラー"))
-                                        .color(theme::error()),
-                                )
-                                .on_hover_text(tip)
-                                .clicked()
-                            {
-                                self.diagnostics_window.open = true;
-                            }
-                            if ui.available_width() > 620.
-                                && let Some(line) = cause
-                            {
-                                let short = ui_polish::one_line(&line, 42);
-                                ui.label(RichText::new(short).size(11.).color(theme::error()))
-                                    .on_hover_text(line);
-                            }
+                            "吸着をON"
+                        };
+                        if ui.button(toggle).clicked() {
+                            self.toggle_snap();
                         }
-                        if ui.available_width() > 460. {
-                            ui.label(theme::small(format!(
-                                "{:.1} ms · 計算 {} / 再利用 {}",
-                                e.elapsed_ms, e.computed, e.cached
-                            )));
+                        ui.label("キャンバス格子間隔（ノード座標）");
+                        let mut step = self.canvas.grid_step();
+                        if ui
+                            .add(egui::DragValue::new(&mut step).range(1..=1024))
+                            .changed()
+                        {
+                            self.canvas.set_grid_step(step);
+                        }
+                        if ui.small_button("既定の24に戻す").clicked() {
+                            self.canvas.set_grid_step(24);
+                        }
+                        ui.label(theme::small("Ctrlを押して離すと一時的に吸着しません"));
+                    });
+                    if ui
+                        .small_button(if self.timeline.playing() {
+                            "時間 ▶"
                         } else {
-                            ui.label(theme::small(format!("{:.1} ms", e.elapsed_ms)));
+                            "時間"
+                        })
+                        .on_hover_text("タイマーとアニメーションの時間制御")
+                        .clicked()
+                    {
+                        self.timeline_open = true;
+                    }
+                    if ui
+                        .small_button("診断")
+                        .on_hover_text("エラーの原因と、時間のかかったノードを見る")
+                        .clicked()
+                    {
+                        self.diagnostics_window.open = true;
+                    }
+                    self.gui_ipc_menu(ui, ctx);
+                    if !self.partial_3dm_notices.is_empty()
+                        && ui
+                            .small_button("3DM 一部省略")
+                            .on_hover_text(format!(
+                                "未確認の書き出し: {} 件",
+                                self.partial_3dm_notices.len()
+                            ))
+                            .clicked()
+                    {
+                        self.partial_3dm_notice_open = true;
+                    }
+                    if self.focus_mode {
+                        let label = if ui.available_width() < 280. {
+                            "集中解除"
+                        } else {
+                            "集中モードを終了"
+                        };
+                        if ui
+                            .small_button(label)
+                            .on_hover_text("集中モードを終了")
+                            .clicked()
+                        {
+                            self.focus_mode = false;
                         }
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ctrl = ui.input(|i| i.modifiers.ctrl && i.pointer.primary_down());
-                        let snap_status = self.canvas.snap_status(ctrl);
-                        ui.menu_button(snap_status, |ui| {
-                            let toggle = if self.canvas.snap {
-                                "吸着をOFF"
-                            } else {
-                                "吸着をON"
-                            };
-                            if ui.button(toggle).clicked() {
-                                self.toggle_snap();
-                            }
-                            ui.label("キャンバス格子間隔（ノード座標）");
-                            let mut step = self.canvas.grid_step();
-                            if ui
-                                .add(egui::DragValue::new(&mut step).range(1..=1024))
-                                .changed()
-                            {
-                                self.canvas.set_grid_step(step);
-                            }
-                            if ui.small_button("既定の24に戻す").clicked() {
-                                self.canvas.set_grid_step(24);
-                            }
-                            ui.label(theme::small("Ctrlを押して離すと一時的に吸着しません"));
-                        });
-                        if ui
-                            .small_button(if self.timeline.playing() {
-                                "時間 ▶"
-                            } else {
-                                "時間"
-                            })
-                            .on_hover_text("タイマーとアニメーションの時間制御")
-                            .clicked()
-                        {
-                            self.timeline_open = true;
-                        }
-                        if ui
-                            .small_button("診断")
-                            .on_hover_text("エラーの原因と、時間のかかったノードを見る")
-                            .clicked()
-                        {
-                            self.diagnostics_window.open = true;
-                        }
-                        self.gui_ipc_menu(ui, ctx);
-                        if !self.partial_3dm_notices.is_empty()
-                            && ui
-                                .small_button("3DM 一部省略")
-                                .on_hover_text(format!(
-                                    "未確認の書き出し: {} 件",
-                                    self.partial_3dm_notices.len()
-                                ))
-                                .clicked()
-                        {
-                            self.partial_3dm_notice_open = true;
-                        }
-                        if ui.available_width() > 260. {
-                            ui.label(theme::small("mm / °"));
-                            ui.separator();
-                            ui.label(theme::small("オフライン"));
-                            ui.separator();
-                        }
+                    if ui.available_width() > 500. {
+                        ui.label(theme::small("mm / °"));
+                        ui.separator();
+                        ui.label(theme::small("オフライン"));
+                        ui.separator();
+                    }
+                    if ui.available_width() > 350. {
                         ui.label(theme::small(format!(
                             "{} ノード",
                             self.project.graph.nodes.len()
                         )));
-                        if self.focus_mode && ui.small_button("集中モードを終了").clicked()
-                        {
-                            self.focus_mode = false;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if self.worker_failed {
+                            let advice = "計算停止 · 保存して再起動してください";
+                            let message = if ui.available_width() < 260. {
+                                "計算停止"
+                            } else {
+                                advice
+                            };
+                            ui.colored_label(theme::error(), message)
+                                .on_hover_text(advice);
+                        } else if self.stale() {
+                            // A static busy indicator does not drive the render loop.
+                            ui.label(theme::small("計算中…"))
+                                .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
+                        } else if let Some(e) = &self.evaluation {
+                            let errors = e.outputs.values().filter(|r| r.is_err()).count();
+                            if errors == 0 {
+                                ui.label(RichText::new("●").size(9.).color(theme::teal()));
+                                ui.label(theme::small("更新済み"));
+                            } else {
+                                // Output errors are counted per node, not per input.
+                                // Put the diagnosis action next to its signal, even
+                                // when the secondary toolbar items are crowded.
+                                let cause = self.error_line(e);
+                                let tip = cause.as_ref().map_or_else(
+                                    || "診断を開く".to_owned(),
+                                    |line| {
+                                        format!(
+                                            "診断を開く
+{line}"
+                                        )
+                                    },
+                                );
+                                let badge = if ui.available_width() < 180. {
+                                    format!("エラー {errors}")
+                                } else {
+                                    format!("{errors} ノードでエラー")
+                                };
+                                if ui
+                                    .small_button(RichText::new(badge).color(theme::error()))
+                                    .on_hover_text(tip)
+                                    .clicked()
+                                {
+                                    self.diagnostics_window.open = true;
+                                }
+                                if ui.available_width() > 150.
+                                    && let Some(line) = cause
+                                {
+                                    let short = ui_polish::one_line(&line, 42);
+                                    let label =
+                                        RichText::new(short).size(11.).color(theme::error());
+                                    ui.add(egui::Label::new(label).truncate())
+                                        .on_hover_text(line);
+                                }
+                            }
+                            if ui.available_width() > 66. {
+                                let timing = if ui.available_width() > 220. {
+                                    format!(
+                                        "{:.1} ms · 計算 {} / 再利用 {}",
+                                        e.elapsed_ms, e.computed, e.cached
+                                    )
+                                } else {
+                                    format!("{:.1} ms", e.elapsed_ms)
+                                };
+                                ui.add(egui::Label::new(theme::small(timing)).truncate());
+                            }
                         }
                     });
                 });

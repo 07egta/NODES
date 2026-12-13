@@ -528,10 +528,35 @@ fn show_tree_impl(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             for (path, values) in tree.branches.iter().skip(start).take(end - start) {
-                egui::CollapsingHeader::new(format!("{} · {} 件", path_text(path), values.len()))
+                // CollapsingHeader otherwise extends the whole branch to the unbroken
+                // path width, so even its child values stop wrapping inside the panel.
+                let width =
+                    (ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x)
+                        .max(1.);
+                let caption = |name: String| {
+                    egui::WidgetText::from(format!("{name} · {} 件", values.len())).into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Wrap),
+                        width,
+                        egui::TextStyle::Button,
+                    )
+                };
+                let full = caption(path_text(path));
+                let compact = full.rows.len() > 3 && path.len() > 2;
+                let header = if compact {
+                    caption(format!("{{{};…;{}}}", path[0], path[path.len() - 1]))
+                } else {
+                    full
+                };
+                let branch = egui::CollapsingHeader::new(header)
                     .id_salt((salt, path))
                     .default_open(tree.branches.len() == 1)
                     .show(ui, |ui| {
+                        if compact {
+                            ui.collapsing("パス全体", |ui| {
+                                ui.label(path_text(path));
+                            });
+                        }
                         if values.is_empty() {
                             ui.label(theme::small("（空の枝）"));
                             return;
@@ -596,6 +621,11 @@ fn show_tree_impl(
                             }
                         }
                     });
+                if compact {
+                    branch.header_response.on_hover_ui(|ui| {
+                        ui.label(path_text(path));
+                    });
+                }
             }
         });
     if let Some(inspection) = inspection {
@@ -1511,6 +1541,57 @@ mod snapshot_context_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn compact_path_keeps_the_point_in_view_and_can_reveal_the_exact_branch() {
+        let mut path = vec![i32::MAX as u32; 10];
+        path[3] = 7;
+        let point = Value::Point([12345.678, -12345.678, 12345.678]);
+        let caption = value_text(&point);
+        let tree = Tree {
+            branches: [(path.clone(), vec![point])].into(),
+        };
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        theme::set_reduce_motion(&ctx, true);
+        let draw = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(196., 400.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_tree_snapshot(ui, &tree, "inspector", 240., 1, 12);
+                    });
+                },
+            )
+        };
+        let _ = draw(vec![]);
+        let compact = draw(vec![]);
+        assert!(
+            compact.shapes.iter().any(|shape| matches!(&shape.shape,
+                Shape::Text(t) if t.galley.text() == caption && !t.galley.elided
+                    && shape.clip_rect.contains_rect(Rect::from_min_size(t.pos, t.galley.size()))
+            )),
+            "a deep path must not widen the point beyond the panel"
+        );
+        let pos = visible_label(&compact, "パス全体").unwrap();
+        for pressed in [true, false] {
+            let _ = draw(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        let expanded = draw(vec![]);
+        assert!(visible_label(&expanded, &path_text(&path)).is_some());
     }
 
     #[test]

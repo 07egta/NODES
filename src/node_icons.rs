@@ -3254,6 +3254,41 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             [0.06, 0.06],
         ])],
     ),
+    // Edge indices mark the midpoints, not the vertices. Neighbors
+    // mark the interiors of two faces sharing a complete edge.
+    (
+        NodeKind::ExactBrepFaceEdges,
+        &[
+            Part::Line(&[
+                [0.1, 0.26],
+                [0.76, 0.1],
+                [0.9, 0.74],
+                [0.24, 0.9],
+                [0.1, 0.26],
+            ]),
+            Part::Dot([0.43, 0.18]),
+            Part::Dot([0.83, 0.42]),
+            Part::Dot([0.57, 0.82]),
+            Part::Dot([0.17, 0.58]),
+        ],
+    ),
+    (
+        NodeKind::ExactBrepFaceNeighbors,
+        &[
+            Part::Line(&[
+                [0.03, 0.20],
+                [0.50, 0.06],
+                [0.97, 0.20],
+                [0.97, 0.94],
+                [0.50, 0.80],
+                [0.03, 0.94],
+                [0.03, 0.20],
+            ]),
+            Part::Line(&[[0.5, 0.06], [0.5, 0.8]]),
+            Part::Dot([0.265, 0.5]),
+            Part::Dot([0.735, 0.5]),
+        ],
+    ),
     // Section views: lift the cap away to leave an opening, or join
     // the two sides with a continuous edge and a pair of repair marks.
     (
@@ -4030,6 +4065,55 @@ mod tests {
     }
 
     #[test]
+    fn face_index_shelf_marks_match_their_svg() {
+        let sheet = include_str!("../assets/ui/face-indices.svg");
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
+        for (kind, counts) in [
+            (NodeKind::ExactBrepFaceEdges, (1, 4)),
+            (NodeKind::ExactBrepFaceNeighbors, (2, 2)),
+        ] {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                paint(
+                    &ctx.debug_painter(),
+                    rect,
+                    kind,
+                    kind.spec().category,
+                    Color32::WHITE,
+                );
+            });
+            let (_, tail) = sheet.split_once(kind.spec().label).unwrap();
+            let (icon, _) = tail.split_once("</g>").unwrap();
+            let mut seen = (0, 0);
+            for s in output.shapes {
+                match s.shape {
+                    egui::Shape::Path(line) => {
+                        let points = line
+                            .points
+                            .iter()
+                            .map(|p| format!("{:.5},{:.5}", p.x, p.y))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        assert!(icon.contains(&points), "{kind:?}: {points}");
+                        seen.0 += 1;
+                    }
+                    // Ignore the round caps added to each polyline vertex.
+                    egui::Shape::Circle(dot) if dot.radius > outline_width(rect.width()) / 2. => {
+                        let marker = format!(
+                            r#"cx="{:.5}" cy="{:.5}" r="{:.5}""#,
+                            dot.center.x, dot.center.y, dot.radius
+                        );
+                        assert!(icon.contains(&marker), "{kind:?}: {marker}");
+                        seen.1 += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(seen, counts, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn outline_follows_the_64_unit_style_guide() {
         assert!((outline_width(64.0) - 2.55).abs() < 1e-4);
         assert!(outline_width(10.0) >= 1.2);
@@ -4207,6 +4291,8 @@ mod tests {
             NodeKind::ExactThicken,
             NodeKind::MeshOffset,
             NodeKind::MeshThicken,
+            NodeKind::ExactBrepFaceEdges,
+            NodeKind::ExactBrepFaceNeighbors,
             NodeKind::ExactRemoveFace,
             NodeKind::ExactDeleteFace,
             NodeKind::ExactTrimByFace,

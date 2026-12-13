@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" role="img" aria-labelledby="title">
+  <title id="title">NODES B-rep 面と稜線</title>
+  <g id="edge-indices" transform="translate(0 0)">
+    <title>B-rep 面の稜線番号</title>
+    <polyline points="4.55000,7.93000 18.49250,4.55000 21.45000,18.07000 7.50750,21.45000 4.55000,7.93000"/>
+    <circle cx="11.52125" cy="6.24000" r="1.58438" fill="currentColor" stroke="none"/>
+    <circle cx="19.97125" cy="11.31000" r="1.58438" fill="currentColor" stroke="none"/>
+    <circle cx="14.47875" cy="19.76000" r="1.58438" fill="currentColor" stroke="none"/>
+    <circle cx="6.02875" cy="14.69000" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+  <g id="neighbor-faces" transform="translate(30 0)">
+    <title>B-rep 隣接面</title>
+    <polyline points="3.07125,6.66250 13.00000,3.70500 22.92875,6.66250 22.92875,22.29500 13.00000,19.33750 3.07125,22.29500 3.07125,6.66250"/>
+    <polyline points="13.00000,3.70500 13.00000,19.33750"/>
+    <circle cx="8.03562" cy="13.00000" r="1.58438" fill="currentColor" stroke="none"/>
+    <circle cx="17.96437" cy="13.00000" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+</svg>
