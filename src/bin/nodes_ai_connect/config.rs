@@ -672,6 +672,377 @@ pub fn edit_config(
     Ok(edit)
 }
 
+/// Only the transport described by the selected on-disk MCP entry.
+/// This is not a report of a live connection or of model processing location.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DestinationKind {
+    Missing,
+    LocalStdio,
+    LoopbackUrl,
+    NetworkUrl,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DestinationView {
+    kind: DestinationKind,
+    disabled: bool,
+}
+
+pub const DESTINATION_DATA_NOTICE: &str = "AI モデルの処理先：不明。この画面からは確認できません。ローカル MCP でも、AI クライアントやモデル提供元へ作品データ・ツール結果が送信される可能性があります。共有前にクライアントのモデル設定・送信ポリシーを確認してください。";
+
+impl DestinationView {
+    pub fn unknown() -> Self {
+        Self::new(DestinationKind::Unknown, false)
+    }
+
+    pub fn missing() -> Self {
+        Self::new(DestinationKind::Missing, false)
+    }
+
+    fn new(kind: DestinationKind, disabled: bool) -> Self {
+        Self { kind, disabled }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.kind {
+            DestinationKind::Missing => "選択した設定ファイルに nodes の登録なし",
+            DestinationKind::LocalStdio => "ローカルプロセス（stdio 方式）の設定",
+            DestinationKind::LoopbackUrl => "ローカル URL（localhost / ループバック表記）の設定",
+            DestinationKind::NetworkUrl => "ネットワーク URL の設定（外部サービスの可能性あり）",
+            DestinationKind::Unknown => "接続先不明（読込不能・未対応・曖昧な設定）",
+        }
+    }
+
+    pub fn disabled(self) -> bool {
+        self.disabled
+    }
+}
+
+// Classify literal HTTP(S) URL authorities without DNS or any connection.
+// Never retain or return URL, command, arguments, headers or parser errors.
+fn url_destination(url: &str) -> DestinationKind {
+    use std::net::{IpAddr, Ipv6Addr};
+
+    if url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return DestinationKind::Unknown;
+    }
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
+        return DestinationKind::Unknown;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return DestinationKind::Unknown;
+    }
+    let port_ok = |port: &str| {
+        !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|n| n != 0)
+    };
+    let (host, ipv6) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((host, tail)) = bracketed.split_once(']') else {
+            return DestinationKind::Unknown;
+        };
+        if host.parse::<Ipv6Addr>().is_err()
+            || (!tail.is_empty() && !tail.strip_prefix(':').is_some_and(port_ok))
+        {
+            return DestinationKind::Unknown;
+        }
+        (host, true)
+    } else {
+        let host = if let Some((host, port)) = authority.split_once(':') {
+            if !port_ok(port) {
+                return DestinationKind::Unknown;
+            }
+            host
+        } else {
+            authority
+        };
+        if host.is_empty()
+            || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        {
+            return DestinationKind::Unknown;
+        }
+        (host, false)
+    };
+    if (!ipv6 && host.eq_ignore_ascii_case("localhost"))
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    {
+        DestinationKind::LoopbackUrl
+    } else {
+        DestinationKind::NetworkUrl
+    }
+}
+
+fn json_destination(source: &str, client: Client, jsonc: bool) -> DestinationView {
+    if jsonc && !client.supports_jsonc() {
+        return DestinationView::unknown();
+    }
+    let Ok(root) = parse(source, jsonc) else {
+        return DestinationView::unknown();
+    };
+    // Match the existing writer's version boundary. Do not guess which
+    // OpenCode version or similarly named registration is active.
+    if client.supports_jsonc()
+        && let Some(mcp) = root.value.get("mcp")
+    {
+        let Some(mcp) = mcp.as_object() else {
+            return DestinationView::unknown();
+        };
+        let mismatch = match client {
+            Client::OpenCodeV2 => mcp.keys().any(|k| k != "servers" && k != "timeout"),
+            Client::OpenCodeV1 => mcp.contains_key("servers") || mcp.contains_key("timeout"),
+            _ => false,
+        };
+        if mismatch {
+            return DestinationView::unknown();
+        }
+    }
+
+    let mut node = &root.value;
+    for key in client.keys() {
+        let Some(object) = node.as_object() else {
+            return DestinationView::unknown();
+        };
+        let Some(value) = object.get(*key) else {
+            return DestinationView::missing();
+        };
+        node = value;
+    }
+    let Some(entry) = node.as_object() else {
+        return DestinationView::unknown();
+    };
+    let disabled = match (entry.get("enabled"), entry.get("disabled")) {
+        (None, None) => false,
+        (Some(Value::Bool(enabled)), None) => !enabled,
+        (None, Some(Value::Bool(disabled))) => *disabled,
+        _ => return DestinationView::unknown(),
+    };
+    let has_command = entry.contains_key("command");
+    let has_url = entry.contains_key("url");
+    let command = entry.get("command");
+    let valid_command = if client.supports_jsonc() {
+        command.and_then(Value::as_array).is_some_and(|args| {
+            args.first()
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+                && args.iter().all(Value::is_string)
+        })
+    } else {
+        command
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    let kind = match (
+        client,
+        entry.get("type").and_then(Value::as_str),
+        has_command,
+        has_url,
+    ) {
+        (Client::OpenCodeV1 | Client::OpenCodeV2, Some("local"), true, false)
+        | (Client::Claude | Client::Cursor, Some("stdio"), true, false)
+            if valid_command =>
+        {
+            DestinationKind::LocalStdio
+        }
+        (Client::OpenCodeV1 | Client::OpenCodeV2, Some("remote"), false, true)
+        | (Client::Claude | Client::Cursor, Some("http" | "sse"), false, true) => entry
+            .get("url")
+            .and_then(Value::as_str)
+            .map_or(DestinationKind::Unknown, url_destination),
+        _ => DestinationKind::Unknown,
+    };
+    DestinationView::new(kind, disabled)
+}
+
+fn codex_destination(source: &str) -> DestinationView {
+    if source.len() > LIMIT {
+        return DestinationView::unknown();
+    }
+    let Ok(doc) = source.parse::<toml_edit::DocumentMut>() else {
+        return DestinationView::unknown();
+    };
+    let Some(servers) = doc.get("mcp_servers") else {
+        return DestinationView::missing();
+    };
+    let Some(servers) = servers.as_table_like() else {
+        return DestinationView::unknown();
+    };
+    let Some(entry) = servers.get(SERVER_NAME) else {
+        return DestinationView::missing();
+    };
+    let Some(entry) = entry.as_table_like() else {
+        return DestinationView::unknown();
+    };
+    let disabled = match entry.get("enabled") {
+        None => false,
+        Some(item) => match item.as_bool() {
+            Some(enabled) => !enabled,
+            None => return DestinationView::unknown(),
+        },
+    };
+    let kind = match (entry.get("command"), entry.get("url")) {
+        (Some(command), None) if command.as_str().is_some_and(|s| !s.trim().is_empty()) => {
+            DestinationKind::LocalStdio
+        }
+        (None, Some(url)) => url
+            .as_str()
+            .map_or(DestinationKind::Unknown, url_destination),
+        _ => DestinationKind::Unknown,
+    };
+    DestinationView::new(kind, disabled)
+}
+
+pub fn inspect_destination(source: &str, client: Client, jsonc: bool) -> DestinationView {
+    if client == Client::Codex {
+        codex_destination(source)
+    } else {
+        json_destination(source, client, jsonc)
+    }
+}
+
+#[cfg(test)]
+mod destination_tests {
+    use super::*;
+
+    #[test]
+    fn destination_generated_local_settings_for_every_client() {
+        let launch = Launch {
+            executable: if cfg!(windows) {
+                r"C:\設計 データ\nodes-agent.exe".into()
+            } else {
+                "/設計 データ/nodes-agent".into()
+            },
+            args: vec!["--empty".into()],
+        };
+        for client in Client::ALL {
+            let source = snippet(client, &launch).unwrap();
+            let view = inspect_destination(&source, client, client.supports_jsonc());
+            assert_eq!(view.kind, DestinationKind::LocalStdio, "{client:?}");
+            assert_eq!(view.label(), "ローカルプロセス（stdio 方式）の設定");
+            assert!(!view.disabled());
+        }
+        assert!(DESTINATION_DATA_NOTICE.contains("送信される可能性"));
+        assert!(DESTINATION_DATA_NOTICE.contains("処理先：不明"));
+    }
+
+    #[test]
+    fn destination_existing_remote_loopback_disabled_and_secret_values() {
+        let cases = [
+            (
+                Client::OpenCodeV2,
+                r#"{/* comment */"mcp":{"servers":{"nodes":{"type":"remote","url":"https://example.invalid/SECRET?token=PRIVATE","disabled":true,},},},}"#,
+                DestinationKind::NetworkUrl,
+                true,
+            ),
+            (
+                Client::OpenCodeV1,
+                r#"{"mcp":{"nodes":{"type":"remote","url":"http://127.0.0.2:8080/mcp","enabled":false}}}"#,
+                DestinationKind::LoopbackUrl,
+                true,
+            ),
+            (
+                Client::Claude,
+                r#"{"mcpServers":{"nodes":{"type":"http","url":"https://example.invalid","headers":{"Authorization":"SECRET"}}}}"#,
+                DestinationKind::NetworkUrl,
+                false,
+            ),
+            (
+                Client::Cursor,
+                r#"{"mcpServers":{"nodes":{"type":"sse","url":"http://[::1]:9000/sse"}}}"#,
+                DestinationKind::LoopbackUrl,
+                false,
+            ),
+            (
+                Client::Codex,
+                "[mcp_servers.nodes]\nurl = 'https://example.invalid/SECRET'\nenabled = false\n",
+                DestinationKind::NetworkUrl,
+                true,
+            ),
+            (
+                Client::Codex,
+                "[mcp_servers.nodes]\nurl = 'http://localhost:9000'\n",
+                DestinationKind::LoopbackUrl,
+                false,
+            ),
+        ];
+        for (client, source, kind, disabled) in cases {
+            let view = inspect_destination(source, client, client.supports_jsonc());
+            assert_eq!(view.kind, kind, "{client:?}");
+            assert_eq!(view.disabled(), disabled);
+            assert!(!view.label().contains("SECRET"));
+            assert!(!view.label().contains("PRIVATE"));
+            assert!(!view.label().contains("example.invalid"));
+        }
+    }
+
+    #[test]
+    fn destination_missing_malformed_and_conflicting_settings_are_distinct() {
+        let cases = [
+            (Client::OpenCodeV2, "{}", DestinationKind::Missing),
+            (
+                Client::OpenCodeV2,
+                r#"{"mcp":{"nodes":{"type":"local","command":["x"]}}}"#,
+                DestinationKind::Unknown,
+            ),
+            (
+                Client::OpenCodeV2,
+                r#"{"mcp":{"servers":{"nodes":{"type":"local","command":["x"],"url":"https://example.invalid"}}}}"#,
+                DestinationKind::Unknown,
+            ),
+            (
+                Client::Claude,
+                r#"{"mcpServers":{"nodes":{"type":"stdio","command":"x","command":"y"}}}"#,
+                DestinationKind::Unknown,
+            ),
+            (
+                Client::Cursor,
+                r#"{"mcpServers":{"nodes":{"command":"x"}}}"#,
+                DestinationKind::Unknown,
+            ),
+            (
+                Client::Codex,
+                "[mcp_servers.nodes]\ncommand = 'x'\nurl = 'http://localhost'\n",
+                DestinationKind::Unknown,
+            ),
+            (
+                Client::Codex,
+                "[mcp_servers.nodes]\nurl = 'http://localhost@external.invalid'\n",
+                DestinationKind::Unknown,
+            ),
+            (Client::Codex, "[broken", DestinationKind::Unknown),
+        ];
+        for (client, source, expected) in cases {
+            assert_eq!(
+                inspect_destination(source, client, client.supports_jsonc()).kind,
+                expected,
+                "{client:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn destination_url_lookalikes_are_not_local() {
+        for url in [
+            "https://localhost.example.invalid",
+            "http://127.0.0.1.example.invalid",
+            "http://192.168.0.1:9000",
+        ] {
+            assert_eq!(url_destination(url), DestinationKind::NetworkUrl);
+        }
+        for url in [
+            "https://localhost@external.invalid",
+            "http://localhost:abc",
+            "http://[::1]extra",
+            "http://",
+            "file:///local",
+            "https://localhost\\external.invalid",
+        ] {
+            assert_eq!(url_destination(url), DestinationKind::Unknown);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
