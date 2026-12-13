@@ -158,6 +158,8 @@ fn same_baked_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 
 #[cfg(test)]
 mod cache_key_regressions;
+#[cfg(test)]
+mod sweep_loft_properties;
 
 // Reuse a dependency revision only when equality is exact. Derived PartialEq
 // treats +0.0 and -0.0 as equal; downstream numeric operations can distinguish
