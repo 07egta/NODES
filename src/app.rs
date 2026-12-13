@@ -29,7 +29,7 @@ use nodes::{
     templates,
     timeline::{self, FrameRange, PlaybackMode, Timeline},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 
 mod about;
 mod cad_command_ui;
+mod cad_workspace;
 mod cold_open;
 mod gui_ipc;
 mod keyboard_bindings;
@@ -153,6 +154,9 @@ enum PendingAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkspaceMode {
+    Cad,
+    Nodes,
+    Mixed,
     Easy,
     Advanced,
     Expert,
@@ -168,7 +172,10 @@ enum WorkspaceMode {
 }
 
 impl WorkspaceMode {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 15] = [
+        Self::Cad,
+        Self::Nodes,
+        Self::Mixed,
         Self::Easy,
         Self::Advanced,
         Self::Expert,
@@ -185,6 +192,9 @@ impl WorkspaceMode {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Cad => "通常CAD",
+            Self::Nodes => "ノード",
+            Self::Mixed => "混合",
             Self::Easy => "かんたん",
             Self::Advanced => "標準",
             Self::Expert => "詳細",
@@ -202,6 +212,9 @@ impl WorkspaceMode {
 
     fn key(self) -> &'static str {
         match self {
+            Self::Cad => "cad",
+            Self::Nodes => "nodes",
+            Self::Mixed => "mixed",
             Self::Easy => "beginner",
             Self::Advanced => "standard",
             Self::Expert => "professional",
@@ -222,6 +235,8 @@ impl WorkspaceMode {
     }
 
     /// A saved preference wins; file and screenshot launches stay predictable.
+    /// A fresh normal launch keeps the guided Easy workspace (and its first-run
+    /// tutorial); the CAD workspace is one click away in the switcher.
     fn initial(saved: Option<&str>, normal_launch: bool, screenshot: bool) -> Self {
         if screenshot {
             return Self::Advanced;
@@ -245,9 +260,14 @@ impl WorkspaceMode {
         }
     }
 
+    fn is_cad(self) -> bool {
+        self == Self::Cad
+    }
+
     fn panels(self) -> (bool, bool) {
         match self {
-            Self::Easy => (false, true),
+            Self::Cad | Self::Easy => (false, true),
+            Self::Nodes => (true, false),
             Self::Presentation => (false, true),
             _ => (true, true),
         }
@@ -403,12 +423,15 @@ pub struct NodesApp {
     favorites: BTreeSet<NodeKind>,
     show_library: bool,
     workspace_mode: WorkspaceMode,
+    cad_workspace: cad_workspace::CadWorkspace,
     show_workspace: bool,
     sidebar_widths: sidebar_width::SidebarWidths,
     show_inspector: bool,
     /// Temporary overlay; never overwrites a workspace's saved panel choices.
     focus_mode: bool,
     saved_workspace: (bool, bool, bool),
+    /// Last layout per workspace, even when preferences cannot be written to disk.
+    workspace_layouts: BTreeMap<&'static str, (bool, bool, bool)>,
     clipboard: GraphClipboard,
     clipboard_marker: Option<String>,
     palette_open: bool,
@@ -535,7 +558,18 @@ impl NodesApp {
                 Err(failure) => external_open_failure = Some(failure),
             }
         }
-        let project = opened.unwrap_or_else(|| templates::create(0));
+        let workspace_mode = WorkspaceMode::initial(
+            settings.get("workspace_mode").as_deref(),
+            normal_launch,
+            screenshot.is_some(),
+        );
+        let project = opened.unwrap_or_else(|| {
+            if normal_launch && workspace_mode.is_cad() {
+                Project::new("新しい作品", Graph::default())
+            } else {
+                templates::create(0)
+            }
+        });
         let mut canvas = GraphCanvas::default();
         canvas.fit_requested = file_path.is_none() || screenshot.is_some();
         if let Some(n) = project
@@ -573,12 +607,7 @@ impl NodesApp {
         }
         let mut recent = node_shelf::recent_from_saved(&saved_recent);
         recent.load_frequency(&settings);
-        let show_tutorial = normal_launch;
-        let workspace_mode = WorkspaceMode::initial(
-            settings.get("workspace_mode").as_deref(),
-            normal_launch,
-            screenshot.is_some(),
-        );
+        let show_tutorial = normal_launch && !workspace_mode.is_cad();
         let layout = if screenshot.is_some() {
             (true, true, true)
         } else {
@@ -623,11 +652,13 @@ impl NodesApp {
             favorites: favorites.iter().copied().collect(),
             show_library: layout.0,
             workspace_mode,
+            cad_workspace: cad_workspace::CadWorkspace::default(),
             show_workspace: layout.1,
             sidebar_widths: Default::default(),
             show_inspector: layout.2,
             focus_mode: false,
             saved_workspace: layout,
+            workspace_layouts: BTreeMap::new(),
             clipboard: GraphClipboard::default(),
             clipboard_marker: None,
             library_purpose: None,
@@ -852,7 +883,14 @@ impl NodesApp {
         let Some(e) = &self.evaluation else {
             return None;
         };
-        let ids: Vec<_> = match self.preview_mode {
+        // CAD presents all preview-enabled geometry without changing the node
+        // workspace's saved preview filter or falsely highlighting every object.
+        let preview_mode = if self.workspace_mode.is_cad() {
+            2
+        } else {
+            self.preview_mode
+        };
+        let ids: Vec<_> = match preview_mode {
             1 => self.canvas.selected.iter().copied().collect(),
             2 => self
                 .project
@@ -885,7 +923,7 @@ impl NodesApp {
                 (
                     id,
                     self.layers.selectable(id)
-                        && (self.canvas.selected.contains(&id) || self.preview_mode == 0),
+                        && (self.canvas.selected.contains(&id) || preview_mode == 0),
                 )
             })
             .collect();
@@ -931,6 +969,9 @@ impl NodesApp {
     fn fit_preview(&mut self) {
         if let Some(items) = self.previews() {
             self.viewport.fit(&items);
+            if self.workspace_mode.is_cad() && self.cad_workspace.quad {
+                self.cad_workspace.fit(&items);
+            }
             self.preview_revision = Some(self.result_revision);
         } else {
             self.discard_outdated_preview();
@@ -1077,6 +1118,7 @@ impl NodesApp {
             self.canvas.fit_requested = self.file_path.is_none();
             self.viewport = Viewport::default();
             self.work_plane = work_plane_ui::Panel::default();
+            self.cad_workspace.reset_views();
             self.preview_revision = None;
             self.evaluation = None;
             // The next queue_compute must publish the new revision even though
@@ -1812,6 +1854,9 @@ impl NodesApp {
         if source.is_some_and(|id| self.project.graph.node(id).is_none()) {
             return;
         }
+        if self.workspace_mode.is_cad() {
+            return;
+        }
         self.wire_source = source;
         self.palette_open = true;
         self.palette_focus = true;
@@ -2118,7 +2163,8 @@ impl NodesApp {
             self.open_dialog(ctx);
             return save_shortcut;
         }
-        if self.keyboard_bindings.take(ctx, A::Find, wants) {
+        // Finds nodes already in the work; Tab / Ctrl+K add new nodes.
+        if !self.workspace_mode.is_cad() && self.keyboard_bindings.take(ctx, A::Find, wants) {
             self.find_open = true;
             self.find_focus = true;
             return save_shortcut;
@@ -2128,6 +2174,21 @@ impl NodesApp {
                 self.redo(ctx);
             } else if self.keyboard_bindings.take(ctx, A::Undo, false) {
                 self.undo(ctx);
+            }
+            if self.workspace_mode.is_cad() {
+                // Do not route hidden-canvas editing shortcuts into the graph.
+                if self.keyboard_bindings.take(ctx, A::FitAll, false) {
+                    self.fit_preview();
+                }
+                if command_palette::shortcut_allowed(
+                    ctx.input(|i| i.focused),
+                    wants,
+                    self.command_palette.open,
+                ) && self.keyboard_bindings.take(ctx, A::CommandSearch, false)
+                {
+                    self.command_palette.request_open();
+                }
+                return save_shortcut;
             }
             if self.keyboard_bindings.take(ctx, A::Duplicate, false) {
                 self.duplicate_selected();
@@ -2289,14 +2350,35 @@ impl NodesApp {
     }
 
     fn switch_workspace(&mut self, mode: WorkspaceMode) {
-        self.focus_mode = false;
         if self.workspace_mode == mode {
             return;
         }
+        self.workspace_layouts.insert(
+            self.workspace_mode.key(),
+            (self.show_library, self.show_workspace, self.show_inspector),
+        );
+        self.focus_mode = false;
         self.persist_workspace();
         self.workspace_mode = mode;
-        let layout = Self::load_workspace_layout(mode);
+        let layout = self
+            .workspace_layouts
+            .get(mode.key())
+            .copied()
+            .unwrap_or_else(|| {
+                if self.screenshot.is_some() {
+                    let (library, preview) = mode.panels();
+                    (library, preview, mode != WorkspaceMode::Presentation)
+                } else {
+                    Self::load_workspace_layout(mode)
+                }
+            });
         (self.show_library, self.show_workspace, self.show_inspector) = layout;
+        if mode.is_cad() {
+            self.palette_open = false;
+            self.find_open = false;
+            self.wire_source = None;
+            self.canvas.connecting = None;
+        }
         self.saved_workspace = layout;
         if self.screenshot.is_none()
             && let Err(e) = ui_polish::save_setting_line(&format!("workspace_mode={}", mode.key()))
@@ -2420,7 +2502,8 @@ impl NodesApp {
                                 ui.close();
                             }
                             ui.separator();
-                            let selected = !self.canvas.selected.is_empty();
+                            let selected = !self.workspace_mode.is_cad()
+                                && !self.canvas.selected.is_empty();
                             if ui
                                 .add_enabled(selected, egui::Button::new("コピー  Ctrl+C"))
                                 .clicked()
@@ -2430,7 +2513,7 @@ impl NodesApp {
                             }
                             if ui
                                 .add_enabled(
-                                    !self.clipboard.is_empty(),
+                                    !self.workspace_mode.is_cad() && !self.clipboard.is_empty(),
                                     egui::Button::new("貼り付け  Ctrl+V"),
                                 )
                                 .clicked()
@@ -2472,7 +2555,10 @@ impl NodesApp {
                                 }
                             }
                             ui.separator();
-                            ui.checkbox(&mut self.focus_mode, "ノード編集に集中")
+                            ui.add_enabled(
+                                !self.workspace_mode.is_cad(),
+                                egui::Checkbox::new(&mut self.focus_mode, "ノード編集に集中"),
+                            )
                                 .on_hover_text("一時的に棚・ライブラリ・3Dを隠す。解除すると元の配置へ");
                             let mut hover_labels = ui_polish::hover_labels_enabled();
                             if ui
@@ -2486,8 +2572,10 @@ impl NodesApp {
                                 }
                             }
                             ui.add_enabled_ui(!self.focus_mode, |ui| {
-                                ui.checkbox(&mut self.show_library, "ノードライブラリ");
-                                ui.checkbox(&mut self.show_workspace, "3D と設定");
+                                ui.add_enabled_ui(!self.workspace_mode.is_cad(), |ui| {
+                                    ui.checkbox(&mut self.show_library, "ノードライブラリ");
+                                    ui.checkbox(&mut self.show_workspace, "3D と設定");
+                                });
                                 ui.checkbox(&mut self.show_inspector, "詳細設定");
                             });
                             ui.separator();
@@ -2597,7 +2685,8 @@ impl NodesApp {
                             release_info::show(ui);
                         });
                         ui.separator();
-                        if melt::tool_button(
+                        if !self.workspace_mode.is_cad()
+                            && melt::tool_button(
                             ui,
                             melt::Tool::Plus,
                             "ノード",
@@ -2695,6 +2784,9 @@ impl NodesApp {
                         {
                             self.canvas.fit_requested = true;
                             self.fit_preview();
+                        }
+                        if self.workspace_mode.is_cad() {
+                            return;
                         }
                         if melt::tool_button(
                             ui,
@@ -4039,12 +4131,7 @@ impl NodesApp {
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
-                self.viewport.cage_overlay = if current {
-                    self.cage_edit
-                        .overlay(&self.project.graph, self.evaluation.as_ref())
-                } else {
-                    None
-                };
+                self.refresh_cage_overlay(current);
                 let gumball_current = current
                     && self.viewport.gumball.enabled()
                     && self.viewport.cage_overlay.is_none()
@@ -4080,72 +4167,7 @@ impl NodesApp {
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    self.viewport.box_select_enabled = current;
-                    self.viewport.keyboard_orbit_enabled = self.coordinate_popup_allowed()
-                        && !self.command_palette.open
-                        && !ctx.input(|input| input.viewport().close_requested());
-                    let picked = if let Some(items) = &items {
-                        let picked = self.viewport.show_shared(ui, items);
-                        self.preview_revision = Some(self.result_revision);
-                        picked
-                    } else {
-                        self.viewport.show_previous(ui)
-                    };
-                    let box_selection = self.viewport.take_box_selection();
-                    if current && let Some(selection) = box_selection {
-                        self.apply_box_selection(selection);
-                    }
-                    let events = std::mem::take(&mut self.viewport.cage_events);
-                    if current && !events.is_empty() {
-                        self.cage_edit.handle(
-                            events,
-                            &mut self.project.graph,
-                            self.evaluation.as_ref(),
-                        );
-                    }
-                    // Undo can reuse a previous shape's node ID for a different
-                    // node. Only a completed current preview may select nodes;
-                    // camera controls remain live while showing adopted geometry.
-                    if current
-                        && let Some(id) = picked.filter(|id| {
-                            self.layers.selectable(*id) && self.project.graph.node(*id).is_some()
-                        })
-                    {
-                        self.canvas.select_only(id);
-                    }
-                    if let Some(commit) = self.viewport.gumball.take_commit()
-                        && gumball_current
-                        && commit.key.revision == self.revision
-                        && self.canvas.selected.len() == 1
-                        && self.canvas.selected.contains(&commit.key.id)
-                        && same_calculation(&self.edits.previous.graph, &self.project.graph)
-                    {
-                        let id = commit.key.id;
-                        match commit.apply(&mut self.project.graph) {
-                            Ok(Some(new_id)) => {
-                                self.canvas.select_only(new_id);
-                                if new_id != id {
-                                    self.preview_mode = 1;
-                                }
-                                self.notify("変換をグラフに追加しました。", false);
-                            }
-                            Ok(None) => {}
-                            Err(error) => self.notify(error, true),
-                        }
-                    }
-                    if items.is_none() {
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            if self.preview_revision.is_some() {
-                                "更新中\n前回の形状を表示"
-                            } else {
-                                "形を更新しています…"
-                            },
-                            FontId::proportional(13.),
-                            theme::muted(),
-                        );
-                    }
+                    self.show_primary_preview(ui, rect, &items, current, gumball_current);
                 });
                 ui.add_space(2.);
                 ui.checkbox(&mut self.show_inspector, "詳細設定を表示");
@@ -4166,8 +4188,94 @@ impl NodesApp {
                 }
             });
     }
+    /// Recompute the cage overlay for the current interaction state. Shared by
+    /// the node workspace preview and the CAD workspace views.
+    fn refresh_cage_overlay(&mut self, current: bool) {
+        self.viewport.cage_overlay = if current {
+            self.cage_edit
+                .overlay(&self.project.graph, self.evaluation.as_ref())
+        } else {
+            None
+        };
+    }
+
+    /// Callers refresh the cage overlay first (see `refresh_cage_overlay`).
+    /// `gumball_current` gates committing a pending gumball transform.
+    fn show_primary_preview(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        items: &Option<Arc<Vec<PreviewItem>>>,
+        current: bool,
+        gumball_current: bool,
+    ) {
+        self.viewport.box_select_enabled = current;
+        self.viewport.keyboard_orbit_enabled = self.coordinate_popup_allowed()
+            && !self.command_palette.open
+            && !ui.input(|input| input.viewport().close_requested());
+        let picked = if let Some(items) = items {
+            let picked = self.viewport.show_shared(ui, items);
+            self.preview_revision = Some(self.result_revision);
+            picked
+        } else {
+            self.viewport.show_previous(ui)
+        };
+        let box_selection = self.viewport.take_box_selection();
+        if current && let Some(selection) = box_selection {
+            self.apply_box_selection(selection);
+        }
+        let events = std::mem::take(&mut self.viewport.cage_events);
+        if current && !events.is_empty() {
+            self.cage_edit
+                .handle(events, &mut self.project.graph, self.evaluation.as_ref());
+        }
+        // Undo can reuse a previous shape's node ID for a different
+        // node. Only a completed current preview may select nodes;
+        // camera controls remain live while showing adopted geometry.
+        if current
+            && let Some(id) = picked
+                .filter(|id| self.layers.selectable(*id) && self.project.graph.node(*id).is_some())
+        {
+            self.canvas.select_only(id);
+        }
+        if let Some(commit) = self.viewport.gumball.take_commit()
+            && gumball_current
+            && commit.key.revision == self.revision
+            && self.canvas.selected.len() == 1
+            && self.canvas.selected.contains(&commit.key.id)
+            && same_calculation(&self.edits.previous.graph, &self.project.graph)
+        {
+            let id = commit.key.id;
+            match commit.apply(&mut self.project.graph) {
+                Ok(Some(new_id)) => {
+                    self.canvas.select_only(new_id);
+                    if new_id != id {
+                        self.preview_mode = 1;
+                    }
+                    self.notify("変換をグラフに追加しました。", false);
+                }
+                Ok(None) => {}
+                Err(error) => self.notify(error, true),
+            }
+        }
+        if items.is_none() {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                if self.preview_revision.is_some() {
+                    "更新中\n前回の形状を表示"
+                } else {
+                    "形を更新しています…"
+                },
+                FontId::proportional(13.),
+                theme::muted(),
+            );
+        }
+    }
+
     fn coordinate_popup_allowed(&self) -> bool {
-        self.confirm_action.is_none()
+        !self.workspace_mode.is_cad()
+            && self.confirm_action.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && self.file_picker.is_none()
@@ -4834,6 +4942,27 @@ impl NodesApp {
 
     fn execute_command(&mut self, action: CommandAction, ctx: &egui::Context) {
         use CommandAction::*;
+        if self.workspace_mode.is_cad()
+            && matches!(
+                action,
+                Duplicate
+                    | Delete
+                    | FitSelection
+                    | ToggleCanvasGrid
+                    | ToggleSnap
+                    | ToggleMinimap
+                    | ToggleLibrary
+                    | ToggleWorkspacePanel
+                    | ToggleFocusMode
+                    | Tutorial
+            )
+        {
+            self.notify(
+                "ノード操作はノード・混合ワークスペースで実行してください。",
+                false,
+            );
+            return;
+        }
         match action {
             NewProject => self.request(PendingAction::New, ctx),
             OpenProject => self.open_dialog(ctx),
@@ -5178,6 +5307,7 @@ impl NodesApp {
                     self.history = History::default();
                     self.viewport = Viewport::default();
                     self.work_plane = work_plane_ui::Panel::default();
+                    self.cad_workspace.reset_views();
                     self.preview_revision = None;
                     self.evaluation = None;
                     // Do not let the previous document's in-flight revision
@@ -5463,6 +5593,7 @@ impl eframe::App for NodesApp {
             save_shortcut = self.keyboard(ctx);
         }
         self.topbar(ctx);
+        self.workspace_switcher(ctx);
         self.layers.prune(&self.project.graph);
         if self.confirm_action.is_none()
             && self.recovery.is_empty()
@@ -5475,7 +5606,10 @@ impl eframe::App for NodesApp {
             // Layer-only changes must not commit a cage drag or invalidate evaluation.
             self.cage_edit = Default::default();
         }
-        if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
+        if !self.workspace_mode.is_cad()
+            && !self.focus_mode
+            && self.workspace_mode != WorkspaceMode::Easy
+        {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
@@ -5487,20 +5621,29 @@ impl eframe::App for NodesApp {
             self.show_workspace,
             ctx.available_rect().width(),
         );
-        if library {
-            self.library(ctx);
-        } else {
-            self.sidebar_widths.hidden("library");
-        }
-        if workspace {
-            self.right_panel(ctx);
-        } else {
-            self.sidebar_widths.hidden("workspace");
+        let coordinate_intent = if self.workspace_mode.is_cad() {
+            // The CAD workspace has no gumball controls; drop any node target.
             if self.viewport.gumball.enabled() {
                 self.viewport.gumball.suspend();
             }
-        }
-        let coordinate_intent = self.center_panel(ctx);
+            self.cad_panels(ctx);
+            None
+        } else {
+            if library {
+                self.library(ctx);
+            } else {
+                self.sidebar_widths.hidden("library");
+            }
+            if workspace {
+                self.right_panel(ctx);
+            } else {
+                self.sidebar_widths.hidden("workspace");
+                if self.viewport.gumball.enabled() {
+                    self.viewport.gumball.suspend();
+                }
+            }
+            self.center_panel(ctx)
+        };
         self.palette(ctx);
         // A dialog or native close can arrive after the palette was opened.
         // Do not let its explicit Enter/Escape routing run behind the dialog.
@@ -5534,10 +5677,12 @@ impl eframe::App for NodesApp {
             } else {
                 None
             };
-        match self
-            .tutorial
-            .show(ctx, &self.project.graph, tutorial_evaluation)
-        {
+        match if self.workspace_mode.is_cad() {
+            None
+        } else {
+            self.tutorial
+                .show(ctx, &self.project.graph, tutorial_evaluation)
+        } {
             Some(crate::tutorial::Action::Examples) => self.template_open = true,
             Some(crate::tutorial::Action::NewPractice) => {
                 self.request(PendingAction::New, ctx);
@@ -5557,7 +5702,9 @@ impl eframe::App for NodesApp {
         }
         self.help_dialog(ctx);
         crate::operation_manual::show(ctx, &mut self.manual_open);
-        if let Some(kind) = self.help_window.show(ctx) {
+        if let Some(kind) = self.help_window.show(ctx)
+            && !self.workspace_mode.is_cad()
+        {
             self.add_node(kind, None);
         }
         // Edits earlier in this frame queue their revision below. Neither
@@ -5601,6 +5748,10 @@ impl eframe::App for NodesApp {
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
+                    if self.workspace_mode.is_cad() {
+                        self.notify("形状の読み込みは現在、混合モードで行ってください。", false);
+                        continue;
+                    }
                     // The drop itself carries no position; the last pointer position is used.
                     let at = ctx
                         .input(|i| i.pointer.latest_pos())
@@ -9235,6 +9386,10 @@ mod tests {
             WorkspaceMode::Easy
         );
         assert_eq!(
+            WorkspaceMode::initial(Some("cad"), true, false),
+            WorkspaceMode::Cad
+        );
+        assert_eq!(
             WorkspaceMode::initial(Some("professional"), true, false),
             WorkspaceMode::Expert
         );
@@ -9285,7 +9440,7 @@ mod tests {
         for mode in WorkspaceMode::ALL {
             assert!(keys.insert(mode.key()));
             assert_eq!(WorkspaceMode::from_key(mode.key()), Some(mode));
-            assert!(mode.panels().1);
+            assert_eq!(mode.panels().1, mode != WorkspaceMode::Nodes);
         }
         assert_eq!(WorkspaceMode::from_key("unknown"), None);
     }
