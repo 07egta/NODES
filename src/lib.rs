@@ -14,6 +14,7 @@ pub mod bom;
 pub mod brep_edges;
 pub mod brep_edit_nodes;
 pub mod cad_command;
+pub mod cad_parameter_reference;
 pub mod cad_scene;
 pub mod cluster;
 pub mod cluster_reuse;
