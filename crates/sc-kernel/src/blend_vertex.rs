@@ -69,13 +69,22 @@ fn find_vertex(cur: &Body, picks: &[Vec3]) -> Result<Option<(Vec3, Vec<Vec3>)>> 
         }
     }
     let mut at_vertex: HashMap<mt::VertexID, Vec<(mt::EdgeID, Vec3)>> = HashMap::new();
+    // Vertices in the order the body's edges first reach them, so the same body rounds its
+    // corners in the same order every run (a HashMap's own order changes from run to run, and
+    // with it the face order of the result).
+    let mut order: Vec<mt::VertexID> = Vec::new();
     for e in &all {
         let Some((_, p)) = picked.iter().find(|(id, _)| *id == e.id()) else { continue };
         for v in [e.absolute_front(), e.absolute_back()] {
-            at_vertex.entry(v.id()).or_default().push((e.id(), *p));
+            let list = at_vertex.entry(v.id()).or_default();
+            if list.is_empty() {
+                order.push(v.id());
+            }
+            list.push((e.id(), *p));
         }
     }
-    for (vid, list) in at_vertex {
+    for vid in order {
+        let Some(list) = at_vertex.remove(&vid) else { continue };
         let degree = all.iter().filter(|e| e.absolute_front().id() == vid || e.absolute_back().id() == vid).count();
         if list.len() == 3 && degree == 3 {
             let v = all.iter().find_map(|e| [e.absolute_front(), e.absolute_back()].into_iter().find(|v| v.id() == vid));
