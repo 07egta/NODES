@@ -5,6 +5,7 @@
 //! downstream nodes gives exactly the same outputs as a fresh evaluator.
 use nodes::engine::{Evaluation, Evaluator};
 use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
+use nodes::persistence::{self, Project};
 use std::time::Instant;
 
 /// One list source (512 numbers), `fan` independent list consumers and a
@@ -57,7 +58,14 @@ fn bench_single_slider_edit_in_large_graph() {
         let mut ev = Evaluator::default();
         let (cold, cold_ms) = ms(|| ev.evaluate(&graph, &|| false));
         assert_eq!(cold.computed, total);
-        let (_, warm_ms) = ms(|| ev.evaluate(&graph, &|| false));
+        let (warm, warm_ms) = ms(|| ev.evaluate(&graph, &|| false));
+        assert_eq!(warm.cached, total);
+        // Floor of the current API: every cache hit hands out an owned deep
+        // copy of its Tree, so copying all outputs once is the unavoidable cost.
+        let start = Instant::now();
+        let copy = warm.outputs.clone();
+        let copy_ms = start.elapsed().as_secs_f64() * 1000.;
+        drop(copy);
         let mut leaf_ms = Vec::new();
         for k in 0..20 {
             let id = fans[k * 7 % fans.len()];
@@ -83,7 +91,7 @@ fn bench_single_slider_edit_in_large_graph() {
         let (full, full_ms) = ms(|| Evaluator::default().evaluate(&graph, &|| false));
         assert_eq!(full.computed, total);
         println!(
-            "nodes={total} cold_ms={cold_ms:.2} warm_ms={warm_ms:.2} leaf_edit_median_ms={:.2} mid_chain_edit_ms={mid_ms:.2} full_ms={full_ms:.2}",
+            "nodes={total} cold_ms={cold_ms:.2} warm_ms={warm_ms:.2} copy_all_outputs_ms={copy_ms:.2} leaf_edit_median_ms={:.2} mid_chain_edit_ms={mid_ms:.2} full_ms={full_ms:.2}",
             leaf_ms[leaf_ms.len() / 2]
         );
     }
@@ -239,6 +247,174 @@ fn incremental_results_equal_full_reevaluation_after_random_edits() {
             recomputed < total * steps / 2,
             "recomputed {recomputed} of {} node evaluations",
             total * steps
+        );
+    }
+}
+
+/// Remote sender/receiver pairs add hidden (wire-less) dependencies.
+fn add_remote_pairs(graph: &mut Graph, rng: &mut Rng, sources: &[NodeId]) -> Vec<NodeId> {
+    let mut remotes = Vec::new();
+    for (i, channel) in ["p", "q", "r"].into_iter().enumerate() {
+        let send = graph
+            .add(NodeKind::RemoteSend, [900., i as f32 * 80.])
+            .unwrap();
+        graph.node_mut(send).unwrap().script = channel.into();
+        graph
+            .connect(sources[rng.below(sources.len())], send, "value")
+            .unwrap();
+        let receive = graph
+            .add(NodeKind::RemoteReceive, [1000., i as f32 * 80.])
+            .unwrap();
+        graph.node_mut(receive).unwrap().script = channel.into();
+        let user = graph
+            .add(NodeKind::Divide, [1100., i as f32 * 80.])
+            .unwrap();
+        graph.connect(receive, user, "a").unwrap();
+        remotes.extend([send, receive, user]);
+    }
+    graph.validate().unwrap();
+    remotes
+}
+
+/// Same equivalence check for structural edits: wires added/removed, nodes
+/// deleted and inserted, remote channels renamed, Undo/Redo to older graph
+/// snapshots and loading a project (a save/load round trip, or a different
+/// project whose node IDs overlap with the cached ones).
+#[test]
+fn incremental_results_equal_full_reevaluation_after_structural_edits_undo_and_load() {
+    for seed in [
+        0x2545_F491_4F6C_DD1Du64,
+        0x94D0_49BB_1331_11EB,
+        0xBF58_476D_1CE4_E5B9,
+    ] {
+        let mut rng = Rng(seed);
+        let (mut graph, _, _) = mixed_graph(&mut rng);
+        let sources: Vec<NodeId> = graph.nodes.iter().map(|n| n.id).collect();
+        add_remote_pairs(&mut graph, &mut rng, &sources);
+        let (other, _, _) = mixed_graph(&mut Rng(seed ^ 0x5555));
+        let mut history: Vec<Graph> = vec![graph.clone()];
+        let mut cursor = 0usize;
+        let mut ev = Evaluator::default();
+        assert_same(
+            &ev.evaluate(&graph, &|| false),
+            &Evaluator::default().evaluate(&graph, &|| false),
+            0,
+        );
+        let mut recomputed = 0usize;
+        let mut possible = 0usize;
+        let steps = 120;
+        for step in 1..=steps {
+            let ids: Vec<NodeId> = graph.nodes.iter().map(|n| n.id).collect();
+            let pick = |rng: &mut Rng| ids[rng.below(ids.len())];
+            let mut edited = true;
+            match rng.below(12) {
+                // Rewire an input of a random node from a random node; a
+                // cycle or type mismatch is simply rejected, as in the canvas.
+                0 | 1 => {
+                    let to = pick(&mut rng);
+                    let from = pick(&mut rng);
+                    let input = ["a", "b", "value", "step", "start"][rng.below(5)];
+                    let known = graph.node(to).unwrap().kind.spec().inputs;
+                    if known.iter().any(|p| p.key == input) {
+                        edited = graph.connect(from, to, input).is_ok();
+                    } else {
+                        edited = false;
+                    }
+                }
+                2 => {
+                    let to = pick(&mut rng);
+                    let input = ["a", "b", "value"][rng.below(3)];
+                    edited = graph.node(to).unwrap().inputs.contains_key(input);
+                    graph.disconnect(to, input);
+                }
+                3 => graph.remove(pick(&mut rng)),
+                4 => {
+                    let kind = [NodeKind::Add, NodeKind::Divide, NodeKind::Number][rng.below(3)];
+                    let id = graph.add(kind, [0., 0.]).unwrap();
+                    if kind != NodeKind::Number {
+                        let _ = graph.connect(pick(&mut rng), id, "a");
+                    }
+                }
+                5 => {
+                    let remotes: Vec<NodeId> = graph
+                        .nodes
+                        .iter()
+                        .filter(|n| {
+                            matches!(n.kind, NodeKind::RemoteSend | NodeKind::RemoteReceive)
+                        })
+                        .map(|n| n.id)
+                        .collect();
+                    edited = !remotes.is_empty()
+                        && nodes::remote_nodes::set_channel(
+                            &mut graph,
+                            remotes[rng.below(remotes.len())],
+                            ["p", "q", "r", "s"][rng.below(4)],
+                        )
+                        .is_ok();
+                }
+                6 | 7 => {
+                    let id = pick(&mut rng);
+                    let node = graph.node_mut(id).unwrap();
+                    match node.kind {
+                        NodeKind::Number => {
+                            let v = (rng.below(41) as f64 - 20.) * 0.125;
+                            node.params.insert("value".into(), v);
+                        }
+                        _ if rng.below(4) == 0 => node.off = !node.off,
+                        _ => {
+                            let v = (rng.below(9) as f64 - 4.) * 0.5;
+                            node.params.insert("b".into(), v);
+                        }
+                    }
+                }
+                // Undo / Redo: jump to an older or newer snapshot.
+                8 => {
+                    edited = false;
+                    if cursor > 0 {
+                        cursor -= 1 + rng.below(cursor.min(3));
+                        graph = history[cursor].clone();
+                    }
+                }
+                9 => {
+                    edited = false;
+                    if cursor + 1 < history.len() {
+                        cursor += 1;
+                        graph = history[cursor].clone();
+                    }
+                }
+                // Loading: a save/load round trip of the same work, or
+                // opening a different work that reuses the same node IDs.
+                10 => {
+                    let project = Project::new("incremental", graph.clone());
+                    let bytes = persistence::encode_normal_copy(&project).unwrap();
+                    graph = persistence::decode_project(&bytes).unwrap().graph;
+                    edited = false;
+                }
+                _ => {
+                    graph = if rng.below(2) == 0 {
+                        other.clone()
+                    } else {
+                        history[rng.below(history.len())].clone()
+                    };
+                }
+            }
+            if edited {
+                history.truncate(cursor + 1);
+                history.push(graph.clone());
+                cursor = history.len() - 1;
+            }
+            graph.validate().unwrap();
+            let incremental = ev.evaluate(&graph, &|| false);
+            let full = Evaluator::default().evaluate(&graph, &|| false);
+            assert!(!incremental.cancelled && !full.cancelled);
+            assert_same(&incremental, &full, step);
+            assert!(incremental.computed <= full.computed);
+            recomputed += incremental.computed;
+            possible += full.computed;
+        }
+        assert!(
+            recomputed < possible / 2,
+            "recomputed {recomputed} of {possible} node evaluations"
         );
     }
 }
