@@ -6,7 +6,7 @@ use nodes::diagnostics;
 use nodes::engine::{Evaluation, Evaluator};
 use nodes::model::{Graph, NodeKind, Tree, Value};
 use nodes::{gcode_nodes, gcode_verify, persistence, templates};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Templates whose shown result is intentionally not a closed print body:
 /// the helix and the Voronoi lines are curves; the Miura sheet is an open surface.
@@ -84,6 +84,85 @@ fn every_template_evaluates_cleanly_shows_valid_geometry_and_survives_save_load(
     assert!(
         problems.is_empty(),
         "template problems:\n{}",
+        problems.join("\n")
+    );
+}
+
+/// The `.morph` example files shipped in `examples/` (opened from 開く) get the
+/// same gate, minus the print-body rule: many are curves, surfaces or fields.
+#[test]
+fn every_bundled_example_file_evaluates_cleanly_and_survives_save_load() {
+    fn visit(directory: &Path, found: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                visit(&path, found);
+            } else if path.extension().is_some_and(|e| e == "morph") {
+                found.push(path);
+            }
+        }
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut files = Vec::new();
+    visit(&root, &mut files);
+    assert!(files.len() >= 90, "found only {} examples", files.len());
+    let mut problems = Vec::new();
+    for (index, path) in files.iter().enumerate() {
+        let tag = path.strip_prefix(&root).unwrap().display().to_string();
+        let project = match persistence::load(path) {
+            Ok(project) => project,
+            Err(error) => {
+                problems.push(format!("{tag}: does not load: {error}"));
+                continue;
+            }
+        };
+        let first = evaluate_fresh(&project.graph);
+        check_clean(&tag, &project.graph, &first, &mut problems);
+        let shown: Vec<_> = project
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| !n.off && (n.kind == NodeKind::Output || n.preview))
+            .filter_map(|n| first.outputs.get(&n.id)?.as_ref().ok())
+            .collect();
+        if shown.is_empty() || shown.iter().all(|tree| tree.item_count() == 0) {
+            problems.push(format!("{tag}: shows nothing"));
+        }
+        for tree in shown {
+            check_values(&tag, tree, &mut problems);
+        }
+
+        let scratch = scratch_path(1000 + index);
+        let loaded =
+            persistence::save(&scratch, &project).and_then(|()| persistence::load(&scratch));
+        let _ = std::fs::remove_file(&scratch);
+        let loaded = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                problems.push(format!("{tag}: save/load failed: {error}"));
+                continue;
+            }
+        };
+        if loaded != project || !persistence::same_parameter_bits(&loaded.graph, &project.graph) {
+            problems.push(format!("{tag}: the reloaded project differs"));
+        }
+        let second = evaluate_fresh(&loaded.graph);
+        for node in &project.graph.nodes {
+            if first.outputs.get(&node.id) != second.outputs.get(&node.id) {
+                problems.push(format!(
+                    "{tag}: node {} ({:?}) gives a different result after save/load",
+                    node.id, node.kind
+                ));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "example problems:\n{}",
         problems.join("\n")
     );
 }
