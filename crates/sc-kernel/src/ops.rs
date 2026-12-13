@@ -2281,12 +2281,18 @@ pub fn half_space(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -
     // only take by nudging the box, by a share of its own size: the cut face then moves off the
     // plane, a different way for each part, and the parts lose the slab between (#1510). Moved
     // off the plane to the side the box leaves out, those faces change nothing of the part, and
-    // the cap meets no face. Asked only when the boolean failed or nudged the box: a part made
-    // without, its faces' names included, stays as it is.
+    // the cap meets no face. Asked only when the boolean failed, nudged the box or gave a part
+    // off its side (below): a part made without, its faces' names included, stays as it is.
     let nudged = report.events.iter().any(|e| e.strategy == BooleanStrategy::ToolNudge);
-    if (part.is_err() || nudged)
-        && let Some(moved) = off_plane(body, plane, positive)
-    {
+    // Faces near the plane but off it are taken for in it at the boolean's tolerance, which
+    // follows the box (many times the body): a part that reaches past the plane, or none where
+    // the body does reach to that side (a slab whose top is 1e-3 above the plane, #2077).
+    let misplaced = part.as_ref().is_ok_and(|p| misplaced(body, plane, positive, p.as_ref()));
+    if !(part.is_err() || nudged || misplaced) {
+        merge(report);
+        return Ok((part?, tool));
+    }
+    if let Some(moved) = off_plane(body, plane, positive) {
         let (exact, moved_report) = capture_boolean_diagnostics(|| boolean(&moved, &tool, BoolOp::Intersect));
         if let Ok(exact) = exact {
             merge(moved_report);
@@ -2301,8 +2307,68 @@ pub fn half_space(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -
             return Ok((exact, tool));
         }
     }
+    // Faces close to the plane but off it bound real slivers, which no face may be moved over:
+    // the body divided along the plane itself, its section exact (#2077). Taken over the
+    // boolean's part only when that is sound and lies on its side.
+    if let Some(exact) = split_part(body, &tool, plane, positive) {
+        return Ok((Some(exact), tool));
+    }
     merge(report);
     Ok((part?, tool))
+}
+
+/// The signed distance of `p` from `plane` towards the side the part on the `positive` side
+/// keeps, and the tolerance the body's points count as in the plane within.
+fn kept_side(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -> Option<(impl Fn(mt::Point3) -> f64, f64)> {
+    let m = plane.normal().normalized()?;
+    let keep = if positive { m } else { -m };
+    let o = plane.origin;
+    Some((move |p: mt::Point3| keep.dot(from_p3(p) - o), (body.size() * 1e-7).max(1e-9)))
+}
+
+/// Whether [`half_space`]'s `part` can't be the body's part on its side: a vertex of it lies
+/// beyond the plane, or there is none while a vertex of the body lies on that side, more than
+/// the body's tolerance off the plane.
+fn misplaced(body: &Body, plane: &solidcraft_geom::Plane, positive: bool, part: Option<&Body>) -> bool {
+    let Some((side, tol)) = kept_side(body, plane, positive) else { return false };
+    match part {
+        Some(p) => p.solid.vertex_iter().any(|v| side(v.point()) < -tol),
+        None => body.solid.vertex_iter().any(|v| side(v.point()) > tol),
+    }
+}
+
+/// The body's part on one side of a plane from [`crate::split_body`], as [`half_space`] gives
+/// it (one body, its history over the body and `tool`). `None` when the split fails, leaves
+/// nothing on that side or a piece across the plane, or its part is unsound or fails the checks
+/// a boolean's retry is held to.
+fn split_part(body: &Body, tool: &Body, plane: &solidcraft_geom::Plane, positive: bool) -> Option<Body> {
+    let (side, tol) = kept_side(body, plane, positive)?;
+    let parts = crate::splitface::split_body(body, &crate::splitface::SplitTool::Plane(*plane)).ok()?;
+    let mut pieces: Vec<Traced> = Vec::new();
+    for p in parts {
+        let (lo, hi) = p.solid.vertex_iter().map(|v| side(v.point())).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        let kept = if lo < -tol {
+            if hi > tol {
+                return None;
+            }
+            false
+        } else if hi > tol {
+            true
+        } else {
+            // Every vertex in the plane (a dome on a circle): the side its middle is on.
+            let c = crate::measure(&p).ok()?.centroid;
+            side(crate::body::p3(c)) > 0.0
+        };
+        if kept {
+            let h = recorded::placed(p.history().cloned(), 0, 2);
+            pieces.push((p, h));
+        }
+    }
+    let part = recorded::join(pieces, &record::counts(&[body, tool])).ok()??;
+    (part.validity().is_empty()
+        && part.solid.vertex_iter().all(|v| side(v.point()) >= -tol)
+        && crate::boolean_guard::check_retry(body, tool, BoolOp::Intersect, Some(&part)).is_ok())
+    .then_some(part)
 }
 
 /// `body` with its planar faces lying in `plane` moved off it, a thousandth of the body's size,

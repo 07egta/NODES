@@ -427,7 +427,10 @@ impl Graph {
             .node_mut(id)
             .ok_or("固定するノードが見つかりません。")?;
         let inputs = std::mem::take(&mut node.inputs);
-        node.baked = Some(Baked { inputs, data });
+        node.baked = Some(Baked {
+            inputs,
+            data: data.into(),
+        });
         Ok(())
     }
 

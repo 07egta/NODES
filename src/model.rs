@@ -1067,6 +1067,9 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // GH2 Surface Domains, with a separate legacy V adapter.
+    SurfaceDomain,
+    SurfaceDomainV,
     // Adaptive knot removal with a whole-curve position bound.
     CurveReduceKnots,
 }
@@ -1959,6 +1962,8 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::SurfaceDomain,
+            Self::SurfaceDomainV,
             Self::CurveReduceKnots,
         ]
     }
@@ -2756,12 +2761,16 @@ pub struct Node {
 }
 /// A fixed output. `inputs` are the wires cut at fixing time and restored on unfix; `data`
 /// is the stored tree (JSON, see `baked.rs`). While present the node has no live inputs.
+///
+/// `data` is immutable once fixed and shared by reference count, so the many
+/// whole-project copies kept by Undo/Redo and the edit tracker never deep-copy
+/// a fixed tree (#1381). Serialization is unchanged (plain JSON value).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Baked {
     #[serde(default, deserialize_with = "deserialize_unique_map")]
     pub inputs: BTreeMap<String, NodeId>,
-    pub data: serde_json::Value,
+    pub data: std::sync::Arc<serde_json::Value>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
