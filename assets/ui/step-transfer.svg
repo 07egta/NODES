@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" role="img" aria-labelledby="title">
+  <title id="title">NODES STEP</title>
+  <g id="step-import" transform="translate(0 0)">
+    <title>STEP 読み込み</title>
+    <polyline points="3.28250,12.57750 13.00000,17.01375 22.71750,12.57750 22.71750,18.07000 13.00000,22.50625 3.28250,18.07000 3.28250,12.57750"/>
+    <polyline points="13.00000,17.01375 13.00000,22.50625"/>
+    <polyline points="13.00000,3.28250 13.00000,12.15500"/>
+    <polyline points="8.35250,7.50750 13.00000,12.15500 17.64750,7.50750"/>
+  </g>
+  <g id="step-export" transform="translate(30 0)">
+    <title>STEP 書き出し</title>
+    <polyline points="3.28250,12.57750 13.00000,17.01375 22.71750,12.57750 22.71750,18.07000 13.00000,22.50625 3.28250,18.07000 3.28250,12.57750"/>
+    <polyline points="13.00000,17.01375 13.00000,22.50625"/>
+    <polyline points="13.00000,3.28250 13.00000,12.15500"/>
+    <polyline points="8.35250,7.93000 13.00000,3.28250 17.64750,7.93000"/>
+  </g>
+</svg>

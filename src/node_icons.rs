@@ -51,6 +51,20 @@ const IMPORT: Glyph = &[
     Part::Line(&[[0.35, 0.5], [0.5, 0.65], [0.65, 0.5]]),
 ];
 
+// The STEP pair uses a faceted body rather than the generic file tray.
+// Keep the transfer direction consistent with IMPORT and EXPORT.
+const STEP_BODY: Part = Part::Line(&[
+    [0.04, 0.48],
+    [0.50, 0.69],
+    [0.96, 0.48],
+    [0.96, 0.74],
+    [0.50, 0.95],
+    [0.04, 0.74],
+    [0.04, 0.48],
+]);
+const STEP_SEAM: Part = Part::Line(&[[0.50, 0.69], [0.50, 0.95]]);
+const STEP_SHAFT: Part = Part::Line(&[[0.50, 0.04], [0.50, 0.46]]);
+
 /// Fallback icon per category (used when a kind has no icon of its own).
 const CATEGORY_GLYPHS: &[(&str, Glyph)] = &[
     (
@@ -1332,6 +1346,24 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
     ),
     (NodeKind::ImportMesh, IMPORT),
     (NodeKind::Exact3dmImport, IMPORT),
+    (
+        NodeKind::ExactStepImport,
+        &[
+            STEP_BODY,
+            STEP_SEAM,
+            STEP_SHAFT,
+            Part::Line(&[[0.28, 0.24], [0.50, 0.46], [0.72, 0.24]]),
+        ],
+    ),
+    (
+        NodeKind::ExactStepExport,
+        &[
+            STEP_BODY,
+            STEP_SEAM,
+            STEP_SHAFT,
+            Part::Line(&[[0.28, 0.26], [0.50, 0.04], [0.72, 0.26]]),
+        ],
+    ),
     (
         NodeKind::Catenoid,
         &[
@@ -3956,6 +3988,46 @@ pub(crate) fn draw(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_shelf_arrows_match_the_svg_and_point_in_opposite_directions() {
+        let sheet = include_str!("../assets/ui/step-transfer.svg");
+        let ctx = egui::Context::default();
+        for (kind, down) in [
+            (NodeKind::ExactStepImport, true),
+            (NodeKind::ExactStepExport, false),
+        ] {
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                paint(
+                    &ctx.debug_painter(),
+                    rect,
+                    kind,
+                    kind.spec().category,
+                    Color32::WHITE,
+                );
+            });
+            let (_, tail) = sheet.split_once(kind.spec().label).unwrap();
+            let (icon, _) = tail.split_once("</g>").unwrap();
+            let mut arrow = None;
+            for s in output.shapes {
+                if let egui::Shape::Path(line) = s.shape {
+                    let points = line
+                        .points
+                        .iter()
+                        .map(|p| format!("{:.5},{:.5}", p.x, p.y))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    assert!(icon.contains(&points), "{kind:?}: {points}");
+                    if let [a, tip, b] = line.points.as_slice() {
+                        assert!(a.x < tip.x && tip.x < b.x && a.y == b.y);
+                        arrow = Some(tip.y > a.y);
+                    }
+                }
+            }
+            assert_eq!(arrow, Some(down), "{kind:?}");
+        }
+    }
 
     #[test]
     fn outline_follows_the_64_unit_style_guide() {

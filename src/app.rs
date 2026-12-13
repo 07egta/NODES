@@ -5465,19 +5465,52 @@ impl NodesApp {
         let Some(action) = self.confirm_action.clone() else {
             return;
         };
+        let destination = match &action {
+            PendingAction::New => "次の操作：新しい作品を作る",
+            PendingAction::Template(_) => "次の操作：テンプレートを開く",
+            PendingAction::Open(_) => "次の操作：別の作品を開く",
+            PendingAction::Exit => "次の操作：NODESを終了する",
+        };
+        let width = (ctx.content_rect().width() - 40.).clamp(0., 390.);
         let modal = egui::Modal::new(egui::Id::new("unsaved_changes")).show(ctx, |ui| {
-            ui.set_width(390.);
+            ui.set_width(width);
             ui.heading("作品に未保存の変更があります");
-            ui.add_space(9.);
-            ui.label("変更を保存してから進みますか？");
+            ui.add_space(8.);
+            ui.label(destination);
+            ui.label(
+                egui::RichText::new("保存しない場合、今回の変更は失われます。")
+                    .color(theme::muted()),
+            );
             ui.add_space(14.);
-            ui.horizontal(|ui| {
-                let save = ui.button("保存して進む").clicked();
-                let discard = ui.button("保存せず進む").clicked();
-                let back = ui.button("戻る").clicked();
+            let buttons = |ui: &mut egui::Ui| {
+                let target = egui::vec2(if width < 320. { width } else { 0. }, 32.);
+                let back = ui.add_sized(target, egui::Button::new("戻る")).clicked();
+                let save = ui
+                    .add_sized(
+                        target,
+                        egui::Button::new(egui::RichText::new("保存して進む").strong()),
+                    )
+                    .clicked();
+                if width >= 320. {
+                    ui.add_space(8.);
+                } else {
+                    ui.add_space(4.);
+                }
+                let discard = ui
+                    .add_sized(
+                        target,
+                        egui::Button::new(
+                            egui::RichText::new("保存せず進む").color(theme::error()),
+                        ),
+                    )
+                    .clicked();
                 (save, discard, back)
-            })
-            .inner
+            };
+            if width < 320. {
+                ui.vertical(buttons).inner
+            } else {
+                ui.horizontal(buttons).inner
+            }
         });
         let (save, discard, back) = modal.inner;
         // Escape is equivalent to Back, without changing backdrop behavior.

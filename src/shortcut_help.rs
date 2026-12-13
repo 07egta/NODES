@@ -45,18 +45,6 @@ pub fn rows() -> Vec<ShortcutHelpRow> {
         if covered_by_command {
             continue;
         }
-        if *keys == "?" {
-            // The active keyboard handler opens node search, not this dialog.
-            result.push(ShortcutHelpRow {
-                id: format!("gesture.{index}"),
-                keys: (*keys).into(),
-                label_ja: "ノードを検索して追加".into(),
-                keywords_en: "node search question mark".into(),
-                duplicate: false,
-                assigned: true,
-            });
-            continue;
-        }
         let already = result.iter().any(|row| row.assigned && row.keys == *keys);
         if already {
             continue;
@@ -65,16 +53,14 @@ pub fn rows() -> Vec<ShortcutHelpRow> {
             id: format!("gesture.{index}"),
             keys: (*keys).into(),
             label_ja: (*description).into(),
-            keywords_en: String::new(),
+            keywords_en: if *keys == "?" {
+                "node search question mark".into()
+            } else {
+                String::new()
+            },
             duplicate: false,
             assigned: true,
         });
-    }
-    // The command palette lists '?' for opening shortcut help, but the keyboard
-    // handler opens node search. Do not misrepresent it as a working help binding.
-    if let Some(row) = result.iter_mut().find(|row| row.id == "help.shortcuts") {
-        row.keys = "未割当".into();
-        row.assigned = false;
     }
     let mut counts = BTreeMap::<String, usize>::new();
     for row in result.iter().filter(|row| row.assigned) {
@@ -115,12 +101,8 @@ mod tests {
         let entries = rows();
         for command in command_palette::commands(&AppCommandContext::default()) {
             let entry = entries.iter().find(|row| row.id == command.id).unwrap();
-            if command.id == "help.shortcuts" {
-                assert!(!entry.assigned, "the '?' router opens node search");
-            } else {
-                assert_eq!(entry.keys, command.shortcut.unwrap_or("未割当"));
-                assert_eq!(entry.assigned, command.shortcut.is_some());
-            }
+            assert_eq!(entry.keys, command.shortcut.unwrap_or("未割当"));
+            assert_eq!(entry.assigned, command.shortcut.is_some());
             assert_eq!(entry.label_ja, command.label_ja);
         }
         assert!(entries.iter().any(|row| !row.assigned));
@@ -162,10 +144,12 @@ mod tests {
                 .keys,
             "未割当"
         );
-        assert!(
-            entries
-                .iter()
-                .any(|row| row.keys == "?" && row.label_ja.contains("ノード"))
-        );
+        for query in ["?", "？", "question mark"] {
+            let found = search(&entries, query);
+            assert_eq!(found.len(), 1, "{query}");
+            assert_eq!(found[0].keys, "?");
+            assert_eq!(found[0].label_ja, "ノードを検索して追加");
+            assert!(found[0].assigned && !found[0].duplicate);
+        }
     }
 }

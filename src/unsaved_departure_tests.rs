@@ -25,6 +25,8 @@ struct Fixture {
     other: PathBuf,
     original: Vec<u8>,
     other_bytes: Vec<u8>,
+    viewport: egui::Vec2,
+    native_scale: f32,
 }
 
 impl Fixture {
@@ -68,6 +70,8 @@ impl Fixture {
             other,
             original,
             other_bytes,
+            viewport: egui::vec2(1800., 1000.),
+            native_scale: 1.,
         };
         f.frame(vec![], false, None);
         assert!(!f.app.dirty);
@@ -84,10 +88,7 @@ impl Fixture {
         self.app.last_autosave = Instant::now();
         let mut input = egui::RawInput {
             focused: true,
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1800., 1000.),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.viewport)),
             events,
             dropped_files: drop
                 .into_iter()
@@ -98,13 +99,10 @@ impl Fixture {
                 .collect(),
             ..Default::default()
         };
+        let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        viewport.native_pixels_per_point = Some(self.native_scale);
         if close {
-            input
-                .viewports
-                .get_mut(&egui::ViewportId::ROOT)
-                .unwrap()
-                .events
-                .push(egui::ViewportEvent::Close);
+            viewport.events.push(egui::ViewportEvent::Close);
         }
         let mut frame = eframe::Frame::_new_kittest();
         self.ctx.run(input, |ctx| {
@@ -359,6 +357,38 @@ fn deferred_untitled_save_retains_its_destination_through_close_and_drop() {
             f.assert_departed(Destination::Open, &output);
             assert_eq!(persistence::load(&saved).unwrap().graph, edited);
         }
+        assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
+    }
+}
+
+#[test]
+fn departure_dialog_fits_compact_view_and_explains_destination() {
+    for (width, native_scale) in [(236., 2.), (290., 1.5), (510., 2.)] {
+        let mut f = Fixture::new();
+        f.viewport = egui::vec2(width, 370.);
+        f.native_scale = native_scale;
+        let edited = f.edit();
+        f.begin(Destination::Open);
+        f.frame(vec![], false, None);
+        let painted = f.frame(vec![], false, None);
+        assert!((painted.pixels_per_point - native_scale).abs() < 0.01);
+        assert!(find_text(&painted, "次の操作：別の作品を開く").is_some());
+        let [back, save, discard] = ["戻る", "保存して進む", "保存せず進む"].map(|label| {
+            let pos = find_text(&painted, label).expect(label);
+            assert!((20. ..width - 20.).contains(&pos.x), "{label}: {pos:?}");
+            assert!((16. ..354.).contains(&pos.y), "{label}: {pos:?}");
+            pos
+        });
+        if width < 360. {
+            assert!(back.y < save.y && save.y < discard.y);
+        } else {
+            assert!(back.x < save.x && save.x < discard.x);
+            assert!((back.y - discard.y).abs() < 1.0);
+        }
+        let output = f.click("戻る");
+        f.assert_kept(&edited, Some(&f.source));
+        assert!(f.app.confirm_action.is_none());
+        assert!(!has_command(&output, false));
         assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
     }
 }

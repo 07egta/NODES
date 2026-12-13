@@ -362,8 +362,8 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
         command(
             "help.shortcuts",
             "キーボードショートカット",
-            "shortcuts keyboard ショートカット キー",
-            Some("?"),
+            "shortcuts keyboard ショートカット キー ショートカット一覧 キー操作一覧 キーボード操作",
+            None,
             CommandAction::Shortcuts,
         ),
         command(
@@ -1090,6 +1090,10 @@ mod tests {
             ("上から", "view.top"),
             ("front", "view.front"),
             ("iso", "view.iso"),
+            ("ショートカット一覧", "help.shortcuts"),
+            ("キーボード操作", "help.shortcuts"),
+            ("キー操作一覧", "help.shortcuts"),
+            ("keyboard shortcuts", "help.shortcuts"),
         ] {
             let palette = CommandPalette {
                 query: query.into(),
