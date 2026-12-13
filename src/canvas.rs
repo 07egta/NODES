@@ -1606,7 +1606,14 @@ impl GraphCanvas {
                 out.add_note_at = Some(menu_at);
                 ui.close();
             }
-            if has_selection && ui.button("選択をグループにする  Ctrl+G").clicked() {
+            if has_selection
+                && ui
+                    .button(format!(
+                        "選択をグループにする  {}",
+                        crate::ui_polish::key_label("edit.group")
+                    ))
+                    .clicked()
+            {
                 out.group = true;
                 ui.close();
             }
@@ -2198,7 +2205,13 @@ impl GraphCanvas {
                     self.select_only(n.id);
                     ui.close();
                 }
-                if ui.button("複製  Ctrl+D").clicked() {
+                if ui
+                    .button(format!(
+                        "複製  {}",
+                        crate::ui_polish::key_label("edit.duplicate")
+                    ))
+                    .clicked()
+                {
                     self.select_for_action(n.id);
                     out.duplicate = true;
                     ui.close();
@@ -2210,9 +2223,15 @@ impl GraphCanvas {
                 ui.separator();
                 if ui
                     .button(if n.off {
-                        "有効にする  Ctrl+E"
+                        format!(
+                            "有効にする  {}",
+                            crate::ui_polish::key_label("edit.toggle_off")
+                        )
                     } else {
-                        "無効にする（出力なし）  Ctrl+E"
+                        format!(
+                            "無効にする（出力なし）  {}",
+                            crate::ui_polish::key_label("edit.toggle_off")
+                        )
                     })
                     .clicked()
                 {
@@ -2238,7 +2257,13 @@ impl GraphCanvas {
                     out.view_values = true;
                     ui.close();
                 }
-                if ui.button("グループにする  Ctrl+G").clicked() {
+                if ui
+                    .button(format!(
+                        "グループにする  {}",
+                        crate::ui_polish::key_label("edit.group")
+                    ))
+                    .clicked()
+                {
                     if !self.selected.contains(&n.id) {
                         self.select_only(n.id);
                     }
@@ -2842,7 +2867,10 @@ impl GraphCanvas {
                         ui,
                         melt::Tool::Plus,
                         "ノードを追加",
-                        "検索してノードを置く  Tab / Ctrl+K",
+                        &format!(
+                            "検索してノードを置く  Tab / {}",
+                            crate::ui_polish::key_label("search.nodes")
+                        ),
                         true,
                         true,
                     )

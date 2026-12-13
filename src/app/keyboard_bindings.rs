@@ -296,12 +296,21 @@ pub(super) struct Bindings {
 
 impl Bindings {
     pub(super) fn load(settings: &SettingsSnapshot) -> (Self, Option<String>) {
-        let Some(text) = settings.get("keyboard_bindings") else {
-            return (Self::default(), None);
+        let (bindings, error) = match settings.get("keyboard_bindings") {
+            None => (Self::default(), None),
+            Some(text) => match Self::decode(&text) {
+                Ok(bindings) => (bindings, None),
+                Err(error) => (Self::default(), Some(error)),
+            },
         };
-        match Self::decode(&text) {
-            Ok(bindings) => (bindings, None),
-            Err(error) => (Self::default(), Some(error)),
+        bindings.publish();
+        (bindings, error)
+    }
+
+    /// Makes the effective keys of every action visible to labels outside this module.
+    fn publish(&self) {
+        for action in ALL.iter().copied() {
+            ui_polish::publish_shortcut(action.id(), self.hint(action));
         }
     }
 
@@ -452,6 +461,7 @@ impl Bindings {
             candidate.overrides.clear();
             candidate.persist()?;
             self.overrides.clear();
+            self.publish();
         }
         ui.label("競合するキーは設定できません。変更・解除は即時保存します。");
         ui.label("文字入力中は既定の保存・開く・作品内検索だけが有効です。");
@@ -497,6 +507,7 @@ impl Bindings {
             candidate.assign(action, choice)?;
             candidate.persist()?;
             self.overrides = candidate.overrides;
+            self.publish();
         }
         Ok(())
     }

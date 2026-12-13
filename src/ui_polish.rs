@@ -1083,6 +1083,34 @@ pub fn snap(value: f32, grid: f32) -> f32 {
     }
 }
 
+/// Current key text of each command, published by the keyboard bindings so labels
+/// drawn outside the app (canvas menus, tutorial text) follow user rebinding.
+static SHORTCUT_TEXT: std::sync::Mutex<BTreeMap<&'static str, String>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Sets the key text for a command id, or clears it when the command is unassigned.
+pub fn publish_shortcut(id: &'static str, text: Option<String>) {
+    if let Ok(mut map) = SHORTCUT_TEXT.lock() {
+        match text {
+            Some(text) => {
+                map.insert(id, text);
+            }
+            None => {
+                map.remove(id);
+            }
+        }
+    }
+}
+
+/// Key text shown in a label: the current binding, or 未割り当て.
+pub fn key_label(id: &str) -> String {
+    SHORTCUT_TEXT
+        .lock()
+        .ok()
+        .and_then(|map| map.get(id).cloned())
+        .unwrap_or_else(|| "未割り当て".to_owned())
+}
+
 /// Parses the saved theme line. Unknown text gives `None`.
 pub fn parse_theme(text: &str) -> Option<theme::Mode> {
     let text = text.trim();
@@ -1593,6 +1621,14 @@ mod tests {
         assert_eq!(find_in_graph(&graph, "境界"), vec![reroute]);
         assert_eq!(find_in_graph(&graph, "中継"), vec![reroute]);
         assert!(find_in_graph(&graph, "存在しない語ゼロ").is_empty());
+    }
+
+    #[test]
+    fn published_key_text_follows_assignment_and_clears_when_unassigned() {
+        publish_shortcut("test.key_label", Some("Ctrl+J".into()));
+        assert_eq!(key_label("test.key_label"), "Ctrl+J");
+        publish_shortcut("test.key_label", None);
+        assert_eq!(key_label("test.key_label"), "未割り当て");
     }
 
     #[test]

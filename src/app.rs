@@ -1821,7 +1821,10 @@ impl NodesApp {
         }
         self.project.graph = candidate;
         self.notify(
-            "値として固定しました。上流との接続を切り離しました（Ctrl+Z で戻せます）",
+            format!(
+                "値として固定しました。上流との接続を切り離しました（{} で戻せます）",
+                crate::ui_polish::key_label("edit.undo")
+            ),
             false,
         );
     }
@@ -2254,7 +2257,7 @@ impl NodesApp {
                                 self.request(PendingAction::New, ctx);
                                 ui.close();
                             }
-                            if ui.button("開く  Ctrl+O").clicked() {
+                            if ui.button(format!("開く  {}", crate::ui_polish::key_label("project.open"))).clicked() {
                                 self.open_dialog(ctx);
                                 ui.close();
                             }
@@ -2275,7 +2278,7 @@ impl NodesApp {
                                     ui.close();
                                 }
                             });
-                            if ui.button("保存  Ctrl+S").clicked() {
+                            if ui.button(format!("保存  {}", crate::ui_polish::key_label("project.save"))).clicked() {
                                 self.save(false);
                                 ui.close();
                             }
@@ -2310,7 +2313,7 @@ impl NodesApp {
                             if ui
                                 .add_enabled(
                                     self.history.can_undo(),
-                                    egui::Button::new("元に戻す  Ctrl+Z"),
+                                    egui::Button::new(format!("元に戻す  {}", crate::ui_polish::key_label("edit.undo"))),
                                 )
                                 .clicked()
                             {
@@ -2320,7 +2323,7 @@ impl NodesApp {
                             if ui
                                 .add_enabled(
                                     self.history.can_redo(),
-                                    egui::Button::new("やり直す  Ctrl+Y"),
+                                    egui::Button::new(format!("やり直す  {}", crate::ui_polish::key_label("edit.redo"))),
                                 )
                                 .clicked()
                             {
@@ -2347,14 +2350,14 @@ impl NodesApp {
                                 ui.close();
                             }
                             if ui
-                                .add_enabled(selected, egui::Button::new("複製  Ctrl+D"))
+                                .add_enabled(selected, egui::Button::new(format!("複製  {}", crate::ui_polish::key_label("edit.duplicate"))))
                                 .clicked()
                             {
                                 self.duplicate_selected();
                                 ui.close();
                             }
                             if ui
-                                .add_enabled(selected, egui::Button::new("グループ  Ctrl+G"))
+                                .add_enabled(selected, egui::Button::new(format!("グループ  {}", crate::ui_polish::key_label("edit.group"))))
                                 .clicked()
                             {
                                 self.make_group();
@@ -2509,7 +2512,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Plus,
                             "ノード",
-                            "ノードを追加  Tab / Ctrl+K",
+                            &format!("ノードを追加  Tab / {}", crate::ui_polish::key_label("search.nodes")),
                             false,
                             labels,
                         )
@@ -2521,7 +2524,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Open,
                             "開く",
-                            "開く  Ctrl+O",
+                            &format!("開く  {}", crate::ui_polish::key_label("project.open")),
                             false,
                             labels,
                         )
@@ -2533,7 +2536,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Save,
                             "保存",
-                            "保存  Ctrl+S",
+                            &format!("保存  {}", crate::ui_polish::key_label("project.save")),
                             false,
                             labels,
                         )
@@ -3437,7 +3440,10 @@ impl NodesApp {
         if node.off {
             ui.colored_label(
                 theme::error(),
-                "このノードは無効です（出力なし）。Ctrl+E または下の設定で戻せます。",
+                format!(
+                    "このノードは無効です（出力なし）。{} または下の設定で戻せます。",
+                    crate::ui_polish::key_label("edit.toggle_off")
+                ),
             );
         }
         if let Some(Err(message)) = self.evaluation.as_ref().and_then(|e| e.outputs.get(&id)) {
@@ -3835,7 +3841,7 @@ impl NodesApp {
                 if let Some(n) = self.project.graph.node_mut(id) {
                     node_name_edit::show(ui, id, self.revision, &mut n.name);
                     ui.checkbox(&mut n.preview, "3D に出す（「表示中」モードで表示）");
-                    ui.checkbox(&mut n.off, "無効にする（出力なし） · Ctrl+E");
+                    ui.checkbox(&mut n.off, format!("無効にする（出力なし） · {}", crate::ui_polish::key_label("edit.toggle_off")));
                 }
                 node_default_name::show(ui, &mut self.project.graph, id);
                 ui.horizontal(|ui| {
@@ -3847,7 +3853,7 @@ impl NodesApp {
                     }
                     if ui
                         .button("グループ")
-                        .on_hover_text("選択中のノードを色つきの枠で囲みます · Ctrl+G")
+                        .on_hover_text(format!("選択中のノードを色つきの枠で囲みます · {}", crate::ui_polish::key_label("edit.group")))
                         .clicked()
                     {
                         self.make_group();
@@ -4093,9 +4099,12 @@ impl NodesApp {
                                 if ui
                                     .add_enabled(can_connect, egui::Button::new("つないで追加"))
                                     .on_hover_text(if can_connect {
-                                        "選んだノードにつながる処理を検索 · Ctrl+Shift+K"
+                                        format!(
+                                            "選んだノードにつながる処理を検索 · {}",
+                                            crate::ui_polish::key_label("search.connected")
+                                        )
                                     } else {
-                                        "有効なノードを1つ選んでください"
+                                        "有効なノードを1つ選んでください".to_owned()
                                     })
                                     .clicked()
                                 {
@@ -4122,21 +4131,30 @@ impl NodesApp {
                                         && self.canvas.connecting.is_none(),
                                     egui::Button::new("再追加"),
                                 )
-                                .on_hover_text("直前に追加した種類を未接続で再配置 · Ctrl+R")
+                                .on_hover_text(format!(
+                                    "直前に追加した種類を未接続で再配置 · {}",
+                                    crate::ui_polish::key_label("edit.repeat_add")
+                                ))
                                 .clicked()
                             {
                                 self.repeat_last_add();
                             }
                             if ui
                                 .add_enabled(self.history.can_undo(), egui::Button::new("↩"))
-                                .on_hover_text("元に戻す · Ctrl+Z")
+                                .on_hover_text(format!(
+                                    "元に戻す · {}",
+                                    crate::ui_polish::key_label("edit.undo")
+                                ))
                                 .clicked()
                             {
                                 self.undo(ctx);
                             }
                             if ui
                                 .add_enabled(self.history.can_redo(), egui::Button::new("↪"))
-                                .on_hover_text("やり直す · Ctrl+Y")
+                                .on_hover_text(format!(
+                                    "やり直す · {}",
+                                    crate::ui_polish::key_label("edit.redo")
+                                ))
                                 .clicked()
                             {
                                 self.redo(ctx);
