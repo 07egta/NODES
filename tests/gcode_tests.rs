@@ -233,3 +233,23 @@ fn nested_material_island_cannot_silently_replace_a_vase_job() {
     assert!(nodes::persistence::mesh_stats(&input).unwrap().is_closed());
     assert_vase_refused_preserving_file(&input, "nested-island");
 }
+
+#[test]
+fn vase_path_rejects_clay_printer_in_japanese() {
+    let clay = nodes::printer_presets::by_id("tronxy_moore1_clay").unwrap();
+    assert!(clay.clay);
+    let settings = GcodeSettings {
+        printer: clay,
+        ..GcodeSettings::default()
+    };
+    let err = gcode::generate(&tree(cylinder(10.0, 20.0, 48)), &settings).unwrap_err();
+    assert!(err.contains("粘土"), "{err}");
+}
+
+#[test]
+fn flashforge_preset_bed_matches_table_entry() {
+    let table = nodes::printer_presets::by_id("flashforge_creator5").unwrap();
+    let settings = GcodeSettings::for_preset(gcode::Preset::FlashForge);
+    assert_eq!(settings.bed_mm, table.bed_mm);
+    assert_eq!(gcode::Preset::FlashForge.bed_mm(), table.bed_mm);
+}

@@ -60,15 +60,10 @@ impl Preset {
         }
     }
 
-    /// Build volume in mm. Check against the printer's own specification.
-    /// FlashForge and Marlin generic values are examples, not machine limits.
+    /// Build volume in mm, read from the printer table entry (the single source).
+    /// The Marlin generic value is an example, not a machine limit.
     pub fn bed_mm(self) -> [f64; 3] {
-        match self {
-            Preset::BambuA1Mini => [180.0, 180.0, 180.0],
-            Preset::BambuA1 => [256.0, 256.0, 256.0],
-            Preset::FlashForge => [220.0, 220.0, 220.0],
-            Preset::Marlin => [220.0, 220.0, 250.0],
-        }
+        self.spec().bed_mm
     }
 
     /// The table entry for this legacy preset.
@@ -145,6 +140,12 @@ impl GcodeSettings {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.printer.clay {
+            return Err(
+                "粘土押し出しの機種は花瓶モードでは書き出せません。熱溶解の機種を選んでください。"
+                    .into(),
+            );
+        }
         if !self.bed_mm.iter().all(|v| in_range(*v, 20.0, 500.0)) {
             return Err("ベッドの大きさは 20〜500 mm の範囲で指定してください。".into());
         }
