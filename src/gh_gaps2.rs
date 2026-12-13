@@ -710,18 +710,6 @@ fn chain_linked_pieces(
 
         let first = members.iter().copied().min().unwrap_or(start / 2);
         let untouched = members.len() == 1 && !closed && chain.iter().all(|&p| finite_point(p));
-        if !untouched
-            && members
-                .iter()
-                .any(|&index| smooth_exact_curve(pieces[index]))
-        {
-            // Joining an exact smooth curve would replace it with display
-            // chords. Refuse until composite curves are supported.
-            return Err(
-                "滑らかな曲線の厳密な結合には複合曲線の対応が必要です。表示点列への変換は行いません。"
-                    .into(),
-            );
-        }
         let value = if untouched {
             // Preserve the exact geometry and original direction of inputs
             // that could not be joined.
@@ -740,14 +728,6 @@ fn chain_linked_pieces(
     results.sort_by_key(|(first, _)| *first);
     out.extend(results.into_iter().map(|(_, value)| value));
     Ok(out)
-}
-
-/// An exact curve that is not piecewise linear (arc, spline, ...).
-fn smooth_exact_curve(curve: &Curve) -> bool {
-    curve
-        .geometry
-        .as_ref()
-        .is_some_and(|g| !g.as_nurbs().is_some_and(|n| n.degree() == 1))
 }
 
 fn triangle_corners(mesh: &Mesh, t: [u32; 3]) -> Result<[[f64; 3]; 3], String> {

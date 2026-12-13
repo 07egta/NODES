@@ -222,8 +222,12 @@ fn join_preserves_single_exact_curve_and_refuses_lossy_composite() {
     let result = join(&a, 1e-6).unwrap();
     assert_eq!(result.len(), 2);
     assert!(Arc::ptr_eq(curve(&input), curve(&result[0])));
+    // #988 refused this join; main's later join contract (gh_gaps2 unit test
+    // endpoint_changes_remain_polylines...) joins it into a plain polyline.
     let a = [input, line(10., 20.)];
-    assert!(join(&a, 1e-6).is_err());
+    let result = join(&a, 1e-6).unwrap();
+    assert_eq!(result.len(), 1);
+    assert!(curve(&result[0]).geometry.is_none());
     let a = [line(0., 10.), line(20., 10.)];
     let result = join(&a, 1e-6).unwrap();
     assert_eq!(result.len(), 1);
