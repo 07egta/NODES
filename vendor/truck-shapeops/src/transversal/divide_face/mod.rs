@@ -38,35 +38,34 @@ where
         .or_else(|| surface.search_nearest_parameter(pt, None, 100))?
         .into();
     let vec = parameter_walk(&surface, wire, polys, tol, lenient, p)?;
+    let (u, v) = surface.try_range_tuple();
+    let half = |r: Option<(f64, f64)>| r.map_or(f64::INFINITY, |(a, b)| (b - a).abs() / 2.0);
+    let (hu, hv) = (half(u), half(v));
+    let jumps = |vec: &[Point2]| vec.windows(2).any(|w| (w[1].x - w[0].x).abs() >= hu || (w[1].y - w[0].y).abs() >= hv);
+    let closes = |vec: &[Point2]| vec.first().zip(vec.last()).is_some_and(|(a, b)| a.near(b));
     // SolidCraft: the walk's first point is found with no hint, every other one from the point
     // before it. On a periodic surface's seam the first one is ambiguous (0 or 2π): a wire that
-    // begins at a vertex on the seam started on the wrong side of it, jumped across the domain
-    // at its first step and came out with the wrong area (a face piece read as a hole, and the
-    // division failed). Which vertex a wire begins at follows the direction its intersection
-    // curves were traced in, so the division depended on it. The wire is closed: its last point
-    // is its first vertex again, reached by following the wire round, so on the side the wire
-    // is on. Where the two disagree, the walk is done again from the last point's parameter,
-    // and kept if it then closes.
-    let vec = match (vec.first(), vec.last()) {
-        (Some(&first), Some(&last)) if vec.len() > 2 && !first.near(&last) => {
-            match parameter_walk(&surface, wire, polys, tol, lenient, last) {
-                Some(again) if again.first().zip(again.last()).is_some_and(|(a, b)| a.near(b)) => again,
-                _ => vec,
-            }
+    // begins at a vertex on the seam could start on the wrong side of it, jump across the domain
+    // where it leaves the seam and come out with the wrong area (a face piece read as a hole, and
+    // the division failed). Which vertex a wire begins at follows the direction its intersection
+    // curves were traced in, so the division depended on that direction. The wire is closed: its
+    // last point is its first vertex again, reached by following the wire round, so on the side
+    // the wire is on. A walk that jumps and does not close is done again from its last point's
+    // parameter, and the second walk is kept if it closes without a jump.
+    let vec = if vec.len() > 2 && jumps(&vec) && !closes(&vec) {
+        match parameter_walk(&surface, wire, polys, tol, lenient, *vec.last().unwrap()) {
+            Some(again) if closes(&again) && !jumps(&again) => again,
+            _ => vec,
         }
-        _ => vec,
+    } else {
+        vec
     };
     // SolidCraft: a lenient boundary whose points jump half the parameter range or more has been
     // found across a periodic surface's seam by the whole-surface search (on a cylinder the
     // points of one edge landed at both ends of its angle): it would divide the face wrongly, so
     // the face is left undivided as before.
-    if lenient {
-        let (u, v) = surface.try_range_tuple();
-        let half = |r: Option<(f64, f64)>| r.map_or(f64::INFINITY, |(a, b)| (b - a).abs() / 2.0);
-        let (hu, hv) = (half(u), half(v));
-        if vec.windows(2).any(|w| (w[1].x - w[0].x).abs() >= hu || (w[1].y - w[0].y).abs() >= hv) {
-            return None;
-        }
+    if lenient && jumps(&vec) {
+        return None;
     }
     Some(PolylineCurve(vec))
 }
