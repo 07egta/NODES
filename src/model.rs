@@ -1124,6 +1124,8 @@ pub enum NodeKind {
     BoxMapOriented,
     // Cantilever snap-fit hook profile with a strain check, appended.
     SnapFitHook,
+    // Split a curve at its intersections with another curve, appended.
+    CurveSplitByCurve,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2052,6 +2054,7 @@ impl NodeKind {
             Self::ShearInFrame,
             Self::BoxMapOriented,
             Self::SnapFitHook,
+            Self::CurveSplitByCurve,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
