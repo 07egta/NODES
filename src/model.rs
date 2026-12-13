@@ -1186,6 +1186,9 @@ pub enum NodeKind {
     // Dense row-major matrix operations, appended.
     MatrixAdd,
     MatrixDeterminant,
+    // Scalar numeric rounding, appended to preserve existing serialized identities.
+    Truncate,
+    RoundToMultiple,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2168,6 +2171,8 @@ impl NodeKind {
             Self::DataDam,
             Self::MatrixAdd,
             Self::MatrixDeterminant,
+            Self::Truncate,
+            Self::RoundToMultiple,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
