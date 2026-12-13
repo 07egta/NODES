@@ -40,4 +40,6 @@ pub use transversal::{
 // SolidCraft: exercised by kernel regressions in the workspace CI.
 #[doc(hidden)]
 pub use transversal::IntersectionCurveWithParameters;
+#[doc(hidden)]
+pub use transversal::construct_polylines;
 mod alternative;

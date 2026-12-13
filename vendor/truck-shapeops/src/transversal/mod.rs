@@ -8,5 +8,8 @@ mod intersection_curve;
 pub use intersection_curve::IntersectionCurveWithParameters;
 mod loops_store;
 mod polyline_construction;
+// SolidCraft: expose the chaining of interference segments for workspace regression coverage.
+#[doc(hidden)]
+pub use polyline_construction::construct_polylines;
 pub use history::{EdgeOrigin, FaceIndex, FaceOrigin, History};
 pub use integrate::{and, and_with_history, and_with_history_meshed, meshes, or, or_with_history, MeshedShell, ShapeOpsCurve, ShapeOpsSurface};
