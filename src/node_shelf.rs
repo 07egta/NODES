@@ -117,12 +117,12 @@ impl LibraryPurpose {
             | CurveCurvature
             | CurveClosed
             | SurfaceArea
+            | SurfaceCurvatureDirections
+            | SurfacePrincipalTrace
             | SurfaceClosestPoint
             | SurfaceGaussianCurvature
             | SurfaceMeanCurvature
             | SurfacePrincipalCurvatures
-            | SurfaceCurvatureDirections
-            | SurfacePrincipalTrace
             | BrepVolume
             | BrepArea
             | MeshArea
