@@ -334,6 +334,11 @@ impl Layers {
             .id(egui::Id::new("scene_layers_session"))
             .open(&mut open)
             .default_width(460.)
+            .default_height(540.)
+            // Leave room for the title and frame on zoomed desktops. A
+            // scrolling list alone cannot reveal the actions below it.
+            .max_height((ctx.content_rect().height() - 72.).max(120.))
+            .vscroll(true)
             .show(ctx, |ui| {
                 ui.label("この作品を開いている間のみ有効 · 保存・出力・ノード接続は変更しません。");
                 ui.label(
@@ -424,6 +429,43 @@ impl Layers {
                         self.chosen.clear();
                     }
                 });
+                let reveal = |row: &egui::Response| {
+                    row.scroll_to_me_animation(
+                        Some(egui::Align::Center),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                };
+                // Buttons outside the scroll clip still receive synthetic
+                // keyboard clicks. Reveal a covered action without applying
+                // it, and require a fresh keypress after the reveal.
+                let action = |ui: &mut egui::Ui, enabled, label: &str| {
+                    let button = ui.add_enabled(enabled, egui::Button::new(label));
+                    if !button.clicked() {
+                        return false;
+                    }
+                    if button.clicked_by(egui::PointerButton::Primary) {
+                        return button
+                            .interact_pointer_pos()
+                            .is_some_and(|pos| button.interact_rect.contains(pos));
+                    }
+                    if !ui.clip_rect().contains_rect(button.rect) {
+                        reveal(&button);
+                        return false;
+                    }
+                    !ui.input(|i| {
+                        i.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter | egui::Key::Space,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        })
+                    })
+                };
                 ui.horizontal(|ui| {
                     for (label, visible, locked) in [
                         ("表示", Some(true), None),
@@ -431,10 +473,7 @@ impl Layers {
                         ("ロック", None, Some(true)),
                         ("解除", None, Some(false)),
                     ] {
-                        if ui
-                            .add_enabled(!self.chosen.is_empty(), egui::Button::new(label))
-                            .clicked()
-                        {
+                        if action(ui, !self.chosen.is_empty(), label) {
                             changed |= self.book.set_flags(&self.chosen, visible, locked);
                         }
                     }
@@ -445,10 +484,8 @@ impl Layers {
                 });
                 ui.horizontal_wrapped(|ui| {
                     let parent = self.one_chosen();
-                    let root = ui.button("新規レイヤー").clicked();
-                    let child = ui
-                        .add_enabled(parent.is_some(), egui::Button::new("子レイヤー"))
-                        .clicked();
+                    let root = action(ui, true, "新規レイヤー");
+                    let child = action(ui, parent.is_some(), "子レイヤー");
                     if root || child {
                         match self.book.add(&self.name, if child { parent } else { None }) {
                             Ok(id) => {
@@ -459,9 +496,7 @@ impl Layers {
                             Err(error) => self.message = error.into(),
                         }
                     }
-                    if ui
-                        .add_enabled(parent.is_some(), egui::Button::new("名称変更"))
-                        .clicked()
+                    if action(ui, parent.is_some(), "名称変更")
                         && let Some(id) = parent
                     {
                         self.message = self
@@ -479,10 +514,8 @@ impl Layers {
                     ));
                     ui.horizontal_wrapped(|ui| {
                         let target = self.one_chosen();
-                        let to_parent = ui
-                            .add_enabled(target.is_some(), egui::Button::new("選択先の子へ"))
-                            .clicked();
-                        let to_root = ui.button("最上位へ").clicked();
+                        let to_parent = action(ui, target.is_some(), "選択先の子へ");
+                        let to_root = action(ui, true, "最上位へ");
                         if to_parent || to_root {
                             match self
                                 .book
@@ -497,28 +530,20 @@ impl Layers {
                                 Err(error) => self.message = error.into(),
                             }
                         }
-                        if ui.button("移動を取消").clicked() {
+                        if action(ui, true, "移動を取消") {
                             self.move_source = None;
                         }
                     });
-                } else if ui
-                    .add_enabled(
-                        self.one_chosen().is_some_and(|id| id != DEFAULT_LAYER),
-                        egui::Button::new("親を変更…"),
-                    )
-                    .clicked()
-                {
+                } else if action(
+                    ui,
+                    self.one_chosen().is_some_and(|id| id != DEFAULT_LAYER),
+                    "親を変更…",
+                ) {
                     self.move_source = self.one_chosen();
                 }
                 ui.horizontal(|ui| {
                     ui.color_edit_button_srgb(&mut self.color);
-                    if ui
-                        .add_enabled(
-                            !self.chosen.is_empty(),
-                            egui::Button::new("選択レイヤーに色を設定"),
-                        )
-                        .clicked()
-                    {
+                    if action(ui, !self.chosen.is_empty(), "選択レイヤーに色を設定") {
                         for id in &self.chosen {
                             if let Some(layer) = self.book.layers.get_mut(id) {
                                 layer.color = self.color;
@@ -528,32 +553,22 @@ impl Layers {
                 });
                 ui.separator();
                 ui.label(format!("キャンバスで {} ノードを選択中", selection.len()));
-                if ui
-                    .add_enabled(
-                        self.one_chosen().is_some() && !selection.is_empty(),
-                        egui::Button::new("選択ノードをこのレイヤーへ"),
-                    )
-                    .clicked()
-                    && let Some(id) = self.one_chosen()
+                if action(
+                    ui,
+                    self.one_chosen().is_some() && !selection.is_empty(),
+                    "選択ノードをこのレイヤーへ",
+                ) && let Some(id) = self.one_chosen()
                 {
                     changed |= self.book.assign(graph, selection, id);
                 }
-                if ui
-                    .add_enabled(
-                        !selection.is_empty(),
-                        egui::Button::new("選択ノードを既定に戻す"),
-                    )
-                    .clicked()
-                {
+                if action(ui, !selection.is_empty(), "選択ノードを既定に戻す") {
                     changed |= self.book.assign(graph, selection, DEFAULT_LAYER);
                 }
-                if ui
-                    .add_enabled(
-                        !self.chosen.is_empty(),
-                        egui::Button::new("選択レイヤー内の表示・非ロックノードを選択"),
-                    )
-                    .clicked()
-                {
+                if action(
+                    ui,
+                    !self.chosen.is_empty(),
+                    "選択レイヤー内の表示・非ロックノードを選択",
+                ) {
                     *selection = graph
                         .nodes
                         .iter()
@@ -566,6 +581,17 @@ impl Layers {
                 }
                 if !self.message.is_empty() {
                     ui.label(&self.message);
+                }
+                // Follow Tab and Shift+Tab only on focus changes; don't pin a
+                // focused field when the user wheels back to inspect layers.
+                if let Some(focused) = ui
+                    .memory(|mem| mem.focused())
+                    .and_then(|id| ctx.read_response(id))
+                    && focused.layer_id == ui.layer_id()
+                    && focused.gained_focus()
+                    && !ui.clip_rect().contains_rect(focused.rect)
+                {
+                    reveal(&focused);
                 }
             });
         self.open = open;
@@ -682,5 +708,103 @@ mod tests {
                 .keys()
                 .all(|&id| !book.flags(id).visible && book.flags(id).locked)
         );
+    }
+
+    #[test]
+    fn compact_layer_assignment_reveals_focus_before_a_fresh_enter() {
+        use eframe::egui::{self, Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+        ctx.set_zoom_factor(1.35);
+        let mut graph = Graph::default();
+        let node = graph.add(NodeKind::Cylinder, [0., 0.]).unwrap();
+        let mut selection = BTreeSet::from([node]);
+        let mut layers = Layers {
+            open: true,
+            ..Default::default()
+        };
+        let target = layers.book.add("木型", None).unwrap();
+        layers.chosen = BTreeSet::from([target]);
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: Modifiers::NONE,
+            pressed,
+            repeat: false,
+        };
+        let mut time = 0.;
+        let mut frame = |layers: &mut Layers, events| {
+            time += 0.05;
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 540.) / 1.35,
+                )),
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(2.);
+            let mut changed = false;
+            let out = ctx.run(input, |ctx| {
+                changed |= layers.show(ctx, &graph, &mut selection)
+            });
+            let focus = ctx
+                .memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id));
+            let visible = out.shapes.iter().find_map(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                let rect = text.visual_bounding_rect();
+                (text.galley.text() == "選択ノードをこのレイヤーへ"
+                    && shape.clip_rect.contains_rect(rect)
+                    && focus.as_ref().is_some_and(|r| {
+                        r.rect.height() < 42. && r.interact_rect.contains_rect(rect)
+                    }))
+                .then_some(rect.center())
+            });
+            (visible, changed)
+        };
+        for _ in 0..4 {
+            frame(&mut layers, vec![]);
+        }
+        // Navigate by real Tab stops rather than injecting a widget ID.
+        let point = (0..56)
+            .find_map(|_| {
+                frame(&mut layers, vec![key(Key::Tab, true), key(Key::Tab, false)]);
+                for _ in 0..6 {
+                    frame(&mut layers, vec![]);
+                }
+                frame(&mut layers, vec![]).0
+            })
+            .expect("Tab should reveal the assignment button");
+        frame(&mut layers, vec![Event::PointerMoved(point)]);
+        frame(
+            &mut layers,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., 900.),
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        for _ in 0..18 {
+            frame(&mut layers, vec![]);
+        }
+        assert!(frame(&mut layers, vec![]).0.is_none());
+        assert!(!frame(&mut layers, vec![key(Key::Enter, true)]).1);
+        for _ in 0..8 {
+            frame(&mut layers, vec![]);
+        }
+        let (visible, changed) = frame(&mut layers, vec![key(Key::Enter, true)]);
+        assert!(visible.is_some() && !changed);
+        assert_eq!(layers.book.layer_of(node), DEFAULT_LAYER);
+        frame(&mut layers, vec![key(Key::Enter, false)]);
+        assert!(frame(&mut layers, vec![key(Key::Enter, true)]).1);
+        assert_eq!(layers.book.layer_of(node), target);
     }
 }

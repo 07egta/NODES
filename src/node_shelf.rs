@@ -1016,14 +1016,21 @@ fn shelf_label_galley(
 ) -> std::sync::Arc<egui::Galley> {
     let layout = |width| painter.layout_job(shelf_label_job(label, width));
     let name = layout(width);
+    let suffix_start = || {
+        if label.ends_with('）') {
+            label.rfind('（')
+        } else {
+            // Keep オフセット together even after a katakana stem (ソリッド).
+            label.strip_suffix("オフセット").map(str::len)
+        }
+    };
     if !name.elided
         && let [first, _] = name.rows.as_slice()
-        && label.ends_with('）')
-        && first.glyphs.iter().any(|g| g.chr == '（')
-        && let Some(at) = label.rfind('（')
+        && let Some(at) = suffix_start()
         && at > 0
+        && label[..at].chars().count() < first.glyphs.len()
     {
-        // A full row of leading space wraps the qualifier as a section.
+        // A full row of leading space wraps the suffix as a section.
         // egui drops that space at the break, leaving the original text intact.
         let mut job = shelf_label_job(&label[..at], width);
         job.append(&label[at..], width, job.sections[0].format.clone());
@@ -1947,6 +1954,8 @@ mod tests {
                     (NodeKind::ProjectPlane, "投影"),
                     (NodeKind::ExactCurveBrep, "交点"),
                     (NodeKind::ExactShell, "（中空化）"),
+                    (NodeKind::ExactOffsetSelectedSurface, "オフセット"),
+                    (NodeKind::ExactOffsetSolid, "オフセット"),
                 ] {
                     let label = kind.spec().label;
                     let name = shelf_label_galley(&painter, label, BUTTON_W - 6.);
