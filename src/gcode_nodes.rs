@@ -121,7 +121,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::GcodeContour => spec!(
             "等高線パス",
-            "輪切りの輪郭から、壁（外壁・内壁）の経路を作ります。順序 0=外壁が先 1=内壁が先。底と上面の層は中実（線幅どおりに塗りつぶし）にします。その間の層は充填密度（0〜100 %。0 は充填なし）の間隔で埋めます。穴や空洞は別の輪郭として壁を作ります。壁を 2 本以上にする単純なオフセットは、尖った角や薄い部分で崩れることがあります。",
+            "輪切りの輪郭から、壁（外壁・内壁）の経路を作ります。順序 0=外壁が先 1=内壁が先。底の層は底の充填密度（既定 100 % で中実。0 は充填なし）、上面の層は中実（線幅どおりに塗りつぶし）にします。その間の層は充填密度（0〜100 %。0 は充填なし）の間隔で埋めます。穴や空洞は別の輪郭として壁を作ります。壁を 2 本以上にする単純なオフセットは、尖った角や薄い部分で崩れることがあります。",
             "contour perimeter walls extrude path infill density solid top bottom gcode 等高線 壁 パス 経路 充填 密度 上面 底面 中実",
             Gcode,
             [
@@ -147,7 +147,15 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                     1.
                 ),
                 i("top_layers", "上面の中実層数", 0., 0., 50.),
-                n("density", "充填密度 %（0=充填なし）", 0., 0., 100., 1.)
+                n("density", "充填密度 %（0=充填なし）", 0., 0., 100., 1.),
+                n(
+                    "bottom_density",
+                    "底の充填密度 (%)（0=充填しない）",
+                    100.,
+                    0.,
+                    100.,
+                    1.
+                )
             ]
         ),
         K::GcodeSpiral => spec!(
@@ -569,7 +577,11 @@ fn apply(
                 alternate: index_of(inputs, 8)? == 1,
                 top: index_of(inputs, 9)?.clamp(0, 50) as usize,
                 density: s(10)?,
+                bottom_density: s(11)?,
             };
+            if !(0.0..=100.0).contains(&cfg.bottom_density) {
+                return Err("底の充填密度は 0〜100 % で指定してください。".into());
+            }
             job.paths = contour_paths(&job, cfg, cancel)?;
             job.notes.clear();
         }
@@ -982,6 +994,9 @@ struct ContourConfig {
     top: usize,
     /// Infill density in percent for the layers between the solid ones; 0 gives no infill.
     density: f64,
+    /// Fill density in percent for the bottom layers. Line spacing is the line width divided
+    /// by it; 0 fills nothing, 100 keeps them solid.
+    bottom_density: f64,
 }
 
 /// Distance between infill lines for a density in percent. A solid layer uses the line width.
@@ -1169,8 +1184,9 @@ fn contour_paths(
                 closed: true,
             });
         }
-        let solid = layer < cfg.bottom || layer + cfg.top >= job.slices.len();
-        let spacing = if solid {
+        let spacing = if layer < cfg.bottom {
+            density_spacing(width, cfg.bottom_density)
+        } else if layer + cfg.top >= job.slices.len() {
             Some(width)
         } else {
             density_spacing(width, cfg.density)
@@ -1419,6 +1435,48 @@ mod tests {
     }
 
     #[test]
+    fn bottom_density_sets_the_line_spacing_and_zero_fills_nothing() {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let job = GcodeJob::new(printer);
+        let mesh = cube_mesh(20.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let mut j = job.clone();
+        j.slices = slices;
+        j.profile.layer_h = 1.0;
+        let base = ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 1,
+            spacing: 1.0,
+            inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            top: 0,
+            density: 0.,
+            bottom_density: 100.,
+        };
+        let infill_count = |bottom_density: f64| {
+            let cfg = ContourConfig {
+                bottom_density,
+                ..base
+            };
+            contour_paths(&j, cfg, &never)
+                .unwrap()
+                .iter()
+                .filter(|p| p.kind == PathKind::Infill)
+                .count()
+        };
+        let full = infill_count(100.);
+        let fifth = infill_count(20.);
+        assert!(full > 0);
+        // Spacing is width / density, so 20 % gives about five times as many spaces.
+        assert!(fifth * 4 <= full && full <= fifth * 6, "{full} vs {fifth}");
+        assert_eq!(infill_count(0.), 0);
+    }
+
+    #[test]
     fn slice_contour_of_a_cube_gives_walls_and_a_filled_bottom() {
         let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
         let job = GcodeJob::new(printer);
@@ -1443,6 +1501,7 @@ mod tests {
             alternate: false,
             top: 0,
             density: 0.,
+            bottom_density: 100.,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         let outer = paths.iter().filter(|p| p.kind == PathKind::Outer).count();
@@ -1712,6 +1771,7 @@ mod tests {
             alternate: false,
             top: 0,
             density: 0.,
+            bottom_density: 100.,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         // Every layer: outer boundary (2 walls) and cavity boundary (2 walls).
@@ -1767,6 +1827,7 @@ mod tests {
             alternate: false,
             top: 0,
             density: 0.,
+            bottom_density: 100.,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         for layer in two_loop_layers {
@@ -1808,6 +1869,7 @@ mod tests {
             alternate: false,
             top,
             density,
+            bottom_density: 100.,
         };
         (contour_paths(&j, cfg, &never).unwrap(), width)
     }
@@ -1863,6 +1925,7 @@ mod tests {
                 alternate: false,
                 top: 0,
                 density: bad,
+                bottom_density: 100.,
             };
             assert!(contour_paths(&j, cfg, &never).is_err());
         }
