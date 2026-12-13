@@ -565,6 +565,12 @@ mod external_references {
     }
 
     impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
 /// Regression tests moved from ascii_stl_line_endings.rs.
 mod ascii_stl_line_endings {
     use nodes::{import::parse_stl, mesh_fabrication::signed_volume};
