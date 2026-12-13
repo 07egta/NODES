@@ -7,12 +7,30 @@ use crate::gh_nodes::list_ops;
 use crate::model::*;
 use std::borrow::{Borrow, Cow};
 
+/// Numeric input inversion is persisted using the existing reserved parameter map.
+pub const INVERT_PREFIX: &str = "__input_invert:";
+
+pub fn supports_invert(kind: NodeKind, key: &str) -> bool {
+    supports_transform(kind)
+        && kind
+            .spec()
+            .inputs
+            .iter()
+            .any(|spec| spec.key == key && spec.kind == DataType::Number)
+}
+
 /// Validate the reserved, non-executable tree settings shared by native graphs
 /// and the structured API. `false` means that this is an ordinary parameter.
 pub fn validate_parameter(kind: NodeKind, key: &str, value: f64) -> Result<bool, String> {
     // The repetition count of a loop node is not a spec input; it is checked here.
     if kind == NodeKind::ClusterLoop && key == crate::cluster::LOOP_COUNT_KEY {
         crate::cluster::check_loop_count(value)?;
+        return Ok(true);
+    }
+    if let Some(port) = key.strip_prefix(INVERT_PREFIX) {
+        if !supports_invert(kind, port) || !matches!(value, 0. | 1.) {
+            return Err("入力反転の設定が無効です。".into());
+        }
         return Ok(true);
     }
     if key == dt::MATCH_PARAM {
@@ -394,7 +412,9 @@ pub fn is_list_kind(kind: NodeKind) -> bool {
 /// The legacy Script/Cluster evaluator is separate. Tree and list nodes have
 /// their own access rules; only ordinary item nodes expose item matching modes.
 pub fn supports_transform(kind: NodeKind) -> bool {
-    kind != NodeKind::Script && !crate::cluster::is_definition_node(kind)
+    kind != NodeKind::Script
+        && kind != NodeKind::DataDam
+        && !crate::cluster::is_definition_node(kind)
 }
 pub fn supports_matching(kind: NodeKind) -> bool {
     crate::node_access::supports_item_matching(kind)

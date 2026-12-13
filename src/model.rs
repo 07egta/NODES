@@ -1227,6 +1227,22 @@ pub enum NodeKind {
     Percentile,
     // Session Data Recorder (#695), appended.
     DataRecorder,
+    // Indexed mesh topology query outputs, appended.
+    MeshVertexValenceAt,
+    MeshFaceComponentIds,
+    MeshBoundaryLoopIndices,
+    // Stateful data barrier, appended for stable legacy registry order.
+    DataDam,
+    // Dense row-major matrix operations, appended.
+    MatrixAdd,
+    MatrixDeterminant,
+    // Scalar numeric rounding, appended to preserve existing serialized identities.
+    Truncate,
+    RoundToMultiple,
+    // GH1 Curve Extremes: plane-normal high/low selections (single-output compatibility mode).
+    CurveExtremes,
+    // Split a curve at its intersections with another curve, appended.
+    CurveSplitByCurve,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2236,10 +2252,21 @@ impl NodeKind {
             Self::Quartiles,
             Self::Percentile,
             Self::DataRecorder,
+            Self::MeshVertexValenceAt,
+            Self::MeshFaceComponentIds,
+            Self::MeshBoundaryLoopIndices,
+            Self::DataDam,
+            Self::MatrixAdd,
+            Self::MatrixDeterminant,
+            Self::Truncate,
+            Self::RoundToMultiple,
+            Self::CurveExtremes,
+            Self::CurveSplitByCurve,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
         match self {
+            Self::DataDam => &crate::data_dam::SPEC,
             Self::Number => {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "数値",
@@ -2937,7 +2964,10 @@ impl NodeKind {
             Self::MeshVertexNeighbours
             | Self::MeshVertexFacets
             | Self::MeshEdgeFacets
-            | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
+            | Self::MeshFacetNeighbours
+            | Self::MeshVertexValenceAt
+            | Self::MeshFaceComponentIds
+            | Self::MeshBoundaryLoopIndices => crate::mesh_topology_queries::spec(self),
             other if crate::mesh_generation::is_kind(other) => crate::mesh_generation::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {

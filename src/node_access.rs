@@ -90,6 +90,13 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         k if crate::optimization_nodes::is_kind(k) => Custom,
         ImportMesh => FirstItem,
         Output | Reroute | Flatten | Graft => Tree,
+        DataDam => {
+            if index == 0 {
+                Tree
+            } else {
+                Custom
+            }
+        }
         k if crate::gcode_nodes::is_kind(k) => Tree,
         MergeTree | EntwineTree | UnflattenTree => Tree,
         StreamFilter | StreamGate | TreeMergeMany => Tree,
@@ -142,7 +149,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         // These adapters consume both leading lists, not only the first one.
         ConcatList | SetContains | SetUnion | SetIntersection | SetDifference
         | DomainIntersection | DomainUnion | EvaluateDomain | ClosestPoint | MatrixMultiply
-        | LinearSolve | MultiAttractor
+        | MatrixAdd | LinearSolve | MultiAttractor
             if index <= 1 =>
         {
             List

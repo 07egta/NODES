@@ -1,5 +1,6 @@
 // Every `unsafe` block must state its invariant in a `// SAFETY:` comment (#1391).
 #![deny(clippy::undocumented_unsafe_blocks)]
+pub mod advanced_generation;
 pub mod ai_plan;
 pub mod ai_read;
 pub mod ai_session;
@@ -26,6 +27,7 @@ pub mod compute_policy;
 pub mod compute_wgpu;
 pub mod continuum;
 pub mod data_session;
+mod data_dam;
 pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;

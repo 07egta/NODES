@@ -114,6 +114,7 @@ pub struct GraphCanvas {
     menu_at: [f32; 2],
     node_indices: NodeIndices,
     card_layout: CardLayout,
+    wire_samples: WireSampleCache,
     minimap: Option<MinimapDrawing>,
     /// World-space grab offset during a primary minimap drag.
     minimap_drag_offset: Option<Vec2>,
@@ -194,6 +195,21 @@ struct MinimapDrawing {
 }
 
 impl MinimapDrawing {
+    /// Validate both the existing ID index and the drawing snapshot in one
+    /// walk. Graph::nodes is public, so a revision or pointer alone cannot
+    /// prove that a same-length edit (including undo/import) is unchanged.
+    fn matches_indexed_nodes(&self, nodes: &[Node], order: &[NodeId]) -> bool {
+        nodes.len() == self.nodes.len()
+            && nodes.len() == order.len()
+            && nodes
+                .iter()
+                .zip(&self.nodes)
+                .zip(order)
+                .all(|((node, expected), id)| {
+                    expected.id == *id && MinimapNode::from(node) == *expected
+                })
+    }
+
     fn project(&self, point: Pos2) -> Pos2 {
         self.inner.center() + (point - self.bounds.center()) * self.scale
     }
@@ -583,6 +599,49 @@ fn marquee_hits_card(selection: Rect, card: Rect, canvas: Rect) -> bool {
     let visible = card.intersect(canvas);
     selection.is_positive() && visible.is_positive() && selection.intersects(visible)
 }
+
+/// Title-only bounds in screen points. Keep the category dot on the left and
+/// reserve the selected help button and preview button even when unselected,
+/// so selecting a node does not change its visible title.
+fn node_title_rect(pos: Pos2, zoom: f32) -> Rect {
+    Rect::from_min_size(
+        pos + egui::vec2(31., 2.) * zoom,
+        egui::vec2(WIDTH - 31. - 49., 34.) * zoom,
+    )
+}
+
+fn paint_node_title(
+    painter: &egui::Painter,
+    pos: Pos2,
+    zoom: f32,
+    name: &str,
+    locked: bool,
+    color: Color32,
+) {
+    let mut title = node_title_rect(pos, zoom);
+    if locked {
+        // Leave room for the value-lock glyph (lock_visual, centred at x=161).
+        title.max.x = title.max.x.min(pos.x + 154. * zoom);
+    }
+    let mut job = egui::text::LayoutJob::simple(
+        name.replace(['\r', '\n'], " "),
+        FontId::proportional(13.5 * zoom),
+        color,
+        title.width(),
+    );
+    // Measure the actual proportional/CJK glyphs, not Unicode character count.
+    // Allow long words to break and let egui reserve room for the ellipsis.
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = painter.layout_job(job);
+    let origin = egui::pos2(title.left(), title.center().y - galley.size().y / 2.);
+    painter.with_clip_rect(title).galley(origin, galley, color);
+}
+
+#[cfg(test)]
+#[path = "canvas_title_tests.rs"]
+mod title_tests;
 
 fn parameter_number(
     ui: &mut egui::Ui,
@@ -1033,7 +1092,23 @@ impl GraphCanvas {
         self.probe_source = None;
         self.preview_layer = None;
         self.wire_menu = None;
+        self.wire_samples.entries.clear();
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
+        self.minimap = None;
+    }
+
+    /// Share the existing ID-order validation with the minimap's exact
+    /// snapshot check. On a miss, keep the normal ID-index update path; on a
+    /// hit the index and drawing are both already current. No spatial index,
+    /// graph revision, or rendering policy is changed.
+    fn update_minimap_and_node_indices(&mut self, nodes: &[Node], visible: bool) {
+        if visible && let Some(drawing) = &self.minimap {
+            if drawing.matches_indexed_nodes(nodes, &self.node_indices.order) {
+                return;
+            }
+            self.minimap = None;
+        }
+        self.node_indices.update(nodes);
     }
 
     /// Drop gestures and indices only after a successful node deletion.
@@ -1182,7 +1257,7 @@ impl GraphCanvas {
     }
 
     pub fn select_only(&mut self, id: NodeId) {
-        self.selected.clear();
+        self.clear_selection();
         self.selected.insert(id);
     }
     pub(crate) fn grid_step(&self) -> u16 {
@@ -1273,8 +1348,12 @@ impl GraphCanvas {
             for id in &self.selected {
                 if let Some(index) = self.node_indices.get(*id) {
                     let node = &mut p.graph.nodes[index];
+                    let before = node.position;
                     node.position[0] = (node.position[0] + delta.x).clamp(-1e6, 1e6);
                     node.position[1] = (node.position[1] + delta.y).clamp(-1e6, 1e6);
+                    if node.position != before {
+                        self.minimap = None;
+                    }
                 }
             }
         }
@@ -1288,8 +1367,33 @@ impl GraphCanvas {
         }
     }
 
+    /// Selection is transient canvas state, not an edit to the project graph.
+    pub(crate) fn clear_selection(&mut self) {
+        self.selected.clear();
+    }
+
+    pub(crate) fn select_all(&mut self, graph: &Graph) {
+        // Include off-screen nodes and discard any stale IDs.
+        self.selected = graph.nodes.iter().map(|node| node.id).collect();
+    }
+
+    /// Plain clicks replace the selection; Shift toggles membership.
+    /// Shift on empty space preserves the selection. This policy applies
+    /// only to discrete node/empty-canvas clicks, not drag or wire gestures.
+    fn apply_node_click(&mut self, target: Option<NodeId>, shift: bool) {
+        match (target, shift) {
+            (Some(id), true) => {
+                if !self.selected.remove(&id) {
+                    self.selected.insert(id);
+                }
+            }
+            (Some(id), false) => self.select_only(id),
+            (None, false) => self.clear_selection(),
+            (None, true) => {}
+        }
+    }
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
-    fn snap_selected(&self, p: &mut Project) {
+    fn snap_selected(&mut self, p: &mut Project) {
         let grid = f32::from(self.grid_step());
         // The nearest grid point can lie outside the persisted coordinate
         // range (1,000,000 rounds to 1,000,008 on the 24-unit grid).
@@ -1297,10 +1401,14 @@ impl GraphCanvas {
         for id in &self.selected {
             if let Some(index) = self.node_indices.get(*id) {
                 let m = &mut p.graph.nodes[index];
+                let before = m.position;
                 m.position = [
                     ui_polish::snap(m.position[0], grid).clamp(-limit, limit),
                     ui_polish::snap(m.position[1], grid).clamp(-limit, limit),
                 ];
+                if m.position != before {
+                    self.minimap = None;
+                }
             }
         }
     }
@@ -1797,7 +1905,6 @@ impl GraphCanvas {
             ui.disable();
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        self.node_indices.update(&p.graph.nodes);
         self.last_rect = Some(rect);
         if let Some((fitted_rect, pan, zoom, selected_only)) = self.fitted_view.take()
             && !self.fit_requested
@@ -1878,6 +1985,7 @@ impl GraphCanvas {
                 egui::vec2(154., 96.),
             )
         });
+        self.update_minimap_and_node_indices(&p.graph.nodes, map_rect.is_some());
         if map_rect.is_none() {
             self.minimap_drag_offset = None;
             if p.graph.nodes.is_empty() {
@@ -2149,9 +2257,7 @@ impl GraphCanvas {
             self.dragging = None;
         }
         if response.clicked() && !card_under && !self.wire_drag {
-            if !primary_click_has_shift(ui, &response) {
-                self.selected.clear();
-            }
+            self.apply_node_click(None, primary_click_has_shift(ui, &response));
             if self.connecting.take().is_none() {
                 self.box_start = None;
             }
@@ -2248,7 +2354,8 @@ impl GraphCanvas {
                     let src = &p.graph.nodes[source_index];
                     let a = output_pos(src, rect, p.pan, p.zoom);
                     let b = input_pos(n, index, rect, p.pan, p.zoom);
-                    let bounds = wire_bounds(a, b);
+                    let controls = wire_control_points(a, b);
+                    let bounds = wire_control_bounds(controls);
                     if !bounds.intersects(rect) {
                         continue;
                     }
@@ -2280,10 +2387,20 @@ impl GraphCanvas {
                         color
                     };
                     let color = focus_wire_color(color, self.wire_focus, any_selected, selected);
-                    wire(&painter, a, b, shape, color, selected, p.zoom);
+                    let probe_at =
+                        probe_pointer.filter(|&pos| bounds.expand(WIRE_PROBE_RADIUS).contains(pos));
+                    let mut scratch = None;
+                    let points = if matches!(shape, Some(WireStyle::Tree | WireStyle::Empty))
+                        || probe_at.is_some()
+                    {
+                        Some(self.wire_samples.get(controls, &mut scratch))
+                    } else {
+                        None
+                    };
+                    wire(&painter, controls, points, shape, color, selected, p.zoom);
                     let mid = a.lerp(b, 0.5);
-                    if let Some(pos) = probe_pointer
-                        && let Some(distance) = wire_probe_distance(a, b, bounds, pos)
+                    if let (Some(pos), Some(points)) = (probe_at, points)
+                        && let Some(distance) = wire_sample_distance(points, pos)
                     {
                         let candidate = WireProbe {
                             from: *from,
@@ -2366,6 +2483,7 @@ impl GraphCanvas {
                 }
             }
         }
+        self.wire_samples.finish_frame();
         if !kept_wire_menu && let Some(id) = self.wire_menu.take() {
             egui::Popup::close_id(ui.ctx(), id.with("popup"));
         }
@@ -2535,13 +2653,7 @@ impl GraphCanvas {
                     body.clone().on_hover_text("ノード · 中継点");
                 }
                 if body.clicked() && !over_map {
-                    if primary_click_has_shift(ui, &body) {
-                        if !self.selected.remove(&n.id) {
-                            self.selected.insert(n.id);
-                        }
-                    } else {
-                        self.select_only(n.id);
-                    }
+                    self.apply_node_click(Some(n.id), primary_click_has_shift(ui, &body));
                 }
                 if body.drag_started_by(egui::PointerButton::Primary)
                     && !pan_active
@@ -2636,7 +2748,13 @@ impl GraphCanvas {
                     Sense::click_and_drag(),
                 );
                 if type_hints {
-                    or.clone().on_hover_text("出力ポート · 中継点");
+                    or.clone().on_hover_ui(|ui| {
+                        ui.label("出力ポート · 中継点");
+                        ui.label(crate::output_port_metadata::tooltip(
+                            n.kind,
+                            nodes::multi_port::PRIMARY_PORT,
+                        ));
+                    });
                 }
                 if !over_map && !pan_active && active_source.is_none() && or.hovered() {
                     highlight_wire_port(&painter, op, p.zoom);
@@ -2715,11 +2833,12 @@ impl GraphCanvas {
             }
             painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
             if !overview && let Some(text_painter) = clipped_card_painter(&painter, nr) {
-                text_painter.text(
-                    pos + egui::vec2(31., 19.) * p.zoom,
-                    Align2::LEFT_CENTER,
-                    ui_polish::one_line(&n.name, if n.baked.is_some() { 8 } else { 10 }),
-                    FontId::proportional(13.5 * p.zoom),
+                paint_node_title(
+                    &text_painter,
+                    pos,
+                    p.zoom,
+                    &n.name,
+                    n.baked.is_some(),
                     if n.off { theme::muted() } else { theme::ink() },
                 );
             }
@@ -2734,13 +2853,7 @@ impl GraphCanvas {
                 Sense::click_and_drag(),
             );
             if hr.clicked() && !over_map {
-                if primary_click_has_shift(ui, &hr) {
-                    if !self.selected.remove(&n.id) {
-                        self.selected.insert(n.id);
-                    }
-                } else {
-                    self.select_only(n.id);
-                }
+                self.apply_node_click(Some(n.id), primary_click_has_shift(ui, &hr));
             }
             if hr.drag_started_by(egui::PointerButton::Primary)
                 && !pan_active
@@ -2752,12 +2865,12 @@ impl GraphCanvas {
             }
             let fixed_note = lock_visual::value_lock_label(n.baked.is_some());
             hr.clone().on_hover_ui(|ui| {
-                ui.label(format!(
-                    "{}{} · {}\n{fixed_note}",
-                    if type_hints { "ノード · " } else { "" },
-                    n.name,
-                    n.kind.spec().description
-                ));
+                if type_hints {
+                    ui.label("ノード");
+                }
+                // The stored full name is independent of the painted ellipsis.
+                ui.add(egui::Label::new(n.name.as_str()).wrap());
+                ui.label(format!("{}\n{fixed_note}", n.kind.spec().description));
                 ui.label(theme::small(status.tooltip(status_report, n.id)));
             });
             hr.context_menu(|ui| {
@@ -3263,6 +3376,16 @@ impl GraphCanvas {
                     n.name,
                     n.kind.spec().output.label()
                 ));
+                // Declared output metadata is a type hint: show it only once
+                // the pointer rests, like the prefix above. While the pointer
+                // moves or presses, the taller sticky tooltip would cover the
+                // port in compact viewports and swallow the right-click.
+                if type_hints {
+                    ui.label(crate::output_port_metadata::tooltip(
+                        n.kind,
+                        nodes::multi_port::PRIMARY_PORT,
+                    ));
+                }
                 ui.label(format!("接続先: {fanout} 本"));
                 show_probe_result(ui, evaluation, stale, n.id);
                 if point_output {
@@ -3708,13 +3831,10 @@ impl GraphCanvas {
                 || drawing.pixels_per_point != pixels_per_point
                 || drawing.options != options
                 || drawing.selected != self.selected
+                // In-frame insertion can change the length after validation.
+                // Position writes explicitly invalidate the drawing at their
+                // mutation sites; external edits are checked on the next show.
                 || drawing.nodes.len() != p.graph.nodes.len()
-                || !p
-                    .graph
-                    .nodes
-                    .iter()
-                    .map(MinimapNode::from)
-                    .eq(drawing.nodes.iter().copied())
         }) {
             self.minimap = MinimapDrawing::new(
                 &p.graph.nodes,
@@ -3916,8 +4036,12 @@ impl GraphCanvas {
                 for id in members {
                     if let Some(index) = self.node_indices.get(*id) {
                         let m = &mut p.graph.nodes[index];
+                        let before = m.position;
                         m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
                         m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
+                        if m.position != before {
+                            self.minimap = None;
+                        }
                     }
                 }
             }
@@ -4414,43 +4538,152 @@ const WIRE_PROBE_RADIUS: f32 = 8.;
 /// Pointer reach (screen px) for the midpoint reroute/insertion handle.
 const WIRE_INSERT_RADIUS: f32 = 14.;
 
-/// Control points of the wire's cubic Bezier. The middle points pull
-/// horizontally by half the span, clamped to a readable handle length.
+// All drawing and sampling use the same screen-space cubic controls.
 fn wire_control_points(a: Pos2, b: Pos2) -> [Pos2; 4] {
     let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
     [a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b]
 }
 
-// A cubic Bezier lies inside the bounding box of its four control points.
-// The margin covers the widest wire stroke and the probe/insertion hit radii,
-// so culling never drops a wire the pointer can still reach. Reverse and
-// short wires naturally extend further because their real handles do.
-fn wire_bounds(a: Pos2, b: Pos2) -> Rect {
-    let [p0, p1, p2, p3] = wire_control_points(a, b);
-    let min = egui::pos2(
-        p0.x.min(p1.x).min(p2.x).min(p3.x),
-        p0.y.min(p1.y).min(p2.y).min(p3.y),
-    );
-    let max = egui::pos2(
-        p0.x.max(p1.x).max(p2.x).max(p3.x),
-        p0.y.max(p1.y).max(p2.y).max(p3.y),
-    );
-    Rect::from_min_max(min, max).expand(WIRE_INSERT_RADIUS)
+// A cubic lies inside its control hull, but a reverse wire's horizontal handles
+// can bend back outside the endpoint span. Bound the curve itself so distant
+// reverse wires are culled instead of expanding towards the viewport.
+fn wire_control_bounds([p0, p1, p2, p3]: [Pos2; 4]) -> Rect {
+    // Exact axis extrema of the cubic. Derivative roots give the turning points;
+    // endpoints cover monotone spans.
+    fn extents(p0: f32, p1: f32, p2: f32, p3: f32) -> (f32, f32) {
+        let (p0, p1, p2, p3) = (f64::from(p0), f64::from(p1), f64::from(p2), f64::from(p3));
+        let (mut lo, mut hi) = (p0.min(p3), p0.max(p3));
+        let a = p1 - p0;
+        let b = p2 - p1;
+        let c = p3 - p2;
+        let q2 = a - 2.0 * b + c;
+        let q1 = 2.0 * (b - a);
+        let q0 = a;
+        let mut visit = |t: f64| {
+            if t > 0.0 && t < 1.0 {
+                let u = 1.0 - t;
+                let value =
+                    u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
+                lo = lo.min(value);
+                hi = hi.max(value);
+            }
+        };
+        if q2 == 0.0 {
+            if q1 != 0.0 {
+                visit(-q0 / q1);
+            }
+        } else {
+            let discriminant = q1 * q1 - 4.0 * q2 * q0;
+            if discriminant >= 0.0 {
+                let root = discriminant.sqrt();
+                visit((-q1 - root) / (2.0 * q2));
+                visit((-q1 + root) / (2.0 * q2));
+            }
+        }
+        (lo as f32, hi as f32)
+    }
+    let (x0, x1) = extents(p0.x, p1.x, p2.x, p3.x);
+    let (y0, y1) = extents(p0.y, p1.y, p2.y, p3.y);
+    // The margin covers the widest wire stroke and the probe/insertion hit radii,
+    // so culling never drops a wire the pointer can still reach.
+    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)).expand(WIRE_INSERT_RADIUS)
 }
 
-// The renderer uses 41 fixed samples. Keep them on the stack rather than
-// allocating a Vec for every visible dashed or empty wire on every frame.
-fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
-    let [p0, p1, p2, p3] = wire_control_points(a, b);
-    std::array::from_fn(|i| {
-        let t = i as f32 / N.saturating_sub(1).max(1) as f32;
+#[cfg(test)]
+fn wire_bounds(a: Pos2, b: Pos2) -> Rect {
+    wire_control_bounds(wire_control_points(a, b))
+}
+
+const fn cubic_weights<const N: usize>() -> [[f32; 4]; N] {
+    let mut weights = [[0.; 4]; N];
+    let denom = if N > 1 { N - 1 } else { 1 };
+    let mut i = 0;
+    while i < N {
+        let t = i as f32 / denom as f32;
         let u = 1. - t;
-        let v = p0.to_vec2() * (u * u * u)
-            + p1.to_vec2() * (3. * u * u * t)
-            + p2.to_vec2() * (3. * u * t * t)
-            + p3.to_vec2() * (t * t * t);
-        v.to_pos2()
+        weights[i] = [u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t];
+        i += 1;
+    }
+    weights
+}
+
+const WIRE_SAMPLE_WEIGHTS: [[f32; 4]; 41] = cubic_weights::<41>();
+
+fn cubic_points<const N: usize>([p0, p1, p2, p3]: [Pos2; 4], weights: &[[f32; 4]; N]) -> [Pos2; N] {
+    std::array::from_fn(|i| {
+        let [a, b, c, d] = weights[i];
+        (p0.to_vec2() * a + p1.to_vec2() * b + p2.to_vec2() * c + p3.to_vec2() * d).to_pos2()
     })
+}
+
+#[cfg(test)]
+fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
+    cubic_points(wire_control_points(a, b), &cubic_weights::<N>())
+}
+
+// Only geometry is cached: identity, colour, style, connection and selection
+// still come from the live edge. Bit-exact screen endpoints preserve the
+// existing f32 sampling and hit test, including when projects reuse node IDs.
+const MAX_WIRE_SAMPLE_CACHE: usize = 16_384;
+
+struct WireSamples {
+    points: [Pos2; 41],
+    frame: u64,
+}
+
+#[derive(Default)]
+struct WireSampleCache {
+    entries: HashMap<[u32; 4], WireSamples>,
+    frame: u64,
+    #[cfg(test)]
+    generated: usize,
+}
+
+impl WireSampleCache {
+    fn get<'a>(
+        &'a mut self,
+        controls: [Pos2; 4],
+        scratch: &'a mut Option<[Pos2; 41]>,
+    ) -> &'a [Pos2; 41] {
+        use std::collections::hash_map::Entry;
+
+        let a = controls[0];
+        let b = controls[3];
+        let key = [a.x.to_bits(), a.y.to_bits(), b.x.to_bits(), b.y.to_bits()];
+        let admit = self.entries.len() < MAX_WIRE_SAMPLE_CACHE;
+        match self.entries.entry(key) {
+            Entry::Occupied(entry) => {
+                let value = entry.into_mut();
+                value.frame = self.frame;
+                &value.points
+            }
+            Entry::Vacant(entry) if admit => {
+                #[cfg(test)]
+                {
+                    self.generated += 1;
+                }
+                &entry
+                    .insert(WireSamples {
+                        points: cubic_points(controls, &WIRE_SAMPLE_WEIGHTS),
+                        frame: self.frame,
+                    })
+                    .points
+            }
+            Entry::Vacant(_) => {
+                #[cfg(test)]
+                {
+                    self.generated += 1;
+                }
+                scratch.insert(cubic_points(controls, &WIRE_SAMPLE_WEIGHTS))
+            }
+        }
+    }
+
+    fn finish_frame(&mut self) {
+        self.entries
+            .retain(|_, samples| samples.frame == self.frame);
+        self.frame = self.frame.wrapping_add(1);
+    }
 }
 
 /// Value preview only. Ties use immutable edge identity instead of draw order.
@@ -4474,11 +4707,15 @@ impl WireProbe<'_> {
     }
 }
 
+#[cfg(test)]
 fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<f32> {
     if !bounds.expand(WIRE_PROBE_RADIUS).contains(pointer) {
         return None;
     }
-    let points = cubic::<41>(a, b);
+    wire_sample_distance(&cubic::<41>(a, b), pointer)
+}
+
+fn wire_sample_distance(points: &[Pos2; 41], pointer: Pos2) -> Option<f32> {
     // Conservative local rejection: only segments near the pointer need a
     // projection/division. Four extra points cover rounding at the supported
     // large pan/zoom coordinates. The 41 samples and distance metric stay intact.
@@ -4637,6 +4874,22 @@ fn port_menu(ui: &mut egui::Ui, node: &mut Node, key: &str, linked: bool) -> boo
         }
         ui.separator();
     }
+    if nodes::data_tree_nodes::supports_invert(node.kind, key) {
+        let ikey = format!("{}{key}", nodes::data_tree_nodes::INVERT_PREFIX);
+        let active = node.params.get(&ikey) == Some(&1.);
+        if ui
+            .selectable_label(active, "Invert（0 / 非0を反転）")
+            .clicked()
+        {
+            if active {
+                node.params.remove(&ikey);
+            } else {
+                node.params.insert(ikey, 1.);
+            }
+            ui.close();
+        }
+        ui.separator();
+    }
     ui.label(theme::small("ワイヤの表示"));
     let wkey = format!("{WIRE_PREFIX}{key}");
     let current = node.params.get(&wkey).copied().unwrap_or(0.);
@@ -4761,8 +5014,8 @@ fn focus_wire_color(
 /// one item = thin solid, list = double line, tree = dashed, empty = thin grey dots.
 fn wire(
     painter: &egui::Painter,
-    a: Pos2,
-    b: Pos2,
+    controls: [Pos2; 4],
+    points: Option<&[Pos2; 41]>,
     shape: Option<WireStyle>,
     color: Color32,
     selected: bool,
@@ -4777,13 +5030,13 @@ fn wire(
     };
     match shape {
         Some(WireStyle::List) => {
-            bezier(painter, a, b, Stroke::new(w + 2.8, color));
-            bezier(painter, a, b, Stroke::new(1.3_f32, theme::canvas_bg()));
+            bezier_controls(painter, controls, Stroke::new(w + 2.8, color));
+            bezier_controls(painter, controls, Stroke::new(1.3_f32, theme::canvas_bg()));
         }
         Some(WireStyle::Tree) => {
-            let points = cubic::<41>(a, b);
+            let points = points.expect("tree wire samples");
             painter.extend(dashed_wire_shapes(
-                &points,
+                points,
                 painter.clip_rect(),
                 Stroke::new(w + 0.6, color),
                 8. * zoom.max(0.5),
@@ -4791,23 +5044,27 @@ fn wire(
             ));
         }
         Some(WireStyle::Empty) => {
-            let points = cubic::<41>(a, b);
+            let points = points.expect("empty wire samples");
             painter.extend(dashed_wire_shapes(
-                &points,
+                points,
                 painter.clip_rect(),
                 Stroke::new(1.2_f32, Color32::from_gray(175)),
                 3.,
                 4.,
             ));
         }
-        _ => bezier(painter, a, b, Stroke::new(w, color)),
+        _ => bezier_controls(painter, controls, Stroke::new(w, color)),
     }
 }
 
 fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
+    bezier_controls(painter, wire_control_points(a, b), stroke);
+}
+
+fn bezier_controls(painter: &egui::Painter, controls: [Pos2; 4], stroke: Stroke) {
     painter.add(Shape::CubicBezier(
         egui::epaint::CubicBezierShape::from_points_stroke(
-            wire_control_points(a, b),
+            controls,
             false,
             Color32::TRANSPARENT,
             stroke,
@@ -7875,6 +8132,62 @@ mod premium_tests {
     }
 
     #[test]
+    fn node_selection_toggle_and_replace_are_identical_across_card_types() {
+        for (kind, zoom, dx) in [
+            (NodeKind::Number, 1., 35.),
+            (NodeKind::Number, 0.3, 35.),
+            (NodeKind::Reroute, 0.7, DOT_W / 2.),
+        ] {
+            let (ctx, mut canvas, mut project, first, second) =
+                canvas_selection_fixture(kind, zoom);
+            let original = project.graph.clone();
+            let pos = to_screen(
+                [340. + dx, 120. + DOT_H / 2.],
+                canvas.last_rect.unwrap(),
+                project.pan,
+                zoom,
+            );
+            for (shift, expected) in [
+                (true, BTreeSet::from([first, second])),
+                (true, BTreeSet::from([first])),
+                (true, BTreeSet::from([first, second])),
+                (false, BTreeSet::from([second])),
+                (true, BTreeSet::new()),
+            ] {
+                // Allow one ordinary repaint between clicks.
+                wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+                canvas_selection_click(&ctx, &mut canvas, &mut project, pos, shift, !shift);
+                assert_eq!(canvas.selected, expected, "{kind:?} at {zoom}");
+                assert_eq!(project.graph, original);
+            }
+        }
+    }
+
+    #[test]
+    fn node_selection_all_replaces_stale_ids_and_handles_empty_graph() {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let removed = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+        let distant = graph.add(NodeKind::Number, [100_000., 100_000.]).unwrap();
+        let mut canvas = GraphCanvas::default();
+        canvas.select_only(removed);
+        graph.remove(removed);
+        let original = graph.clone();
+        for _ in 0..2 {
+            canvas.select_all(&graph);
+            assert_eq!(canvas.selected, BTreeSet::from([first, distant]));
+            assert_eq!(graph, original);
+        }
+        canvas.select_all(&Graph::default());
+        assert!(canvas.selected.is_empty());
+        canvas.select_all(&graph);
+        canvas.clear_selection();
+        canvas.clear_selection();
+        assert!(canvas.selected.is_empty());
+        assert_eq!(graph, original);
+    }
+
+    #[test]
     fn canvas_shift_click_is_not_overridden_by_later_drag_release() {
         let (ctx, mut canvas, mut project, first, second) =
             canvas_selection_fixture(NodeKind::Number, 1.);
@@ -9468,5 +9781,215 @@ mod temporary_preview_tests {
         });
         assert_eq!(project.graph, before);
         assert!(canvas.selected.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod minimap_cache_tests {
+    use super::*;
+    use std::hint::black_box;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    fn graph_with_nodes(count: usize) -> Graph {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let template = graph.nodes[0].clone();
+        // Avoid the quadratic ID search in Graph::add during fixture setup.
+        graph.nodes = (0..count)
+            .map(|i| {
+                let mut node = template.clone();
+                node.id = first + i as NodeId;
+                node.position = [(i % 100) as f32 * 240., (i / 100) as f32 * 180.];
+                node
+            })
+            .collect();
+        graph.next_id = first + count as NodeId;
+        graph
+    }
+
+    fn frame(ctx: &egui::Context, canvas: &mut GraphCanvas, project: &mut Project) {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 700.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    canvas.show(ui, project, None, false);
+                });
+            },
+        );
+    }
+
+    fn mesh(canvas: &GraphCanvas) -> Arc<egui::Mesh> {
+        match &canvas.minimap.as_ref().unwrap().shape {
+            Shape::Mesh(mesh) => mesh.clone(),
+            _ => panic!("minimap should be a mesh"),
+        }
+    }
+
+    fn assert_current(canvas: &GraphCanvas, project: &Project) {
+        let drawing = canvas.minimap.as_ref().unwrap();
+        assert!(
+            drawing
+                .nodes
+                .iter()
+                .copied()
+                .eq(project.graph.nodes.iter().map(MinimapNode::from))
+        );
+        assert!(
+            canvas.node_indices.order.iter().copied().eq(project
+                .graph
+                .nodes
+                .iter()
+                .map(|node| node.id))
+        );
+    }
+
+    #[test]
+    fn minimap_cache_updates_for_graph_edits_and_reuses_viewport_only_frames() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut project = Project::new("minimap", graph_with_nodes(16));
+        frame(&ctx, &mut canvas, &mut project);
+        let original = mesh(&canvas);
+        project.pan = [-300., 120.];
+        project.zoom = 0.4;
+        frame(&ctx, &mut canvas, &mut project);
+        assert!(Arc::ptr_eq(&original, &mesh(&canvas)));
+        assert_current(&canvas, &project);
+
+        let added = project.graph.add(NodeKind::Number, [-200., -500.]).unwrap();
+        frame(&ctx, &mut canvas, &mut project);
+        let after_add = mesh(&canvas);
+        assert!(!Arc::ptr_eq(&original, &after_add));
+        assert_current(&canvas, &project);
+        project.graph.remove(added);
+        frame(&ctx, &mut canvas, &mut project);
+        let after_remove = mesh(&canvas);
+        assert!(!Arc::ptr_eq(&after_add, &after_remove));
+        assert_current(&canvas, &project);
+
+        canvas.hide_minimap = true;
+        frame(&ctx, &mut canvas, &mut project);
+        project.graph.nodes[3].position = [-800., 700.];
+        project.graph.nodes.swap(2, 5);
+        frame(&ctx, &mut canvas, &mut project);
+        canvas.hide_minimap = false;
+        frame(&ctx, &mut canvas, &mut project);
+        let after_hidden_edit = mesh(&canvas);
+        assert!(!Arc::ptr_eq(&after_remove, &after_hidden_edit));
+        assert_current(&canvas, &project);
+
+        // Equal length, IDs and order, but different positions in a new graph.
+        let mut replacement = project.graph.clone();
+        replacement.nodes[0].position = [600., 600.];
+        canvas.restore_graph(&replacement);
+        assert!(canvas.minimap.is_none());
+        project.graph = replacement;
+        frame(&ctx, &mut canvas, &mut project);
+        assert!(!Arc::ptr_eq(&after_hidden_edit, &mesh(&canvas)));
+        assert_current(&canvas, &project);
+    }
+
+    #[test]
+    fn minimap_cache_detects_same_length_edits_and_snapping_after_validation() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut project = Project::new("minimap", graph_with_nodes(16));
+        frame(&ctx, &mut canvas, &mut project);
+        let initial = mesh(&canvas);
+        project.graph.nodes[0].kind = NodeKind::Reroute;
+        frame(&ctx, &mut canvas, &mut project);
+        let changed_kind = mesh(&canvas);
+        assert!(!Arc::ptr_eq(&initial, &changed_kind));
+        assert_current(&canvas, &project);
+
+        let id = project.graph.nodes[1].id;
+        project.graph.nodes[1].position = [13., 13.];
+        canvas.select_only(id);
+        frame(&ctx, &mut canvas, &mut project);
+        canvas.update_minimap_and_node_indices(&project.graph.nodes, true);
+        let before_snap = mesh(&canvas);
+        canvas.snap_selected(&mut project);
+        assert!(canvas.minimap.is_none());
+        frame(&ctx, &mut canvas, &mut project);
+        assert!(!Arc::ptr_eq(&before_snap, &mesh(&canvas)));
+        assert_current(&canvas, &project);
+
+        // Index may already have been updated by a hidden frame while the
+        // drawing still has the old order. The two snapshots must not alias.
+        let before_reorder = mesh(&canvas);
+        project.graph.nodes.reverse();
+        canvas.update_minimap_and_node_indices(&project.graph.nodes, false);
+        canvas.update_minimap_and_node_indices(&project.graph.nodes, true);
+        assert!(canvas.minimap.is_none());
+        frame(&ctx, &mut canvas, &mut project);
+        assert!(!Arc::ptr_eq(&before_reorder, &mesh(&canvas)));
+        assert_current(&canvas, &project);
+    }
+
+    #[test]
+    #[ignore = "release-only timing; no wall-clock pass threshold"]
+    fn minimap_cache_validation_benchmark() {
+        for count in [1_000, 10_000] {
+            let graph = graph_with_nodes(count);
+            let mut indices = NodeIndices::default();
+            indices.update(&graph.nodes);
+            let drawing = MinimapDrawing::new(
+                &graph.nodes,
+                &BTreeSet::new(),
+                Rect::from_min_size(Pos2::ZERO, egui::vec2(138., 80.)),
+                false,
+                1.,
+                TessellationOptions::default(),
+            )
+            .unwrap();
+            let baseline = || {
+                let nodes = black_box(graph.nodes.as_slice());
+                let order = black_box(indices.order.as_slice());
+                let cached = black_box(drawing.nodes.as_slice());
+                order.len() == nodes.len()
+                    && order.iter().copied().eq(nodes.iter().map(|node| node.id))
+                    && cached.len() == nodes.len()
+                    && nodes
+                        .iter()
+                        .map(MinimapNode::from)
+                        .eq(cached.iter().copied())
+            };
+            let fused = || {
+                black_box(&drawing).matches_indexed_nodes(
+                    black_box(graph.nodes.as_slice()),
+                    black_box(indices.order.as_slice()),
+                )
+            };
+            assert!(baseline() && fused());
+            fn measure(check: impl Fn() -> bool) -> f64 {
+                let rounds = 1_000;
+                let start = Instant::now();
+                for _ in 0..rounds {
+                    assert!(black_box(check()));
+                }
+                start.elapsed().as_secs_f64() * 1e6 / f64::from(rounds)
+            }
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            for i in 0..7 {
+                if i % 2 == 0 {
+                    before.push(measure(baseline));
+                    after.push(measure(fused));
+                } else {
+                    after.push(measure(fused));
+                    before.push(measure(baseline));
+                }
+            }
+            before.sort_by(f64::total_cmp);
+            after.sort_by(f64::total_cmp);
+            eprintln!(
+                "nodes={count}: baseline={:.3} us, fused={:.3} us (median of 7 batches; validation only)",
+                before[3], after[3]
+            );
+        }
     }
 }
