@@ -144,11 +144,59 @@ impl GcodeSettings {
         }
     }
 
+    /// Highest nozzle temperature accepted: the selected machine's limit, at most 300 ℃.
+    pub fn max_nozzle_c(&self) -> f64 {
+        if self.printer.nozzle_c_max > 0.0 {
+            self.printer.nozzle_c_max.min(300.0)
+        } else {
+            300.0
+        }
+    }
+
+    /// Highest bed temperature accepted for the selected machine.
+    pub fn max_bed_c(&self) -> f64 {
+        // The Japanese A1 guide lists 80 C; use the conservative value
+        // for both Bambu presets rather than claiming firmware compatibility.
+        if self.printer.bed_c_max > 0.0 {
+            self.printer.bed_c_max
+        } else if self.preset.is_bambu() {
+            80.0
+        } else {
+            120.0
+        }
+    }
+
+    fn machine_speed_mm_s(&self) -> f64 {
+        if self.printer.max_speed_mm_s > 0.0 {
+            self.printer.max_speed_mm_s
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    /// Highest print speed accepted: the machine's limit, at most 300 mm/s.
+    pub fn max_print_mm_s(&self) -> f64 {
+        self.machine_speed_mm_s().min(300.0)
+    }
+
+    /// Highest travel speed accepted: the machine's limit, at most 500 mm/s.
+    pub fn max_travel_mm_s(&self) -> f64 {
+        self.machine_speed_mm_s().min(500.0)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !self.bed_mm.iter().all(|v| in_range(*v, 20.0, 500.0)) {
             return Err("ベッドの大きさは 20〜500 mm の範囲で指定してください。".into());
         }
-        if self.preset.is_bambu()
+        if self.printer.clay {
+            return Err(
+                "粘土プリンターには花瓶モードの G-code（加熱・ファン・捨て打ち線を含む）を書き出せません。"
+                    .into(),
+            );
+        }
+        // Only the generic Marlin entry takes a typed-in bed; every other entry
+        // has a published build volume that the output must stay inside.
+        if self.printer.id != crate::printer_presets::GENERIC_MARLIN_ID
             && self
                 .bed_mm
                 .iter()
@@ -157,18 +205,13 @@ impl GcodeSettings {
         {
             return Err("指定のベッドが機種の公表造形範囲を超えています。".into());
         }
-        if !in_range(self.nozzle_c, 150.0, 300.0) {
-            return Err("ノズル温度は 150〜300 ℃ の範囲で指定してください。".into());
+        let max_nozzle_c = self.max_nozzle_c();
+        if !in_range(self.nozzle_c, 150.0, max_nozzle_c) {
+            return Err(format!(
+                "ノズル温度は 150〜{max_nozzle_c:.0} ℃ の範囲で指定してください。"
+            ));
         }
-        // The Japanese A1 guide lists 80 C; use the conservative value
-        // for both Bambu presets rather than claiming firmware compatibility.
-        let max_bed_c = if self.printer.bed_c_max > 0.0 {
-            self.printer.bed_c_max
-        } else if self.preset.is_bambu() {
-            80.0
-        } else {
-            120.0
-        };
+        let max_bed_c = self.max_bed_c();
         if !in_range(self.bed_c, 0.0, max_bed_c) {
             return Err(format!(
                 "ベッド温度は 0〜{max_bed_c:.0} ℃ の範囲で指定してください。"
@@ -183,11 +226,17 @@ impl GcodeSettings {
         if self.layer_height_mm > self.line_width_mm {
             return Err("層の高さは線幅以下にしてください。".into());
         }
-        if !in_range(self.speed_mm_s, 5.0, 300.0) {
-            return Err("押し出し速度は 5〜300 mm/s の範囲で指定してください。".into());
+        let max_print = self.max_print_mm_s();
+        if !in_range(self.speed_mm_s, 5.0, max_print) {
+            return Err(format!(
+                "押し出し速度は 5〜{max_print:.0} mm/s の範囲で指定してください。"
+            ));
         }
-        if !in_range(self.travel_mm_s, 10.0, 500.0) {
-            return Err("移動速度は 10〜500 mm/s の範囲で指定してください。".into());
+        let max_travel = self.max_travel_mm_s();
+        if !in_range(self.travel_mm_s, 10.0, max_travel) {
+            return Err(format!(
+                "移動速度は 10〜{max_travel:.0} mm/s の範囲で指定してください。"
+            ));
         }
         if !in_range(self.fan_percent, 0.0, 100.0) {
             return Err("ファンは 0〜100 % の範囲で指定してください。".into());
@@ -272,6 +321,7 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
     let fan_value = (settings.fan_percent * 2.55).round();
 
     let mut writer = Writer::new(settings, filament_area);
+    writer.flat_top_mm = flat as f64 * h;
     write_start(&mut writer, settings)?;
 
     let mut prev_start: Option<[f64; 2]> = None;
@@ -303,20 +353,25 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
             // Flat bottom layer: outer wall, then zigzag infill clipped by every loop
             // of the slice (even-odd), so a cavity that starts low is not filled.
             writer.line(&format!("; 層 {} 底（塗りつぶし）", k + 1))?;
-            let start = emit_ring(&mut writer, &ring, top, top)?;
+            let start = emit_ring(&mut writer, &ring, top, top, 0.0)?;
             for (a, b) in infill(&loops, settings.line_width_mm) {
                 writer.travel([a[0], a[1], top])?;
                 writer.print([b[0], b[1], top])?;
             }
             prev_start = Some(start);
         } else {
+            let join_mm = if fan_started {
+                2.0 * settings.line_width_mm
+            } else {
+                0.0
+            };
             if !fan_started {
                 writer.line(&format!("M106 S{fan_value:.0} ; ファン開始"))?;
                 fan_started = true;
             }
             writer.line(&format!("; 層 {} 螺旋", k + 1))?;
             // Z rises from the layer bottom to its top along the loop.
-            let start = emit_ring(&mut writer, &ring, base, top)?;
+            let start = emit_ring(&mut writer, &ring, base, top, join_mm)?;
             prev_start = Some(start);
         }
     }
@@ -861,6 +916,10 @@ struct Writer {
     e_total: f64,
     /// Filament length per mm of wall: line width × layer height ÷ filament area.
     e_per_mm: f64,
+    /// Top of the flat bottom layers. Above it the first spiral loop sits on a flat
+    /// surface, so its bead grows from zero to a full layer (see `bead_fraction`).
+    flat_top_mm: f64,
+    layer_mm: f64,
     print_mm_s: f64,
     travel_mm_s: f64,
     last_feed_mm_min: f64,
@@ -874,6 +933,8 @@ impl Writer {
             pos: [f64::NAN; 3],
             e_total: 0.0,
             e_per_mm: settings.line_width_mm * settings.layer_height_mm / filament_area,
+            flat_top_mm: f64::INFINITY,
+            layer_mm: settings.layer_height_mm,
             print_mm_s: settings.speed_mm_s,
             travel_mm_s: settings.travel_mm_s,
             last_feed_mm_min: 0.0,
@@ -927,7 +988,10 @@ impl Writer {
         let mut text = String::from(if extrude { "G1" } else { "G0" });
         text.push_str(&format!(" X{:.3} Y{:.3} Z{:.4}", to[0], to[1], to[2]));
         if extrude {
-            self.e_total += (dx * dx + dy * dy).sqrt() * self.e_per_mm;
+            let z_mid = to[2] - dz / 2.0;
+            self.e_total += (dx * dx + dy * dy).sqrt()
+                * self.e_per_mm
+                * bead_fraction(z_mid, self.flat_top_mm, self.layer_mm);
             text.push_str(&format!(" E{:.5}", self.e_total));
         }
         let feed = speed * 60.0;
@@ -943,14 +1007,43 @@ impl Writer {
     }
 }
 
+/// Share of a full layer under the nozzle at height `z_mid` (mm).
+///
+/// The first spiral loop starts on the flat top at `flat_top_mm` with no gap below the
+/// nozzle and climbs one layer height, so its bead thickness, and the filament it
+/// needs, grows linearly from 0 to 1. Every other move lays a full layer.
+pub(crate) fn bead_fraction(z_mid: f64, flat_top_mm: f64, layer_mm: f64) -> f64 {
+    if z_mid > flat_top_mm && layer_mm > 0.0 {
+        ((z_mid - flat_top_mm) / layer_mm).min(1.0)
+    } else {
+        1.0
+    }
+}
+
 /// One closed ring at constant or rising Z. Returns the start point.
 /// `z0` is the Z at the start of the loop, `z1` the Z at its end.
-fn emit_ring(w: &mut Writer, ring: &[[f64; 2]], z0: f64, z1: f64) -> Result<[f64; 2], String> {
+/// With `join_mm` > 0 the nozzle reaches the start by printing, not travelling,
+/// when it already sits at `z0` within that distance (the seam between two spiral
+/// loops), so the wall has no unextruded gap.
+fn emit_ring(
+    w: &mut Writer,
+    ring: &[[f64; 2]],
+    z0: f64,
+    z1: f64,
+    join_mm: f64,
+) -> Result<[f64; 2], String> {
     let n = ring.len();
     let Some(&start) = ring.first() else {
         return Err("内部エラー: 空の輪郭です。".into());
     };
-    w.travel([start[0], start[1], z0])?;
+    let joins = w.pos.iter().all(|v| v.is_finite())
+        && (w.pos[2] - z0).abs() < 1e-9
+        && (w.pos[0] - start[0]).hypot(w.pos[1] - start[1]) <= join_mm;
+    if joins {
+        w.print([start[0], start[1], z0])?;
+    } else {
+        w.travel([start[0], start[1], z0])?;
+    }
     for i in 1..=n {
         let p = ring.get(i % n).copied().unwrap_or(start);
         let z = z0 + (z1 - z0) * i as f64 / n as f64;
@@ -1173,5 +1266,332 @@ mod tests {
             .unwrap();
         assert_eq!(accepted, loops[0]);
         assert_eq!(remaining, 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // Property sweep over every printer entry: the parsed G-code must obey the
+    // vase-mode physics independently of `gcode_verify`.
+    // -----------------------------------------------------------------------
+
+    use crate::printer_presets::{PRINTERS, PrinterSpec};
+
+    /// Closed frustum (CCW from above, outward normals) standing on Z = 0.
+    fn frustum(sides: usize, r0: f64, r1: f64, height: f64) -> Tree {
+        let mut vertices = Vec::new();
+        for (radius, z) in [(r0, 0.0), (r1, height)] {
+            for i in 0..sides {
+                let a = 2.0 * PI * i as f64 / sides as f64;
+                vertices.push([radius * a.cos(), radius * a.sin(), z]);
+            }
+        }
+        vertices.push([0.0, 0.0, 0.0]);
+        vertices.push([0.0, 0.0, height]);
+        let n = sides as u32;
+        let (bc, tc) = (2 * n, 2 * n + 1);
+        let mut triangles = Vec::new();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            triangles.push([bc, j, i]);
+            triangles.push([tc, n + i, n + j]);
+            triangles.push([i, j, n + j]);
+            triangles.push([i, n + j, n + i]);
+        }
+        Tree::single(Value::Mesh(std::sync::Arc::new(Mesh {
+            vertices,
+            triangles,
+        })))
+    }
+
+    /// The settings the dialog produces after picking `spec` (see `apply_printer`).
+    fn settings_for(spec: &'static PrinterSpec) -> GcodeSettings {
+        let mut s = GcodeSettings::for_preset(Preset::for_spec(spec));
+        s.printer = spec;
+        s.bed_mm = spec.bed_mm;
+        s.nozzle_c = s.nozzle_c.min(spec.nozzle_c_max);
+        s.bed_c = s.bed_c.min(spec.bed_c_max);
+        s.speed_mm_s = s.speed_mm_s.min(spec.max_speed_mm_s);
+        s.travel_mm_s = s.travel_mm_s.min(spec.max_speed_mm_s);
+        s
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Move {
+        g0: bool,
+        to: [f64; 3],
+        e: Option<f64>,
+        feed: f64,
+        body: bool,
+        after_fan: bool,
+    }
+
+    fn word(fields: &[&str], letter: char) -> Option<f64> {
+        fields
+            .iter()
+            .find_map(|f| f.strip_prefix(letter))
+            .map(|v| v.parse::<f64>().expect("number"))
+    }
+
+    /// Parses motion and the S values of temperature and fan commands.
+    fn parse(text: &str) -> (Vec<Move>, Vec<(String, f64)>) {
+        let mut moves = Vec::new();
+        let mut commands = Vec::new();
+        let (mut body, mut fan, mut feed) = (false, false, f64::NAN);
+        let mut pos = [f64::NAN; 3];
+        for raw in text.lines() {
+            match raw {
+                ";BODY-START" => body = true,
+                ";BODY-END" => body = false,
+                _ => {}
+            }
+            let code = raw.split(';').next().unwrap_or("").trim();
+            let fields: Vec<&str> = code.split_whitespace().collect();
+            let Some(&head) = fields.first() else {
+                continue;
+            };
+            for value in fields.iter().skip(1) {
+                let number = value[1..].parse::<f64>().expect("numeric word");
+                assert!(number.is_finite(), "non-finite value in {raw:?}");
+            }
+            match head {
+                "G0" | "G1" => {
+                    if let Some(f) = word(&fields, 'F') {
+                        feed = f;
+                    }
+                    for (axis, letter) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+                        if let Some(v) = word(&fields, letter) {
+                            pos[axis] = v;
+                        }
+                    }
+                    moves.push(Move {
+                        g0: head == "G0",
+                        to: pos,
+                        e: word(&fields, 'E'),
+                        feed,
+                        body,
+                        after_fan: fan,
+                    });
+                }
+                "M106" => {
+                    fan = true;
+                    commands.push((head.to_string(), word(&fields, 'S').unwrap()));
+                }
+                "M104" | "M109" | "M140" | "M190" => {
+                    commands.push((head.to_string(), word(&fields, 'S').unwrap()));
+                }
+                _ => {}
+            }
+        }
+        (moves, commands)
+    }
+
+    /// Checks every vase-mode invariant on one generated file.
+    fn check_vase_physics(s: &GcodeSettings, text: &str, report: &GcodeReport, label: &str) {
+        let h = s.layer_height_mm;
+        let area = PI * (s.filament_mm / 2.0).powi(2);
+        let flat_top = report.flat_layers as f64 * h;
+        let top = report.layers as f64 * h;
+        let (moves, commands) = parse(text);
+
+        for (cmd, value) in &commands {
+            let limit = match cmd.as_str() {
+                "M104" | "M109" => s.printer.nozzle_c_max,
+                "M140" | "M190" => s.printer.bed_c_max,
+                _ => 255.0,
+            };
+            assert!(
+                (0.0..=limit).contains(value),
+                "{label}: {cmd} S{value} over {limit}"
+            );
+        }
+
+        let mut last: Option<[f64; 3]> = None;
+        let mut last_e = 0.0;
+        let mut first_body_print_z = None;
+        let mut spiral_travels = 0;
+        let mut spiral_prints = 0;
+        let mut ramp_seen = false;
+        for m in &moves {
+            for axis in 0..3 {
+                if m.to[axis].is_nan() {
+                    continue; // the end moves name only some axes
+                }
+                assert!(
+                    (0.0..=s.bed_mm[axis]).contains(&m.to[axis]),
+                    "{label}: axis {axis} = {} outside bed {:?}",
+                    m.to[axis],
+                    s.bed_mm
+                );
+            }
+            // Feed rates are mm/min: speed (mm/s) × 60, and within the machine limit.
+            let speed = if m.g0 { s.travel_mm_s } else { s.speed_mm_s };
+            if m.body {
+                assert_eq!(m.feed, (speed * 60.0).round(), "{label}: feed {m:?}");
+            }
+            assert!(
+                m.feed > 0.0 && m.feed <= s.printer.max_speed_mm_s * 60.0,
+                "{label}: {m:?}"
+            );
+            if !m.body {
+                if let Some(e) = m.e
+                    && m.to.iter().all(|v| v.is_finite())
+                    && e >= last_e
+                {
+                    last_e = e;
+                }
+                last = Some(m.to);
+                continue;
+            }
+            let prev = last.expect("body starts after the purge line");
+            if m.g0 {
+                assert!(m.e.is_none(), "{label}: travel extrudes");
+                if m.after_fan {
+                    spiral_travels += 1;
+                }
+            } else {
+                let e = m.e.expect("print move carries E");
+                let de = e - last_e;
+                assert!(de >= 0.0, "{label}: E goes backwards at {m:?}");
+                let length = (m.to[0] - prev[0]).hypot(m.to[1] - prev[1]);
+                let z_mid = (m.to[2] + prev[2]) / 2.0;
+                let fraction = if z_mid > flat_top {
+                    ((z_mid - flat_top) / h).min(1.0)
+                } else {
+                    1.0
+                };
+                // Filament volume = bead cross-section × length.
+                let volume = s.line_width_mm * h * fraction * length;
+                let tol = 0.002 * s.line_width_mm * h / area + 2e-5;
+                assert!(
+                    (de * area - volume).abs() <= tol * area,
+                    "{label}: ΔE {de} for {length} mm at z {z_mid} (fraction {fraction})"
+                );
+                if fraction < 0.5 {
+                    ramp_seen = true;
+                }
+                last_e = e;
+                first_body_print_z.get_or_insert(m.to[2]);
+                if m.after_fan {
+                    spiral_prints += 1;
+                    // Spiral: Z never drops and climbs at most one ring step per move.
+                    let dz = m.to[2] - prev[2];
+                    assert!(
+                        (-1e-9..=h / MIN_RING_POINTS as f64 + 2e-4).contains(&dz),
+                        "{label}: Z jump {dz} at {m:?}"
+                    );
+                } else {
+                    assert!(
+                        (m.to[2] - prev[2]).abs() < 1e-9,
+                        "{label}: flat layer climbs"
+                    );
+                    let layer = m.to[2] / h;
+                    assert!(
+                        (layer - layer.round()).abs() < 1e-3,
+                        "{label}: z {}",
+                        m.to[2]
+                    );
+                }
+            }
+            last = Some(m.to);
+        }
+        assert_eq!(
+            first_body_print_z,
+            Some((h * 1e4).round() / 1e4),
+            "{label}: first layer"
+        );
+        assert!(
+            (last_e - report.filament_mm).abs() < 1e-5,
+            "{label}: total E"
+        );
+        let grams = report.filament_mm * area * 1.24 / 1000.0;
+        assert!(
+            (report.filament_grams - grams).abs() < 1e-9,
+            "{label}: grams"
+        );
+        if report.spiral_layers > 0 {
+            // One travel onto the first spiral loop; after that the wall is continuous.
+            assert_eq!(spiral_travels, 1, "{label}: travel moves inside the spiral");
+            assert!(
+                spiral_prints > 0 && ramp_seen,
+                "{label}: first spiral loop ramp"
+            );
+            let last_body_z = moves.iter().rfind(|m| m.body).map(|m| m.to[2]).unwrap();
+            assert!(
+                (last_body_z - top).abs() < 1e-4,
+                "{label}: spiral ends at the top"
+            );
+        }
+    }
+
+    #[test]
+    fn vase_gcode_obeys_extrusion_z_bed_and_limit_physics_for_every_printer() {
+        // Small deterministic generator, so the sweep differs per printer but is repeatable.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as usize) % n
+        };
+        let mut checked = 0;
+        for spec in PRINTERS.iter().filter(|p| !p.clay) {
+            for round in 0..2 {
+                let mut s = settings_for(spec);
+                if round == 1 {
+                    s.layer_height_mm = [0.1, 0.16, 0.28][next(3)];
+                    s.line_width_mm = [0.4, 0.5, 0.62][next(3)];
+                    s.filament_mm = [1.75, 2.85][next(2)];
+                    s.bottom_layers = [0, 1, 4][next(3)];
+                    s.speed_mm_s = s.speed_mm_s.min(25.0 + next(60) as f64);
+                }
+                s.validate().unwrap_or_else(|e| panic!("{}: {e}", spec.id));
+                let reach = (s.bed_mm[0].min(s.bed_mm[1]) / 2.0 - EDGE_MARGIN_MM - 1.0).min(22.0);
+                let tree = frustum(40, reach, reach * 0.7, 6.0);
+                let (text, report) = generate(std::slice::from_ref(&tree), &s)
+                    .unwrap_or_else(|e| panic!("{} round {round}: {e}", spec.id));
+                check_vase_physics(&s, &text, &report, &format!("{} round {round}", spec.id));
+                checked += 1;
+            }
+        }
+        assert!(checked >= 40, "only {checked} printer runs");
+    }
+
+    #[test]
+    fn first_spiral_loop_ramps_from_zero_and_later_loops_are_full() {
+        let s = GcodeSettings::default();
+        let h = s.layer_height_mm;
+        assert_eq!(bead_fraction(h, 3.0 * h, h), 1.0); // purge and flat layers
+        assert_eq!(bead_fraction(3.0 * h, 3.0 * h, h), 1.0); // on the flat top
+        assert!((bead_fraction(3.25 * h, 3.0 * h, h) - 0.25).abs() < 1e-12);
+        assert!((bead_fraction(4.0 * h, 3.0 * h, h) - 1.0).abs() < 1e-12);
+        assert_eq!(bead_fraction(7.5 * h, 3.0 * h, h), 1.0);
+    }
+
+    #[test]
+    fn settings_respect_the_selected_printer_limits() {
+        let by_id = |id: &str| crate::printer_presets::by_id(id).unwrap();
+        // 100 mm/s and 250 ℃ machine: the dialog's generic 300 limits must not pass.
+        let slow = by_id("marlin_i3_220");
+        let mut s = settings_for(slow);
+        assert!(s.validate().is_ok());
+        s.speed_mm_s = 150.0;
+        assert!(s.validate().unwrap_err().contains("100"));
+        s.speed_mm_s = 40.0;
+        s.travel_mm_s = 150.0;
+        assert!(s.validate().unwrap_err().contains("100"));
+        s.travel_mm_s = 100.0;
+        s.nozzle_c = 260.0;
+        assert!(s.validate().unwrap_err().contains("250"));
+        s.nozzle_c = 250.0;
+        assert!(s.validate().is_ok());
+        // A non-Bambu table entry cannot be given a bed larger than its build volume.
+        s.bed_mm[0] = 300.0;
+        assert!(s.validate().is_err());
+        // The generic Marlin entry keeps its typed-in bed.
+        let mut generic = settings_for(by_id(crate::printer_presets::GENERIC_MARLIN_ID));
+        generic.bed_mm = [300.0, 300.0, 300.0];
+        assert!(generic.validate().is_ok());
+        // Clay printers have no heater, fan or purge: vase G-code would be wrong.
+        let clay = PRINTERS.iter().find(|p| p.clay).unwrap();
+        assert!(settings_for(clay).validate().unwrap_err().contains("粘土"));
     }
 }

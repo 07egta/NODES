@@ -593,6 +593,7 @@ pub fn port_color(kind: nodes::model::DataType) -> Color32 {
         Geometry | DisplayGeometry => ((109, 70, 161), (194, 159, 250), (192, 152, 246)),
         Any => ((82, 98, 113), (170, 187, 203), (170, 170, 176)),
         Gcode => ((166, 84, 36), (244, 164, 112), (246, 150, 92)),
+        Plane => ((60, 90, 170), (150, 180, 255), (140, 170, 250)),
     };
     pick3(
         c(light.0, light.1, light.2),
@@ -763,6 +764,7 @@ mod tests {
             DataType::Cage,
             DataType::Any,
             DataType::Gcode,
+            DataType::Plane,
         ];
         for mode in Mode::ALL {
             set_mode(mode);

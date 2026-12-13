@@ -1295,6 +1295,16 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::GcodeBridge,
+        &[
+            Part::Line(&[[0.1, 0.35], [0.9, 0.35]]),
+            Part::Line(&[[0.2, 0.35], [0.2, 0.8]]),
+            Part::Line(&[[0.8, 0.35], [0.8, 0.8]]),
+            Part::Line(&[[0.12, 0.8], [0.28, 0.8]]),
+            Part::Line(&[[0.72, 0.8], [0.88, 0.8]]),
+        ],
+    ),
+    (
         NodeKind::GcodeColorGradient,
         &[
             Part::Line(&[[0.12, 0.85], [0.88, 0.85]]),
@@ -3041,6 +3051,16 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         &[
             Part::Line(&[[0.08, 0.72], [0.27, 0.22], [0.45, 0.72], [0.08, 0.72]]),
             Part::Line(&[[0.55, 0.72], [0.73, 0.22], [0.92, 0.72], [0.55, 0.72]]),
+        ],
+    ),
+    (
+        NodeKind::MeshMinThickness,
+        &[
+            Part::Line(&[[0.1, 0.3], [0.9, 0.3]]),
+            Part::Line(&[[0.1, 0.46], [0.9, 0.46]]),
+            Part::Line(&[[0.5, 0.3], [0.5, 0.46]]),
+            Part::Dot([0.5, 0.38]),
+            Part::Line(&[[0.1, 0.7], [0.9, 0.7]]),
         ],
     ),
     (
