@@ -673,13 +673,15 @@ fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
 }
 
 /// Run `text` through the kernel and the NODES import path on a worker thread.
-fn run_case(text: String) -> Option<(Outcome, Duration, usize)> {
+/// Outcome, wall time, peak extra heap and largest single allocation of one case.
+fn run_case(text: String) -> Option<(Outcome, Duration, usize, usize)> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("step-fuzz-case".into())
         .spawn(move || {
             let base = LIVE.load(Ordering::Relaxed);
             PEAK.store(base, Ordering::Relaxed);
+            LARGEST.store(0, Ordering::Relaxed);
             let t = Instant::now();
             let kernel = catch_unwind(AssertUnwindSafe(|| {
                 let _ = solidcraft_kernel::step_import(&text);
@@ -696,7 +698,8 @@ fn run_case(text: String) -> Option<(Outcome, Duration, usize)> {
                 _ => Outcome::Finished,
             };
             let heap = PEAK.load(Ordering::Relaxed).saturating_sub(base);
-            let _ = tx.send((outcome, t.elapsed(), heap));
+            let largest = LARGEST.load(Ordering::Relaxed);
+            let _ = tx.send((outcome, t.elapsed(), heap, largest));
         })
         .expect("spawn fuzz case");
     rx.recv_timeout(CASE_TIME_LIMIT).ok()
@@ -740,7 +743,9 @@ fn malformed_step_never_panics_hangs_or_explodes() {
     let per_fixture = env_u64("NODES_STEP_FUZZ_CASES").unwrap_or(2) as usize;
     let seed = env_u64("NODES_STEP_FUZZ_SEED").unwrap_or(0x5EED_57E9);
 
+    // Cases are made one at a time, so a long run holds one mutated text at a time.
     let mut cases: Vec<(String, Vec<u8>)> = fixed_cases();
+    let mut generated = Vec::new();
     for (f, path) in paths.iter().enumerate() {
         let src = std::fs::read(path).expect("read fixture");
         let v = view(&src);
@@ -749,38 +754,48 @@ fn malformed_step_never_panics_hangs_or_explodes() {
             "no records found in {}",
             path.display()
         );
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
-        for (k, &kind) in KINDS.iter().enumerate() {
-            for n in 0..per_fixture {
-                let mut r = Rng::new(seed ^ ((f as u64) << 40) ^ ((k as u64) << 24) ^ n as u64);
-                let mut text = mutate(&src, &v, kind, &mut r);
-                // Every other case stacks a second, random mutation on top.
-                if n % 2 == 1 {
+        generated.push((f, src, v));
+    }
+    let only = std::env::var("NODES_STEP_FUZZ_ONLY").ok();
+    let dump = std::env::var("NODES_STEP_FUZZ_DUMP").ok();
+    let verbose = std::env::var_os("NODES_STEP_FUZZ_VERBOSE").is_some();
+    let mut fixture_cases = generated.iter().flat_map(|(f, src, v)| {
+        let name = paths[*f].file_name().unwrap().to_string_lossy().to_string();
+        KINDS.iter().enumerate().flat_map(move |(k, &kind)| {
+            let name = name.clone();
+            (0..per_fixture).map(move |n| {
+                let mut r = Rng::new(seed ^ ((*f as u64) << 40) ^ ((k as u64) << 24) ^ n as u64);
+                let mut text = mutate(src, v, kind, &mut r);
+                // Every other case stacks a second, random mutation on top (unless the first
+                // already made a large text: the second would only multiply it).
+                if n % 2 == 1 && text.len() < 1 << 20 {
                     let second = *r.pick(KINDS).unwrap();
                     text = mutate(&text, &view(&text), second, &mut r);
                 }
-                cases.push((format!("{name} {kind:?} #{n}"), text));
-            }
-        }
-    }
+                (format!("{name} {kind:?} #{n}"), text)
+            })
+        })
+    });
 
-    // Reproduction aids: run only cases whose name contains a filter, and write them out.
-    if let Ok(only) = std::env::var("NODES_STEP_FUZZ_ONLY") {
-        cases.retain(|(name, _)| name.contains(&only));
-    }
-    if let Ok(dir) = std::env::var("NODES_STEP_FUZZ_DUMP") {
-        for (i, (_, bytes)) in cases.iter().enumerate() {
-            std::fs::write(Path::new(&dir).join(format!("case{i}.step")), bytes)
-                .expect("dump case");
-        }
-    }
-
-    let verbose = std::env::var_os("NODES_STEP_FUZZ_VERBOSE").is_some();
     let started = Instant::now();
     let mut failures = Vec::new();
-    let (mut slowest, mut slowest_name, mut heaviest) = (Duration::ZERO, String::new(), 0usize);
-    for (name, bytes) in &cases {
-        let text = String::from_utf8_lossy(bytes).into_owned();
+    let (mut count, mut slowest, mut slowest_name) = (0usize, Duration::ZERO, String::new());
+    let (mut heaviest, mut largest) = (0usize, 0usize);
+    loop {
+        let Some((name, bytes)) = cases.pop().or_else(|| fixture_cases.next()) else {
+            break;
+        };
+        // Reproduction aids: run only cases whose name contains a filter, and write them out.
+        if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
+            continue;
+        }
+        if let Some(dir) = &dump {
+            std::fs::write(Path::new(dir).join(format!("case{count}.step")), &bytes)
+                .expect("dump case");
+        }
+        count += 1;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        drop(bytes);
         match run_case(text) {
             None => {
                 failures.push(format!(
@@ -789,7 +804,7 @@ fn malformed_step_never_panics_hangs_or_explodes() {
                 // The stuck thread cannot be stopped; later timings would be meaningless.
                 break;
             }
-            Some((outcome, took, heap)) => {
+            Some((outcome, took, heap, single)) => {
                 if verbose {
                     eprintln!("{name}: {took:.1?}, {} KiB", heap >> 10);
                 }
@@ -803,17 +818,17 @@ fn malformed_step_never_panics_hangs_or_explodes() {
                     (slowest, slowest_name) = (took, name.clone());
                 }
                 heaviest = heaviest.max(heap);
+                largest = largest.max(single);
             }
         }
     }
     eprintln!(
-        "step fuzz: {} cases from {} fixtures in {:.1?}; slowest {:.1?} ({slowest_name}); peak heap {} KiB; largest single allocation {} KiB",
-        cases.len(),
+        "step fuzz: {count} cases from {} fixtures in {:.1?}; slowest {:.1?} ({slowest_name}); peak heap {} KiB; largest single allocation {} KiB",
         paths.len(),
         started.elapsed(),
         slowest,
         heaviest >> 10,
-        LARGEST.load(Ordering::Relaxed) >> 10,
+        largest >> 10,
     );
     assert!(
         failures.is_empty(),

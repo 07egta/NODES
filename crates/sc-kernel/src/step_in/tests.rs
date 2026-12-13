@@ -2585,3 +2585,20 @@ fn absurd_length_unit_scale_is_refused() {
         assert!(t0.elapsed().as_secs_f64() < 5.0, "factor {factor} took {:?}", t0.elapsed());
     }
 }
+
+/// A closed shell listing one face many times is not a shell; reading the face again for each
+/// listing once took a malformed 86 kB file to 300 MB.
+#[test]
+fn closed_shell_repeating_a_face_is_refused() {
+    let pin = step_fixture(include_bytes!("../../../../tests/step-conformance/tiny_pin.step.gz"));
+    assert!(pin.contains("#64=CLOSED_SHELL('',(#42,#54,#63));"));
+    assert_eq!(step_import(&pin).expect("the pin").bodies.len(), 1);
+    for repeats in [2, 20_000] {
+        let t0 = std::time::Instant::now();
+        let faces = format!("#42,#54,{}#63", "#42,".repeat(repeats - 1));
+        let text = pin.replace("(#42,#54,#63)", &format!("({faces})"));
+        let err = step_import(&text).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(err.contains("lists face #42 more than once"), "{repeats} listings: {err:?}");
+        assert!(t0.elapsed().as_secs_f64() < 5.0, "{repeats} listings took {:?}", t0.elapsed());
+    }
+}
