@@ -44,9 +44,9 @@ Changes:
   0 or 2π at random, and a wire beginning there started on the wrong side, jumped across the
   domain and came out with the wrong area (a face piece read as a hole; the division failed).
   Which vertex a wire begins at follows the direction its intersection curves were traced in, so
-  the Boolean depended on that direction. Where the walk does not close in the parameters, it is
-  done again from its last point's parameter (the first vertex reached round the wire) and kept
-  if it then closes. `with_reversed_intersection_chains` (hidden, in
+  the Boolean depended on that direction. Where the walk jumps half the domain or more and does
+  not close in the parameters, it is done again from its last point's parameter (the first
+  vertex reached round the wire) and kept if it then closes without a jump. `with_reversed_intersection_chains` (hidden, in
   `transversal/intersection_curve/mod.rs`) turns every traced chain round so that
   `crates/sc-kernel/src/seam_faces_tests.rs` can hold Booleans to the same result both ways.
 - `transversal/divide_face/mod.rs`: a face piece whose wire is not simple makes the operation
