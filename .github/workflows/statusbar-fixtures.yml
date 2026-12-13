@@ -1,0 +1,48 @@
+name: Status bar fixtures
+
+on:
+  pull_request:
+    paths:
+      - "src/app.rs"
+      - "src/statusbar_metrics.rs"
+      - ".github/workflows/statusbar-fixtures.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  statusbar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact PR head SHA
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$EXPECTED_SHA"
+          echo "Verified statusbar SHA: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - name: Desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Compile status bar integration
+        run: cargo check --locked --bin NODES
+      - name: Display and state fixtures
+        run: |
+          cargo test --locked --bin NODES statusbar_metrics::tests::display_fixtures_are_explicit
+          cargo test --locked --bin NODES statusbar_metrics::tests::actual_connection_ports_and_removals
+      - name: Large graph edit-time scan vs paint projection timings
+        run: cargo test --locked --bin NODES statusbar_metrics::tests::status_bar_large_graph_perf_fixture -- --nocapture
