@@ -3534,7 +3534,7 @@ impl NodesApp {
             ),
             NodeKind::Exact3dmImport => (
                 FileTask::Import3dmBrep,
-                ".3dm ファイルの平面 B-rep（立体またはシート）を選びます。曲面・NURBS と複数シェルは読み込めません",
+                "対応する .3dm の B-rep（立体・シート）を選びます。曲面・NURBS は一部対応、複数シェルは未対応です",
             ),
             _ => (
                 FileTask::ImportMesh,

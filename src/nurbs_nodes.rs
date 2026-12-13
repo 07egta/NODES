@@ -384,7 +384,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::Exact3dmImport => spec!(
             "3DM B-rep 読み込み",
-            "選んだ .3dm ファイルの平面 B-rep（立体または開いたシート）を読み込みます。曲面・NURBS と複数シェルは未対応です。",
+            "対応する .3dm の B-rep（立体・シート）を読み込みます。一部の曲面・NURBS に対応します。未対応の形状（複数シェルなど）は出力されません。",
             "3dm rhino brep import 読み込み cad 平面 シート",
             Brep,
             []
