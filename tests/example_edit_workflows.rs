@@ -154,6 +154,7 @@ example_cases! {
     (display_curvature_colors_major, "display/01-curvature-colors.morph", 0, "major", 40.0, 6, Curve, false),
     (display_point_indices_step, "display/02-point-indices.morph", 0, "step", 12.0, 2, Curve, false),
     (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 4, Mesh, false),
+    (printable_oval_shim, "printable-oval-shim/oval-shim.morph", 0, "value", 52.0, 5, Mesh, true),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
