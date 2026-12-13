@@ -1177,6 +1177,8 @@ pub enum NodeKind {
     // Soft control-point moves for NURBS curves and surfaces, appended.
     CurveSoftMove,
     SurfaceSoftMove,
+    // Cluster loop: repeats a definition N times, appended (see `cluster.rs`).
+    ClusterLoop,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2793,6 +2795,7 @@ impl NodeKind {
             }
             Self::Script => &crate::script::SCRIPT_SPEC,
             Self::Cluster => &crate::cluster::CLUSTER_SPEC,
+            Self::ClusterLoop => &crate::cluster::LOOP_SPEC,
             other if crate::curve_nodes::is_curve_kind(other) => crate::curve_nodes::spec(other),
             other if crate::surface_nodes::KINDS.contains(&other) => {
                 crate::surface_nodes::spec(other)
@@ -3263,7 +3266,7 @@ impl Graph {
                 }
                 // Cluster ports and Script inputs depend on the instance
                 // definition, not on `NodeKind::spec()`.
-                if matches!(node.kind, NodeKind::Cluster | NodeKind::Script) {
+                if matches!(node.kind, NodeKind::Cluster | NodeKind::ClusterLoop | NodeKind::Script) {
                     return None;
                 }
                 let key = node.kind.canonical_input_key(key);
