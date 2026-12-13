@@ -2891,7 +2891,7 @@ mod tests {
         graph.connect(source, sibling, "geometry").unwrap();
         let input = merge_fixture(4096);
         let input_tree = Tree::single(Value::Mesh(Arc::clone(&input)));
-        let outputs = BTreeMap::from([(source, Ok(input_tree))]);
+        let outputs = Outputs::from([(source, Ok(input_tree))]);
         let mut a = evaluate_node(graph.node(merge).unwrap(), &outputs, &|| false).unwrap();
         let b = evaluate_node(graph.node(sibling).unwrap(), &outputs, &|| false).unwrap();
         let path = vec![0];
@@ -3165,7 +3165,7 @@ mod tests {
             assert!(engine.cache_order.contains(&(cached.last_access, *id)));
             assert_eq!(
                 cached.weight,
-                cached.result.as_ref().map(Tree::weight).unwrap_or(0)
+                (*cached.result).as_ref().map(Tree::weight).unwrap_or(0)
             );
         }
         assert_eq!(
@@ -3173,7 +3173,7 @@ mod tests {
             engine
                 .cache
                 .values()
-                .map(|c| c.result.as_ref().map(Tree::weight).unwrap_or(0))
+                .map(|c| (*c.result).as_ref().map(Tree::weight).unwrap_or(0))
                 .sum::<usize>()
         );
         assert_eq!(
@@ -3219,7 +3219,7 @@ mod tests {
         assert!(bytes >= base_bytes + 8192);
         let mut engine = Evaluator::default();
         let key = Key::new(node, &BTreeMap::new(), extra, None);
-        let result = Err("x".repeat(4096));
+        let result = Arc::new(Err("x".repeat(4096)));
         engine.set_cache_budget_bytes(bytes + 4095);
         engine.store_cached(id, key, 1, &result, 0, bytes);
         assert!(engine.cache.is_empty());
@@ -3713,7 +3713,7 @@ mod tests {
                 (vec![2], vec![Value::Number(4.)]),
             ]),
         };
-        let outputs = BTreeMap::from([(source, Ok(original))]);
+        let outputs = Outputs::from([(source, Ok(original))]);
         let original = outputs[&source].as_ref().unwrap();
         let inputs = node_inputs(graph.node(target).unwrap(), &outputs, &|| false).unwrap();
         assert!(matches!(&inputs[0], Cow::Borrowed(t) if std::ptr::eq(*t, original)));
@@ -3745,7 +3745,7 @@ mod tests {
                 (vec![4, 2], vec![Value::Number(8.)]),
             ]),
         };
-        let outputs = BTreeMap::from([(source, Ok(input.clone()))]);
+        let outputs = Outputs::from([(source, Ok(input.clone()))]);
         let result = evaluate_node(graph.node(graft).unwrap(), &outputs, &|| false).unwrap();
         assert_eq!(result.item_count(), input.item_count());
         assert_eq!(result.branches[&vec![0, 0]], vec![Value::Number(42.)]);

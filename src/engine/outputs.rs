@@ -52,11 +52,17 @@ impl Outputs {
     ) -> Option<Arc<NodeResult>> {
         self.0.insert(id, result)
     }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
     pub fn remove(&mut self, id: &NodeId) -> Option<NodeResult> {
         self.0.remove(id).map(Arc::unwrap_or_clone)
     }
     pub fn retain(&mut self, mut keep: impl FnMut(&NodeId, &NodeResult) -> bool) {
         self.0.retain(|id, r| keep(id, r));
+    }
+    pub fn into_values(self) -> impl DoubleEndedIterator<Item = NodeResult> + ExactSizeIterator {
+        self.0.into_values().map(Arc::unwrap_or_clone)
     }
     pub fn keys(&self) -> btree_map::Keys<'_, NodeId, Arc<NodeResult>> {
         self.0.keys()
@@ -152,7 +158,7 @@ mod tests {
         let shared = Arc::new(Ok(Tree::single(Value::Number(1.))));
         let mut a = Outputs::new();
         a.insert_shared(7, Arc::clone(&shared));
-        let b = a.clone();
+        let mut b = a.clone();
         assert!(Arc::ptr_eq(
             a.get_shared(&7).unwrap(),
             b.get_shared(&7).unwrap()

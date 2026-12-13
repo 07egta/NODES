@@ -1,10 +1,9 @@
 //! Bounded, reusable CPU dispatch for the evaluator's existing independent batches.
 //! Dependency discovery, revision/cache bookkeeping and publication stay in engine.rs.
-use crate::model::{Node, NodeId, NodeKind, Tree, Value};
+use crate::model::{Node, NodeKind, Value};
 use rayon::ThreadPool;
 use rayon::prelude::*;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 
 struct CachedPool {
     lanes: usize,
@@ -116,7 +115,8 @@ pub(super) fn for_each<T: Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Graph;
+    use crate::engine::Outputs;
+    use crate::model::{Graph, NodeId, Tree};
 
     #[test]
     fn scalar_batches_and_single_heavy_misses_stay_serial() {
@@ -126,14 +126,14 @@ mod tests {
         let first = graph.add(NodeKind::Sphere, [0., 0.]).unwrap();
         let second = graph.add(NodeKind::Sphere, [0., 0.]).unwrap();
         graph.connect(scalar, add, "a").unwrap();
-        let outputs = BTreeMap::from([(scalar, Ok(Tree::single(Value::Number(2.))))]);
+        let outputs = Outputs::from([(scalar, Ok(Tree::single(Value::Number(2.))))]);
         let nodes = |ids: [NodeId; 2]| ids.map(|id| graph.node(id).unwrap()).into_iter();
         assert!(!should_parallelize(8, nodes([scalar, add]), &outputs));
         assert!(!should_parallelize(8, nodes([add, first]), &outputs));
         assert!(!should_parallelize(1, nodes([first, second]), &outputs));
         assert!(should_parallelize(2, nodes([first, second]), &outputs));
         // Missing or non-scalar inputs are deliberately not assumed cheap.
-        assert!(should_parallelize(2, nodes([add, first]), &BTreeMap::new()));
+        assert!(should_parallelize(2, nodes([add, first]), &Outputs::new()));
     }
 
     #[test]
