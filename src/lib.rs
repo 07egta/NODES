@@ -24,6 +24,7 @@ pub mod demand_eval;
 pub mod dependency_lock;
 pub mod diagnostics;
 pub mod direct_edit;
+pub mod direct_creation;
 pub mod drafting;
 pub mod dxf;
 pub mod engine;
