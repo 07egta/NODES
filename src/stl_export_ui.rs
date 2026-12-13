@@ -10,6 +10,7 @@ use nodes::stl_export::{
     gather_meshes, launch_slicer, load_stored, numbered_path, prepare_bodies, repair_meshes,
     save_stored, write_bodies_colored,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -64,10 +65,53 @@ struct ExportKey {
     repaired: bool,
 }
 
+// A path can be reused by another file between quick exports, or even while
+// the review is visible. Mirror the writer's metadata checks without reading
+// entire meshes on the UI thread. This is not an atomic filesystem lock.
+#[derive(PartialEq, Eq)]
+struct ExportStamp {
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl ExportStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+fn export_stamps(paths: &[PathBuf]) -> Result<HashMap<PathBuf, ExportStamp>, String> {
+    paths
+        .iter()
+        .map(|path| {
+            ExportStamp::read(path)
+                .map(|stamp| (path.clone(), stamp))
+                .ok_or_else(|| format!("書き出し先を再確認できませんでした: {}", path.display()))
+        })
+        .collect()
+}
+
 struct SplitOverwrite {
     key: ExportKey,
     base: PathBuf,
     existing: Vec<PathBuf>,
+    stamps: HashMap<PathBuf, ExportStamp>,
+    changed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +148,7 @@ pub struct StlExportUi {
     settings_loaded: bool,
     project_destination: Option<PathBuf>,
     last_files: Vec<PathBuf>,
+    last_stamps: HashMap<PathBuf, ExportStamp>,
     // Keep path history for quick re-export, separately from the content
     // identity required to offer a file to the slicer.
     last_export: Option<ExportKey>,
@@ -133,6 +178,7 @@ impl StlExportUi {
             settings_loaded: false,
             project_destination: None,
             last_files: Vec::new(),
+            last_stamps: HashMap::new(),
             last_export: None,
             status: None,
             notice: None,
@@ -351,6 +397,7 @@ impl StlExportUi {
         self.cancel_picker();
         self.project_destination = None;
         self.last_files.clear();
+        self.last_stamps.clear();
         self.last_export = None;
         self.status = None;
         self.notice = None;
@@ -419,23 +466,30 @@ impl StlExportUi {
                 return;
             }
         };
-        let previously_written = if quick && !existing.is_empty() {
-            let last_files: std::collections::HashSet<_> =
-                self.last_files.iter().map(PathBuf::as_path).collect();
-            existing
-                .iter()
-                .all(|path| last_files.contains(path.as_path()))
-        } else {
-            false
+        let stamps = match export_stamps(&existing) {
+            Ok(stamps) => stamps,
+            Err(error) => {
+                self.say(error, true);
+                return;
+            }
         };
+        let previously_written = quick
+            && stamps
+                .iter()
+                .all(|(path, stamp)| self.last_stamps.get(path) == Some(stamp));
         if existing.is_empty() || previously_written {
             self.export_to(sources, base);
         } else {
+            if quick {
+                self.last_export = None;
+            }
             self.open = true;
             self.split_overwrite = Some(SplitOverwrite {
                 key,
                 base: base.to_owned(),
                 existing,
+                stamps,
+                changed: false,
             });
         }
     }
@@ -448,12 +502,20 @@ impl StlExportUi {
             self.changed_export_notice();
             return;
         }
-        match self.existing_split_destinations(sources, &review.base, true) {
-            Ok(existing) if existing == review.existing || existing.is_empty() => {
+        let observed = self
+            .existing_split_destinations(sources, &review.base, true)
+            .and_then(|existing| export_stamps(&existing).map(|stamps| (stamps, existing)));
+        match observed {
+            Ok((stamps, _)) if stamps == review.stamps || stamps.is_empty() => {
                 self.export_to(sources, &review.base);
             }
-            Ok(existing) => {
-                self.split_overwrite = Some(SplitOverwrite { existing, ..review });
+            Ok((stamps, existing)) => {
+                self.split_overwrite = Some(SplitOverwrite {
+                    existing,
+                    stamps,
+                    changed: true,
+                    ..review
+                });
             }
             Err(error) => self.say(error, true),
         }
@@ -463,6 +525,7 @@ impl StlExportUi {
     fn export_to(&mut self, sources: &StlSources, base: &Path) {
         self.output_stl_success = false;
         self.last_export = None;
+        self.last_stamps.clear();
         match self.write(sources, base) {
             Ok(summary) => {
                 self.output_stl_success = self.mode == SourceMode::Output
@@ -486,6 +549,8 @@ impl StlExportUi {
                     ),
                 };
                 self.last_files = summary.files;
+                // If metadata becomes unavailable after writing, require review next time.
+                self.last_stamps = export_stamps(&self.last_files).unwrap_or_default();
                 self.last_export = self.export_key(sources).ok();
                 self.say(text, false);
             }
@@ -555,7 +620,11 @@ impl StlExportUi {
             self.say("先に書き出してから開いてください。", true);
             return None;
         };
-        if !self.current_export(sources) {
+        if !self.current_export(sources)
+            || !ExportStamp::read(&file)
+                .is_some_and(|stamp| self.last_stamps.get(&file) == Some(&stamp))
+        {
+            self.last_export = None;
             self.say(
                 "前回のファイルを開けません。現在の内容で再書き出ししてください。",
                 true,
@@ -657,6 +726,12 @@ impl StlExportUi {
     fn body(&mut self, ui: &mut egui::Ui, sources: &StlSources) -> Option<UiRequest> {
         if let Some(review) = &self.split_overwrite {
             ui.heading("書き出し先を上書きしますか？");
+            if review.changed {
+                ui.colored_label(
+                    warning_color(),
+                    "確認中にファイルが変わりました。もう一度確認してください。",
+                );
+            }
             ui.label(format!(
                 "既存の {} 個のファイルが置き換わります。",
                 review.existing.len()
@@ -679,10 +754,24 @@ impl StlExportUi {
                 ui.label(format!("ほか {} 個", review.existing.len() - 8));
             }
             ui.separator();
+            // A second edit during review must not inherit a held Enter/Space.
+            let repeating = ui.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter | egui::Key::Space,
+                            pressed: true,
+                            repeat: true,
+                            ..
+                        }
+                    )
+                })
+            });
             let (approve, cancel) = ui
                 .horizontal(|ui| {
                     (
-                        ui.button("上書きして書き出す").clicked(),
+                        ui.button("上書きして書き出す").clicked() && !repeating,
                         ui.button("キャンセル").clicked(),
                     )
                 })
@@ -1343,6 +1432,42 @@ mod split_overwrite_tests {
         assert!(ui.quick(&src).is_none());
         assert!(ui.split_overwrite.is_none());
         assert!(ui.take_output_stl_success());
+    }
+
+    #[test]
+    fn quick_rechecks_replaced_numbered_files_and_edits_during_review() {
+        let dir = Temp::new("replaced-numbered");
+        let base = dir.0.join("試作.stl");
+        let second = dir.0.join("試作_02.stl");
+        let archive = dir.0.join("以前の出力.stl");
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+
+        std::fs::rename(&second, &archive).unwrap();
+        let previous = std::fs::read(&archive).unwrap();
+        std::fs::write(&second, b"other user's data").unwrap();
+        assert!(ui.quick(&src).is_none());
+        assert!(ui.split_overwrite.is_some());
+        assert_eq!(std::fs::read(&second).unwrap(), b"other user's data");
+        assert!(!ui.take_output_stl_success());
+
+        std::fs::write(&second, b"edited again while the dialog is open").unwrap();
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.as_ref().unwrap().changed);
+        assert_eq!(
+            std::fs::read(&second).unwrap(),
+            b"edited again while the dialog is open"
+        );
+        assert!(!ui.take_output_stl_success());
+        ui.approve_split_overwrite(&src);
+        assert!(ui.take_output_stl_success());
+        assert_eq!(std::fs::read(&archive).unwrap(), previous);
+        assert_eq!(std::fs::read(&second).unwrap(), previous);
+        assert!(ui.quick(&src).is_none());
+        assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
     }
 
     #[test]
