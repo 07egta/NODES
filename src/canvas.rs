@@ -2902,10 +2902,16 @@ impl GraphCanvas {
                     n.name,
                     n.kind.spec().output.label()
                 ));
-                ui.label(crate::output_port_metadata::tooltip(
-                    n.kind,
-                    nodes::multi_port::PRIMARY_PORT,
-                ));
+                // Declared output metadata is a type hint: show it only once
+                // the pointer rests, like the prefix above. While the pointer
+                // moves or presses, the taller sticky tooltip would cover the
+                // port in compact viewports and swallow the right-click.
+                if type_hints {
+                    ui.label(crate::output_port_metadata::tooltip(
+                        n.kind,
+                        nodes::multi_port::PRIMARY_PORT,
+                    ));
+                }
                 ui.label(format!("接続先: {fanout} 本"));
                 show_probe_result(ui, evaluation, stale, n.id);
                 if point_output {
