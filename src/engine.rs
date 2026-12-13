@@ -414,6 +414,24 @@ impl Evaluator {
     }
 
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
+        self.evaluate_impl(graph, None, cancel)
+    }
+
+    /// Opt-in scalar IR; ordinary cache, scheduling and publication stay authoritative.
+    pub fn evaluate_compiled(
+        &mut self,
+        plan: &crate::graph_compiler::ScalarPlan<'_>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
+        self.evaluate_impl(plan.graph(), Some(plan), cancel)
+    }
+
+    fn evaluate_impl(
+        &mut self,
+        graph: &Graph,
+        plan: Option<&crate::graph_compiler::ScalarPlan<'_>>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
         let start = Instant::now();
         let mut out = Evaluation::default();
         // Latch cancellation: a one-shot callback must not become a cached node error.
@@ -446,7 +464,9 @@ impl Evaluator {
         let remote_index = crate::remote_nodes::RemoteIndex::new(graph);
         let hidden = remote_index.sources();
         let compute_node = |node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>| {
-            if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
+            if let Some(result) = plan.and_then(|plan| plan.try_evaluate(node.id, outputs, &stop)) {
+                result
+            } else if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
                 remote_index.evaluate(node, outputs)
             } else {
                 crate::cluster::evaluate_any(graph, node, outputs, &stop)
@@ -1500,7 +1520,11 @@ pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>
     }))])
 }
 
-fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+pub(crate) fn run(
+    kind: NodeKind,
+    a: &[&Value],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     use NodeKind::*;
     match kind {
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::run(k, a, cancel),

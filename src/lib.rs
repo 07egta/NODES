@@ -65,6 +65,7 @@ pub mod gltf_io;
 pub mod graph_api;
 pub mod graph_clipboard;
 pub mod hybrid_shape;
+pub mod graph_compiler;
 pub mod hybrid_voxel;
 pub mod image_export;
 pub mod implicit;
