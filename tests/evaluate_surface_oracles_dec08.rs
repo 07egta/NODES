@@ -162,19 +162,21 @@ fn invalid_uv_and_nonfinite_coordinates_are_rejected_without_clamping() {
         }
     }
     // A zero-area bilinear chart can return a point but has no unique normal.
+    // The graph cannot carry it: a surface value needs a display mesh, and every
+    // preview triangle of this chart has zero area, so the adapter refuses it at
+    // construction. The point and derivatives the nodes would return come from the
+    // surface evaluation itself, checked directly.
     let collapsed = Surface::nurbs(
         NurbsSurface::bilinear([0., 0., 0.], [0., 0., 0.], [1., 0., 0.], [1., 0., 0.]).unwrap(),
     );
-    close(adapter(&collapsed, 0.5, 0.5, None).unwrap(), [0.5, 0., 0.]);
-    assert!(adapter(&collapsed, 0.5, 0.5, Some(0.)).is_err());
-    close(
-        adapter(&collapsed, 0.5, 0.5, Some(1.)).unwrap(),
-        [1., 0., 0.],
-    );
-    close(
-        adapter(&collapsed, 0.5, 0.5, Some(2.)).unwrap(),
-        [0., 0., 0.],
-    );
+    for axis in [None, Some(0.), Some(1.), Some(2.)] {
+        assert!(adapter(&collapsed, 0.5, 0.5, axis).is_err());
+    }
+    let sample = collapsed.evaluate(0.5, 0.5).unwrap();
+    close(sample.point, [0.5, 0., 0.]);
+    assert!(collapsed.normal(0.5, 0.5).is_err());
+    close(sample.du, [1., 0., 0.]);
+    close(sample.dv, [0., 0., 0.]);
 }
 
 #[test]
