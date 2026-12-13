@@ -42,3 +42,42 @@ Preview never writes. Apply requires a distinct explicit .morph destination; an 
 - Modified or repeated Enter events cannot activate a focused modal button or advance a command, including frames with both fresh and repeated Enter. Escape and IME guards remain.
 - Added registry ranking, unit conversion/range and GUI preselection/key regression tests. The existing real CLI / staged runner / mock MCP Line parity fixture now exercises equivalent mixed-unit interactive text.
 - No native scene integration or Windows screenshot claimed; actual CI on the resulting head is still required. The earlier "no unit suffix parsing" limitation above is superseded for interactive text only.
+
+
+## Named command options (independent stacked follow-up)
+
+The same explicit text request is accepted in the CAD modal and by the existing
+CLI preview/apply commands when the request file has a `.cadcmd` extension.
+JSON v1 remains unchanged. The grammar is `exact command; key=value; key=value`;
+keys are case-insensitive ASCII, independent of translations, in arbitrary
+order. All required keys must be present exactly once; unknown keys, partial
+names, trailing semicolons, and malformed values are errors. Maximum input is
+1024 UTF-8 bytes. The numeric parser and typed runner still enforce existing
+units, finite bounds, cross-argument validation, preview and explicit confirm.
+
+| Command | Required options | Example |
+| --- | --- | --- |
+| Line / 直線 | start, end | `Line; start=0,0,0; end=10mm,0,0` |
+| Box / 直方体 | origin, width, depth, height | `Box; height=3cm; origin=0,0,0; width=10; depth=20` |
+| Move / 移動 | source, delta | `Move; source=42; delta=1cm,0,0` |
+
+GUI Move requires the explicit source to match the existing valid preselection;
+the headless request uses the explicit node ID. A failed batch does not leave a
+partially populated session or cancel a pre-existing session. A successful batch
+only prepares typed arguments, and still needs a separate preview and confirm.
+History records confirmed kinds only. No geometry kernels, native scene, IME
+handlers, key bindings, app command palette, persistence codec or MCP transport
+are changed by this follow-up.
+
+CLI example: save the Line example as UTF-8 `request.cadcmd` and run
+`nodes-cli cad-preview source.morph request.cadcmd`, then optionally
+`nodes-cli cad-apply source.morph request.cadcmd result.morph`.
+The file extension explicitly selects named text; other extensions continue
+to use JSON. The existing path, cancellation, and safe-project policies apply.
+
+Regression fixtures compare named text and JSON through the real CLI, reject
+unknown/duplicate/missing options, check failed apply preserves the destination,
+check rollback of failed argument batches, and prevent mismatched GUI selection.
+Physical Windows IME, native CAD objects, and desktop screenshots remain
+unverified. This is a stacked increment, not a complete implementation of
+#1063 or #674.
