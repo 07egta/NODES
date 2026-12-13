@@ -127,7 +127,10 @@ impl Key {
 fn same_baked(a: &Option<Baked>, b: &Option<Baked>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.inputs == b.inputs && same_baked_json(&a.data, &b.data),
+        (Some(a), Some(b)) => {
+            a.inputs == b.inputs
+                && (std::sync::Arc::ptr_eq(&a.data, &b.data) || same_baked_json(&a.data, &b.data))
+        }
         _ => false,
     }
 }
@@ -1809,10 +1812,14 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfaceMeanCurvature
         | SurfacePrincipalCurvatures
         | SurfacePrincipalLines
+        | SurfaceCurvatureDirections
+        | SurfacePrincipalTrace
         | SurfaceNormalCurvature
         | SurfaceUvCondition
         | SurfaceInsertKnot
-        | SurfaceTranspose => crate::surface_nodes::run(kind, a, cancel),
+        | SurfaceTranspose
+        | SurfaceDomain
+        | SurfaceDomainV => crate::surface_nodes::run(kind, a, cancel),
         MeshArea
         | MeshVolume
         | MeshCenter
@@ -3169,7 +3176,7 @@ mod tests {
         let base_bytes = cache_key_bytes(node, &extra);
         node.baked = Some(Baked {
             inputs: BTreeMap::new(),
-            data: serde_json::json!({"branches": [], "padding": "x".repeat(8192)}),
+            data: serde_json::json!({"branches": [], "padding": "x".repeat(8192)}).into(),
         });
         let bytes = cache_key_bytes(node, &extra);
         assert!(bytes >= base_bytes + 8192);

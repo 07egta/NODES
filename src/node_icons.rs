@@ -104,6 +104,36 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::SurfaceCurvatureDirections,
+        &[
+            Part::Line(&[[0.1, 0.27], [0.45, 0.49], [0.88, 0.77]]),
+            Part::Line(&[[0.1, 0.73], [0.45, 0.49], [0.88, 0.20]]),
+            Part::Line(&[[0.67, 0.34], [0.72, 0.48], [0.67, 0.63]]),
+            Part::Dot([0.45, 0.49]),
+        ],
+    ),
+    (
+        NodeKind::SurfacePrincipalTrace,
+        &[
+            Part::Line(&[
+                [0.05, 0.48],
+                [0.25, 0.27],
+                [0.51, 0.21],
+                [0.72, 0.3],
+                [0.9, 0.49],
+            ]),
+            Part::Line(&[
+                [0.05, 0.72],
+                [0.25, 0.51],
+                [0.51, 0.45],
+                [0.72, 0.54],
+                [0.9, 0.73],
+            ]),
+            Part::Line(&[[0.51, 0.21], [0.51, 0.82]]),
+            Part::Dot([0.51, 0.45]),
+        ],
+    ),
+    (
         NodeKind::SurfaceNormalCurvature,
         &[
             Part::Line(&[
