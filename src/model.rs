@@ -1081,6 +1081,8 @@ pub enum NodeKind {
     // Read-only manufacturing diagnostics (append-only).
     PrintPreflight,
     PrintRiskFaces,
+    // GH1 Curve Extremes: plane-normal high/low selections (single-output compatibility mode).
+    CurveExtremes,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -2020,6 +2022,7 @@ impl NodeKind {
             Self::SurfaceReparameterize,
             Self::PrintPreflight,
             Self::PrintRiskFaces,
+            Self::CurveExtremes,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
