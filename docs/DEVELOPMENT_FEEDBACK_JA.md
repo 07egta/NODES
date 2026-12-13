@@ -2188,3 +2188,9 @@
 - 実アプリの3D表示が狭いときは、寸法や体積を形状に重ねず「計測」の小窓から確認できる。既存の測定値・印刷可否の注意は維持。Linuxで800×540論理ピクセル、150%の実表示とパレット操作を描画し、ローカルツリー `a314a52bf1b2b9ee4162867ffc2d6dc55c18dca2` の関連80件成功。Windows実機は未確認。
 - [#2227](https://github.com/07egta/NODES/pull/2227) の統合で署名付きmainが `060906a3a0f964df6c9c629524ab80ba811d9d88` に進んだ。上のデザインは旧系統からの検証用試作。変更された棚・ツールバー・断面表示などを維持して移植中。正式Check [49116897265](https://github.com/07egta/NODES/actions/runs/49116897265) と新しい依存関係での検証は未完了。デザイン実装は未マージ。
 
+## 2026-12-13 23:07 JST — GUIの実画面確認とLinux Check停止要因の切り分け
+
+- 現行main `5c124cf7a56d11cbfae8a4c4a82618973e0574f6` から [デザイン作業ブランチ](https://github.com/07egta/NODES/tree/design/nodes-ui-20261213) に3コミットを保存。最終 `350acf1402e463d4a3153793ce1694010fc40457`、tree `2940c9f1887989ed51af7fde30351f0ddd0cf544`。アプリ・配布ロゴの統一、曲面の切断法2種を含む76種の機能アイコン、グラファイトテーマ、狭い3Dビューの「操作」「計測」、最近開いた作品の別名パス・IME対策。既存PR #1014 と重なる選択表示は二重に積まない。#1664のドロップ処理は変更なし。
+- 同じロック済みライブラリ上で実際のLinux Appを150%・200%の双方で起動。精密曲面パレット・計測・3D操作ガイドのクリックと、200%で「操作」が折り返さないことを確認。対象回帰80件成功・0失敗、実画面リプレイは2倍率とも成功。実行ファイル SHA-256 `d6fff84ae4f98d60faf289138c160a0ff15800178ab373ebb23bcce434c9fb4e`。Windows実機・正式配布・mainへの統合は未確認。
+- [main Check 49117398675](https://github.com/07egta/NODES/actions/runs/49117398675) は Linuxの `clippy::needless_bool` で停止しWindowsはスキップ。判定を変えない1ファイル修正を [Draft #2232](https://github.com/07egta/NODES/pull/2232)、head `3eafcdae76d76786e9f922b3b4102b78b694bee6` に隔離。Linux CLI単体6件と従来版とのファイル種別比較5ケースが一致。[修正PRのCheck](https://github.com/07egta/NODES/actions/runs/49119284001) が実行中。次に正確な候補SHA・Linux/Windows・通常レビューを確認する。未検証のまま統合しない。
+
