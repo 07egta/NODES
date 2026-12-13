@@ -3,8 +3,9 @@
 use super::parse_with_sources;
 use solidcraft_geom::Vec2;
 use solidcraft_sketch::{
-    Budget, CONSISTENT, ConstraintKind, DimensionConflict, NumericalOutcome, Sketch, SolveReport, conflicting_dimensions, constraint_residual,
-    flips_from_stored, move_point_towards, solve, solve_after_edit,
+    Budget, CONSISTENT, ConstraintKind, DimensionConflict, NumericalOutcome, Sketch, SolveReport,
+    conflicting_dimensions, constraint_residual, flips_from_stored, move_point_towards, solve,
+    solve_after_edit,
 };
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -724,10 +724,16 @@ impl DestinationView {
 fn url_destination(url: &str) -> DestinationKind {
     use std::net::{IpAddr, Ipv6Addr};
 
-    if url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
         return DestinationKind::Unknown;
     }
-    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
         return DestinationKind::Unknown;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -759,7 +765,9 @@ fn url_destination(url: &str) -> DestinationKind {
             authority
         };
         if host.is_empty()
-            || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
         {
             return DestinationKind::Unknown;
         }

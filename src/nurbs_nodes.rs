@@ -1191,8 +1191,7 @@ fn reject_known_curve_overlap(
     if a == b || a == &b.reversed() {
         return Err(overlap_error.into());
     }
-    let (Some(a_spans), Some(b_spans)) = (linear_spans(a, stop)?, linear_spans(b, stop)?)
-    else {
+    let (Some(a_spans), Some(b_spans)) = (linear_spans(a, stop)?, linear_spans(b, stop)?) else {
         return Ok(());
     };
     let tolerance = kb::tol::ABS * 10.;
@@ -1242,17 +1241,13 @@ fn linear_parameter_candidates(
             (native_end - native_start).mul_add(lo, native_start),
             (native_end - native_start).mul_add(hi, native_start),
         ];
-        let span = crate::curve_geometry::CurveGeometry::nurbs_on_interval(
-            nurbs.clone(),
-            span_interval,
-        )?;
+        let span =
+            crate::curve_geometry::CurveGeometry::nurbs_on_interval(nurbs.clone(), span_interval)?;
         let start = span.point(0.)?;
         let end = span.point(1.)?;
         if vector_norm(crate::engine::sub(end, start)) <= tolerance {
             if vector_norm(crate::engine::sub(start, p)) <= tolerance {
-                return Err(
-                    "ゼロ長区間内で交点候補の曲線パラメータが一意ではありません。".into(),
-                );
+                return Err("ゼロ長区間内で交点候補の曲線パラメータが一意ではありません。".into());
             }
             continue;
         }
@@ -1292,17 +1287,15 @@ fn checked_intersection_parameter(
                     .into(),
             );
         }
-        let candidate = parameters.first().copied().ok_or(
-            "交点候補の曲線パラメータを各直線区間で再確認できません。",
-        )?;
-        let closed_seam_alias =
-            g.closed()? && candidate <= 1e-10 && t >= 1. - 1e-10;
+        let candidate = parameters
+            .first()
+            .copied()
+            .ok_or("交点候補の曲線パラメータを各直線区間で再確認できません。")?;
+        let closed_seam_alias = g.closed()? && candidate <= 1e-10 && t >= 1. - 1e-10;
         if closed_seam_alias {
             t = 0.;
         } else if (candidate - t).abs() > 1e-7 {
-            return Err(
-                "交点候補の最近接パラメータと一意な区間パラメータが一致しません。".into(),
-            );
+            return Err("交点候補の最近接パラメータと一意な区間パラメータが一致しません。".into());
         } else {
             t = candidate;
         }

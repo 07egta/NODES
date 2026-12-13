@@ -41,27 +41,27 @@ mod about;
 mod cad_command_ui;
 mod cad_workspace;
 mod cold_open;
-mod new_project;
 mod evolution_ui;
 mod gui_ipc;
 mod ime_input;
 mod keyboard_bindings;
+mod new_project;
 mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
+mod manual_backup;
 #[cfg(test)]
 #[path = "panel_layout_tests.rs"]
 mod panel_layout_tests;
-mod manual_backup;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
 mod work_plane_ui;
 
+mod design_study;
 #[cfg(test)]
 mod save_filesystem_boundary_tests;
-mod design_study;
 
 struct ComputeRequest {
     revision: u64,

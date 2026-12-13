@@ -77,9 +77,9 @@ pub mod kernel_ops;
 pub mod laser_nesting;
 pub mod latest_channel;
 pub mod lighting;
+pub mod manufacturing_report;
 pub mod mass_outputs;
 pub mod material;
-pub mod manufacturing_report;
 mod mathematical_surfaces;
 pub mod matter;
 pub mod mechanism_nodes;
@@ -161,9 +161,9 @@ pub mod surface_orientation_outputs;
 
 pub mod pcb_enclosure;
 pub mod robot_clearance;
-pub mod work_plane;
 pub mod tabular;
 mod tabular_xlsx;
+pub mod work_plane;
 
 pub mod xpbd;
 

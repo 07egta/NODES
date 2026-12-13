@@ -862,6 +862,8 @@ pub fn wall_distances(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<Option<f6
         out.push(best);
     }
     Ok(out)
+}
+
 /// Shared centroid-ray implementation. Caller must validate the closed mesh
 /// and enforce an aggregate ray/triangle work limit before invoking it.
 pub(crate) fn inward_face_sample(
