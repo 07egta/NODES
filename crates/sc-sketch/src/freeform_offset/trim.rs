@@ -1642,7 +1642,12 @@ mod bench_tmp {
             }
             let c = sk.add_curve(CurveKind::Spline { pts, control: false, degree: 3, periodic: false }, None).unwrap();
             for d in [0.5, -0.5, 2.0, -2.0, 4.5, -4.5, 9.0, -9.0] {
-                if plain_open_offset_keeps_distance(&sk, c, true, d).is_ok() {
+                if std::env::var("BOFF").is_ok() {
+                    let mut out = sk.clone();
+                    if out.offset_freeform(c, true, d).is_ok() {
+                        cnt += 1;
+                    }
+                } else if plain_open_offset_keeps_distance(&sk, c, true, d).is_ok() {
                     cnt += 1;
                 }
             }

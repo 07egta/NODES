@@ -370,3 +370,200 @@ fn an_open_offset_is_trimmed_where_it_runs_into_an_end_cap() {
         assert!(r.worst_coverage <= OFFSET_TOLERANCE, "d={d}: trimmed result misses {} of its boundary", r.worst_coverage);
     }
 }
+
+// The nearness test and the sampling are sped up (a box tree over runs of samples, squared
+// lengths for the clear cases, each sample direction taken once). These are the plain forms
+// they replace, kept here to check that the fast ones give the same answers: the same
+// samples bit for bit and the same verdict for every point, so the same offsets.
+
+/// The plain sampling: every interval's directions evaluated afresh.
+fn plain_samples(raw: &Raw) -> Vec<f64> {
+    let per = (MAX_SAMPLES / 4 / raw.pieces.len().max(1)).clamp(16, 512);
+    let mut out = Vec::new();
+    let direction = |u: f64| raw.velocity(u).ok().and_then(Vec2::normalized);
+    let mut budget = MAX_SAMPLES;
+    for j in 0..raw.pieces.len() * per {
+        let (a, b) = (j as f64 / per as f64, (j + 1) as f64 / per as f64);
+        out.push(a);
+        let mut stack = vec![(a, b, 0u8)];
+        while let Some((lo, hi, depth)) = stack.pop() {
+            let turn = match (direction(lo), direction(hi)) {
+                (Some(p), Some(q)) => p.cross(q).atan2(p.dot(q)).abs(),
+                _ => f64::INFINITY,
+            };
+            if turn <= 0.35 || depth >= 16 || budget == 0 {
+                if lo > a {
+                    out.push(lo);
+                }
+                continue;
+            }
+            budget -= 1;
+            let mid = (lo + hi) / 2.0;
+            stack.push((mid, hi, depth + 1));
+            stack.push((lo, mid, depth + 1));
+        }
+    }
+    out.push(raw.span());
+    out.dedup();
+    out
+}
+
+/// The plain nearness test: every sample, exact lengths.
+fn plain_nearer(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2) -> Result<bool> {
+    let spacing = src.windows(2).map(|w| w[0].dist(w[1])).fold(0.0_f64, f64::max);
+    let limit = raw.d.abs() * (1.0 - 1e-9) - 1e-12;
+    let at = |i: usize| src.get(i).map_or(f64::INFINITY, |p| p.dist(q));
+    let on_piece = |i: usize| us.get(i).and_then(|u| raw.locate(*u).ok()).is_some_and(|(p, _)| matches!(raw.pieces.get(p), Some(Src::Seg(_))));
+    let mut candidates = Vec::new();
+    for i in 0..src.len() {
+        let here = at(i);
+        if here < limit {
+            return Ok(true);
+        }
+        let before = if i == 0 { f64::INFINITY } else { at(i - 1) };
+        if here < raw.d.abs() + spacing && here <= before && here <= at(i + 1) && on_piece(i) {
+            candidates.push((here, i));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    candidates.truncate(64);
+    for (_, i) in candidates {
+        let (piece, t0) = raw.locate(us[i])?;
+        let mut starts = vec![(piece, t0)];
+        if t0 == 0.0 {
+            if piece > 0 {
+                starts.push((piece - 1, 1.0));
+            } else if raw.closed {
+                starts.push((raw.pieces.len() - 1, 1.0));
+            }
+        }
+        for (piece, mut t) in starts {
+            let Some(Src::Seg(seg)) = raw.pieces.get(piece) else { continue };
+            for _ in 0..40 {
+                let d = seg.derivatives(t, 2).ok_or_else(|| bad("nonfinite offset derivative"))?;
+                let (v, a) = (d[0], d[1]);
+                let h = seg.point_at(t) - q;
+                let (f, df) = (h.dot(v), v.dot(v) + h.dot(a));
+                if !(df.abs() > 1e-300) {
+                    break;
+                }
+                let next = (t - f / df).clamp(0.0, 1.0);
+                if (next - t).abs() < 1e-15 {
+                    t = next;
+                    break;
+                }
+                t = next;
+            }
+            if seg.point_at(t).dist(q) < limit {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// An open spline that curls tightly at one or both ends: short end steps turning by up to
+/// about 150°, so the offsets there fold, run into the end caps or come back across the curve.
+fn hook(rng: &mut Rng) -> (Sketch, usize) {
+    let n = 4 + (rng.next() * 5.0) as usize;
+    let curl = [rng.next() < 0.7, rng.next() < 0.7];
+    let mut sk = Sketch::new();
+    let mut p = Vec2::new(0.0, 0.0);
+    let mut heading: f64 = 0.0;
+    let mut pts = Vec::new();
+    for i in 0..n {
+        pts.push(sk.add_point(p, None).unwrap());
+        let end = (i == 0 && curl[0]) || (i + 2 >= n && curl[1]);
+        let (turn, step) = if end { (rng.range(1.2, 2.6) * if rng.next() < 0.5 { -1.0 } else { 1.0 }, rng.range(0.6, 2.5)) } else { (rng.range(-1.0, 1.0), rng.range(4.0, 12.0)) };
+        heading += turn;
+        p += Vec2::new(heading.cos(), heading.sin()) * step;
+    }
+    let c = sk.add_curve(CurveKind::Spline { pts, control: false, degree: 3, periodic: false }, None).unwrap();
+    (sk, c)
+}
+
+/// Compare the fast sampling and nearness test with the plain ones on one plain offset: at
+/// samples, at points between samples (where trimming bisects) and at points scattered
+/// round the offset, nearer and farther than the distance.
+fn same_verdicts(rng: &mut Rng, raw: &Raw, label: &str) -> usize {
+    let us = samples(raw);
+    let plain = plain_samples(raw);
+    assert!(us.len() == plain.len() && us.iter().zip(&plain).all(|(a, b)| a.to_bits() == b.to_bits()), "{label}: samples differ");
+    let src: Vec<Vec2> = us.iter().map(|u| raw.source(*u).unwrap()).collect();
+    let index = NearIndex::new(raw, &src);
+    let mut queries: Vec<Vec2> = us.iter().step_by(9).filter_map(|u| raw.point(*u).ok()).collect();
+    for _ in 0..100 {
+        let u = rng.range(0.0, raw.span());
+        let Ok(p) = raw.point(u) else { continue };
+        queries.push(p);
+        let a = rng.range(0.0, std::f64::consts::TAU);
+        queries.push(p + Vec2::new(a.cos(), a.sin()) * (raw.d.abs() * rng.range(0.0, 1.2)));
+    }
+    let mut nearer = 0;
+    for q in queries {
+        let (fast, slow) = (index.nearer(raw, &us, &src, q), plain_nearer(raw, &us, &src, q));
+        match (&fast, &slow) {
+            (Ok(a), Ok(b)) => assert_eq!(a, b, "{label}: verdict differs at {q:?}"),
+            (Err(_), Err(_)) => {}
+            _ => panic!("{label}: fast {fast:?} but plain {slow:?} at {q:?}"),
+        }
+        nearer += usize::from(slow.unwrap_or(false));
+    }
+    nearer
+}
+
+#[test]
+fn fast_nearness_and_sampling_match_the_plain_forms() {
+    let mut rng = Rng(0xFA57);
+    let (mut cases, mut nearer) = (0, 0);
+    for case in 0..6 {
+        for (kind, (sk, c)) in [("wiggle", wiggle(&mut rng)), ("hook", hook(&mut rng)), ("blob", blob(&mut rng))] {
+            for d in DISTANCES {
+                let Ok(raw) = Raw::chain(&sk, &[(c, true)], d) else { continue };
+                nearer += same_verdicts(&mut rng, &raw, &format!("{kind} {case} d={d}"));
+                cases += 1;
+            }
+        }
+        let (sk, order) = corner_chain(&mut rng);
+        for d in DISTANCES {
+            let Ok(raw) = Raw::chain(&sk, &order, d) else { continue };
+            nearer += same_verdicts(&mut rng, &raw, &format!("chain {case} d={d}"));
+            cases += 1;
+        }
+    }
+    eprintln!("fast nearness: {cases} offsets, {nearer} nearer points, all verdicts the same");
+    assert!(cases >= 150 && nearer > 1000, "the comparison must cover many offsets and nearer points ({cases}, {nearer})");
+}
+
+#[test]
+fn random_hooked_open_splines_offset_at_the_distance_and_cover_the_boundary() {
+    let mut rng = Rng(0x400C);
+    let mut tally = Tally::default();
+    let (mut linked, mut trimmed) = (0usize, 0usize);
+    for case in 0..8 {
+        let (sk, c) = hook(&mut rng);
+        let Some(source) = sk.exact_segs(c) else { continue };
+        if !simple(&source, false) {
+            continue;
+        }
+        for d in DISTANCES {
+            tally.cases += 1;
+            let mut out = sk.clone();
+            let Ok(result) = out.offset_freeform(c, true, d) else { continue };
+            let curves = match result {
+                FreeformOffsetOutput::Linked(i) => {
+                    linked += 1;
+                    vec![i]
+                }
+                FreeformOffsetOutput::Unlinked(v) => {
+                    trimmed += 1;
+                    v
+                }
+            };
+            check(&mut tally, format!("hook {case} d={d}"), &out, &source, &curves, d, false);
+        }
+    }
+    eprintln!("hooked splines: {linked} linked, {trimmed} trimmed");
+    assert!(linked > 0 && trimmed > 0, "both kinds of result must be exercised");
+    tally.finish("hooked open splines");
+}
