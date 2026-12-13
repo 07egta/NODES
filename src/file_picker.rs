@@ -365,7 +365,7 @@ impl FilePicker {
             }
         });
         let not_composing = !was_composing && !self.ime_composing && !composing_this_frame;
-        let row_key = not_composing
+        let fresh_key = not_composing
             && ctx.input(|i| {
                 i.focused
                     && !i.events.iter().any(|e| {
@@ -380,10 +380,14 @@ impl FilePicker {
                         )
                     })
             });
-        let enter = not_composing
+        // Auto-repeat after IME confirmation is not a second Enter.
+        let enter = fresh_key
             && ctx.input(|input| {
                 input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
             });
+        let accepted = |r: egui::Response| {
+            r.clicked() && (fresh_key || r.clicked_by(egui::PointerButton::Primary))
+        };
         let return_key = enter.then_some(egui::KeyboardShortcut::new(
             egui::Modifiers::NONE,
             egui::Key::Enter,
@@ -395,6 +399,7 @@ impl FilePicker {
         let mut refresh_current = false;
         let mut selection = None;
         let mut activate_file = false;
+        let mut location_id = None;
         let mut go_to_location = false;
         let mut submit = false;
         let response = egui::Modal::new(egui::Id::new("morphlet_file_picker"))
@@ -438,14 +443,12 @@ impl FilePicker {
                             self.focus_filename = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .button(
-                                    RichText::new("上書きする")
-                                        .color(crate::theme::teal())
-                                        .strong(),
-                                )
-                                .clicked()
-                            {
+                            let overwrite = ui.button(
+                                RichText::new("上書きする")
+                                    .color(crate::theme::teal())
+                                    .strong(),
+                            );
+                            if accepted(overwrite) {
                                 event = self.confirm_overwrite();
                             }
                         });
@@ -465,11 +468,13 @@ impl FilePicker {
                     let available = (ui.available_width() - 60.0).max(100.0);
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.location)
+                            .lock_focus(self.ime_composing)
                             .return_key(return_key)
                             .desired_width(available)
                             .hint_text("フォルダーの場所"),
                     );
-                    if ui.button("移動").clicked() || (enter && field.lost_focus()) {
+                    location_id = Some(field.id);
+                    if accepted(ui.button("移動")) || (enter && field.lost_focus()) {
                         go_to_location = true;
                     }
                 });
@@ -550,7 +555,7 @@ impl FilePicker {
                                     // Keyboard focus can move before the list has scrolled.
                                     // Never select or open an off-screen row with Enter/Space.
                                     let clicked = row.clicked()
-                                        && ((visible && row_key) || row.clicked_by(egui::PointerButton::Primary));
+                                        && ((visible && fresh_key) || row.clicked_by(egui::PointerButton::Primary));
                                     let double_clicked = row.double_clicked();
                                     let row = row.on_hover_text(if entry.is_dir {
                                         format!("フォルダーを開く: {}", entry.name)
@@ -605,6 +610,7 @@ impl FilePicker {
                     ui.label("ファイル名");
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.filename)
+                            .lock_focus(self.ime_composing)
                             .return_key(return_key)
                             .desired_width(ui.available_width())
                             .hint_text(format!("作品.{}", self.task.extension())),
@@ -646,17 +652,15 @@ impl FilePicker {
                         } else {
                             format!("{}（入力待ち）", self.task.action_label())
                         };
-                        if ui
-                            .add_enabled(
-                                can_submit,
-                                egui::Button::new(
-                                    RichText::new(action_label)
-                                        .strong()
-                                        .color(crate::theme::teal()),
-                                ),
-                            )
-                            .clicked()
-                        {
+                        let button = ui.add_enabled(
+                            can_submit,
+                            egui::Button::new(
+                                RichText::new(action_label)
+                                    .strong()
+                                    .color(crate::theme::teal()),
+                            ),
+                        );
+                        if accepted(button) {
                             submit = true;
                         }
                     });
@@ -690,6 +694,16 @@ impl FilePicker {
             self.select(path);
         }
         if submit || activate_file {
+            // The location edit can contain a newly committed IME string
+            // while the listing still belongs to the previous directory.
+            if self.task == FileTask::Save && self.location != self.directory.to_string_lossy() {
+                self.error =
+                    Some("保存先は未確定です。Enter または「移動」で確定してください。".into());
+                if let Some(id) = location_id {
+                    ctx.memory_mut(|memory| memory.request_focus(id));
+                }
+                return None;
+            }
             let chosen = self.choose();
             if enter && submit && chosen.is_none() && self.overwrite.is_none() {
                 self.focus_filename = true;
@@ -1903,6 +1917,13 @@ mod directory_listing_tests {
             )
             .is_none()
         );
+        // A second keydown without a release is an auto-repeat, not a new confirmation.
+        assert!(frame(&ctx, &mut picker, vec![enter.clone()]).is_none());
+        let mut release = enter.clone();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        assert!(frame(&ctx, &mut picker, vec![release]).is_none());
         assert!(
             matches!(frame(&ctx, &mut picker, vec![enter.clone()]), Some(PickerEvent::Chosen(path)) if path == directory.0.join("part形.stl"))
         );
@@ -1950,6 +1971,74 @@ mod directory_listing_tests {
             |ctx| event = event.take().or_else(|| picker.show(ctx)),
         );
         event
+    }
+
+    #[test]
+    fn save_as_requires_edited_location_before_any_old_folder_overwrite() {
+        let dir = temp_directory("pending-save");
+        let target = dir.0.join("自宅の提出用");
+        fs::create_dir(&target).unwrap();
+        let name = "共同制作・版01.morph";
+        let old = dir.0.join(name);
+        fs::write(&old, b"original").unwrap();
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::Save, dir.0.clone(), name.into());
+        let frame = |picker: &mut FilePicker, events| {
+            keyboard_picker_frame(&ctx, picker, egui::Modifiers::NONE, events)
+        };
+        frame(&mut picker, vec![]);
+        frame(&mut picker, vec![]);
+        let filename = ctx.memory(|m| m.focused()).unwrap();
+        // Text has been committed into the location edit, not navigated yet.
+        picker.location = target.to_string_lossy().into_owned();
+        let enter = picker_key_event(egui::Key::Enter, egui::Modifiers::NONE);
+        let mut release = enter.clone();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        assert!(frame(&mut picker, vec![enter.clone()]).is_none());
+        assert!(picker.overwrite.is_none());
+        assert!(picker.error.as_deref().unwrap().contains("保存先は未確定"));
+        assert!(frame(&mut picker, vec![release]).is_none());
+        assert_ne!(ctx.memory(|m| m.focused()).unwrap(), filename);
+        assert!(frame(&mut picker, vec![enter]).is_none());
+        assert_eq!(picker.directory, target);
+        assert!(matches!(picker.choose(),Some(PickerEvent::Chosen(p)) if p==target.join(name)));
+        assert_eq!(fs::read(old).unwrap(), b"original");
+    }
+
+    #[test]
+    fn save_as_tab_during_preedit_keeps_committed_filename() {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+        let dir = temp_directory("save-ime-tab");
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::Save, dir.0.clone(), "元の作品".into());
+        let mut frame = |events| keyboard_picker_frame(&ctx, &mut picker, Modifiers::NONE, events);
+        let key = |key| {
+            let down = picker_key_event(key, Modifiers::NONE);
+            let mut up = down.clone();
+            if let Event::Key { pressed, .. } = &mut up {
+                *pressed = false;
+            }
+            vec![down, up]
+        };
+        frame(vec![]);
+        frame(key(Key::End));
+        let filename = ctx.memory(|m| m.focused()).unwrap();
+        frame(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("かくにん".into())),
+        ]);
+        for _ in 0..2 {
+            assert!(frame(key(Key::Tab)).is_none());
+            assert_eq!(ctx.memory(|m| m.focused()), Some(filename));
+        }
+        let mut commit = vec![Event::Ime(ImeEvent::Commit("確認".into()))];
+        commit.extend(key(Key::Enter));
+        assert!(frame(commit).is_none());
+        assert!(
+            matches!(frame(key(Key::Enter)),Some(PickerEvent::Chosen(path)) if path==dir.0.join("元の作品確認.morph"))
+        );
     }
 
     fn focus_previous_file_row(ctx: &egui::Context, picker: &mut FilePicker) {
