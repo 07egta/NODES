@@ -108,6 +108,12 @@ pub fn value_text(value: &Value) -> String {
             compact_number(p[1]),
             compact_number(p[2])
         ),
+        Value::Plane(p) => format!(
+            "平面 · 原点 ({}, {}, {})",
+            compact_number(p.origin[0]),
+            compact_number(p.origin[1]),
+            compact_number(p.origin[2])
+        ),
         Value::Curve(c) => format!(
             "{} · 表示 {} 点 · {}",
             match c.geometry.as_ref() {
