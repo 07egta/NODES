@@ -640,6 +640,51 @@ pub fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ce
     })
 }
 
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+fn fast_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    (s, b - (s - a))
+}
+
+fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+fn dd_add(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let (s, e) = two_sum(x.0, y.0);
+    fast_two_sum(s, e + (x.1 + y.1))
+}
+
+fn dd_scale(x: (f64, f64), d: f64) -> (f64, f64) {
+    let (p, e) = two_product(x.0, d);
+    fast_two_sum(p, e + x.1 * d)
+}
+
+/// det(b-a, c-a, d-a) estimated with error-free products and double-double
+/// sums (Dekker/Shewchuk expansions of two components). The coordinate
+/// differences are the only rounded inputs, so nearly coplanar points keep
+/// about 100 bits of the cancelling sum instead of the 53 of a plain binary64
+/// determinant. Use [`orient3d`] for the sign; this value only places points.
+pub(crate) fn orient3d_estimate(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+    let diff = |p: [f64; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let (u, v, w) = (diff(b), diff(c), diff(d));
+    let minor = |i: usize, j: usize| {
+        let (p, q) = (two_product(v[i], w[j]), two_product(v[j], w[i]));
+        dd_add(p, (-q.0, -q.1))
+    };
+    let sum = dd_add(
+        dd_add(dd_scale(minor(1, 2), u[0]), dd_scale(minor(2, 0), u[1])),
+        dd_scale(minor(0, 1), u[2]),
+    );
+    sum.0 + sum.1
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentContact {
     Disjoint,

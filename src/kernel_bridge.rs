@@ -3182,41 +3182,68 @@ impl Map2 for P3 {
 }
 
 /// The segment where two triangles cross, if they do.
+///
+/// Every side decision uses the certified [`orient3d`](crate::robust_geometry::orient3d)
+/// sign of the represented corners (binary64 interval filter, exact integer fallback),
+/// never a rounded plane distance. Exact ties are handled one way only:
+/// coplanar or degenerate pairs and single-point contacts give `None`; a corner
+/// exactly on the other plane is returned as itself, so a shared edge comes back
+/// with its own endpoints. Only the crossing points inside an edge are rounded:
+/// their parameter comes from double-double plane distances and is clamped to
+/// that edge.
 fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
-    let plane = |t: [P3; 3]| {
-        let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-        (n, dot(n, t[0]))
+    use crate::robust_geometry::{orient3d, orient3d_estimate};
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let sides = |plane: [P3; 3], t: [P3; 3]| -> Option<[std::cmp::Ordering; 3]> {
+        let [a, b, c] = plane;
+        Some([
+            orient3d(a, b, c, t[0])?.sign,
+            orient3d(a, b, c, t[1])?.sign,
+            orient3d(a, b, c, t[2])?.sign,
+        ])
     };
-    let crossing = |t: [P3; 3], n: P3, d: f64| -> Option<(P3, P3)> {
-        let s = t.map(|p| dot(n, p) - d);
-        if s.iter().all(|&x| x > 0.) || s.iter().all(|&x| x < 0.) {
+    // The part of `t` on the plane of `other`, from exact sides `s`.
+    let crossing = |t: [P3; 3], s: [std::cmp::Ordering; 3], other: [P3; 3]| -> Option<(P3, P3)> {
+        if s.iter().all(|&x| x == Greater) || s.iter().all(|&x| x == Less) {
             return None;
         }
-        let mut pts = Vec::with_capacity(2);
+        // Estimated distances only place a point inside an edge whose ends
+        // are already certified to lie strictly on opposite sides.
+        let dist = |p: P3| orient3d_estimate(other[0], other[1], other[2], p);
+        let mut pts = Vec::with_capacity(3);
         for k in 0..3 {
             let (a, b) = (k, (k + 1) % 3);
-            let (sa, sb) = (s.get(a).copied()?, s.get(b).copied()?);
             let (pa, pb) = (t.get(a).copied()?, t.get(b).copied()?);
-            if sa == 0. {
+            let (sa, sb) = (s.get(a).copied()?, s.get(b).copied()?);
+            if sa == Equal {
                 pts.push(pa);
-            }
-            if (sa < 0. && sb > 0.) || (sa > 0. && sb < 0.) {
-                pts.push(add(pa, scale(sub(pb, pa), sa / (sa - sb))));
+            } else if sb != Equal && sa != sb {
+                let (da, db) = (dist(pa), dist(pb));
+                let u = da / (da - db);
+                let u = if u.is_finite() { u.clamp(0., 1.) } else { 0.5 };
+                pts.push(add(pa, scale(sub(pb, pa), u)));
             }
         }
         match pts.as_slice() {
-            [a, b, ..] => Some((*a, *b)),
+            [a, b] => Some((*a, *b)),
             _ => None,
         }
     };
-    let (n1, d1) = plane(t1);
-    let (n2, d2) = plane(t2);
-    let dir = cross(n1, n2);
-    if norm(dir) <= 1e-300 {
+    let s1 = sides(t2, t1)?;
+    let s2 = sides(t1, t2)?;
+    // All corners on the other plane: coplanar faces or a degenerate triangle.
+    if s1.iter().all(|&x| x == Equal) || s2.iter().all(|&x| x == Equal) {
         return None;
     }
-    let (a0, a1) = crossing(t1, n2, d2)?;
-    let (b0, b1) = crossing(t2, n1, d1)?;
+    let (a0, a1) = crossing(t1, s1, t2)?;
+    let (b0, b1) = crossing(t2, s2, t1)?;
+    // Both pieces lie on the planes' common line; measure along the longer
+    // piece instead of a rounded cross product of two nearly parallel normals.
+    let (da, db) = (sub(a1, a0), sub(b1, b0));
+    let dir = if dot(da, da) >= dot(db, db) { da } else { db };
+    if !(dot(dir, dir) > 0.) {
+        return None;
+    }
     let (ta0, ta1) = (dot(a0, dir), dot(a1, dir));
     let (tb0, tb1) = (dot(b0, dir), dot(b1, dir));
     let (alo, ahi, pa_lo, pa_hi) = if ta0 <= ta1 {
@@ -3233,6 +3260,9 @@ fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
     let hi = if ahi <= bhi { pa_hi } else { pb_hi };
     (alo.max(blo) < ahi.min(bhi)).then_some((lo, hi))
 }
+
+#[cfg(test)]
+mod triangle_triangle_tests;
 
 /// Closed solids: checked fitted intersection curves, or an explicit error.
 /// Open sheets: the documented mesh approximation. No silent fallback on solid failure.
