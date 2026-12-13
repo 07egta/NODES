@@ -268,6 +268,9 @@ fn bridge_override_changes_only_the_span_speed_and_fan() {
         [22., 0., 0.4],
     ];
     let mut j = job(two_piers(), &points);
+    // The fixture spans X -5..25 around the design origin; render's bed check
+    // needs the centre-origin A1 mini so those moves land on the 180 mm bed.
+    j.printer = Printer::from_preset(Preset::BambuA1MiniCenter);
     j.profile.fan_pct = 100.;
     j.profile.fan_from_layer = 0;
     j.profile.bridge_speed = Some(20.);

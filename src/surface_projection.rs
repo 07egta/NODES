@@ -670,8 +670,11 @@ mod tests {
 
     #[test]
     fn distant_queries_preserve_the_correct_knot_cell() {
-        // S(u,v)=(20u,v,0) with 20 native knot cells. The old shortlist
-        // retains only cells 0..=10 when all hypot distances round to 1e12.
+        // S(u,v)=(20u,v,0) with 20 native knot cells. Ported from #2114,
+        // whose shortlist lost cells when all hypot distances rounded to the
+        // same value. Main's projection rejects coordinates beyond 1e9 mm
+        // (`finite`), so probe at that limit, where the in-plane offsets are
+        // within a few ulps of the distance, instead of #2114's 1e12/1e308.
         let mut knots = vec![0.];
         knots.extend((0..=20).map(f64::from));
         knots.push(20.);
@@ -691,13 +694,13 @@ mod tests {
             )
             .unwrap(),
         );
-        for height in [1e12, 1e308] {
+        for height in [1e9, -1e9] {
             check_projection(
                 &surface,
                 [18.37, 0.37, height],
                 [18.37, 0.37, 0.],
                 [18.37 / 20., 0.37],
-                height,
+                height.abs(),
                 1e-7,
             );
             check_projection(
@@ -705,7 +708,7 @@ mod tests {
                 [23., 0.37, height],
                 [20., 0.37, 0.],
                 [1., 0.37],
-                height,
+                height.abs(),
                 1e-7,
             );
             check_projection(
@@ -713,7 +716,7 @@ mod tests {
                 [23., -2., height],
                 [20., 0., 0.],
                 [1., 0.],
-                height,
+                height.abs(),
                 1e-7,
             );
         }
