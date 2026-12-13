@@ -12,6 +12,7 @@ mod evaluation;
 mod high_order;
 mod scalar_quadratic_length;
 mod scalar_rational_length;
+mod stationary_length;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
 pub type Point3 = [f64; 3];
@@ -27,6 +28,7 @@ const DEFAULT_ARC_TOLERANCE: ArcTolerance = ArcTolerance {
     relative: 1e-9,
 };
 const ARC_NONCONVERGENCE: &str = "弧長計算が収束しません。曲線を分割してください。";
+const ARC_BUDGET: &str = "弧長計算の予算を超えました。";
 
 pub mod control_edit;
 
@@ -1443,14 +1445,21 @@ impl CurveGeometry {
         if let Some(n) = self.as_nurbs().filter(|n| n.degree() == 1) {
             return self.linear_length_table(n, tolerance, cancel);
         }
-        let mut work = 0;
+        // Interior cusps become breakpoints so no quadrature interval straddles
+        // a kink. If the split integration still cannot converge (pathological
+        // weights), keep the legacy span integration and its diagnostics.
         let breaks = self.breaks();
-        let mut table = LengthTable::new(breaks.len().saturating_sub(1), tolerance);
-        for w in breaks.windows(2) {
-            stopped(cancel)?;
-            let whole = self.gauss(w[0], w[1], &mut work)?;
-            self.refine([w[0], w[1]], whole, 0, &mut work, &mut table, cancel)?;
-        }
+        let split = stationary_length::with_zero_speed_breaks(self, breaks.clone(), cancel)?;
+        let table = if split.len() > breaks.len() {
+            match self.adaptive_table(&split, tolerance, cancel) {
+                Err(e) if e == ARC_NONCONVERGENCE || e == ARC_BUDGET => {
+                    self.adaptive_table(&breaks, tolerance, cancel)?
+                }
+                other => other?,
+            }
+        } else {
+            self.adaptive_table(&breaks, tolerance, cancel)?
+        };
         stopped(cancel)?;
         if self
             .as_nurbs()
@@ -1465,6 +1474,22 @@ impl CurveGeometry {
         }
         if self.above_quadratic_polygon_bound(table.total) {
             return Err("弧長の推定値が制御点を結ぶ距離より長く、精度を確認できません。".into());
+        }
+        Ok(table)
+    }
+
+    fn adaptive_table(
+        &self,
+        breaks: &[f64],
+        tolerance: ArcTolerance,
+        cancel: &dyn Fn() -> bool,
+    ) -> R<LengthTable> {
+        let mut work = 0;
+        let mut table = LengthTable::new(breaks.len().saturating_sub(1), tolerance);
+        for w in breaks.windows(2) {
+            stopped(cancel)?;
+            let whole = self.gauss(w[0], w[1], &mut work)?;
+            self.refine([w[0], w[1]], whole, 0, &mut work, &mut table, cancel)?;
         }
         Ok(table)
     }
@@ -1654,7 +1679,7 @@ impl CurveGeometry {
     fn gauss(&self, a: f64, b: f64, work: &mut usize) -> R<f64> {
         *work += 5;
         if *work > MAX_QUAD_WORK {
-            return Err("弧長計算の予算を超えました。".into());
+            return Err(ARC_BUDGET.into());
         }
         // Five point Gauss-Legendre quadrature; never evaluates exactly at a kink.
         let mid = (a + b) / 2.;
