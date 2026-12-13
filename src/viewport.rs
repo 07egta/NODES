@@ -170,20 +170,20 @@ impl DelayedViewportLabel {
             self.0 = None;
             return HoverStep::Hidden;
         };
-        if moving
+        let restart = moving
             || self
                 .0
                 .as_ref()
-                .is_none_or(|p| p.point != point || p.projection != projection || now < p.since)
-        {
-            self.0 = Some(DelayedSelection {
+                .is_none_or(|p| p.point != point || p.projection != projection || now < p.since);
+        let p = match (&mut self.0, restart) {
+            (Some(p), false) => p,
+            (slot, _) => slot.insert(DelayedSelection {
                 point,
                 projection,
                 since: now,
                 resolved: None,
-            });
-        }
-        let p = self.0.as_ref().unwrap();
+            }),
+        };
         let left = dwell - (now - p.since);
         if left > 0. {
             return HoverStep::Wait(left);
