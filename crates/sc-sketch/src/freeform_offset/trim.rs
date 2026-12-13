@@ -10,6 +10,13 @@
 //! like a linked offset; a corner's arc is exact. Every pair of fitted spans is proven
 //! apart except at the nodes they share. The result is ordinary curves: it is not linked
 //! to its source.
+//!
+//! An open curve's offset ends on the normal at each end of the source; it has no round
+//! caps. So near a free end the plain offset can run into the region nearer the source than
+//! the distance (round the cap about an end, or across the other side's offset) without
+//! crossing itself. It is trimmed where it meets that region's boundary, and the kept
+//! stretch ends there freely. A linked offset of an open curve is refused when this
+//! happens anywhere, so every point of every result is at the distance.
 use super::{Certificate, H, MAX_OFFSET_WORK, MAX_PIECES, OFFSET_TOLERANCE, Result, bad, certify, normal_point};
 use crate::{CurveKind, Sketch, fit_beziers};
 use solidcraft_geom::{Seg2, Vec2};
@@ -495,28 +502,35 @@ fn crossings(raw: &Raw, us: &[f64], pts: &[Vec2]) -> Result<Vec<Crossing>> {
 /// Is any point of the source nearer to `q` than `|d|`? The sampled source gives the
 /// candidates; Newton on each nearby local minimum gives the exact distance.
 fn nearer_than_offset(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2) -> Result<bool> {
+    let spacing = src.windows(2).map(|w| w[0].dist(w[1])).fold(0.0_f64, f64::max);
+    nearer_among(raw, us, src, q, 0..src.len(), spacing)
+}
+
+/// [`nearer_than_offset`] over the source samples `near`, which must include every sample
+/// within `|d| + spacing` of `q` (`spacing` being the widest step between samples).
+fn nearer_among(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2, near: impl Iterator<Item = usize>, spacing: f64) -> Result<bool> {
     // A kept point's nearest source point is its own foot, exactly `|d|` away (to rounding);
     // a point inside a small inner corner is nearer by about `|d|·θ²/8`, which for any
     // corner not joined directly is far above this slack.
     let limit = raw.d.abs() * (1.0 - 1e-9) - 1e-12;
-    let dist: Vec<f64> = src.iter().map(|p| p.dist(q)).collect();
-    if dist.iter().any(|d| *d < limit) {
-        return Ok(true);
-    }
-    let spacing = src.windows(2).map(|w| w[0].dist(w[1])).fold(0.0_f64, f64::max);
-    let at = |i: usize| dist.get(i).copied().unwrap_or(f64::INFINITY);
+    let at = |i: usize| src.get(i).map_or(f64::INFINITY, |p| p.dist(q));
     // A corner's samples all stand for its one point, already measured exactly above; only
     // samples on source pieces (a piece's first sample included) are refined.
     let on_piece = |i: usize| us.get(i).and_then(|u| raw.locate(*u).ok()).is_some_and(|(p, _)| matches!(raw.pieces.get(p), Some(Src::Seg(_))));
-    let mut candidates: Vec<usize> = (0..dist.len())
-        .filter(|i| {
-            let before = if *i == 0 { f64::INFINITY } else { at(i - 1) };
-            on_piece(*i) && at(*i) <= before && at(*i) <= at(i + 1) && at(*i) < raw.d.abs() + spacing
-        })
-        .collect();
-    candidates.sort_by(|a, b| at(*a).total_cmp(&at(*b)));
+    let mut candidates = Vec::new();
+    for i in near {
+        let here = at(i);
+        if here < limit {
+            return Ok(true);
+        }
+        let before = if i == 0 { f64::INFINITY } else { at(i - 1) };
+        if here < raw.d.abs() + spacing && here <= before && here <= at(i + 1) && on_piece(i) {
+            candidates.push((here, i));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
     candidates.truncate(64);
-    for i in candidates {
+    for (_, i) in candidates {
         let Some(&u0) = us.get(i) else { continue };
         let (piece, t0) = raw.locate(u0)?;
         // A sample on a piece boundary is also the end of the previous piece.
@@ -554,6 +568,105 @@ fn nearer_than_offset(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2) -> Result<bo
     Ok(false)
 }
 
+/// Source samples bucketed on a square grid at least `|d|` + the sample spacing wide, so the
+/// samples that can be nearer to a point than `|d|` are found without scanning them all.
+struct NearIndex {
+    cell: f64,
+    spacing: f64,
+    buckets: std::collections::HashMap<(i64, i64), Vec<usize>>,
+}
+
+impl NearIndex {
+    fn new(raw: &Raw, src: &[Vec2]) -> Self {
+        let spacing = src.windows(2).map(|w| w[0].dist(w[1])).fold(0.0_f64, f64::max);
+        let cell = (raw.d.abs() + spacing) * (1.0 + 1e-9) + 1e-9;
+        let mut buckets: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
+        for (i, p) in src.iter().enumerate() {
+            buckets.entry(Self::key(cell, *p)).or_default().push(i);
+        }
+        Self { cell, spacing, buckets }
+    }
+    fn key(cell: f64, p: Vec2) -> (i64, i64) {
+        ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64)
+    }
+    fn nearer(&self, raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2) -> Result<bool> {
+        let (x, y) = Self::key(self.cell, q);
+        let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy))).filter_map(|k| self.buckets.get(&k)).flatten().copied();
+        nearer_among(raw, us, src, q, near, self.spacing)
+    }
+}
+
+/// Where the plain offset of an open chain goes in or out of the region nearer the source
+/// than the distance without crossing itself there. Past a free end the boundary of that
+/// region is a round cap about the end, which the plain offset (ending on the end's normal)
+/// does not include, so an offset can run into another part's cap, or across the other
+/// side's offset, and never cross itself. Such a stretch is trimmed like a loop: each
+/// change of the exact nearness test between two samples is bisected to the boundary,
+/// where the offset point is at the distance from its own foot and from the nearer part.
+/// The kept stretch then ends there freely (there is no other branch to meet). Changes at
+/// a crossing of the offset with itself are that crossing's.
+fn near_cuts(raw: &Raw, us: &[f64], src: &[Vec2], crossings: &[Crossing]) -> Result<Vec<f64>> {
+    if raw.closed {
+        return Ok(Vec::new());
+    }
+    let index = NearIndex::new(raw, src);
+    let nearer = |u: f64| -> Result<bool> { index.nearer(raw, us, src, raw.point(u)?) };
+    let flags = us.iter().map(|u| nearer(*u)).collect::<Result<Vec<_>>>()?;
+    let mut cuts = Vec::new();
+    for (i, pair) in flags.windows(2).enumerate() {
+        if pair[0] == pair[1] {
+            continue;
+        }
+        let (Some(&a), Some(&b)) = (us.get(i), us.get(i + 1)) else { continue };
+        let (mut lo, mut hi) = (a, b);
+        for _ in 0..64 {
+            let mid = 0.5 * (lo + hi);
+            if !(mid > lo && mid < hi) {
+                break;
+            }
+            if nearer(mid)? == pair[0] {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let u = 0.5 * (lo + hi);
+        let at = raw.point(u)?;
+        if crossings.iter().any(|c| c.at.dist(at) <= OFFSET_TOLERANCE) {
+            continue;
+        }
+        if cuts.len() >= MAX_CROSSINGS {
+            return Err(bad("the offset comes nearer the source than the distance too many times"));
+        }
+        cuts.push(u);
+    }
+    Ok(cuts)
+}
+
+/// Refuse a plain (linked) offset of an open curve that anywhere comes nearer the source
+/// than the distance: near a free end it can do so without crossing itself, and a linked
+/// offset is the whole plain offset. Closed offsets that are simple and free of cusps keep
+/// the distance, so only open ones are checked.
+pub(super) fn plain_open_offset_keeps_distance(sk: &Sketch, source: usize, forward: bool, d: f64) -> Result<()> {
+    let raw = Raw::chain(sk, &[(source, forward)], d)?;
+    if raw.closed {
+        return Ok(());
+    }
+    let us = samples(&raw);
+    let src = us.iter().map(|u| raw.source(*u)).collect::<Result<Vec<_>>>()?;
+    let index = NearIndex::new(&raw, &src);
+    for u in &us {
+        if index.nearer(&raw, &us, &src, raw.point(*u)?)? {
+            let at = raw.source(*u)?;
+            return Err(bad(&format!(
+                "the plain offset comes nearer the source than the distance near ({:.3}, {:.3}), past a free end or across the curve",
+                at.x, at.y
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Where to test whether the stretch `a..b` of the plain offset is kept: the middle of its
 /// longest stretch on an offset piece (a corner's arc can be a sliver at an inner corner).
 fn test_parameter(raw: &Raw, a: f64, b: f64) -> f64 {
@@ -573,11 +686,12 @@ fn test_parameter(raw: &Raw, a: f64, b: f64) -> f64 {
 }
 
 /// The kept arcs of the plain offset, between consecutive crossings.
-fn kept_arcs(raw: &Raw, crossings: &[Crossing], us: &[f64], src: &[Vec2]) -> Result<Vec<Arc>> {
+fn kept_arcs(raw: &Raw, crossings: &[Crossing], near: &[f64], us: &[f64], src: &[Vec2]) -> Result<Vec<Arc>> {
     let n = raw.span();
     let norm = |u: f64| if raw.closed { u.rem_euclid(n) } else { u };
     let mut cuts: Vec<(f64, End)> =
         crossings.iter().enumerate().flat_map(|(i, c)| [(norm(c.u), End::Crossing(i)), (norm(c.w), End::Crossing(i))]).collect();
+    cuts.extend(near.iter().map(|u| (*u, End::Free)));
     cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut bounds = Vec::new();
     if raw.closed {
@@ -1083,10 +1197,11 @@ impl Sketch {
         let pts = us.iter().map(|u| raw.point(*u)).collect::<Result<Vec<_>>>()?;
         let src = us.iter().map(|u| raw.source(*u)).collect::<Result<Vec<_>>>()?;
         let crossings = crossings(raw, us, &pts)?;
-        if crossings.is_empty() && require_crossing {
+        let near = near_cuts(raw, us, &src, &crossings)?;
+        if crossings.is_empty() && near.is_empty() && require_crossing {
             return Err(Trim::NothingToTrim);
         }
-        let arcs = kept_arcs(raw, &crossings, us, &src)?;
+        let arcs = kept_arcs(raw, &crossings, &near, us, &src)?;
         let mut work = MAX_OFFSET_WORK;
         let fitted = arcs.iter().map(|arc| fit_arc(raw, arc, &crossings, &mut work)).collect::<Result<Vec<_>>>()?;
         verify_trimmed(&fitted)?;

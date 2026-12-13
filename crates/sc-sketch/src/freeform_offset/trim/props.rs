@@ -272,7 +272,7 @@ fn random_closed_splines_offset_at_the_distance_and_cover_the_boundary() {
 fn random_open_splines_offset_at_the_distance_and_cover_the_boundary() {
     let mut rng = Rng(0x5EED);
     let mut tally = Tally::default();
-    let mut linked = Tally::default();
+    let mut linked = 0usize;
     for case in 0..12 {
         let (sk, c) = wiggle(&mut rng);
         let Some(source) = sk.exact_segs(c) else { continue };
@@ -283,27 +283,21 @@ fn random_open_splines_offset_at_the_distance_and_cover_the_boundary() {
             tally.cases += 1;
             let mut out = sk.clone();
             let Ok(result) = out.offset_freeform(c, true, d) else { continue };
-            match result {
-                // A linked offset of an open curve is the plain normal offset. With no round
-                // caps at the ends, an end can pass nearer than the distance to another part
-                // of the source without crossing itself; that is measured, not asserted.
+            // A linked offset of an open curve is the plain normal offset, which has no round
+            // caps at its ends; it must still keep the distance everywhere (an end that would
+            // pass nearer another part of the source is trimmed or refused).
+            let curves = match result {
                 FreeformOffsetOutput::Linked(i) => {
-                    tally.cases -= 1;
-                    let r = measure(&out, &source, &[i], d, false);
-                    linked.worst_distance = linked.worst_distance.max(r.worst_distance);
-                    linked.worst_coverage = linked.worst_coverage.max(r.worst_coverage);
-                    linked.ok += 1;
+                    linked += 1;
+                    vec![i]
                 }
-                FreeformOffsetOutput::Unlinked(v) => check(&mut tally, format!("wiggle {case} d={d}"), &out, &source, &v, d, false),
-            }
+                FreeformOffsetOutput::Unlinked(v) => v,
+            };
+            check(&mut tally, format!("wiggle {case} d={d}"), &out, &source, &curves, d, false);
         }
     }
-    eprintln!(
-        "open splines, linked: {} results, worst distance error {:.3e} (open-end interference), worst coverage {:.3e}",
-        linked.ok, linked.worst_distance, linked.worst_coverage
-    );
-    assert!(linked.worst_coverage <= OFFSET_TOLERANCE, "a linked offset misses part of its boundary");
-    tally.finish("open splines, trimmed");
+    eprintln!("open splines: {linked} linked results");
+    tally.finish("open splines");
 }
 
 #[test]
@@ -347,5 +341,32 @@ fn a_fold_tip_is_not_a_crossing() {
         }
         Ok(FreeformOffsetOutput::Linked(_)) => panic!("a folding offset cannot be linked"),
         Err(error) => assert_eq!(out, sk, "a refused offset leaves the sketch unchanged ({error})"),
+    }
+}
+
+/// Found by the random open splines: offsets of 4.5 and 9 mm of this curve never cross
+/// themselves, but near its free end they run into the round cap about the other end and
+/// came up to 0.71 mm nearer the source than asked, as a linked offset. The plain offset is
+/// not the offset there: it must be trimmed where it meets the cap (or refused).
+#[test]
+fn an_open_offset_is_trimmed_where_it_runs_into_an_end_cap() {
+    let mut rng = Rng(0x5EED);
+    let mut case = None;
+    for _ in 0..10 {
+        case = Some(wiggle(&mut rng));
+    }
+    let (sk, c) = case.unwrap();
+    let source = sk.exact_segs(c).unwrap();
+    for d in [4.5, 9.0] {
+        let mut linked = sk.clone();
+        assert!(linked.add_freeform_offset(c, true, d).is_err(), "d={d}: the plain offset is not at the distance, so it cannot be linked");
+        assert_eq!(linked, sk, "a refused linked offset leaves the sketch unchanged");
+        let mut out = sk.clone();
+        let FreeformOffsetOutput::Unlinked(curves) = out.offset_freeform(c, true, d).unwrap() else {
+            panic!("d={d}: the offset must be trimmed, not linked");
+        };
+        let r = measure(&out, &source, &curves, d, false);
+        assert!(r.worst_distance <= OFFSET_TOLERANCE, "d={d}: trimmed result is {} off the distance", r.worst_distance);
+        assert!(r.worst_coverage <= OFFSET_TOLERANCE, "d={d}: trimmed result misses {} of its boundary", r.worst_coverage);
     }
 }
