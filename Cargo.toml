@@ -47,7 +47,9 @@ solidcraft-sketch = { path = "crates/sc-sketch" }
 
 [target.'cfg(windows)'.dependencies]
 # Existing locked Win32 bindings; no default pipe ACL or TCP listener.
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+# Native root window placement also uses them; both versions are already present in Cargo.lock.
+raw-window-handle = "=0.6.2"
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [workspace]
 resolver = "3"

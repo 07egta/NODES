@@ -128,6 +128,7 @@ pub mod scan_recognition;
 pub mod scientific;
 pub mod script;
 pub mod shape_history;
+pub mod site_analysis;
 pub mod sketch_nodes;
 pub mod sort_list;
 pub mod standard_outputs;
