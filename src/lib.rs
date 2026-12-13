@@ -1,6 +1,7 @@
 // Every `unsafe` block must state its invariant in a `// SAFETY:` comment (#1391).
 #![deny(clippy::undocumented_unsafe_blocks)]
 pub mod ai_plan;
+pub mod ai_read;
 pub mod ai_session;
 pub mod annotations;
 pub mod assembly;
@@ -20,6 +21,7 @@ pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;
 pub mod diagnostics;
+pub mod direct_creation;
 pub mod direct_edit;
 pub mod drafting;
 pub mod dxf;
@@ -56,6 +58,8 @@ pub mod ghx;
 pub mod ghx_migration;
 pub mod gltf_io;
 pub mod graph_api;
+pub mod graph_compiler;
+pub mod hybrid_shape;
 pub mod hybrid_voxel;
 pub mod image_export;
 pub mod implicit;
