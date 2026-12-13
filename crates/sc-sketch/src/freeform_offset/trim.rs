@@ -386,6 +386,24 @@ fn same_crossing(raw: &Raw, a: &Crossing, b: &Crossing) -> bool {
     (raw.gap(a.u, b.u) < 1e-7 && raw.gap(a.w, b.w) < 1e-7) || (raw.gap(a.u, b.w) < 1e-7 && raw.gap(a.w, b.u) < 1e-7)
 }
 
+/// A "crossing" that is only the tip of a single fold: Newton on `O(u) = O(w)` creeps
+/// towards a cusp from both sides (the branches there are tangent and meet only at the cusp
+/// itself) and stops with a residual below its tolerance at two parameters a hair apart.
+/// The plain offset runs forwards on one side of such a pair and backwards on the other,
+/// and the "loop" between them is no bigger than the cusp. Trimming there would end a kept
+/// stretch at the cusp, which is nearer the source than the distance.
+fn fold_tip(raw: &Raw, crossing: &Crossing) -> bool {
+    let forward = |u: f64| raw.local(u).ok().flatten().map(|(_, k)| 1.0 - raw.d * k > 0.0);
+    let (Some(a), Some(b)) = (forward(crossing.u), forward(crossing.w)) else { return false };
+    if a == b {
+        return false;
+    }
+    let (lo, hi) = (crossing.u.min(crossing.w), crossing.u.max(crossing.w));
+    // The loop between them, the short way round a closed offset.
+    let (from, to) = if raw.closed && hi - lo > raw.span() / 2.0 { (hi, lo + raw.span()) } else { (lo, hi) };
+    (0..=16).all(|j| raw.point(from + (to - from) * j as f64 / 16.0).is_ok_and(|p| p.dist(crossing.at) < OFFSET_TOLERANCE))
+}
+
 /// Every crossing of the plain offset with itself, from a dense polyline (pruned by chunk
 /// bounding boxes) refined by Newton.
 fn crossings(raw: &Raw, us: &[f64], pts: &[Vec2]) -> Result<Vec<Crossing>> {
@@ -422,7 +440,7 @@ fn crossings(raw: &Raw, us: &[f64], pts: &[Vec2]) -> Result<Vec<Crossing>> {
                     // a corner to trim at. Skipping a real one is safe: the result is
                     // proven free of crossings before it is accepted.
                     let crossing = match refine_crossing(raw, uj + (uj1 - uj) * s, uk + (uk1 - uk) * t) {
-                        Ok(crossing) if raw.gap(crossing.u, crossing.w) >= 1e-4 => crossing,
+                        Ok(crossing) if raw.gap(crossing.u, crossing.w) >= 1e-4 && !fold_tip(raw, &crossing) => crossing,
                         _ => continue,
                     };
                     if !found.iter().any(|c| same_crossing(raw, c, &crossing)) {
@@ -451,6 +469,9 @@ fn crossings(raw: &Raw, us: &[f64], pts: &[Vec2]) -> Result<Vec<Crossing>> {
         for eps in [1e-7, 1e-5, 1e-3, 1e-1] {
             let start = if raw.closed { (before - eps).rem_euclid(n) } else { (before - eps).max(0.0) };
             let Ok(crossing) = refine_crossing(raw, start, after + eps) else { continue };
+            if fold_tip(raw, &crossing) {
+                continue;
+            }
             let (u, w) = (crossing.u.rem_euclid(n), crossing.w.rem_euclid(n));
             // It must lie on the pieces either side of the corner, not on the corner's arc.
             if raw.gap(u, before) < 1.0 && raw.gap(w, after) < 1.0 && raw.gap(u, before) > 0.0 && raw.gap(w, after) > 0.0 {
@@ -576,16 +597,44 @@ fn kept_arcs(raw: &Raw, crossings: &[Crossing], us: &[f64], src: &[Vec2]) -> Res
         bounds.extend(all.windows(2).map(|w| (w[0], w[1])));
     }
     let mut arcs = Vec::new();
+    let mut dropped = Vec::new();
     for ((a, start), (b, end)) in bounds {
         if b - a < 1e-9 {
             return Err(bad("the offset crosses itself at an ambiguous point; change the distance slightly"));
         }
         if !nearer_than_offset(raw, us, src, raw.point(test_parameter(raw, a, b))?)? {
             arcs.push(Arc { a, b, start, end });
+        } else {
+            dropped.push((a, b));
         }
     }
     if arcs.is_empty() {
         return Err(bad("the offset distance leaves nothing on this side of the curve"));
+    }
+    // One test point decides a whole stretch. That is right only when the stretch's ends are
+    // all the crossings it has; a crossing missed (or a fold that never crosses back) would
+    // keep points the source is nearer to than the distance. Check the rest of the samples.
+    // Likewise a dropped stretch must be dropped whole: a part of it that no source point is
+    // nearer to (away from its ends, where it meets the kept boundary) belongs to the result.
+    let stretches = arcs.iter().map(|arc| (arc.a, arc.b, true)).chain(dropped.iter().map(|(a, b)| (*a, *b, false)));
+    for (a, b, kept) in stretches {
+        let (pa, pb) = (raw.point(a)?, raw.point(b)?);
+        let inside: Vec<f64> =
+            us.iter().map(|u| if raw.closed && *u < a { u + n } else { *u }).filter(|u| *u > a + SLIVER && *u < b - SLIVER).collect();
+        let step = inside.len().div_ceil(256).max(1);
+        for u in inside.iter().step_by(step) {
+            let q = raw.point(*u)?;
+            if !kept && (q.dist(pa) <= OFFSET_TOLERANCE || q.dist(pb) <= OFFSET_TOLERANCE) {
+                continue;
+            }
+            if nearer_than_offset(raw, us, src, q)? == kept {
+                let at = raw.source(*u)?;
+                return Err(bad(&format!(
+                    "the offset comes nearer the source than the distance near ({:.3}, {:.3}) without crossing itself there, so it cannot be trimmed",
+                    at.x, at.y
+                )));
+            }
+        }
     }
     for i in 0..crossings.len() {
         let ends = arcs.iter().map(|arc| usize::from(arc.start == End::Crossing(i)) + usize::from(arc.end == End::Crossing(i))).sum::<usize>();
@@ -1102,6 +1151,10 @@ impl Sketch {
         Ok(outputs)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod props;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
