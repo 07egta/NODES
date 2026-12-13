@@ -478,3 +478,44 @@ fn external_mcneel_nonprimary_and_fan_in() {
     );
     assert!(nodes::ghx::convert(&bytes).is_err());
 }
+
+#[test]
+fn empty_ghx_guid_cannot_identify_an_indexed_or_standalone_source() {
+    const EMPTY: &str = "00000000-0000-0000-0000-000000000000";
+    // Keep the output and the reference identical, but remove their identity.
+    for (index, source) in [(0, 11), (4, 22)] {
+        let xml = SAMPLE.replace(&guid(source), EMPTY);
+        let archive = inspect_endpoints(xml.as_bytes()).unwrap();
+        assert_eq!(archive.inspection.source_xml, xml);
+        assert_eq!(archive.wires[index].source_guid, EMPTY);
+        assert_eq!(
+            archive.wires[index].source_evidence,
+            SourceEvidence::Missing
+        );
+        assert_eq!(archive.wires[index].source_port_index, None);
+        assert_eq!(archive.inspection.summary.resolved_connections, 4);
+        assert_eq!(archive.inspection.summary.unresolved_connections, 1);
+        assert!(
+            plan_reviewed_wires(
+                xml.as_bytes(),
+                &Graph::default(),
+                &BTreeMap::new(),
+                &BTreeMap::new()
+            )
+            .unwrap_err()
+            .contains("unverified GHX source")
+        );
+    }
+    // An empty library ID is legitimate metadata, not a connection key.
+    let add = include_str!("../examples/interop/scalar-add.ghx").replacen(
+        "<items count=\"2\"><item name=\"GUID\">",
+        &format!("<items count=\"3\"><item name=\"Lib\">{EMPTY}</item><item name=\"GUID\">"),
+        1,
+    );
+    assert!(add.contains(EMPTY));
+    assert!(nodes::ghx::convert(add.as_bytes()).is_ok());
+    let broken = add.replace("11111111-1111-1111-1111-111111111111", EMPTY);
+    let archive = inspect_endpoints(broken.as_bytes()).unwrap();
+    assert_eq!(archive.inspection.summary.unresolved_connections, 2);
+    assert!(nodes::ghx::convert(broken.as_bytes()).is_err());
+}

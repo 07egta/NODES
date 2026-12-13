@@ -18,6 +18,7 @@ pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 const MAX_ELEMENTS: usize = 100_000;
 const MAX_WIRES: usize = 32_768;
+const NIL_GUID: &str = "00000000-0000-0000-0000-000000000000";
 const SLIDER: &str = "57da07bd-ecab-415d-9d86-af36d7073abc";
 const POINT: &str = "3581f42a-9592-4549-bd6b-1c0fc39d067b";
 const ADD: &str = "a0d62394-a118-422d-abb3-6af115c75b25";
@@ -524,6 +525,11 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
             }
         }
         for p in &object.outputs {
+            // Keep Guid.Empty in the archive, but never infer an owner by
+            // matching two missing identities (including standalone sources).
+            if p.instance_guid == NIL_GUID {
+                continue;
+            }
             if output_owner
                 .insert(p.instance_guid.as_str(), (object.index, p.index))
                 .is_some()
@@ -604,11 +610,7 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
         unmapped_objects: objects.len() - mapped_candidates,
         nonzero_library_ids: objects
             .iter()
-            .filter(|o| {
-                o.library_guid
-                    .as_deref()
-                    .is_some_and(|g| g != "00000000-0000-0000-0000-000000000000")
-            })
+            .filter(|o| o.library_guid.as_deref().is_some_and(|g| g != NIL_GUID))
             .count(),
         connections: connections.len(),
         resolved_connections,
@@ -832,7 +834,7 @@ fn convert_report(report: &Report) -> Res<Project> {
             .ok_or("missing Container")?;
         allowed(&object.details, &["GUID", "Name", "Lib"], &["Container"])?;
         if let Some(lib) = object.details.field("Lib")?
-            && guid(lib)? != "00000000-0000-0000-0000-000000000000"
+            && guid(lib)? != NIL_GUID
         {
             return Err("external component library is not convertible".into());
         }
