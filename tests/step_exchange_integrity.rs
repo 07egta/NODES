@@ -142,7 +142,9 @@ fn hollow_fixture() -> String {
     // 1000 - 64 = 936 mm^3, plus an independent 30 mm^3 control solid.
     let outer = sk::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
     let void = sk::box_solid(Vec3::new(3., 3., 3.), Vec3::new(7., 7., 7.)).unwrap();
-    let hollow = sk::boolean(&outer, &void, sk::BoolOp::Cut).unwrap().unwrap();
+    let hollow = sk::boolean(&outer, &void, sk::BoolOp::Cut)
+        .unwrap()
+        .unwrap();
     let control = sk::box_solid(Vec3::new(20., 0., 0.), Vec3::new(22., 3., 5.)).unwrap();
     sk::step_export_bodies(
         &[
