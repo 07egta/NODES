@@ -254,14 +254,11 @@ mod scalar_extrema_compatibility {
         assert_eq!(numbers(&graph_pair(Max, 7.0, 7.0).unwrap()), vec![7.0]);
         assert_eq!(numbers(&graph_default(Min).unwrap()), vec![0.0]);
         assert_eq!(numbers(&graph_default(Max).unwrap()), vec![10.0]);
-        assert_eq!(
-            numbers(&graph_pair(Min, f64::MAX, -f64::MAX).unwrap()),
-            vec![-f64::MAX]
-        );
-        assert_eq!(
-            numbers(&graph_pair(Max, f64::MAX, -f64::MAX).unwrap()),
-            vec![f64::MAX]
-        );
+        // The extreme values the Number source and the Min/Max ports accept.
+        // Values outside the existing ±1e6 port range are rejected upstream.
+        assert_eq!(numbers(&graph_pair(Min, 1e6, -1e6).unwrap()), vec![-1e6]);
+        assert_eq!(numbers(&graph_pair(Max, 1e6, -1e6).unwrap()), vec![1e6]);
+        assert!(graph_pair(Min, f64::MAX, -f64::MAX).is_err());
 
         // IEEE min/max distinguish the extrema of signed zero consistently.
         assert_eq!(

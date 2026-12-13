@@ -915,7 +915,7 @@ mod tests {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
             assert!(!(is_list_kind(*kind) && is_tree_kind(*kind)), "{kind:?}");
         }
-        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 20);
+        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 21);
         for kind in LIST_KINDS.iter().chain(TREE_KINDS) {
             assert!(K::all().contains(kind), "{kind:?} missing from all()");
         }

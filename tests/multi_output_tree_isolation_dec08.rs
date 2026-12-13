@@ -178,6 +178,8 @@ fn one_lane_without_items_does_not_flatten_or_erase_other_lane() {
     // Change only the mask and demand the same endpoints through reused cache.
     // B now gets all items while A retains the same paths, all explicitly empty.
     let mut modified = f.doc.clone();
+    // A fixed node must be released before it can be fixed to a new value.
+    modified.project.graph.unbake_node(f.pattern).unwrap();
     modified
         .project
         .graph
