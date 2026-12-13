@@ -360,7 +360,17 @@ fn incremental_results_equal_full_reevaluation_after_structural_edits_undo_and_l
                             let v = (rng.below(41) as f64 - 20.) * 0.125;
                             node.params.insert("value".into(), v);
                         }
-                        _ if rng.below(4) == 0 => node.off = !node.off,
+                        // Only kinds with a numeric "b" input (Add, Divide,
+                        // ...) take that parameter; remote nodes do not.
+                        kind if rng.below(4) == 0
+                            || !kind
+                                .spec()
+                                .inputs
+                                .iter()
+                                .any(|p| p.key == "b" && p.default.is_some()) =>
+                        {
+                            node.off = !node.off
+                        }
                         _ => {
                             let v = (rng.below(9) as f64 - 4.) * 0.5;
                             node.params.insert("b".into(), v);
