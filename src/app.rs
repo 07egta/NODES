@@ -1,5 +1,5 @@
-mod node_default_name;
 mod cad_layer_menu;
+mod node_default_name;
 
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
@@ -49,9 +49,9 @@ mod keyboard_bindings;
 mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
+mod laptop_perf;
 mod layers;
 mod palette_type_filter;
-mod laptop_perf;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -9146,11 +9146,11 @@ mod inspector_name_tests {
 }
 
 #[cfg(test)]
-#[path = "graph_find_tests.rs"]
-mod graph_find_tests;
-#[cfg(test)]
 #[path = "document_lifecycle_tests.rs"]
 mod document_lifecycle_tests;
+#[cfg(test)]
+#[path = "graph_find_tests.rs"]
+mod graph_find_tests;
 
 #[cfg(test)]
 #[path = "live_preview_tests.rs"]

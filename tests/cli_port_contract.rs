@@ -17,10 +17,8 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-cli-ports-{}-{stamp}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-cli-ports-{}-{stamp}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -80,16 +78,33 @@ fn migrate_inspect_edit_and_evaluate_xyz_preserves_legacy_cli_and_ids() {
     let x_sink = graph.add(NodeKind::Add, [0., 0.]).unwrap();
     let y_sink = graph.add(NodeKind::Add, [0., 0.]).unwrap();
     for (key, value) in [("x", 3.), ("y", 7.), ("z", 11.)] {
-        graph.node_mut(point).unwrap().params.insert(key.into(), value);
+        graph
+            .node_mut(point)
+            .unwrap()
+            .params
+            .insert(key.into(), value);
     }
     for sink in [x_sink, y_sink] {
-        graph.node_mut(sink).unwrap().params.insert("b".into(), 100.);
+        graph
+            .node_mut(sink)
+            .unwrap()
+            .params
+            .insert("b".into(), 100.);
     }
     persistence::save(&legacy, &Project::new("XYZ", graph)).unwrap();
     let before = fs::read(&legacy).unwrap();
     let old = cli("evaluate", &[&legacy], &[], 0);
-    assert_eq!(old["result"]["evaluation"]["nodes"].as_array().unwrap().len(), 3);
-    assert_eq!(cli("port-inspect", &[&legacy], &[], 1)["error"]["code"], "invalid_project");
+    assert_eq!(
+        old["result"]["evaluation"]["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        cli("port-inspect", &[&legacy], &[], 1)["error"]["code"],
+        "invalid_project"
+    );
     cli("port-migrate", &[&legacy, &legacy], &[], 1);
     cli("port-migrate", &[&legacy, &tagged], &[], 0);
     let original = fs::read(&tagged).unwrap();
@@ -128,9 +143,15 @@ fn migrate_inspect_edit_and_evaluate_xyz_preserves_legacy_cli_and_ids() {
         (y_sink, 0, 107.),
     ] {
         assert_eq!(output(result, node, port)["status"], "ok");
-        assert_eq!(output(result, node, port)["data"]["preview"][0]["value"], expected);
+        assert_eq!(
+            output(result, node, port)["data"]["preview"][0]["value"],
+            expected
+        );
     }
-    assert_eq!(output(result, point, 0)["data"]["preview"][0]["kind"], "point");
+    assert_eq!(
+        output(result, point, 0)["data"]["preview"][0]["kind"],
+        "point"
+    );
     assert_eq!(fs::read(&legacy).unwrap(), before);
     assert_eq!(fs::read(&tagged).unwrap(), original);
     assert_eq!(fs::read(&changed).unwrap(), changed_bytes);
@@ -144,7 +165,10 @@ fn migrate_inspect_edit_and_evaluate_xyz_preserves_legacy_cli_and_ids() {
     let timeout = cli("port-evaluate", &[&changed], &["--timeout-ms", "0"], 1);
     assert_eq!(timeout["error"]["code"], "evaluation_timeout");
     assert_eq!(timeout["error"]["port_evaluation"]["timed_out"], true);
-    assert_eq!(output(&timeout["error"]["port_evaluation"], point, 3)["status"], "not_evaluated");
+    assert_eq!(
+        output(&timeout["error"]["port_evaluation"], point, 3)["status"],
+        "not_evaluated"
+    );
     cli("port-evaluate", &[&changed], &["--timeout-ms", "-1"], 2);
 }
 
@@ -162,7 +186,10 @@ fn dispatch_reports_sparse_branches_and_independent_errors_without_mutating_sour
             list,
             &Tree {
                 branches: BTreeMap::from([
-                    (vec![2, 3], vec![Value::Number(10.), Value::Number(20.), Value::Number(30.)]),
+                    (
+                        vec![2, 3],
+                        vec![Value::Number(10.), Value::Number(20.), Value::Number(30.)],
+                    ),
                     (vec![5], vec![]),
                     (vec![9], vec![Value::Number(40.), Value::Number(50.)]),
                 ]),
@@ -177,10 +204,16 @@ fn dispatch_reports_sparse_branches_and_independent_errors_without_mutating_sour
             },
         )
         .unwrap();
-    graph.node_mut(divide).unwrap().params.insert("b".into(), 0.);
+    graph
+        .node_mut(divide)
+        .unwrap()
+        .params
+        .insert("b".into(), 0.);
     let mut doc = PortProject::from_legacy(Project::new("Dispatch", graph)).unwrap();
-    doc.connect(PortRef::primary(list), dispatch, "list").unwrap();
-    doc.connect(PortRef::primary(pattern), dispatch, "pattern").unwrap();
+    doc.connect(PortRef::primary(list), dispatch, "list")
+        .unwrap();
+    doc.connect(PortRef::primary(pattern), dispatch, "pattern")
+        .unwrap();
     let bytes = doc.encode().unwrap();
     fs::write(&tagged, &bytes).unwrap();
     let report = cli("port-evaluate", &[&tagged], &[], 1);
@@ -192,20 +225,30 @@ fn dispatch_reports_sparse_branches_and_independent_errors_without_mutating_sour
     assert_eq!(b["item_count"], 2);
     assert_eq!(a["empty_branches"], 1);
     assert_eq!(b["empty_branches"], 1);
-    assert_eq!(a["branch_preview"], json!([
-        {"path":[2,3],"item_count":2}, {"path":[5],"item_count":0}, {"path":[9],"item_count":1}
-    ]));
-    assert_eq!(b["branch_preview"], json!([
-        {"path":[2,3],"item_count":1}, {"path":[5],"item_count":0}, {"path":[9],"item_count":1}
-    ]));
+    assert_eq!(
+        a["branch_preview"],
+        json!([
+            {"path":[2,3],"item_count":2}, {"path":[5],"item_count":0}, {"path":[9],"item_count":1}
+        ])
+    );
+    assert_eq!(
+        b["branch_preview"],
+        json!([
+            {"path":[2,3],"item_count":1}, {"path":[5],"item_count":0}, {"path":[9],"item_count":1}
+        ])
+    );
     assert_eq!(a["preview"][0]["value"], 10.);
     assert_eq!(a["preview"][1]["value"], 30.);
     assert_eq!(a["preview"][2]["value"], 40.);
     assert_eq!(b["preview"][0]["value"], 20.);
     assert_eq!(b["preview"][1]["value"], 50.);
     assert_eq!(output(result, divide, 0)["status"], "error");
-    assert!(report["error"]["nodes"].as_array().unwrap().iter().any(|entry| {
-        entry["node_id"] == divide.to_string() && entry["port_id"] == 0
-    }));
+    assert!(
+        report["error"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["node_id"] == divide.to_string() && entry["port_id"] == 0 })
+    );
     assert_eq!(fs::read(&tagged).unwrap(), bytes);
 }

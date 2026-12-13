@@ -26,10 +26,10 @@ mod card_layout;
 use card_layout::CardLayout;
 #[path = "canvas_annotation_order.rs"]
 mod annotation_order;
-#[path = "canvas_smart_edit.rs"]
-mod smart_edit;
 #[path = "canvas_evaluation_status.rs"]
 mod evaluation_status;
+#[path = "canvas_smart_edit.rs"]
+mod smart_edit;
 use evaluation_status::{EvaluationActivity, NodeEvaluationStatus};
 #[path = "canvas_diagnostic_badge.rs"]
 mod diagnostic_badge;
@@ -517,7 +517,6 @@ fn clipped_card_painter(painter: &egui::Painter, bounds: Rect) -> Option<egui::P
         .then(|| painter.with_clip_rect(bounds))
 }
 
-
 /// Selection is in logical screen points. Only a card with a nonzero visible
 /// area can be hit; a zero-area drag is empty. Preserve inclusive card-edge
 /// contact and partial overlap in either drag direction.
@@ -977,7 +976,6 @@ impl GraphCanvas {
             self.wire_drag = true;
         }
     }
-
 
     /// Retire document-owned caches even if the canvas/minimap is hidden.
     /// Display preferences and the wire-menu epoch remain session-owned.

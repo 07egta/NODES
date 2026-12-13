@@ -22,11 +22,11 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+#[path = "nodes-cli/ports.rs"]
+mod ports;
 mod scan_report;
 #[path = "nodes_workflow/mod.rs"]
 mod workflow;
-#[path = "nodes-cli/ports.rs"]
-mod ports;
 
 const CLI_VERSION: u32 = 1;
 // The graph API independently enforces the same request limit.

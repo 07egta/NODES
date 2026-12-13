@@ -225,7 +225,11 @@ fn object_label(row: &ObjectRow, name: &str) -> String {
     format!(
         "{}: {} · {} · {}",
         row.id.0,
-        if name.is_empty() { "（名称なし）" } else { name },
+        if name.is_empty() {
+            "（名称なし）"
+        } else {
+            name
+        },
         row.kind.map_or("種類不明", DataType::label),
         if row.visible { "表示" } else { "非表示" },
     )
@@ -249,13 +253,16 @@ fn edit_object(
         .selected_text(&metadata.layer)
         .show_ui(ui, |ui| {
             let height = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical()
-                .max_height(280.0)
-                .show_rows(ui, height, paths.len(), |ui, range| {
+            egui::ScrollArea::vertical().max_height(280.0).show_rows(
+                ui,
+                height,
+                paths.len(),
+                |ui, range| {
                     for path in &paths[range] {
                         ui.selectable_value(&mut metadata.layer, path.clone(), path);
                     }
-                });
+                },
+            );
         });
     let _ = flags(ui, &mut local.visible, &mut local.locked);
     ui.checkbox(&mut local.use_layer_color, "レイヤー色を使用");
@@ -265,8 +272,16 @@ fn edit_object(
     if let Some(effective) = project.cad_scene.cad_effective_presentation(id) {
         ui.label(format!(
             "実効: {} / {}",
-            if effective.visible { "表示" } else { "非表示" },
-            if effective.locked { "ロック" } else { "解除" }
+            if effective.visible {
+                "表示"
+            } else {
+                "非表示"
+            },
+            if effective.locked {
+                "ロック"
+            } else {
+                "解除"
+            }
         ));
     }
     if metadata != before.0 || local != before.1 {
