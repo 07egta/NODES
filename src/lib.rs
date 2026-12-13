@@ -134,6 +134,7 @@ mod weave;
 
 pub mod curve_geometry;
 pub mod curve_nodes;
+mod curve_offset2d;
 pub mod math_nodes;
 mod set_ops;
 pub mod surface_curvature;

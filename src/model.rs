@@ -1122,6 +1122,8 @@ pub enum NodeKind {
     MirrorInPlane,
     ShearInFrame,
     BoxMapOriented,
+    // 2D offset of planar curves with arcs, multiple offsets; appended.
+    CurveOffset2d,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2049,6 +2051,7 @@ impl NodeKind {
             Self::MirrorInPlane,
             Self::ShearInFrame,
             Self::BoxMapOriented,
+            Self::CurveOffset2d,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

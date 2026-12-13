@@ -35,7 +35,8 @@ pub fn is_curve_kind(k: NodeKind) -> bool {
     use NodeKind::*;
     matches!(
         k,
-        CurveLine
+        CurveOffset2d
+            | CurveLine
             | CurveLineSdl
             | CurvePolyline
             | CurveCircleCnr
@@ -96,6 +97,17 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         return primitive_generation::spec(k);
     }
     match k {
+        CurveOffset2d => spec!(
+            "2Dオフセット",
+            "offset 2d planar polyline arc 平面 折れ線 円弧 距離 複数 自己交差",
+            "XY平面内の曲線を距離だけオフセットします。正の距離は進行方向の左側（閉じた反時計回りでは内側）、負の距離は外側です。角は丸く結び、円弧は円弧として残します。自己交差は除去します。枚数 n なら距離×1 から距離×n までを順に出力します。結果が消えた場合は出力が空になります。",
+            Curve,
+            [
+                C,
+                n("distance", "距離（左が正）", 2., -10000., 10000., 0.1),
+                i("count", "枚数", 1., 1., 64.)
+            ]
+        ),
         CurveLine => spec!(
             "直線",
             "line start end",
@@ -966,6 +978,10 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
     cancelled(cancel)?;
     if primitive_generation::is_kind(k) {
         return primitive_generation::run(k, a, cancel);
+    }
+    if k == CurveOffset2d {
+        let c = curve(a, 0)?;
+        return crate::curve_offset2d::offset_planar(c, num(a, 1)?, num(a, 2)?, cancel);
     }
     let one = match k {
         CurveLine => polyline(vec![arg(a, 0)?, arg(a, 1)?], false)?,
