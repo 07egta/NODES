@@ -2194,3 +2194,9 @@
 - 同じロック済みライブラリ上で実際のLinux Appを150%・200%の双方で起動。精密曲面パレット・計測・3D操作ガイドのクリックと、200%で「操作」が折り返さないことを確認。対象回帰80件成功・0失敗、実画面リプレイは2倍率とも成功。実行ファイル SHA-256 `d6fff84ae4f98d60faf289138c160a0ff15800178ab373ebb23bcce434c9fb4e`。Windows実機・正式配布・mainへの統合は未確認。
 - [main Check 49117398675](https://github.com/07egta/NODES/actions/runs/49117398675) は Linuxの `clippy::needless_bool` で停止しWindowsはスキップ。判定を変えない1ファイル修正を [Draft #2232](https://github.com/07egta/NODES/pull/2232)、head `3eafcdae76d76786e9f922b3b4102b78b694bee6` に隔離。Linux CLI単体6件と従来版とのファイル種別比較5ケースが一致。[修正PRのCheck](https://github.com/07egta/NODES/actions/runs/49119284001) が実行中。次に正確な候補SHA・Linux/Windows・通常レビューを確認する。未検証のまま統合しない。
 
+## 2026-12-13 23:18 JST — 形状に使える画面を広げ、日本語入力の誤操作を修正
+
+- [デザイン作業ブランチ](https://github.com/07egta/NODES/tree/design/nodes-ui-20261213) を `265baf9979206abd6818533c916853dc9623197e`（tree `4cfda3f49eeb7577e5cabd453594681ae28e956a`）へ非強制更新。3D表示切替と各モードを1行にまとめ、キーボード選択・旧コマンドは維持。Linuxの同一 800×540論理pt・200%表示でプレビュー高 140→171描画px（約22%増）。コマンド一覧ではキーボード行を色に加えて縦線で表示。
+- 最近の同名作品は短縮しても所属・保存先・合成文字を識別でき、IME確定キーで誤って開かない。複数出力の確認画面は全角ノード番号に対応し、IME取り消しで別のワイヤや結果に切り替わらない。既存ロック済み `unicode-segmentation 1.13.3` の直接参照のみ追加、新規パッケージや保存形式変更なし。
+- 正確なLinux実機相当のEGL App（実行ファイル SHA-256 `b1af084a9529dc414cf645c1f15ec029efe3686569a7a4fa45568ad2c58a3b07`）で関連140件合格、失敗なし・手動ベンチ等3件除外。150%/200%で実際に計測・操作ガイドを開き、同名4作品から指定ファイルを再読込して既存ファイルが不変であることを確認。Windows実機やネイティブIME、mainへの統合は未確認。
+- 先行 [#2231](https://github.com/07egta/NODES/pull/2231) と Draft #2232 が同一ベース・同一差分・同一合成tree `12827e8c` のため後者のみ閉鎖。前者の [Check 49119159693](https://github.com/07egta/NODES/actions/runs/49119159693) はLinuxのClippy通過、全ターゲットテスト実行中。Windowsおよび通常レビュー待ち。mainに直接変更していない。
