@@ -2031,7 +2031,6 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
-
             Self::SurfaceDomain,
             Self::SurfaceDomainV,
             Self::ScrewHoleDiameter,

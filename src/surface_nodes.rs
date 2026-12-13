@@ -52,7 +52,6 @@ pub const KINDS: &[K] = &[
     K::SurfaceReparameterize,
     K::SurfaceDomain,
     K::SurfaceDomainV,
-
     K::SurfaceFrameAt,
     K::SurfaceClosestDistance,
     K::SurfaceDomainBounds,
