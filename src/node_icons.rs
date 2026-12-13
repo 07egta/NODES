@@ -3147,6 +3147,50 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.5, 0.66]),
         ],
     ),
+    // Concentric profiles in section. Offset moves along the normal;
+    // thickness joins the profiles at both ends to enclose material.
+    (
+        NodeKind::ExactOffsetSurface,
+        &[
+            Part::Line(&[
+                [0.06, 0.06],
+                [0.09, 0.288],
+                [0.178, 0.5],
+                [0.318, 0.682],
+                [0.5, 0.822],
+                [0.712, 0.91],
+                [0.94, 0.94],
+            ]),
+            Part::Line(&[
+                [0.74, 0.06],
+                [0.755, 0.137],
+                [0.799, 0.201],
+                [0.863, 0.245],
+                [0.94, 0.26],
+            ]),
+            Part::Line(&[[0.414, 0.375], [0.625, 0.375], [0.625, 0.586]]),
+        ],
+    ),
+    (
+        NodeKind::ExactThicken,
+        &[Part::Line(&[
+            [0.06, 0.06],
+            [0.09, 0.288],
+            [0.178, 0.5],
+            [0.318, 0.682],
+            [0.5, 0.822],
+            [0.712, 0.91],
+            [0.94, 0.94],
+            [0.94, 0.58],
+            [0.805, 0.562],
+            [0.68, 0.51],
+            [0.572, 0.428],
+            [0.49, 0.32],
+            [0.438, 0.195],
+            [0.42, 0.06],
+            [0.06, 0.06],
+        ])],
+    ),
     // Section views: lift the cap away to leave an opening, or join
     // the two sides with a continuous edge and a pair of repair marks.
     (
@@ -3966,6 +4010,27 @@ mod tests {
     }
 
     #[test]
+    fn offset_profiles_stay_open_and_thickness_closes_the_band() {
+        for (kind, closed) in [
+            (NodeKind::ExactOffsetSurface, false),
+            (NodeKind::ExactThicken, true),
+        ] {
+            let (_, glyph) = KIND_GLYPHS.iter().find(|(k, _)| *k == kind).unwrap();
+            let outlines = glyph
+                .iter()
+                .filter_map(|part| match part {
+                    Part::Line(points) if points.len() >= 4 => Some(points),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(outlines.len(), if closed { 1 } else { 2 });
+            for points in outlines {
+                assert_eq!(points.first() == points.last(), closed, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
     fn small_curve_seam_and_boolean_icons_have_distinct_monochrome_shapes() {
         let kinds = [
             NodeKind::CurveNurbs,
@@ -3998,6 +4063,10 @@ mod tests {
             NodeKind::SphereSurface,
             NodeKind::ExactTrimPlane,
             NodeKind::ExactTrimByPlane,
+            NodeKind::ExactOffsetSurface,
+            NodeKind::ExactThicken,
+            NodeKind::MeshOffset,
+            NodeKind::MeshThicken,
             NodeKind::ExactRemoveFace,
             NodeKind::ExactDeleteFace,
             NodeKind::ExactTrimByFace,

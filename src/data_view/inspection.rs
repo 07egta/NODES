@@ -15,7 +15,7 @@ const KINDS: [DataType; 10] = [
     DataType::Plane,
 ];
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Summary {
     pub(super) branches: usize,
     pub(super) items: usize,

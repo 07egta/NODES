@@ -14,8 +14,9 @@ use std::{
 mod brep_inspector_ui;
 mod inspection;
 
-/// At most this many value rows are listed; the rest are summarised as 「…ほか N 件」.
-pub const MAX_ROWS: usize = 500;
+/// Limit used only by the compact test fixture, not the paginated viewer.
+#[cfg(test)]
+const MAX_ROWS: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataShape {
@@ -30,8 +31,10 @@ pub enum DataShape {
 }
 
 pub fn shape_of(tree: &Tree) -> DataShape {
-    let items = tree.item_count();
-    let branches = tree.branches.len();
+    shape_from_counts(tree.branches.len(), tree.item_count())
+}
+
+fn shape_from_counts(branches: usize, items: usize) -> DataShape {
     if branches > 1 {
         DataShape::Tree { branches, items }
     } else if items == 0 {
@@ -422,13 +425,64 @@ fn page_control(ui: &mut egui::Ui, id: egui::Id, count: usize, size: usize) -> (
 /// Scrollable, paginated view of a node's output tree. No values are truncated
 /// permanently: branch and item pages can reach every entry, including empty paths.
 pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
-    let shape = shape_of(tree);
+    show_tree_impl(ui, tree, salt, max_height, None);
+}
+
+/// The serial belongs to the app's immutable adopted evaluation. Cache only
+/// the count summary, not a Tree, Value, geometry payload or raw pointer.
+pub fn show_tree_snapshot(
+    ui: &mut egui::Ui,
+    tree: &Tree,
+    salt: &str,
+    max_height: f32,
+    serial: u64,
+    node: nodes::model::NodeId,
+) {
+    show_tree_impl(ui, tree, salt, max_height, Some((serial, node)));
+}
+
+#[cfg(test)]
+thread_local! {
+    static SUMMARY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn tree_summary(
+    ui: &egui::Ui,
+    tree: &Tree,
+    salt: &str,
+    snapshot: Option<(u64, nodes::model::NodeId)>,
+) -> inspection::Summary {
+    let id = ui.make_persistent_id((salt, "tree_summary"));
+    if let Some(key) = snapshot
+        && let Some((cached_key, summary)) =
+            ui.data(|d| d.get_temp::<((u64, nodes::model::NodeId), inspection::Summary)>(id))
+        && cached_key == key
+    {
+        return summary;
+    }
+    #[cfg(test)]
+    SUMMARY_SCANS.with(|count| count.set(count.get() + 1));
+    let summary = inspection::Summary::from_tree(tree);
+    if let Some(key) = snapshot {
+        ui.data_mut(|d| d.insert_temp(id, (key, summary)));
+    }
+    summary
+}
+
+fn show_tree_impl(
+    ui: &mut egui::Ui,
+    tree: &Tree,
+    salt: &str,
+    max_height: f32,
+    snapshot: Option<(u64, nodes::model::NodeId)>,
+) {
+    let summary = tree_summary(ui, tree, salt, snapshot);
+    let shape = shape_from_counts(summary.branches, summary.items);
     ui.label(
         RichText::new(format!("形: {}", shape.describe()))
             .size(12.)
             .color(theme::teal()),
     );
-    let summary = inspection::Summary::from_tree(tree);
     ui.label(theme::small(format!(
         "{} 枝 · {} 要素",
         summary.branches, summary.items
@@ -1373,5 +1427,46 @@ mod tests {
         for (text, value) in components.into_iter().zip(coordinates) {
             assert_eq!(text.parse::<f64>().unwrap().to_bits(), value.to_bits());
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_summary_tests {
+    use super::*;
+
+    #[test]
+    fn counts_scan_once_per_revision_and_node_but_never_stay_stale() {
+        let ctx = egui::Context::default();
+        SUMMARY_SCANS.with(|count| count.set(0));
+        let large = Tree {
+            branches: (0..100)
+                .map(|path| (vec![path], vec![Value::Number(1.); 1000]))
+                .collect(),
+        };
+        let ordinary = Tree {
+            branches: [(vec![0], vec![Value::Number(2.), Value::Point([0., 0., 0.])])].into(),
+        };
+        let frame = |tree: &Tree, snapshot| {
+            let mut result = None;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    result = Some(tree_summary(ui, tree, "same", snapshot));
+                });
+            });
+            result.unwrap()
+        };
+        for _ in 0..16 {
+            let result = frame(&large, Some((4, 8)));
+            assert_eq!(
+                (result.branches, result.items, result.counts[0]),
+                (100, 100_000, 100_000)
+            );
+        }
+        SUMMARY_SCANS.with(|count| assert_eq!(count.get(), 1));
+        assert_eq!(frame(&ordinary, Some((4, 9))).counts[..2], [1, 1]);
+        assert_eq!(frame(&ordinary, Some((5, 9))).items, 2);
+        assert_eq!(frame(&large, None).items, 100_000);
+        assert_eq!(frame(&ordinary, None).items, 2);
+        SUMMARY_SCANS.with(|count| assert_eq!(count.get(), 5));
     }
 }

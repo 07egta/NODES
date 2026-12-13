@@ -491,8 +491,10 @@ pub struct NodesApp {
     /// Offline node dictionary (F1 / ?).
     help_window: HelpWindow,
     about_open: bool,
-    /// 値を見る window for the selected node.
+    /// 値を見る window, with an explicit choice for multi-selection.
     values_open: bool,
+    values_node: Option<NodeId>,
+    values_document: u64,
     /// File import node waiting for the picker.
     import_target: Option<NodeId>,
     /// Node whose output wire was dropped on empty canvas; the search connects to it.
@@ -712,6 +714,8 @@ impl NodesApp {
             help_window: HelpWindow::default(),
             about_open: false,
             values_open: false,
+            values_node: None,
+            values_document: 0,
             import_target: None,
             wire_source: None,
             recent,
@@ -1105,6 +1109,8 @@ impl NodesApp {
             self.close_unaccepted_3dm_picker();
             self.close_unaccepted_import_picker();
             self.project = project;
+            self.values_node = None;
+            self.values_document = self.values_document.wrapping_add(1);
             self.layers = layers::Layers::default();
             self.timeline = Timeline::default();
             self.timeline_open = false;
@@ -4093,7 +4099,16 @@ impl NodesApp {
                         if nodes::gh_display::is_color_output(node.kind) {
                             show_display_colors(ui, tree);
                         }
-                        data_view::show_tree(ui, tree, "inspector", 240.);
+                        ui.push_id(("inspector_value_node", self.values_document, id), |ui| {
+                            data_view::show_tree_snapshot(
+                                ui,
+                                tree,
+                                "inspector",
+                                240.,
+                                self.evaluation_serial,
+                                id,
+                            );
+                        });
                     }
                     Some(Err(e)) => {
                         ui.colored_label(theme::error(), e);
@@ -5494,6 +5509,8 @@ impl NodesApp {
                     self.close_unaccepted_3dm_picker();
                     self.close_unaccepted_import_picker();
                     self.project = recovery;
+                    self.values_node = None;
+                    self.values_document = self.values_document.wrapping_add(1);
                     self.layers = layers::Layers::default();
                     self.timeline = Timeline::default();
                     self.timeline_open = false;
@@ -5558,29 +5575,78 @@ impl NodesApp {
             return;
         }
         let mut open = true;
-        let id = self.canvas.selected.iter().next_back().copied();
-        let title = id
-            .and_then(|id| self.project.graph.node(id))
-            .map(|n| format!("値を見る · {}", n.name))
-            .unwrap_or_else(|| "値を見る".into());
+        let selected: Vec<_> = self
+            .project
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| self.canvas.selected.contains(&node.id))
+            .collect();
+        if let [node] = selected.as_slice() {
+            self.values_node = Some(node.id);
+        } else if self
+            .values_node
+            .is_some_and(|id| !selected.iter().any(|node| node.id == id))
+        {
+            self.values_node = None;
+        }
+        let name = |node: &nodes::model::Node| {
+            format!("{} · #{}", ui_polish::one_line(&node.name, 24), node.id)
+        };
         egui::Window::new("値を見る")
             .id(egui::Id::new("values_window"))
             .open(&mut open)
             .resizable(true)
             .default_size([420., 460.])
             .show(ctx, |ui| {
-                ui.label(RichText::new(title).strong());
-                let Some(id) = id else {
-                    ui.label(theme::small(
-                        "キャンバスでノードを選ぶと、その出力が表示されます。",
-                    ));
+                if selected.len() > 1 {
+                    let choice = selected
+                        .iter()
+                        .find(|node| Some(node.id) == self.values_node)
+                        .map_or_else(|| "ノードを選ぶ".to_owned(), |node| name(node));
+                    ui.label(theme::small(format!("選択中の {} ノード", selected.len())));
+                    egui::ComboBox::from_id_salt(("values_target", self.values_document))
+                        .selected_text(choice)
+                        .show_ui(ui, |ui| {
+                            let height = ui.spacing().interact_size.y.max(22.);
+                            egui::ScrollArea::vertical().max_height(210.).show_rows(
+                                ui,
+                                height,
+                                selected.len(),
+                                |ui, rows| {
+                                    for index in rows {
+                                        let node = selected[index];
+                                        ui.push_id(node.id, |ui| {
+                                            ui.selectable_value(
+                                                &mut self.values_node,
+                                                Some(node.id),
+                                                name(node),
+                                            );
+                                        });
+                                    }
+                                },
+                            );
+                        });
+                }
+                let Some(id) = self.values_node else {
+                    ui.label(theme::small(if selected.is_empty() {
+                        "キャンバスでノードを選ぶと、その出力が表示されます。"
+                    } else {
+                        "表示するノードを選んでください。"
+                    }));
                     return;
                 };
-                show_values_window_result(
-                    ui,
-                    stale,
-                    self.evaluation.as_ref().and_then(|e| e.outputs.get(&id)),
-                );
+                if selected.len() == 1 {
+                    ui.label(RichText::new(name(selected[0])).strong());
+                }
+                ui.push_id(("window_value_node", self.values_document, id), |ui| {
+                    show_values_window_result(
+                        ui,
+                        stale,
+                        self.evaluation.as_ref().and_then(|e| e.outputs.get(&id)),
+                        Some((self.evaluation_serial, id)),
+                    );
+                });
             });
         self.values_open = open;
     }
@@ -6280,6 +6346,7 @@ fn show_values_window_result(
     ui: &mut egui::Ui,
     stale: bool,
     result: Option<&Result<Tree, String>>,
+    snapshot: Option<(u64, NodeId)>,
 ) {
     if stale {
         ui.label(theme::small("更新を待っています…"));
@@ -6288,7 +6355,11 @@ fn show_values_window_result(
     match result {
         Some(Ok(tree)) => {
             let h = (ui.available_height() - 30.).max(160.);
-            data_view::show_tree(ui, tree, "window", h);
+            if let Some((serial, node)) = snapshot {
+                data_view::show_tree_snapshot(ui, tree, "window", h, serial, node);
+            } else {
+                data_view::show_tree(ui, tree, "window", h);
+            }
         }
         Some(Err(e)) => {
             ui.colored_label(theme::error(), e);
@@ -6297,10 +6368,9 @@ fn show_values_window_result(
             ui.label(theme::small("未計算"));
         }
     }
-    ui.label(theme::small(format!(
-        "数値は省略表示です。詳しい値はホバー・右クリックで確認できます。最大 {} 行。",
-        data_view::MAX_ROWS
-    )));
+    ui.label(theme::small(
+        "値が多い場合はページで全件を確認できます。詳しい数値はホバー・右クリック。",
+    ));
 }
 
 #[cfg(test)]
@@ -6330,7 +6400,7 @@ mod values_window_tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    show_values_window_result(ui, stale, Some(result));
+                    show_values_window_result(ui, stale, Some(result), None);
                 });
             },
         )

@@ -94,7 +94,7 @@ pub struct GraphCanvas {
     probe_source: Option<NodeId>,
     /// The one wire menu being shown, independent of current pointer hover.
     wire_menu: Option<Id>,
-    /// A replacement project may reuse node IDs and port names.
+    /// Restoration may reuse node IDs, port names and annotation indices.
     wire_menu_epoch: u64,
     keyboard_output_popup: Option<(NodeId, u64, Id)>,
     keyboard_zoom_start_focus_free: bool,
@@ -3400,7 +3400,11 @@ impl GraphCanvas {
             }
             painter.galley(nr.min + egui::vec2(10., 10.) * p.zoom, galley, color);
             let r = ui
-                .interact(nr, Id::new(("note", ni)), Sense::click_and_drag())
+                .interact(
+                    nr,
+                    Id::new(("note", self.wire_menu_epoch, ni)),
+                    Sense::click_and_drag(),
+                )
                 .on_hover_text("ドラッグで移動 · ダブルクリックで編集 · 右クリックで削除");
             if r.double_clicked() {
                 self.editing_note = Some(ni);
@@ -3414,6 +3418,11 @@ impl GraphCanvas {
                 }
             }
             r.context_menu(|ui| {
+                // egui dismisses the popup after this callback. A simultaneous
+                // release must not edit or delete the note on Escape.
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    return;
+                }
                 if ui.button("編集").clicked() {
                     self.editing_note = Some(ni);
                     self.note_focus = true;
@@ -5371,6 +5380,61 @@ mod premium_tests {
             pressed: true,
             repeat: false,
             modifiers,
+        }
+    }
+
+    #[test]
+    fn note_delete_menu_does_not_follow_a_reused_index_after_undo() {
+        fn delete_label(shape: &Shape) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == "メモを削除" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                Shape::Vec(parts) => parts.iter().find_map(delete_label),
+                _ => None,
+            }
+        }
+        for (undo, escape) in [(true, false), (false, true), (false, false)] {
+            let mut f = NoteFixture::new();
+            theme::configure(&f.ctx, theme::Mode::Melt);
+            annotations::add_note(&mut f.project.graph, "別のメモ", [100., 100.]).unwrap();
+            let mut history = nodes::persistence::History::default();
+            history.checkpoint(&f.project);
+            f.project.graph.notes.remove(0);
+            f.frame(vec![]);
+            let pos = f.point();
+            wire_click(
+                |events| wire_frame(&f.ctx, &mut f.canvas, &mut f.project, false, events),
+                pos,
+                egui::PointerButton::Secondary,
+                false,
+            );
+            let menu = wire_frame(&f.ctx, &mut f.canvas, &mut f.project, false, vec![]);
+            let delete = menu
+                .shapes
+                .iter()
+                .find_map(|s| delete_label(&s.shape))
+                .unwrap();
+            assert!(!f.ctx.wants_keyboard_input());
+            f.frame(vec![egui::Event::PointerMoved(delete)]);
+            f.button(delete, true);
+            if undo {
+                // App dispatches Undo before drawing the canvas on release.
+                assert!(history.undo(&mut f.project));
+                f.canvas.restore_graph(&f.project.graph);
+            }
+            let before = f.project.graph.notes.clone();
+            let mut events = vec![primary_event(delete, false)];
+            if escape {
+                events.push(note_key(egui::Key::Escape, egui::Modifiers::NONE));
+            }
+            f.frame(events);
+            if undo || escape {
+                assert_eq!(f.project.graph.notes, before);
+            } else {
+                assert!(f.project.graph.notes.is_empty());
+            }
+            assert!(!egui::Popup::is_any_open(&f.ctx));
         }
     }
 

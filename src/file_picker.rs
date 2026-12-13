@@ -738,7 +738,7 @@ impl FilePicker {
         }
         if go_to_location {
             self.move_to_location();
-            if self.task == FileTask::Open {
+            if self.task.picks_existing() {
                 // Enter in the location edit navigates, never opens. Focus the name
                 // before the next input frame, or keep a failed path ready to edit.
                 let next = if self.error.is_none() {
@@ -762,10 +762,8 @@ impl FilePicker {
         if submit || activate_file {
             // The location edit can contain a newly committed IME string
             // while the listing still belongs to the previous directory.
-            if matches!(self.task, FileTask::Save | FileTask::Open)
-                && self.location != self.directory.to_string_lossy()
-            {
-                let message = if self.task == FileTask::Open {
+            if self.location != self.directory.to_string_lossy() {
+                let message = if self.task.picks_existing() {
                     "場所が未確定です。Enter または「移動」で確定してください。"
                 } else {
                     "保存先は未確定です。Enter または「移動」で確定してください。"
@@ -2062,6 +2060,37 @@ mod directory_listing_tests {
             |ctx| event = event.take().or_else(|| picker.show(ctx)),
         );
         event
+    }
+
+    #[test]
+    fn cad_folder_pending_edit_never_imports_or_prompts_in_the_previous_folder() {
+        let dir = temp_directory("cad-pending");
+        let new = dir.0.join("提出先");
+        fs::create_dir(&new).unwrap();
+        for (task, name) in [
+            (FileTask::ImportMesh, "展示.3mf"),
+            (FileTask::Import3dmBrep, "曲面.3dm"),
+            (FileTask::ExportThreeMf, "展示.3mf"),
+            (FileTask::Export3dm, "曲面.3dm"),
+        ] {
+            let old = dir.0.join(name);
+            fs::write(&old, b"original").unwrap();
+            let ctx = egui::Context::default();
+            let mut picker = FilePicker::new(task, dir.0.clone(), name.into());
+            let frame = |picker: &mut FilePicker, events| {
+                keyboard_picker_frame(&ctx, picker, egui::Modifiers::NONE, events)
+            };
+            frame(&mut picker, vec![]);
+            frame(&mut picker, vec![]);
+            let filename = ctx.memory(|m| m.focused()).unwrap();
+            picker.location = new.to_string_lossy().into_owned();
+            let enter = picker_key_event(egui::Key::Enter, egui::Modifiers::NONE);
+            assert!(frame(&mut picker, vec![enter]).is_none());
+            assert!(picker.overwrite.is_none());
+            assert!(picker.error.as_deref().unwrap().contains("未確定"));
+            assert_ne!(ctx.memory(|m| m.focused()).unwrap(), filename);
+            assert_eq!(fs::read(old).unwrap(), b"original");
+        }
     }
 
     #[test]
