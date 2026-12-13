@@ -127,6 +127,7 @@ pub mod robust_geometry;
 pub mod scan_recognition;
 pub mod scientific;
 pub mod script;
+pub mod site_analysis;
 pub mod shape_history;
 pub mod sketch_nodes;
 pub mod sort_list;

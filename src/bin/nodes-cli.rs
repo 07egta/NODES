@@ -51,6 +51,7 @@ Usage:
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli recognize-scan INPUT.xyz TOLERANCE
+  nodes-cli site-analysis REQUEST.json OUTPUT.obj|OUTPUT.stl
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
   nodes-cli migration-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
@@ -61,7 +62,8 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-capability-apply, cad or convert-ghx to limit cooperative graph evaluation (not file I/O).
+capability-apply, cad, convert-ghx or site-analysis to limit cooperative graph evaluation
+(not file I/O).
 recognize-scan also accepts --timeout-ms to limit cooperative scan processing.
 Commands return one JSON document on stdout, including operational errors.
 version reports the compiled Cargo app version, not the CLI/API protocol version.
@@ -540,7 +542,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" | "capabilities" | "version" | "--version" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" | "vector-add" | "recognize-scan" => 2,
+        | "unpack-part" | "vector-add" | "recognize-scan" | "site-analysis" => 2,
         "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
@@ -556,6 +558,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             | "capability-apply"
             | "cad"
             | "recognize-scan"
+            | "site-analysis"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -771,6 +774,16 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             Ok(json!({"package": package.info()}))
         }
         "recognize-scan" => scan_report::run(Path::new(&arguments[0]), &arguments[1], budget),
+        "site-analysis" => {
+            let input = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[1]);
+            protect_request(input, destination)?;
+            let bytes = read_request_bytes(input)?;
+            let start = Instant::now();
+            let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
+            nodes::site_analysis::export_request(&bytes, destination, &expired)
+                .map_err(|message| problem("site_analysis_failed", message))
+        }
         "vector-add" => vector_add(Path::new(&arguments[0]), &arguments[1]),
         "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1]), budget),
         _ => unreachable!(),
