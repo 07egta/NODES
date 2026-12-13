@@ -600,21 +600,45 @@ fn orient3_filter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<
         .strict_sign()
 }
 
-/// Certified sign of det(b-a, c-a, d-a) for finite binary64 points.
-/// Positive means d lies on the oriented positive side of triangle abc.
-/// Zero is exact coplanarity of represented coordinates, not a distance
-/// tolerance. No intersection coordinates are constructed.
-pub fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<CertifiedSign> {
-    let points = [a, b, c, d];
-    if points.iter().flatten().any(|x| !x.is_finite()) {
+/// Shewchuk's semi-static stage for det(b-a, c-a, d-a): the plain binary64
+/// determinant decides when it exceeds a forward error bound on its permanent.
+///
+/// Shewchuk (1997) bounds the rounding error of this evaluation order by
+/// `(7 + 56 eps) eps * permanent` with `eps = 2^-53`; `8 eps` is used here.
+/// That bound assumes no underflow or overflow, so the stage only runs when
+/// every nonzero coordinate difference lies in `[2^-300, 2^300]`: then each
+/// product of two differences is a normal number, a rounded difference of two
+/// such products is zero or at least `2^-652`, every product of three is
+/// normal and finite, and sums that land below the normal range are exact.
+fn orient3_static_filter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ordering> {
+    const LO: f64 = 4.909_093_465_297_727e-91; // 2^-300
+    const HI: f64 = 2.037_035_976_334_486e90; // 2^300
+    const ERRBOUND: f64 = 8. * f64::EPSILON / 2.; // 8 * 2^-53
+    let diff = |p: [f64; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let (u, v, w) = (diff(b), diff(c), diff(d));
+    let in_range = |x: f64| x == 0. || (LO..=HI).contains(&x.abs());
+    if !u.iter().chain(&v).chain(&w).all(|&x| in_range(x)) {
         return None;
     }
-    if let Some(sign) = orient3_filter(a, b, c, d) {
-        return Some(CertifiedSign {
-            sign,
-            method: SignMethod::IntervalFilter,
-        });
+    let (v1w2, v2w1) = (v[1] * w[2], v[2] * w[1]);
+    let (v2w0, v0w2) = (v[2] * w[0], v[0] * w[2]);
+    let (v0w1, v1w0) = (v[0] * w[1], v[1] * w[0]);
+    let det = u[0] * (v1w2 - v2w1) + u[1] * (v2w0 - v0w2) + u[2] * (v0w1 - v1w0);
+    let permanent = u[0].abs() * (v1w2.abs() + v2w1.abs())
+        + u[1].abs() * (v2w0.abs() + v0w2.abs())
+        + u[2].abs() * (v0w1.abs() + v1w0.abs());
+    let bound = ERRBOUND * permanent;
+    if det > bound {
+        Some(Ordering::Greater)
+    } else if -det > bound {
+        Some(Ordering::Less)
+    } else {
+        None
     }
+}
+
+/// Exact sign of det(b-a, c-a, d-a) by integer accumulation.
+fn orient3d_exact(points: [[f64; 3]; 4]) -> Ordering {
     // det(b,c,d) - det(a,c,d) + det(a,b,d) - det(a,b,c).
     // Use the existing exact four-factor accumulator with a factor 1.
     // Its 132 limbs already accommodate all finite binary64 factors and
@@ -634,8 +658,30 @@ pub fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ce
             add_product4(&mut pos, &mut neg, [p[0], r[1], q[2], 1.], !minus);
         }
     }
+    pos.iter().rev().cmp(neg.iter().rev())
+}
+
+/// Certified sign of det(b-a, c-a, d-a) for finite binary64 points.
+/// Positive means d lies on the oriented positive side of triangle abc.
+/// Zero is exact coplanarity of represented coordinates, not a distance
+/// tolerance. No intersection coordinates are constructed.
+///
+/// Adaptive in Shewchuk's sense: a binary64 error-bound stage, then an
+/// interval stage, then exact integer arithmetic, each only when the previous
+/// one cannot certify the sign.
+pub fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<CertifiedSign> {
+    let points = [a, b, c, d];
+    if points.iter().flatten().any(|x| !x.is_finite()) {
+        return None;
+    }
+    if let Some(sign) = orient3_static_filter(a, b, c, d).or_else(|| orient3_filter(a, b, c, d)) {
+        return Some(CertifiedSign {
+            sign,
+            method: SignMethod::IntervalFilter,
+        });
+    }
     Some(CertifiedSign {
-        sign: pos.iter().rev().cmp(neg.iter().rev()),
+        sign: orient3d_exact(points),
         method: SignMethod::ExactInteger,
     })
 }
@@ -887,6 +933,52 @@ mod tests {
             assert_eq!(actual.sign, expected);
             assert_eq!(actual.method, SignMethod::ExactInteger);
         }
+    }
+
+    /// The binary64 error-bound stage never decides a sign the exact path
+    /// disagrees with, on points within a few ulps of one plane at 1e-6, 1
+    /// and 1e6, translated far from the origin.
+    #[test]
+    fn orient3d_static_stage_agrees_with_exact_on_nearly_coplanar_points() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut decided, mut left) = (0, 0);
+        for scale in [1e-6, 1., 1e6] {
+            for _ in 0..4000 {
+                let mut unit = || (next() >> 11) as f64 / (1_u64 << 53) as f64 - 0.5;
+                let origin = [unit() * 1e3, unit() * 1e3, unit() * 1e3].map(|x| x * scale);
+                let (e1, e2) = ([unit(), unit(), unit()], [unit(), unit(), unit()]);
+                let on_plane = |s: f64, t: f64| -> [f64; 3] {
+                    std::array::from_fn(|i| origin[i] + (s * e1[i] + t * e2[i]) * scale)
+                };
+                let [a, b, c] = [(0., 0.), (1., 0.2), (0.3, 1.)].map(|(s, t)| on_plane(s, t));
+                let mut d = on_plane(unit(), unit());
+                let i = (next() % 3) as usize;
+                for _ in 0..(next() % 4) {
+                    d[i] = if next() % 2 == 0 {
+                        d[i].next_up()
+                    } else {
+                        d[i].next_down()
+                    };
+                }
+                let exact = orient3d_exact([a, b, c, d]);
+                match orient3_static_filter(a, b, c, d) {
+                    Some(sign) => {
+                        decided += 1;
+                        assert_eq!(sign, exact, "{a:?} {b:?} {c:?} {d:?}");
+                    }
+                    None => left += 1,
+                }
+                assert_eq!(orient3d(a, b, c, d).unwrap().sign, exact);
+            }
+        }
+        // Both stages are exercised: these inputs are meant to be hard.
+        assert!(decided > 0 && left > 0, "decided {decided}, left {left}");
     }
 
     #[test]
