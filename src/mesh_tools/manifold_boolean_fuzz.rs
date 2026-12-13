@@ -352,7 +352,7 @@ fn randomized_closed_mesh_booleans_are_closed_oriented_and_volume_exact() {
     for seed in 0..std::env::var("N")
         .ok()
         .and_then(|n| n.parse().ok())
-        .unwrap_or(400)
+        .unwrap_or(2000)
     {
         match check_seed(seed) {
             Ok(residual) => worst = worst.max(residual),
