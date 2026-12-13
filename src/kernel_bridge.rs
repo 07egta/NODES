@@ -2404,6 +2404,130 @@ fn intersection_jet(piece: &Piece, t: f64, origin: P3) -> Option<(P3, P3)> {
     p.iter().chain(&d).all(|x| x.is_finite()).then_some((p, d))
 }
 
+/// Rational Bézier point with its first and second derivatives, in the same
+/// translated local frame as [`intersection_jet`].
+fn intersection_jet2(piece: &Piece, t: f64, origin: P3) -> Option<[P3; 3]> {
+    const CAP: usize = solidcraft_geom::bspline::MAX_SPLINE_DEGREE + 1;
+    let n = piece.h.len();
+    if !(2..=CAP).contains(&n) || !(0.0..=1.0).contains(&t) {
+        return None;
+    }
+    let mut c = [[0.; 4]; CAP];
+    for (dst, h) in c.iter_mut().zip(&piece.h) {
+        if !h.iter().all(|x| x.is_finite()) || h[3] <= 0. {
+            return None;
+        }
+        for (k, value) in dst[..3].iter_mut().enumerate() {
+            *value = (-origin[k]).mul_add(h[3], h[k]);
+        }
+        dst[3] = h[3];
+    }
+    let casteljau = |src: &[[f64; 4]]| -> [f64; 4] {
+        let mut w = [[0.; 4]; CAP];
+        w[..src.len()].copy_from_slice(src);
+        for row in 1..src.len() {
+            for i in 0..src.len() - row {
+                let (a, b) = (w[i], w[i + 1]);
+                w[i] = std::array::from_fn(|k| a[k] * (1. - t) + b[k] * t);
+            }
+        }
+        w[0]
+    };
+    let degree = n - 1;
+    let mut d1 = [[0.; 4]; CAP];
+    for i in 0..degree {
+        d1[i] = std::array::from_fn(|k| (c[i + 1][k] - c[i][k]) * degree as f64);
+    }
+    let mut d2 = [[0.; 4]; CAP];
+    for i in 0..degree.saturating_sub(1) {
+        d2[i] = std::array::from_fn(|k| (d1[i + 1][k] - d1[i][k]) * (degree - 1) as f64);
+    }
+    let h = casteljau(&c[..n]);
+    let dh = casteljau(&d1[..degree]);
+    let ddh = if degree >= 2 {
+        casteljau(&d2[..degree - 1])
+    } else {
+        [0.; 4]
+    };
+    if h[3] <= 0. || !h[3].is_finite() {
+        return None;
+    }
+    let p: P3 = std::array::from_fn(|k| h[k] / h[3]);
+    let d: P3 = std::array::from_fn(|k| (-p[k]).mul_add(dh[3], dh[k]) / h[3]);
+    let dd: P3 = std::array::from_fn(|k| (ddh[k] - 2. * d[k] * dh[3] - p[k] * ddh[3]) / h[3]);
+    p.iter()
+        .chain(&d)
+        .chain(&dd)
+        .all(|x| x.is_finite())
+        .then_some([p, d, dd])
+}
+
+/// Full Newton on the gradient of half the squared gap, with a descent line
+/// search. At a transverse root this converges quadratically. At a tangential
+/// touch the Gauss-Newton Jacobian is rank one and the gap is only quadratic
+/// in the parameter error, so Gauss-Newton may stop anywhere inside the
+/// residual allowance, displaced along the common tangent by up to the square
+/// root of that allowance. Newton with curvature terms still converges
+/// (linearly) to the contact itself.
+fn polish_curve_pair(
+    a: &Piece,
+    b: &Piece,
+    mut u: f64,
+    mut v: f64,
+    origin: P3,
+    stop: Stop,
+) -> R<(f64, f64)> {
+    let gap2 = |u: f64, v: f64| -> Option<f64> {
+        let p = intersection_jet(a, u, origin)?.0;
+        let q = intersection_jet(b, v, origin)?.0;
+        let r = sub(p, q);
+        Some(dot(r, r))
+    };
+    for _ in 0..96 {
+        stopped(stop)?;
+        let (Some([p, da, dda]), Some([q, db, ddb])) = (
+            intersection_jet2(a, u, origin),
+            intersection_jet2(b, v, origin),
+        ) else {
+            break;
+        };
+        let r = sub(p, q);
+        let f = dot(r, r);
+        if f == 0. {
+            break;
+        }
+        let g = [dot(r, da), -dot(r, db)];
+        let h00 = dot(da, da) + dot(r, dda);
+        let h11 = dot(db, db) - dot(r, ddb);
+        let h01 = -dot(da, db);
+        let det = h00.mul_add(h11, -(h01 * h01));
+        let du = -h11.mul_add(g[0], -(h01 * g[1])) / det;
+        let dv = -h00.mul_add(g[1], -(h01 * g[0])) / det;
+        if !du.is_finite() || !dv.is_finite() {
+            break;
+        }
+        let mut factor = 1.;
+        let mut accepted = None;
+        for _ in 0..12 {
+            let nu = factor.mul_add(du, u).clamp(0., 1.);
+            let nv = factor.mul_add(dv, v).clamp(0., 1.);
+            if nu == u && nv == v {
+                break;
+            }
+            if gap2(nu, nv).is_some_and(|nf| nf < f) {
+                accepted = Some((nu, nv));
+                break;
+            }
+            factor *= 0.5;
+        }
+        let Some(next) = accepted else {
+            break;
+        };
+        (u, v) = next;
+    }
+    Ok((u, v))
+}
+
 /// Bounded, residual-decreasing Gauss-Newton correction. Solve with the cross
 /// product of unit tangent columns rather than squaring their condition
 /// number in the Gram determinant. Rank-one projection remains available at a
@@ -2468,6 +2592,7 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
         };
         (u, v) = (nu, nv);
     }
+    (u, v) = polish_curve_pair(a, b, u, v, origin, stop)?;
     let p = jet(a, u)?.0;
     let q = jet(b, v)?.0;
     let midpoint = add(origin, add(scale(p, 0.5), scale(q, 0.5)));
