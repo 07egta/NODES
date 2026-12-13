@@ -1372,7 +1372,7 @@ fn write_file(
             let triangles = ensure_writable(bodies)?;
             // The text keeps binary64 digits, but STL readers parse float32:
             // apply the same collapsed-face check as the binary writer.
-            persistence::ensure_stl_precision(bodies)?;
+            persistence::ensure_float32_precision(bodies)?;
             write_ascii(path, bodies)?;
             Ok(triangles)
         }
@@ -1464,6 +1464,10 @@ fn validate_3mf(bodies: &[Mesh]) -> Result<usize, String> {
         return Err("3MFに書き出せるモデルがありません。".into());
     }
     let triangles = ensure_writable(bodies)?;
+    // 3MF text keeps binary64 digits, but slicers (lib3mf, PrusaSlicer,
+    // Bambu Studio) store vertices as float32: refuse faces that collapse
+    // there, exactly as the STL writers do.
+    persistence::ensure_float32_precision(bodies)?;
     for (index, body) in bodies.iter().enumerate() {
         let id = index + 1;
         // The model object requires indexed, consistently oriented manifold

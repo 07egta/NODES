@@ -624,3 +624,31 @@ fn ascii_stl_refuses_faces_that_collapse_at_float32_like_binary() {
         assert!(!path.exists());
     }
 }
+
+#[test]
+fn threemf_refuses_closed_bodies_whose_faces_collapse_at_float32() {
+    // A closed, outward tetrahedron that is valid in binary64 (positive
+    // volume, no zero-area face), but whose first two corners share one
+    // float32 value at x = 65536. Slicers (lib3mf, PrusaSlicer, Bambu Studio)
+    // store 3MF vertices as float32, so two faces become zero-area there.
+    let mut body = tetra([65536.0, 0.0, 0.0]);
+    body.vertices[1] = [65536.0 + 1.0e-3, 0.0, 0.0];
+    assert_eq!(body.vertices[0][0] as f32, body.vertices[1][0] as f32);
+    let dir = temp_dir("3mf-f32");
+    let path = dir.0.join("t.3mf");
+    let result = write_bodies(
+        OutputFormat::ThreeMf,
+        &path,
+        std::slice::from_ref(&body),
+        false,
+    );
+    assert!(result.is_err(), "3MF wrote faces that collapse at float32");
+    assert!(!path.exists());
+    assert!(encode_3mf(std::slice::from_ref(&body)).is_err());
+    // The same body moved back near the origin is exported unchanged.
+    let mut near = body.clone();
+    for p in &mut near.vertices {
+        p[0] -= 65536.0;
+    }
+    assert!(encode_3mf(std::slice::from_ref(&near)).is_ok());
+}
