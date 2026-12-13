@@ -1016,6 +1016,22 @@ fn shelf_label_galley(
 ) -> std::sync::Arc<egui::Galley> {
     let layout = |width| painter.layout_job(shelf_label_job(label, width));
     let name = layout(width);
+    if !name.elided
+        && let [first, _] = name.rows.as_slice()
+        && label.ends_with('）')
+        && first.glyphs.iter().any(|g| g.chr == '（')
+        && let Some(at) = label.rfind('（')
+        && at > 0
+    {
+        // A full row of leading space wraps the qualifier as a section.
+        // egui drops that space at the break, leaving the original text intact.
+        let mut job = shelf_label_job(&label[..at], width);
+        job.append(&label[at..], width, job.sections[0].format.clone());
+        let paired = painter.layout_job(job);
+        if !paired.elided {
+            return paired;
+        }
+    }
     // Keep a final two-kanji word together (任意平面へ / 投影).
     // Rewrap at the measured boundary without inserting a newline into the name.
     let kanji = |c: char| ('一'..='\u{9fff}').contains(&c);
@@ -1930,6 +1946,7 @@ mod tests {
                 for (kind, suffix) in [
                     (NodeKind::ProjectPlane, "投影"),
                     (NodeKind::ExactCurveBrep, "交点"),
+                    (NodeKind::ExactShell, "（中空化）"),
                 ] {
                     let label = kind.spec().label;
                     let name = shelf_label_galley(&painter, label, BUTTON_W - 6.);
