@@ -152,7 +152,7 @@ fn wiggle(rng: &mut Rng) -> (Sketch, usize) {
     for _ in 0..n {
         pts.push(sk.add_point(p, None).unwrap());
         heading += rng.range(-1.6, 1.6);
-        p = p + Vec2::new(heading.cos(), heading.sin()) * rng.range(4.0, 14.0);
+        p += Vec2::new(heading.cos(), heading.sin()) * rng.range(4.0, 14.0);
     }
     let c = sk.add_curve(CurveKind::Spline { pts, control: false, degree: 3, periodic: false }, None).unwrap();
     (sk, c)
