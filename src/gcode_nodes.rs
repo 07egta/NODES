@@ -145,6 +145,14 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                     0.,
                     0.,
                     1.
+                ),
+                n(
+                    "density",
+                    "底の充填密度 (%)（0=充填しない）",
+                    100.,
+                    0.,
+                    100.,
+                    1.
                 )
             ]
         ),
@@ -391,10 +399,10 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::GcodeEstimate => spec!(
             "時間・材料見積り",
-            "経路から数値を計算します。出す値 0=印刷時間（分）1=フィラメント長（m）2=重さ（g・PLA 1.24 g/cm³）3=層数 4=印刷距離（m）5=体積（cm³）6=色替え回数。加減速と加熱待ちは含まない目安です。",
+            "経路から数値を計算します。出す値 0=印刷時間（分）1=フィラメント長（m）2=重さ（g・PLA 1.24 g/cm³）3=層数 4=印刷距離（m）5=体積（cm³）6=色替え回数 7〜10=種類別の時間（分、外壁・内壁・充填・らせん）11〜14=種類別の印刷距離（m、同じ順）。移動・引き戻しの時間は、その先の経路の種類に含めます。加減速と加熱待ちは含まない目安です。",
             "estimate time material weight filament 見積り 時間 材料 重さ gcode",
             Number,
-            [JOB, i("item", "出す値（0〜6）", 0., 0., 6.)]
+            [JOB, i("item", "出す値（0〜14）", 0., 0., 14.)]
         ),
         K::GcodeColorChange => spec!(
             "色替え（M600）",
@@ -523,7 +531,9 @@ pub fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tr
                     4 => stats.print_mm / 1000.0,
                     5 => stats.volume_cm3,
                     6 => stats.color_changes as f64,
-                    _ => return Err("出す値は 0〜6 で指定してください。".into()),
+                    7..=10 => stats.by_kind[(item - 7) as usize].seconds / 60.0,
+                    11..=14 => stats.by_kind[(item - 11) as usize].mm / 1000.0,
+                    _ => return Err("出す値は 0〜14 で指定してください。".into()),
                 };
                 values.push(Value::Number(v));
             }
@@ -563,7 +573,11 @@ fn apply(
                     .ok_or("底の充填は 0〜2 で指定してください。")?,
                 angle_deg: s(7)?.clamp(0., 180.),
                 alternate: index_of(inputs, 8)? == 1,
+                density: s(9)?,
             };
+            if !(0.0..=100.0).contains(&cfg.density) {
+                return Err("底の充填密度は 0〜100 % で指定してください。".into());
+            }
             job.paths = contour_paths(&job, cfg, cancel)?;
             job.notes.clear();
         }
@@ -972,6 +986,8 @@ struct ContourConfig {
     pattern: gcode::FillPattern,
     angle_deg: f64,
     alternate: bool,
+    /// Fill density in percent. Line spacing is the line width divided by it; 0 fills nothing.
+    density: f64,
 }
 
 fn point_in(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
@@ -1151,9 +1167,10 @@ fn contour_paths(
                 closed: true,
             });
         }
-        if layer < cfg.bottom {
+        if layer < cfg.bottom && cfg.density > 0.0 {
             let angle = gcode::fill_angle(cfg.angle_deg, cfg.alternate, layer);
-            for (a, b) in gcode::infill_pattern(&innermost, width, cfg.pattern, angle) {
+            let spacing = width * 100.0 / cfg.density;
+            for (a, b) in gcode::infill_pattern(&innermost, spacing, cfg.pattern, angle) {
                 points += 2;
                 paths.push(PathSeg {
                     pts: vec![[a[0], a[1], z], [b[0], b[1], z]],
@@ -1395,6 +1412,43 @@ mod tests {
     }
 
     #[test]
+    fn infill_density_sets_the_line_spacing_and_zero_fills_nothing() {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let job = GcodeJob::new(printer);
+        let mesh = cube_mesh(20.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let mut j = job.clone();
+        j.slices = slices;
+        j.profile.layer_h = 1.0;
+        let base = ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 1,
+            spacing: 1.0,
+            inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            density: 100.,
+        };
+        let infill_count = |density: f64| {
+            let cfg = ContourConfig { density, ..base };
+            contour_paths(&j, cfg, &never)
+                .unwrap()
+                .iter()
+                .filter(|p| p.kind == PathKind::Infill)
+                .count()
+        };
+        let full = infill_count(100.);
+        let fifth = infill_count(20.);
+        assert!(full > 0);
+        // Spacing is width / density, so 20 % gives about five times as many spaces.
+        assert!(fifth * 4 <= full && full <= fifth * 6, "{full} vs {fifth}");
+        assert_eq!(infill_count(0.), 0);
+    }
+
+    #[test]
     fn slice_contour_of_a_cube_gives_walls_and_a_filled_bottom() {
         let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
         let job = GcodeJob::new(printer);
@@ -1417,6 +1471,7 @@ mod tests {
             pattern: gcode::FillPattern::Zigzag,
             angle_deg: 0.,
             alternate: false,
+            density: 100.,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         let outer = paths.iter().filter(|p| p.kind == PathKind::Outer).count();
@@ -1684,6 +1739,7 @@ mod tests {
             pattern: gcode::FillPattern::Zigzag,
             angle_deg: 0.,
             alternate: false,
+            density: 100.,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         // Every layer: outer boundary (2 walls) and cavity boundary (2 walls).
@@ -1737,6 +1793,7 @@ mod tests {
             pattern: gcode::FillPattern::Zigzag,
             angle_deg: 0.,
             alternate: false,
+            density: 100.,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         for layer in two_loop_layers {
