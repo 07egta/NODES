@@ -121,6 +121,8 @@ impl LibraryPurpose {
             | SurfaceGaussianCurvature
             | SurfaceMeanCurvature
             | SurfacePrincipalCurvatures
+            | ExactSeamEdges
+            | ExactSeamMarkers
             | BrepVolume
             | BrepArea
             | MeshArea
