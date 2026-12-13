@@ -654,12 +654,19 @@ fn allowed(e: &Element, items: &[&str], chunks: &[&str]) -> Res<()> {
 fn validate_identity_modifiers(e: &Element) -> Res<()> {
     // GH_DataMapping::None = 0, Flatten = 1, Graft = 2.
     // https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.gh-datamapping/
+    // Anything else stays an unmapped setting, as before identity values were
+    // accepted, so callers keep one diagnostic vocabulary for these keys.
     if !matches!(e.field("DataMapping")?, None | Some("0")) {
-        return Err("active or invalid GHX DataMapping requires manual migration".into());
+        return Err(
+            "unmapped setting DataMapping: active or invalid GHX DataMapping requires manual migration"
+                .into(),
+        );
     }
     for key in ["Reverse", "Simplify"] {
         if bool_field(e, key)?.unwrap_or(false) {
-            return Err(format!("active GHX {key} requires manual migration"));
+            return Err(format!(
+                "unmapped setting {key}: active GHX {key} requires manual migration"
+            ));
         }
     }
     Ok(())

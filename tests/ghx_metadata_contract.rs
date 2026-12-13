@@ -29,7 +29,15 @@ fn inspect_preserves_supported_names_nicknames_positions_and_original_document()
     assert_eq!(objects[1]["slider_value"], 2.0);
 
     // Public report retains otherwise uninterpreted container descriptions in details.
-    let items = &objects[0]["details"]["children"][0]["children"];
+    // details is the Object chunk: its children are the <items> and <chunks>
+    // wrappers in document order, so find the <chunks> wrapper by tag.
+    let chunks = objects[0]["details"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|part| part["tag"] == "chunks")
+        .expect("object chunks");
+    let items = &chunks["children"];
     let container = items
         .as_array()
         .unwrap()
