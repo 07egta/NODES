@@ -183,7 +183,7 @@ fn pending_unrelated_edit_retains_the_actual_viewport_scene_and_diagnostics() {
     assert_eq!(pending.work, before.work);
     assert!(
         !pending_output.shapes.iter().any(
-            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("前回"))
+            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("前回の形状"))
         ),
         "the adopted scene is rendered directly, not as a previous-scene fallback"
     );

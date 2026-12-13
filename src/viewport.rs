@@ -2879,13 +2879,12 @@ impl Viewport {
         } else {
             [0, 0]
         };
+        #[cfg(test)]
+        let start = PreviewPhases::mark();
         let mut frame = (raster_on && !projected.is_empty())
             .then(|| Frame::with_picking(raster_size[0], raster_size[1]));
         #[cfg(test)]
-        let start = PreviewPhases::mark();
-        #[cfg(test)]
         let mut raster_time = start.map(|start| start.elapsed());
-        let raster_size = frame.as_ref().map_or([0, 0], Frame::size);
         let mut surface = egui::Mesh::default();
         if !raster_on {
             surface.vertices.reserve(projected.len() * 3);

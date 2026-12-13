@@ -4090,13 +4090,17 @@ impl NodesApp {
             .resizable(true)
             .frame(egui::Frame::new().fill(theme::workspace_bg()))
             .show(ctx, |ui| {
-                egui::Frame::new()
+                let status_slot = egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(14, 10))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("3D プレビュー").strong().size(13.));
-                            // Status is computed below, after the preview mode controls.
-                        });
+                        let status_slot = ui
+                            .horizontal(|ui| {
+                                ui.label(RichText::new("3D プレビュー").strong().size(13.));
+                                // Status is filled in below, after the preview
+                                // mode controls; reserve the rest of this row.
+                                ui.available_rect_before_wrap()
+                            })
+                            .inner;
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut self.preview_mode, 0, "完成形");
                             ui.selectable_value(&mut self.preview_mode, 1, "選択ノード");
@@ -4143,7 +4147,9 @@ impl NodesApp {
                                 "現在：シェード"
                             }));
                         });
-                    });
+                        status_slot
+                    })
+                    .inner;
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
                 let items = self.previews();
@@ -4156,9 +4162,15 @@ impl NodesApp {
                         .map(|cache| cache.key.as_slice())
                         .unwrap_or(&[]),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(theme::small(result_label));
-                });
+                // Place the status in the header row reserved above. Laying it
+                // out here would add a row (or, as a bare right-to-left layout,
+                // centre it in the remaining height) and push the viewport down.
+                ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(status_slot)
+                        .layout(Layout::right_to_left(Align::Center)),
+                )
+                .label(theme::small(result_label));
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.

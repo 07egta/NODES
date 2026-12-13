@@ -515,7 +515,9 @@ mod tests {
                         }
                         let hint = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
                         assert!(hint.distance(rendered) < 0.001);
-                        assert_eq!(hit.approximate, kind == SnapKind::Grid);
+                        // Grid points are exact lattice positions; only
+                        // tessellated surfaces and display chords are approximate.
+                        assert!(!hit.approximate);
                     }
                 }
             }
