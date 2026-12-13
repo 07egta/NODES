@@ -120,6 +120,7 @@ pub mod printer_presets;
 pub mod project_catalog;
 pub mod project_diff;
 pub mod quad_remesh;
+pub mod quality_report;
 pub mod raster;
 pub mod reconstruction;
 pub mod remote_nodes;
