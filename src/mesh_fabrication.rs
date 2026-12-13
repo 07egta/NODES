@@ -8,6 +8,7 @@ use crate::model::*;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+mod closest_index;
 mod topology_ops;
 pub use topology_ops::{TopologySummary, boundary_loops, split_islands, topology_summary};
 
@@ -828,32 +829,7 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
     if !finite_point(p) {
         return Err("無効な点です。".into());
     }
-    let mut best = None::<P>;
-    for (i, t) in m.triangles.iter().enumerate() {
-        tick(i, stop)?;
-        let [a, b, c] = t.map(|v| m.vertices[v as usize]);
-        let n = cross(sub(b, a), sub(c, a));
-        let q = sub(p, mul(n, dot(sub(p, a), n) / dot(n, n)));
-        let inside = dot(cross(sub(b, a), sub(q, a)), n) >= 0.
-            && dot(cross(sub(c, b), sub(q, b)), n) >= 0.
-            && dot(cross(sub(a, c), sub(q, c)), n) >= 0.;
-        let mut consider = |x: P| {
-            if best.is_none_or(|previous| {
-                crate::robust_geometry::compare_squared_distances(p, x, previous)
-                    == Some(std::cmp::Ordering::Less)
-            }) {
-                best = Some(x);
-            }
-        };
-        if inside {
-            consider(q);
-        } else {
-            for (u, v) in [(a, b), (b, c), (c, a)] {
-                consider(closest_segment(p, u, v));
-            }
-        }
-    }
-    best.ok_or_else(|| "面がありません。".into())
+    closest_index::scan(m, p, stop)
 }
 fn bounds(m: &Mesh) -> Result<(P, P), String> {
     let mut lo = *m.vertices.first().ok_or("頂点がありません。")?;
@@ -1000,6 +976,10 @@ pub fn run_item(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     use NodeKind::*;
+    if kind == MeshClosest {
+        // Repeated queries of one mesh skip the per-call mesh checks.
+        return closest_index::run(a, stop);
+    }
     let m = mesh_arg(a)?;
     raw_check(m, stop)?;
     match kind {
@@ -1249,12 +1229,7 @@ pub fn run_item(
             }
             as_mesh(out, stop)
         }
-        MeshClosest => {
-            let Some(Value::Point(p)) = a.get(1) else {
-                return Err("点を接続してください。".into());
-            };
-            Ok(vec![Value::Point(closest_point(m, *p, stop)?)])
-        }
+        MeshClosest => closest_index::run(a, stop),
         MeshFlip => {
             let mut out = m.clone();
             for (i, t) in out.triangles.iter_mut().enumerate() {
