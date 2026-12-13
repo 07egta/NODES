@@ -150,6 +150,23 @@ where S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3>
     }
 }
 
+thread_local! {
+    /// SolidCraft: set by [`with_reversed_intersection_chains`]: how many chains it has turned.
+    static REVERSED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// SolidCraft: runs `f` with every chain of interference points walked the other way before it
+/// becomes an intersection curve, and gives back how many were. Which way a chain is walked is
+/// arbitrary (it follows the order the meshes' triangles were found in), so a Boolean must come
+/// out the same either way; `crates/sc-kernel` holds it to that.
+#[doc(hidden)]
+pub fn with_reversed_intersection_chains<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    let before = REVERSED.with(|c| c.replace(Some(0)));
+    let r = f();
+    let turned = REVERSED.with(|c| c.replace(before)).unwrap_or(0);
+    (r, turned)
+}
+
 pub fn intersection_curves<S>(
     surface0: S,
     polygon0: &PolygonMesh,
@@ -167,7 +184,11 @@ where
     let polylines = super::polyline_construction::construct_polylines(&interferences);
     polylines
         .into_iter()
-        .map(|polyline| {
+        .map(|mut polyline| {
+            if let Some(turned) = REVERSED.with(|c| c.get()) {
+                polyline.invert();
+                REVERSED.with(|c| c.set(Some(turned + 1)));
+            }
             let curve = IntersectionCurveWithParameters::try_new(
                 surface0.clone(),
                 surface1.clone(),
