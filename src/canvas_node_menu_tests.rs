@@ -112,7 +112,9 @@ fn find_text(output: &egui::FullOutput, expected: &str) -> Option<Pos2> {
             _ => None,
         }
     }
-    output.shapes.iter().find_map(|shape| {
+    // Search from the top: the node card title may show the same text as the
+    // menu's name editor now that titles are measured by width (#1639).
+    output.shapes.iter().rev().find_map(|shape| {
         find(&shape.shape, expected).filter(|point| shape.clip_rect.contains(*point))
     })
 }
