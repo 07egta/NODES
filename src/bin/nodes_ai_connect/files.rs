@@ -232,9 +232,49 @@ pub fn prepare(
     })
 }
 
+/// Read only the selected settings file using the existing bounded reader.
+/// Do not expose file contents or filesystem/parser errors in the view.
+pub fn destination(path: &Path, client: Client) -> config::DestinationView {
+    match read(path) {
+        Ok(Some(source)) => config::inspect_destination(
+            &source,
+            client,
+            path.extension().is_some_and(|e| e == "jsonc"),
+        ),
+        Ok(None) => config::DestinationView::missing(),
+        Err(_) => config::DestinationView::unknown(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn destination_file_fixture_is_read_only_and_sanitized() {
+        let dir = TestDir::new();
+        let path = dir.0.join("opencode.jsonc");
+        assert_eq!(
+            destination(&path, Client::OpenCodeV2).label(),
+            "選択した設定ファイルに nodes の登録なし"
+        );
+        assert!(!path.exists());
+        let before = br#"{"mcp":{"servers":{"nodes":{"type":"remote","url":"https://example.invalid/SECRET"}}}}"#;
+        fs::write(&path, before).unwrap();
+        assert_eq!(
+            destination(&path, Client::OpenCodeV2).label(),
+            "ネットワーク URL の設定（外部サービスの可能性あり）"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        fs::write(&path, b"{SECRET").unwrap();
+        assert_eq!(
+            destination(&path, Client::OpenCodeV2).label(),
+            "接続先不明（読込不能・未対応・曖昧な設定）"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"{SECRET");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
 
     struct TestDir(PathBuf);
     impl TestDir {
