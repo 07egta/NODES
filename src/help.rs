@@ -716,8 +716,8 @@ impl HelpWindow {
         self.kind.filter(|kind| matches(*kind, &self.search))
     }
 
-    /// Draws the dictionary. Returns a node kind the user asked to add to the canvas.
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<NodeKind> {
+    /// CAD-only workspaces can browse and search without an Add action.
+    pub fn show(&mut self, ctx: &egui::Context, can_add: bool) -> Option<NodeKind> {
         if !self.open {
             return None;
         }
@@ -748,7 +748,12 @@ impl HelpWindow {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             // Keep Add next to the search, before the long
                             // index in Tab order, not below a scrolled page.
-                            if let Some(kind) =
+                            if !can_add {
+                                // No focusable action in the CAD-only workspace.
+                                ui.add(
+                                    egui::Label::new(theme::small("通常CAD：閲覧のみ")).truncate(),
+                                );
+                            } else if let Some(kind) =
                                 self.visible_kind().filter(|k| *k != NodeKind::Cluster)
                             {
                                 ui.push_id(("help_add", kind as usize), |ui| {
@@ -773,6 +778,11 @@ impl HelpWindow {
                         changed
                     })
                     .inner;
+                if !can_add {
+                    ui.label(theme::small(
+                        "追加するには、画面上部で「ノード」か「混合」を選んでください。",
+                    ));
+                }
                 ui.separator();
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -910,7 +920,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    assert!(self.help.show(ctx).is_none());
+                    assert!(self.help.show(ctx, true).is_none());
                 },
             )
         }
@@ -1103,7 +1113,7 @@ mod tests {
                 .unwrap()
                 .native_pixels_per_point = Some(2.);
             let mut add = None;
-            let out = ctx.run(input, |ctx| add = help.show(ctx));
+            let out = ctx.run(input, |ctx| add = help.show(ctx, true));
             (out, add)
         };
         let button = |pos, pressed| egui::Event::PointerButton {
@@ -1166,6 +1176,65 @@ mod tests {
             None,
             "held Return must not add twice"
         );
+    }
+
+    #[test]
+    fn cad_dictionary_is_read_only_even_when_workspace_changes_mid_press() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::HighContrast);
+        ctx.set_zoom_factor(1.35);
+        let mut help = HelpWindow::default();
+        help.open_for(NodeKind::Number);
+        help.search = "数値".into();
+        let mut frame = |can_add, events| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 540.) / 1.35,
+                )),
+                events,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(2.);
+            let mut add = None;
+            let output = ctx.run(input, |ctx| add = help.show(ctx, can_add));
+            (output, add)
+        };
+        for _ in 0..3 {
+            frame(true, vec![]);
+        }
+        let label = "＋ 追加 · 数値";
+        let pos = find_text(&frame(true, vec![]).0, label, None).unwrap();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(true, vec![egui::Event::PointerMoved(pos)]);
+        frame(true, vec![button(true)]);
+        let (cad, add) = frame(false, vec![button(false)]);
+        assert_eq!(add, None);
+        assert!(find_text(&cad, label, None).is_none());
+        assert!(find_text(&cad, "通常CAD：閲覧のみ", None).is_some());
+        assert!(
+            find_text(
+                &cad,
+                "追加するには、画面上部で「ノード」か「混合」を選んでください。",
+                None
+            )
+            .is_some()
+        );
+        frame(false, vec![button(true)]);
+        assert_eq!(frame(false, vec![button(false)]).1, None);
+        let normal = frame(true, vec![]).0;
+        assert!(find_text(&normal, label, None).is_some());
+        frame(true, vec![button(true)]);
+        assert_eq!(frame(true, vec![button(false)]).1, Some(NodeKind::Number));
     }
 
     #[test]

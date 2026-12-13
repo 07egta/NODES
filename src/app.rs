@@ -3808,7 +3808,7 @@ impl NodesApp {
             ui.scope_builder(
                 egui::UiBuilder::new().id(("inspector_parameter", id, input.key)),
                 |ui| {
-                    ui.horizontal(|ui| {
+                    let row = |ui: &mut egui::Ui| {
                         ui.add_sized(
                             [100., 23.],
                             egui::Label::new(RichText::new(label).size(12.)),
@@ -3828,15 +3828,7 @@ impl NodesApp {
                                 .node(source)
                                 .map(|n| n.name.as_str())
                                 .unwrap_or("不明");
-                            if ui
-                                .small_button(
-                                    RichText::new(format!("← {name}"))
-                                        .size(11.)
-                                        .color(theme::teal()),
-                                )
-                                .on_hover_text("接続元ノードを選択")
-                                .clicked()
-                            {
+                            if inspector_linked_source(ui, source, name).clicked() {
                                 inspect_source = Some(source);
                             }
                             if ui.small_button("切断").clicked() {
@@ -3859,7 +3851,12 @@ impl NodesApp {
                                     .color(theme::error()),
                             );
                         }
-                    });
+                    };
+                    if linked.is_some() {
+                        ui.horizontal_wrapped(row);
+                    } else {
+                        ui.horizontal(row);
+                    }
                     if let Some(source) = linked {
                         let summary = if input_values_stale {
                             "接続元の更新待ち".into()
@@ -6085,8 +6082,9 @@ impl eframe::App for NodesApp {
         }
         self.help_dialog(ctx);
         crate::operation_manual::show(ctx, &mut self.manual_open);
-        if let Some(kind) = self.help_window.show(ctx)
-            && !self.workspace_mode.is_cad()
+        let can_add_node = !self.workspace_mode.is_cad();
+        if let Some(kind) = self.help_window.show(ctx, can_add_node)
+            && can_add_node
         {
             self.add_node(kind, None);
         }
@@ -8666,6 +8664,14 @@ fn same_inspector_contract(a: &InputSpec, b: &InputSpec) -> bool {
     a.min == b.min && a.max == b.max && a.step == b.step && a.integer == b.integer
 }
 
+fn inspector_linked_source(ui: &mut egui::Ui, source: NodeId, name: &str) -> egui::Response {
+    let label = RichText::new(format!("← #{source:02} {name}"))
+        .size(11.)
+        .color(theme::teal());
+    ui.add(egui::Button::new(label).small().truncate())
+        .on_hover_text(format!("接続元ノードを選択：#{source:02} {name}"))
+}
+
 fn inspector_source_summary(tree: &Tree) -> String {
     let shape = data_view::shape_of(tree);
     if shape == data_view::DataShape::Item
@@ -9692,6 +9698,48 @@ mod tests {
             2.,
         ));
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn inspector_same_named_sources_keep_ids_and_disconnect_visible() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused.png")));
+        let mut graph = Graph::default();
+        let sum = graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        for key in ["a", "b"] {
+            let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().name = "同じ長い日本語名".repeat(5);
+            graph.connect(id, sum, key).unwrap();
+        }
+        app.project = Project::new("配線", graph);
+        app.canvas.select_only(sum);
+        let frame = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_max_width(260.);
+                ui.set_clip_rect(ui.max_rect());
+                app.inspector(ui);
+            });
+        });
+        let mut labels = Vec::new();
+        for shape in frame.shapes {
+            if let egui::Shape::Text(t) = shape.shape
+                && shape
+                    .clip_rect
+                    .contains_rect(t.galley.rect.translate(t.pos.to_vec2()))
+            {
+                labels.push(
+                    t.galley
+                        .rows
+                        .iter()
+                        .flat_map(|row| row.glyphs.iter().map(|g| g.chr))
+                        .collect::<String>(),
+                );
+            }
+        }
+        assert!(labels.iter().any(|s| s.starts_with("← #01 ")));
+        assert!(labels.iter().any(|s| s.starts_with("← #02 ")));
+        assert_eq!(labels.iter().filter(|s| *s == "切断").count(), 2);
     }
 
     #[test]

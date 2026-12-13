@@ -3355,6 +3355,60 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.69, 0.45]),
         ],
     ),
+    // Section views with the same rounded base. Shell shows its
+    // default top opening and a constant wall; the cap spans the rim.
+    (
+        NodeKind::ExactShell,
+        &[Part::Line(&[
+            [0.04, 0.17],
+            [0.04, 0.63],
+            [0.0636, 0.74863],
+            [0.1308, 0.8492],
+            [0.23137, 0.9164],
+            [0.35, 0.94],
+            [0.65, 0.94],
+            [0.76863, 0.9164],
+            [0.8692, 0.8492],
+            [0.9364, 0.74863],
+            [0.96, 0.63],
+            [0.96, 0.17],
+            [0.705, 0.17],
+            [0.705, 0.63],
+            [0.70081, 0.65105],
+            [0.68889, 0.66889],
+            [0.67105, 0.68081],
+            [0.65, 0.685],
+            [0.35, 0.685],
+            [0.32895, 0.68081],
+            [0.31111, 0.66889],
+            [0.29919, 0.65105],
+            [0.295, 0.63],
+            [0.295, 0.17],
+            [0.04, 0.17],
+        ])],
+    ),
+    (
+        NodeKind::ExactCapHoles,
+        &[
+            Part::Line(&[
+                [0.04, 0.49],
+                [0.04, 0.63],
+                [0.0636, 0.74863],
+                [0.1308, 0.8492],
+                [0.23137, 0.9164],
+                [0.35, 0.94],
+                [0.65, 0.94],
+                [0.76863, 0.9164],
+                [0.8692, 0.8492],
+                [0.9364, 0.74863],
+                [0.96, 0.63],
+                [0.96, 0.49],
+                [0.04, 0.49],
+            ]),
+            Part::Line(&[[0.5, 0.04], [0.5, 0.28]]),
+            Part::Line(&[[0.28, 0.14], [0.5, 0.28], [0.72, 0.14]]),
+        ],
+    ),
     (
         NodeKind::ExactShellMulti,
         &[
@@ -4138,12 +4192,15 @@ mod tests {
 
     #[test]
     fn shelf_lines_and_dots_match_their_svg() {
+        let sections = include_str!("../assets/ui/shell-cap.svg");
         let intersections = include_str!("../assets/ui/curve-intersections.svg");
         let indices = include_str!("../assets/ui/face-indices.svg");
         let projections = include_str!("../assets/ui/plane-projections.svg");
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
         for (sheet, kind, counts) in [
+            (sections, NodeKind::ExactShell, (1, 0)),
+            (sections, NodeKind::ExactCapHoles, (3, 0)),
             (intersections, NodeKind::ExactCurveCurve, (2, 1)),
             (intersections, NodeKind::ExactCurveBrep, (3, 1)),
             (indices, NodeKind::ExactBrepFaceEdges, (1, 4)),
@@ -4381,6 +4438,9 @@ mod tests {
             NodeKind::ExactBrepFaceNeighbors,
             NodeKind::ExactRemoveFace,
             NodeKind::ExactDeleteFace,
+            NodeKind::ExactShell,
+            NodeKind::ExactCapHoles,
+            NodeKind::ExactShellMulti,
             NodeKind::ExactTrimByFace,
             NodeKind::ExactTrimByCurve,
             NodeKind::ExactTrimRegions,
