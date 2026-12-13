@@ -1100,8 +1100,6 @@ pub(crate) fn evaluate_node(
                 crate::gh_display::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_coordinates::is_list_kind(node.kind) {
                 crate::gh_coordinates::run_list(node.kind, &lists, cancel)?
-            } else if crate::gh_display::is_list_kind(node.kind) {
-                crate::gh_display::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_curve_surface::is_list_kind(node.kind) {
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
