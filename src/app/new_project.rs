@@ -193,6 +193,10 @@ mod tests {
                 .unwrap();
             self.app.canvas.select_only(id);
             self.app.edits = EditTracker::new(&self.app.project);
+            if !dirty {
+                // Dirty state is derived from the saved baseline (#1590).
+                self.app.saved_document = Some(self.app.project.clone());
+            }
             self.app.dirty = dirty;
             self.app.last_autosave = Instant::now();
         }
@@ -290,6 +294,8 @@ mod tests {
         h.app.switch_workspace(WorkspaceMode::Mixed);
         persistence::save(&path, &Project::new("旧作品", Graph::default())).unwrap();
         h.app.file_path = Some(path.clone());
+        // Saving over the open file checks its source bytes (#1468).
+        h.app.file_source_bytes = Some(persistence::load_with_bytes(&path).unwrap().1);
         h.edit(true);
         let before = h.app.project.clone();
         h.open_command();
