@@ -1009,6 +1009,32 @@ fn shelf_label_job(label: &str, width: f32) -> egui::text::LayoutJob {
     job
 }
 
+fn shelf_label_galley(
+    painter: &egui::Painter,
+    label: &str,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let layout = |width| painter.layout_job(shelf_label_job(label, width));
+    let name = layout(width);
+    // Keep a final two-kanji word together (任意平面へ / 投影).
+    // Rewrap at the measured boundary without inserting a newline into the name.
+    let kanji = |c: char| ('一'..='\u{9fff}').contains(&c);
+    if !name.elided
+        && let [top, bottom] = name.rows.as_slice()
+        && let [last] = bottom.glyphs.as_slice()
+        && let [.., prefix, first] = top.glyphs.as_slice()
+        && kanji(last.chr)
+        && kanji(first.chr)
+        && !kanji(prefix.chr)
+    {
+        let paired = layout(prefix.max_x());
+        if !paired.elided {
+            return paired;
+        }
+    }
+    name
+}
+
 /// One icon button: the icon, the Japanese name under it, a ★ mark when it is a favourite.
 /// Hover shows the description and the inputs → output. The right-click menu toggles ★.
 fn icon_button(
@@ -1047,7 +1073,7 @@ fn icon_button(
             rect.left_top() + egui::vec2(3., 32.),
             rect.right_bottom() - egui::vec2(3., 2.),
         );
-        let name = painter.layout_job(shelf_label_job(spec.label, label_rect.width()));
+        let name = shelf_label_galley(painter, spec.label, label_rect.width());
         painter.with_clip_rect(label_rect).galley(
             label_rect.center() - name.rect.center().to_vec2(),
             name,
@@ -1893,7 +1919,7 @@ mod tests {
     fn long_japanese_and_english_shelf_labels_are_bounded_at_high_dpi() {
         let ctx = egui::Context::default();
         theme::configure(&ctx, theme::Mode::Melt);
-        for dpr in [1., 1.5, 2., 3.] {
+        for dpr in [1., 1.25, 1.5, 2., 3.] {
             let mut raw = egui::RawInput::default();
             raw.viewports
                 .get_mut(&egui::ViewportId::ROOT)
@@ -1901,11 +1927,22 @@ mod tests {
                 .native_pixels_per_point = Some(dpr);
             let _ = ctx.run(raw, |ctx| {
                 let painter = ctx.layer_painter(egui::LayerId::background());
+                for (kind, suffix) in [
+                    (NodeKind::ProjectPlane, "投影"),
+                    (NodeKind::ExactCurveBrep, "交点"),
+                ] {
+                    let label = kind.spec().label;
+                    let name = shelf_label_galley(&painter, label, BUTTON_W - 6.);
+                    assert_eq!(name.text(), label);
+                    assert!(!name.elided);
+                    let tail: String = name.rows[1].glyphs.iter().map(|g| g.chr).collect();
+                    assert_eq!(tail, suffix, "{label}: dpr={dpr}");
+                }
                 for label in [
                     "非常に長い日本語ノードの名前を省略して表示するための回帰テスト",
                     "ExtremelyLongUnbrokenGrasshopperComponentNameForTheShelf",
                 ] {
-                    let galley = painter.layout_job(shelf_label_job(label, BUTTON_W - 6.));
+                    let galley = shelf_label_galley(&painter, label, BUTTON_W - 6.);
                     assert!(!galley.rows.is_empty());
                     assert!(galley.rows.len() <= 2, "{label}: dpr={dpr}");
                     assert!(galley.size().x <= BUTTON_W - 5., "{label}: dpr={dpr}");
