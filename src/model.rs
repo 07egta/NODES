@@ -1131,6 +1131,8 @@ pub enum NodeKind {
     CrystalGrid,
     PenroseTriangles,
     TextilePlainWeave,
+    // Signed path removal (Grasshopper Shift Paths), appended.
+    ShiftPaths,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -2116,6 +2118,7 @@ impl NodeKind {
             Self::CrystalGrid,
             Self::PenroseTriangles,
             Self::TextilePlainWeave,
+            Self::ShiftPaths,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
