@@ -852,3 +852,55 @@ fn hidpi_canvas_zoom_anchor_stays_within_one_physical_pixel() {
         }
     }
 }
+
+// RawInput drives the actual node-header gesture used by the desktop UI.
+#[test]
+fn grid_snap_respects_ctrl_at_release_and_configured_spacing() {
+    for (enabled, ctrl_at_release) in [(false, false), (true, false), (true, true)] {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+        let mut test = CanvasTest::new(graph, 1.);
+        test.canvas.snap = enabled;
+        test.canvas.set_grid_step(32);
+        test.frame(vec![]);
+        let start = test.canvas.last_rect.unwrap().min + egui::vec2(140., 120.);
+        let end = start + egui::vec2(41., 26.);
+        let button = |pos, pressed, ctrl| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers {
+                ctrl,
+                command: ctrl,
+                ..Default::default()
+            },
+        };
+        test.frame(vec![egui::Event::PointerMoved(start)]);
+        test.frame(vec![button(start, true, false)]);
+        test.frame(vec![egui::Event::PointerMoved(end)]);
+        let moved = test.project.graph.node(id).unwrap().position;
+        assert_ne!(moved, [100., 100.]);
+        test.frame(vec![button(end, false, ctrl_at_release)]);
+        let expected = if enabled && !ctrl_at_release {
+            moved.map(|v| ui_polish::snap(v, 32.))
+        } else {
+            moved
+        };
+        assert_eq!(test.project.graph.node(id).unwrap().position, expected);
+        assert_eq!(test.canvas.snap, enabled);
+        assert_eq!(test.canvas.grid_step(), 32);
+    }
+}
+
+#[test]
+fn canvas_grid_spacing_is_bounded_and_default_is_unchanged() {
+    let mut canvas = GraphCanvas::default();
+    assert_eq!(canvas.grid_step(), 24);
+    assert!(!canvas.snap);
+    canvas.set_grid_step(0);
+    assert_eq!(canvas.grid_step(), 1);
+    canvas.set_grid_step(u16::MAX);
+    assert_eq!(canvas.grid_step(), 1024);
+    canvas.snap = true;
+    assert_eq!(canvas.snap_status(false), "吸着 ON · 1024");
+}
