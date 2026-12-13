@@ -311,3 +311,80 @@ fn random_rational_surfaces_match_dense_reference() {
     );
     assert_eq!(failures, 0, "worst relative excess {worst:e}");
 }
+
+fn sphere_octant() -> NurbsSurface {
+    // Exact rational octant of radius 2 with a pole at v = 1.
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for (x, y, wu) in [(1., 0., 1.), (1., 1., w), (0., 1., 1.)] {
+        for (rho, z, wv) in [(2., 0., 1.), (2., 2., w), (0., 2., 1.)] {
+            points.push([rho * x, rho * y, z]);
+            weights.push(wu * wv);
+        }
+    }
+    let k = vec![0., 0., 0., 1., 1., 1.];
+    NurbsSurface::new(3, 3, 2, 2, k.clone(), k, points, weights).unwrap()
+}
+
+#[test]
+fn far_and_polar_sphere_queries_converge_to_the_radial_foot() {
+    // Gauss-Newton alone overshoots by about distance / radius here, so the
+    // old refinement stopped short of the radial foot point.
+    let surface = Surface::nurbs(sphere_octant());
+    for (direction, distance) in [
+        ([1., 2., 3.], 1e3),
+        ([3., 1., 0.5], 50.),
+        ([1., 1., 40.], 1e4),
+        ([2., 1., 1.], 2.5),
+        ([1e-7, 2e-7, 1.], 7.),
+    ] {
+        let len = length(direction);
+        let unit = direction.map(|x| x / len);
+        let query = unit.map(|x| x * distance);
+        let expected = unit.map(|x| x * 2.);
+        let point = surface.closest_point_cancellable(query, &|| false).unwrap();
+        let error = length(sub(point, expected));
+        let excess = length(sub(point, query)) - (distance - 2.);
+        assert!(
+            error <= 1e-9 && excess <= 1e-12 * distance,
+            "{direction:?} at {distance}: {point:?} error {error:e} excess {excess:e}"
+        );
+    }
+}
+
+#[test]
+fn far_query_over_one_wrapped_cell_finds_the_global_basin() {
+    // One Bezier cell whose v rows trace a closed degree-6 loop (first ==
+    // last control): seen from far away the whole cell is small against
+    // the distance, which the old leaf test took as a single basin.
+    let mut points = Vec::new();
+    for i in 0..2 {
+        for j in 0..7 {
+            let a = std::f64::consts::TAU * f64::from(j) / 6.;
+            let r = 3. + f64::from(j % 2);
+            points.push([r * a.cos(), r * a.sin(), 4. * f64::from(i)]);
+        }
+    }
+    let k = |p: usize| {
+        let mut k = vec![0.; p + 1];
+        k.extend(vec![1.; p + 1]);
+        k
+    };
+    let surface = NurbsSurface::new(2, 7, 1, 6, k(1), k(6), points, vec![1.; 14]).unwrap();
+    let wrapped = Surface::nurbs(surface.clone());
+    for query in [
+        [92.75, -170.35, 205.2],
+        [-300., 10., -40.],
+        [0.5, 250., 2.],
+        [40., 41., 3.],
+    ] {
+        let point = wrapped.closest_point_cancellable(query, &|| false).unwrap();
+        let (want, _) = reference(&surface, query);
+        let got = length(sub(point, query));
+        assert!(
+            got - want <= 1e-10 * want,
+            "{query:?}: {got:.15e} > {want:.15e}"
+        );
+    }
+}
