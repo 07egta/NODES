@@ -947,6 +947,28 @@ impl Camera {
     }
 }
 
+// The footer and the compact 操作 popup describe the same active preset.
+fn navigation_hints(preset: ui_polish::NavPreset) -> [&'static str; 3] {
+    use ui_polish::NavPreset::*;
+    match preset {
+        Standard => [
+            "回転：ドラッグ",
+            "移動：Shift＋左ドラッグ",
+            "拡大・縮小：ホイール",
+        ],
+        Mouse => [
+            "回転：中ボタンドラッグ",
+            "移動：右ドラッグ",
+            "拡大・縮小：ホイール",
+        ],
+        Trackpad => [
+            "回転：左ドラッグ",
+            "移動：2本指スクロール",
+            "拡大・縮小：ピンチ、Ctrl＋スクロール",
+        ],
+    }
+}
+
 fn orbit_key_delta(key: egui::Key, modifiers: egui::Modifiers) -> Option<[f64; 2]> {
     if modifiers.alt || modifiers.mac_cmd || (modifiers.command && !modifiers.ctrl) {
         return None;
@@ -1816,27 +1838,38 @@ impl Viewport {
             );
         }
 
-        let help = if self.keyboard_orbit_enabled && response.has_focus() {
-            if rect.width() > 330. {
-                "矢印で回転 15° · Shift 90° · Ctrl 5°"
-            } else {
-                "矢印で回転 · Shift / Ctrl"
-            }
-        } else if rect.width() > 900.0 {
-            "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   ホイールで拡大   ·   Alt＋ドラッグ：矩形選択（左→右=完全包含 / 右→左=交差）"
-        } else if rect.width() > 620.0 {
-            "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   Alt＋ドラッグ：矩形選択（左→右=包含 / 右→左=交差）"
-        } else {
-            "回転：ドラッグ   移動：Shift＋ドラッグ   Alt＋ドラッグ：矩形選択"
-        };
+        let [orbit, pan, zoom] = navigation_hints(ui_polish::nav_preset());
         if !compact_navigation {
-            painter.text(
-                Pos2::new(rect.min.x + 17.0, rect.max.y - 16.0),
-                Align2::LEFT_BOTTOM,
-                help,
-                FontId::proportional(10.0),
-                muted,
-            );
+            let hints = if self.keyboard_orbit_enabled && response.has_focus() {
+                let keys = if rect.width() > 330. {
+                    "矢印で回転 15° · Shift 90° · Ctrl 5°"
+                } else {
+                    "矢印で回転 · Shift / Ctrl"
+                };
+                [keys, "", "", ""]
+            } else {
+                let select = if !self.box_select_enabled {
+                    ""
+                } else if rect.width() > 620. {
+                    "Alt＋左ドラッグ：矩形選択（左→右=完全包含 / 右→左=交差）"
+                } else {
+                    "Alt＋ドラッグ：矩形選択"
+                };
+                [orbit, pan, select, zoom]
+            };
+            // A cropped modifier changes the meaning of a shortcut. Show whole
+            // gestures only, below the bottom-right orientation axes.
+            let gap = if rect.width() < 360. { 4. } else { 12. };
+            let mut x = rect.left() + gap;
+            for hint in hints.into_iter().filter(|hint| !hint.is_empty()) {
+                let line = painter.layout_no_wrap(hint.into(), FontId::proportional(10.), muted);
+                if x + line.size().x > rect.right() - 4. {
+                    break;
+                }
+                let at = Pos2::new(x, rect.bottom() - 5. - line.size().y);
+                x += line.size().x + gap;
+                painter.galley(at, line, muted);
+            }
         } else if show_guide {
             let guide =
                 Self::compact_button(ui, response.id.with("preview-guide"), guide_rect, "操作")
@@ -1847,8 +1880,8 @@ impl Viewport {
                 if folded_hint {
                     ui.label(hint.text());
                 }
-                ui.label("回転：ドラッグ　移動：Shift＋ドラッグ");
-                ui.label("拡大・縮小：ホイール");
+                ui.label(format!("{orbit}　{pan}"));
+                ui.label(zoom);
                 if self.box_select_enabled {
                     ui.label("Alt＋ドラッグで矩形選択：左から右は包含、右から左は交差");
                 }
@@ -1923,30 +1956,44 @@ impl Viewport {
         // geometry while an evaluation, a drag or camera motion is in flight.
         let mut measurement_hit = None;
         let measuring = self.precision_measure.capturing();
-        let snap_cursor = if measuring && response.clicked() {
-            response.interact_pointer_pos()
-        } else {
-            pointer
-        };
-        let snap_ctrl = if measuring && response.clicked() {
-            ui.input(|i| {
-                i.events.iter().rev().find_map(|event| match event {
+        // A later move or modifier change in the same input batch is
+        // not part of the click. Share the actual release with picking.
+        let primary_release = if response.clicked_by(PointerButton::Primary) {
+            let to_local = ui.ctx().layer_transform_from_global(response.layer_id);
+            ui.input(|input| {
+                let mut releases = input.events.iter().filter_map(|event| match event {
                     egui::Event::PointerButton {
+                        pos,
                         button: PointerButton::Primary,
                         pressed: false,
                         modifiers,
-                        ..
-                    } => Some(modifiers.ctrl || modifiers.command),
+                    } => Some((*pos, *modifiers)),
                     _ => None,
-                })
+                });
+                let (pos, modifiers) = releases.next()?;
+                // A second release may belong to a different gesture.
+                releases
+                    .next()
+                    .is_none()
+                    .then(|| (to_local.map_or(pos, |transform| transform * pos), modifiers))
             })
-            .unwrap_or(ctrl)
         } else {
-            ctrl
+            None
+        };
+        let capture_at = primary_release.filter(|(pos, modifiers)| {
+            measuring && !modifiers.alt && response.interact_rect.contains(*pos)
+        });
+        let (snap_cursor, snap_ctrl) = if measuring && response.clicked() {
+            (
+                capture_at.map(|(pos, _)| pos),
+                capture_at.is_none_or(|(_, m)| m.ctrl || m.command),
+            )
+        } else {
+            (pointer, ctrl)
         };
         if self.snap.enabled_for(snap_ctrl)
             && focused
-            && response.hovered()
+            && (response.hovered() || capture_at.is_some())
             && !response.dragged()
             && !blocked
             && !self.auto_rotate
@@ -2044,37 +2091,14 @@ impl Viewport {
         // Explicit measurement mode consumes only primary click gestures; a
         // missing, stale or disabled snap never falls through into selection.
         if was_capturing && response.clicked() {
-            if !response.double_clicked() && !alt && measuring {
+            if !response.double_clicked() && capture_at.is_some() {
                 self.precision_measure
                     .capture_hit(measurement_hit, self.generation);
             }
             return None;
         }
         if response.clicked() && !response.double_clicked() {
-            // A later move in the same frame isn't where the user picked.
-            let release = if response.clicked_by(PointerButton::Primary) {
-                let to_local = ui.ctx().layer_transform_from_global(response.layer_id);
-                ui.input(|input| {
-                    let mut releases = input.events.iter().filter_map(|event| match event {
-                        egui::Event::PointerButton {
-                            pos,
-                            button: PointerButton::Primary,
-                            pressed: false,
-                            ..
-                        } => Some(*pos),
-                        _ => None,
-                    });
-                    let pos = releases.next()?;
-                    // egui reports a click for the frame, not which raw release
-                    // qualified. Multiple releases can include a later drag.
-                    releases
-                        .next()
-                        .is_none()
-                        .then(|| to_local.map_or(pos, |transform| transform * pos))
-                })
-            } else {
-                None
-            };
+            let release = primary_release.map(|(pos, _)| pos);
             if let Some(p) = release.or_else(|| response.interact_pointer_pos()) {
                 return self.pick(p);
             }
@@ -4659,6 +4683,47 @@ mod box_select_gesture_tests {
         assert_eq!(fixture.picked, Some(POINT_NODE));
     }
 
+    #[test]
+    fn measurement_uses_release_position_and_modifiers_before_later_input() {
+        let none = egui::Modifiers::NONE;
+        for later in [none, BoxGestureFixture::alt()] {
+            let mut fixture = BoxGestureFixture::new();
+            fixture.view.snap.enable_for_test();
+            fixture.view.precision_measure.begin_capture();
+            let first = fixture.point;
+            let end = fixture.view.test_project([60., 0., 0.]).unwrap();
+            fixture.press(first, none);
+            fixture.release(first, none);
+            let release = |modifiers| egui::Event::PointerButton {
+                pos: end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            };
+            fixture.press(end, none);
+            fixture.frame(later, vec![release(none), egui::Event::PointerMoved(first)]);
+            assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.));
+            assert!(fixture.picked.is_none());
+
+            fixture.view.precision_measure.begin_capture();
+            fixture.press(first, none);
+            fixture.release(first, none);
+            for bypass in [BoxGestureFixture::alt(), egui::Modifiers::CTRL] {
+                fixture.press(end, bypass);
+                fixture.frame(
+                    none,
+                    vec![release(bypass), egui::Event::PointerMoved(first)],
+                );
+                assert!(fixture.view.precision_measure.capturing());
+                assert!(fixture.view.precision_measure.captured_value().is_none());
+                assert!(fixture.picked.is_none());
+            }
+            fixture.press(end, none);
+            fixture.release(end, none);
+            assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.));
+        }
+    }
+
     impl BoxGestureFixture {
         fn new() -> Self {
             let items = vec![
@@ -5317,6 +5382,24 @@ mod box_select_gesture_tests {
 #[cfg(test)]
 mod rendering_tests {
     use super::*;
+
+    #[test]
+    fn navigation_hints_match_nonstandard_pointer_actions() {
+        use ui_polish::{DragInput, NavAction, NavPreset, drag_action, scroll_action};
+        let [orbit, pan, _] = navigation_hints(NavPreset::Mouse);
+        assert!(orbit.contains("中ボタンドラッグ"));
+        assert!(pan.contains("右ドラッグ"));
+        let right = DragInput {
+            secondary: true,
+            ..Default::default()
+        };
+        assert_eq!(drag_action(NavPreset::Mouse, right), Some(NavAction::Pan));
+        let [_, pan, zoom] = navigation_hints(NavPreset::Trackpad);
+        assert!(pan.contains("2本指スクロール"));
+        assert!(zoom.contains("Ctrl＋スクロール"));
+        assert_eq!(scroll_action(NavPreset::Trackpad, false), NavAction::Pan);
+        assert_eq!(scroll_action(NavPreset::Trackpad, true), NavAction::Zoom);
+    }
 
     #[test]
     fn oversized_display_warning_survives_a_narrow_high_dpi_pane() {

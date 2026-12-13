@@ -3307,6 +3307,69 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             [0.06, 0.06],
         ])],
     ),
+    // One edge: the rounded sections grow in the default 2:4:6
+    // radius ratio. Per-edge radii: mark two separate corners, each
+    // with its own constant radius.
+    (
+        NodeKind::ExactFilletVariable,
+        &[
+            Part::Line(&[
+                [0.1, 0.36],
+                [0.1315, 0.401],
+                [0.1512, 0.4488],
+                [0.158, 0.5],
+                [0.1512, 0.5512],
+                [0.1315, 0.599],
+                [0.1, 0.64],
+                [0.74, 0.92],
+                [0.8344, 0.797],
+                [0.8937, 0.6537],
+                [0.914, 0.5],
+                [0.8937, 0.3463],
+                [0.8344, 0.203],
+                [0.74, 0.08],
+                [0.1, 0.36],
+            ]),
+            Part::Line(&[
+                [0.42, 0.22],
+                [0.4829, 0.302],
+                [0.5225, 0.3975],
+                [0.536, 0.5],
+                [0.5225, 0.6025],
+                [0.4829, 0.698],
+                [0.42, 0.78],
+            ]),
+        ],
+    ),
+    (
+        NodeKind::ExactFilletEach,
+        &[
+            Part::Line(&[
+                [0.06, 0.64],
+                [0.06, 0.32],
+                [0.0675, 0.2631],
+                [0.0895, 0.21],
+                [0.1244, 0.1644],
+                [0.17, 0.1295],
+                [0.2231, 0.1075],
+                [0.28, 0.1],
+                [0.62, 0.1],
+            ]),
+            Part::Line(&[
+                [0.94, 0.36],
+                [0.94, 0.48],
+                [0.9257, 0.5887],
+                [0.8837, 0.69],
+                [0.817, 0.777],
+                [0.73, 0.8437],
+                [0.6287, 0.8857],
+                [0.52, 0.9],
+                [0.38, 0.9],
+            ]),
+            Part::Dot([0.1244, 0.1644]),
+            Part::Dot([0.817, 0.777]),
+        ],
+    ),
     // Right-angle sections: three normal teeth show curvature on the
     // G2 quintic. Dimension the circular fillet with its contact chord,
     // shifted off the arc so the endpoints stay clear on small tiles.
@@ -4343,6 +4406,7 @@ mod tests {
 
     #[test]
     fn shelf_lines_and_dots_match_their_svg() {
+        let radii = include_str!("../assets/ui/fillet-radii.svg");
         let fillets = include_str!("../assets/ui/fillet-sections.svg");
         let edits = include_str!("../assets/ui/face-edits.svg");
         let domains = include_str!("../assets/ui/surface-domains.svg");
@@ -4354,6 +4418,8 @@ mod tests {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
         for (sheet, kind, counts) in [
+            (radii, NodeKind::ExactFilletVariable, (2, 0)),
+            (radii, NodeKind::ExactFilletEach, (2, 2)),
             (fillets, NodeKind::ExactFilletG2, (4, 0)),
             (fillets, NodeKind::ExactFilletChord, (2, 2)),
             (edits, NodeKind::ExactMoveFaceNormal, (5, 0)),

@@ -1020,8 +1020,11 @@ fn shelf_label_galley(
         if label.ends_with('）') {
             label.rfind('（')
         } else {
-            // Keep オフセット together even after a katakana stem (ソリッド).
-            label.strip_suffix("オフセット").map(str::len)
+            // Keep operation names intact even after a katakana stem (ソリッド).
+            ["オフセット", "フィレット"]
+                .into_iter()
+                .find_map(|suffix| label.strip_suffix(suffix))
+                .map(str::len)
         }
     };
     if !name.elided
@@ -1956,6 +1959,8 @@ mod tests {
                     (NodeKind::ExactShell, "（中空化）"),
                     (NodeKind::ExactOffsetSelectedSurface, "オフセット"),
                     (NodeKind::ExactOffsetSolid, "オフセット"),
+                    (NodeKind::ExactFilletChord, "フィレット"),
+                    (NodeKind::ExactFilletEach, "フィレット"),
                 ] {
                     let label = kind.spec().label;
                     let name = shelf_label_galley(&painter, label, BUTTON_W - 6.);
