@@ -556,7 +556,7 @@ pub(crate) fn run_tree_borrowed<T: Borrow<Tree>>(
         FlipMatrix => dt::flip_matrix(t),
         UnflattenTree => dt::unflatten(t, inputs[1].borrow()),
         PathMapper => dt::path_mapper(t, &node.script),
-        PartitionList => partition_list(t, &inputs[1], cancel),
+        PartitionList => partition_list(t, inputs[1].borrow(), cancel),
         TreeBranch | TreeItem => {
             let p = input_path(inputs)?;
             let v = dt::branch(t, &p).ok_or("指定した枝がありません。")?;

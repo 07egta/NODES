@@ -801,7 +801,11 @@ fn match_reference_with_topology(
     // branch fits. Check all matched branches before cloning any output values.
     // Single-branch Cross already has the complete preflight in the loop below.
     if mode == MatchMode::Cross && branches.size_hint().0 > 1 {
-        preflight_cross_reference(branch_matches_with_topology(&inputs, gh1_item_topology)?, inputs.len(), cancel)?;
+        preflight_cross_reference(
+            branch_matches_with_topology(&inputs, gh1_item_topology)?,
+            inputs.len(),
+            cancel,
+        )?;
     }
     for m in branches {
         check_reference_cancel(cancel)?;

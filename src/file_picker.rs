@@ -1277,6 +1277,8 @@ mod directory_listing_tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
     fn windows_reserved_path_components_are_rejected_lexically() {
         for name in [
             "CON",

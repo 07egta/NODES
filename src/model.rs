@@ -3287,7 +3287,10 @@ impl Graph {
                 }
                 // Cluster ports and Script inputs depend on the instance
                 // definition, not on `NodeKind::spec()`.
-                if matches!(node.kind, NodeKind::Cluster | NodeKind::ClusterLoop | NodeKind::Script) {
+                if matches!(
+                    node.kind,
+                    NodeKind::Cluster | NodeKind::ClusterLoop | NodeKind::Script
+                ) {
                     return None;
                 }
                 let key = node.kind.canonical_input_key(key);

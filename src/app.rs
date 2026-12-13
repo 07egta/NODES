@@ -51,8 +51,8 @@ use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
 mod multi_selection_properties;
 mod operation_status;
-mod unsaved_presentation;
 mod release_info;
+mod unsaved_presentation;
 #[cfg(test)]
 mod visual_regression_tests;
 mod work_plane_ui;
@@ -1316,15 +1316,6 @@ impl NodesApp {
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
-                    FileTask::Save => {
-                        if self.save_to(path) {
-                            if let Some(action) = self.after_save.take() {
-                                self.perform(action, ctx);
-                            }
-                        } else {
-                            self.after_save = None;
-                        }
-                    }
                     FileTask::SaveCopy => {
                         self.apply_departing_gcode_drafts(ctx);
                         self.save_copy_to(path);
@@ -4934,11 +4925,8 @@ impl NodesApp {
                 let id = ui.make_persistent_id("node_palette_query");
                 let (r, committed) = ui
                     .horizontal(|ui| {
-                        let edited = ime_input::singleline(
-                            ui,
-                            id,
-                            &self.palette_query,
-                            |ui, text, id| {
+                        let edited =
+                            ime_input::singleline(ui, id, &self.palette_query, |ui, text, id| {
                                 ui.add(
                                     egui::TextEdit::singleline(text)
                                         .id(id)
@@ -4949,8 +4937,7 @@ impl NodesApp {
                                         })
                                         .desired_width((width - 85.).max(80.)),
                                 )
-                            },
-                        );
+                            });
                         if !composing
                             && node_search_view::clear_button(
                                 ui,
@@ -5000,21 +4987,29 @@ impl NodesApp {
                     if enter && !query_changed {
                         command = commands.get(self.palette_cursor).copied();
                     }
-                    ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
-                    egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
-                        for (index, item) in commands.iter().enumerate() {
-                            let response = ui.selectable_label(index == self.palette_cursor, item.label());
-                            if index == self.palette_cursor && (first || up || down || query_changed) {
-                                response.scroll_to_me(None);
+                    ui.label(theme::small(format!(
+                        "操作 {} 件 · ↑↓ / Enter",
+                        commands.len()
+                    )));
+                    egui::ScrollArea::vertical()
+                        .max_height(max_height)
+                        .show(ui, |ui| {
+                            for (index, item) in commands.iter().enumerate() {
+                                let response =
+                                    ui.selectable_label(index == self.palette_cursor, item.label());
+                                if index == self.palette_cursor
+                                    && (first || up || down || query_changed)
+                                {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    command = Some(*item);
+                                }
                             }
-                            if response.clicked() {
-                                command = Some(*item);
+                            if commands.is_empty() {
+                                ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
                             }
-                        }
-                        if commands.is_empty() {
-                            ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
-                        }
-                    });
+                        });
                     return;
                 }
                 if wire_type.is_none() {
@@ -5022,7 +5017,8 @@ impl NodesApp {
                         "「>」から保存・書き出しなどの操作を検索できます。",
                     ));
                 }
-                let matches = ui_polish::rank(ordered, &self.palette_query, &self.recent, wire_type);
+                let matches =
+                    ui_polish::rank(ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
                 if down && !query_changed {
                     self.palette_cursor = (self.palette_cursor + 1).min(last);
@@ -5056,7 +5052,9 @@ impl NodesApp {
                         )));
                     }
                 }
-                if enter && !query_changed { add = matches.get(self.palette_cursor).copied(); }
+                if enter && !query_changed {
+                    add = matches.get(self.palette_cursor).copied();
+                }
                 let state = node_search_view::view(false, matches.len());
                 node_search_view::show_status(ui, state, wire_type.is_some());
                 let cursor = self.palette_cursor;
@@ -5102,7 +5100,9 @@ impl NodesApp {
                                 ui.close();
                             }
                         });
-                        if index == cursor && (first || up || down || query_changed) { response.scroll_to_me(None); }
+                        if index == cursor && (first || up || down || query_changed) {
+                            response.scroll_to_me(None);
+                        }
                         if response.clicked() {
                             if self.palette_cursor != index {
                                 self.palette_wire_port = 0;
@@ -10719,10 +10719,10 @@ mod coordinates_product_ui_tests;
 #[path = "evaluation_cancel_recovery_tests.rs"]
 mod evaluation_cancel_recovery_tests;
 #[cfg(test)]
+mod save_copy_tests;
+#[cfg(test)]
 #[path = "undo_operation_boundary_tests.rs"]
 mod undo_operation_boundary_tests;
-#[cfg(test)]
-mod save_copy_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
