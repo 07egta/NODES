@@ -8,7 +8,7 @@ use crate::persistence;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -1094,7 +1094,7 @@ pub fn contact_checks(bodies: &[Mesh], stop: &dyn Fn() -> bool) -> Vec<Check> {
 
 /// Refuses meshes with degenerate faces for the formats written here. Returns the triangle count.
 fn ensure_writable(bodies: &[Mesh]) -> Result<usize, String> {
-    let report = persistence::mesh_stats(&to_trees(bodies))?;
+    let report = persistence::mesh_stats_bodies(bodies)?;
     if report.degenerate_triangles > 0 {
         return Err(format!(
             "面積が 0 の面が {} 枚あるため書き出せません。「自動修復」を試してください。",
@@ -1443,9 +1443,12 @@ fn write_file(
             Ok(triangles)
         }
         OutputFormat::ThreeMf => {
-            let triangles = ensure_writable(bodies)?;
-            let bytes = encode_3mf_inner(bodies, color_bodies, ply_palette_start)?;
-            persistence::atomic_write(path, |file| file.write_all(&bytes))?;
+            // Validate everything first, then stream the package straight into
+            // the staged file: no whole-model string or archive copy in memory.
+            let triangles = validate_3mf(bodies)?;
+            persistence::atomic_write(path, |file| {
+                write_3mf_package(file, bodies, color_bodies, ply_palette_start)
+            })?;
             Ok(triangles)
         }
         OutputFormat::Ply => {
@@ -1525,29 +1528,23 @@ fn encode_3mf_inner(
     colored: bool,
     palette_start: usize,
 ) -> Result<Vec<u8>, String> {
-    ensure_writable(bodies)?;
+    validate_3mf(bodies)?;
+    let mut out = Cursor::new(Vec::new());
+    write_3mf_package(&mut out, bodies, colored, palette_start).map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
+/// Every check runs before the first byte is written, so a refused model never
+/// reaches the destination. Returns the triangle count.
+fn validate_3mf(bodies: &[Mesh]) -> Result<usize, String> {
     if bodies.is_empty() {
         return Err("3MFに書き出せるモデルがありません。".into());
     }
-    let mut model = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"ja-JP\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n <resources>\n",
-    );
-    // Resource ids: objects use 1..=n, the colour table uses n+1.
-    let material_id = bodies.len() + 1;
-    if colored {
-        model.push_str(&format!("  <basematerials id=\"{material_id}\">\n"));
-        let colors = BODY_PALETTE
-            .iter()
-            .cycle()
-            .skip(palette_start % BODY_PALETTE.len());
-        for (index, [r, g, b]) in colors.take(bodies.len()).enumerate() {
-            model.push_str(&format!(
-                "   <base name=\"NODES_{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>\n",
-                index + 1
-            ));
-        }
-        model.push_str("  </basematerials>\n");
-    }
+    let triangles = ensure_writable(bodies)?;
+    // 3MF text keeps binary64 digits, but slicers (lib3mf, PrusaSlicer,
+    // Bambu Studio) store vertices as float32: refuse faces that collapse
+    // there, exactly as the binary STL writer does.
+    persistence::ensure_float32_precision(bodies)?;
     for (index, body) in bodies.iter().enumerate() {
         let id = index + 1;
         // The model object requires indexed, consistently oriented manifold
@@ -1560,42 +1557,92 @@ fn encode_3mf_inner(
                 "3MF オブジェクト {id} の体積が正ではありません。内側の殻を別オブジェクトにせず、面方向を確認してください。"
             ));
         }
+    }
+    Ok(triangles)
+}
+
+/// Writes the stored ZIP package. The model entry is streamed and its CRC and
+/// size are patched into the local header afterwards.
+fn write_3mf_package<W: Write + Seek>(
+    out: &mut W,
+    bodies: &[Mesh],
+    colored: bool,
+    palette_start: usize,
+) -> std::io::Result<()> {
+    let mut zip = ZipStream::start(out)?;
+    zip.entry("[Content_Types].xml", |w| {
+        w.write_all(CONTENT_TYPES.as_bytes())
+    })?;
+    zip.entry("_rels/.rels", |w| w.write_all(RELS.as_bytes()))?;
+    zip.entry("3D/3dmodel.model", |w| {
+        write_3mf_model(w, bodies, colored, palette_start)
+    })?;
+    zip.finish()
+}
+
+fn write_3mf_model(
+    model: &mut dyn Write,
+    bodies: &[Mesh],
+    colored: bool,
+    palette_start: usize,
+) -> std::io::Result<()> {
+    model.write_all(
+        b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"ja-JP\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n <resources>\n",
+    )?;
+    // Resource ids: objects use 1..=n, the colour table uses n+1.
+    let material_id = bodies.len() + 1;
+    if colored {
+        writeln!(model, "  <basematerials id=\"{material_id}\">")?;
+        let colors = BODY_PALETTE
+            .iter()
+            .cycle()
+            .skip(palette_start % BODY_PALETTE.len());
+        for (index, [r, g, b]) in colors.take(bodies.len()).enumerate() {
+            writeln!(
+                model,
+                "   <base name=\"NODES_{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>",
+                index + 1
+            )?;
+        }
+        model.write_all(b"  </basematerials>\n")?;
+    }
+    for (index, body) in bodies.iter().enumerate() {
+        let id = index + 1;
         if colored {
-            model.push_str(&format!(
-                "  <object id=\"{id}\" name=\"NODES_{id}\" type=\"model\" pid=\"{material_id}\" pindex=\"{index}\">\n   <mesh>\n    <vertices>\n"
-            ));
+            writeln!(
+                model,
+                "  <object id=\"{id}\" name=\"NODES_{id}\" type=\"model\" pid=\"{material_id}\" pindex=\"{index}\">\n   <mesh>\n    <vertices>"
+            )?;
         } else {
-            model.push_str(&format!(
-                "  <object id=\"{id}\" type=\"model\">\n   <mesh>\n    <vertices>\n"
-            ));
+            writeln!(
+                model,
+                "  <object id=\"{id}\" type=\"model\">\n   <mesh>\n    <vertices>"
+            )?;
         }
         // Rust's shortest round-trip representation avoids 6-decimal rounding
         // that could collapse close vertices. Coordinates are checked beforehand.
         for p in &body.vertices {
-            model.push_str(&format!(
-                "     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>\n",
+            writeln!(
+                model,
+                "     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>",
                 p[0], p[1], p[2]
-            ));
+            )?;
         }
-        model.push_str("    </vertices>\n    <triangles>\n");
+        model.write_all(b"    </vertices>\n    <triangles>\n")?;
         for t in &body.triangles {
-            model.push_str(&format!(
-                "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>\n",
+            writeln!(
+                model,
+                "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>",
                 t[0], t[1], t[2]
-            ));
+            )?;
         }
-        model.push_str("    </triangles>\n   </mesh>\n  </object>\n");
+        model.write_all(b"    </triangles>\n   </mesh>\n  </object>\n")?;
     }
-    model.push_str(" </resources>\n <build>\n");
+    model.write_all(b" </resources>\n <build>\n")?;
     for id in 1..=bodies.len() {
-        model.push_str(&format!("  <item objectid=\"{id}\"/>\n"));
+        writeln!(model, "  <item objectid=\"{id}\"/>")?;
     }
-    model.push_str(" </build>\n</model>\n");
-    zip_stored(&[
-        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
-        ("_rels/.rels", RELS.as_bytes()),
-        ("3D/3dmodel.model", model.as_bytes()),
-    ])
+    model.write_all(b" </build>\n</model>\n")
 }
 
 /// Binary little-endian PLY, millimetres, `double` coordinates. With `color_bodies`
@@ -1654,85 +1701,196 @@ fn encode_ply_at(
     Ok((out, face_total))
 }
 
-pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+            bit += 1;
         }
+        table[i] = crc;
+        i += 1;
     }
-    !crc
+    table
+};
+
+fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+    for &byte in data {
+        crc = CRC_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc
 }
 
-fn put16(out: &mut Vec<u8>, value: u16) {
-    out.extend_from_slice(&value.to_le_bytes());
+pub fn crc32(data: &[u8]) -> u32 {
+    !crc32_update(0xFFFF_FFFF, data)
 }
-fn put32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_le_bytes());
+
+fn too_big() -> std::io::Error {
+    std::io::Error::other("ファイルが大きすぎます。")
+}
+
+/// Passes bytes through while tracking their CRC-32 and length.
+struct CrcCounter<'a> {
+    inner: &'a mut dyn Write,
+    crc: u32,
+    len: u64,
+}
+
+impl Write for CrcCounter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.crc = crc32_update(self.crc, &buf[..written]);
+        self.len += written as u64;
+        Ok(written)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// A ZIP archive of stored (uncompressed) entries written in one pass: each
+/// local header is written with a zero CRC and size, the data is streamed, then
+/// the header is patched. Plain (non-streaming) headers keep every reader happy.
+struct ZipStream<'a, W: Write + Seek> {
+    out: &'a mut W,
+    base: u64,
+    central: Vec<u8>,
+    count: u16,
+}
+
+impl<'a, W: Write + Seek> ZipStream<'a, W> {
+    const DOS_TIME: u16 = 0;
+    const DOS_DATE: u16 = 0x0021; // 1980-01-01
+
+    fn start(out: &'a mut W) -> std::io::Result<Self> {
+        let base = out.stream_position()?;
+        Ok(Self {
+            out,
+            base,
+            central: Vec::new(),
+            count: 0,
+        })
+    }
+
+    fn position(&mut self) -> std::io::Result<u32> {
+        let at = self.out.stream_position()? - self.base;
+        u32::try_from(at).map_err(|_| too_big())
+    }
+
+    fn entry(
+        &mut self,
+        name: &str,
+        data: impl FnOnce(&mut dyn Write) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let offset = self.position()?;
+        let name_len = u16::try_from(name.len()).map_err(|_| too_big())?;
+        self.count = self.count.checked_add(1).ok_or_else(too_big)?;
+        let mut header = Vec::with_capacity(30 + name.len());
+        for (value, wide) in [
+            (0x0403_4b50, true),
+            (20, false),
+            (0, false),
+            (0, false),
+            (u32::from(Self::DOS_TIME), false),
+            (u32::from(Self::DOS_DATE), false),
+            (0, true), // CRC-32, patched below
+            (0, true), // compressed size, patched below
+            (0, true), // size, patched below
+            (u32::from(name_len), false),
+            (0, false),
+        ] {
+            push_le(&mut header, value, wide);
+        }
+        header.extend_from_slice(name.as_bytes());
+        self.out.write_all(&header)?;
+        let mut counter = CrcCounter {
+            inner: &mut *self.out,
+            crc: 0xFFFF_FFFF,
+            len: 0,
+        };
+        data(&mut counter)?;
+        let (crc, len) = (!counter.crc, counter.len);
+        let size = u32::try_from(len).map_err(|_| too_big())?;
+        let end = self.out.stream_position()?;
+        let mut patch = [0u8; 12];
+        patch[..4].copy_from_slice(&crc.to_le_bytes());
+        patch[4..8].copy_from_slice(&size.to_le_bytes());
+        patch[8..].copy_from_slice(&size.to_le_bytes());
+        self.out
+            .seek(SeekFrom::Start(self.base + u64::from(offset) + 14))?;
+        self.out.write_all(&patch)?;
+        self.out.seek(SeekFrom::Start(end))?;
+        for (value, wide) in [
+            (0x0201_4b50, true),
+            (20, false),
+            (20, false),
+            (0, false),
+            (0, false),
+            (u32::from(Self::DOS_TIME), false),
+            (u32::from(Self::DOS_DATE), false),
+            (crc, true),
+            (size, true),
+            (size, true),
+            (u32::from(name_len), false),
+            (0, false),
+            (0, false),
+            (0, false),
+            (0, false),
+            (0, true),
+            (offset, true),
+        ] {
+            push_le(&mut self.central, value, wide);
+        }
+        self.central.extend_from_slice(name.as_bytes());
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<()> {
+        let cd_offset = self.position()?;
+        let cd_size = u32::try_from(self.central.len()).map_err(|_| too_big())?;
+        self.out.write_all(&self.central)?;
+        let mut end = Vec::with_capacity(22);
+        for (value, wide) in [
+            (0x0605_4b50, true),
+            (0, false),
+            (0, false),
+            (u32::from(self.count), false),
+            (u32::from(self.count), false),
+            (cd_size, true),
+            (cd_offset, true),
+            (0, false),
+        ] {
+            push_le(&mut end, value, wide);
+        }
+        self.out.write_all(&end)
+    }
+}
+
+fn push_le(out: &mut Vec<u8>, value: u32, wide: bool) {
+    if wide {
+        out.extend_from_slice(&value.to_le_bytes());
+    } else {
+        out.extend_from_slice(&(value as u16).to_le_bytes());
+    }
 }
 
 /// A ZIP archive with stored (uncompressed) entries, written by hand.
 pub fn zip_stored(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
-    const DOS_TIME: u16 = 0;
-    const DOS_DATE: u16 = 0x0021; // 1980-01-01
-    let too_big = || "ファイルが大きすぎます。".to_string();
-    let mut out: Vec<u8> = Vec::new();
-    let mut central: Vec<u8> = Vec::new();
-    let count = u16::try_from(entries.len()).map_err(|_| too_big())?;
+    let mut out = Cursor::new(Vec::new());
+    let mut zip = ZipStream::start(&mut out).map_err(|e| e.to_string())?;
     for &(name, data) in entries {
-        let size = u32::try_from(data.len()).map_err(|_| too_big())?;
-        let offset = u32::try_from(out.len()).map_err(|_| too_big())?;
-        let name_len = u16::try_from(name.len()).map_err(|_| too_big())?;
-        let crc = crc32(data);
-        // Local file header.
-        put32(&mut out, 0x0403_4b50);
-        put16(&mut out, 20);
-        put16(&mut out, 0);
-        put16(&mut out, 0);
-        put16(&mut out, DOS_TIME);
-        put16(&mut out, DOS_DATE);
-        put32(&mut out, crc);
-        put32(&mut out, size);
-        put32(&mut out, size);
-        put16(&mut out, name_len);
-        put16(&mut out, 0);
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
-        // Central directory entry.
-        put32(&mut central, 0x0201_4b50);
-        put16(&mut central, 20);
-        put16(&mut central, 20);
-        put16(&mut central, 0);
-        put16(&mut central, 0);
-        put16(&mut central, DOS_TIME);
-        put16(&mut central, DOS_DATE);
-        put32(&mut central, crc);
-        put32(&mut central, size);
-        put32(&mut central, size);
-        put16(&mut central, name_len);
-        put16(&mut central, 0);
-        put16(&mut central, 0);
-        put16(&mut central, 0);
-        put16(&mut central, 0);
-        put32(&mut central, 0);
-        put32(&mut central, offset);
-        central.extend_from_slice(name.as_bytes());
+        zip.entry(name, |w| w.write_all(data))
+            .map_err(|e| e.to_string())?;
     }
-    let cd_offset = u32::try_from(out.len()).map_err(|_| too_big())?;
-    let cd_size = u32::try_from(central.len()).map_err(|_| too_big())?;
-    out.extend_from_slice(&central);
-    // End of central directory record.
-    put32(&mut out, 0x0605_4b50);
-    put16(&mut out, 0);
-    put16(&mut out, 0);
-    put16(&mut out, count);
-    put16(&mut out, count);
-    put32(&mut out, cd_size);
-    put32(&mut out, cd_offset);
-    put16(&mut out, 0);
-    Ok(out)
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
 }
 
 /// Name for one of several split files: `base_01.stl`. Unchanged when there is only one file.
@@ -2136,3 +2294,7 @@ mod batch_commit_tests {
         fixture.assert_source_and_no_stages();
     }
 }
+
+#[cfg(test)]
+#[path = "stl_export/roundtrip_tests.rs"]
+mod roundtrip_tests;
