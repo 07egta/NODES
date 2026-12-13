@@ -113,7 +113,6 @@ impl Worker {
                     if document_epoch != Some(request.document_epoch) {
                         evaluator = Evaluator::default();
                         document_epoch = Some(request.document_epoch);
-                        pending_dam_checkpoint = None;
                     } else if let Some((previous, checkpoint)) = pending_dam_checkpoint.take()
                         && request.accepted_revision != Some(previous)
                     {
@@ -6038,75 +6037,57 @@ impl eframe::App for NodesApp {
             None
         } else {
             self.topbar(ctx);
-            if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
+            self.workspace_switcher(ctx);
+            self.layers.prune(&self.project.graph);
+            if self.confirm_action.is_none()
+                && self.recovery.is_empty()
+                && self.file_picker.is_none()
+                && self.external_open_failure.is_none()
+                && self
+                    .layers
+                    .show(ctx, &self.project.graph, &mut self.canvas.selected)
+            {
+                // Layer-only changes must not commit a cage drag or invalidate evaluation.
+                self.cage_edit = Default::default();
+            }
+            if !self.workspace_mode.is_cad()
+                && !self.focus_mode
+                && self.workspace_mode != WorkspaceMode::Easy
+            {
                 self.shelf_panel(ctx);
             }
             self.statusbar(ctx);
+            self.timeline_window(ctx);
+            self.show_partial_3dm_notice(ctx);
             let (library, workspace) = visible_panels(
                 self.focus_mode,
                 self.show_library,
                 self.show_workspace,
                 ctx.available_rect().width(),
             );
-            if library {
-                self.library(ctx);
-            }
-            if workspace {
-                self.right_panel(ctx);
-            }
-            self.center_panel(ctx)
-        };
-        self.topbar(ctx);
-        self.workspace_switcher(ctx);
-        self.layers.prune(&self.project.graph);
-        if self.confirm_action.is_none()
-            && self.recovery.is_empty()
-            && self.file_picker.is_none()
-            && self.external_open_failure.is_none()
-            && self
-                .layers
-                .show(ctx, &self.project.graph, &mut self.canvas.selected)
-        {
-            // Layer-only changes must not commit a cage drag or invalidate evaluation.
-            self.cage_edit = Default::default();
-        }
-        if !self.workspace_mode.is_cad()
-            && !self.focus_mode
-            && self.workspace_mode != WorkspaceMode::Easy
-        {
-            self.shelf_panel(ctx);
-        }
-        self.statusbar(ctx);
-        self.timeline_window(ctx);
-        self.show_partial_3dm_notice(ctx);
-        let (library, workspace) = visible_panels(
-            self.focus_mode,
-            self.show_library,
-            self.show_workspace,
-            ctx.available_rect().width(),
-        );
-        let coordinate_intent = if self.workspace_mode.is_cad() {
-            // The CAD workspace has no gumball controls; drop any node target.
-            if self.viewport.gumball.enabled() {
-                self.viewport.gumball.suspend();
-            }
-            self.cad_panels(ctx);
-            None
-        } else {
-            if library {
-                self.library(ctx);
-            } else {
-                self.sidebar_widths.hidden("library");
-            }
-            if workspace {
-                self.right_panel(ctx);
-            } else {
-                self.sidebar_widths.hidden("workspace");
+            if self.workspace_mode.is_cad() {
+                // The CAD workspace has no gumball controls; drop any node target.
                 if self.viewport.gumball.enabled() {
                     self.viewport.gumball.suspend();
                 }
+                self.cad_panels(ctx);
+                None
+            } else {
+                if library {
+                    self.library(ctx);
+                } else {
+                    self.sidebar_widths.hidden("library");
+                }
+                if workspace {
+                    self.right_panel(ctx);
+                } else {
+                    self.sidebar_widths.hidden("workspace");
+                    if self.viewport.gumball.enabled() {
+                        self.viewport.gumball.suspend();
+                    }
+                }
+                self.center_panel(ctx)
             }
-            self.center_panel(ctx)
         };
         self.palette(ctx);
         // A dialog or native close can arrive after the palette was opened.

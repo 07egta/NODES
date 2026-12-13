@@ -712,18 +712,17 @@ impl CommandUi {
         }
         let action = if escape {
             Action::Cancel
-        } else if blocked_enter {
-            Action::None
-        } else if composing
-            && matches!(
-                modal.inner,
-                Action::Start(_)
-                    | Action::StartNamed(_)
-                    | Action::Repeat
-                    | Action::Submit(_)
-                    | Action::Preview
-                    | Action::Confirm
-            )
+        } else if blocked_enter
+            || (composing
+                && matches!(
+                    modal.inner,
+                    Action::Start(_)
+                        | Action::StartNamed(_)
+                        | Action::Repeat
+                        | Action::Submit(_)
+                        | Action::Preview
+                        | Action::Confirm
+                ))
         {
             Action::None
         } else if fresh_enter

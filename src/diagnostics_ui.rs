@@ -1298,7 +1298,15 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             assert!(
                 window
-                    .show(ctx, Some(&report), Some(&evaluation), &graph, false, 1)
+                    .show(
+                        ctx,
+                        Some(&report),
+                        Some(&evaluation),
+                        &graph,
+                        false,
+                        1,
+                        None
+                    )
                     .is_none()
             );
         });
@@ -1327,12 +1335,20 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            window.show(ctx, Some(&report), Some(&evaluation), &graph, true, 1);
+            window.show(ctx, Some(&report), Some(&evaluation), &graph, true, 1, None);
         });
         assert!(window.safety_notes.is_empty());
         assert_eq!(window.safety_revision, None);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            window.show(ctx, Some(&report), Some(&evaluation), &graph, false, 1);
+            window.show(
+                ctx,
+                Some(&report),
+                Some(&evaluation),
+                &graph,
+                false,
+                1,
+                None,
+            );
         });
         assert_eq!(window.safety_notes.len(), 1);
         assert_eq!(window.safety_revision, Some(1));
@@ -1342,7 +1358,15 @@ mod tests {
         };
         let fixed_report = diagnose(&graph, &fixed);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            window.show(ctx, Some(&fixed_report), Some(&fixed), &graph, false, 2);
+            window.show(
+                ctx,
+                Some(&fixed_report),
+                Some(&fixed),
+                &graph,
+                false,
+                2,
+                None,
+            );
         });
         assert!(window.safety_notes.is_empty());
         assert_eq!(window.safety_revision, Some(2));

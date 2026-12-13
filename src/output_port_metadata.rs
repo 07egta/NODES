@@ -22,6 +22,7 @@ fn english_type(kind: DataType) -> &'static str {
         DataType::Brep => "Exact B-rep",
         DataType::Cage => "SubD cage",
         DataType::Gcode => "G-code",
+        DataType::Plane => "Plane",
     }
 }
 

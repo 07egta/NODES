@@ -78,10 +78,6 @@ impl RevisionTable {
         }
     }
 
-    fn revision(&self, id: NodeId) -> u64 {
-        self.get(id).unwrap_or(0)
-    }
-
     fn insert(&mut self, id: NodeId, revision: u64) {
         if let Ok(index) = usize::try_from(id)
             && let Some(slot) = self.dense.get_mut(index)
@@ -90,6 +86,26 @@ impl RevisionTable {
         } else {
             self.sparse.insert(id, revision);
         }
+    }
+}
+
+/// Published dependency revisions as seen by a cache key. An absent or
+/// unpublished source reads as revision 0.
+trait Revisions {
+    fn revision(&self, id: NodeId) -> u64;
+}
+
+impl Revisions for RevisionTable {
+    fn revision(&self, id: NodeId) -> u64 {
+        self.get(id).unwrap_or(0)
+    }
+}
+
+/// Unit-test fixtures describe revisions as plain maps.
+#[cfg(test)]
+impl Revisions for BTreeMap<NodeId, u64> {
+    fn revision(&self, id: NodeId) -> u64 {
+        self.get(&id).copied().unwrap_or(0)
     }
 }
 
@@ -108,7 +124,7 @@ impl Key {
     fn matches(
         &self,
         node: &Node,
-        revisions: &RevisionTable,
+        revisions: &impl Revisions,
         extra: &crate::cluster::CacheExtra,
         remote: Option<NodeId>,
     ) -> bool {
@@ -134,13 +150,13 @@ impl Key {
             && same_baked(&self.baked, &node.baked)
     }
 
-    fn remote_of(remote: Option<NodeId>, revisions: &RevisionTable) -> Option<(NodeId, u64)> {
+    fn remote_of(remote: Option<NodeId>, revisions: &impl Revisions) -> Option<(NodeId, u64)> {
         remote.map(|source| (source, revisions.revision(source)))
     }
 
     fn new(
         node: &Node,
-        revisions: &RevisionTable,
+        revisions: &impl Revisions,
         extra: crate::cluster::CacheExtra,
         remote: Option<NodeId>,
     ) -> Self {

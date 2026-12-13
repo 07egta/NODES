@@ -226,10 +226,6 @@ impl Arg {
                 .parse()
                 .map_err(|_| "数値と単位を確認してください。")?;
             let value = value * scale;
-            let value: f64 = text
-                .trim()
-                .parse()
-                .map_err(|_| "数値を入力してください。")?;
             if !value.is_finite() {
                 return Err("有限の数値を入力してください。".into());
             }

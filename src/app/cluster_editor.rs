@@ -357,15 +357,12 @@ impl ClusterEditor {
                         error = Some(message);
                     }
                     if outcome.duplicate {
-                        let selected: Vec<_> = view
-                            .graph
-                            .nodes
-                            .iter()
-                            .filter(|n| self.canvas.selected.contains(&n.id))
-                            .cloned()
-                            .collect();
                         view.graph.clusters.clone_from(&root.clusters);
-                        match super::insert_nodes(&mut view.graph, &selected, [28., 28.], true) {
+                        match nodes::graph_clipboard::duplicate_selection(
+                            &mut view.graph,
+                            &self.canvas.selected,
+                            [28., 28.],
+                        ) {
                             Ok(ids) => self.canvas.selected = ids,
                             Err(message) => error = Some(message),
                         }
