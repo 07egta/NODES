@@ -989,9 +989,15 @@ fn canvas_numeric_drafts_do_not_reach_the_evaluator() {
         test.project.graph.validate().unwrap();
         let evaluated = evaluator.evaluate(&test.project.graph, &|| false);
         assert_eq!(evaluated.computed, if expected == 7. { 0 } else { 2 });
-        // The edited input is clamped to its declared range; main evaluates
-        // the finite Add results downstream without an output-domain error.
+        // The edited input is clamped to its declared range, so the edited
+        // Add evaluates. A clamped extreme pushes its result past the
+        // downstream Add's declared input range: main's input validation
+        // rejects that downstream, which is not a numeric-editor failure.
         assert_eq!(scalar(&evaluated, edited), expected + 2.);
-        assert_eq!(scalar(&evaluated, downstream), (expected + 2.) + 3.);
+        if (expected + 2.).abs() > 1_000_000. {
+            assert!(evaluated.outputs[&downstream].is_err());
+        } else {
+            assert_eq!(scalar(&evaluated, downstream), (expected + 2.) + 3.);
+        }
     }
 }
