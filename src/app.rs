@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 mod about;
 mod cad_command_ui;
+mod cluster_editor;
 mod cold_open;
 mod gui_ipc;
 mod keyboard_bindings;
@@ -329,6 +330,7 @@ pub struct NodesApp {
     project: Project,
     history: History,
     canvas: GraphCanvas,
+    cluster_editor: cluster_editor::ClusterEditor,
     viewport: Viewport,
     work_plane: work_plane_ui::Panel,
     worker: Worker,
@@ -338,6 +340,7 @@ pub struct NodesApp {
     /// Preview items of the last frame, reused while nothing they depend on changed.
     preview_cache: Option<PreviewCache>,
     layers: layers::Layers,
+    temporary_preview_cache: Option<PreviewCache>,
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
     control_panel: ControlPanelWindow,
@@ -550,6 +553,7 @@ impl NodesApp {
             project,
             history: History::default(),
             canvas,
+            cluster_editor: cluster_editor::ClusterEditor::default(),
             viewport: Viewport::default(),
             work_plane: work_plane_ui::Panel::default(),
             worker: Worker::new(cc.egui_ctx.clone()),
@@ -557,6 +561,7 @@ impl NodesApp {
             evaluation_serial: 0,
             preview_cache: None,
             layers: layers::Layers::default(),
+            temporary_preview_cache: None,
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
             control_panel: ControlPanelWindow::default(),
@@ -807,12 +812,17 @@ impl NodesApp {
     /// and clears it. None only before any result has been adopted (initial load
     /// or document switch), which keeps the viewport's reset/previous behavior.
     fn previews(&mut self) -> Option<Arc<Vec<PreviewItem>>> {
+        self.previews_for(None)
+    }
+
+    fn previews_for(&mut self, temporary: Option<NodeId>) -> Option<Arc<Vec<PreviewItem>>> {
         let Some(e) = &self.evaluation else {
             return None;
         };
-        let ids: Vec<_> = match self.preview_mode {
-            1 => self.canvas.selected.iter().copied().collect(),
-            2 => self
+        let ids: Vec<_> = match (temporary, self.preview_mode) {
+            (Some(id), _) => vec![id],
+            (None, 1) => self.canvas.selected.iter().copied().collect(),
+            (None, 2) => self
                 .project
                 .graph
                 .nodes
@@ -820,7 +830,7 @@ impl NodesApp {
                 .filter(|n| n.preview)
                 .map(|n| n.id)
                 .collect(),
-            _ => {
+            (None, _) => {
                 let outs: Vec<_> = self
                     .project
                     .graph
@@ -842,12 +852,19 @@ impl NodesApp {
             .map(|id| {
                 (
                     id,
-                    self.layers.selectable(id)
-                        && (self.canvas.selected.contains(&id) || self.preview_mode == 0),
+                    temporary.is_some()
+                        || (self.layers.selectable(id)
+                            && (self.canvas.selected.contains(&id) || self.preview_mode == 0)),
                 )
             })
             .collect();
-        if let Some(cache) = &self.preview_cache
+        let cache_slot = if temporary.is_some() {
+            &mut self.temporary_preview_cache
+        } else {
+            self.temporary_preview_cache = None;
+            &mut self.preview_cache
+        };
+        if let Some(cache) = cache_slot.as_ref()
             && cache.serial == self.evaluation_serial
             && cache.key == key
         {
@@ -867,7 +884,7 @@ impl NodesApp {
                 })
                 .collect(),
         );
-        self.preview_cache = Some(PreviewCache {
+        *cache_slot = Some(PreviewCache {
             serial: self.evaluation_serial,
             key,
             items: Arc::clone(&items),
@@ -998,6 +1015,7 @@ impl NodesApp {
             self.layers = layers::Layers::default();
             self.timeline = Timeline::default();
             self.timeline_open = false;
+            self.cluster_editor.clear();
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -1028,7 +1046,9 @@ impl NodesApp {
             self.in_flight = None;
             self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
             self.preview_cache = None;
+            self.temporary_preview_cache = None;
             self.diagnostics = None;
+            self.diagnostics_window.reset_debugger();
             self.queue_compute();
             self.preview_mode = 0;
             if let Some(n) = self.project.graph.nodes.first() {
@@ -1969,6 +1989,7 @@ impl NodesApp {
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
+            self.cluster_editor.reset_canvas();
             self.wire_source = None;
             self.cage_edit = Default::default();
         }
@@ -1982,10 +2003,40 @@ impl NodesApp {
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
+            self.cluster_editor.reset_canvas();
             self.wire_source = None;
             self.cage_edit = Default::default();
         }
     }
+    /// While editing a definition, never route root-canvas shortcuts to inner IDs.
+    fn cluster_editor_keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
+        let save = if ctx.input_mut(|i| {
+            i.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::S,
+            )
+        }) {
+            Some(true)
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            Some(false)
+        } else {
+            None
+        };
+        if !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
+            if ctx.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Z,
+                ) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+            }) {
+                self.redo(ctx);
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+                self.undo(ctx);
+            }
+        }
+        save
+    }
+
     fn keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
         use KeyboardAction as A;
         // A pointer press may move focus to a text field later in this frame.
@@ -3901,13 +3952,41 @@ impl NodesApp {
                                 .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
                         });
                     });
+                // Read-only, current geometry only. Never change Node.preview,
+                // selection or the ordinary preview cache for a held key.
+                let hovered = if self.coordinate_popup_allowed()
+                    && !self.command_palette.open
+                    && !self.stale()
+                {
+                    self.canvas.temporary_preview_target(ctx, &self.project)
+                } else {
+                    None
+                };
+                let temporary = hovered.filter(|id| {
+                    same_calculation(&self.edits.previous.graph, &self.project.graph)
+                        && self
+                            .evaluation
+                            .as_ref()
+                            .and_then(|e| e.outputs.get(id))
+                            .and_then(|result| result.as_ref().ok())
+                            .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
+                });
+                if let Some(id) = temporary {
+                    ui.label(theme::small(format!("一時表示 #{id} · P を離して戻る")));
+                } else if hovered.is_some() {
+                    ui.label(theme::small(
+                        "一時表示できる形状がないか、表示上限を超えています。",
+                    ));
+                } else {
+                    ui.label(theme::small("ノードにカーソルを置き P を押して一時表示"));
+                }
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
-                let items = self.previews();
+                let items = self.previews_for(temporary);
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.
-                let current = interactions_are_current(self.stale());
+                let current = temporary.is_none() && interactions_are_current(self.stale());
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -4063,6 +4142,27 @@ impl NodesApp {
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("キャンバス").size(13.).strong());
+                            if self.coordinate_popup_allowed()
+                                && !self.command_palette.open
+                                && !self.values_open
+                                && !self.diagnostics_window.open
+                                && self.canvas.selected.len() == 1
+                                && let Some(&id) = self.canvas.selected.iter().next()
+                                && self
+                                    .project
+                                    .graph
+                                    .node(id)
+                                    .is_some_and(|node| node.kind == NodeKind::Cluster)
+                                && ui.small_button("部品の中へ").clicked()
+                            {
+                                match self.cluster_editor.enter(&self.project.graph, id) {
+                                    Ok(()) => {
+                                        self.canvas.restore_graph(&self.project.graph);
+                                        ctx.request_repaint();
+                                    }
+                                    Err(error) => self.notify(error, true),
+                                }
+                            }
                             if self.workspace_mode == WorkspaceMode::Easy {
                                 if ui.small_button("作品例を開く").clicked() {
                                     self.template_open = true;
@@ -5038,6 +5138,7 @@ impl NodesApp {
                     self.layers = layers::Layers::default();
                     self.timeline = Timeline::default();
                     self.timeline_open = false;
+                    self.cluster_editor.clear();
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
@@ -5057,6 +5158,8 @@ impl NodesApp {
                     // block (or be mistaken for) the recovery document's work.
                     self.in_flight = None;
                     self.diagnostics = None;
+                    self.temporary_preview_cache = None;
+                    self.diagnostics_window.reset_debugger();
                     self.recovery.clear();
                     self.recovery_slot = None;
                     self.last_autosave = Instant::now() - Duration::from_secs(20);
@@ -5325,15 +5428,50 @@ impl eframe::App for NodesApp {
             && self.file_picker.is_none()
             && !ctx.input(|input| input.viewport().close_requested())
         {
-            if !self.keyboard_bindings.ime_blocked
-                && !ctx.wants_keyboard_input()
-                && !self.find_open
-                && !ctx.input(|input| input.pointer.any_pressed())
-            {
-                self.stl_quick_shortcut(ctx);
+            if self.cluster_editor.is_open() {
+                save_shortcut = self.cluster_editor_keyboard(ctx);
+            } else {
+                if !self.keyboard_bindings.ime_blocked
+                    && !ctx.wants_keyboard_input()
+                    && !self.find_open
+                    && !ctx.input(|input| input.pointer.any_pressed())
+                {
+                    self.stl_quick_shortcut(ctx);
+                }
+                save_shortcut = self.keyboard(ctx);
             }
-            save_shortcut = self.keyboard(ctx);
         }
+        let coordinate_intent = if self.cluster_editor.is_open() {
+            let allowed = self.coordinate_popup_allowed()
+                && !self.command_palette.open
+                && !ctx.input(|input| input.viewport().close_requested());
+            if let Err(error) = self
+                .cluster_editor
+                .show(ctx, &mut self.project.graph, allowed)
+            {
+                self.notify(error, true);
+            }
+            None
+        } else {
+            self.topbar(ctx);
+            if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
+                self.shelf_panel(ctx);
+            }
+            self.statusbar(ctx);
+            let (library, workspace) = visible_panels(
+                self.focus_mode,
+                self.show_library,
+                self.show_workspace,
+                ctx.available_rect().width(),
+            );
+            if library {
+                self.library(ctx);
+            }
+            if workspace {
+                self.right_panel(ctx);
+            }
+            self.center_panel(ctx)
+        };
         self.topbar(ctx);
         self.layers.prune(&self.project.graph);
         if self.confirm_action.is_none()
@@ -5371,6 +5509,7 @@ impl eframe::App for NodesApp {
             if self.viewport.gumball.enabled() {
                 self.viewport.gumball.suspend();
             }
+            self.temporary_preview_cache = None;
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
@@ -5400,16 +5539,20 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        let tutorial_evaluation =
-            if !self.stale() && same_calculation(&self.edits.previous.graph, &self.project.graph) {
+        let tutorial_action = if self.cluster_editor.is_open() {
+            None
+        } else {
+            let tutorial_evaluation = if !self.stale()
+                && same_calculation(&self.edits.previous.graph, &self.project.graph)
+            {
                 self.evaluation.as_ref()
             } else {
                 None
             };
-        match self
-            .tutorial
-            .show(ctx, &self.project.graph, tutorial_evaluation)
-        {
+            self.tutorial
+                .show(ctx, &self.project.graph, tutorial_evaluation)
+        };
+        match tutorial_action {
             Some(crate::tutorial::Action::Examples) => self.template_open = true,
             Some(crate::tutorial::Action::NewPractice) => {
                 self.request(PendingAction::New, ctx);
@@ -5435,9 +5578,22 @@ impl eframe::App for NodesApp {
         // Edits earlier in this frame queue their revision below. Neither
         // result window should act on the previous result during that interval.
         let stale = self.stale()
-            || ((self.values_open || self.diagnostics_window.open)
+            || ((self.values_open
+                || self.diagnostics_window.open
+                || self.diagnostics_window.is_recording())
                 && !same_calculation(&self.edits.previous.graph, &self.project.graph));
         self.values_window(ctx, stale);
+        let selection = if self.canvas.selected.len() == 1 {
+            self.canvas.selected.first().copied()
+        } else {
+            None
+        };
+        self.diagnostics_window.observe_selection(
+            selection,
+            self.evaluation.as_ref(),
+            stale,
+            self.evaluation_serial,
+        );
         if let Some(id) = self.diagnostics_window.show(
             ctx,
             self.diagnostics.as_ref(),
@@ -5451,7 +5607,9 @@ impl eframe::App for NodesApp {
             self.focus_mode = false;
             self.show_workspace = true;
         }
-        self.control_panel.show(ctx, &mut self.project);
+        if !self.cluster_editor.is_open() {
+            self.control_panel.show(ctx, &mut self.project);
+        }
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
@@ -5473,6 +5631,13 @@ impl eframe::App for NodesApp {
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
+                    if self.cluster_editor.is_open() {
+                        self.notify(
+                            "部品の中ではファイルをドロップできません。ホームに戻ってください。",
+                            true,
+                        );
+                        continue;
+                    }
                     // The drop itself carries no position; the last pointer position is used.
                     let at = ctx
                         .input(|i| i.pointer.latest_pos())
