@@ -30,9 +30,11 @@ pub(super) struct CommandUi {
     runner: CommandRunner,
     entry: String,
     focus_entry: bool,
+    ime_composing: bool,
     message: Option<String>,
     job: Option<Job>,
     preview: Option<Arc<Vec<PreviewItem>>>,
+    preview_presented: bool,
     viewport: Viewport,
 }
 
@@ -46,6 +48,48 @@ enum Action {
     Preview,
     Confirm,
     Cancel,
+}
+
+/// Capture only unmodified Enter presses; a held key must not advance
+/// from input to preview to confirmation automatically.
+fn plain_enter(events: &[egui::Event], repeated: bool) -> bool {
+    events.iter().any(|event| {
+        matches!(event, egui::Event::Key {
+            key: egui::Key::Enter,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } if *modifiers == egui::Modifiers::NONE && *repeat == repeated)
+    })
+}
+
+/// Reject modified or repeated Enter even when a focused egui button would
+/// otherwise translate the key into a click.
+fn blocked_enter(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(event, egui::Event::Key {
+            key: egui::Key::Enter,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } if *repeat || *modifiers != egui::Modifiers::NONE)
+    })
+}
+
+fn unavailable_reason(
+    kind: CommandKind,
+    graph: &Graph,
+    selected: Option<NodeId>,
+) -> Option<&'static str> {
+    let step = kind.steps().first()?;
+    step.selection_requirement()?;
+    if selected.is_some_and(|id| step.validate_arg(Arg::BrepNode(id), graph).is_ok()) {
+        None
+    } else {
+        Some("有効な B-rep ノードを1つ選択してください。")
+    }
 }
 
 impl CommandUi {
@@ -62,6 +106,8 @@ impl CommandUi {
 
     pub(super) fn open(&mut self) {
         self.open = true;
+        self.focus_entry = true;
+        self.ime_composing = false;
         self.message = None;
     }
 
@@ -77,11 +123,13 @@ impl CommandUi {
         self.open = false;
         self.entry.clear();
         self.focus_entry = false;
+        self.ime_composing = false;
         self.message = None;
         self.clear_preview();
     }
 
     fn clear_preview(&mut self) {
+        self.preview_presented = false;
         if self.preview.take().is_some() {
             // Viewport caches also own the geometry; do not retain it after cancel.
             self.viewport = Viewport::default();
@@ -135,6 +183,7 @@ impl CommandUi {
                         tree: tree.clone(),
                         selected: true,
                     }]));
+                    self.preview_presented = false;
                     self.viewport = Viewport::default();
                     self.message = None;
                 }
@@ -144,6 +193,19 @@ impl CommandUi {
                     self.message = Some(error);
                 }
             }
+        }
+    }
+
+    fn non_text_enter_action(&self, selection: Option<Arg>) -> Option<Action> {
+        self.runner.kind()?;
+        match self.runner.next_step() {
+            Some(step) if step.selection_requirement().is_some() => selection.map(Action::Submit),
+            Some(_) => None,
+            None if self.preview.is_some() && self.preview_presented => Some(Action::Confirm),
+            None if self.preview.is_none() && !self.runner.pending() && self.job.is_none() => {
+                Some(Action::Preview)
+            }
+            None => None,
         }
     }
 
@@ -167,7 +229,36 @@ impl CommandUi {
                 "作品が変更されました。コマンドを開始し直してください。".into(),
             ));
         }
+        // IME owns Enter/Esc during preedit and on commit frames.
+        let mut ime_event = false;
+        ctx.input(|input| {
+            for event in &input.events {
+                if let egui::Event::Ime(event) = event {
+                    ime_event = true;
+                    match event {
+                        egui::ImeEvent::Preedit(text) => self.ime_composing = !text.is_empty(),
+                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                            self.ime_composing = false;
+                        }
+                        egui::ImeEvent::Enabled => {}
+                    }
+                }
+            }
+        });
+        let composing = ime_event || self.ime_composing;
         let idle = self.runner.kind().is_none();
+        let (fresh_enter, blocked_enter) = ctx.input(|input| {
+            (
+                plain_enter(&input.events, false),
+                blocked_enter(&input.events),
+            )
+        });
+        let selected_arg = selected.map(Arg::BrepNode).filter(|arg| {
+            self.runner.next_step().is_some_and(|step| {
+                step.selection_requirement().is_some() && step.validate_arg(*arg, graph).is_ok()
+            })
+        });
+        let stage_enter = self.non_text_enter_action(selected_arg);
         // Capture Escape before the focused TextEdit can consume it.
         let escape_requested = ctx.input(|input| {
             input.events.iter().any(|event| {
@@ -196,19 +287,25 @@ impl CommandUi {
                 if let Some(step) = self.runner.next_step() {
                     ui.separator();
                     ui.label(step.label);
-                    if step.arg_type == ArgType::BrepNode {
+                    if step.selection_requirement().is_some() {
                         ui.label("開始前に、3D またはノード画面で B-rep を1つ選択してください。");
+                        if selected_arg.is_none() {
+                            ui.label("有効な B-rep ノードが選択されていません。");
+                        }
                         if ui
-                            .add_enabled(selected.is_some(), egui::Button::new("現在の選択を指定"))
+                            .add_enabled(
+                                selected_arg.is_some(),
+                                egui::Button::new("現在の選択を指定 (Enter)"),
+                            )
                             .clicked()
-                            && let Some(id) = selected
+                            && let Some(arg) = selected_arg
                         {
-                            action = Action::Submit(Arg::BrepNode(id));
+                            action = Action::Submit(arg);
                         }
                     } else {
                         let hint = match step.arg_type {
-                            ArgType::Point => "例: 10, 20, 30",
-                            _ => "例: 25",
+                            ArgType::Point => "例: 1cm, 20mm, 0.03m",
+                            _ => "例: 25 / 2.5cm / 1in",
                         };
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut self.entry)
@@ -222,12 +319,11 @@ impl CommandUi {
                         }
                         // The text widget handles Enter; ignore an IME event in the
                         // same frame so a composition commit isn't a command submit.
-                        let enter = response.lost_focus()
-                            && ui.input(|i| {
-                                i.key_pressed(egui::Key::Enter)
-                                    && !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
-                            });
-                        if ui.button("次へ").clicked() || enter {
+                        if composing && response.lost_focus() {
+                            self.focus_entry = true;
+                        }
+                        let enter = response.lost_focus() && !composing && fresh_enter;
+                        if !composing && (ui.button("次へ").clicked() || enter) {
                             action = match Arg::parse_numeric(step.arg_type, &self.entry) {
                                 Ok(arg) => Action::Submit(arg),
                                 Err(error) => Action::Invalid(error),
@@ -241,7 +337,10 @@ impl CommandUi {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                         let _ = self.viewport.show_shared(ui, items);
                     });
-                    if ui.button("確定").clicked() {
+                    if ui
+                        .add_enabled(self.preview_presented, egui::Button::new("確定 (Enter)"))
+                        .clicked()
+                    {
                         action = Action::Confirm;
                     }
                 } else if self.runner.pending() {
@@ -249,7 +348,10 @@ impl CommandUi {
                     ui.label("プレビュー計算中。いつでも取消できます。");
                 } else {
                     if ui
-                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー"))
+                        .add_enabled(
+                            self.job.is_none(),
+                            egui::Button::new("プレビュー (Enter)"),
+                        )
                         .clicked()
                     {
                         action = Action::Preview;
@@ -268,18 +370,67 @@ impl CommandUi {
                     action = Action::Back;
                 }
             } else {
-                ui.label("コマンドを開始する");
-                for kind in CommandKind::ALL {
-                    if ui.button(kind.label()).clicked() {
+                ui.label("コマンド名を入力 / Enter で開始");
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.entry)
+                        .hint_text("Line / Box / Move / 直線 / 移動")
+                        .desired_width(280.)
+                        .char_limit(128),
+                );
+                if self.focus_entry {
+                    response.request_focus();
+                    self.focus_entry = false;
+                }
+                if composing && response.lost_focus() {
+                    self.focus_entry = true;
+                }
+                let enter = response.lost_focus() && !composing && fresh_enter;
+                if !composing && (ui.button("実行").clicked() || enter) {
+                    action = if self.entry.trim().is_empty() && self.runner.last().is_some() {
+                        Action::Repeat
+                    } else {
+                        match CommandKind::from_name(&self.entry) {
+                            Some(kind) => Action::Start(kind),
+                            None => Action::Invalid("未知のコマンド名です。".into()),
+                        }
+                    };
+                }
+                let candidates = CommandKind::search(&self.entry);
+                if candidates.is_empty() {
+                    ui.label("該当するコマンドがありません。");
+                }
+                for kind in candidates {
+                    let reason = unavailable_reason(kind, graph, selected);
+                    if ui
+                        .add_enabled(reason.is_none(), egui::Button::new(kind.label()))
+                        .clicked()
+                    {
                         action = Action::Start(kind);
                     }
+                    if let Some(reason) = reason {
+                        ui.label(reason);
+                    }
                 }
-                if let Some(last) = self.runner.last()
-                    && ui
-                        .button(format!("前回を再実行: {} (Enter)", last.label()))
+                if let Some(last) = self.runner.last() {
+                    let reason = unavailable_reason(last, graph, selected);
+                    if ui
+                        .add_enabled(
+                            reason.is_none(),
+                            egui::Button::new(format!("前回を再実行: {} (Enter)", last.label())),
+                        )
                         .clicked()
-                {
-                    action = Action::Repeat;
+                    {
+                        action = Action::Repeat;
+                    }
+                    if let Some(reason) = reason {
+                        ui.label(reason);
+                    }
+                }
+                if !self.runner.history().is_empty() {
+                    ui.label("確定履歴（直近5件）");
+                    for kind in self.runner.history().iter().rev().take(5) {
+                        ui.label(kind.label());
+                    }
                 }
             }
             if let Some(message) = &self.message {
@@ -291,13 +442,39 @@ impl CommandUi {
             }
             action
         });
-        let escape = modal.is_top_modal && !modal.any_popup_open && escape_requested;
+        let escape = !composing && modal.is_top_modal && !modal.any_popup_open && escape_requested;
         if escape {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
+        // A completed worker can arrive on the same frame as Enter. Require
+        // at least one earlier rendered preview frame before accepting confirmation.
+        if self.preview.is_some() && modal.is_top_modal {
+            self.preview_presented = true;
+        }
         let action = if escape {
             Action::Cancel
+        } else if blocked_enter {
+            Action::None
+        } else if composing
+            && matches!(
+                modal.inner,
+                Action::Start(_) | Action::Repeat | Action::Submit(_) | Action::Preview | Action::Confirm
+            )
+        {
+            Action::None
+        } else if fresh_enter
+            && !composing
+            && modal.is_top_modal
+            && !modal.any_popup_open
+            && matches!(modal.inner, Action::None)
+            && let Some(action) = stage_enter
+        {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            action
         } else if idle
+            && fresh_enter
+            && !composing
+            && self.entry.trim().is_empty()
             && matches!(modal.inner, Action::None)
             && self.runner.last().is_some()
             && modal.is_top_modal
@@ -315,8 +492,24 @@ impl CommandUi {
                 self.cancel();
                 return None;
             }
-            Action::Start(kind) => self.runner.start(kind, graph, revision, at),
-            Action::Repeat => self.runner.repeat(graph, revision, at),
+            Action::Start(kind) => {
+                if let Some(reason) = unavailable_reason(kind, graph, selected) {
+                    Err(reason.into())
+                } else {
+                    self.runner.start(kind, graph, revision, at)
+                }
+            }
+            Action::Repeat => {
+                if let Some(reason) = self
+                    .runner
+                    .last()
+                    .and_then(|kind| unavailable_reason(kind, graph, selected))
+                {
+                    Err(reason.into())
+                } else {
+                    self.runner.repeat(graph, revision, at)
+                }
+            }
             Action::Submit(arg) => self.runner.submit(arg),
             Action::Invalid(error) => Err(error),
             Action::Back => {
@@ -337,6 +530,7 @@ impl CommandUi {
                 Ok(id) => {
                     self.clear_preview();
                     self.entry.clear();
+                    self.focus_entry = true;
                     self.focus_entry = false;
                     self.message =
                         Some("確定しました。Enter で前回のコマンドを開始できます。".into());
@@ -353,7 +547,8 @@ impl CommandUi {
             }
             Err(error) => {
                 self.message = Some(error);
-                self.focus_entry = self.runner.next_step().is_some();
+                self.focus_entry =
+                    self.runner.kind().is_none() || self.runner.next_step().is_some();
             }
         }
         ctx.request_repaint();
@@ -402,6 +597,75 @@ mod tests {
     }
 
     #[test]
+    fn enter_does_not_advance_until_preview_has_been_presented() {
+        let graph = Graph::default();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0.; 2])
+            .unwrap();
+        assert!(modal.non_text_enter_action(None).is_none());
+        modal.runner.submit(Arg::Point([0.; 3])).unwrap();
+        modal.runner.submit(Arg::Point([1., 0., 0.])).unwrap();
+        assert!(matches!(
+            modal.non_text_enter_action(None),
+            Some(Action::Preview)
+        ));
+        let request = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.non_text_enter_action(None).is_none());
+        assert!(modal.runner.accept_preview(request.run(&|| false).unwrap()));
+        modal.preview = Some(Arc::new(Vec::new()));
+        assert!(modal.non_text_enter_action(None).is_none());
+        modal.preview_presented = true;
+        assert!(matches!(
+            modal.non_text_enter_action(None),
+            Some(Action::Confirm)
+        ));
+        modal.cancel();
+        assert!(!modal.preview_presented);
+        assert!(modal.non_text_enter_action(None).is_none());
+        assert!(graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn repeated_or_modified_enter_is_not_a_fresh_plain_press() {
+        let event = |repeat, modifiers| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            modifiers,
+            pressed: true,
+            repeat,
+        };
+        assert!(plain_enter(&[event(false, egui::Modifiers::NONE)], false));
+        assert!(!plain_enter(&[event(true, egui::Modifiers::NONE)], false));
+        assert!(plain_enter(&[event(true, egui::Modifiers::NONE)], true));
+        assert!(!plain_enter(&[event(false, egui::Modifiers::SHIFT)], false));
+        assert!(!blocked_enter(&[event(false, egui::Modifiers::NONE)]));
+        assert!(blocked_enter(&[event(true, egui::Modifiers::NONE)]));
+        assert!(blocked_enter(&[event(false, egui::Modifiers::SHIFT)]));
+        assert!(blocked_enter(&[
+            event(false, egui::Modifiers::NONE),
+            event(true, egui::Modifiers::NONE),
+        ]));
+    }
+
+    #[test]
+    fn move_candidates_require_an_eligible_preselection() {
+        use nodes::model::NodeKind;
+
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let brep = graph.add(NodeKind::ExactBox, [0.; 2]).unwrap();
+        assert!(unavailable_reason(CommandKind::Line, &graph, None).is_none());
+        assert!(unavailable_reason(CommandKind::MoveBrep, &graph, None).is_some());
+        assert!(unavailable_reason(CommandKind::MoveBrep, &graph, Some(point)).is_some());
+        assert!(unavailable_reason(CommandKind::MoveBrep, &graph, Some(brep)).is_none());
+        graph.node_mut(brep).unwrap().off = true;
+        assert!(unavailable_reason(CommandKind::MoveBrep, &graph, Some(brep)).is_some());
+    }
+
+    #[test]
     fn escape_cancels_active_modal_without_mutating_document() {
         let ctx = egui::Context::default();
         let mut graph = Graph::default();
@@ -418,6 +682,38 @@ mod tests {
         assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
         assert!(!modal.is_open());
         assert!(modal.runner.kind().is_none());
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn ime_preedit_owns_escape_until_composition_ends() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let before = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        let _ = frame(&ctx, &mut modal, &mut graph, 1, vec![]);
+        let _ = frame(
+            &ctx,
+            &mut modal,
+            &mut graph,
+            1,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Preedit("ちょく".into())),
+                escape(),
+            ],
+        );
+        assert!(modal.is_open());
+        assert!(modal.runner.kind().is_none());
+        let _ = frame(
+            &ctx,
+            &mut modal,
+            &mut graph,
+            1,
+            vec![egui::Event::Ime(egui::ImeEvent::Disabled)],
+        );
+        let _ = frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]);
+        assert!(!modal.is_open());
         assert_eq!(graph, before);
     }
 
