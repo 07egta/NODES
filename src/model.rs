@@ -1122,6 +1122,10 @@ pub enum NodeKind {
     MirrorInPlane,
     ShearInFrame,
     BoxMapOriented,
+    CurveFormBlend,
+    CurveFormDeviation,
+    SurfaceFormMove,
+    SurfaceFormMatch,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2049,6 +2053,10 @@ impl NodeKind {
             Self::MirrorInPlane,
             Self::ShearInFrame,
             Self::BoxMapOriented,
+            Self::CurveFormBlend,
+            Self::CurveFormDeviation,
+            Self::SurfaceFormMove,
+            Self::SurfaceFormMatch,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

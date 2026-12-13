@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "name": "左右の円弧を G3 でつなぐ",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "point",
+        "name": "A の中心",
+        "position": [
+          0,
+          40
+        ],
+        "params": {
+          "x": -18,
+          "y": 26,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "point",
+        "name": "B の中心",
+        "position": [
+          0,
+          390
+        ],
+        "params": {
+          "x": 18,
+          "y": -19,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "curve_arc",
+        "name": "左の円弧",
+        "position": [
+          240,
+          30
+        ],
+        "params": {
+          "radius": 26,
+          "start": -160,
+          "sweep": 70,
+          "segments": 96
+        },
+        "inputs": {
+          "center": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "curve_arc",
+        "name": "右の円弧",
+        "position": [
+          240,
+          370
+        ],
+        "params": {
+          "radius": 26,
+          "start": 90,
+          "sweep": -70,
+          "segments": 96
+        },
+        "inputs": {
+          "center": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "curve_form_blend",
+        "name": "G3 接続・中央を持ち上げる",
+        "position": [
+          520,
+          160
+        ],
+        "params": {
+          "grade_a": 3,
+          "grade_b": 3,
+          "bulge_a": 0.87,
+          "bulge_b": 0.92,
+          "dx": 0,
+          "dy": 0,
+          "dz": 6
+        },
+        "inputs": {
+          "a": 2,
+          "b": 3
+        },
+        "preview": true
+      },
+      {
+        "id": 5,
+        "kind": "curve_form_deviation",
+        "name": "A 側の曲率変化の差",
+        "position": [
+          835,
+          20
+        ],
+        "params": {
+          "order": 3
+        },
+        "inputs": {
+          "a": 2,
+          "b": 4
+        },
+        "preview": false
+      },
+      {
+        "id": 6,
+        "kind": "curve_form_deviation",
+        "name": "B 側の曲率変化の差",
+        "position": [
+          835,
+          505
+        ],
+        "params": {
+          "order": 3
+        },
+        "inputs": {
+          "a": 4,
+          "b": 3
+        },
+        "preview": false
+      },
+      {
+        "id": 7,
+        "kind": "curve_evaluate",
+        "name": "中央点",
+        "position": [
+          835,
+          250
+        ],
+        "params": {
+          "t": 0.5
+        },
+        "inputs": {
+          "curve": 4
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 8
+  },
+  "pan": [
+    60,
+    65
+  ],
+  "zoom": 0.68
+}
