@@ -14,7 +14,7 @@ use crate::{
     node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
-    viewport::{PreviewItem, Viewport},
+    viewport::{PreviewItem, Viewport, ViewportContextAction},
 };
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
 use nodes::{
@@ -3925,8 +3925,10 @@ impl NodesApp {
                     && self.coordinate_popup_allowed()
                     && !self.command_palette.open
                     && same_calculation(&self.edits.previous.graph, &self.project.graph);
-                let candidate = if gumball_current && self.canvas.selected.len() == 1 {
-                    self.canvas.selected.iter().next().and_then(|&id| {
+                let gumball_selected =
+                    crate::viewport::gumball::single_selected(&self.canvas.selected);
+                let candidate = if gumball_current {
+                    gumball_selected.and_then(|id| {
                         items
                             .as_ref()?
                             .iter()
@@ -3964,6 +3966,8 @@ impl NodesApp {
                         self.viewport.show_previous(ui)
                     };
                     let box_selection = self.viewport.take_box_selection();
+                    let context_selection = self.viewport.take_context_selection();
+                    let context_action = self.viewport.take_context_action();
                     if current && let Some(selection) = box_selection {
                         self.apply_box_selection(selection);
                     }
@@ -3985,11 +3989,52 @@ impl NodesApp {
                     {
                         self.canvas.select_only(id);
                     }
+                    // Right-click selects the rendered source without conflating its
+                    // node ID with an independent CAD object ID. Preserve an existing
+                    // multi-selection when the clicked source already belongs to it.
+                    let context_live = |id: u64| {
+                        current
+                            && self.project.graph.node(id).is_some()
+                            && items.as_ref().is_some_and(|items| {
+                                items.iter().any(|item| item.node_id == id)
+                            })
+                    };
+                    if let Some(id) = context_selection.filter(|id| context_live(*id))
+                        && !self.canvas.selected.contains(&id)
+                    {
+                        self.canvas.select_only(id);
+                    }
+                    if let Some((_id, action)) = context_action.filter(|(id, _)| {
+                        context_live(*id) && self.canvas.selected.contains(id)
+                    }) {
+                        match action {
+                            ViewportContextAction::LocateSourceNode => {
+                                self.canvas.fit_selection_requested = true;
+                                self.notify(
+                                    "元ノードをキャンバスに表示します。ノードの移動は形状の移動ではありません。",
+                                    false,
+                                );
+                            }
+                            ViewportContextAction::DuplicateSourceNode => {
+                                self.duplicate_selected();
+                            }
+                            ViewportContextAction::DeleteSourceNode => {
+                                self.delete_selected();
+                            }
+                            ViewportContextAction::ToggleSourcePreview => {
+                                self.toggle_preview_selected();
+                            }
+                            ViewportContextAction::OpenSourceProperties => {
+                                self.show_inspector = true;
+                                self.show_workspace = true;
+                            }
+                        }
+                    }
                     if let Some(commit) = self.viewport.gumball.take_commit()
                         && gumball_current
                         && commit.key.revision == self.revision
-                        && self.canvas.selected.len() == 1
-                        && self.canvas.selected.contains(&commit.key.id)
+                        && crate::viewport::gumball::single_selected(&self.canvas.selected)
+                            == Some(commit.key.id)
                         && same_calculation(&self.edits.previous.graph, &self.project.graph)
                     {
                         let id = commit.key.id;

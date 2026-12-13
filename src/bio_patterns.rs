@@ -19,11 +19,26 @@ const KINDS: &[NodeKind] = &[
     NodeKind::ReactionDiffusion,
     NodeKind::PoissonDisk2d,
     NodeKind::SpurGearProfile,
+    NodeKind::SnapFitHook,
 ];
 
 pub(crate) fn is_kind(kind: NodeKind) -> bool {
     KINDS.contains(&kind)
 }
+
+static SNAP_FIT_HOOK: NodeSpec = NodeSpec {
+    label: "スナップフィットの爪",
+    category: "生成デザイン",
+    description: "片持ちの爪の断面を作ります。必要な長さは 1.5 × 厚み × 引っかかり量 ÷ 許容ひずみ の平方根です（片持ち梁の式の参考）。長さ 0 で必要な長さを使い、足りなければ止めます。許容ひずみは参考値で、実機では未確認です。",
+    keywords: "snap fit hook cantilever clip 爪 はめ込み 嵌合 片持ち 引っかかり 蓋",
+    inputs: &[
+        n("length", "爪の長さ（0で自動）", 0., 0., 500., 0.5),
+        n("thickness", "厚み", 2., 0.2, 50., 0.1),
+        n("hook", "引っかかり量", 1., 0.05, 50., 0.05),
+        n("strain", "許容ひずみ（参考値）", 0.01, 0.001, 0.2, 0.001),
+    ],
+    output: DataType::Curve,
+};
 
 static PHYLLOTAXIS: NodeSpec = NodeSpec {
     label: "黄金角の葉序",
@@ -207,6 +222,7 @@ pub(crate) fn spec(kind: NodeKind) -> &'static NodeSpec {
         ReactionDiffusion => &REACTION_DIFFUSION,
         PoissonDisk2d => &POISSON_DISK2D,
         SpurGearProfile => &SPUR_GEAR_PROFILE,
+        SnapFitHook => &SNAP_FIT_HOOK,
         _ => unreachable!("not a procedural pattern"),
     }
 }
@@ -255,6 +271,7 @@ pub(crate) fn estimate(kind: NodeKind, args: &[&Value]) -> Result<(usize, usize)
             let n = count(args, 3)?;
             (n, n)
         }
+        SnapFitHook => (6, 1),
         _ => return Err("生成デザインの種類が無効です。".into()),
     };
     Ok(result)
@@ -339,6 +356,32 @@ fn hilbert(n: usize, mut d: usize) -> [usize; 2] {
 fn random(state: &mut u64) -> f64 {
     *state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
     (*state >> 11) as f64 / (1_u64 << 53) as f64
+}
+
+/// Snap-fit cantilever with an end hook, as a closed side profile in the XY plane.
+/// `length` of 0 uses the length that just reaches the allowable strain.
+/// Strain of a cantilever with a tip load: ε = 1.5 × t × δ / L².
+fn snap_fit_hook(length: f64, thickness: f64, hook: f64, strain: f64) -> Result<Value, String> {
+    let required = (1.5 * thickness * hook / strain).sqrt();
+    let arm = if length <= 0. { required } else { length };
+    let at_arm = 1.5 * thickness * hook / (arm * arm);
+    if at_arm > strain {
+        return Err(format!(
+            "爪の長さ {arm:.2} mm では、ひずみ {:.2} % が許容値 {:.2} % を超えます。{required:.2} mm 以上にしてください（参考値・実機未確認）。",
+            at_arm * 100.,
+            strain * 100.
+        ));
+    }
+    let top = thickness + hook;
+    let points = vec![
+        [0., 0., 0.],
+        [arm, 0., 0.],
+        [arm, top, 0.],
+        [arm - thickness, top, 0.],
+        [arm - thickness, thickness, 0.],
+        [0., thickness, 0.],
+    ];
+    curve(points, true)
 }
 
 fn poisson(args: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
@@ -649,6 +692,12 @@ pub(crate) fn run_item(
         )?]),
         ReactionDiffusion => reaction(args, cancel),
         PoissonDisk2d => poisson(args, cancel),
+        SnapFitHook => Ok(vec![snap_fit_hook(
+            num(args, 0)?,
+            num(args, 1)?,
+            num(args, 2)?,
+            num(args, 3)?,
+        )?]),
         _ => Err("生成デザインの種類が無効です。".into()),
     }
 }
@@ -679,5 +728,22 @@ mod reality_gear_tests {
             }
         }
         assert!(spur_gear_profile(24, 2., &|| true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod snap_fit_tests {
+    use super::*;
+
+    #[test]
+    fn snap_fit_length_matches_the_reference_formula_and_refuses_a_short_arm() {
+        // L = sqrt(1.5 * t * δ / ε) = sqrt(1.5 * 2 * 1 / 0.01) = sqrt(300)
+        let required = (300f64).sqrt();
+        assert!(snap_fit_hook(0., 2., 1., 0.01).is_ok());
+        assert!(snap_fit_hook(required + 0.01, 2., 1., 0.01).is_ok());
+        match snap_fit_hook(required - 1., 2., 1., 0.01) {
+            Err(message) => assert!(message.contains("許容値")),
+            Ok(_) => panic!("a short arm must be refused"),
+        }
     }
 }
