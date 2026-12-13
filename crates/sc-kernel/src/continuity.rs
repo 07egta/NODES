@@ -371,15 +371,28 @@ impl FaceSurface {
     /// parameters. `None` where the search or the normal is unusable.
     fn project(&mut self, p: Vec3) -> Option<(Vec3, Vec3, (f64, f64))> {
         use mt::{ParametricSurface, ParametricSurface3D, SearchNearestParameter};
-        let uv = self.surface.search_nearest_parameter(p3(p), self.hint, 100).or_else(|| self.surface.search_nearest_parameter(p3(p), None, 100))?;
-        if !(uv.0.is_finite() && uv.1.is_finite()) {
-            return None;
+        // A Newton solve seeded at the previous station can converge to
+        // the antipode on a cylinder. It is a stationary point of distance
+        // too. Refinement deliberately visits nonconsecutive stations, so
+        // compare against a fresh projection if the seed misses the edge.
+        let candidate = |hint| {
+            let uv = self.surface.search_nearest_parameter(p3(p), hint, 100)?;
+            if !(uv.0.is_finite() && uv.1.is_finite()) {
+                return None;
+            }
+            let q = from_p3(self.surface.subs(uv.0, uv.1));
+            let residual = q.dist(p);
+            residual.is_finite().then_some((uv, q, residual))
+        };
+        let mut best = self.hint.and_then(|hint| candidate(Some(hint)));
+        if best.is_none_or(|(_, _, d)| d > 0.0)
+            && let Some(cold) = candidate(None)
+            && best.is_none_or(|(_, _, d)| cold.2 < d)
+        {
+            best = Some(cold);
         }
-        let q = from_p3(self.surface.subs(uv.0, uv.1));
+        let (uv, q, _) = best?;
         let n = self.surface.normal(uv.0, uv.1);
-        if !q.is_finite() {
-            return None;
-        }
         let normal = Vec3::new(n.x, n.y, n.z).normalized()?;
         self.hint = Some(uv);
         Some((q, normal, uv))
