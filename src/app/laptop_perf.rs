@@ -1,0 +1,556 @@
+//! Desktop adapter for the existing evaluator LRU budget.
+//! Memory is sampled at request boundaries, never on a repaint or idle timer.
+use eframe::egui;
+use nodes::engine::{Evaluation, Evaluator};
+use serde::Serialize;
+use std::time::Duration;
+
+const MIB: usize = 1024 * 1024;
+const ENTER: u64 = 1024 * 1024 * 1024;
+const EXIT: u64 = 2 * ENTER;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+enum Mode {
+    #[default]
+    Normal,
+    Saver,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct Settings {
+    mode: Mode,
+    cache_mib: u32,
+    pub(super) profile: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Normal,
+            cache_mib: 256,
+            profile: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+struct Memory {
+    available_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+    resident_bytes: Option<u64>,
+    peak_resident_bytes: Option<u64>,
+    process_cpu_100ns: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+fn sample(profile: bool) -> Memory {
+    fn kb(text: &str, key: &str) -> Option<u64> {
+        let mut fields = text
+            .lines()
+            .find_map(|line| line.strip_prefix(key))?
+            .split_whitespace();
+        let amount = fields.next()?.parse::<u64>().ok()?;
+        if fields.next()? != "kB" {
+            return None;
+        }
+        amount.checked_mul(1024)
+    }
+    let system = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let process = if profile {
+        std::fs::read_to_string("/proc/self/status").unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Memory {
+        available_bytes: kb(&system, "MemAvailable:"),
+        total_bytes: kb(&system, "MemTotal:"),
+        resident_bytes: kb(&process, "VmRSS:"),
+        peak_resident_bytes: kb(&process, "VmHWM:"),
+        process_cpu_100ns: None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sample(profile: bool) -> Memory {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatus {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    impl FileTime {
+        fn ticks(&self) -> u64 {
+            (u64::from(self.high) << 32) | u64::from(self.low)
+        }
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut ProcessCounters,
+            size: u32,
+        ) -> i32;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+
+    let mut memory = Memory::default();
+    let mut status = MemoryStatus {
+        length: std::mem::size_of::<MemoryStatus>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: repr(C) matches MEMORYSTATUSEX; length and writable buffer
+    // are valid for the call. Failed calls are not read.
+    if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+        memory.available_bytes = Some(status.avail_phys);
+        memory.total_bytes = Some(status.total_phys);
+    }
+    if profile {
+        let size = std::mem::size_of::<ProcessCounters>() as u32;
+        let mut counters = ProcessCounters {
+            cb: size,
+            ..Default::default()
+        };
+        // SAFETY: the current process pseudo-handle is borrowed, not closed.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: repr(C) buffer matches PROCESS_MEMORY_COUNTERS.
+        if unsafe { K32GetProcessMemoryInfo(process, &mut counters, size) } != 0 {
+            memory.resident_bytes = Some(counters.working_set_size as u64);
+            memory.peak_resident_bytes = Some(counters.peak_working_set_size as u64);
+        }
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        // SAFETY: distinct writable FILETIME structures and the borrowed
+        // pseudo-handle are valid for the duration of the call.
+        if unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) }
+            != 0
+        {
+            memory.process_cpu_100ns = kernel.ticks().checked_add(user.ticks());
+        }
+    }
+    memory
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn sample(_profile: bool) -> Memory {
+    Memory::default()
+}
+
+#[derive(Default)]
+pub(super) struct Policy {
+    pressure: bool,
+    document_epoch: Option<u64>,
+}
+
+impl Policy {
+    fn limits(
+        &mut self,
+        settings: Settings,
+        available: Option<u64>,
+        cores: usize,
+    ) -> (usize, usize) {
+        // A missing reading cannot clear an already observed pressure state.
+        if let Some(available) = available {
+            if available < ENTER {
+                self.pressure = true;
+            } else if available >= EXIT {
+                self.pressure = false;
+            }
+        }
+        let mut budget = settings.cache_mib.min(4096) as usize;
+        let mut threads = cores.clamp(1, 8);
+        if settings.mode == Mode::Saver {
+            budget = budget.min(64);
+            threads = threads.min(2);
+        }
+        if self.pressure {
+            budget = budget.min(16);
+            threads = threads.min(2);
+        }
+        (budget.saturating_mul(MIB), threads)
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        evaluator: &mut Evaluator,
+        settings: Settings,
+        document_epoch: u64,
+        revision: u64,
+        nodes: usize,
+    ) -> Report {
+        let before = sample(settings.profile);
+        self.prepare_sample(evaluator, settings, document_epoch, revision, nodes, before)
+    }
+
+    fn prepare_sample(
+        &mut self,
+        evaluator: &mut Evaluator,
+        settings: Settings,
+        document_epoch: u64,
+        revision: u64,
+        nodes: usize,
+        before: Memory,
+    ) -> Report {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let (budget, threads) = self.limits(settings, before.available_bytes, cores);
+        let document_changed = self
+            .document_epoch
+            .replace(document_epoch)
+            .is_some_and(|old| old != document_epoch);
+        let initial = evaluator.cache_stats();
+        if document_changed {
+            evaluator.clear_cache();
+        }
+        if initial.budget_bytes != budget {
+            evaluator.set_cache_budget_bytes(budget);
+        }
+        evaluator.set_max_threads(threads);
+        Report {
+            revision,
+            document_epoch,
+            nodes,
+            settings,
+            pressure_latched: self.pressure,
+            configured_worker_cap: threads,
+            cache_budget_bytes: budget,
+            cache_before_bytes: initial.estimated_bytes,
+            explicit_document_clear: document_changed,
+            before,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Report {
+    revision: u64,
+    document_epoch: u64,
+    nodes: usize,
+    settings: Settings,
+    pressure_latched: bool,
+    configured_worker_cap: usize,
+    cache_budget_bytes: usize,
+    cache_before_bytes: usize,
+    cache_estimated_bytes: usize,
+    cache_entries: usize,
+    cache_evictions_lifetime: usize,
+    explicit_document_clear: bool,
+    computed: usize,
+    cached: usize,
+    failures: Option<usize>,
+    before: Memory,
+    after: Option<Memory>,
+    evaluation_wall_ms: Option<f64>,
+    diagnosis_wall_ms: Option<f64>,
+    process_cpu_ms: Option<f64>,
+    gpu_execution_ms: Option<f64>,
+    gpu_transfer_bytes: Option<u64>,
+    vram_bytes: Option<u64>,
+    power_watts: Option<f64>,
+}
+
+impl Report {
+    pub(super) fn finish(
+        &mut self,
+        evaluator: &Evaluator,
+        result: &Evaluation,
+        diagnosis: Option<Duration>,
+    ) {
+        let cache = evaluator.cache_stats();
+        self.cache_estimated_bytes = cache.estimated_bytes;
+        self.cache_entries = cache.entries;
+        self.cache_evictions_lifetime = cache.evictions;
+        self.computed = result.computed;
+        self.cached = result.cached;
+        if self.settings.profile {
+            self.failures = Some(result.outputs.values().filter(|r| r.is_err()).count());
+            self.evaluation_wall_ms = Some(result.elapsed_ms);
+            self.diagnosis_wall_ms = diagnosis.map(|d| d.as_secs_f64() * 1000.0);
+            let after = sample(true);
+            self.process_cpu_ms = self
+                .before
+                .process_cpu_100ns
+                .zip(after.process_cpu_100ns)
+                .and_then(|(a, b)| b.checked_sub(a))
+                .map(|ticks| ticks as f64 / 10_000.0);
+            self.after = Some(after);
+        }
+    }
+
+    fn json(&self) -> String {
+        serde_json::json!({
+            "schema": 1,
+            "os": std::env::consts::OS,
+            "report": self,
+            "notes": [
+                "Cache bytes are estimated, not RSS or a hard process limit.",
+                "Process CPU time includes all process threads, not exclusive phase time.",
+                "Resident peak is process-lifetime peak.",
+                "GPU and power are unmeasured; null is not zero.",
+                "Only completed adopted request snapshots are reported."
+            ]
+        })
+        .to_string()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Panel {
+    pub(super) open: bool,
+    pub(super) settings: Settings,
+    pub(super) report: Option<Report>,
+}
+
+impl Panel {
+    pub(super) fn show(&mut self, ctx: &egui::Context, stale: bool) -> bool {
+        if !self.open {
+            return false;
+        }
+        let previous = self.settings;
+        egui::Window::new("性能とメモリ予算")
+            .open(&mut self.open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.settings.mode, Mode::Normal, "通常");
+                    ui.selectable_value(&mut self.settings.mode, Mode::Saver, "省電力");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("CPU キャッシュ上限 (MiB)");
+                    ui.add(egui::DragValue::new(&mut self.settings.cache_mib).range(0..=4096));
+                });
+                ui.checkbox(&mut self.settings.profile, "詳細計測 (任意)");
+                ui.label("0 = 再利用なし。精密計算・保存・最終出力の精度は変えません。");
+                ui.label("省電力は最大2ワーカー/64 MiB、圧迫時は16 MiB。変更は次の計算から。");
+                if let Some(report) = &self.report {
+                    if stale || report.settings != self.settings {
+                        ui.label("前回の計算結果（更新待ち）");
+                    }
+                    ui.label(format!(
+                        "リビジョン {} / ワーカー上限 {}",
+                        report.revision, report.configured_worker_cap
+                    ));
+                    ui.label(format!(
+                        "推定キャッシュ {:.1} / {:.1} MiB · {} 件 · 累積退避 {}",
+                        report.cache_estimated_bytes as f64 / MIB as f64,
+                        report.cache_budget_bytes as f64 / MIB as f64,
+                        report.cache_entries,
+                        report.cache_evictions_lifetime
+                    ));
+                    let available = report.before.available_bytes.map_or_else(
+                        || "未測定".into(),
+                        |n| format!("{:.1} MiB", n as f64 / MIB as f64),
+                    );
+                    ui.label(format!(
+                        "計算前の空き物理メモリ: {} / 圧迫制限: {}",
+                        available,
+                        if report.pressure_latched {
+                            "有効"
+                        } else {
+                            "無効"
+                        }
+                    ));
+                    if let Some(ms) = report.evaluation_wall_ms {
+                        ui.label(format!("評価 wall: {ms:.3} ms"));
+                    }
+                    if let Some(ms) = report.diagnosis_wall_ms {
+                        ui.label(format!("診断 wall: {ms:.3} ms"));
+                    }
+                    if let Some(ms) = report.process_cpu_ms {
+                        ui.label(format!("プロセス CPU: {ms:.3} ms"));
+                    }
+                    if let Some(bytes) = report.after.and_then(|m| m.resident_bytes) {
+                        ui.label(format!("常駐メモリ: {:.1} MiB", bytes as f64 / MIB as f64));
+                    }
+                    ui.label("GPU・VRAM・電力は未測定。推定キャッシュは実RSSではありません。");
+                    if report.settings.profile && ui.button("計測 JSON をコピー").clicked() {
+                        ctx.copy_text(report.json());
+                    }
+                } else {
+                    ui.label("計算後に診断を表示します。");
+                }
+            });
+        self.settings != previous
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodes::model::{Graph, NodeKind};
+
+    fn fixture(count: usize) -> Graph {
+        let mut graph = Graph::default();
+        for i in 0..count {
+            let kind = if i % 8 == 0 {
+                NodeKind::Sphere
+            } else {
+                NodeKind::Number
+            };
+            graph.add(kind, [0., 0.]).unwrap();
+        }
+        graph
+    }
+
+    #[test]
+    fn pressure_hysteresis_and_missing_samples() {
+        let mut p = Policy::default();
+        let s = Settings::default();
+        assert_eq!(p.limits(s, None, 16), (256 * MIB, 8));
+        assert_eq!(p.limits(s, Some(ENTER - 1), 16), (16 * MIB, 2));
+        assert_eq!(p.limits(s, None, 16), (16 * MIB, 2));
+        assert_eq!(p.limits(s, Some(EXIT - 1), 16), (16 * MIB, 2));
+        assert_eq!(p.limits(s, Some(EXIT), 16), (256 * MIB, 8));
+        let saver = Settings {
+            mode: Mode::Saver,
+            ..s
+        };
+        assert_eq!(p.limits(saver, None, 1), (64 * MIB, 1));
+        let zero = Settings {
+            cache_mib: 0,
+            ..saver
+        };
+        assert_eq!(p.limits(zero, None, 16), (0, 2));
+    }
+
+    #[test]
+    fn zero_budget_and_document_switch_preserve_outputs() {
+        let mut p = Policy::default();
+        let mut engine = Evaluator::default();
+        let graph = fixture(16);
+        let s = Settings::default();
+        let memory = Memory::default();
+        p.prepare_sample(&mut engine, s, 0, 0, 16, memory);
+        let normal = engine.evaluate(&graph, &|| false);
+        assert!(!normal.cancelled);
+        assert!(normal.outputs.values().all(Result::is_ok));
+        assert!(engine.cache_stats().entries > 0);
+        let saver = Settings {
+            mode: Mode::Saver,
+            cache_mib: 0,
+            ..s
+        };
+        p.prepare_sample(&mut engine, saver, 0, 1, 16, memory);
+        assert_eq!(engine.cache_stats().entries, 0);
+        let reduced = engine.evaluate(&graph, &|| false);
+        assert_eq!(normal.outputs, reduced.outputs);
+        assert_eq!(engine.cache_stats().estimated_bytes, 0);
+        p.prepare_sample(&mut engine, s, 0, 2, 16, memory);
+        let _ = engine.evaluate(&graph, &|| false);
+        assert!(engine.cache_stats().entries > 0);
+        let report = p.prepare_sample(&mut engine, s, 1, 3, 16, memory);
+        assert!(report.explicit_document_clear);
+        assert_eq!(engine.cache_stats().entries, 0);
+        assert_eq!(normal.outputs, engine.evaluate(&graph, &|| false).outputs);
+    }
+
+    #[test]
+    fn missing_metrics_are_null_in_report() {
+        let value: serde_json::Value = serde_json::from_str(&Report::default().json()).unwrap();
+        for name in [
+            "gpu_execution_ms",
+            "gpu_transfer_bytes",
+            "vram_bytes",
+            "power_watts",
+            "process_cpu_ms",
+        ] {
+            assert!(value["report"][name].is_null());
+        }
+        assert!(value["report"]["before"]["available_bytes"].is_null());
+    }
+
+    #[test]
+    fn platform_sampling_smoke() {
+        let s = sample(true);
+        if let Some((available, total)) = s.available_bytes.zip(s.total_bytes) {
+            assert!(available <= total);
+        }
+        if let Some((rss, peak)) = s.resident_bytes.zip(s.peak_resident_bytes) {
+            assert!(rss <= peak);
+        }
+    }
+
+    #[test]
+    #[ignore = "release A/B measurement, no timing gate"]
+    fn laptop_mode_release_ab() {
+        let graph = fixture(256);
+        let oracle = Evaluator::default().evaluate(&graph, &|| false);
+        assert!(oracle.outputs.values().all(Result::is_ok));
+        for block in 0..5 {
+            let modes = if block % 2 == 0 {
+                [Mode::Normal, Mode::Saver]
+            } else {
+                [Mode::Saver, Mode::Normal]
+            };
+            for mode in modes {
+                let mut evaluator = Evaluator::default();
+                let mut policy = Policy::default();
+                let settings = Settings {
+                    mode,
+                    profile: true,
+                    ..Default::default()
+                };
+                let mut warm_ms = Vec::new();
+                for revision in 0..16 {
+                    let mut report = policy.prepare(&mut evaluator, settings, 0, revision, 256);
+                    let result = evaluator.evaluate(&graph, &|| false);
+                    assert!(!result.cancelled);
+                    assert_eq!(oracle.outputs, result.outputs);
+                    report.finish(&evaluator, &result, None);
+                    assert!(report.cache_estimated_bytes <= report.cache_budget_bytes);
+                    if revision > 0 {
+                        warm_ms.push(result.elapsed_ms);
+                    }
+                    println!("{}", report.json());
+                }
+                warm_ms.sort_unstable_by(f64::total_cmp);
+                println!(
+                    "block={block} mode={mode:?} warm_p50_ms={} warm_p95_ms={}",
+                    warm_ms[(warm_ms.len() * 50).div_ceil(100) - 1],
+                    warm_ms[(warm_ms.len() * 95).div_ceil(100) - 1]
+                );
+            }
+        }
+    }
+}

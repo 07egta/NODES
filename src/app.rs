@@ -51,6 +51,7 @@ mod node_name_edit;
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
 mod palette_type_filter;
+mod laptop_perf;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -62,11 +63,14 @@ mod save_filesystem_boundary_tests;
 struct ComputeRequest {
     revision: u64,
     graph: Graph,
+    performance: laptop_perf::Settings,
+    document_epoch: u64,
 }
 struct ComputeResult {
     revision: u64,
     evaluation: Evaluation,
     diagnostics: DiagnosticReport,
+    performance: laptop_perf::Report,
 }
 // The worker may terminate without publishing a result (including on unwind).
 // Wake the UI after its result sender has been dropped, not before.
@@ -99,10 +103,18 @@ impl Worker {
                 // Disconnected even when an evaluation unwinds.
                 let result_sender = results;
                 let mut evaluator = Evaluator::default();
+                let mut policy = laptop_perf::Policy::default();
                 while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
                     }
+                    let mut performance = policy.prepare(
+                        &mut evaluator,
+                        request.performance,
+                        request.document_epoch,
+                        request.revision,
+                        request.graph.nodes.len(),
+                    );
                     let result = evaluator.evaluate(&request.graph, &|| {
                         revision.load(Ordering::Relaxed) != request.revision
                     });
@@ -110,6 +122,7 @@ impl Worker {
                         // Derive diagnostics once from the matching graph snapshot, away
                         // from the UI thread. Stop obsolete analysis so a newer edit can
                         // reach the evaluator without waiting for the whole report.
+                        let diagnosis_start = request.performance.profile.then(Instant::now);
                         let Some(diagnostics) =
                             diagnostics::diagnose_cancellable(&request.graph, &result, || {
                                 revision.load(Ordering::Relaxed) != request.revision
@@ -120,11 +133,20 @@ impl Worker {
                         if revision.load(Ordering::Relaxed) != request.revision {
                             continue;
                         }
+                        performance.finish(
+                            &evaluator,
+                            &result,
+                            diagnosis_start.map(|start| start.elapsed()),
+                        );
+                        if revision.load(Ordering::Relaxed) != request.revision {
+                            continue;
+                        }
                         if result_sender
                             .send(ComputeResult {
                                 revision: request.revision,
                                 evaluation: result,
                                 diagnostics,
+                                performance,
                             })
                             .is_err()
                         {
@@ -403,6 +425,8 @@ pub struct NodesApp {
     layers: layers::Layers,
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
+    performance: laptop_perf::Panel,
+    document_epoch: u64,
     control_panel: ControlPanelWindow,
     evolution_panel: evolution_ui::Panel,
     revision: u64,
@@ -634,6 +658,8 @@ impl NodesApp {
             layers: layers::Layers::default(),
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
+            performance: laptop_perf::Panel::default(),
+            document_epoch: 0,
             control_panel: ControlPanelWindow::default(),
             evolution_panel: evolution_ui::Panel::default(),
             revision: 0,
@@ -799,6 +825,7 @@ impl NodesApp {
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
+                        self.performance.report = Some(result.performance);
                         self.result_revision = result.revision;
                     }
                 }
@@ -842,6 +869,8 @@ impl NodesApp {
                 .send(ComputeRequest {
                     revision: self.revision,
                     graph: self.timeline.snapshot(&self.project.graph),
+                    performance: self.performance.settings,
+                    document_epoch: self.document_epoch,
                 })
                 .is_ok()
             {
@@ -1137,6 +1166,8 @@ impl NodesApp {
             self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
             self.preview_cache = None;
             self.diagnostics = None;
+            self.performance.report = None;
+            self.document_epoch = self.document_epoch.wrapping_add(1);
             self.queue_compute();
             self.preview_mode = 0;
             if let Some(n) = self.project.graph.nodes.first() {
@@ -3183,6 +3214,9 @@ impl NodesApp {
                             self.diagnostics_window.open = true;
                         }
                         self.gui_ipc_menu(ui, ctx);
+                        if ui.small_button("性能").clicked() {
+                            self.performance.open = true;
+                        }
                         if !self.partial_3dm_notices.is_empty()
                             && ui
                                 .small_button("3DM 一部省略")
@@ -5454,6 +5488,8 @@ impl NodesApp {
                     // block (or be mistaken for) the recovery document's work.
                     self.in_flight = None;
                     self.diagnostics = None;
+                    self.performance.report = None;
+                    self.document_epoch = self.document_epoch.wrapping_add(1);
                     self.recovery.clear();
                     self.recovery_slot = None;
                     self.last_autosave = Instant::now() - Duration::from_secs(20);
@@ -5850,7 +5886,7 @@ impl eframe::App for NodesApp {
         // Edits earlier in this frame queue their revision below. Neither
         // result window should act on the previous result during that interval.
         let stale = self.stale()
-            || ((self.values_open || self.diagnostics_window.open)
+            || ((self.values_open || self.diagnostics_window.open || self.performance.open)
                 && !same_calculation(&self.edits.previous.graph, &self.project.graph));
         self.values_window(ctx, stale);
         if let Some(id) = self.diagnostics_window.show(
@@ -5865,6 +5901,9 @@ impl eframe::App for NodesApp {
             self.canvas.fit_selection_requested = true;
             self.focus_mode = false;
             self.show_workspace = true;
+        }
+        if self.performance.show(ctx, stale) {
+            self.queue_compute();
         }
         self.control_panel.show(ctx, &mut self.project);
         self.confirm_dialog(ctx);
