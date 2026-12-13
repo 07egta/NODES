@@ -276,7 +276,10 @@ impl Setup {
         match self.target() {
             Ok(path) => {
                 ui.monospace(path.display().to_string());
-                if ui.button("既存設定の接続先を確認（読み取りのみ）").clicked() {
+                if ui
+                    .button("既存設定の接続先を確認（読み取りのみ）")
+                    .clicked()
+                {
                     let view = files::destination(&path, self.client);
                     self.destination_snapshot = Some((path.clone(), view));
                 }

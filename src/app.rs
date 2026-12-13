@@ -45,8 +45,8 @@ mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
-mod operation_status;
 mod manual_backup;
+mod operation_status;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
