@@ -140,6 +140,7 @@ pub mod text_geometry;
 mod threemf_import;
 pub mod time_view_nodes;
 pub mod timeline;
+pub mod tolerance_analysis;
 pub mod uv_mapping;
 pub mod visual_color;
 pub mod voxel_morphology;
