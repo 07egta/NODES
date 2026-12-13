@@ -2455,7 +2455,7 @@ impl NodesApp {
                 self.delete_selected();
             }
             if self.keyboard_bindings.take(ctx, A::SelectAll, false) {
-                self.canvas.selected = self.project.graph.nodes.iter().map(|n| n.id).collect();
+                self.canvas.select_all(&self.project.graph);
             }
             if self.keyboard_bindings.take(ctx, A::FitSelection, false) {
                 self.canvas.fit_selection_requested = true;
@@ -2715,6 +2715,25 @@ impl NodesApp {
                             ui.separator();
                             let selected = !self.workspace_mode.is_cad()
                                 && !self.canvas.selected.is_empty();
+                            if ui
+                                .add_enabled(
+                                    !self.workspace_mode.is_cad()
+                                        && !self.project.graph.nodes.is_empty(),
+                                    egui::Button::new("全ノードを選択  Ctrl+A"),
+                                )
+                                .clicked()
+                            {
+                                self.canvas.select_all(&self.project.graph);
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(selected, egui::Button::new("ノード選択を解除"))
+                                .clicked()
+                            {
+                                self.canvas.clear_selection();
+                                ui.close();
+                            }
+                            ui.separator();
                             if ui
                                 .add_enabled(selected, egui::Button::new("コピー  Ctrl+C"))
                                 .clicked()
@@ -7715,6 +7734,134 @@ mod history_navigation_tests {
         finish_restore(&mut app);
         app.redo(&ctx);
         assert_eq!(app.project, final_edit);
+    }
+}
+
+#[cfg(test)]
+mod node_selection_tests {
+    use super::*;
+
+    #[test]
+    fn node_selection_pointer_and_shortcut_do_not_queue_evaluation() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-selection-test.png")),
+        );
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [70., 120.]).unwrap();
+        let second = graph.add(NodeKind::Add, [400., 120.]).unwrap();
+        let distant = graph.add(NodeKind::Number, [5000., 5000.]).unwrap();
+        graph.connect(first, second, "a").unwrap();
+        app.project = Project::new("selection fixture", graph);
+        app.project.pan = [0., 0.];
+        app.project.zoom = 1.;
+        app.edits = EditTracker::new(&app.project);
+        app.canvas = GraphCanvas::default();
+        app.focus_mode = true;
+
+        // Start from a completed result with no outstanding worker requests.
+        // Do not suppress history, disable the worker or bypass App::update.
+        app.evaluation = Some(Evaluator::default().evaluate(&app.project.graph, &|| false));
+        app.result_revision = app.revision;
+        app.pending_compute = false;
+        assert!(!app.stale());
+        let revision = app.revision;
+        let serial = app.evaluation_serial;
+        let worker_revision = app.worker.latest.load(Ordering::Relaxed);
+        let original = app.project.clone();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, modifiers, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 900.),
+                    )),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut frame),
+            );
+            assert!(!document_changed(&original, &app.project));
+            assert_eq!(app.revision, revision);
+            assert_eq!(app.result_revision, revision);
+            assert_eq!(app.evaluation_serial, serial);
+            assert_eq!(app.worker.latest.load(Ordering::Relaxed), worker_revision);
+            assert!(!app.pending_compute);
+            assert!(app.in_flight.is_none());
+            assert!(!app.worker_failed);
+            assert!(!app.dirty);
+            assert!(!app.history.can_undo());
+            assert!(!app.history.can_redo());
+        };
+        run(&mut app, egui::Modifiers::NONE, vec![]);
+        let rect = app.canvas.last_rect.unwrap();
+        let first_header = rect.min + egui::vec2(105., 133.);
+        let second_header = rect.min + egui::vec2(435., 133.);
+        let empty = rect.min + egui::vec2(100., 440.);
+        // A second location avoids exercising the unrelated double-click palette.
+        let other_empty = rect.min + egui::vec2(160., 470.);
+        assert!(rect.contains(first_header));
+        assert!(rect.contains(second_header));
+        assert!(rect.contains(empty));
+        assert!(rect.contains(other_empty));
+        assert!(!rect.contains(rect.min + egui::vec2(5000., 5000.)));
+
+        for (pos, modifiers, expected) in [
+            (first_header, egui::Modifiers::NONE, BTreeSet::from([first])),
+            (
+                second_header,
+                egui::Modifiers::SHIFT,
+                BTreeSet::from([first, second]),
+            ),
+            (
+                first_header,
+                egui::Modifiers::SHIFT,
+                BTreeSet::from([second]),
+            ),
+            (empty, egui::Modifiers::SHIFT, BTreeSet::from([second])),
+            (other_empty, egui::Modifiers::NONE, BTreeSet::new()),
+        ] {
+            run(&mut app, modifiers, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                run(
+                    &mut app,
+                    modifiers,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers,
+                    }],
+                );
+            }
+            assert_eq!(app.canvas.selected, expected);
+        }
+        let command = egui::Modifiers::COMMAND | egui::Modifiers::CTRL;
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                run(
+                    &mut app,
+                    command,
+                    vec![egui::Event::Key {
+                        key: egui::Key::A,
+                        physical_key: Some(egui::Key::A),
+                        pressed,
+                        repeat: false,
+                        modifiers: command,
+                    }],
+                );
+            }
+            assert_eq!(
+                app.canvas.selected,
+                BTreeSet::from([first, second, distant])
+            );
+        }
     }
 }
 
