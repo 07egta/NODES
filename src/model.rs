@@ -1203,6 +1203,8 @@ pub enum NodeKind {
     // Branch-local sample quantiles (Quartiles, Percentile), appended.
     Quartiles,
     Percentile,
+    // Session Data Recorder (#695), appended.
+    DataRecorder,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2196,6 +2198,7 @@ impl NodeKind {
             Self::CurvePlaneFrameUv,
             Self::Quartiles,
             Self::Percentile,
+            Self::DataRecorder,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2834,6 +2837,7 @@ impl NodeKind {
                 };
                 &SPEC
             }
+            Self::DataRecorder => &crate::data_session::RECORDER_SPEC,
             Self::Script => &crate::script::SCRIPT_SPEC,
             Self::Cluster => &crate::cluster::CLUSTER_SPEC,
             other if crate::curve_nodes::is_curve_kind(other) => crate::curve_nodes::spec(other),

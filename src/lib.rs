@@ -20,6 +20,7 @@ pub mod compute;
 pub mod compute_policy;
 pub mod compute_wgpu;
 pub mod continuum;
+pub mod data_session;
 pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;
@@ -161,6 +162,9 @@ pub mod surface_orientation_outputs;
 pub mod pcb_enclosure;
 pub mod robot_clearance;
 pub mod work_plane;
+pub mod tabular;
+mod tabular_xlsx;
+
 pub mod xpbd;
 
 pub mod plugin_sdk;
