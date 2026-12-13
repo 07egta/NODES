@@ -191,7 +191,8 @@ fn check(t: &mut Tally, name: &str, a: &CurveGeometry, b: &CurveGeometry, expect
                 }
                 _ => {
                     t.spurious += 1;
-                    fails.push(format!("spurious {h:?}"));
+                    let d = best.map_or(f64::INFINITY, |b| b.1);
+                    fails.push(format!("spurious {h:?} {d:e} from nearest"));
                 }
             }
         }
@@ -394,4 +395,35 @@ fn curve_curve_matches_analytic_references() {
         eprintln!("  {f}");
     }
     assert!(t.failures.is_empty(), "{} failing cases", t.failures.len());
+}
+
+#[test]
+fn tangent_just_past_a_piece_joint_is_one_exact_point() {
+    // The rational circle's quarter pieces join at multiples of pi/2. A line
+    // tangent just past the joint at pi/2 also passes within the residual
+    // allowance of the previous piece's clamped end, about r * delta away
+    // along the tangent. That clamped end used to be reported as a second,
+    // displaced point.
+    let r = 2.;
+    for delta in [1e-3, 2e-3, -2e-3] {
+        let theta = PI / 2. + delta;
+        let touch = [r * theta.cos(), r * theta.sin(), 0.];
+        let dir = [-theta.sin(), theta.cos(), 0.];
+        let a = curve(CurveGeometry::circle([0.; 3], [0., 0., 1.], r).unwrap());
+        let b = curve(CurveGeometry::nurbs(
+            NurbsCurve::polyline(
+                vec![
+                    std::array::from_fn(|i| touch[i] - 3. * dir[i]),
+                    std::array::from_fn(|i| touch[i] + 2. * dir[i]),
+                ],
+                false,
+            )
+            .unwrap(),
+        ));
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let hits = kb::curve_curve(x, y, &|| false).unwrap();
+            assert_eq!(hits.len(), 1, "delta {delta}: {hits:?}");
+            assert!(dist(hits[0], touch) <= 1e-6, "delta {delta}: {hits:?}");
+        }
+    }
 }

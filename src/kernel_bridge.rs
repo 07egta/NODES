@@ -2506,7 +2506,7 @@ fn polish_curve_pair(
         if !du.is_finite() || !dv.is_finite() {
             break;
         }
-        let mut factor = 1.;
+        let mut factor: f64 = 1.;
         let mut accepted = None;
         for _ in 0..12 {
             let nu = factor.mul_add(du, u).clamp(0., 1.);
@@ -2532,7 +2532,7 @@ fn polish_curve_pair(
 /// product of unit tangent columns rather than squaring their condition
 /// number in the Gram determinant. Rank-one projection remains available at a
 /// singular tangent pair. This is numerical refinement, not a root certificate.
-fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -> R<(P3, f64)> {
+fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -> R<Refined> {
     let origin = a.point_at(u);
     let jet = |piece: &Piece, t| {
         intersection_jet(piece, t, origin).ok_or_else(|| "曲線交差の微分が無効です。".to_string())
@@ -2593,10 +2593,36 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
         (u, v) = (nu, nv);
     }
     (u, v) = polish_curve_pair(a, b, u, v, origin, stop)?;
-    let p = jet(a, u)?.0;
-    let q = jet(b, v)?.0;
-    let midpoint = add(origin, add(scale(p, 0.5), scale(q, 0.5)));
-    Ok((midpoint, intersection_norm(sub(p, q))))
+    let (p, da) = jet(a, u)?;
+    let (q, db) = jet(b, v)?;
+    let r = sub(p, q);
+    // d|r|^2/2 along each parameter. A clamped end whose gap still decreases
+    // outward is only the piece's nearest point to a contact in the next piece.
+    let (ga, gb) = (dot(r, da), -dot(r, db));
+    // The descent line search approaches a clamped end geometrically without
+    // always landing on it, so "at the end" allows a 1e-6 parameter margin.
+    let outward = |t: f64, g: f64| (t >= 1. - 1e-6 && g < 0., t <= 1e-6 && g > 0.);
+    Ok(Refined {
+        point: add(origin, add(scale(p, 0.5), scale(q, 0.5))),
+        residual: intersection_norm(r),
+        a_out: outward(u, ga),
+        b_out: outward(v, gb),
+    })
+}
+
+/// A refined candidate. `*_out` = (stopped at the piece end with the gap still
+/// decreasing past it, stopped at the piece start likewise).
+struct Refined {
+    point: P3,
+    residual: f64,
+    a_out: (bool, bool),
+    b_out: (bool, bool),
+}
+
+/// True when a candidate clamped at a piece end could continue into an
+/// adjacent piece of the same curve, so that piece owns the contact.
+fn continues_past(out: (bool, bool), piece: usize, count: usize, closed: bool) -> bool {
+    (out.0 && (piece + 1 < count || closed)) || (out.1 && (piece > 0 || closed))
 }
 
 /// Candidate intersections, with a fixed maximum residual of ten times [`tol::ABS`]
@@ -2604,6 +2630,8 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
 pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
     let (pa, sa) = dense(a, stop)?;
     let (pb, sb) = dense(b, stop)?;
+    let closed_a = curve_pieces(a, stop)?.1;
+    let closed_b = curve_pieces(b, stop)?.1;
     // Keep the existing residual allowance for numerical refinement, without
     // loosening it as the same curves are moved farther from the world origin.
     let intersection_distance = tol::ABS * 10.;
@@ -2636,7 +2664,17 @@ pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
             };
             let u = x0.1 + (x1.1 - x0.1) * s;
             let v = y0.1 + (y1.1 - y0.1) * t;
-            let (m, residual) = refine_curve_pair(qa, qb, u, v, stop)?;
+            let refined = refine_curve_pair(qa, qb, u, v, stop)?;
+            let (m, residual) = (refined.point, refined.residual);
+            // A gap that is not yet at round-off level at a clamped piece
+            // joint is a displaced near-duplicate of a tangential contact that
+            // the adjacent piece's own seeds reach exactly.
+            if residual > intersection_distance * 1e-5
+                && (continues_past(refined.a_out, x0.0, pa.len(), closed_a)
+                    || continues_past(refined.b_out, y0.0, pb.len(), closed_b))
+            {
+                continue;
+            }
             if residual <= intersection_distance
                 && !found.iter().any(|f| dist(*f, m) <= tol::ABS * 100.)
             {
