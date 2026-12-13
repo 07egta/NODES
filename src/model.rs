@@ -28,6 +28,8 @@ pub enum DataType {
     Cage,
     /// A G-code job (printer, settings, toolpaths). See `gcode_job.rs`.
     Gcode,
+    /// Native plane value (origin plus X and Y axes). See `Plane`.
+    Plane,
 }
 impl DataType {
     pub fn label(self) -> &'static str {
@@ -44,6 +46,7 @@ impl DataType {
             Self::Brep => "厳密 B-rep",
             Self::Cage => "SubD ケージ",
             Self::Gcode => "Gコード",
+            Self::Plane => "平面",
         }
     }
     pub fn accepts(self, source: Self) -> bool {
@@ -1025,6 +1028,10 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Minimum wall thickness colour check (per-face classes), appended.
+    MeshMinThickness,
+    // Axis-wise tolerance and shrink compensation (`mesh_fabrication`), appended.
+    MeshTolerance,
     // Quaternion and coordinate adapters, appended.
     QuaternionCoefficients,
     QuaternionAxisAngle,
@@ -1058,17 +1065,16 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Sets: majority membership across three input sets (append-only serialized ID).
     SetMajority,
-    // Display-only ARGB numbers and curve annotations, appended.
-    DisplayColorSwatch,
-    DisplayColorRgb,
-    DisplayColorHsv,
-    DisplayColorGradient,
-    DisplayColorMix,
-    DisplayColorChannel,
-    DisplayNumericTag,
-    DisplayPointIndices,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Three-point orientation and affine matrix application, appended.
+    OrientThreePoints,
+    ApplyAffineMatrix,
+    // Surface analysis adapters (no new geometry representations).
+    SurfaceFrameAt,
+    SurfaceClosestDistance,
+    SurfaceDomainBounds,
+    SurfacePrincipalDirection,
     // Surface parameter editing, appended to preserve saved node IDs.
     SurfaceReverseUv,
     SurfaceReparameterize,
@@ -1084,6 +1090,28 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+
+    // GH2 Surface Domains, with a separate legacy V adapter.
+    SurfaceDomain,
+    SurfaceDomainV,
+    // Pilot hole diameters for tapped holes and heat-set inserts, appended.
+    ScrewHoleDiameter,
+    // Native plane value: build from three points, and take parts back out, appended.
+    ConstructPlane,
+    DeconstructPlane,
+    // Display-only ARGB numbers and curve annotations, appended.
+    DisplayColorSwatch,
+    DisplayColorRgb,
+    DisplayColorHsv,
+    DisplayColorGradient,
+    DisplayColorMix,
+    DisplayColorChannel,
+    DisplayNumericTag,
+    DisplayPointIndices,
+    // HSL construction; appended to preserve serialized NodeKind identifiers.
+    DisplayColorHsl,
+    // Bridge-span speed and fan override for G-code, appended.
+    GcodeBridge,
     // SubD primitives (stage 1 of the SolidCraft Forms import), appended.
     SubdPlaneCage,
     SubdQuadballCage,
@@ -1455,6 +1483,7 @@ impl NodeKind {
             Self::SurfaceNormalCurvature,
             Self::SurfaceUvCondition,
             Self::SurfaceInsertKnot,
+            Self::MeshMinThickness,
             Self::ArcCurve,
             Self::Polyline,
             Self::SmoothCurve,
@@ -1652,6 +1681,7 @@ impl NodeKind {
             Self::MeshBoundaryLoops,
             Self::MeshIslands,
             Self::MeshTopologyStats,
+            Self::MeshTolerance,
             Self::MechSpurGearProfile,
             Self::MechGearAngle,
             Self::MechRackTravel,
@@ -1983,15 +2013,13 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::SetMajority,
-            Self::DisplayColorSwatch,
-            Self::DisplayColorRgb,
-            Self::DisplayColorHsv,
-            Self::DisplayColorGradient,
-            Self::DisplayColorMix,
-            Self::DisplayColorChannel,
-            Self::DisplayNumericTag,
-            Self::DisplayPointIndices,
             Self::ExactTrimByCurve,
+            Self::OrientThreePoints,
+            Self::ApplyAffineMatrix,
+            Self::SurfaceFrameAt,
+            Self::SurfaceClosestDistance,
+            Self::SurfaceDomainBounds,
+            Self::SurfacePrincipalDirection,
             Self::SurfaceReverseUv,
             Self::SurfaceReparameterize,
             Self::PrintPreflight,
@@ -2003,6 +2031,22 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+
+            Self::SurfaceDomain,
+            Self::SurfaceDomainV,
+            Self::ScrewHoleDiameter,
+            Self::ConstructPlane,
+            Self::DeconstructPlane,
+            Self::DisplayColorSwatch,
+            Self::DisplayColorRgb,
+            Self::DisplayColorHsv,
+            Self::DisplayColorHsl,
+            Self::DisplayColorGradient,
+            Self::DisplayColorMix,
+            Self::DisplayColorChannel,
+            Self::DisplayNumericTag,
+            Self::DisplayPointIndices,
+            Self::GcodeBridge,
             Self::MoveByVector,
             Self::RotateInPlane,
             Self::ScaleAtPoint,
@@ -2684,6 +2728,7 @@ impl NodeKind {
             | Self::MeshUnweld
             | Self::MeshUnify
             | Self::MeshSmooth
+            | Self::MeshTolerance
             | Self::MeshSubdivide
             | Self::MeshCatmullClark
             | Self::MeshOnBed
@@ -2702,7 +2747,8 @@ impl NodeKind {
             | Self::MeshExactContactPairs
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
-            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            | Self::MeshTopologyStats
+            | Self::MeshMinThickness => crate::mesh_fabrication::spec(self),
             Self::PrintPreflight | Self::PrintRiskFaces => crate::print_preflight::spec(self),
             other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
@@ -2724,6 +2770,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_display::spec(other))
                 .or_else(|| crate::gh_coordinates::spec(other))
+                .or_else(|| crate::gh_display::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
@@ -2810,12 +2857,16 @@ pub struct Node {
 }
 /// A fixed output. `inputs` are the wires cut at fixing time and restored on unfix; `data`
 /// is the stored tree (JSON, see `baked.rs`). While present the node has no live inputs.
+///
+/// `data` is immutable once fixed and shared by reference count, so the many
+/// whole-project copies kept by Undo/Redo and the edit tracker never deep-copy
+/// a fixed tree (#1381). Serialization is unchanged (plain JSON value).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Baked {
     #[serde(default, deserialize_with = "deserialize_unique_map")]
     pub inputs: BTreeMap<String, NodeId>,
-    pub data: serde_json::Value,
+    pub data: std::sync::Arc<serde_json::Value>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3374,6 +3425,26 @@ pub enum Value {
     /// SubD / T-spline control cage.
     Cage(Arc<crate::subd::Cage>),
     Gcode(Arc<crate::gcode_job::GcodeJob>),
+    /// Native plane: origin plus orthonormal X and Y axes (Z is X cross Y).
+    Plane(Plane),
+}
+/// A plane stored as an origin and two axes. Missing fields in older saved data fall back
+/// to the world XY plane, so the type can grow without breaking earlier files.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plane {
+    pub origin: [f64; 3],
+    pub x_axis: [f64; 3],
+    pub y_axis: [f64; 3],
+}
+impl Default for Plane {
+    fn default() -> Self {
+        Self {
+            origin: [0., 0., 0.],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        }
+    }
 }
 impl Value {
     pub fn kind(&self) -> DataType {
@@ -3387,11 +3458,12 @@ impl Value {
             Self::Brep(_) => DataType::Brep,
             Self::Cage(_) => DataType::Cage,
             Self::Gcode(_) => DataType::Gcode,
+            Self::Plane(_) => DataType::Plane,
         }
     }
     pub fn weight(&self) -> usize {
         match self {
-            Self::Number(_) | Self::Point(_) => 1,
+            Self::Number(_) | Self::Point(_) | Self::Plane(_) => 1,
             Self::Curve(c) => c
                 .points
                 .len()

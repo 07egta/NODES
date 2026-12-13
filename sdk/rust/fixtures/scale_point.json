@@ -1,0 +1,42 @@
+{
+  "call": {
+    "protocol": {
+      "major": 1,
+      "minor": 0
+    },
+    "plugin_id": "example.geometry",
+    "release": {
+      "major": 1,
+      "minor": 0,
+      "patch": 0
+    },
+    "node_id": "scale_point",
+    "request_id": 1
+  },
+  "inputs": [
+    {
+      "key": "point",
+      "value": {
+        "access": "item",
+        "data": {
+          "type": "point",
+          "value": [
+            3,
+            4,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "key": "factor",
+      "value": {
+        "access": "item",
+        "data": {
+          "type": "number",
+          "value": 2
+        }
+      }
+    }
+  ]
+}

@@ -716,6 +716,137 @@ pub fn sampled_thickness(
     Ok((minimum, samples))
 }
 
+/// Largest triangle count accepted by [`wall_distances`].
+pub const MAX_WALL_FACES: usize = 100_000;
+/// Bounded BVH node visits for one [`wall_distances`] call.
+const MAX_WALL_VISITS: usize = 200_000_000;
+
+/// Slab test: does the ray `origin + t * dir` meet the box within `(TOL, limit]`?
+fn ray_box(origin: P, dir: P, lo: P, hi: P, limit: f64) -> bool {
+    let mut near = TOL;
+    let mut far = limit;
+    for (((o, d), l), h) in origin.iter().zip(dir).zip(lo).zip(hi) {
+        if d.abs() < 1e-15 {
+            if *o < l - TOL || *o > h + TOL {
+                return false;
+            }
+        } else {
+            let inv = 1. / d;
+            let (mut t1, mut t2) = ((l - o) * inv, (h - o) * inv);
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            near = near.max(t1);
+            far = far.min(t2);
+            if near > far {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Shared state for the sampled wall rays of one [`wall_distances`] call.
+struct WallRays<'a> {
+    m: &'a Mesh,
+    boxes: &'a [Box3],
+    tree: &'a Bvh,
+    stop: &'a dyn Fn() -> bool,
+    visits: usize,
+}
+
+impl WallRays<'_> {
+    /// Distance to the nearest surface hit along `dir` from `origin`, skipping face `skip`.
+    /// `None` when the nearest hit is an entry (the origin is outside material) or nothing is hit.
+    fn nearest_exit(&mut self, skip: usize, origin: P, dir: P) -> Result<Option<f64>, String> {
+        let mut best = f64::INFINITY;
+        let mut exit = false;
+        let mut stack: Vec<&Bvh> = vec![self.tree];
+        while let Some(node) = stack.pop() {
+            self.visits += 1;
+            if self.visits.is_multiple_of(4096) {
+                cancelled(self.stop)?;
+            }
+            if self.visits > MAX_WALL_VISITS {
+                return Err("肉厚検査の計算上限です。形状を簡略化してください。".into());
+            }
+            if !ray_box(origin, dir, node.bounds.lo, node.bounds.hi, best) {
+                continue;
+            }
+            if let Some(pair) = &node.children {
+                stack.push(&pair[0]);
+                stack.push(&pair[1]);
+                continue;
+            }
+            for b in node.faces(self.boxes) {
+                if b.face == skip || !ray_box(origin, dir, b.lo, b.hi, best) {
+                    continue;
+                }
+                let u = tri(self.m, b.face);
+                if let Some(d) = ray_triangle(origin, dir, u)
+                    && d < best
+                {
+                    best = d;
+                    exit = dot(cross(sub(u[1], u[0]), sub(u[2], u[0])), dir) > 0.;
+                }
+            }
+        }
+        Ok((best.is_finite() && exit).then_some(best))
+    }
+}
+
+/// For each triangle, the shortest inward distance to the opposite wall, taken over the
+/// centroid and the three edge midpoints of that triangle. `None` when no exit is found.
+/// Outward-oriented closed input is expected; the caller checks that. This is a sampled
+/// estimate: a thin region that lies inside a large triangle away from these samples
+/// can be missed.
+pub fn wall_distances(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<Option<f64>>, String> {
+    let n = m.triangles.len();
+    if n > MAX_WALL_FACES {
+        return Err(format!(
+            "三角形数が上限の {MAX_WALL_FACES} を超えるため、肉厚を計算しません。"
+        ));
+    }
+    let mut boxes = triangle_boxes(m, stop)?;
+    if boxes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tree = Bvh::build(&mut boxes, 0, stop)?;
+    let mut rays = WallRays {
+        m,
+        boxes: &boxes,
+        tree: &tree,
+        stop,
+        visits: 0,
+    };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        cancelled(stop)?;
+        let t = tri(m, i);
+        let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        let len = length(normal);
+        if !(len.is_finite() && len > 0.) {
+            out.push(None);
+            continue;
+        }
+        let dir = mul(normal, -1. / len);
+        let samples = [
+            mul(add(add(t[0], t[1]), t[2]), 1. / 3.),
+            mul(add(t[0], t[1]), 0.5),
+            mul(add(t[1], t[2]), 0.5),
+            mul(add(t[2], t[0]), 0.5),
+        ];
+        let mut best: Option<f64> = None;
+        for origin in samples {
+            if let Some(d) = rays.nearest_exit(i, origin, dir)? {
+                best = Some(best.map_or(d, |b| b.min(d)));
+            }
+        }
+        out.push(best);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

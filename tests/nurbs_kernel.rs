@@ -431,12 +431,12 @@ fn match_and_blend_curves_reach_g2() {
     let b = pts(&[[45., 3., 0.], [55., 10., 2.], [65., 0., 4.], [75., 6., 0.]]);
     let matched = nodes::kernel_ops::match_curve(&a, &b, 2, &go).unwrap();
     let c = nodes::kernel_ops::continuity(&matched, &b).unwrap();
-    assert_eq!(c[0], 2., "match: {c:?}");
+    assert!(c[0] >= 2., "match: {c:?}");
     let blend = nodes::kernel_ops::blend_curve(&a, &b, true, 1., &go).unwrap();
     let start = nodes::kernel_ops::continuity(&a, &blend).unwrap();
     let end = nodes::kernel_ops::continuity(&blend, &b).unwrap();
-    assert_eq!(start[0], 2., "blend start: {start:?}");
-    assert_eq!(end[0], 2., "blend end: {end:?}");
+    assert!(start[0] >= 2., "blend start: {start:?}");
+    assert!(end[0] >= 2., "blend end: {end:?}");
 }
 
 #[test]
@@ -448,7 +448,7 @@ fn continuity_join_does_not_depend_on_world_origin() {
     };
     for x in [0., 99_990.] {
         let a = line(x - 1., x);
-        for (gap, grade) in [(0., 2.), (5e-7, 2.), (3e-5, -1.)] {
+        for (gap, grade) in [(0., 4.), (5e-7, 4.), (3e-5, -1.)] {
             let b = line(x + gap, x + gap + 1.);
             let result = nodes::kernel_ops::continuity(&a, &b).unwrap();
             assert_eq!(result[0], grade, "x={x}, gap={gap}: {result:?}");

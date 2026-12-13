@@ -127,7 +127,10 @@ impl Key {
 fn same_baked(a: &Option<Baked>, b: &Option<Baked>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.inputs == b.inputs && same_baked_json(&a.data, &b.data),
+        (Some(a), Some(b)) => {
+            a.inputs == b.inputs
+                && (std::sync::Arc::ptr_eq(&a.data, &b.data) || same_baked_json(&a.data, &b.data))
+        }
         _ => false,
     }
 }
@@ -180,6 +183,7 @@ fn same_output(a: &Tree, b: &Tree) -> bool {
                         (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
                         (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
                         (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+                        (Value::Plane(a), Value::Plane(b)) => a == b,
                         _ => false,
                     })
             })
@@ -949,6 +953,15 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
+    if node.kind == NodeKind::InsertItems
+        && inputs
+            .first()
+            .is_some_and(|target| target.branches.is_empty())
+    {
+        // Index and payload settings cannot create a missing target path.
+        // A present empty branch still accepts an insertion at index zero.
+        return checked_tree(Tree::default(), cancel);
+    }
     let formula = if node.kind == NodeKind::Expression {
         Some(crate::expr::CompiledExpr::compile(&node.script)?)
     } else {
@@ -1230,6 +1243,7 @@ fn preflight_run(
     remaining_items: usize,
 ) -> Result<(), String> {
     let (weight, items) = match kind {
+        NodeKind::OrientThreePoints | NodeKind::ApplyAffineMatrix => (shape(args)?.weight(), 1),
         NodeKind::LinearArray | NodeKind::RadialArray => {
             let count = num(args, 1)? as usize;
             (shape(args)?.weight().saturating_mul(count), count)
@@ -1829,6 +1843,11 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfaceReverseUv
         | SurfaceDomain
         | SurfaceDomainV
+
+        | SurfaceFrameAt
+        | SurfaceClosestDistance
+        | SurfaceDomainBounds
+        | SurfacePrincipalDirection
         | SurfaceReparameterize => crate::surface_nodes::run(kind, a, cancel),
         MeshArea
         | MeshVolume
@@ -1847,6 +1866,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshUnweld
         | MeshUnify
         | MeshSmooth
+        | MeshTolerance
         | MeshSubdivide
         | MeshCatmullClark
         | MeshOnBed
@@ -1864,7 +1884,8 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshExactContactPairs
         | MeshBoundaryLoops
         | MeshIslands
-        | MeshTopologyStats => crate::mesh_fabrication::run_item(kind, a, cancel),
+        | MeshTopologyStats
+        | MeshMinThickness => crate::mesh_fabrication::run_item(kind, a, cancel),
         PrintPreflight | PrintRiskFaces => crate::print_preflight::run(kind, a, cancel),
         MeshVertexNeighbours | MeshVertexFacets | MeshEdgeFacets | MeshFacetNeighbours => {
             crate::mesh_topology_queries::run(kind, a, cancel)
@@ -2000,7 +2021,9 @@ fn map_shape_impl(
             "精密曲面・B-rep・ケージは専用ノードで変換するか、明示的にメッシュ化してください。"
                 .into(),
         ),
-        Value::Gcode(_) => Err("点・曲線・メッシュのいずれかを接続してください。".into()),
+        Value::Gcode(_) | Value::Plane(_) => {
+            Err("点・曲線・メッシュのいずれかを接続してください。".into())
+        }
     }
 }
 pub(crate) fn map_affine_shape(
@@ -3187,7 +3210,7 @@ mod tests {
         let base_bytes = cache_key_bytes(node, &extra);
         node.baked = Some(Baked {
             inputs: BTreeMap::new(),
-            data: serde_json::json!({"branches": [], "padding": "x".repeat(8192)}),
+            data: serde_json::json!({"branches": [], "padding": "x".repeat(8192)}).into(),
         });
         let bytes = cache_key_bytes(node, &extra);
         assert!(bytes >= base_bytes + 8192);
