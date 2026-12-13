@@ -77,7 +77,6 @@ pub fn is_curve_kind(k: NodeKind) -> bool {
             | CurveLineLine
             | CurveLinePlane
             | CurveExtremes
-    )
     ) || primitive_generation::is_kind(k)
 }
 pub fn is_list_kind(k: NodeKind) -> bool {
