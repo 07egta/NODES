@@ -155,6 +155,7 @@ example_cases! {
     (display_point_indices_step, "display/02-point-indices.morph", 0, "step", 12.0, 2, Curve, false),
     (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 4, Mesh, false),
     (printable_oval_shim, "printable-oval-shim/oval-shim.morph", 0, "value", 52.0, 5, Mesh, true),
+    (printable_cable_pass_through, "printable-cable-pass-through/cable-pass-through.morph", 0, "value", 64.0, 10, Mesh, true),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
