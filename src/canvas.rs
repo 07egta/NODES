@@ -2227,7 +2227,13 @@ impl GraphCanvas {
                     Sense::click_and_drag(),
                 );
                 if type_hints {
-                    or.clone().on_hover_text("出力ポート · 中継点");
+                    or.clone().on_hover_ui(|ui| {
+                        ui.label("出力ポート · 中継点");
+                        ui.label(crate::output_port_metadata::tooltip(
+                            n.kind,
+                            nodes::multi_port::PRIMARY_PORT,
+                        ));
+                    });
                 }
                 if !over_map
                     && !pan_active
@@ -2813,6 +2819,10 @@ impl GraphCanvas {
                     },
                     n.name,
                     n.kind.spec().output.label()
+                ));
+                ui.label(crate::output_port_metadata::tooltip(
+                    n.kind,
+                    nodes::multi_port::PRIMARY_PORT,
                 ));
                 ui.label(format!("接続先: {fanout} 本"));
                 show_probe_result(ui, evaluation, stale, n.id);

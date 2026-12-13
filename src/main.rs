@@ -24,6 +24,7 @@ mod node_icons;
 mod node_icons_pm;
 mod node_shelf;
 mod operation_manual;
+mod output_port_metadata;
 mod port_inspector;
 mod recent_projects_ui;
 mod script_ui;
