@@ -2597,6 +2597,11 @@ impl Viewport {
                                 v.to_bits().hash(&mut hasher);
                             }
                         }
+                        Value::Path(p) => {
+                            10u8.hash(&mut hasher);
+                            p.hash(&mut hasher);
+                        }
+                        Value::Null => 11u8.hash(&mut hasher),
                     }
                 }
             }
@@ -2682,6 +2687,7 @@ impl Viewport {
                         Value::Gcode(job) => {
                             add_gcode(&mut scene, job, item.node_id, item.selected);
                         }
+                        Value::Path(_) | Value::Null => {}
                     }
                 }
             }

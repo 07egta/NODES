@@ -314,6 +314,8 @@ fn value_kind(value: &Value) -> &'static str {
         Value::Cage(_) => "cage",
         Value::Gcode(_) => "gcode",
         Value::Plane(_) => "plane",
+        Value::Path(_) => "path",
+        Value::Null => "null",
     }
 }
 
@@ -343,6 +345,8 @@ fn preview(value: &Value) -> Json {
         Value::Plane(p) => json!({
             "kind": "plane", "origin": p.origin, "x_axis": p.x_axis, "y_axis": p.y_axis
         }),
+        Value::Path(path) => json!({"kind": "path", "indices": path}),
+        Value::Null => json!({"kind": "null"}),
     }
 }
 

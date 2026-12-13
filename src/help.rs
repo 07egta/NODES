@@ -326,6 +326,8 @@ fn type_hint(kind: DataType) -> &'static str {
         DataType::Cage => "SubD / T-spline の制御ケージ",
         DataType::Gcode => "Gコード（機種・設定・経路）",
         DataType::Plane => "平面（原点と X・Y 軸）",
+        DataType::Path => "データツリーの枝のパス（番号の並び）",
+        DataType::Null => "値がないこと（空の枝とは別）",
     }
 }
 
