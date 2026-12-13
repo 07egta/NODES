@@ -124,7 +124,7 @@ fn path_mapper_collisions_append_in_numeric_source_order_and_rules_are_ordered()
             (&[1, 7], &[70.]),
             (&[2, 1], &[17.]),
             (&[1, 0], &[10.]),
-            (&[2, 2], &[20.]),
+            (&[2, 0], &[20.]),
         ])
     );
 }

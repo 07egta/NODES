@@ -136,12 +136,17 @@ fn hierarchical_simplify_trim_mapper_and_merge() {
             (&[1, 0], &[3., 3.])
         ])
     );
+    // PR #1552: arithmetic target expressions are valid.
+    assert_eq!(
+        dt::path_mapper(&t, "{A;B}->{A+1}").unwrap(),
+        numbers(&[(&[1], &[1., 2.]), (&[2], &[3.])])
+    );
+    // Expression targets are range-checked when a branch matches (PR #1552).
     for invalid in [
         "{A;B}->{C}",
-        "{A;B}->{A+1}",
         "print(1)",
-        "{A}->{-1}",
-        "{A}->{2147483648}",
+        "{A;B}->{-1}",
+        "{A;B}->{2147483648}",
     ] {
         assert!(dt::path_mapper(&t, invalid).is_err(), "{invalid}");
     }
@@ -180,7 +185,7 @@ fn path_mapper_validates_unused_rules_and_does_not_share_variable_bindings() {
     let input = numbers(&[(&[0, 5], &[9.])]);
     for rule in [
         "{A;B}->{B;A} | {0;A}->{B}",
-        "{A;B}->{B;A} | {0;A}->{A+1}",
+        "{A;B}->{B;A} | {0;A}->{A+}",
         "|{A;B}->{B;A}",
         "{A;B}->{B;A}|",
         "{A;B}->{B;A}||{0;A}->{A}",
