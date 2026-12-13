@@ -50,6 +50,7 @@ mod node_name_edit;
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
 mod toast;
+mod undo_redo_display;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -2493,26 +2494,27 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("編集", |ui| {
+                            use undo_redo_display::{Direction, HistoryActionDisplay};
+                            let undo = HistoryActionDisplay::from_availability(self.can_undo_edit(), Direction::Undo);
+                            let redo = HistoryActionDisplay::from_availability(self.can_redo_edit(), Direction::Redo);
                             if ui.button("直接モデリング…").clicked() {
                                 self.cad_commands.open();
                                 ui.close();
                             }
                             ui.separator();
                             if ui
-                                .add_enabled(
-                                    self.can_undo_edit(),
-                                    egui::Button::new("元に戻す  Ctrl+Z"),
-                                )
+                                .add_enabled(undo.enabled, egui::Button::new(&undo.menu_label))
+                                .on_disabled_hover_text(&undo.tooltip)
+                                .on_hover_text(&undo.tooltip)
                                 .clicked()
                             {
                                 self.undo(ctx);
                                 ui.close();
                             }
                             if ui
-                                .add_enabled(
-                                    self.can_redo_edit(),
-                                    egui::Button::new("やり直す  Ctrl+Y"),
-                                )
+                                .add_enabled(redo.enabled, egui::Button::new(&redo.menu_label))
+                                .on_disabled_hover_text(&redo.tooltip)
+                                .on_hover_text(&redo.tooltip)
                                 .clicked()
                             {
                                 self.redo(ctx);
@@ -4482,16 +4484,23 @@ impl NodesApp {
                             {
                                 self.repeat_last_add();
                             }
+                            use undo_redo_display::{Direction, HistoryActionDisplay};
+                            let undo =
+                                HistoryActionDisplay::from_availability(self.can_undo_edit(), Direction::Undo);
+                            let redo =
+                                HistoryActionDisplay::from_availability(self.can_redo_edit(), Direction::Redo);
                             if ui
-                                .add_enabled(self.can_undo_edit(), egui::Button::new("↩"))
-                                .on_hover_text("元に戻す · Ctrl+Z")
+                                .add_enabled(undo.enabled, egui::Button::new("↩"))
+                                .on_disabled_hover_text(&undo.tooltip)
+                                .on_hover_text(&undo.tooltip)
                                 .clicked()
                             {
                                 self.undo(ctx);
                             }
                             if ui
-                                .add_enabled(self.can_redo_edit(), egui::Button::new("↪"))
-                                .on_hover_text("やり直す · Ctrl+Y")
+                                .add_enabled(redo.enabled, egui::Button::new("↪"))
+                                .on_disabled_hover_text(&redo.tooltip)
+                                .on_hover_text(&redo.tooltip)
                                 .clicked()
                             {
                                 self.redo(ctx);
