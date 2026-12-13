@@ -515,8 +515,25 @@ pub fn verify_vase(
             if delta < 0.0 {
                 return Err(fail("花瓶モードの押出量が逆行しています。"));
             }
-            // Two endpoints rounded to 0.001 mm and two E values to 0.00001 mm.
-            within(delta, length * e_per_mm, 0.0015 * e_per_mm + 0.000011)?;
+            // The first spiral loop ramps its bead from zero (see `bead_fraction`).
+            let flat_top = report.flat_layers as f64 * settings.layer_height_mm;
+            let fraction = crate::gcode::bead_fraction(
+                (pos[2] + previous[2]) / 2.0,
+                flat_top,
+                settings.layer_height_mm,
+            );
+            // Two endpoints rounded to 0.001 mm and two E values to 0.00001 mm. Inside
+            // the ramp the fraction also depends on two Z values rounded to 0.0001 mm.
+            let ramp_tolerance = if fraction < 1.0 {
+                length * e_per_mm * 0.0001 / settings.layer_height_mm
+            } else {
+                0.0
+            };
+            within(
+                delta,
+                length * e_per_mm * fraction,
+                0.0015 * e_per_mm + ramp_tolerance + 0.000011,
+            )?;
             if !is_body && (length <= 0.0 || delta <= 0.0) {
                 return Err(fail("捨て打ち線の長さまたは押出量がゼロです。"));
             }
