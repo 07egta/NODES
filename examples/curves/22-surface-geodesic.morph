@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "name": "始点の角度で変わる測地線",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "torus_surface",
+        "name": "トーラス",
+        "position": [
+          0,
+          220
+        ],
+        "params": {
+          "major": 35,
+          "minor": 8
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "surface_geodesic",
+        "name": "測地線 28°",
+        "position": [
+          280,
+          0
+        ],
+        "params": {
+          "u": 0.93,
+          "v": 0,
+          "angle": 28,
+          "length": 225,
+          "tolerance": 0.01
+        },
+        "inputs": {
+          "surface": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "surface_geodesic",
+        "name": "測地線 45°",
+        "position": [
+          280,
+          315
+        ],
+        "params": {
+          "u": 0.93,
+          "v": 0,
+          "angle": 45,
+          "length": 225,
+          "tolerance": 0.01
+        },
+        "inputs": {
+          "surface": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "surface_geodesic",
+        "name": "測地線 65°",
+        "position": [
+          280,
+          630
+        ],
+        "params": {
+          "u": 0.93,
+          "v": 0,
+          "angle": 65,
+          "length": 225,
+          "tolerance": 0.01
+        },
+        "inputs": {
+          "surface": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    50,
+    60
+  ],
+  "zoom": 0.7
+}

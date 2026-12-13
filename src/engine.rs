@@ -1840,6 +1840,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfaceCurvatureDirections
         | SurfacePrincipalTrace
         | SurfaceNormalCurvature
+        | SurfaceGeodesic
         | SurfaceUvCondition
         | SurfaceInsertKnot
         | SurfaceTranspose

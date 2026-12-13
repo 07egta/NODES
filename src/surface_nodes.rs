@@ -49,6 +49,7 @@ pub const KINDS: &[K] = &[
     K::SurfaceCurvatureDirections,
     K::SurfacePrincipalTrace,
     K::SurfaceNormalCurvature,
+    K::SurfaceGeodesic,
     K::SurfaceUvCondition,
     K::SurfaceInsertKnot,
     K::SurfaceTranspose,
@@ -280,6 +281,20 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "surface normal curvature Euler 法曲率",
             Number,
             [S, U, V, n("angle", "角度 °", 0., -360., 360., 1.)]
+        ),
+        K::SurfaceGeodesic => spec!(
+            "曲面上の測地線",
+            "始点とU接線からの角度で曲面上を直進します。境界までの折れ線を出力。許容差は各区間の目安です。2点間の最短経路探索は行いません。",
+            "surface geodesic exponential map 曲面 測地線 平行移動 初期方向",
+            Curve,
+            [
+                S,
+                U,
+                V,
+                n("angle", "始点の角度 (°)", 30., -360., 360., 1.),
+                n("length", "追跡距離 (mm)", 30., 1e-6, 1e7, 1.),
+                n("tolerance", "局所許容差 (mm)", 0.01, 1e-9, 1e3, 0.001)
+            ]
         ),
         K::SurfaceUvCondition => spec!(
             "UVの歪み",
@@ -982,6 +997,13 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
                 .derivatives2(num(a, 1)?, num(a, 2)?, stop)?
                 .normal_curvature(num(a, 3)?)?,
         )]),
+        K::SurfaceGeodesic => Ok(vec![Value::Curve(Arc::new(surface(a)?.geodesic(
+            [num(a, 1)?, num(a, 2)?],
+            num(a, 3)?,
+            num(a, 4)?,
+            num(a, 5)?,
+            stop,
+        )?))]),
         K::SurfaceUvCondition => Ok(vec![Value::Number(
             surface(a)?.uv_condition(num(a, 1)?, num(a, 2)?)?,
         )]),

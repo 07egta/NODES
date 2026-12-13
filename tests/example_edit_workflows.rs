@@ -67,6 +67,7 @@ example_cases! {
     (gcode_spiral_vase, "13.morph", 0, "height", 110.0, 8, Mesh, false),
     (gcode_clay_bowl, "14.morph", 0, "height", 90.0, 10, Mesh, false),
     (circle_divisions, "curves/11-circle-divisions.morph", 0, "radius", 36.0, 1, Point, false),
+    (surface_geodesic, "curves/22-surface-geodesic.morph", 1, "angle", 16.0, 1, Curve, false),
     (helix_frames, "curves/12-helix-frames.morph", 0, "radius", 30.0, 2, Point, false),
     (furniture_profile, "curves/13-furniture-profile.morph", 2, "amp", 25.0, 4, Curve, false),
     (adaptive_rebuild, "curves/18-adaptive-rebuild.morph", 5, "tolerance", 0.001, 6, Point, false),
