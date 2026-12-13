@@ -2,6 +2,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 pub mod ai_plan;
 pub mod ai_session;
+pub mod ai_read;
 pub mod annotations;
 pub mod assembly;
 pub mod baked;
