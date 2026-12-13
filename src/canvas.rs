@@ -80,6 +80,8 @@ pub struct GraphCanvas {
     /// A wire was pulled out of an output port and the mouse button is still held.
     wire_drag: bool,
     rewire: Option<InputWireMove>,
+    /// A cancelled primary press cannot start or finish another wire on release.
+    wire_cancelled_until_release: bool,
     box_start: Option<Pos2>,
     box_base: BTreeSet<NodeId>,
     /// Note being edited in place, and whether its text box still needs focus.
@@ -886,6 +888,7 @@ impl GraphCanvas {
         self.connecting = None;
         self.clear_node_drag();
         self.middle_pan_pointer = None;
+        self.wire_cancelled_until_release |= self.wire_drag;
         self.wire_drag = false;
         self.rewire = None;
         self.box_start = None;
@@ -1480,14 +1483,54 @@ impl GraphCanvas {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let node_gesture_active = self.dragging.is_some() || self.box_start.is_some();
         let middle_pan_active = self.middle_pan_pointer.is_some();
+        // A wire owns its primary press even on the frame it is cancelled.
+        // Losing the pointer before release is different from leaving the
+        // window after a valid, already queued release.
+        let wire_primary_owned = self.wire_drag || self.wire_cancelled_until_release;
         // Cancel before processing any release in the same frame.
         let cancel_wire = ui.input(|i| {
-            i.key_pressed(egui::Key::Escape) || (self.rewire.is_some() && !i.raw.focused)
+            let mut released = false;
+            let mut lost_before_release = false;
+            for event in &i.raw.events {
+                match event {
+                    egui::Event::PointerButton {
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } => released = true,
+                    egui::Event::PointerGone if !released => lost_before_release = true,
+                    _ => {}
+                }
+            }
+            i.key_pressed(egui::Key::Escape)
+                || !i.raw.focused
+                || i.raw
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::WindowFocused(false)))
+                || (self.wire_drag && lost_before_release)
+                || (self.connecting.is_some()
+                    && i.raw.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::PointerButton {
+                                button: egui::PointerButton::Secondary,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    }))
+                || (self.wire_drag && self.connecting.is_none())
+                || self
+                    .connecting
+                    .is_some_and(|id| self.node_indices.get(id).is_none())
         });
+        let primary_down = ui.input(|i| i.pointer.primary_down());
         if cancel_wire {
             self.connecting = None;
             self.wire_drag = false;
             self.rewire = None;
+            self.wire_cancelled_until_release |= primary_down;
         }
         let cancel_node_gesture = cancel_wire
             || ui.input(|i| {
@@ -1502,6 +1545,10 @@ impl GraphCanvas {
             self.middle_pan_pointer = None;
             self.box_start = None;
             self.box_base.clear();
+        }
+        let mut block_wire = cancel_wire || self.wire_cancelled_until_release;
+        if !primary_down {
+            self.wire_cancelled_until_release = false;
         }
         let map_rect = (!self.hide_minimap
             && p.graph.nodes.len() >= 10
@@ -1628,6 +1675,12 @@ impl GraphCanvas {
             && (middle_down
                 || middle_pan_active
                 || (keyboard_pan && ui.input(|i| i.pointer.primary_down())));
+        if pan_active && self.wire_drag {
+            self.connecting = None;
+            self.wire_drag = false;
+            self.wire_cancelled_until_release = primary_down;
+            block_wire = true;
+        }
         if !cancel_node_gesture && !node_gesture_active && (middle_down || middle_pan_active) {
             if self.middle_pan_pointer.is_none() && middle_down {
                 // Start only on a fresh middle press in this canvas, even
@@ -1693,7 +1746,7 @@ impl GraphCanvas {
             );
         }
         // A queued pointer move after mouse-up is not part of the wire drag.
-        let wire_release = if self.wire_drag && ui.input(|i| i.pointer.primary_released()) {
+        let wire_release = if self.wire_drag {
             ui.input(|i| {
                 i.events.iter().find_map(|event| match event {
                     egui::Event::PointerButton {
@@ -1714,6 +1767,7 @@ impl GraphCanvas {
         let needs_card_hit = response.double_clicked()
             || response.clicked()
             || response.drag_started_by(egui::PointerButton::Primary)
+            || wire_release.is_some()
             || ui.input(|i| i.pointer.primary_released());
         let mut card_under = over_map;
         if !over_map
@@ -1723,6 +1777,9 @@ impl GraphCanvas {
             card_under = point_over_card(p, rect, pos);
         }
         if response.double_clicked()
+            && !wire_primary_owned
+            && !block_wire
+            && self.connecting.is_none()
             && !card_under
             && let Some(pos) = pointer
         {
@@ -1769,11 +1826,13 @@ impl GraphCanvas {
         }
         self.draw_groups(ui, &painter, p, rect, pan_active);
         self.draw_notes(ui, &painter, p, rect, pan_active);
-        if response.clicked() && !card_under && !self.wire_drag {
-            if !primary_click_has_shift(ui, &response) {
-                self.selected.clear();
-            }
+        if response.clicked() && !card_under && !wire_primary_owned && !block_wire {
+            // Clicking empty space to cancel a click-to-connect gesture is
+            // not a second, unrelated selection-clearing operation.
             if self.connecting.take().is_none() {
+                if !primary_click_has_shift(ui, &response) {
+                    self.selected.clear();
+                }
                 self.box_start = None;
             }
         }
@@ -1783,6 +1842,8 @@ impl GraphCanvas {
             && !cancel_node_gesture
             && !node_gesture_active
             && !space_down
+            && !wire_primary_owned
+            && !block_wire
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && rect.contains(origin)
             && !map_rect.is_some_and(|map| map.contains(origin))
@@ -1837,7 +1898,7 @@ impl GraphCanvas {
         }
         let mut to_connect = None;
         let mut to_disconnect = None;
-        let mut to_disconnect_wire: Option<(NodeId, String)> = None;
+        let mut to_disconnect_wire: Option<(NodeId, NodeId, String)> = None;
         let mut to_disconnect_all = None;
         // Count every connection, including hidden and off-screen wires.
         let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
@@ -1934,7 +1995,7 @@ impl GraphCanvas {
                                     ui.close();
                                 }
                                 if ui.button("このワイヤを切断").clicked() {
-                                    to_disconnect_wire = Some((n.id, key.clone()));
+                                    to_disconnect_wire = Some((*from, n.id, key.clone()));
                                     ui.close();
                                 }
                                 ui.menu_button("ノードを途中に挿入", |ui| {
@@ -1965,7 +2026,7 @@ impl GraphCanvas {
                                 self.wire_menu = Some(id);
                                 kept_wire_menu = true;
                             }
-                            if near && hit.clicked() {
+                            if near && hit.clicked() && !wire_primary_owned && !block_wire {
                                 if primary_click_has_shift(ui, &hit) {
                                     self.probe_source = Some(*from);
                                 } else {
@@ -2108,7 +2169,7 @@ impl GraphCanvas {
                 if type_hints && error.is_none() {
                     body.clone().on_hover_text("ノード · 中継点");
                 }
-                if body.clicked() && !over_map {
+                if body.clicked() && !over_map && !wire_primary_owned && !block_wire {
                     if primary_click_has_shift(ui, &body) {
                         if !self.selected.remove(&n.id) {
                             self.selected.insert(n.id);
@@ -2118,6 +2179,8 @@ impl GraphCanvas {
                     }
                 }
                 if body.drag_started_by(egui::PointerButton::Primary)
+                    && !wire_primary_owned
+                    && !block_wire
                     && !pan_active
                     && !over_map
                     && !cancel_node_gesture
@@ -2181,6 +2244,9 @@ impl GraphCanvas {
                     painter.circle_stroke(ip, 8. * p.zoom, Stroke::new(1.4_f32, theme::teal()));
                 }
                 if !over_map
+                    && !pan_active
+                    && !wire_primary_owned
+                    && !block_wire
                     && !self.wire_drag
                     && pr.clicked()
                     && let Some(status) = status
@@ -2192,7 +2258,7 @@ impl GraphCanvas {
                         out.error = Some(status.message().into());
                     }
                 }
-                if !over_map && !pan_active && !cancel_wire {
+                if !over_map && !pan_active && !block_wire {
                     self.begin_input_rewire(ui, &pr, n, "value");
                 }
                 if pr.secondary_clicked() && linked && !over_map {
@@ -2218,14 +2284,16 @@ impl GraphCanvas {
                 }
                 if !over_map
                     && !pan_active
-                    && !cancel_wire
+                    && !block_wire
+                    && !wire_primary_owned
                     && (or.clicked() || or.drag_started_by(egui::PointerButton::Primary))
                 {
                     self.connecting = Some(n.id);
                 }
                 if !over_map
                     && !pan_active
-                    && !cancel_wire
+                    && !block_wire
+                    && !wire_primary_owned
                     && or.drag_started_by(egui::PointerButton::Primary)
                 {
                     self.wire_drag = true;
@@ -2305,7 +2373,7 @@ impl GraphCanvas {
                 Id::new(("node_header", n.id)),
                 Sense::click_and_drag(),
             );
-            if hr.clicked() && !over_map {
+            if hr.clicked() && !over_map && !wire_primary_owned && !block_wire {
                 if primary_click_has_shift(ui, &hr) {
                     if !self.selected.remove(&n.id) {
                         self.selected.insert(n.id);
@@ -2315,6 +2383,8 @@ impl GraphCanvas {
                 }
             }
             if hr.drag_started_by(egui::PointerButton::Primary)
+                && !wire_primary_owned
+                && !block_wire
                 && !pan_active
                 && !over_map
                 && !cancel_node_gesture
@@ -2508,6 +2578,9 @@ impl GraphCanvas {
                     Sense::click_and_drag(),
                 );
                 if !over_map
+                    && !pan_active
+                    && !wire_primary_owned
+                    && !block_wire
                     && !self.wire_drag
                     && pr.clicked()
                     && let Some(status) = status
@@ -2519,7 +2592,7 @@ impl GraphCanvas {
                         out.error = Some(status.message().into());
                     }
                 }
-                if !over_map && !pan_active && !cancel_wire {
+                if !over_map && !pan_active && !block_wire {
                     self.begin_input_rewire(ui, &pr, n, spec.key);
                 }
                 if !over_map {
@@ -2694,14 +2767,16 @@ impl GraphCanvas {
             );
             if !over_map
                 && !pan_active
-                && !cancel_wire
+                && !block_wire
+                && !wire_primary_owned
                 && (or.clicked() || or.drag_started_by(egui::PointerButton::Primary))
             {
                 self.connecting = Some(n.id);
             }
             if !over_map
                 && !pan_active
-                && !cancel_wire
+                && !block_wire
+                && !wire_primary_owned
                 && or.drag_started_by(egui::PointerButton::Primary)
             {
                 self.wire_drag = true;
@@ -2870,7 +2945,7 @@ impl GraphCanvas {
         }
         // egui captures the pointer for the output widget during a drag, so
         // Response::hovered on the target is not a reliable release test.
-        if self.wire_drag && !ui.input(|i| i.pointer.primary_down()) {
+        if self.wire_drag && (wire_release.is_some() || !primary_down) {
             self.wire_drag = false;
             if let Some(from) = self.connecting.take()
                 && let Some(at) = wire_release
@@ -2903,7 +2978,11 @@ impl GraphCanvas {
         if let Some((to, key)) = to_disconnect {
             p.graph.disconnect(to, key);
         }
-        if let Some((to, key)) = to_disconnect_wire {
+        // The midpoint menu represents a specific edge, not whatever
+        // may now be connected to the same input.
+        if let Some((from, to, key)) = to_disconnect_wire
+            && p.graph.node(to).and_then(|node| node.inputs.get(&key)) == Some(&from)
+        {
             p.graph.disconnect(to, &key);
         }
         if let Some(source) = to_disconnect_all {
@@ -6938,6 +7017,155 @@ mod premium_tests {
             );
             out
         }
+    }
+
+    fn wire_escape(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn wire_cancel_click_keeps_selection_and_existing_connections() {
+        let mut test = WireDragTest::start();
+        let at = test.input(0);
+        test.release(at, egui::Event::PointerMoved(at));
+        test.canvas.select_only(test.inputs[1]);
+        let before = test.project.graph.clone();
+        test.click(test.output());
+        assert_eq!(test.canvas.connecting, Some(test.from));
+        let out = test.click(egui::pos2(430., 250.));
+        assert!(test.canvas.connecting.is_none());
+        assert!(!test.canvas.wire_drag);
+        assert_eq!(test.canvas.selected, BTreeSet::from([test.inputs[1]]));
+        assert_eq!(test.project.graph, before);
+        assert!(out.error.is_none() && out.drop_wire.is_none() && out.add_at.is_none());
+    }
+
+    #[test]
+    fn wire_escape_cancels_before_release_and_next_gesture_can_reconnect() {
+        let mut test = WireDragTest::start();
+        test.canvas.select_only(test.inputs[1]);
+        let before = test.project.graph.clone();
+        let at = test.input(0);
+        let out = test.frame(vec![wire_escape(true), WireDragTest::button(at, false)]);
+        assert_eq!(test.project.graph, before);
+        assert_eq!(test.canvas.selected, BTreeSet::from([test.inputs[1]]));
+        assert!(!test.canvas.wire_drag && test.canvas.connecting.is_none());
+        assert!(out.error.is_none() && out.drop_wire.is_none());
+        test.frame(vec![wire_escape(false)]);
+        test.begin_drag();
+        let out = test.release(at, egui::Event::PointerMoved(at));
+        assert_eq!(test.source_of(0), Some(test.from));
+        assert!(out.error.is_none() && out.drop_wire.is_none());
+    }
+
+    #[test]
+    fn wire_escape_during_output_press_cannot_rearm_on_mouse_up() {
+        let mut test = WireDragTest::start();
+        let at = test.input(0);
+        test.release(at, egui::Event::PointerMoved(at));
+        let before = test.project.graph.clone();
+        let output = test.output();
+        test.frame(vec![egui::Event::PointerMoved(output)]);
+        test.frame(vec![WireDragTest::button(output, true)]);
+        test.frame(vec![wire_escape(true)]);
+        test.frame(vec![
+            wire_escape(false),
+            WireDragTest::button(output, false),
+        ]);
+        assert!(test.canvas.connecting.is_none());
+        assert!(!test.canvas.wire_drag && !test.canvas.wire_cancelled_until_release);
+        assert_eq!(test.project.graph, before);
+    }
+
+    #[test]
+    fn wire_pointer_loss_before_release_is_not_a_drop() {
+        let mut test = WireDragTest::start();
+        test.canvas.select_only(test.inputs[1]);
+        let before = test.project.graph.clone();
+        let at = test.input(0);
+        let out = test.frame(vec![
+            egui::Event::PointerGone,
+            WireDragTest::button(at, false),
+        ]);
+        assert_eq!(test.project.graph, before);
+        assert_eq!(test.canvas.selected, BTreeSet::from([test.inputs[1]]));
+        assert!(!test.canvas.wire_drag && test.canvas.connecting.is_none());
+        assert!(out.error.is_none() && out.drop_wire.is_none());
+    }
+
+    #[test]
+    fn wire_focus_loss_cancels_click_and_drag_without_replacing_edges() {
+        for drag in [false, true] {
+            let mut graph = Graph::default();
+            let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+            let old = graph.add(NodeKind::Number, [30., 280.]).unwrap();
+            let target = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+            graph.connect(old, target, "a").unwrap();
+            graph.connect(old, target, "b").unwrap();
+            let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+            test.canvas.select_only(target);
+            let before = test.project.graph.clone();
+            if drag {
+                test.begin_drag();
+            } else {
+                test.click(test.output());
+                assert_eq!(test.canvas.connecting, Some(source));
+            }
+            let at = test.input(0);
+            test.frame(vec![egui::Event::WindowFocused(false)]);
+            let out = if drag {
+                test.frame(vec![WireDragTest::button(at, false)])
+            } else {
+                test.click(at)
+            };
+            assert_eq!(test.project.graph, before);
+            assert_eq!(test.canvas.selected, BTreeSet::from([target]));
+            assert!(test.canvas.connecting.is_none() && !test.canvas.wire_drag);
+            assert!(out.error.is_none() && out.drop_wire.is_none());
+        }
+    }
+
+    #[test]
+    fn wire_secondary_disconnect_reroute_and_reconnect_preserves_other_edges() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let old = graph.add(NodeKind::Number, [30., 280.]).unwrap();
+        let relay = graph.add(NodeKind::Reroute, [560., 40.]).unwrap();
+        let other = graph.add(NodeKind::Add, [560., 280.]).unwrap();
+        graph.connect(old, relay, "value").unwrap();
+        graph.connect(old, other, "a").unwrap();
+        let mut test = WireDragTest::with_graph(graph, source, [relay, other]);
+        test.canvas.select_only(other);
+        test.click(test.output());
+        assert_eq!(test.canvas.connecting, Some(source));
+        let at = test.input(0);
+        test.frame(vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            test.frame(vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert!(test.canvas.connecting.is_none() && !test.canvas.wire_drag);
+        assert!(test.project.graph.node(relay).unwrap().inputs.is_empty());
+        assert_eq!(test.source_of(1), Some(old));
+        assert_eq!(test.canvas.selected, BTreeSet::from([other]));
+        test.begin_drag();
+        let out = test.release(at, egui::Event::PointerMoved(at));
+        assert_eq!(
+            test.project.graph.node(relay).unwrap().inputs["value"],
+            source
+        );
+        assert_eq!(test.source_of(1), Some(old));
+        assert!(out.error.is_none() && out.drop_wire.is_none());
     }
 
     #[test]
