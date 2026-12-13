@@ -71,6 +71,8 @@ pub struct PatchReport {
     /// The largest difference (1/mm) between the patch's normal curvature across a G2 edge and
     /// the neighbour's.
     pub curvature_mismatch: f64,
+    /// Number of G2 stations measured; zero is not evidence of curvature continuity.
+    pub curvature_samples: usize,
     /// The farthest point from the surface.
     pub point_gap: f64,
 }
@@ -246,6 +248,7 @@ pub(crate) fn general_fill(body: &Body, chain: &[mt::Edge], orders: &[Continuity
         normal_deviation_deg: fill.normal_deviation.to_degrees(),
         normal_deviation_all_deg: fill.normal_deviation_all.to_degrees(),
         curvature_mismatch: fill.curvature_mismatch,
+        curvature_samples: fill.curvature_samples,
         point_gap: fill.point_deviation,
     };
     Ok((rebuilt_body(crate::surfaces::surface_body(vec![face]), &[&body.solid], &rec), report))

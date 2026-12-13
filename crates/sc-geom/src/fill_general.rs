@@ -142,6 +142,8 @@ pub struct GeneralFill {
     /// The largest difference (1/length) between the surface's normal curvature across the
     /// boundary and the neighbour's, at the G2 stations held to the angle tolerance.
     pub curvature_mismatch: f64,
+    /// Number of G2 stations actually measured (zero is not evidence of G2).
+    pub curvature_samples: usize,
     /// The farthest point from the surface.
     pub point_deviation: f64,
     /// Spans of the grid each way, and stations sampled.
@@ -293,7 +295,10 @@ fn develop(st: &[Station]) -> SplineResult<Developed> {
     // loop's own mean plane (Newell's area vector, its part square to the tangent, at half
     // weight): that decides those turns, and where a loop wraps round so far that the mean plane
     // faces the other way, the neighbour's direction still wins.
-    let area = (0..m).fold(Vec3::ZERO, |a, k| a + at(k).cross(at(k + 1)));
+    // Newell's sum is translation invariant mathematically; accumulate about a local
+    // origin to avoid subtracting enormous world-coordinate cross products.
+    let origin = at(0);
+    let area = (0..m).fold(Vec3::ZERO, |a, k| a + (at(k) - origin).cross(at(k + 1) - origin));
     let loop_normal = area.normalized().unwrap_or(Vec3::ZERO);
     let up: Vec<Vec3> = (0..m)
         .map(|k| {
@@ -647,6 +652,8 @@ fn fit_round(st: &[Station], spec: &FillSpec, start: usize) -> SplineResult<Roun
             // refine the knots and move the interior constraints or introduce a fold.
             let point_deviation = check_final_points(&surface, &located, spec)?;
             check_folds(&surface, &dev, lo, hi)?;
+            // Report the spans of the returned surface, including crown knot insertion.
+            let surface_spans = surface.count().map(|n| n.saturating_sub(3));
             return Ok(Round::Done(Box::new(GeneralFill {
                 surface,
                 counter_clockwise: dev.counter_clockwise,
@@ -654,8 +661,9 @@ fn fit_round(st: &[Station], spec: &FillSpec, start: usize) -> SplineResult<Roun
                 normal_deviation: got.shortfall.angle,
                 normal_deviation_all: got.angle_all,
                 curvature_mismatch: got.curvature,
+                curvature_samples: got.curvature_samples,
                 point_deviation,
-                spans,
+                spans: surface_spans,
                 stations: m,
             })));
         }
@@ -1040,6 +1048,7 @@ struct Measured {
     shortfall: Shortfall,
     angle_all: f64,
     curvature: f64,
+    curvature_samples: usize,
 }
 
 /// Measure a fit against every station and the points.
@@ -1047,6 +1056,7 @@ fn measure(net: &Net, st: &[Station], dev: &Developed, spec: &FillSpec, located:
     let off = |what: &str| SplineError::Invalid(format!("the fit cannot be evaluated {what}"));
     let sense = if dev.counter_clockwise { 1.0 } else { -1.0 };
     let (mut deviation, mut angle, mut angle_all, mut curvature) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let mut curvature_samples = 0;
     for (k, s) in st.iter().enumerate() {
         let (Some(&q), Some(&nu)) = (dev.d.get(k), dev.nu.get(k)) else { continue };
         deviation = deviation.max(net.point(q).ok_or_else(|| off("on the loop"))?.dist(s.p));
@@ -1066,9 +1076,15 @@ fn measure(net: &Net, st: &[Station], dev: &Developed, spec: &FillSpec, located:
             let ((uu, uv), vv) = second;
             let second = uu * (nu[0] * nu[0]) + uv * (2.0 * nu[0] * nu[1]) + vv * (nu[1] * nu[1]);
             let speed2 = first.dot(first);
-            if speed2 > 0.0 {
-                curvature = curvature.max((normal.dot(second) / speed2 - want.dot(bend)).abs());
+            if !(speed2 > 0.0 && speed2.is_finite()) {
+                return invalid("the cross-boundary derivative vanishes or is not finite");
             }
+            let residual = (normal.dot(second) / speed2 - want.dot(bend)).abs();
+            if !residual.is_finite() {
+                return invalid("the cross-boundary curvature is not finite");
+            }
+            curvature = curvature.max(residual);
+            curvature_samples += 1;
         }
     }
     let mut points = 0.0f64;
@@ -1078,7 +1094,7 @@ fn measure(net: &Net, st: &[Station], dev: &Developed, spec: &FillSpec, located:
     if ![deviation, angle, angle_all, curvature, points].iter().all(|x| x.is_finite()) {
         return invalid("the fit is not finite");
     }
-    Ok(Measured { shortfall: Shortfall { deviation, angle, points }, angle_all, curvature })
+    Ok(Measured { shortfall: Shortfall { deviation, angle, points }, angle_all, curvature, curvature_samples })
 }
 
 /// The fill with its crown (see [`FillSpec::crown`]).
