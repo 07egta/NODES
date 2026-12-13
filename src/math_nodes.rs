@@ -4,7 +4,6 @@ pub(crate) mod batch;
 
 use crate::engine::{cancelled, num};
 use crate::model::{DataType, MAX_ITEMS, NodeKind, NodeSpec, Value, g, i, n};
-use std::collections::BTreeSet;
 use std::f64::consts::{E, PI, TAU};
 
 pub mod domain_deconstruct;
@@ -594,7 +593,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合に含む",
                 category: "データ",
-                description: "枝 A に B の各値が存在するか、0/1 で返す。数値と点のみ。",
+                description: "枝 A に B の各値が存在するか、0/1 で返す。完全一致（許容誤差なし）。",
                 keywords: "inclusion contains member",
                 inputs: &[
                     g("list", "リスト", DataType::Any),
@@ -608,7 +607,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合の和",
                 category: "データ",
-                description: "重複を除いて A と B を結合。 数値と点のみ、初出順。",
+                description: "重複を除いて A と B を結合。完全一致、初出順。",
                 keywords: "set union",
                 inputs: &[
                     g("list", "リスト", DataType::Any),
@@ -622,7 +621,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合の積",
                 category: "データ",
-                description: "A と B に共通する値。 数値と点のみ、初出順。",
+                description: "A と B に共通する値。完全一致、初出順。",
                 keywords: "set intersection",
                 inputs: &[
                     g("list", "リスト", DataType::Any),
@@ -636,7 +635,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合の差",
                 category: "データ",
-                description: "A にあり B にない値。 数値と点のみ、初出順。",
+                description: "A にあり B にない値。完全一致、初出順。",
                 keywords: "set difference",
                 inputs: &[
                     g("list", "リスト", DataType::Any),
@@ -650,7 +649,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合を作る",
                 category: "データ",
-                description: "数値と点の重複を除いて初出順に返す。",
+                description: "完全一致する値の重複を除いて初出順に返す。",
                 keywords: "create set unique",
                 inputs: &[g("list", "リスト", DataType::Any)],
                 output: DataType::Any,
@@ -661,7 +660,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "重複を調べる",
                 category: "データ",
-                description: "数値と点の 2 回目以降の出現に 1 を返す。",
+                description: "完全一致する値の 2 回目以降の出現に 1 を返す。",
                 keywords: "duplicate detection",
                 inputs: &[g("list", "リスト", DataType::Any)],
                 output: DataType::Number,
@@ -1906,44 +1905,7 @@ pub fn run_list(
     let b = lists.get(1).copied().unwrap_or(&[]);
     match kind {
         SetContains | SetUnion | SetIntersection | SetDifference | CreateSet
-        | DuplicateDetection => {
-            let mut aa = BTreeSet::new();
-            let mut bb = BTreeSet::new();
-            for val in b {
-                cancelled(stop)?;
-                bb.insert(key(val)?);
-            }
-            let mut out = Vec::new();
-            for val in a {
-                cancelled(stop)?;
-                let k = key(val)?;
-                let fresh = aa.insert(k);
-                match kind {
-                    CreateSet | SetUnion if fresh => out.push(val.clone()),
-                    SetIntersection if fresh && bb.contains(&k) => out.push(val.clone()),
-                    SetDifference if fresh && !bb.contains(&k) => out.push(val.clone()),
-                    DuplicateDetection => out.push(Value::Number(flag(!fresh))),
-                    _ => {}
-                }
-            }
-            if kind == SetContains {
-                for val in b {
-                    cancelled(stop)?;
-                    out.push(Value::Number(flag(aa.contains(&key(val)?))));
-                }
-            } else if kind == SetUnion {
-                for val in b {
-                    cancelled(stop)?;
-                    if aa.insert(key(val)?) {
-                        out.push(val.clone());
-                    }
-                }
-            }
-            if out.len() > MAX_ITEMS {
-                return Err("集合の個数が上限を超えました。".into());
-            }
-            Ok(out)
-        }
+        | DuplicateDetection => crate::set_ops::run(kind, a, b, MAX_ITEMS, stop),
         DomainEndpoint | DomainLength | EvaluateDomain | DivideDomain | DomainIntersection
         | DomainUnion => {
             if kind == DomainIntersection && (a.is_empty() || b.is_empty()) {

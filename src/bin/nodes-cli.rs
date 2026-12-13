@@ -5,7 +5,7 @@ use nodes::compute_wgpu::WgpuVectorAccelerator;
 use nodes::diagnostics::{self, DiagnosticReport};
 use nodes::engine::Evaluation;
 use nodes::ghx;
-use nodes::graph_api::{self, Request};
+use nodes::graph_api::{self, Request, capabilities};
 use nodes::model::{NodeKind, Tree, Value};
 use nodes::node_package::Package;
 use nodes::persistence::{self, Project};
@@ -19,6 +19,7 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+mod scan_report;
 #[path = "nodes_workflow/mod.rs"]
 mod workflow;
 
@@ -32,6 +33,10 @@ NODES offline console CLI
 Usage:
   nodes-cli version (or --version)
   nodes-cli catalog
+  nodes-cli capabilities
+  nodes-cli capability-apply PROJECT.morph REQUEST.json OUTPUT.morph
+  nodes-cli port-edit TAGGED.morph REQUEST.json OUTPUT.morph
+  nodes-cli cad PROJECT.morph REQUEST.json OUTPUT.stl
   nodes-cli validate PROJECT.morph
   nodes-cli evaluate PROJECT.morph
   nodes-cli diagnose PROJECT.morph
@@ -41,6 +46,7 @@ Usage:
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
+  nodes-cli recognize-scan INPUT.xyz TOLERANCE
   nodes-cli site-analysis REQUEST.json OUTPUT.obj|OUTPUT.stl
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
   nodes-cli migration-ghx INPUT.ghx REPORT.json
@@ -52,7 +58,8 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-convert-ghx, or site-analysis to limit cooperative evaluation (not file I/O).
+capability-apply, cad or convert-ghx to limit cooperative graph evaluation (not file I/O).
+recognize-scan and site-analysis also accept --timeout-ms to limit cooperative processing.
 Commands return one JSON document on stdout, including operational errors.
 version reports the compiled Cargo app version, not the CLI/API protocol version.
 A null release_channel means the executable alone does not verify its release channel.
@@ -70,6 +77,8 @@ GHX migration reports retain unsupported objects and unverified replacement cand
 Package commands inspect or copy data-only Cluster parts without evaluating them.
 vector-add accepts two arrays of f32 vectors (lhs and rhs). The gpu mode checks
 each result against the CPU and reports the backend that produced the output.
+recognize-scan returns analytic face parameters, residual summaries and editable support geometry;
+it does not reconstruct trim boundaries or automatically complete missing solids.
 Request limit: 1 MiB. Project and GHX limit: 8 MiB. Parent output directories must exist.
 ";
 
@@ -299,6 +308,7 @@ fn value_kind(value: &Value) -> &'static str {
         Value::Brep(_) => "brep",
         Value::Cage(_) => "cage",
         Value::Gcode(_) => "gcode",
+        Value::Plane(_) => "plane",
     }
 }
 
@@ -324,6 +334,9 @@ fn preview(value: &Value) -> Json {
         }),
         Value::Gcode(job) => json!({
             "kind": "gcode", "path_count": job.paths.len(), "layers": job.layer_count()
+        }),
+        Value::Plane(p) => json!({
+            "kind": "plane", "origin": p.origin, "x_axis": p.x_axis, "y_axis": p.y_axis
         }),
     }
 }
@@ -518,12 +531,12 @@ fn export_stl(
 
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     let expected = match command {
-        "catalog" | "version" | "--version" => 0,
+        "catalog" | "capabilities" | "version" | "--version" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" | "vector-add" | "site-analysis" => 2,
+        | "unpack-part" | "vector-add" | "recognize-scan" | "site-analysis" => 2,
         "migration-ghx" => 2,
-        "apply" | "pack-part" => 3,
+        "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
@@ -534,6 +547,9 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             | "apply"
             | "export-stl"
             | "convert-ghx"
+            | "capability-apply"
+            | "cad"
+            | "recognize-scan"
             | "site-analysis"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
@@ -569,6 +585,64 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             "release_channel": null
         })),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
+        "capabilities" => Ok(json!({"catalog": capabilities::catalog()})),
+        "capability-apply" => {
+            let destination = Path::new(&arguments[2]);
+            protect_request(Path::new(&arguments[1]), destination)?;
+            let mut project = load_project(Path::new(&arguments[0]))?;
+            let bytes = read_request_bytes(Path::new(&arguments[1]))?;
+            let request = capabilities::parse_graph_request(&bytes)
+                .map_err(|message| problem("invalid_request", message))?;
+            let aliases = capabilities::apply_graph(&mut project.graph, &request)
+                .map_err(|message| problem("apply_failed", message))?;
+            let mut result = save_evaluated(&project, destination, budget)?;
+            let ids: BTreeMap<_, _> = aliases
+                .into_iter()
+                .map(|(alias, id)| (alias, id.to_string()))
+                .collect();
+            result["node_ids"] = json!(ids);
+            Ok(result)
+        }
+        "port-edit" => {
+            let source = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[2]);
+            protect_input(
+                source,
+                destination,
+                "Tagged port edit requires a separate output.",
+            )?;
+            protect_request(Path::new(&arguments[1]), destination)?;
+            let bytes = read_request_bytes(Path::new(&arguments[1]))?;
+            let request = capabilities::parse_port_request(&bytes)
+                .map_err(|message| problem("invalid_request", message))?;
+            let mut project = nodes::multi_port::PortProject::load_tagged(source)
+                .map_err(|message| problem("invalid_project", message))?;
+            capabilities::apply_port_wires(&mut project, &request)
+                .map_err(|message| problem("apply_failed", message))?;
+            let encoded = project
+                .encode()
+                .map_err(|message| problem("invalid_project", message))?;
+            persistence::save_bytes_atomic(destination, &encoded)
+                .map_err(|message| problem("save_failed", message))?;
+            Ok(json!({
+                "destination": destination.to_string_lossy(),
+                "port_schema_version": nodes::multi_port::PORT_SCHEMA_VERSION,
+                "wire_count": project.wires.len(),
+                "evaluation_performed": false
+            }))
+        }
+        "cad" => {
+            let destination = Path::new(&arguments[2]);
+            protect_request(Path::new(&arguments[1]), destination)?;
+            let bytes = read_request_bytes(Path::new(&arguments[1]))?;
+            let request = capabilities::parse_cad_request(&bytes)
+                .map_err(|message| problem("invalid_request", message))?;
+            match request.command {
+                capabilities::CadCommand::ExportStl => {
+                    export_stl(Path::new(&arguments[0]), destination, budget)
+                }
+            }
+        }
         "validate" => {
             let project = load_project(Path::new(&arguments[0]))?;
             Ok(json!({"project": project_summary(&project), "evaluation_performed": false}))
@@ -691,6 +765,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             }
             Ok(json!({"package": package.info()}))
         }
+        "recognize-scan" => scan_report::run(Path::new(&arguments[0]), &arguments[1], budget),
         "site-analysis" => {
             let input = Path::new(&arguments[0]);
             let destination = Path::new(&arguments[1]);

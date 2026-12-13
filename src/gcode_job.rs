@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
+use crate::print_info::bridge_paths::inspect_bridges;
+
 /// Upper bound on stored path points (and slice points), so a graph cannot exhaust memory.
 pub const MAX_POINTS: usize = 800_000;
 /// Upper bound on the number of paths.
@@ -31,16 +33,11 @@ const PLA_DENSITY_G_PER_CM3: f64 = 1.24;
 // Printer
 // ---------------------------------------------------------------------------
 
-/// Where machine coordinates (0, 0) is relative to the design coordinates.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Origin {
-    /// Design (0, 0) is the bed's front-left corner.
-    #[default]
-    Corner,
-    /// Design (0, 0) is the bed centre, like G-coordinator (machine 90, 90 on a 180 mm bed).
-    Center,
-}
+use crate::printer_presets::{self as table, PrinterSpec};
+pub use crate::printer_presets::{Firmware, Origin, Purge};
 
+/// Legacy preset names. Graphs store the number (0 to 4), which is the table index.
+/// Every variant maps to one `PRINTERS` entry, so old files keep their machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preset {
     #[default]
@@ -52,7 +49,7 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub const ALL: [Preset; 5] = [
+    pub const ALL: [Preset; table::LEGACY_COUNT] = [
         Preset::BambuA1MiniCorner,
         Preset::BambuA1MiniCenter,
         Preset::FlashForgeCreator5,
@@ -60,52 +57,45 @@ impl Preset {
         Preset::GenericMarlin,
     ];
 
+    /// Preset for a stored number. Any table index is accepted by `printer_presets::by_index`.
     pub fn from_index(index: i64) -> Option<Self> {
         usize::try_from(index)
             .ok()
             .and_then(|i| Self::ALL.get(i).copied())
     }
 
+    /// The table entry this legacy name stands for.
+    pub fn spec(self) -> &'static PrinterSpec {
+        let index = Self::ALL.iter().position(|p| *p == self).unwrap_or(0);
+        table::by_index(index as i64).unwrap_or(&table::PRINTERS[0])
+    }
+
     pub fn label(self) -> &'static str {
-        match self {
-            Preset::BambuA1MiniCorner => "Bambu Lab A1 mini（原点は角）",
-            Preset::BambuA1MiniCenter => "Bambu Lab A1 mini（原点は中心 90,90）",
-            Preset::FlashForgeCreator5 => "FlashForge Creator 5",
-            Preset::TronxyMoore1Clay => "TRONXY Moore 1（粘土）",
-            Preset::GenericMarlin => "Marlin 汎用",
-        }
+        self.spec().name_ja
     }
 
     /// Manufacturer-rated build volume in mm for named models.
-    /// Generic Marlin uses example dimensions. See docs/IO_NOTES.md for sources.
     pub fn bed(self) -> [f64; 3] {
-        match self {
-            Preset::BambuA1MiniCorner | Preset::BambuA1MiniCenter => [180.0, 180.0, 180.0],
-            Preset::FlashForgeCreator5 => [256.0, 256.0, 256.0],
-            Preset::TronxyMoore1Clay => [180.0, 180.0, 180.0],
-            Preset::GenericMarlin => [220.0, 220.0, 250.0],
-        }
+        self.spec().bed_mm
     }
 
     pub fn origin(self) -> Origin {
-        match self {
-            Preset::BambuA1MiniCenter => Origin::Center,
-            _ => Origin::Corner,
-        }
+        self.spec().origin
     }
 
     pub fn is_clay(self) -> bool {
-        matches!(self, Preset::TronxyMoore1Clay)
+        self.spec().clay
     }
 
     pub fn is_bambu(self) -> bool {
-        matches!(self, Preset::BambuA1MiniCorner | Preset::BambuA1MiniCenter)
+        self.spec().firmware == Firmware::Bambu
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Printer {
-    pub preset: Preset,
+    /// The machine, from the table in `printer_presets`.
+    pub spec: &'static PrinterSpec,
     /// Bed size X, Y and the usable height Z, mm.
     pub bed: [f64; 3],
     pub origin: Origin,
@@ -113,6 +103,9 @@ pub struct Printer {
     pub heated: bool,
     /// Explicit user confirmation of Marlin ADVANCED_PAUSE_FEATURE on this machine.
     pub m600_confirmed: bool,
+    /// Klipper only: write PRINT_START and PRINT_END (the printer.cfg macros) instead of
+    /// the explicit sequence. The macro arguments must match the user's configuration.
+    pub use_klipper_macros: bool,
     /// Filament diameter, or the cartridge diameter of a clay printer, mm.
     pub filament_d: f64,
     pub nozzle_d: f64,
@@ -120,21 +113,29 @@ pub struct Printer {
 
 impl Printer {
     pub fn from_preset(preset: Preset) -> Self {
-        let clay = preset.is_clay();
+        let mut p = Self::from_spec(preset.spec());
+        p.origin = preset.origin();
+        p
+    }
+
+    /// A printer from a table entry, with that entry's origin and default nozzle.
+    pub fn from_spec(spec: &'static PrinterSpec) -> Self {
+        let clay = spec.clay;
         Self {
-            preset,
-            bed: preset.bed(),
-            origin: preset.origin(),
+            spec,
+            bed: spec.bed_mm,
+            origin: spec.origin,
             heated: !clay,
             m600_confirmed: false,
+            use_klipper_macros: false,
             filament_d: if clay { 30.0 } else { 1.75 },
-            nozzle_d: if clay { 2.0 } else { 0.4 },
+            nozzle_d: if clay { 2.0 } else { spec.nozzle_mm_default },
         }
     }
 
     /// A preset alone cannot establish support for a firmware-dependent command.
     pub fn can_emit_m600(&self) -> bool {
-        self.heated && self.preset == Preset::GenericMarlin && self.m600_confirmed
+        self.heated && self.spec.id == table::GENERIC_MARLIN_ID && self.m600_confirmed
     }
 
     /// Machine X, Y = design X, Y plus this offset.
@@ -155,16 +156,16 @@ impl Printer {
         if !self.bed.iter().all(|v| in_range(*v, 20.0, 1000.0)) {
             return Err("ベッドの大きさは 20〜1000 mm の範囲にしてください。".into());
         }
-        if self.preset != Preset::GenericMarlin
+        if self.spec.id != table::GENERIC_MARLIN_ID
             && self
                 .bed
                 .iter()
-                .zip(self.preset.bed())
+                .zip(self.spec.bed_mm)
                 .any(|(size, rated)| *size > rated)
         {
             return Err("指定のベッドが機種の公表造形範囲を超えています。".into());
         }
-        if self.heated == self.preset.is_clay() {
+        if self.heated == self.spec.clay {
             return Err("機種と加熱設定が一致しません。".into());
         }
         if !in_range(self.filament_d, 1.0, 100.0) {
@@ -209,11 +210,33 @@ pub struct Profile {
     pub preflow_dwell_ms: u32,
     /// Safety limit for the volumetric flow, mm³/s. 0 = not checked.
     pub max_flow_mm3_s: f64,
+    /// Speed of bridge spans (mm/s). None = same as the normal speed.
+    pub bridge_speed: Option<f64>,
+    /// Fan of bridge spans (%). None = same as the normal fan.
+    pub bridge_fan_pct: Option<f64>,
 }
 
 impl Profile {
+    /// Settings for a printer. Temperatures and speeds are capped at the table's limits.
     pub fn for_printer(printer: &Printer) -> Self {
-        if printer.preset.is_clay() {
+        let mut p = Self::base_for_printer(printer);
+        let spec = printer.spec;
+        if printer.heated {
+            p.nozzle_c = p.nozzle_c.min(spec.nozzle_c_max);
+            p.bed_c = p.bed_c.min(spec.bed_c_max);
+        }
+        if spec.max_speed_mm_s > 0.0 {
+            let cap = spec.max_speed_mm_s;
+            p.speed_outer = p.speed_outer.min(cap);
+            p.speed_inner = p.speed_inner.min(cap);
+            p.speed_first = p.speed_first.min(cap);
+            p.speed_travel = p.speed_travel.min(cap);
+        }
+        p
+    }
+
+    fn base_for_printer(printer: &Printer) -> Self {
+        if printer.spec.clay {
             Self {
                 layer_h: 1.0,
                 width: 2.4,
@@ -236,6 +259,8 @@ impl Profile {
                 pressure_dwell_ms: 0,
                 preflow_dwell_ms: 0,
                 max_flow_mm3_s: 0.0,
+                bridge_speed: None,
+                bridge_fan_pct: None,
             }
         } else {
             Self {
@@ -260,6 +285,8 @@ impl Profile {
                 pressure_dwell_ms: 0,
                 preflow_dwell_ms: 0,
                 max_flow_mm3_s: 15.0,
+                bridge_speed: None,
+                bridge_fan_pct: None,
             }
         }
     }
@@ -291,6 +318,15 @@ impl Profile {
         }
         if !in_range(self.fan_pct, 0.0, 100.0) {
             return Err("ファンは 0〜100 % にしてください。".into());
+        }
+        if self.bridge_speed.is_some_and(|v| !in_range(v, 1.0, 500.0)) {
+            return Err("ブリッジの速度は 1〜500 mm/s にしてください。".into());
+        }
+        if self
+            .bridge_fan_pct
+            .is_some_and(|v| !in_range(v, 0.0, 100.0))
+        {
+            return Err("ブリッジのファンは 0〜100 % にしてください。".into());
         }
         if !in_range(self.retract_mm, 0.0, 30.0)
             || !in_range(self.retract_speed, 1.0, 200.0)
@@ -539,6 +575,41 @@ impl GcodeJob {
             / 100.0
     }
 
+    /// Arc-length ranges (mm, measured from each path's first point) of the bridge spans,
+    /// sorted per path. Empty unless a bridge speed or fan is set, so a default job walks
+    /// exactly as before.
+    fn bridge_arcs(&self, cancel: &dyn Fn() -> bool) -> Result<Vec<Vec<(f64, f64)>>, String> {
+        let mut out: Vec<Vec<(f64, f64)>> = vec![Vec::new(); self.paths.len()];
+        if self.profile.bridge_speed.is_none() && self.profile.bridge_fan_pct.is_none() {
+            return Ok(out);
+        }
+        let report = inspect_bridges(self, cancel)?;
+        let mut cached: Option<(usize, Vec<f64>)> = None;
+        for span in &report.spans {
+            let Some(path) = self.paths.get(span.path_index) else {
+                continue;
+            };
+            if cached.as_ref().is_none_or(|(i, _)| *i != span.path_index) {
+                cached = Some((span.path_index, arc_table(path)));
+            }
+            let Some((_, cum)) = cached.as_ref() else {
+                continue;
+            };
+            let (Some(&base), Some(a)) = (cum.get(span.first_edge), path.pts.get(span.first_edge))
+            else {
+                continue;
+            };
+            let s0 = base + (span.start_mm[0] - a[0]).hypot(span.start_mm[1] - a[1]);
+            if let Some(slot) = out.get_mut(span.path_index) {
+                slot.push((s0, s0 + span.length_mm));
+            }
+        }
+        for slot in &mut out {
+            slot.sort_by(|x, y| x.0.total_cmp(&y.0));
+        }
+        Ok(out)
+    }
+
     /// Visit every move of the job in print order. This is the one place that decides
     /// where retractions, hops and dwells go.
     pub fn walk(
@@ -552,7 +623,9 @@ impl GcodeJob {
         let mut retracted = false;
         let mut last_layer: Option<u32> = None;
         let mut steps = 0usize;
-        for path in &self.paths {
+        let bridges = self.bridge_arcs(cancel)?;
+        let empty: &[(f64, f64)] = &[];
+        for (path_index, path) in self.paths.iter().enumerate() {
             let Some(&first) = path.pts.first() else {
                 continue;
             };
@@ -574,6 +647,7 @@ impl GcodeJob {
                 kind,
                 layer,
                 hop,
+                bridge: false,
             };
             if last_layer != Some(layer) {
                 visit(&mk(Op::Layer, first, first, 0.0, 0.0, false))?;
@@ -635,6 +709,10 @@ impl GcodeJob {
                 ))?;
             }
             let feed = self.feed_for(kind, layer);
+            let bridge_feed = p.bridge_speed.unwrap_or(feed);
+            let ranges = bridges.get(path_index).map_or(empty, Vec::as_slice);
+            let mut cursor = 0usize;
+            let mut arc = 0.0_f64;
             let n = path.pts.len();
             let mut at = first;
             for i in 0..path.edge_count() {
@@ -642,8 +720,20 @@ impl GcodeJob {
                     break;
                 };
                 let len = dist3(at, to);
+                let (c0, c1) = (arc, arc + len);
+                arc = c1;
                 if len > 1e-9 {
-                    visit(&mk(Op::Print, at, to, feed, len * e_mm, false))?;
+                    for (t0, t1, bridge) in bridge_pieces(ranges, &mut cursor, c0, c1) {
+                        let from = if t0 <= 0.0 { at } else { lerp3(at, to, t0) };
+                        let end = if t1 >= 1.0 { to } else { lerp3(at, to, t1) };
+                        let piece = dist3(from, end);
+                        if piece > 1e-9 {
+                            let feed_here = if bridge { bridge_feed } else { feed };
+                            let mut mv = mk(Op::Print, from, end, feed_here, piece * e_mm, false);
+                            mv.bridge = bridge;
+                            visit(&mv)?;
+                        }
+                    }
                 }
                 at = to;
                 steps += 1;
@@ -658,6 +748,82 @@ impl GcodeJob {
         }
         Ok(())
     }
+}
+
+/// Cumulative arc length at each point of a path: entry k is the length up to point k.
+fn arc_table(path: &PathSeg) -> Vec<f64> {
+    let mut cum = vec![0.0];
+    let mut total = 0.0;
+    let n = path.pts.len();
+    for i in 0..path.edge_count() {
+        let (Some(&a), Some(&b)) = (path.pts.get(i), path.pts.get((i + 1) % n)) else {
+            break;
+        };
+        total += dist3(a, b);
+        cum.push(total);
+    }
+    cum
+}
+
+fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+/// Splits the edge that runs from arc length `c0` to `c1` where it enters or leaves a
+/// bridge range. Returns (start, end, bridge) as fractions of the edge. `ranges` is sorted
+/// and disjoint; `cursor` only moves forward, so one path is scanned in linear time.
+fn bridge_pieces(
+    ranges: &[(f64, f64)],
+    cursor: &mut usize,
+    c0: f64,
+    c1: f64,
+) -> Vec<(f64, f64, bool)> {
+    while ranges.get(*cursor).is_some_and(|r| r.1 <= c0) {
+        *cursor += 1;
+    }
+    let start = *cursor;
+    let overlapping = ranges.get(start..).unwrap_or(&[]);
+    let mut cuts = vec![c0, c1];
+    for &(s, e) in overlapping.iter().take_while(|r| r.0 < c1) {
+        cuts.extend([s, e].into_iter().filter(|v| *v > c0 && *v < c1));
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let span = c1 - c0;
+    cuts.windows(2)
+        .filter(|w| w[1] > w[0])
+        .map(|w| {
+            let mid = (w[0] + w[1]) / 2.0;
+            let bridge = overlapping
+                .iter()
+                .take_while(|r| r.0 < c1)
+                .any(|r| r.0 <= mid && mid <= r.1);
+            ((w[0] - c0) / span, (w[1] - c0) / span, bridge)
+        })
+        .collect()
+}
+
+/// Decides whether the fan must change before a move. `want` is true for a print inside
+/// a bridge while the normal fan is on. Returns the M106 value to write, and updates `active`.
+pub fn bridge_fan_switch(
+    active: &mut bool,
+    want: bool,
+    normal: f64,
+    bridge: Option<f64>,
+) -> Option<f64> {
+    let want = want && bridge.is_some();
+    if want == *active {
+        return None;
+    }
+    *active = want;
+    Some(match (want, bridge) {
+        (true, Some(value)) => value,
+        _ => normal,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -684,6 +850,8 @@ pub struct Move {
     pub layer: u32,
     /// A travel at lifted height (Z hop).
     pub hop: bool,
+    /// A print inside a detected bridge span (see `bridge_paths`).
+    pub bridge: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -967,22 +1135,21 @@ impl GcodeJob {
                 );
             }
         }
-        let max_bed_c = if pr.preset.is_bambu() { 80.0 } else { 120.0 };
-        if pr.heated && (pf.nozzle_c > 300.0 || pf.bed_c > max_bed_c) {
+        let max_nozzle_c = pr.spec.nozzle_c_max;
+        let max_bed_c = pr.spec.bed_c_max;
+        if pr.heated && (pf.nozzle_c > max_nozzle_c || pf.bed_c > max_bed_c) {
             push(
                 true,
-                format!("温度が高すぎます（ノズル 300 ℃・ベッド {max_bed_c:.0} ℃ まで）。"),
+                format!(
+                    "温度が高すぎます（ノズル {max_nozzle_c:.0} ℃・ベッド {max_bed_c:.0} ℃ まで）。"
+                ),
             );
         }
         if !pr.heated && (pf.nozzle_c != 0.0 || pf.bed_c != 0.0) {
             push(true, "非加熱機種には加熱温度を指定できません。".into());
         }
-        let (max_print, max_travel) = match pr.preset {
-            Preset::BambuA1MiniCorner | Preset::BambuA1MiniCenter => (500.0, 500.0),
-            Preset::FlashForgeCreator5 => (300.0, 600.0),
-            Preset::TronxyMoore1Clay => (40.0, 60.0),
-            Preset::GenericMarlin => (500.0, 1000.0),
-        };
+        let max_print = pr.spec.max_speed_mm_s;
+        let max_travel = pr.spec.max_speed_mm_s;
         if pf.speed_outer.max(pf.speed_inner).max(pf.speed_first) > max_print
             || pf.speed_travel > max_travel
         {
@@ -1129,6 +1296,74 @@ impl Text {
     }
 }
 
+/// Klipper macro lines written when `use_klipper_macros` is set.
+pub(crate) const PRINT_START_LINE: &str =
+    "PRINT_START ; printer.cfg の PRINT_START マクロ（引数は設定に合わせてください）";
+pub(crate) const PRINT_END_LINE: &str =
+    "PRINT_END ; printer.cfg の PRINT_END マクロ（引数は設定に合わせてください）";
+
+/// Purge line in machine coordinates: (start X, end X, Y), mm. Used by the writer and the
+/// read-back check, so both agree on where the line is.
+pub(crate) fn purge_span(pr: &Printer) -> (f64, f64, f64) {
+    let p = pr.spec.purge.unwrap_or(table::Purge {
+        x: 10.0,
+        y: 4.0,
+        length_mm: 120.0,
+    });
+    let x0 = p.x.max(0.0).min(pr.bed[0]);
+    // Keep 5 mm from the far edge so the nozzle does not run into the wall.
+    let x1 = (x0 + p.length_mm).min(pr.bed[0] - 5.0).max(x0);
+    let y = p.y.max(0.0).min(pr.bed[1]);
+    (x0, x1, y)
+}
+
+/// The bed-levelling command for a machine, or None when the machine does it itself.
+pub(crate) fn leveling_command(spec: &PrinterSpec) -> Option<&'static str> {
+    if !spec.has_auto_leveling {
+        return None;
+    }
+    let cmd = match (spec.leveling_cmd, spec.firmware) {
+        (Some(cmd), _) => cmd,
+        (None, Firmware::Marlin) => "G29",
+        (None, Firmware::Klipper) => "BED_MESH_CALIBRATE",
+        (None, Firmware::Prusa) => "G80",
+        (None, Firmware::RepRapFirmware) => "G32",
+        (None, Firmware::Bambu) => return None,
+    };
+    table::is_safe_command(cmd).then_some(cmd)
+}
+
+/// Start sequence: heat (bed and nozzle start together, then wait), home, level, and leave
+/// the heaters running for the purge that follows. Klipper with macros uses PRINT_START.
+fn write_start_sequence(
+    t: &mut Text,
+    pr: &Printer,
+    pf: &Profile,
+    macros: bool,
+) -> Result<(), String> {
+    t.line("G21 ; 単位は mm")?;
+    t.line("G90 ; 座標は絶対値")?;
+    if macros {
+        t.line(PRINT_START_LINE)?;
+        return Ok(());
+    }
+    if pr.heated {
+        t.line(&format!("M140 S{:.0} ; ベッドを加熱（待たない）", pf.bed_c))?;
+        t.line(&format!(
+            "M104 S{:.0} ; ノズルを加熱（待たない）",
+            pf.nozzle_c
+        ))?;
+        t.line("M107 ; ファン停止")?;
+        t.line(&format!("M190 S{:.0} ; ベッドの温度を待つ", pf.bed_c))?;
+        t.line(&format!("M109 S{:.0} ; ノズルの温度を待つ", pf.nozzle_c))?;
+    }
+    t.line("G28 ; 全軸をホーム")?;
+    if let Some(cmd) = leveling_command(pr.spec) {
+        t.line(&format!("{cmd} ; ベッドのレベリング"))?;
+    }
+    Ok(())
+}
+
 /// Reject user script text that could break the file. Only printable text, bounded.
 pub fn validate_script(text: &str) -> Result<(), String> {
     if text.len() > MAX_SCRIPT_BYTES {
@@ -1182,24 +1417,14 @@ impl GcodeJob {
 
         // Start.
         t.line("; NODES で作成した G-code（実機では未検証です）")?;
-        t.line(&format!("; 機種: {}", pr.preset.label()))?;
+        t.line(&format!("; 機種: {}", pr.spec.name_ja))?;
         t.line("; 開始・終了の G-code は一般的な例です。機種の説明書と照らして確認し、初回は印刷を見守ってください。")?;
-        if pr.preset.is_bambu() {
-            t.line("; Bambu Lab 機種は Bambu Studio の .gcode.3mf が公式の方法です。この生の G-code は動作未確認です。")?;
+        if pr.spec.firmware == Firmware::Bambu {
+            t.line("; 警告: Bambu Lab 機種は Bambu Studio の .gcode.3mf が公式の方法です。この生の G-code は動作未確認です。")?;
         }
+        let macros = pr.use_klipper_macros && pr.spec.firmware == Firmware::Klipper;
         if self.start.mode != ScriptMode::Custom {
-            t.line("G21 ; 単位は mm")?;
-            t.line("G90 ; 座標は絶対値")?;
-            if pr.heated {
-                t.line(&format!("M140 S{:.0} ; ベッドを加熱", pf.bed_c))?;
-                t.line(&format!("M104 S{:.0} ; ノズルを加熱", pf.nozzle_c))?;
-                t.line("M107 ; ファン停止")?;
-                t.line("G28 ; 全軸をホーム")?;
-                t.line(&format!("M190 S{:.0} ; ベッドの温度を待つ", pf.bed_c))?;
-                t.line(&format!("M109 S{:.0} ; ノズルの温度を待つ", pf.nozzle_c))?;
-            } else {
-                t.line("G28 ; 全軸をホーム")?;
-            }
+            write_start_sequence(&mut t, pr, pf, macros)?;
         }
         if self.start.mode != ScriptMode::Auto {
             t.line(
@@ -1221,19 +1446,19 @@ impl GcodeJob {
             "M82 ; 押し出し量は絶対値"
         })?;
         t.line("G92 E0 ; 押し出し量を 0 に")?;
-        if self.start.mode == ScriptMode::Auto && pr.heated {
-            let x0 = 10.0_f64.min(pr.bed[0] / 2.0);
-            let x1 = (10.0 + 120.0_f64).min(pr.bed[0] - 10.0).max(x0);
+        if self.start.mode == ScriptMode::Auto && pr.heated && !macros {
+            // Heating has finished (M109 / M190 above), so the purge line is extruded hot.
+            let (x0, x1, y) = purge_span(pr);
             let e = extrusion_e(x1 - x0, pf.width, pf.layer_h, pr.filament_d);
-            t.line("; 捨て打ち線（手前側）")?;
+            t.line("; 捨て打ち線")?;
             t.line(&format!(
-                "G0 X{x0:.3} Y4.000 Z{:.3} F{:.0}",
+                "G0 X{x0:.3} Y{y:.3} Z{:.3} F{:.0}",
                 pf.layer_h,
                 pf.speed_travel * 60.0
             ))?;
             let e_text = if pf.relative_e { e } else { e.max(0.0) };
             t.line(&format!(
-                "G1 X{x1:.3} Y4.000 E{e_text:.5} F{:.0}",
+                "G1 X{x1:.3} Y{y:.3} E{e_text:.5} F{:.0}",
                 pf.speed_first * 60.0
             ))?;
             t.line("G92 E0 ; 押し出し量を 0 に")?;
@@ -1248,11 +1473,20 @@ impl GcodeJob {
         let mut last = [0.0_f64, 0.0, 0.0];
         let mut next_change = 0usize;
         let fan_value = (pf.fan_pct * 2.55).round();
+        let bridge_fan = pf.bridge_fan_pct.map(|p| (p * 2.55).round());
+        let mut bridge_active = false;
         let relative = pf.relative_e;
         self.walk(cancel, &mut |m| {
             let mx = m.to[0] + off[0];
             let my = m.to[1] + off[1];
             let mz = m.to[2];
+            if m.op != Op::Layer {
+                let want = fan_on && m.op == Op::Print && m.bridge;
+                if let Some(v) = bridge_fan_switch(&mut bridge_active, want, fan_value, bridge_fan)
+                {
+                    t.line(&format!("M106 S{v:.0} ; ファン（ブリッジ区間）"))?;
+                }
+            }
             let mut feed_text = |feed_mm_s: f64| -> String {
                 let f = (feed_mm_s * 60.0).round();
                 if f != feed_last && f > 0.0 {
@@ -1313,10 +1547,14 @@ impl GcodeJob {
             }
             Ok(())
         })?;
+        if let Some(v) = bridge_fan_switch(&mut bridge_active, false, fan_value, bridge_fan) {
+            t.line(&format!("M106 S{v:.0} ; ファン（ブリッジ区間の終了）"))?;
+        }
 
         // End.
         t.line(";BODY-END")?;
         if self.end.mode != ScriptMode::Custom {
+            let macros = pr.use_klipper_macros && pr.spec.firmware == Firmware::Klipper;
             if pf.retract_mm > 0.0 {
                 let e = if relative {
                     -pf.retract_mm
@@ -1328,22 +1566,27 @@ impl GcodeJob {
                     pf.retract_speed * 60.0
                 ))?;
             }
-            let lift = (top_z + 10.0).min(pr.bed[2]).max(last[2]);
-            t.line(&format!(
-                "G0 Z{lift:.3} F{:.0} ; 上へ逃がす",
-                pf.speed_travel * 60.0
-            ))?;
-            t.line(&format!(
-                "G0 X0.000 Y{:.3} F{:.0} ; 奥へ移動",
-                pr.bed[1],
-                pf.speed_travel * 60.0
-            ))?;
-            if pr.heated {
-                t.line("M104 S0 ; ノズル加熱を停止")?;
-                t.line("M140 S0 ; ベッド加熱を停止")?;
-                t.line("M107 ; ファン停止")?;
+            if macros {
+                t.line(PRINT_END_LINE)?;
+            } else {
+                // Lift within the build height, then park at the back of the bed.
+                let lift = (top_z + 10.0).min(pr.bed[2]).max(last[2]);
+                t.line(&format!(
+                    "G0 Z{lift:.3} F{:.0} ; 上へ逃がす",
+                    pf.speed_travel * 60.0
+                ))?;
+                t.line(&format!(
+                    "G0 X0.000 Y{:.3} F{:.0} ; 奥へ移動",
+                    pr.bed[1],
+                    pf.speed_travel * 60.0
+                ))?;
+                if pr.heated {
+                    t.line("M104 S0 ; ノズル加熱を停止")?;
+                    t.line("M140 S0 ; ベッド加熱を停止")?;
+                    t.line("M107 ; ファン停止")?;
+                }
+                t.line("M84 ; モーター停止")?;
             }
-            t.line("M84 ; モーター停止")?;
         }
         if self.end.mode != ScriptMode::Auto {
             t.line("; 注意: ユーザーの終了 G-code の動作は未検証です。")?;
@@ -1465,7 +1708,7 @@ impl GcodeJob {
     pub fn summary(&self) -> String {
         let mut text = format!(
             "Gコード · {} · 経路 {} 本 · {} 点",
-            self.printer.preset.label(),
+            self.printer.spec.name_ja,
             self.paths.len(),
             self.paths.iter().map(|p| p.pts.len()).sum::<usize>()
         );
@@ -2424,6 +2667,109 @@ mod tests {
         assert!(text.contains("M83") && text.contains("G92 E0"));
     }
 
+    /// Value after a G-code word letter, e.g. `X12.5` gives 12.5.
+    fn word(line: &str, key: char) -> Option<f64> {
+        line.split_whitespace()
+            .find_map(|w| w.strip_prefix(key).and_then(|v| v.parse().ok()))
+    }
+
+    #[test]
+    fn every_table_entry_stays_in_bed_and_temperature_limits() {
+        for spec in table::PRINTERS {
+            let printer = Printer::from_spec(spec);
+            let heated = printer.heated;
+            let mut job = GcodeJob::new(printer);
+            job.profile = Profile::for_printer(&job.printer);
+            let z = job.profile.layer_h;
+            job.paths = vec![square(z, 0, PathKind::Outer)];
+            let (text, _) = job
+                .render(&never)
+                .unwrap_or_else(|e| panic!("{}: {e}", spec.id));
+            let bed = job.printer.bed;
+            let body = text.find(";BODY-START").unwrap_or(text.len());
+            for line in text[..body].lines().chain(text[body..].lines()) {
+                if line.starts_with("G0 ") || line.starts_with("G1 ") {
+                    if let Some(x) = word(line, 'X') {
+                        assert!((0.0..=bed[0]).contains(&x), "{}: {line}", spec.id);
+                    }
+                    if let Some(y) = word(line, 'Y') {
+                        assert!((0.0..=bed[1]).contains(&y), "{}: {line}", spec.id);
+                    }
+                }
+                if line.starts_with("M104 ") || line.starts_with("M109 ") {
+                    let s = word(line, 'S').unwrap_or(0.0);
+                    assert!(s <= spec.nozzle_c_max, "{}: {line}", spec.id);
+                }
+                if line.starts_with("M140 ") || line.starts_with("M190 ") {
+                    let s = word(line, 'S').unwrap_or(0.0);
+                    assert!(s <= spec.bed_c_max, "{}: {line}", spec.id);
+                }
+            }
+            if heated {
+                let line_of = |prefix: &str| text.lines().position(|l| l.starts_with(prefix));
+                let heat = line_of("M109 ").unwrap_or(usize::MAX);
+                let bed_wait = line_of("M190 ").unwrap_or(usize::MAX);
+                let first_e = line_of("G1 ").unwrap_or(usize::MAX);
+                assert!(
+                    heat < first_e && bed_wait < first_e,
+                    "{}: extrusion before heating finished",
+                    spec.id
+                );
+            } else {
+                assert!(
+                    !text.contains("M109") && !text.contains("M104"),
+                    "{}",
+                    spec.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn marlin_levels_after_homing_and_bambu_warns() {
+        let mut spec = table::PRINTERS[4].clone();
+        spec.has_auto_leveling = true;
+        let spec: &'static PrinterSpec = Box::leak(Box::new(spec));
+        let mut job = GcodeJob::new(Printer::from_spec(spec));
+        job.profile = Profile::for_printer(&job.printer);
+        job.paths = vec![square(0.2, 0, PathKind::Outer)];
+        let (text, _) = job.render(&never).unwrap_or_else(|e| panic!("{e}"));
+        let body = text.find(";BODY-START").unwrap_or(text.len());
+        let head = &text[..body];
+        let home = head.find("G28").unwrap_or(usize::MAX);
+        let level = head.find("G29").unwrap_or(0);
+        assert!(home < level && level != 0, "levelling must follow homing");
+        assert!(head.find("M109").unwrap_or(0) < home, "heat before homing");
+        let mut bambu = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
+        bambu.paths = vec![square(0.2, 0, PathKind::Outer)];
+        let (bambu_text, _) = bambu.render(&never).unwrap_or_else(|e| panic!("{e}"));
+        assert!(bambu_text.contains("警告"));
+        assert!(!bambu_text.contains("G29"));
+    }
+
+    #[test]
+    fn klipper_uses_macros_only_when_enabled() {
+        let mut spec = table::PRINTERS[4].clone();
+        spec.firmware = Firmware::Klipper;
+        spec.has_auto_leveling = true;
+        let spec: &'static PrinterSpec = Box::leak(Box::new(spec));
+        let mut printer = Printer::from_spec(spec);
+        printer.use_klipper_macros = true;
+        let mut job = GcodeJob::new(printer.clone());
+        job.profile = Profile::for_printer(&job.printer);
+        job.paths = vec![square(0.2, 0, PathKind::Outer)];
+        let (text, _) = job.render(&never).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("PRINT_START") && text.contains("PRINT_END"));
+        assert!(!text.contains("G28 ") && !text.contains("BED_MESH_CALIBRATE"));
+
+        printer.use_klipper_macros = false;
+        job.printer = printer;
+        let (text, _) = job.render(&never).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!text.contains("PRINT_START"));
+        assert!(text.contains("G28 ") && text.contains("BED_MESH_CALIBRATE"));
+        assert!(text.contains("M84"));
+    }
+
     #[test]
     fn hostile_job_never_panics() {
         let mut job = job_with(vec![PathSeg {
@@ -2490,6 +2836,20 @@ mod tests {
                 .iter()
                 .any(|i| i.error && i.text.contains("4294967296"))
         );
+    }
+
+    #[test]
+    fn bridge_pieces_split_only_at_range_edges() {
+        let ranges = [(2.0, 5.0), (7.0, 8.0)];
+        let mut cursor = 0;
+        let pieces = bridge_pieces(&ranges, &mut cursor, 0.0, 10.0);
+        let flags: Vec<bool> = pieces.iter().map(|p| p.2).collect();
+        assert_eq!(flags, [false, true, false, true, false]);
+        assert!((pieces[0].1 - 0.2).abs() < 1e-12);
+        assert!((pieces[3].0 - 0.7).abs() < 1e-12);
+        // A later edge that starts past every range keeps the cursor and gets one piece.
+        let after = bridge_pieces(&ranges, &mut cursor, 10.0, 12.0);
+        assert_eq!(after, vec![(0.0, 1.0, false)]);
     }
 
     #[test]
