@@ -1848,12 +1848,23 @@ fn arc_piece(
     end: f64,
     stop: &dyn Fn() -> bool,
 ) -> R<Value> {
+    arc_piece_segments(gm, table, start, end, 32, stop)
+}
+
+fn arc_piece_segments(
+    gm: &CurveGeometry,
+    table: &crate::curve_geometry::LengthTable,
+    start: f64,
+    end: f64,
+    segments: usize,
+    stop: &dyn Fn() -> bool,
+) -> R<Value> {
     let lo = table.parameter(gm, start, stop)?;
     let hi = table.parameter(gm, end, stop)?;
     if lo >= hi {
         return Err("切り出し区間の精度を確認できません。".into());
     }
-    geometry_curve(gm.subcurve(lo, hi)?, 32, stop)
+    geometry_curve(gm.subcurve(lo, hi)?, segments, stop)
 }
 
 fn dash_ranges(
@@ -2164,11 +2175,19 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 if cut_start == 0. && cut_end == 0. {
                     return Ok(vec![Value::clone(a[0])]);
                 }
-                return Ok(vec![arc_piece(
+                // Degree-one knot breaks already contain every corner. Do not
+                // add artificial display vertices to a piecewise linear trim.
+                let segments = if gm.as_nurbs().is_some_and(|n| n.degree() == 1) {
+                    1
+                } else {
+                    32
+                };
+                return Ok(vec![arc_piece_segments(
                     gm,
                     &table,
                     cut_start,
                     total - cut_end,
+                    segments,
                     stop,
                 )?]);
             }

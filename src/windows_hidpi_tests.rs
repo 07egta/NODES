@@ -273,7 +273,7 @@ fn windows_hidpi_file_picker_painted_buttons_return_only_expected_action() {
                 assert!(frame(vec![]).1.is_none());
                 let (painted, event) = frame(vec![]);
                 assert!(event.is_none());
-                painted_text(&painted, "作品を保存");
+                painted_text(&painted, FileTask::Save.title());
                 let hit = pointer_at_pixel(painted_text(&painted, label), scale);
                 assert!(frame(vec![egui::Event::PointerMoved(hit)]).1.is_none());
                 assert!(frame(vec![button(hit, true)]).1.is_none());

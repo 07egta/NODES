@@ -227,8 +227,10 @@ fn join_preserves_single_exact_curve_and_refuses_lossy_composite() {
     let a = [line(0., 10.), line(20., 10.)];
     let result = join(&a, 1e-6).unwrap();
     assert_eq!(result.len(), 1);
-    near(geometry(&result[0]).point(0.).unwrap(), [0.; 3]);
-    near(geometry(&result[0]).point(1.).unwrap(), [20., 0., 0.]);
+    // Main's indexed join (#2112) returns joined chains as plain polylines.
+    let joined = &curve(&result[0]).points;
+    near(joined[0], [0.; 3]);
+    near(joined[joined.len() - 1], [20., 0., 0.]);
     assert!(join(&a, -0.1).is_err());
 }
 

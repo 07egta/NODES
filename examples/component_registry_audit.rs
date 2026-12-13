@@ -1,5 +1,6 @@
 //! Read-only compiled component registry and reference-catalog audit.
 //! No node evaluation, file migration, or GH equivalence is inferred here.
+use nodes::cluster::is_definition_node;
 use nodes::model::{DataType, InputSpec, NodeKind};
 use nodes::multi_port::{PRIMARY_PORT, declared_outputs};
 use serde::de::{Error as _, Visitor, value::Error};
@@ -189,7 +190,7 @@ fn registry_rows(
         {
             findings.error(format!("{id}: missing or inconsistent primary output"));
         }
-        let registration = if kind == NodeKind::Cluster {
+        let registration = if is_definition_node(kind) {
             "definition_only"
         } else if kind.is_library_alias() {
             "legacy_hidden"
@@ -235,7 +236,7 @@ fn registry_rows(
             "legacy_input_aliases": lock.input_aliases.get(id),
             "inputs": inputs,
             "outputs": outputs,
-            "output_scope": if kind == NodeKind::Cluster {
+            "output_scope": if is_definition_node(kind) {
                 "static declaration; actual cluster ports depend on definition"
             } else {
                 "declared explicit-port contract; not a GH port mapping"
@@ -507,7 +508,11 @@ fn build_report(revision: Option<&str>) -> Result<Value, String> {
         findings.error("unsupported component lock or compatibility catalog schema");
     }
     let mut registry = BTreeMap::new();
-    for kind in NodeKind::all().iter().copied().chain([NodeKind::Cluster]) {
+    for kind in NodeKind::all()
+        .iter()
+        .copied()
+        .chain([NodeKind::Cluster, NodeKind::ClusterLoop])
+    {
         let id = node_id(kind);
         if decode_id(&id) != Some(kind) || registry.insert(id.clone(), kind).is_some() {
             findings.error(format!(
