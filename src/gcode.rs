@@ -1432,10 +1432,11 @@ mod tests {
                 "{label}: {m:?}"
             );
             if !m.body {
-                if let Some(e) = m.e {
-                    if m.to.iter().all(|v| v.is_finite()) && e >= last_e {
-                        last_e = e;
-                    }
+                if let Some(e) = m.e
+                    && m.to.iter().all(|v| v.is_finite())
+                    && e >= last_e
+                {
+                    last_e = e;
                 }
                 last = Some(m.to);
                 continue;
