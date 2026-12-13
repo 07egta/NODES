@@ -1596,11 +1596,6 @@ impl NodesApp {
                 _ => self.add_node(kind, None),
             },
             ShelfAction::Suggest(source, kind) => self.add_suggestion(source, kind),
-            ShelfAction::Place(kind, pos) => {
-                if let Some(at) = self.canvas.world_at(&self.project, pos) {
-                    self.add_node_at(kind, at);
-                }
-            }
         }
     }
     /// Adds a node after `source` and connects it to the first input (shelf and suggestions).
@@ -5835,6 +5830,13 @@ impl eframe::App for NodesApp {
             }
             self.center_panel(ctx)
         };
+        // A shelf card released over empty canvas space places the node there.
+        if let Some((kind, pos)) = self.shelf.take_drop(ctx)
+            && !self.workspace_mode.is_cad()
+            && let Some(at) = self.canvas.empty_drop_world_at(&self.project, pos)
+        {
+            self.add_node_at(kind, at);
+        }
         self.palette(ctx);
         // A dialog or native close can arrive after the palette was opened.
         // Do not let its explicit Enter/Escape routing run behind the dialog.
