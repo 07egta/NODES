@@ -1553,8 +1553,8 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let y = num(a, 1)?;
             let v = match kind {
                 Subtract => x - y,
-                Min => x.min(y),
-                Max => x.max(y),
+                Min => ordered_min(x, y),
+                Max => ordered_max(x, y),
                 Modulo => {
                     if y == 0. {
                         return Err(
@@ -2004,6 +2004,23 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
     }
 }
 
+/// IEEE 754-2019 `minimum` for non-NaN inputs: equal zeros order -0 below +0.
+/// `f64::min` leaves the sign of a zero tie unspecified.
+pub(crate) fn ordered_min(a: f64, b: f64) -> f64 {
+    if a == b {
+        if a.is_sign_negative() { a } else { b }
+    } else {
+        a.min(b)
+    }
+}
+/// IEEE 754-2019 `maximum` for non-NaN inputs: equal zeros order +0 above -0.
+pub(crate) fn ordered_max(a: f64, b: f64) -> f64 {
+    if a == b {
+        if a.is_sign_negative() { b } else { a }
+    } else {
+        a.max(b)
+    }
+}
 pub(crate) fn finite_point(p: [f64; 3]) -> bool {
     p.into_iter().all(|v| v.is_finite() && v.abs() <= 1e9)
 }

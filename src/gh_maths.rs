@@ -854,8 +854,8 @@ pub fn run_list(
             let mut hi = f64::NEG_INFINITY;
             for value in list {
                 let v = value.number()?;
-                lo = lo.min(v);
-                hi = hi.max(v);
+                lo = crate::engine::ordered_min(lo, v);
+                hi = crate::engine::ordered_max(hi, v);
             }
             many(vec![lo, hi])
         }

@@ -26,6 +26,24 @@ const SHOWN_LIMIT: usize = 256;
 const PORTABLE_COPY_FILENAME_BYTES: usize = 255;
 const AXES: [(u32, &str); 3] = [(X_PORT, "X"), (Y_PORT, "Y"), (Z_PORT, "Z")];
 
+/// One node's wrapped rows. An expanded node's title row is only as tall as the
+/// title (like the former standalone title label), so folding controls do not
+/// push compact layouts down; the port controls keep the themed size.
+fn node_rows<R>(ui: &mut egui::Ui, folded: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let interact = ui.spacing().interact_size;
+    ui.scope(|ui| {
+        if !folded {
+            ui.spacing_mut().interact_size.y = 0.0;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size = interact;
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
 fn source_caption(source_kinds: &HashMap<NodeId, NodeKind>, endpoint: PortRef) -> String {
     // Port IDs are scoped to a kind; Dispatch A (port 1) is not Point X.
     if let Some(&kind) = source_kinds.get(&endpoint.node)
@@ -838,7 +856,7 @@ impl eframe::App for Editor {
                 ui.heading("点・ベクトルの出力");
                 for (id, title) in sources {
                     let folded = self.folded_nodes.contains(&id);
-                    ui.horizontal_wrapped(|ui| {
+                    node_rows(ui, folded, |ui| {
                         self.fold_header(ui, id, &title, folded);
                         if !folded {
                             ui.end_row();
@@ -865,7 +883,7 @@ impl eframe::App for Editor {
                 ui.heading("接続先の入力");
                 for (id, title, inputs) in targets {
                     let folded = self.folded_nodes.contains(&id);
-                    ui.horizontal_wrapped(|ui| {
+                    node_rows(ui, folded, |ui| {
                         self.fold_header(ui, id, &title, folded);
                         for &(key, name) in inputs {
                             if !folded {

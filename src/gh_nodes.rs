@@ -418,8 +418,14 @@ pub fn run_list(
             if values.is_empty() {
                 return Ok(Vec::new());
             }
-            let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
-            let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let lo = values
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, crate::engine::ordered_min);
+            let hi = values
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, crate::engine::ordered_max);
             checked_numbers(vec![lo, hi])
         }
         Remap => {

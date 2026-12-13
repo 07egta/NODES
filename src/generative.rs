@@ -1159,8 +1159,19 @@ fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, Str
     if lo.len() < 3 {
         return Err("点が同一直線上にあります。".into());
     }
-    let vertices = lo.into_iter().map(|index| projected[index].1).collect();
-    Ok(vec![curve(vertices, true)?])
+    let vertices: Vec<[f64; 3]> = lo.into_iter().map(|index| projected[index].1).collect();
+    // Hull vertices are a subset of the finite input points. The shared curve
+    // constructor also enforces the graph's modelling-range bound, which would
+    // reject valid extreme finite inputs given directly to this function; graph
+    // inputs are already bounded by `points` before they reach the hull.
+    if vertices.len() > MAX_VERTICES {
+        return Err("曲線の座標または点数が無効です。".into());
+    }
+    Ok(vec![Value::Curve(Arc::new(Curve {
+        points: vertices,
+        closed: true,
+        geometry: None,
+    }))])
 }
 
 fn life_step(cells: &[bool], nx: usize, ny: usize) -> Vec<bool> {

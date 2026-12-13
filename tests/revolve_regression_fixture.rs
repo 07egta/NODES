@@ -35,6 +35,44 @@ fn near(actual: f64, expected: f64, tol: f64, label: &str) {
     );
 }
 
+/// Distance from the axis (the origin of the radial plane) to a triangle projected on it.
+fn axis_distance(t: [[f64; 2]; 3]) -> f64 {
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let side: Vec<f64> = (0..3)
+        .map(|i| {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            cross([b[0] - a[0], b[1] - a[1]], [-a[0], -a[1]])
+        })
+        .collect();
+    // Faces in planes through the axis project to segments: only their edges count.
+    let area = cross(
+        [t[1][0] - t[0][0], t[1][1] - t[0][1]],
+        [t[2][0] - t[0][0], t[2][1] - t[0][1]],
+    );
+    let scale = t
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, v| m.max(v.abs()))
+        .max(1.0);
+    let flat = area.abs() <= 1e-9 * scale * scale;
+    if !flat && (side.iter().all(|s| *s >= 0.0) || side.iter().all(|s| *s <= 0.0)) {
+        return 0.0;
+    }
+    (0..3)
+        .map(|i| {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            let e = [b[0] - a[0], b[1] - a[1]];
+            let len2 = e[0] * e[0] + e[1] * e[1];
+            let s = if len2 > 0.0 {
+                (-(a[0] * e[0] + a[1] * e[1]) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (a[0] + s * e[0]).hypot(a[1] + s * e[1])
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
 fn check_body(body: &BrepValue, origin: Vec3, radial: Vec3, axis: Vec3, inner: f64, angle: f64) {
     assert!(body.native_is_closed(), "native B-rep is not closed");
     assert!(body.mesh_is_watertight(), "preview seam is not watertight");
@@ -70,9 +108,22 @@ fn check_body(body: &BrepValue, origin: Vec3, radial: Vec3, axis: Vec3, inner: f
             hi[i] = hi[i].max(value);
         }
     }
+    // The inner radius is how close the display surface comes to the axis. Measure it on
+    // the triangles, not the vertices: a full disc cap may be triangulated from its rim
+    // alone, with no vertex on the axis even though its triangles cover it.
+    let local = |i: u32| {
+        let p = mesh.vertices[i as usize];
+        let d = Vec3::new(p[0], p[1], p[2]) - origin;
+        [d.dot(radial), d.dot(azimuth)]
+    };
+    let inner_reach = mesh
+        .triangles
+        .iter()
+        .map(|t| axis_distance(t.map(local)))
+        .fold(f64::INFINITY, f64::min);
     near(lo[2], 0.0, DIM_TOL, "axial start");
     near(hi[2], HEIGHT, DIM_TOL, "axial end");
-    near(lo[3], inner, DIM_TOL, "inner radius");
+    near(inner_reach, inner, DIM_TOL, "inner radius");
     near(hi[3], OUTER, DIM_TOL, "outer radius");
 
     if angle == TAU {

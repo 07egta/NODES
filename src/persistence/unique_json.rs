@@ -12,6 +12,18 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("作品のJSONを安全に読み込めません: {e}"))
 }
 
+/// Keep the typed reader's own duplicate diagnosis (serde's "duplicate field
+/// `id`", the graph's "duplicate node map key") beside the syntax guard's
+/// position. The input is still rejected; this only explains which member.
+pub(crate) fn explain<T>(syntax: String, typed: Result<T, String>) -> String {
+    match typed {
+        Err(detail) if detail.contains("duplicate") && !syntax.contains(&detail) => {
+            format!("{syntax} ({detail})")
+        }
+        _ => syntax,
+    }
+}
+
 // A bounded streaming syntax pass over the already size-checked source.
 // Only keys in the current object are kept; value trees are not materialized.
 // Escaped spellings are compared after JSON decoding. Serde's recursion

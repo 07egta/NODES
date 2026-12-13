@@ -99,7 +99,11 @@ fn tiny_projected_thin_patch_face_order_and_translation() {
     close(report.minimum_normal_thickness, 0.6);
     close(report.cavities[0].volume, 1.85);
     assert_eq!(report.faces.len(), mesh.triangles.len());
-    assert!(report.faces[10].thin && report.faces[11].thin);
+    // Outer x=0 wall: triangle 10 (y+z<10) covers the 0.6 mm patch, triangle 11
+    // (y+z>10) does not; both inner-cavity triangles on x=0.6 face the patch.
+    assert!(report.faces[10].thin && !report.faces[11].thin);
+    close(report.faces[11].minimum, 10.);
+    assert!(report.faces[22].thin && report.faces[23].thin);
     assert_eq!(report.faces[10].rgba, [220, 55, 55, 255]);
     assert!(!report.faces[0].thin);
     let mut permuted = mesh.clone();

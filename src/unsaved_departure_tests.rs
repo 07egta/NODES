@@ -269,7 +269,14 @@ fn named_save_failure_cannot_execute_any_deferred_destination() {
 
         let output = f.click("保存して進む");
         f.assert_kept(&edited, Some(&f.source));
-        assert!(f.app.confirm_action.is_none());
+        // Main keeps the same departure on the confirmation so the user can
+        // retry (or go back) after a failed save; it must not run yet.
+        assert!(match (&f.app.confirm_action, destination) {
+            (Some(PendingAction::New), Destination::New)
+            | (Some(PendingAction::Exit), Destination::Exit) => true,
+            (Some(PendingAction::Open(path)), Destination::Open) => path == &f.other,
+            _ => false,
+        });
         assert!(f.app.after_save.is_none());
         assert!(!has_command(&output, false));
         assert!(f.app.toast.as_ref().is_some_and(|(_, error, _)| *error));

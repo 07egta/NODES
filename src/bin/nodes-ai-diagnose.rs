@@ -18,6 +18,14 @@ const MAX_FAILURES: usize = 32;
 const MAX_CYCLE_EDGES: usize = 64;
 const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
 const CYCLE_MESSAGE: &str = "この接続は循環します。途中のノードへ戻る線はつなげません。";
+
+/// Graph validation reports a cycle with this fixed sentence, optionally
+/// followed by the detected route (" 循環経路（Nノード）: #a → #b → #a").
+fn is_cycle_message(message: &str) -> bool {
+    message
+        .strip_prefix(CYCLE_MESSAGE)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" 循環経路"))
+}
 const DEGENERATE_THREE_POINTS: &str = "3 点が重複またはほぼ一直線です。";
 
 fn advice(action: &str, evidence: &Value) -> Value {
@@ -278,10 +286,14 @@ fn cycle_witness(graph: &Graph) -> Vec<Value> {
 fn structural_report(message: &str, graph: Option<&Graph>) -> Value {
     // No invented node IDs for arbitrary validation/load errors. Raw project
     // data is only used for a confirmed cycle and never sent to the evaluator.
-    let cycle = message == CYCLE_MESSAGE;
+    let cycle = is_cycle_message(message);
     let edges = if cycle {
         graph
-            .filter(|g| g.topological_order().err().as_deref() == Some(CYCLE_MESSAGE))
+            .filter(|g| {
+                g.topological_order()
+                    .err()
+                    .is_some_and(|error| is_cycle_message(&error))
+            })
             .map_or_else(Vec::new, cycle_witness)
     } else {
         Vec::new()
@@ -341,7 +353,7 @@ fn run(path: &Path) -> Value {
             // The normal decoder rejects cycles before returning a Graph.
             // Recover a witness from the same bytes, only for a v1 cycle
             // error; never treat this deserialized graph as a loaded project.
-            let raw = if message == CYCLE_MESSAGE {
+            let raw = if is_cycle_message(&message) {
                 serde_json::from_slice::<Project>(&bytes)
                     .ok()
                     .filter(|p| p.schema_version == SCHEMA_VERSION)
