@@ -399,6 +399,7 @@ pub struct NodesApp {
     /// Preview items of the last frame, reused while nothing they depend on changed.
     preview_cache: Option<PreviewCache>,
     layers: layers::Layers,
+    temporary_preview_cache: Option<PreviewCache>,
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
     control_panel: ControlPanelWindow,
@@ -630,6 +631,7 @@ impl NodesApp {
             evaluation_serial: 0,
             preview_cache: None,
             layers: layers::Layers::default(),
+            temporary_preview_cache: None,
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
             control_panel: ControlPanelWindow::default(),
@@ -888,6 +890,10 @@ impl NodesApp {
     /// and clears it. None only before any result has been adopted (initial load
     /// or document switch), which keeps the viewport's reset/previous behavior.
     fn previews(&mut self) -> Option<Arc<Vec<PreviewItem>>> {
+        self.previews_for(None)
+    }
+
+    fn previews_for(&mut self, temporary: Option<NodeId>) -> Option<Arc<Vec<PreviewItem>>> {
         let Some(e) = &self.evaluation else {
             return None;
         };
@@ -898,9 +904,10 @@ impl NodesApp {
         } else {
             self.preview_mode
         };
-        let ids: Vec<_> = match preview_mode {
-            1 => self.canvas.selected.iter().copied().collect(),
-            2 => self
+        let ids: Vec<_> = match (temporary, preview_mode) {
+            (Some(id), _) => vec![id],
+            (None, 1) => self.canvas.selected.iter().copied().collect(),
+            (None, 2) => self
                 .project
                 .graph
                 .nodes
@@ -908,7 +915,7 @@ impl NodesApp {
                 .filter(|n| n.preview)
                 .map(|n| n.id)
                 .collect(),
-            _ => {
+            (None, _) => {
                 let outs: Vec<_> = self
                     .project
                     .graph
@@ -931,11 +938,19 @@ impl NodesApp {
                 (
                     id,
                     self.layers.selectable(id)
-                        && (self.canvas.selected.contains(&id) || preview_mode == 0),
+                        && (temporary.is_some()
+                            || self.canvas.selected.contains(&id)
+                            || preview_mode == 0),
                 )
             })
             .collect();
-        if let Some(cache) = &self.preview_cache
+        let cache_slot = if temporary.is_some() {
+            &mut self.temporary_preview_cache
+        } else {
+            self.temporary_preview_cache = None;
+            &mut self.preview_cache
+        };
+        if let Some(cache) = cache_slot.as_ref()
             && cache.serial == self.evaluation_serial
             && cache.key == key
         {
@@ -955,7 +970,7 @@ impl NodesApp {
                 })
                 .collect(),
         );
-        self.preview_cache = Some(PreviewCache {
+        *cache_slot = Some(PreviewCache {
             serial: self.evaluation_serial,
             key,
             items: Arc::clone(&items),
@@ -1134,7 +1149,9 @@ impl NodesApp {
             self.in_flight = None;
             self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
             self.preview_cache = None;
+            self.temporary_preview_cache = None;
             self.diagnostics = None;
+            self.diagnostics_window.reset_debugger();
             self.queue_compute();
             self.preview_mode = 0;
             if let Some(n) = self.project.graph.nodes.first() {
@@ -4157,18 +4174,44 @@ impl NodesApp {
                         status_slot
                     })
                     .inner;
+                // Read-only, current geometry only. Never change Node.preview,
+                // selection or the ordinary preview cache for a held key.
+                let hovered = if self.coordinate_popup_allowed()
+                    && !self.command_palette.open
+                    && !self.stale()
+                {
+                    self.canvas.temporary_preview_target(ctx, &self.project)
+                } else {
+                    None
+                };
+                let temporary = hovered.filter(|id| {
+                    same_calculation(&self.edits.previous.graph, &self.project.graph)
+                        && self
+                            .evaluation
+                            .as_ref()
+                            .and_then(|e| e.outputs.get(id))
+                            .and_then(|result| result.as_ref().ok())
+                            .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
+                });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
-                let items = self.previews();
-                let result_label = preview_result_label(
-                    self.stale(),
-                    self.worker_failed,
-                    self.evaluation.as_ref(),
-                    self.preview_cache
-                        .as_ref()
-                        .map(|cache| cache.key.as_slice())
-                        .unwrap_or(&[]),
-                );
+                let items = self.previews_for(temporary);
+                let result_label = if let Some(id) = temporary {
+                    format!("一時表示 #{id} · P を離して戻る")
+                } else if hovered.is_some() {
+                    "一時表示できる形状がないか、表示上限を超えています。".to_owned()
+                } else {
+                    preview_result_label(
+                        self.stale(),
+                        self.worker_failed,
+                        self.evaluation.as_ref(),
+                        self.preview_cache
+                            .as_ref()
+                            .map(|cache| cache.key.as_slice())
+                            .unwrap_or(&[]),
+                    )
+                    .to_string()
+                };
                 // Place the status in the header row reserved above. Laying it
                 // out here would add a row (or, as a bare right-to-left layout,
                 // centre it in the remaining height) and push the viewport down.
@@ -4181,7 +4224,7 @@ impl NodesApp {
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.
-                let current = interactions_are_current(self.stale());
+                let current = temporary.is_none() && interactions_are_current(self.stale());
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -5444,6 +5487,8 @@ impl NodesApp {
                     // block (or be mistaken for) the recovery document's work.
                     self.in_flight = None;
                     self.diagnostics = None;
+                    self.temporary_preview_cache = None;
+                    self.diagnostics_window.reset_debugger();
                     self.recovery.clear();
                     self.recovery_slot = None;
                     self.last_autosave = Instant::now() - Duration::from_secs(20);
@@ -5756,6 +5801,7 @@ impl eframe::App for NodesApp {
             if self.viewport.gumball.enabled() {
                 self.viewport.gumball.suspend();
             }
+            self.temporary_preview_cache = None;
             self.cad_panels(ctx);
             None
         } else {
@@ -5768,6 +5814,7 @@ impl eframe::App for NodesApp {
                 self.right_panel(ctx);
             } else {
                 self.sidebar_widths.hidden("workspace");
+                self.temporary_preview_cache = None;
                 if self.viewport.gumball.enabled() {
                     self.viewport.gumball.suspend();
                 }
@@ -5840,9 +5887,22 @@ impl eframe::App for NodesApp {
         // Edits earlier in this frame queue their revision below. Neither
         // result window should act on the previous result during that interval.
         let stale = self.stale()
-            || ((self.values_open || self.diagnostics_window.open)
+            || ((self.values_open
+                || self.diagnostics_window.open
+                || self.diagnostics_window.is_recording())
                 && !same_calculation(&self.edits.previous.graph, &self.project.graph));
         self.values_window(ctx, stale);
+        let selection = if self.canvas.selected.len() == 1 {
+            self.canvas.selected.first().copied()
+        } else {
+            None
+        };
+        self.diagnostics_window.observe_selection(
+            selection,
+            self.evaluation.as_ref(),
+            stale,
+            self.evaluation_serial,
+        );
         if let Some(id) = self.diagnostics_window.show(
             ctx,
             self.diagnostics.as_ref(),
