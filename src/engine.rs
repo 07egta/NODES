@@ -1076,16 +1076,18 @@ pub(crate) fn evaluate_node(
             .into_iter();
         &mut legacy
     };
-    let mut result = Tree::default();
+    // Both matchers yield unique paths in ascending order (master keys then
+    // the extension past the last key, or a BTreeSet). Collect the branches
+    // and bulk-build the map once instead of searching it twice per branch.
+    let mut result: Vec<(dt::Path, Vec<Value>)> = Vec::new();
     let mut total_items = 0usize;
     let mut total_weight = 0usize;
     for dt::BranchMatch { path, lists } in matched {
         cancelled(cancel)?;
         total_weight = total_weight.saturating_add(path.len() + 1);
-        if total_weight > MAX_TOTAL_WEIGHT / 2 || result.branches.len() >= MAX_ITEMS {
+        if total_weight > MAX_TOTAL_WEIGHT / 2 || result.len() >= MAX_ITEMS {
             return Err("データツリーの枝数または容量が上限を超えました。".into());
         }
-        result.branches.entry(path.clone()).or_default();
         let values = (|| -> Result<Vec<Value>, String> {
             // Empty lists are data, including non-leading lists such as cut parameters
             // or edit indices. Only a missing FirstItem scalar setting suppresses a
@@ -1263,9 +1265,14 @@ pub(crate) fn evaluate_node(
             Ok(values)
         })()
         .map_err(|e| format!("枝 {}: {e}", dt::path_text(&path)))?;
-        result.branches.insert(path, values);
+        result.push((path, values));
     }
-    checked_tree(result, cancel)
+    checked_tree(
+        Tree {
+            branches: result.into_iter().collect(),
+        },
+        cancel,
+    )
 }
 pub(crate) fn checked_tree(tree: Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     if tree.branches.len() > MAX_ITEMS || tree.branches.keys().any(|p| p.len() > 32) {
