@@ -990,3 +990,54 @@ mod curve_tween_identity {
         }
     }
 }
+
+#[test]
+fn curve_splits_at_its_crossings_with_another_curve() {
+    use nodes::gh_curve_surface::run_item;
+    let line = |points: Vec<[f64; 3]>| {
+        Value::Curve(Arc::new(Curve {
+            points,
+            closed: false,
+            geometry: None,
+        }))
+    };
+    let base = line(vec![[0., 0., 0.], [10., 0., 0.]]);
+    let crossing = line(vec![[5., -5., 0.], [5., 5., 0.]]);
+    let tol = Value::Number(0.001);
+    let pieces = run_item(
+        NodeKind::CurveSplitByCurve,
+        &[&base, &crossing, &tol],
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(pieces.len(), 2);
+    let ends = |v: &Value| match v {
+        Value::Curve(c) => (c.points[0], *c.points.last().unwrap()),
+        other => panic!("expected a curve, got {other:?}"),
+    };
+    let (a0, a1) = ends(&pieces[0]);
+    let (b0, b1) = ends(&pieces[1]);
+    close(a0[0], 0., 1e-9);
+    close(a1[0], 5., 1e-9);
+    close(b0[0], 5., 1e-9);
+    close(b1[0], 10., 1e-9);
+
+    // Clear of the other curve: nothing to split, so the curve comes back whole.
+    let away = line(vec![[5., 2., 0.], [5., 5., 0.]]);
+    let whole = run_item(NodeKind::CurveSplitByCurve, &[&base, &away, &tol], &|| {
+        false
+    })
+    .unwrap();
+    assert_eq!(whole, vec![base.clone()]);
+
+    // Within the tolerance counts as a crossing.
+    let near = line(vec![[5., 0.5, 0.], [5., 5., 0.]]);
+    let near_tol = Value::Number(1.0);
+    let split = run_item(
+        NodeKind::CurveSplitByCurve,
+        &[&base, &near, &near_tol],
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(split.len(), 2);
+}

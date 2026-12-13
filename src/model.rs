@@ -1191,6 +1191,8 @@ pub enum NodeKind {
     RoundToMultiple,
     // GH1 Curve Extremes: plane-normal high/low selections (single-output compatibility mode).
     CurveExtremes,
+    // Split a curve at its intersections with another curve, appended.
+    CurveSplitByCurve,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2176,6 +2178,7 @@ impl NodeKind {
             Self::Truncate,
             Self::RoundToMultiple,
             Self::CurveExtremes,
+            Self::CurveSplitByCurve,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
