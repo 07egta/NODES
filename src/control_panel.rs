@@ -145,6 +145,7 @@ impl ControlPanelWindow {
         egui::Window::new(PANEL_TITLE)
             .id(egui::Id::new("operation_control_panel"))
             .open(&mut open)
+            .constrain_to(ctx.content_rect())
             .default_width(430.)
             .default_height(360.)
             .min_width(300.)

@@ -49,6 +49,9 @@ mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
+#[cfg(test)]
+#[path = "panel_layout_tests.rs"]
+mod panel_layout_tests;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -5529,6 +5532,7 @@ impl NodesApp {
         egui::Window::new("値を見る")
             .id(egui::Id::new("values_window"))
             .open(&mut open)
+            .constrain_to(ctx.content_rect())
             .resizable(true)
             .default_size([420., 460.])
             .show(ctx, |ui| {
