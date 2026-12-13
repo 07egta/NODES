@@ -445,6 +445,13 @@ impl NamedViews {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SceneDiagnostics {
+    pub triangles: usize,
+    pub segments: usize,
+    pub points: usize,
+}
+
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
@@ -1072,6 +1079,15 @@ impl Viewport {
 
     pub fn take_context_action(&mut self) -> Option<(u64, ViewportContextAction)> {
         self.pending_context_action.take()
+    }
+
+    /// O(1) read of retained scene counts; not a GPU/presentation measurement.
+    pub(crate) fn scene_diagnostics(&self) -> Option<SceneDiagnostics> {
+        self.geometry_hash.map(|_| SceneDiagnostics {
+            triangles: self.scene.triangles.len(),
+            segments: self.scene.segments.len(),
+            points: self.scene.points.len(),
+        })
     }
 
     /// Fill the remaining UI area and return the picked geometry's source node.
