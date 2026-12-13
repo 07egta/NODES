@@ -56,6 +56,78 @@ fn parse(raw: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+// Duplicate basenames need the first folder that actually distinguishes
+// each file, even if both immediate parents have the same name.
+fn folder_hint(path: &Path, paths: &[PathBuf]) -> Option<PathBuf> {
+    let parent = path.parent()?;
+    let shared = paths
+        .iter()
+        .filter(|other| other.as_path() != path && other.file_name() == path.file_name())
+        .filter_map(|other| other.parent())
+        .map(|other| {
+            parent
+                .components()
+                .rev()
+                .zip(other.components().rev())
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+        .max()?;
+    let skip = parent.components().count().saturating_sub(shared + 1);
+    Some(parent.components().skip(skip).collect())
+}
+
+fn path_help(response: egui::Response, message: &str) -> egui::Response {
+    // A keyboard-focused button needs the same information as a hovered one,
+    // without making the full path part of the menu's minimum width.
+    if response.has_focus() {
+        egui::Tooltip::for_widget(&response).show(|ui| {
+            ui.add(egui::Label::new(message).wrap());
+        });
+        response
+    } else {
+        response.on_hover_text(message)
+    }
+}
+
+// egui treats Enter/Space on a focused button as a click even when the
+// app shortcut dispatcher is blocked by an IME session. Keep preedit state
+// only while this particular submenu is being drawn on successive frames.
+fn menu_ime_blocked(ui: &egui::Ui) -> bool {
+    let id = ui.make_persistent_id("recent_ime");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let mut composing = ui.data(|d| {
+        d.get_temp::<u64>(id)
+            .is_some_and(|seen| frame.saturating_sub(seen) <= 1)
+    });
+    let blocked = ui.input(|i| {
+        if !i.focused {
+            composing = false;
+            return true;
+        }
+        let mut changed = false;
+        for e in &i.events {
+            if let egui::Event::Ime(ime) = e {
+                changed = true;
+                match ime {
+                    egui::ImeEvent::Preedit(text) => composing = !text.is_empty(),
+                    egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => composing = false,
+                    egui::ImeEvent::Enabled => {}
+                }
+            }
+        }
+        changed || composing
+    });
+    ui.data_mut(|d| {
+        if composing {
+            d.insert_temp(id, frame);
+        } else {
+            d.remove::<u64>(id);
+        }
+    });
+    blocked
+}
+
 impl RecentProjects {
     pub fn load(settings: &SettingsSnapshot, persist: bool) -> Self {
         Self::from_setting(settings.get(KEY).as_deref(), persist)
@@ -127,6 +199,27 @@ impl RecentProjects {
             ui.label("最近開いた作品はありません");
             return None;
         }
+        let ime_blocked = menu_ime_blocked(ui);
+        let activated = |r: egui::Response| {
+            r.clicked() && (!ime_blocked || r.clicked_by(egui::PointerButton::Primary))
+        };
+        // The main canvas uses an unfocused Tab to add a node. Give a
+        // pointer-opened submenu a neutral starting point, never an action.
+        if egui::containers::menu::is_in_menu(ui) {
+            let hint = ui.add(
+                egui::Label::new(RichText::new("Tab で保存場所を確認").small())
+                    .sense(egui::Sense::focusable_noninteractive()),
+            );
+            if !ime_blocked
+                && ui.is_enabled()
+                && ui.memory(|mem| mem.allows_interaction(ui.layer_id()))
+                && !ui.ctx().wants_keyboard_input()
+                && !ui.will_parent_close()
+                && ui.input(|i| !i.pointer.any_pressed() && !i.key_pressed(egui::Key::Escape))
+            {
+                hint.request_focus();
+            }
+        }
         let mut action = None;
         for (index, path) in self.paths.iter().enumerate() {
             let exists = path.is_file();
@@ -134,6 +227,10 @@ impl RecentProjects {
                 .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy();
+            let name = match folder_hint(path, &self.paths) {
+                Some(folder) => format!("{} › {name}", folder.display()).into(),
+                None => name,
+            };
             let full_path = path.display().to_string();
             ui.horizontal(|ui| {
                 let label = if exists {
@@ -154,28 +251,22 @@ impl RecentProjects {
                     })
                     .inner;
                 let unavailable = format!("作品ファイルが見つかりません。\n{full_path}");
-                if open
-                    .on_hover_text(&full_path)
-                    .on_disabled_hover_text(unavailable)
-                    .clicked()
-                {
+                if activated(path_help(open, &full_path).on_disabled_hover_text(unavailable)) {
                     action = Some(Action::Open(path.clone()));
                 }
-                if ui
-                    .add_sized([remove_width, height], egui::Button::new("除去"))
-                    .on_hover_text("履歴一覧からのみ除去します。作品ファイルは削除しません")
-                    .clicked()
-                {
+                let remove = ui.add_sized([remove_width, height], egui::Button::new("除去"));
+                let message =
+                    format!("履歴一覧からのみ除去します。作品ファイルは削除しません\n{full_path}");
+                if activated(path_help(remove, &message)) {
                     action = Some(Action::Remove(path.clone()));
                 }
             });
         }
         ui.separator();
-        if ui
-            .button("履歴をすべて消去")
-            .on_hover_text("履歴のみ消去します。作品ファイルは削除しません")
-            .clicked()
-        {
+        if activated(
+            ui.button("履歴をすべて消去")
+                .on_hover_text("履歴のみ消去します。作品ファイルは削除しません"),
+        ) {
             action = Some(Action::Clear);
         }
         action
@@ -513,5 +604,192 @@ mod tests {
         history.record(&alias).unwrap();
         assert_eq!(history.paths.len(), 1);
         assert_eq!(std::fs::read(&history.paths[0]).unwrap(), b"actual");
+    }
+
+    #[test]
+    fn recent_menu_disambiguates_long_japanese_basenames_before_enter() {
+        use egui::{Event, Key, Modifiers, Pos2, Rect, Shape, ViewportId};
+        let scratch = Scratch::new();
+        let name = format!("{}作品.morph", "曲面の接続・確認用の試作".repeat(4));
+        let mut history = RecentProjects::from_setting(None, false);
+        for i in 0..LIMIT - 2 {
+            history
+                .record(&scratch.0.join(format!("旧版{i}")).join(&name))
+                .unwrap();
+        }
+        for folder in ["学校用", "自宅用"] {
+            std::fs::create_dir_all(scratch.0.join(folder).join("提出先")).unwrap();
+            let p = scratch.file(&format!("{folder}/提出先/{name}"));
+            history.record(&p).unwrap();
+        }
+
+        fn pos(o: &egui::FullOutput, text: &str) -> Pos2 {
+            o.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {text}"))
+        }
+        let pointer = |pos, pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        let press = |key| {
+            [true, false]
+                .map(|pressed| Event::Key {
+                    key,
+                    pressed,
+                    physical_key: None,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        let original = history.paths.clone();
+        // First and second entries are available, the remaining ten are missing.
+        // Missing entries must contribute only their Remove button to Tab order.
+        for (dpi, tabs, row) in [
+            (1.5, 3, 1),
+            (2., 3, 1),
+            (1.5, 5, 2),
+            (2., 14, 11),
+            (2., 1, 0),
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+            let mut t = 0.;
+            let mut frame = |events| {
+                t += 0.08;
+                let mut input = egui::RawInput {
+                    focused: true,
+                    time: Some(t),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 540.))),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                let mut action = None;
+                let o = ctx.run(input, |ctx| {
+                    egui::TopBottomPanel::top("topbar")
+                        .exact_height(44.)
+                        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)))
+                        .show(ctx, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(100.);
+                                ui.menu_button("ファイル", |ui| {
+                                    let _ = ui.button("新規作品");
+                                    let _ = ui.button("開く");
+                                    ui.menu_button("最近開いた作品", |ui| {
+                                        action = history.menu(ui);
+                                        if action.is_some() {
+                                            ui.close();
+                                        }
+                                    });
+                                    let _ = ui.button("複数出力のコピーを作成…（試験）");
+                                });
+                            });
+                        });
+                });
+                (o, action)
+            };
+            frame(vec![]);
+            let file = pos(&frame(vec![]).0, "ファイル");
+            frame(pointer(file, true));
+            frame(pointer(file, false));
+            frame(vec![]);
+            let recent = pos(&frame(vec![]).0, "最近開いた作品");
+            frame(vec![Event::PointerMoved(recent)]);
+            frame(vec![]);
+            let initial = frame(vec![]).0;
+            // Check actually laid out glyphs, not the untruncated source text.
+            for label in ["学校用", "自宅用", "履歴をすべて消去"] {
+                assert!(
+                    initial.shapes.iter().any(|s| {
+                        let Shape::Text(t) = &s.shape else {
+                            return false;
+                        };
+                        let shown: String = t
+                            .galley
+                            .rows
+                            .iter()
+                            .flat_map(|r| r.glyphs.iter().map(|g| g.chr))
+                            .collect();
+                        shown.contains(label)
+                            && s.clip_rect
+                                .contains_rect(Rect::from_min_size(t.pos, t.galley.size()))
+                    }),
+                    "missing visible {label} at {dpi}x"
+                );
+            }
+            assert!(
+                ctx.wants_keyboard_input(),
+                "unfocused Tab would open the node palette"
+            );
+            assert!(
+                frame(press(Key::Enter)).1.is_none(),
+                "neutral header must not open a file"
+            );
+            for _ in 0..tabs {
+                assert!(ctx.wants_keyboard_input());
+                assert!(frame(press(Key::Tab)).1.is_none());
+            }
+            let target = &original[row];
+            let path = target.display().to_string();
+            frame(vec![]);
+            let focused = frame(vec![]).0;
+            assert!(
+                focused.shapes.iter().any(|s| {
+                    let Shape::Text(t) = &s.shape else {
+                        return false;
+                    };
+                    t.galley.text().ends_with(&path)
+                        && !t.galley.elided
+                        && s.clip_rect
+                            .contains_rect(Rect::from_min_size(t.pos, t.galley.size()))
+                }),
+                "no full path at {dpi}x, Tab {tabs}"
+            );
+
+            // Input methods can finish a conversion in the same event batch
+            // as Enter or Space. Neither the file nor the history may change.
+            for (ime, key) in [
+                (Some(egui::ImeEvent::Preedit("試".into())), Key::Enter),
+                (None, Key::Space),
+                (Some(egui::ImeEvent::Commit("試".into())), Key::Enter),
+            ] {
+                let mut events: Vec<_> = ime.into_iter().map(Event::Ime).collect();
+                events.extend(press(key));
+                assert!(frame(events).1.is_none(), "IME activated recent row {row}");
+                assert!(egui::Popup::is_any_open(&ctx));
+            }
+            if tabs == 1 {
+                assert!(frame(press(Key::Escape)).1.is_none());
+                assert!(!egui::Popup::is_any_open(&ctx));
+            } else {
+                let action = frame(press(Key::Enter)).1;
+                if tabs == 3 {
+                    assert!(matches!(action, Some(Action::Open(p)) if &p == target));
+                } else {
+                    // Disabled items must never open a missing project.
+                    assert!(matches!(action, Some(Action::Remove(p)) if &p == target));
+                }
+            }
+            assert_eq!(history.paths, original);
+        }
     }
 }
