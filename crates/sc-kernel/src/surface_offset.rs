@@ -288,7 +288,7 @@ fn refine_parameter(s: &mt::Surface, p: Vec3, hint: (f64, f64)) -> Option<(f64, 
 /// Recognise spline_conv::tensor_face, not a rectangular-looking trim. Truck's
 /// is_clamped counts near-equal knots; require exact endpoint multiplicities.
 /// A different representation or winding simply keeps the previous checks.
-fn full_tensor_face(face: &mt::Face, surface: &mt::Surface) -> bool {
+pub(crate) fn full_tensor_face(face: &mt::Face, surface: &mt::Surface) -> bool {
     let [wire] = face.absolute_boundaries().as_slice() else { return false };
     let mt::Surface::NurbsSurface(n) = surface else { return false };
     if wire.len() != 4 || !wire.is_closed() || !wire.is_simple() || n.u_period().is_some() || n.v_period().is_some() {

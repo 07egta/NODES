@@ -743,6 +743,31 @@ fn inside(poly: &[(f64, f64)], q: (f64, f64)) -> bool {
     c
 }
 
+/// Only for the one closed cut of a certified whole tensor chart. A hinted
+/// nearest point can be exact in 3D but on a polynomial extension outside UV.
+/// Never use such a polygon as a host, or admit a cut by domain alone.
+fn tensor_host_contains(face: &mt::Face, s: &mt::Surface, uv: &[(f64, f64)], query: (f64, f64)) -> Result<bool> {
+    let unresolved = || KernelError::Failed("a closed split line has an unresolved tensor boundary".into());
+    let (Some((u0, u1)), Some((v0, v1))) = s.try_range_tuple() else { return Err(unresolved()) };
+    if !uv.iter().all(|&(u, v)| u0 < u && u < u1 && v0 < v && v < v1) {
+        return Ok(false);
+    }
+    let in_range = |&(u, v): &(f64, f64)| (u0..=u1).contains(&u) && (v0..=v1).contains(&v);
+    let [wire] = face.absolute_boundaries().as_slice() else { return Err(unresolved()) };
+    let old = loop_uv(s, wire);
+    if old.len() == 4 * 8 && old.iter().all(in_range) {
+        return Ok(inside(&old, query));
+    }
+    let info = crate::face_params::FaceLoops::of(face, 1e-6, "splitting")?;
+    let [boundary] = info.loops.as_slice() else { return Err(unresolved()) };
+    let poly: Vec<_> = boundary.polygon().into_iter().map(|[u, v]| (u, v)).collect();
+    let area = signed_loop_area2(&poly);
+    if !area.is_finite() || area <= 0.0 || !poly.iter().all(in_range) {
+        return Err(unresolved());
+    }
+    Ok(inside(&poly, query))
+}
+
 /// Split one face (index `fi` in `faces`) by one field; `faces` is updated (the face replaced
 /// by its pieces, boundary edges cut in every face).
 /// Returns how many lines split it and how many faces now stand in its place (at `fi`). The
@@ -756,6 +781,7 @@ fn split_one(faces: &mut Vec<mt::Face>, fi: usize, g: &Field, size: f64, new_edg
     let tol = size * 1e-7 + 1e-9;
     let hits = boundary_hits(&face, g);
     let ends = chain_ends(&chains, &hits, trace_tol(&face, size));
+    let single_interior = chains.len() == 1 && hits.is_empty();
     // Pieces of the original face as they are split. An imported planar face
     // may store its holes before its outer loop. The slit/containment code
     // below requires the outer loop first; reuse the kernel's loop classifier.
@@ -790,12 +816,15 @@ fn split_one(faces: &mut Vec<mt::Face>, fi: usize, g: &Field, size: f64, new_edg
                 return Err(KernelError::Failed("a closed split line has unresolved orientation".into()));
             }
             let s = face.surface();
-            let Some(pi) = pieces.iter().position(|f| {
-                let ws = f.absolute_boundaries();
-                ws.first().is_some_and(|o| inside(&loop_uv(&s, o), uv0)) && !ws.iter().skip(1).any(|h| inside(&loop_uv(&s, h), uv0))
-            }) else {
-                continue;
+            let host_index = if single_interior && crate::surface_offset::full_tensor_face(&face, &s) {
+                tensor_host_contains(&face, &s, &uv, uv0)?.then_some(0)
+            } else {
+                pieces.iter().position(|f| {
+                    let ws = f.absolute_boundaries();
+                    ws.first().is_some_and(|o| inside(&loop_uv(&s, o), uv0)) && !ws.iter().skip(1).any(|h| inside(&loop_uv(&s, h), uv0))
+                })
             };
+            let Some(pi) = host_index else { continue };
             let Some(host) = pieces.get(pi).cloned() else { continue };
             // The new loop counter-clockwise in parameters (an outer loop); its reverse a hole.
             let ccw: mt::Wire = if area > 0.0 { vec![e.clone()].into() } else { vec![e.inverse()].into() };
