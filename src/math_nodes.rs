@@ -2027,8 +2027,8 @@ pub fn run_item(
         Clamp => {
             // Treat the two endpoints as numeric extremes, independent of wire order.
             let (first, second) = (y()?, num(a, 2)?);
-            let lo = first.min(second);
-            let hi = first.max(second);
+            let lo = crate::engine::ieee_min(first, second);
+            let hi = crate::engine::ieee_max(first, second);
             x()?.clamp(lo, hi)
         }
         GhRange => {

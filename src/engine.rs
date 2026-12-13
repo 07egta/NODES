@@ -1372,8 +1372,8 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let y = num(a, 1)?;
             let v = match kind {
                 Subtract => x - y,
-                Min => x.min(y),
-                Max => x.max(y),
+                Min => ieee_min(x, y),
+                Max => ieee_max(x, y),
                 Modulo => {
                     if y == 0. {
                         return Err(
@@ -1809,6 +1809,23 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
 
 pub(crate) fn finite_point(p: [f64; 3]) -> bool {
     p.into_iter().all(|v| v.is_finite() && v.abs() <= 1e9)
+}
+/// IEEE 754-2019 minimum for finite operands: on an exact tie `-0.0` is below
+/// `+0.0`. `f64::min` may return either zero for equal zeros, so the min/max
+/// and Bounds nodes use these helpers for a deterministic signed-zero result.
+pub(crate) fn ieee_min(x: f64, y: f64) -> f64 {
+    if x < y || (x == y && x.is_sign_negative()) {
+        x
+    } else {
+        y
+    }
+}
+pub(crate) fn ieee_max(x: f64, y: f64) -> f64 {
+    if x > y || (x == y && x.is_sign_positive()) {
+        x
+    } else {
+        y
+    }
 }
 pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]

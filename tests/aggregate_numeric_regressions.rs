@@ -254,14 +254,12 @@ mod scalar_extrema_compatibility {
         assert_eq!(numbers(&graph_pair(Max, 7.0, 7.0).unwrap()), vec![7.0]);
         assert_eq!(numbers(&graph_default(Min).unwrap()), vec![0.0]);
         assert_eq!(numbers(&graph_default(Max).unwrap()), vec![10.0]);
-        assert_eq!(
-            numbers(&graph_pair(Min, f64::MAX, -f64::MAX).unwrap()),
-            vec![-f64::MAX]
-        );
-        assert_eq!(
-            numbers(&graph_pair(Max, f64::MAX, -f64::MAX).unwrap()),
-            vec![f64::MAX]
-        );
+        // Number and the Min/Max ports are bounded to |value| <= 1e6, so this is
+        // the largest opposite pair an ordinary graph can deliver to the node.
+        // `bounds()` below still exercises the full f64 range through its
+        // list-level API.
+        assert_eq!(numbers(&graph_pair(Min, 1e6, -1e6).unwrap()), vec![-1e6]);
+        assert_eq!(numbers(&graph_pair(Max, 1e6, -1e6).unwrap()), vec![1e6]);
 
         // IEEE min/max distinguish the extrema of signed zero consistently.
         assert_eq!(

@@ -850,8 +850,14 @@ pub fn run_list(
             if v.is_empty() {
                 return Ok(Vec::new());
             }
-            let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
-            let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let lo = v
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, crate::engine::ieee_min);
+            let hi = v
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, crate::engine::ieee_max);
             many(vec![lo, hi])
         }
         K::MathTruncate => {
