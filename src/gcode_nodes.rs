@@ -1594,16 +1594,27 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_spec_with_japanese_label_and_category() {
+        // Print preparation nodes (#1156) share the G-code category but are
+        // searched by their own fabrication keywords.
+        let print_preparation = [
+            K::GcodeHeightColorPlan,
+            K::PrintAxisCompensation,
+            K::PrintCalibrationCoupon,
+            K::PrintSnapFit,
+            K::PrintScrewHole,
+        ];
         for &kind in KINDS {
             let s = spec(kind);
             assert_eq!(s.category, "Gコード", "{kind:?}");
             assert!(!s.label.is_empty() && !s.description.is_empty());
             assert!(
-                s.keywords.contains("gcode") || s.keywords.contains("slice"),
+                print_preparation.contains(&kind)
+                    || s.keywords.contains("gcode")
+                    || s.keywords.contains("slice"),
                 "{kind:?}"
             );
         }
-        assert_eq!(KINDS.len(), 24);
+        assert_eq!(KINDS.len(), 29);
     }
 
     #[test]

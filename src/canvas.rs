@@ -93,6 +93,9 @@ pub struct GraphCanvas {
     /// Hide the faint dot grid.
     pub hide_grid: bool,
     dragging: Option<NodeId>,
+    /// The card whose drag ended on this frame's release event, kept only
+    /// until the smart wire-splice check at the end of the same frame.
+    released_drag: Option<NodeId>,
     /// Last consumed screen position of the captured primary node drag.
     drag_pointer: Option<Pos2>,
     /// Middle-button navigation has its own pointer capture.
@@ -1159,6 +1162,7 @@ impl GraphCanvas {
             if self.snap_at_release(ui) {
                 self.snap_selected(p);
             }
+            self.released_drag = self.dragging;
             self.clear_node_drag();
         }
     }
@@ -1700,6 +1704,7 @@ impl GraphCanvas {
             }
         }
         let pointer = ui.input(|i| i.pointer.hover_pos());
+        self.released_drag = None;
         let node_gesture_active = self.dragging.is_some() || self.box_start.is_some();
         let middle_pan_active = self.middle_pan_pointer.is_some();
         // Cancel before processing any release in the same frame.
@@ -3177,6 +3182,7 @@ impl GraphCanvas {
         if cancel_wire || !focused {
             // Do not splice on a release following Escape or focus loss.
             self.dragging = None;
+            self.released_drag = None;
         }
         let smart_gesture =
             !pan_active && !over_map && !cancel_wire && self.connecting.is_none() && focused;
@@ -3214,7 +3220,10 @@ impl GraphCanvas {
             && !group_dragged
             && (released_inside || (primary_down && pointer.is_some_and(|pos| rect.contains(pos))))
             && self.selected.len() == 1
-            && let Some(id) = self.dragging.filter(|id| self.selected.contains(id))
+            && let Some(id) = self
+                .dragging
+                .or(self.released_drag.take())
+                .filter(|id| self.selected.contains(id))
             && let Some(hit) = smart_edit::nearest_insertion(p, &self.node_indices, rect, id)
         {
             let plan = smart_edit::insertion_plan(&p.graph, &self.node_indices, id, hit);

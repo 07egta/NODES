@@ -290,10 +290,10 @@ pub fn error_badge(
         let galley =
             painter.layout_no_wrap(format!("×{root_count}"), FontId::proportional(11.), color);
         let size = galley.size() + egui::vec2(8., 4.);
-        let count = Rect::from_min_size(
-            egui::pos2(center.x - r - size.x - 2., center.y - size.y * 0.5),
-            size,
-        );
+        // Keep the count above the header even when the theme font is taller
+        // than the badge itself.
+        let top = (center.y - size.y * 0.5).min(card.top() - size.y);
+        let count = Rect::from_min_size(egui::pos2(center.x - r - size.x - 2., top), size);
         painter.rect_filled(count, 5, bg);
         painter.galley(count.center() - galley.size() * 0.5, galley, color);
         hit = hit.union(count);

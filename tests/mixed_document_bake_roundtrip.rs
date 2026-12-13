@@ -176,10 +176,14 @@ fn unsupported_native_cad_scene_is_rejected_without_rewriting_existing_work() {
     });
     let foreign_bytes = serde_json::to_vec_pretty(&unsupported).unwrap();
     fs::write(&path, &foreign_bytes).unwrap();
-    // Unknown document fields are not silently discarded as an apparent success.
+    // A foreign CAD scene is not silently discarded as an apparent success.
+    // Since #1134 `cad_scene` is a known field, so the foreign shape is
+    // refused by the CAD scene schema.
     let error = persistence::load(&path).unwrap_err();
     assert!(
-        error.contains("cad_scene") || error.contains("unknown field"),
+        error.contains("cad_scene")
+            || error.contains("unknown field")
+            || error.contains("invalid type"),
         "{error}"
     );
     assert_eq!(fs::read(&path).unwrap(), foreign_bytes);
