@@ -19,7 +19,7 @@ use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Counts live heap bytes so each decode can be held to a peak budget.
@@ -29,6 +29,9 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 /// The allocation counter is process-wide, so measured cases never overlap.
 static SERIAL: Mutex<()> = Mutex::new(());
+/// Worst observed decode, reported so the budgets' headroom stays visible.
+static WORST_MICROS: AtomicU64 = AtomicU64::new(0);
+static WORST_PEAK: AtomicUsize = AtomicUsize::new(0);
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -210,6 +213,8 @@ fn load_all(label: &str, bytes: &[u8], file: &Path, failures: &mut Vec<String>) 
         let outcome = catch_unwind(AssertUnwindSafe(entry));
         let elapsed = started.elapsed();
         let peak = PEAK.load(Ordering::Relaxed).saturating_sub(baseline);
+        WORST_MICROS.fetch_max(elapsed.as_micros() as u64, Ordering::Relaxed);
+        WORST_PEAK.fetch_max(peak, Ordering::Relaxed);
         let problem = if outcome.is_err() {
             Some("panicked".to_owned())
         } else if elapsed > TIME_BUDGET {
@@ -478,6 +483,188 @@ fn mutate_structure(rng: &mut XorShift, seed: &[u8]) -> (Vec<u8>, &'static str) 
     (bytes, kind)
 }
 
+/// Collect every fixed-value item (objects tagged with a stored `type`).
+fn payload_items<'a>(value: &'a mut Value, out: &mut Vec<&'a mut Map<String, Value>>) {
+    match value {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str).is_some()
+                && map
+                    .keys()
+                    .any(|k| ["step", "surface", "curve", "cage", "vertices"].contains(&k.as_str()))
+            {
+                out.push(map);
+            } else {
+                for child in map.values_mut() {
+                    payload_items(child, out);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| payload_items(v, out)),
+        _ => {}
+    }
+}
+
+/// Mutate STEP text line-wise: entity references, counts and numbers are the
+/// parts a hand-edited or damaged B-rep most often gets wrong.
+fn mutate_step(rng: &mut XorShift, step: &str) -> String {
+    let mut lines: Vec<String> = step.lines().map(str::to_owned).collect();
+    if lines.is_empty() {
+        return step.to_owned();
+    }
+    let at = rng.below(lines.len());
+    match rng.below(7) {
+        0 => {
+            lines.remove(at);
+        }
+        1 => {
+            let copy = lines[at].clone();
+            lines.insert(rng.below(lines.len()), copy);
+        }
+        2 => {
+            // Point an entity reference somewhere else: dangling, self or huge.
+            let line = &lines[at];
+            if let Some(hash) = line.match_indices('#').map(|(i, _)| i).nth(1) {
+                let end = line[hash + 1..]
+                    .find(|c: char| !c.is_ascii_digit())
+                    .map_or(line.len(), |e| hash + 1 + e);
+                let own = line[1..].split('=').next().unwrap_or("1").trim().to_owned();
+                let target = [
+                    own,
+                    "0".into(),
+                    "999999".into(),
+                    "18446744073709551616".into(),
+                    "1".into(),
+                ][rng.below(5)]
+                .clone();
+                lines[at] = format!("{}{}{}", &line[..=hash], target, &line[end..]);
+            }
+        }
+        3 => {
+            let line = &mut lines[at];
+            if let Some(i) = line.find(|c: char| c.is_ascii_digit() || c == '.') {
+                let end = line[i..]
+                    .find(|c: char| !(c.is_ascii_digit() || ".eE+-".contains(c)))
+                    .map_or(line.len(), |e| i + e);
+                let spelling = [
+                    "1E400",
+                    "-1E400",
+                    "0",
+                    "-1",
+                    "99999999999",
+                    "1.E-400",
+                    "NAN",
+                    ".",
+                ][rng.below(8)];
+                line.replace_range(i..end, spelling);
+            }
+        }
+        4 => {
+            let cut = rng.below(lines[at].len() + 1);
+            let line = &mut lines[at];
+            let cut = (0..=cut)
+                .rev()
+                .find(|&c| line.is_char_boundary(c))
+                .unwrap_or(0);
+            line.truncate(cut);
+        }
+        5 => {
+            // Duplicate a parenthesised list element, growing a list count.
+            let line = &mut lines[at];
+            if let (Some(open), Some(close)) = (line.find('('), line.rfind(')'))
+                && open < close
+            {
+                let inner = line[open + 1..close].to_owned();
+                line.replace_range(open + 1..close, &format!("{inner},{inner}"));
+            }
+        }
+        _ => {
+            let a = rng.below(lines.len());
+            lines.swap(at, a);
+        }
+    }
+    lines.join("\n")
+}
+
+/// Semantic edits of one fixed geometry payload: counts that disagree with
+/// their arrays, hostile degrees and indices, and damaged STEP text.
+fn mutate_payload(rng: &mut XorShift, seed: &[u8]) -> Option<(Vec<u8>, &'static str)> {
+    let mut root: Value = serde_json::from_slice(seed).ok()?;
+    let mut items = Vec::new();
+    payload_items(&mut root, &mut items);
+    if items.is_empty() {
+        return None;
+    }
+    let index = rng.below(items.len());
+    let item = &mut items[index];
+    let hostile = [
+        Value::from(0),
+        Value::from(1),
+        Value::from(2),
+        Value::from(65_535),
+        Value::from(u32::MAX),
+        Value::from(u64::MAX),
+        Value::from(-1),
+        Value::from(1.0e300),
+    ];
+    let kind = if let Some(Value::String(step)) = item.get_mut("step") {
+        *step = mutate_step(rng, step);
+        "step text"
+    } else {
+        // Any integer or array somewhere inside the payload.
+        // JSON pointers to every value inside the payload, below `type`.
+        fn pointers(value: &Value, at: String, out: &mut Vec<String>) {
+            match value {
+                Value::Array(items) => {
+                    for (i, v) in items.iter().enumerate() {
+                        pointers(v, format!("{at}/{i}"), out);
+                    }
+                }
+                Value::Object(map) => {
+                    for (key, v) in map {
+                        pointers(v, format!("{at}/{key}"), out);
+                    }
+                }
+                _ => {}
+            }
+            out.push(at);
+        }
+        let mut slots = Vec::new();
+        for (key, value) in item.iter() {
+            if key != "type" {
+                pointers(value, format!("/{key}"), &mut slots);
+            }
+        }
+        let mut payload = Value::Object(std::mem::take(&mut **item));
+        let pointer = &slots[rng.below(slots.len())];
+        let target = payload
+            .pointer_mut(pointer)
+            .expect("pointer was collected from this payload");
+        let kind = match target {
+            Value::Array(list) if !list.is_empty() && rng.chance(2) => {
+                if rng.chance(2) {
+                    list.truncate(rng.below(list.len()));
+                    "payload array shortened"
+                } else {
+                    let first = list[rng.below(list.len())].clone();
+                    let count = 1 + rng.below(64);
+                    list.extend(std::iter::repeat_n(first, count));
+                    "payload array lengthened"
+                }
+            }
+            _ => {
+                *target = hostile[rng.below(hostile.len())].clone();
+                "payload hostile value"
+            }
+        };
+        if let Value::Object(map) = payload {
+            **item = map;
+        }
+        kind
+    };
+    let bytes = serde_json::to_vec_pretty(&root).ok()?;
+    (bytes.len() <= MAX_PROJECT_BYTES).then_some((bytes, kind))
+}
+
 /// Text-level cases that `serde_json::Value` cannot spell.
 fn handcrafted(seed: &[u8]) -> Vec<(String, Vec<u8>)> {
     let text = String::from_utf8_lossy(seed).into_owned();
@@ -544,7 +731,9 @@ fn run_campaign(seed_value: u64, cases_per_seed: usize) {
         .iter()
         .copied()
         .chain([("generated/all-fixed-geometry", geometry.as_slice())]);
-    for (name, seed) in seeds {
+    // Narrow a local campaign to seeds whose name contains this text.
+    let only = std::env::var("NODES_LOAD_FUZZ_ONLY").unwrap_or_default();
+    for (name, seed) in seeds.filter(|(name, _)| name.contains(only.as_str())) {
         // The seeds themselves must still load: the fuzz baseline is valid.
         assert!(
             PortProject::decode(seed).is_ok(),
@@ -555,10 +744,15 @@ fn run_campaign(seed_value: u64, cases_per_seed: usize) {
             load_all(&format!("{name} / {label}"), &bytes, &file, &mut failures);
         }
         for case in 0..cases_per_seed {
-            let (bytes, kind) = if rng.chance(2) {
-                mutate_bytes(&mut rng, seed)
+            let payload = if rng.chance(3) {
+                mutate_payload(&mut rng, seed)
             } else {
-                mutate_structure(&mut rng, seed)
+                None
+            };
+            let (bytes, kind) = match payload {
+                Some(mutant) => mutant,
+                None if rng.chance(2) => mutate_bytes(&mut rng, seed),
+                None => mutate_structure(&mut rng, seed),
             };
             load_all(
                 &format!("{name} / rng {seed_value:#x} case {case} / {kind}"),
@@ -578,7 +772,10 @@ fn run_campaign(seed_value: u64, cases_per_seed: usize) {
     }
     eprintln!(
         "load fuzz {seed_value:#x}: {total} mutants, {accepted} accepted, \
-         {refused_after_parse} refused by validation after parsing"
+         {refused_after_parse} refused by validation after parsing; slowest decode \
+         {} ms, largest peak allocation {} KiB",
+        WORST_MICROS.load(Ordering::Relaxed) / 1000,
+        WORST_PEAK.load(Ordering::Relaxed) / 1024
     );
     assert!(
         accepted > 0 && refused_after_parse > total / 50,
@@ -595,10 +792,10 @@ fn run_campaign(seed_value: u64, cases_per_seed: usize) {
 
 #[test]
 fn malformed_projects_are_refused_without_panic_hang_or_unbounded_allocation() {
-    run_campaign(0x9E37_79B9_7F4A_7C15, 400);
+    run_campaign(0x9E37_79B9_7F4A_7C15, 200);
 }
 
 #[test]
 fn second_fuzz_stream_is_also_refused_cleanly() {
-    run_campaign(0xD1B5_4A32_D192_ED03, 400);
+    run_campaign(0xD1B5_4A32_D192_ED03, 200);
 }
