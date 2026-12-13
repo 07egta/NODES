@@ -1190,6 +1190,16 @@ pub enum NodeKind {
     IsNull,
     ReplaceNull,
     ReplacePaths,
+    // Intersect component adapters (single-output companions, #405), appended.
+    ExactCurveCurveParamA,
+    ExactCurveCurveParamB,
+    ExactCurveCurveEventKind,
+    MeshRayFirst,
+    MeshRayHit,
+    BrepPlaneSectionApprox,
+    CurvePlaneFramePoints,
+    CurvePlaneFrameParams,
+    CurvePlaneFrameUv,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2172,6 +2182,15 @@ impl NodeKind {
             Self::IsNull,
             Self::ReplaceNull,
             Self::ReplacePaths,
+            Self::ExactCurveCurveParamA,
+            Self::ExactCurveCurveParamB,
+            Self::ExactCurveCurveEventKind,
+            Self::MeshRayFirst,
+            Self::MeshRayHit,
+            Self::BrepPlaneSectionApprox,
+            Self::CurvePlaneFramePoints,
+            Self::CurvePlaneFrameParams,
+            Self::CurvePlaneFrameUv,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
