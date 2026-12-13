@@ -120,6 +120,7 @@ impl LibraryPurpose {
             | SurfaceClosestPoint
             | SurfaceGaussianCurvature
             | SurfaceMeanCurvature
+            | SurfaceGeodesic
             | SurfacePrincipalCurvatures
             | BrepVolume
             | BrepArea

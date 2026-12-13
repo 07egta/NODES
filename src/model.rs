@@ -1027,6 +1027,7 @@ pub enum NodeKind {
     // Differential surface measurements, appended.
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
+    SurfaceGeodesic,
     SurfaceUvCondition,
     // Minimum wall thickness colour check (per-face classes), appended.
     MeshMinThickness,
@@ -1477,6 +1478,7 @@ impl NodeKind {
             Self::SurfacePrincipalCurvatures,
             Self::SurfacePrincipalLines,
             Self::SurfaceNormalCurvature,
+            Self::SurfaceGeodesic,
             Self::SurfaceUvCondition,
             Self::SurfaceInsertKnot,
             Self::MeshMinThickness,
