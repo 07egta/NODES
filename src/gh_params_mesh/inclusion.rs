@@ -91,11 +91,11 @@ fn crossing(o: P, q: P, [a, b, c]: [P; 3], at_o: Ordering) -> Result<Hit, String
     })
 }
 
-/// A face with the side of its plane the query point is on and its
-/// coordinate bounds.
+/// A face with its coordinate bounds and, once a ray reaches its box, the side
+/// of its plane the query point is on.
 struct Face {
     corners: [P; 3],
-    at_o: Ordering,
+    at_o: Option<Ordering>,
     lo: P,
     hi: P,
 }
@@ -139,16 +139,23 @@ pub(super) fn inside(mesh: &Mesh, o: P, stop: &dyn Fn() -> bool) -> Result<bool,
         }
         let face = corners(mesh, *t)?;
         let [a, b, c] = face;
-        let at_o = side(a, b, c, o)?;
-        if on_triangle(o, face, at_o)? {
-            return Ok(true);
-        }
         let bound = |f: fn(f64, f64) -> f64| [0, 1, 2].map(|i| f(f(a[i], b[i]), c[i]));
+        let (lo, hi) = (bound(f64::min), bound(f64::max));
+        // Only a face whose closed box holds `o` can hold `o`; the plane side
+        // of every other face is left until a ray reaches its box.
+        let mut at_o = None;
+        if (0..3).all(|i| lo[i] <= o[i] && o[i] <= hi[i]) {
+            let side_o = side(a, b, c, o)?;
+            if on_triangle(o, face, side_o)? {
+                return Ok(true);
+            }
+            at_o = Some(side_o);
+        }
         faces.push(Face {
             corners: face,
             at_o,
-            lo: bound(f64::min),
-            hi: bound(f64::max),
+            lo,
+            hi,
         });
     }
     // A step comparable to the point's own size, so `q` differs from `o`.
@@ -162,14 +169,21 @@ pub(super) fn inside(mesh: &Mesh, o: P, stop: &dyn Fn() -> bool) -> Result<bool,
         }
         let mut odd = false;
         let mut clean = true;
-        for (index, face) in faces.iter().enumerate() {
+        for (index, face) in faces.iter_mut().enumerate() {
             if index.is_multiple_of(4096) {
                 cancelled(stop)?;
             }
             if face.behind(o, q) {
                 continue;
             }
-            match crossing(o, q, face.corners, face.at_o)? {
+            let at_o = match face.at_o {
+                Some(at_o) => at_o,
+                None => {
+                    let [a, b, c] = face.corners;
+                    *face.at_o.insert(side(a, b, c, o)?)
+                }
+            };
+            match crossing(o, q, face.corners, at_o)? {
                 Hit::Miss => {}
                 Hit::Cross => odd = !odd,
                 Hit::Touch => {
