@@ -161,9 +161,7 @@ pub(super) fn show(
                 let node = child
                     .add_sized(
                         [row_width, height],
-                        egui::Button::new(ui_polish::one_line(spec.label, 10))
-                            .truncate()
-                            .frame(false),
+                        egui::Button::new(spec.label).truncate().frame(false),
                     )
                     .on_hover_ui(|ui| {
                         ui.label(format!(
@@ -199,6 +197,106 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_result_names_keep_their_distinct_suffixes_and_keyboard_labels() {
+        let kinds = [
+            NodeKind::ImplicitSmoothDifference,
+            NodeKind::ImplicitSmoothIntersection,
+        ];
+        let expected = kinds.map(|kind| kind.spec().label);
+        for width in [140., 205., 290.] {
+            for scale in [1.25, 1.5, 2.] {
+                let ctx = egui::Context::default();
+                theme::configure(&ctx, theme::Mode::Melt);
+                let frame = |events| {
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800., 540.),
+                        )),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    };
+                    raw.viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(scale);
+                    let mut added = None;
+                    let output = ctx.run(raw, |ctx| {
+                        egui::SidePanel::left("library")
+                            .exact_width(width)
+                            .frame(
+                                egui::Frame::new()
+                                    .fill(theme::panel_bg())
+                                    .inner_margin(egui::Margin::symmetric(9, 10)),
+                            )
+                            .show(ctx, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .animated(false)
+                                    .auto_shrink([false, false])
+                                    .show_viewport(ui, |ui, viewport| {
+                                        added = show(ui, viewport, &kinds, false, |_| false).add;
+                                    });
+                            });
+                    });
+                    (output, added)
+                };
+                frame(Vec::new());
+                let (output, _) = frame(Vec::new());
+                let rendered: Vec<String> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| {
+                        let egui::Shape::Text(text) = &shape.shape else {
+                            return None;
+                        };
+                        text.galley.text().starts_with("SDF").then(|| {
+                            text.galley
+                                .rows
+                                .iter()
+                                .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
+                                .collect()
+                        })
+                    })
+                    .collect();
+                assert_eq!(rendered.len(), 2, "width={width} scale={scale}");
+                if width >= 205. {
+                    assert_eq!(rendered, expected, "width={width} scale={scale}");
+                }
+                let key = |key, pressed| egui::Event::Key {
+                    key,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                    physical_key: None,
+                };
+                let mut focused = Vec::new();
+                for _ in 0..9 {
+                    let (on, _) = frame(vec![key(egui::Key::Tab, true)]);
+                    let (off, _) = frame(vec![key(egui::Key::Tab, false)]);
+                    for event in on
+                        .platform_output
+                        .events
+                        .iter()
+                        .chain(&off.platform_output.events)
+                    {
+                        if let Some(label) = event.widget_info().label.as_deref()
+                            && label.starts_with("SDF")
+                        {
+                            focused.push(label.to_owned());
+                        }
+                    }
+                    if focused.len() >= 2 {
+                        break;
+                    }
+                }
+                assert_eq!(focused, expected, "width={width} scale={scale}");
+                assert_eq!(frame(vec![key(egui::Key::Enter, true)]).1, Some(kinds[1]));
+            }
+        }
+    }
 
     #[test]
     fn catalog_window_stays_bounded_at_both_ends() {
