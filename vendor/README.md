@@ -92,6 +92,20 @@ Changes:
   failure gives up the face division (`None`), so the Boolean attempt fails as quickly as the
   panic made it, and the kernel goes on to its other tries. Carrying the approximate points on
   made one test's Boolean run for minutes.
+- `decorators/intersection_curve.rs`: `double_projection` takes a point within `TOLERANCE` of
+  both surfaces as its answer only once its next Newton step is shorter than `TOLERANCE` too (at
+  most eight further steps, keeping the last such point if they run out or a search fails). The
+  residual alone let it stop about TOLERANCE / θ off the curve where the surfaces meet at a small
+  angle θ: 1.5e-4 for a plane 1e-5 below a cylinder's top. A projection that succeeded before
+  still succeeds. Where the Newton system is singular or nearly so (|det| below 1e-12 of its rows'
+  lengths, i.e. (nearly) tangent surfaces), or a step more than doubled the residual, it takes a
+  Levenberg–Marquardt step instead, solved in the plane orthogonal to the leader's direction so
+  the cutting plane is still kept exactly; a rejected step goes back to the last accepted point
+  with ten times the damping, an accepted one lowers it back towards plain Newton. It returns
+  only a point within `TOLERANCE` of both surfaces, or `None`, within `trials` iterations.
+  `crates/sc-kernel/tests/intersection_projection_accuracy.rs` holds it to the analytic
+  intersections of planes with a cylinder (down to a grazing angle of 4.5e-5), a sphere and a
+  torus, and to tangent line and point contacts.
 
 ### NODES kernel evolution Ω01: Monstertruck local support (Apache-2.0)
 
