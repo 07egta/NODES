@@ -314,6 +314,11 @@ fn show_value(ui: &mut egui::Ui, value: &Value) {
             ui.label(theme::small("右クリックで、この精度の値をコピー"));
         })
         .context_menu(|ui| {
+            // Escape dismisses the menu even if a pointer release arrives
+            // in the same frame as cancellation.
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                return;
+            }
             if ui.button("詳しい値をコピー").clicked() {
                 if let Some(text) = full_value_text(value) {
                     ui.ctx().copy_text(text);
@@ -559,7 +564,11 @@ fn show_tree_impl(
                                     {
                                         inspection = Some(next);
                                     }
-                                    show_value(ui, value);
+                                    // Keep pages and open branch headers stable, but
+                                    // never reuse a menu from the previous result's row.
+                                    ui.push_id(("published_value", snapshot), |ui| {
+                                        show_value(ui, value);
+                                    });
                                 });
                                 if let Some(item) = &inspection
                                     && item.is_at(path, i)
@@ -1468,5 +1477,156 @@ mod snapshot_summary_tests {
         assert_eq!(frame(&large, None).items, 100_000);
         assert_eq!(frame(&ordinary, None).items, 2);
         SUMMARY_SCANS.with(|count| assert_eq!(count.get(), 5));
+    }
+}
+
+#[cfg(test)]
+mod snapshot_context_tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape};
+
+    fn visible_label(out: &egui::FullOutput, wanted: &str) -> Option<Pos2> {
+        fn search(shape: &Shape, clip: Rect, wanted: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == wanted => {
+                    let point = text.visual_bounding_rect().center();
+                    clip.contains(point).then_some(point)
+                }
+                Shape::Vec(shapes) => shapes.iter().rev().find_map(|s| search(s, clip, wanted)),
+                _ => None,
+            }
+        }
+        out.shapes
+            .iter()
+            .rev()
+            .find_map(|s| search(&s.shape, s.clip_rect, wanted))
+    }
+
+    fn copied(out: &egui::FullOutput) -> Vec<&str> {
+        out.platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dismissed_value_menu_does_not_copy_the_next_snapshot_or_ignore_escape() {
+        for native in [1.5, 2.] {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            theme::set_reduce_motion(&ctx, true);
+            let make = |n: f64| Tree {
+                branches: [(vec![0], vec![Value::Number(n)])].into(),
+            };
+            let earlier = make(11.);
+            let later = make(29.125);
+            let mut tick = 0.;
+            let mut draw = |tree: &Tree, epoch, events| {
+                tick += 0.125;
+                let mut raw = egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(620., 420.))),
+                    time: Some(tick),
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(native);
+                ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_tree_snapshot(ui, tree, "value", 250., epoch, 12);
+                    });
+                })
+            };
+            let button = |pos, which, pressed| Event::PointerButton {
+                pos,
+                button: which,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let menu_label = "詳しい値をコピー";
+            let open_menu = |draw: &mut dyn FnMut(&Tree, u64, Vec<Event>) -> egui::FullOutput,
+                             tree: &Tree,
+                             epoch,
+                             caption| {
+                let ready = draw(tree, epoch, vec![]);
+                let value =
+                    visible_label(&ready, caption).expect("the expected new value must be painted");
+                draw(tree, epoch, vec![Event::PointerMoved(value)]);
+                draw(
+                    tree,
+                    epoch,
+                    vec![button(value, PointerButton::Secondary, true)],
+                );
+                draw(
+                    tree,
+                    epoch,
+                    vec![button(value, PointerButton::Secondary, false)],
+                );
+                let popup = draw(tree, epoch, vec![]);
+                visible_label(&popup, menu_label).expect("the real popup must be open")
+            };
+            let old = open_menu(&mut draw, &earlier, 1, "11.0000");
+            draw(&earlier, 1, vec![Event::PointerMoved(old)]);
+            draw(&earlier, 1, vec![button(old, PointerButton::Primary, true)]);
+            let released = draw(&later, 2, vec![button(old, PointerButton::Primary, false)]);
+            assert!(
+                copied(&released).is_empty(),
+                "an old menu cannot copy a different result"
+            );
+            let current = open_menu(&mut draw, &later, 2, "29.1250");
+            draw(&later, 2, vec![Event::PointerMoved(current)]);
+            draw(
+                &later,
+                2,
+                vec![button(current, PointerButton::Primary, true)],
+            );
+            let escape = Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let cancelled = draw(
+                &later,
+                2,
+                vec![button(current, PointerButton::Primary, false), escape],
+            );
+            assert!(
+                copied(&cancelled).is_empty(),
+                "Escape must win over release"
+            );
+            draw(
+                &later,
+                2,
+                vec![Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            let current = open_menu(&mut draw, &later, 2, "29.1250");
+            draw(&later, 2, vec![Event::PointerMoved(current)]);
+            draw(
+                &later,
+                2,
+                vec![button(current, PointerButton::Primary, true)],
+            );
+            let clicked = draw(
+                &later,
+                2,
+                vec![button(current, PointerButton::Primary, false)],
+            );
+            assert_eq!(copied(&clicked), [format!("{:e}", 29.125)]);
+        }
     }
 }

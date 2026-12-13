@@ -3147,6 +3147,37 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.5, 0.66]),
         ],
     ),
+    // A solid corner in section. The same two endpoints are joined by
+    // a quarter circle for a fillet or a single flat cut for a chamfer.
+    (
+        NodeKind::ExactFillet,
+        &[Part::Line(&[
+            [0.06, 0.06],
+            [0.22, 0.06],
+            [0.36, 0.074],
+            [0.496, 0.115],
+            [0.62, 0.181],
+            [0.729, 0.271],
+            [0.819, 0.38],
+            [0.885, 0.504],
+            [0.926, 0.64],
+            [0.94, 0.78],
+            [0.94, 0.94],
+            [0.06, 0.94],
+            [0.06, 0.06],
+        ])],
+    ),
+    (
+        NodeKind::ExactChamfer,
+        &[Part::Line(&[
+            [0.06, 0.06],
+            [0.22, 0.06],
+            [0.94, 0.78],
+            [0.94, 0.94],
+            [0.06, 0.94],
+            [0.06, 0.06],
+        ])],
+    ),
     // Concentric profiles in section. Offset moves along the normal;
     // thickness joins the profiles at both ends to enclose material.
     (
@@ -4031,6 +4062,39 @@ mod tests {
     }
 
     #[test]
+    fn small_fillet_bows_out_beyond_the_flat_chamfer() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(16.));
+        // Project onto the outward normal of the 45-degree cut. A mere
+        // extra vertex on the same line should not count as a roundover.
+        let reach = |kind: NodeKind| {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                paint(
+                    &ctx.debug_painter(),
+                    rect,
+                    kind,
+                    kind.spec().category,
+                    Color32::WHITE,
+                );
+            });
+            let mut furthest = f32::NEG_INFINITY;
+            for s in output.shapes {
+                if let egui::Shape::Path(line) = s.shape {
+                    for p in line.points {
+                        furthest = furthest.max(p.x - p.y);
+                    }
+                }
+            }
+            assert!(furthest.is_finite());
+            furthest * std::f32::consts::FRAC_1_SQRT_2
+        };
+        assert!(
+            reach(NodeKind::ExactFillet) - reach(NodeKind::ExactChamfer)
+                > 2. * outline_width(rect.width())
+        );
+    }
+
+    #[test]
     fn small_curve_seam_and_boolean_icons_have_distinct_monochrome_shapes() {
         let kinds = [
             NodeKind::CurveNurbs,
@@ -4063,6 +4127,10 @@ mod tests {
             NodeKind::SphereSurface,
             NodeKind::ExactTrimPlane,
             NodeKind::ExactTrimByPlane,
+            NodeKind::ExactFillet,
+            NodeKind::ExactChamfer,
+            NodeKind::PolylineFillet,
+            NodeKind::PolylineChamfer,
             NodeKind::ExactOffsetSurface,
             NodeKind::ExactThicken,
             NodeKind::MeshOffset,

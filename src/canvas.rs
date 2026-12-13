@@ -3237,7 +3237,11 @@ impl GraphCanvas {
                 color,
             );
             let lr = ui
-                .interact(band, Id::new(("group_band", gi)), Sense::click_and_drag())
+                .interact(
+                    band,
+                    Id::new(("group_band", self.wire_menu_epoch, gi)),
+                    Sense::click_and_drag(),
+                )
                 .on_hover_text(
                     "クリックで中のノードを選択 · ドラッグで移動 · 右クリックで名前・色・解除",
                 );
@@ -3264,10 +3268,15 @@ impl GraphCanvas {
                 }
             }
             lr.context_menu(|ui| {
+                // The popup closes on Escape only after this callback.
+                let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if let Some(g) = p.graph.groups.get_mut(gi) {
                     ui.label(theme::small("グループ名"));
                     if ui.text_edit_singleline(&mut g.name).changed() {
                         g.name = annotations::truncate_bytes(&g.name, MAX_GROUP_NAME_BYTES);
+                    }
+                    if cancel {
+                        return;
                     }
                     ui.horizontal(|ui| {
                         for c in GROUP_COLORS {
@@ -5826,6 +5835,81 @@ mod premium_tests {
                 assert!(history.redo(&mut p));
                 assert_eq!(p, edited);
             }
+        }
+    }
+
+    #[test]
+    fn restored_group_index_does_not_inherit_a_menu_or_held_drag() {
+        use egui::{Event::PointerMoved, PointerButton};
+        fn ungroup(shape: &Shape) -> Option<Pos2> {
+            match shape {
+                Shape::Text(t) if t.galley.text() == "グループを解除（ノードは残す）" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                Shape::Vec(v) => v.iter().find_map(ungroup),
+                _ => None,
+            }
+        }
+        for drag in [true, false] {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            let mut canvas = GraphCanvas::default();
+            let mut graph = Graph::default();
+            for (name, x) in [("先頭", 90.), ("二番目", 410.)] {
+                let id = graph.add(NodeKind::Number, [x, 112.]).unwrap();
+                annotations::add_group(&mut graph, &[id], name).unwrap();
+            }
+            let mut p = Project::new("グループ", graph);
+            p.pan = [0., 0.];
+            p.zoom = 1.;
+            let original = p.graph.clone();
+            let mut history = nodes::persistence::History::default();
+            history.checkpoint(&p);
+            p.graph.groups.remove(0);
+            wire_frame(&ctx, &mut canvas, &mut p, false, vec![]);
+            let band = group_layouts(&p, &canvas.node_indices, canvas.last_rect.unwrap())[0]
+                .bounds
+                .min
+                + egui::vec2(44., 12.);
+            let target = if drag {
+                band
+            } else {
+                wire_click(
+                    |events| wire_frame(&ctx, &mut canvas, &mut p, false, events),
+                    band,
+                    PointerButton::Secondary,
+                    false,
+                );
+                let menu = wire_frame(&ctx, &mut canvas, &mut p, false, vec![]);
+                menu.shapes.iter().find_map(|s| ungroup(&s.shape)).unwrap()
+            };
+            wire_frame(&ctx, &mut canvas, &mut p, false, vec![PointerMoved(target)]);
+            wire_frame(
+                &ctx,
+                &mut canvas,
+                &mut p,
+                false,
+                vec![primary_event(target, true)],
+            );
+            assert!(!ctx.wants_keyboard_input());
+            assert!(history.undo(&mut p));
+            canvas.restore_graph(&p.graph);
+            let end = if drag {
+                let end = target + egui::vec2(45., 20.);
+                wire_frame(&ctx, &mut canvas, &mut p, false, vec![PointerMoved(end)]);
+                end
+            } else {
+                target
+            };
+            wire_frame(
+                &ctx,
+                &mut canvas,
+                &mut p,
+                false,
+                vec![primary_event(end, false)],
+            );
+            assert_eq!(p.graph, original);
+            assert!(!egui::Popup::is_any_open(&ctx));
         }
     }
 
