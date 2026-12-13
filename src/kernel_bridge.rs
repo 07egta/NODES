@@ -3241,7 +3241,8 @@ fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
     // piece instead of a rounded cross product of two nearly parallel normals.
     let (da, db) = (sub(a1, a0), sub(b1, b0));
     let dir = if dot(da, da) >= dot(db, db) { da } else { db };
-    if !(dot(dir, dir) > 0.) {
+    let len2 = dot(dir, dir);
+    if len2.is_nan() || len2 <= 0. {
         return None;
     }
     let (ta0, ta1) = (dot(a0, dir), dot(a1, dir));
