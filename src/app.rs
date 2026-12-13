@@ -51,6 +51,7 @@ use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
 mod toast;
 mod undo_redo_display;
+mod project_open_error;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -418,6 +419,7 @@ pub struct NodesApp {
     recent_projects: crate::recent_projects_ui::RecentProjects,
     file_source_bytes: Option<Vec<u8>>,
     external_open_failure: Option<cold_open::Failure>,
+    project_open_failure: Option<project_open_error::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
@@ -646,6 +648,7 @@ impl NodesApp {
             ),
             file_source_bytes,
             external_open_failure,
+            project_open_failure: None,
             file_picker: None,
             after_save: None,
             dirty: false,
@@ -1116,7 +1119,7 @@ impl NodesApp {
             PendingAction::Open(path) => match persistence::load_with_bytes(&path) {
                 Ok((p, bytes)) => Some((p, Some(path), Some(bytes))),
                 Err(e) => {
-                    self.notify(e, true);
+                    self.project_open_failure = Some(project_open_error::Failure::new(&path, &e));
                     None
                 }
             },
@@ -1127,6 +1130,7 @@ impl NodesApp {
             }
         };
         if let Some((project, path, source)) = new {
+            self.project_open_failure = None;
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
@@ -3287,6 +3291,7 @@ impl NodesApp {
             || self.confirm_action.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
+            || self.project_open_failure.is_some()
             || self.file_picker.is_some()
             || self.palette_open
             || self.command_palette.open
@@ -4429,6 +4434,7 @@ impl NodesApp {
             && self.confirm_action.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
+            && self.project_open_failure.is_none()
             && self.file_picker.is_none()
             && !self.find_open
             && !self.palette_open
@@ -5754,6 +5760,7 @@ impl eframe::App for NodesApp {
         if self.confirm_action.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
+            && self.project_open_failure.is_none()
             && !self.palette_open
             && !self.command_palette.open
             && !self.cad_commands.is_open()
@@ -5781,6 +5788,7 @@ impl eframe::App for NodesApp {
             && self.recovery.is_empty()
             && self.file_picker.is_none()
             && self.external_open_failure.is_none()
+            && self.project_open_failure.is_none()
             && self
                 .layers
                 .show(ctx, &self.project.graph, &mut self.canvas.selected)
@@ -5832,6 +5840,7 @@ impl eframe::App for NodesApp {
         if self.confirm_action.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
+            || self.project_open_failure.is_some()
             || self.file_picker.is_some()
             || self.cad_commands.is_open()
             || ctx.input(|input| input.viewport().close_requested())
@@ -5954,6 +5963,7 @@ impl eframe::App for NodesApp {
         if self.confirm_action.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
+            || self.project_open_failure.is_some()
             || self.file_picker.is_some()
             || self.replaced_document_this_frame
             || self.suppress_history
@@ -5992,6 +6002,15 @@ impl eframe::App for NodesApp {
                 }
             }
         }
+        if self.external_open_failure.is_none()
+            && self.recovery.is_empty()
+            && self.confirm_action.is_none()
+            && self.file_picker.is_none()
+            && let Some(failure) = &mut self.project_open_failure
+            && failure.show(ctx)
+        {
+            self.project_open_failure = None;
+        }
         let allowed = self.coordinate_popup_allowed()
             && !self.cad_commands.is_open()
             && !self.suppress_history
@@ -6024,6 +6043,7 @@ impl eframe::App for NodesApp {
         let save_shortcut = save_shortcut.filter(|_| {
             !self.replaced_document_this_frame
                 && self.confirm_action.is_none()
+                && self.project_open_failure.is_none()
                 && self.file_picker.is_none()
         });
         if save_shortcut.is_some() {
