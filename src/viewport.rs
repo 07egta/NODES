@@ -1178,6 +1178,29 @@ impl Viewport {
         )
     }
 
+    // The last pointer position in a batch may already be a different face.
+    // Never guess which click won when multiple releases arrived together.
+    fn cube_release(cube: &egui::Response) -> Option<Pos2> {
+        let p = cube.ctx.input(|input| {
+            let mut releases = input.events.iter().filter_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
+            let pos = releases.next()?;
+            releases.next().is_none().then_some(pos)
+        })?;
+        let local = cube
+            .ctx
+            .layer_transform_from_global(cube.layer_id)
+            .map_or(p, |t| t * p);
+        cube.interact_rect.contains(local).then_some(local)
+    }
+
     fn show_snapshot(
         &mut self,
         ui: &mut egui::Ui,
@@ -1229,10 +1252,12 @@ impl Viewport {
         });
         if let (Some(area), Some(cube)) = (cube_rect, cube_response.as_ref())
             && cube.clicked_by(PointerButton::Primary)
-            && let Some(pointer) = cube.interact_pointer_pos()
+            && let Some(pointer) = Self::cube_release(cube)
             && let Some(look) = orientation::hit(area, self.camera(rect), pointer)
         {
+            let framed = self.framed_bounds();
             (self.yaw, self.pitch) = orientation::angles(look);
+            self.preserve_framing(framed);
             self.auto_rotate = false;
             self.projected = None;
         }
@@ -4789,6 +4814,79 @@ mod box_select_gesture_tests {
             orientation::region(fixture.view.test_viewport_rect().unwrap()),
             Some(area)
         );
+    }
+
+    #[test]
+    fn cube_corner_keeps_depth_fitted_without_resetting_a_closeup() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.show_orientation_cube = true;
+        fixture.view.accurate_depth = false;
+        let model = nodes::kernel_bridge::box_solid(10., 120., 10., &|| false).unwrap();
+        fixture.items = vec![PreviewItem {
+            node_id: 41,
+            tree: Tree::single(Value::Brep(Arc::new(model))),
+            selected: true,
+        }];
+        for orthographic in [true, false] {
+            for closeup in [false, true] {
+                let none = egui::Modifiers::NONE;
+                fixture.view.orthographic = orthographic;
+                fixture.view.set_view("front");
+                fixture.view.fit(&fixture.items);
+                fixture.frame(none, vec![]);
+                let rect = fixture.view.test_viewport_rect().unwrap();
+                assert!(rect.contains_rect(fixture.view.test_node_screen_rect(41).unwrap()));
+                if closeup {
+                    fixture.view.zoom_by(rect, 4., None);
+                    fixture.frame(none, vec![]);
+                }
+                let before = fixture.view.test_cache_state();
+                let corner = orientation::region(rect).unwrap().center() + Vec2::new(14., -14.);
+                fixture.press(corner, none);
+                fixture.release(corner, none);
+                let after = fixture.view.test_cache_state();
+                assert!((fixture.view.yaw + FRAC_PI_4).abs() < 1e-12);
+                assert_eq!(before.work, after.work);
+                assert_eq!(before.selected_triangles, after.selected_triangles);
+                assert_eq!(before.camera[3..], after.camera[3..]);
+                assert!(fixture.picked.is_none());
+                if closeup {
+                    assert_eq!(before.camera[2], after.camera[2]);
+                } else {
+                    assert!(rect.contains_rect(fixture.view.test_node_screen_rect(41).unwrap()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cube_corner_uses_release_before_later_pointer_motion() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.show_orientation_cube = true;
+        let none = egui::Modifiers::NONE;
+        let rect = fixture.view.test_viewport_rect().unwrap();
+        let center = orientation::region(rect).unwrap().center();
+        let corner = center + Vec2::new(14., -14.);
+        for later in [center + Vec2::new(-14., -14.), rect.center()] {
+            fixture.view.set_view("front");
+            fixture.frame(none, vec![]);
+            fixture.press(corner, none);
+            fixture.frame(
+                none,
+                vec![
+                    egui::Event::PointerButton {
+                        pos: corner,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: none,
+                    },
+                    egui::Event::PointerMoved(later),
+                ],
+            );
+            assert!((fixture.view.yaw + FRAC_PI_4).abs() < 1e-12);
+            assert!(fixture.picked.is_none());
+            assert!(fixture.view.take_box_selection().is_none());
+        }
     }
 
     #[test]
