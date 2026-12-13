@@ -253,7 +253,7 @@ fn pareto_layouts_keep_independent_saved_ports_and_expected_indices() {
         graph.node(new).unwrap().kind,
         NodeKind::ScientificParetoIndices
     );
-    let mut outputs = BTreeMap::from([
+    let mut outputs = nodes::engine::Outputs::from([
         (a, Ok(list(vec![0], &[1., 2., 4., 3., 2., 5.]))),
         (b, Ok(list(vec![0], &[4., 2., 1., 3., 2., 5.]))),
         (

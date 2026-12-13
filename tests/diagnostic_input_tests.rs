@@ -127,7 +127,7 @@ fn bounded_preview_and_transform_do_not_claim_input_validity() {
     let mut values = vec![Value::Number(1.); MAX_INPUT_PREVIEW_WORK];
     values.push(Value::Number(0.));
     let evaluation = Evaluation {
-        outputs: BTreeMap::from([
+        outputs: nodes::engine::Outputs::from([
             (
                 source,
                 Ok(Tree {
@@ -163,7 +163,7 @@ fn empty_source_and_unvisited_source_are_not_mislabeled_as_failures() {
     let divide = add(&mut graph, NodeKind::Divide);
     graph.connect(source, divide, "a").unwrap();
     let mut evaluation = Evaluation {
-        outputs: BTreeMap::from([
+        outputs: nodes::engine::Outputs::from([
             (source, Ok(Tree::default())),
             (divide, Err("fixture".into())),
         ]),

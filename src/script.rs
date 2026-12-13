@@ -121,7 +121,7 @@ type ScriptResult<T> = Result<T, Box<EvalAltResult>>;
 /// Evaluate a `Script` node (called from `cluster::evaluate_any`).
 pub fn evaluate_node(
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
     let mut inputs = ScriptInputs::default();
@@ -178,7 +178,7 @@ pub fn evaluate_node(
 }
 
 fn linked<'a>(
-    outputs: &'a BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &'a crate::engine::Outputs,
     source: NodeId,
     label: &str,
 ) -> Result<&'a Tree, String> {

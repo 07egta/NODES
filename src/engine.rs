@@ -1,6 +1,8 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
+mod outputs;
 pub mod port_eval;
+pub use outputs::{NodeResult, Outputs};
 
 use crate::data_tree as dt;
 use crate::model::*;
@@ -38,7 +40,8 @@ impl NodeTiming {
 
 #[derive(Clone, Debug, Default)]
 pub struct Evaluation {
-    pub outputs: BTreeMap<NodeId, Result<Tree, String>>,
+    /// Results shared with the evaluator's cache (copy-on-write, see [`Outputs`]).
+    pub outputs: Outputs,
     /// Only visited nodes have timings. Interrupted nodes have partial timings
     /// without cached outputs; disabled nodes have non-cached bookkeeping time.
     pub node_timings: BTreeMap<NodeId, NodeTiming>,
@@ -279,7 +282,7 @@ struct Cache {
     key: Key,
     revision: u64,
     last_access: u128,
-    result: Result<Tree, String>,
+    result: Arc<NodeResult>,
     weight: usize,
     estimated_bytes: usize,
 }
@@ -378,7 +381,7 @@ impl Evaluator {
         id: NodeId,
         key: Key,
         revision: u64,
-        result: &Result<Tree, String>,
+        result: &Arc<NodeResult>,
         weight: usize,
         key_bytes: usize,
     ) {
@@ -405,7 +408,8 @@ impl Evaluator {
                 key,
                 revision,
                 last_access: access,
-                result: result.clone(),
+                // Shared with the returned evaluation, not copied.
+                result: Arc::clone(result),
                 weight,
                 estimated_bytes,
             },
@@ -444,7 +448,7 @@ impl Evaluator {
         // graph scans are needed for remote cache keys or evaluation here.
         let remote_index = crate::remote_nodes::RemoteIndex::new(graph);
         let hidden = remote_index.sources();
-        let compute_node = |node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>| {
+        let compute_node = |node: &Node, outputs: &Outputs| {
             if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
                 remote_index.evaluate(node, outputs)
             } else {
@@ -538,7 +542,7 @@ impl Evaluator {
                     .cache
                     .get(&id)
                     .filter(|c| c.key.matches(node, &revisions, &extra, remote))
-                    .map(|c| (c.result.clone(), c.revision, c.weight));
+                    .map(|c| (Arc::clone(&c.result), c.revision, c.weight));
                 let key = if hit.is_some() {
                     self.touch_cached(id);
                     None
@@ -627,7 +631,7 @@ impl Evaluator {
                             if old.weight != weight {
                                 return None;
                             }
-                            match (&old.result, &r) {
+                            match (&*old.result, &r) {
                                 (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
                                 (Err(a), Err(b))
                                     if a == b
@@ -643,7 +647,7 @@ impl Evaluator {
                             self.revision = self.revision.wrapping_add(1).max(1);
                             self.revision
                         });
-                        (r, revision, false, weight)
+                        (Arc::new(r), revision, false, weight)
                     }
                     (None, None) => {
                         out.cancelled = true;
@@ -673,7 +677,7 @@ impl Evaluator {
                     continue;
                 }
                 retained = retained.saturating_add(weight);
-                if result
+                if (*result)
                     .as_ref()
                     .err()
                     .is_some_and(|e| e.contains(crate::optimization_nodes::TIMEOUT_ERROR))
@@ -688,7 +692,7 @@ impl Evaluator {
                     }
                 }
                 revisions.insert(id, revision);
-                out.outputs.insert(id, result);
+                out.outputs.insert_shared(id, result);
                 out.node_timings
                     .insert(id, NodeTiming::spent(base + phase3.elapsed(), is_cached));
             }
@@ -717,8 +721,8 @@ struct Slot<'a> {
     node: &'a Node,
     /// Cache key, built only for nodes that are not cache hits.
     key: Option<(Key, usize)>,
-    /// Cached result, its revision and its weight.
-    hit: Option<(Result<Tree, String>, u64, usize)>,
+    /// Cached result (shared, not copied), its revision and its weight.
+    hit: Option<(Arc<NodeResult>, u64, usize)>,
     fresh: Option<Result<Tree, String>>,
     /// Time spent preparing the cache key, and computing the node.
     prep: Duration,
@@ -790,7 +794,7 @@ fn levels<'a>(order: &[&'a Node], hidden: &BTreeMap<NodeId, NodeId>) -> Vec<Vec<
 // Only defaults and port transforms need their own tree allocations.
 pub(crate) fn node_inputs<'a>(
     node: &Node,
-    outputs: &'a BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &'a Outputs,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Cow<'a, Tree>>, String> {
     let specs = node.kind.spec().inputs;
@@ -876,7 +880,7 @@ pub(crate) fn node_inputs<'a>(
 
 pub(crate) fn evaluate_node(
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &Outputs,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
     // A fixed node returns its stored value and never runs its (cut) upstream computation.
@@ -3033,7 +3037,7 @@ mod tests {
         graph.connect(source, sibling, "geometry").unwrap();
         let input = merge_fixture(4096);
         let input_tree = Tree::single(Value::Mesh(Arc::clone(&input)));
-        let outputs = BTreeMap::from([(source, Ok(input_tree))]);
+        let outputs = Outputs::from([(source, Ok(input_tree))]);
         let mut a = evaluate_node(graph.node(merge).unwrap(), &outputs, &|| false).unwrap();
         let b = evaluate_node(graph.node(sibling).unwrap(), &outputs, &|| false).unwrap();
         let path = vec![0];
@@ -3366,7 +3370,7 @@ mod tests {
             assert!(engine.cache_order.contains(&(cached.last_access, *id)));
             assert_eq!(
                 cached.weight,
-                cached.result.as_ref().map(Tree::weight).unwrap_or(0)
+                (*cached.result).as_ref().map(Tree::weight).unwrap_or(0)
             );
         }
         assert_eq!(
@@ -3374,7 +3378,7 @@ mod tests {
             engine
                 .cache
                 .values()
-                .map(|c| c.result.as_ref().map(Tree::weight).unwrap_or(0))
+                .map(|c| (*c.result).as_ref().map(Tree::weight).unwrap_or(0))
                 .sum::<usize>()
         );
         assert_eq!(
@@ -3420,7 +3424,7 @@ mod tests {
         assert!(bytes >= base_bytes + 8192);
         let mut engine = Evaluator::default();
         let key = Key::new(node, &BTreeMap::new(), extra, None);
-        let result = Err("x".repeat(4096));
+        let result = Arc::new(Err("x".repeat(4096)));
         engine.set_cache_budget_bytes(bytes + 4095);
         engine.store_cached(id, key, 1, &result, 0, bytes);
         assert!(engine.cache.is_empty());
@@ -3914,7 +3918,7 @@ mod tests {
                 (vec![2], vec![Value::Number(4.)]),
             ]),
         };
-        let outputs = BTreeMap::from([(source, Ok(original))]);
+        let outputs = Outputs::from([(source, Ok(original))]);
         let original = outputs[&source].as_ref().unwrap();
         let inputs = node_inputs(graph.node(target).unwrap(), &outputs, &|| false).unwrap();
         assert!(matches!(&inputs[0], Cow::Borrowed(t) if std::ptr::eq(*t, original)));
@@ -3946,7 +3950,7 @@ mod tests {
                 (vec![4, 2], vec![Value::Number(8.)]),
             ]),
         };
-        let outputs = BTreeMap::from([(source, Ok(input.clone()))]);
+        let outputs = Outputs::from([(source, Ok(input.clone()))]);
         let result = evaluate_node(graph.node(graft).unwrap(), &outputs, &|| false).unwrap();
         assert_eq!(result.item_count(), input.item_count());
         assert_eq!(result.branches[&vec![0, 0]], vec![Value::Number(42.)]);
