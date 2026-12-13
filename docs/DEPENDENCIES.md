@@ -326,3 +326,27 @@ Rhino 9 (archive 90) の既知の空 V9 テーブルと、平面 NURBS B-rep の
 | [Curvo](https://github.com/mattatz/curvo) | MIT | 曲面の最近点の比較基準のみ。コードは複製していない | PR #290、[OSS_OMEGA04_CURVO.md](development/OSS_OMEGA04_CURVO.md) |
 
 重複の扱い: `kernel_bridge.rs` / `kernel_ops.rs` に既にある機能（可変フィレット、削除面の修復付き削除、縫い合わせ、STEP/IGES 入出力）は再実装せず、足りない部分だけを橋渡し層に足す。カーネル本体を変えた場合は [SOLIDCRAFT_CHANGES.md](SOLIDCRAFT_CHANGES.md) に記録する。
+
+## プロファイラ（puffin、確認日 2026-12-13 UTC）
+
+導入理由: ノード評価ごとの処理時間を表示する開発用プロファイラ。表示メニューの「プロファイラ」で有効化し、既定は off。off の間は計測データを作らない。直接依存: `puffin =0.20.0`、`puffin_egui =0.30.0`（default features 無効、egui 0.33.3 に一致）。`puffin_egui` が `egui_extras =0.33.3`（serde feature 付き）を使う。両者とも `MIT OR Apache-2.0`。crates.io の宣言では puffin 系の最低 Rust は 1.92.0。CI は Rust 1.100.0 を使うため、本体の宣言 1.88 は変えていない。
+
+以下は main に無かった新規パッケージ（`cargo metadata --locked` で確認）。`accesskit` と `egui_extras`、`enum-map` 系、`puffin` 系は crates.io の配布物に本文がなく、上流リポジトリ（EmbarkStudios/puffin、emilk/egui、AccessKit/accesskit、xfix/enum-map）の同タグ相当の LICENSE-MIT / LICENSE-APACHE を取得して `licenses/crates/` に置いた。GPL/LGPL/AGPL のみの依存はない。
+
+| crate | version | license |
+|---|---|---|
+| accesskit | 0.21.1 | MIT OR Apache-2.0 |
+| anyhow | 1.0.105 | MIT OR Apache-2.0 |
+| bincode | 1.3.3 | MIT |
+| deranged | 0.5.9 | MIT OR Apache-2.0 |
+| egui_extras | 0.33.3 | MIT OR Apache-2.0 |
+| enum-map / enum-map-derive | 2.7.3 / 0.17.0 | MIT OR Apache-2.0 |
+| enumn | 0.1.14 | MIT OR Apache-2.0 |
+| itertools | 0.14.0（既存の 0.13.0 と併存） | MIT OR Apache-2.0 |
+| log-once | 0.4.1 | MIT/Apache-2.0 |
+| lz4_flex | 0.13.2 | MIT |
+| natord | 1.0.9 | MIT |
+| num-conv / powerfmt | 0.2.2 / 0.2.1 | MIT OR Apache-2.0 |
+| puffin / puffin_egui | 0.20.0 / 0.30.0 | MIT OR Apache-2.0 |
+| time / time-core / time-macros | 0.3.55 / 0.1.9 / 0.2.32 | MIT OR Apache-2.0 |
+| vec1 | 1.12.1 | MIT OR Apache-2.0 |
