@@ -197,6 +197,7 @@ pub struct FilePicker {
     overwrite: Option<PathBuf>,
     focus_filename: bool,
     ime_composing: bool,
+    filename_before_ime: Option<(String, Option<egui::text::CCursorRange>)>,
 }
 
 impl FilePicker {
@@ -220,12 +221,16 @@ impl FilePicker {
             overwrite: None,
             focus_filename: true,
             ime_composing: false,
+            filename_before_ime: None,
         };
         picker.refresh();
         picker
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PickerEvent> {
+        let filename_id = egui::Id::new("morphlet_file_picker").with("filename");
+        let was_filename = ctx.memory(|m| m.had_focus_last_frame(filename_id));
+        let mut committed = false;
         let was_composing = self.ime_composing;
         let mut composing_this_frame = false;
         ctx.input(|input| {
@@ -235,7 +240,8 @@ impl FilePicker {
                         composing_this_frame = true;
                         self.ime_composing = !text.is_empty();
                     }
-                    egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
+                    egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
+                        committed = !text.is_empty();
                         composing_this_frame = true;
                         self.ime_composing = false;
                     }
@@ -244,9 +250,24 @@ impl FilePicker {
                 }
             }
         });
-        let enter = !was_composing
-            && !self.ime_composing
-            && !composing_this_frame
+        let ime_frame = was_composing || self.ime_composing || composing_this_frame;
+        if was_filename && ime_frame {
+            // egui releases focus before drawing on Escape. Let the filename
+            // receive its IME commit/cancel without stealing focus from another field.
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                ctx.memory_mut(|memory| {
+                    if memory.focused().is_none() {
+                        memory.request_focus(filename_id);
+                    }
+                });
+            }
+            self.filename_before_ime.get_or_insert_with(|| {
+                let selection = egui::TextEdit::load_state(ctx, filename_id)
+                    .and_then(|state| state.cursor.char_range());
+                (self.filename.clone(), selection)
+            });
+        }
+        let enter = !ime_frame
             && ctx.input(|input| {
                 input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
             });
@@ -446,6 +467,7 @@ impl FilePicker {
                     ui.label("ファイル名");
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.filename)
+                            .id(filename_id)
                             .return_key(return_key)
                             .desired_width(ui.available_width())
                             .hint_text(format!("作品.{}", self.task.extension())),
@@ -454,12 +476,29 @@ impl FilePicker {
                         field.request_focus();
                         self.focus_filename = false;
                     }
-                    if field.changed() {
+                    if field.changed() && (!ime_frame || committed) {
                         self.selected_file = None;
                         self.error = None;
                     }
-                    if enter && field.lost_focus() && !self.filename.trim().is_empty() {
-                        submit = true;
+                    if committed {
+                        self.filename_before_ime = None;
+                    } else if (!self.ime_composing || !field.has_focus())
+                        && let Some((original, selection)) = self.filename_before_ime.take()
+                    {
+                        // Some backends send Disabled without clearing preedit first.
+                        self.filename = original;
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), filename_id) {
+                            state.cursor.set_char_range(selection);
+                            state.store(ui.ctx(), filename_id);
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    if enter && field.lost_focus() {
+                        if self.filename.trim().is_empty() {
+                            field.request_focus();
+                        } else {
+                            submit = true;
+                        }
                     }
                 });
                 if self.task.is_geometry_export() {
@@ -510,7 +549,7 @@ impl FilePicker {
         // Escape first belongs to Japanese IME candidate cancellation. It must
         // not discard the picker on the frame that ends a composition, even if
         // the backend delivered both its start and end in that same frame.
-        let should_close = if was_composing || self.ime_composing || composing_this_frame {
+        let should_close = if ime_frame {
             response.backdrop_response.clicked() || response.response.should_close()
         } else {
             response.should_close()
@@ -531,7 +570,8 @@ impl FilePicker {
         if submit || activate_file {
             let chosen = self.choose();
             if enter && submit && chosen.is_none() && self.overwrite.is_none() {
-                self.focus_filename = true;
+                // Restore now: the next frame may already contain the correction.
+                ctx.memory_mut(|m| m.request_focus(filename_id));
             }
             return chosen;
         }
@@ -2066,5 +2106,156 @@ mod directory_listing_tests {
         assert!(result.is_none());
         assert_eq!(p.directory, other_folder);
         assert!(p.filename.is_empty());
+    }
+
+    fn compact_picker_frame(
+        ctx: &egui::Context,
+        picker: &mut FilePicker,
+        dpi: f32,
+        events: Vec<egui::Event>,
+    ) -> Option<PickerEvent> {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640., 540.),
+            )),
+            events,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(dpi);
+        let mut event = None;
+        let _ = ctx.run(input, |ctx| {
+            event = event.take().or_else(|| picker.show(ctx))
+        });
+        event
+    }
+
+    #[test]
+    fn rejected_filename_enter_does_not_eat_the_first_correction() {
+        let dir = temp_directory("rejected-enter");
+        for task in [FileTask::Save, FileTask::Open] {
+            for name in ["", "作品.txt"] {
+                let ctx = egui::Context::default();
+                let mut picker = FilePicker::new(task, dir.0.clone(), name.into());
+                let mut frame = |events| compact_picker_frame(&ctx, &mut picker, 2., events);
+                assert!(frame(vec![]).is_none());
+                assert!(frame(vec![]).is_none());
+                let id = ctx.memory(|m| m.focused()).unwrap();
+                assert!(
+                    frame(vec![picker_key_event(
+                        egui::Key::Enter,
+                        egui::Modifiers::NONE
+                    )])
+                    .is_none()
+                );
+                assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+                assert!(frame(vec![egui::Event::Text("改".into())]).is_none());
+                assert_eq!(picker.filename, format!("{name}改"));
+            }
+        }
+    }
+
+    #[test]
+    fn cancelling_filename_preedit_preserves_focus_and_the_extension() {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+        let dir = temp_directory("preedit-escape");
+        for task in [FileTask::Save] {
+            for commit in [false, true] {
+                let ctx = egui::Context::default();
+                let mut picker = FilePicker::new(task, dir.0.clone(), "作品.morph".into());
+                let mut frame = |events| compact_picker_frame(&ctx, &mut picker, 1.5, events);
+                for _ in 0..2 {
+                    assert!(frame(vec![]).is_none());
+                }
+                let id = ctx.memory(|m| m.focused()).unwrap();
+                let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(
+                        egui::text::CCursor::new(2),
+                    )));
+                state.store(&ctx, id);
+                assert!(
+                    frame(vec![
+                        Event::Ime(ImeEvent::Enabled),
+                        Event::Ime(ImeEvent::Preedit("え".into()))
+                    ])
+                    .is_none()
+                );
+                let end = if commit {
+                    ImeEvent::Commit("絵".into())
+                } else {
+                    ImeEvent::Disabled
+                };
+                assert!(
+                    frame(vec![
+                        Event::Ime(end),
+                        picker_key_event(Key::Escape, Modifiers::NONE)
+                    ])
+                    .is_none()
+                );
+                assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+                let mut release = picker_key_event(Key::Escape, Modifiers::NONE);
+                if let Event::Key { pressed, .. } = &mut release {
+                    *pressed = false;
+                }
+                assert!(frame(vec![release, Event::Text("改".into())]).is_none());
+                assert!(matches!(
+                    frame(vec![picker_key_event(Key::Escape, Modifiers::NONE)]),
+                    Some(PickerEvent::Cancelled)
+                ));
+                assert_eq!(
+                    picker.filename,
+                    if commit {
+                        "作品絵改.morph"
+                    } else {
+                        "作品改.morph"
+                    }
+                );
+            }
+        }
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn compact_filename_confirm_ime_then_enter_preserves_long_japanese_name() {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+        let dir = temp_directory("long-filename");
+        let name = "複数出力".repeat(19);
+        let target = dir.0.join(format!("{name}　絵.morph"));
+        for task in [FileTask::Save] {
+            for (native, zoom) in [(1., 1.), (1.5, 1.), (2., 1.25)] {
+                let ctx = egui::Context::default();
+                crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+                ctx.set_zoom_factor(zoom);
+                let mut picker = FilePicker::new(task, dir.0.clone(), String::new());
+                let mut frame = |events| compact_picker_frame(&ctx, &mut picker, native, events);
+                for _ in 0..3 {
+                    assert!(frame(vec![]).is_none());
+                }
+                assert!((ctx.pixels_per_point() - native * zoom).abs() < 0.001);
+                assert!(frame(vec![Event::Paste(format!("{name}　"))]).is_none());
+                assert!(
+                    frame(vec![
+                        Event::Ime(ImeEvent::Enabled),
+                        Event::Ime(ImeEvent::Preedit("え".into()))
+                    ])
+                    .is_none()
+                );
+                let enter = || picker_key_event(Key::Enter, Modifiers::NONE);
+                assert!(frame(vec![Event::Ime(ImeEvent::Commit("絵".into())), enter()]).is_none());
+                let mut release = enter();
+                if let Event::Key { pressed, .. } = &mut release {
+                    *pressed = false;
+                }
+                assert!(frame(vec![release]).is_none());
+                assert!(matches!(frame(vec![enter()]),Some(PickerEvent::Chosen(p)) if p==target));
+                assert!(!target.exists());
+            }
+        }
     }
 }
