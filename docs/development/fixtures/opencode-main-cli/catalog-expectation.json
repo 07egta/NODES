@@ -1,0 +1,47 @@
+{
+  "fixture_version": 1,
+  "source_baseline": "ce63f51c848f4d91eea199396165a292f2e11f2d",
+  "transport": "one-shot-cli-not-mcp",
+  "cases": [
+    {
+      "args": [
+        "catalog"
+      ],
+      "exit_code": 0,
+      "cli_version": 1,
+      "api_version": 1,
+      "command": "catalog",
+      "ok": true,
+      "catalog_api_version": 1,
+      "required_nodes": [
+        {
+          "kind": "number",
+          "inputs": [
+            "value"
+          ]
+        },
+        {
+          "kind": "add",
+          "inputs": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    {
+      "args": [
+        "catalog",
+        "unexpected"
+      ],
+      "exit_code": 2,
+      "cli_version": 1,
+      "api_version": 1,
+      "command": "catalog",
+      "ok": false,
+      "error_code": "usage"
+    }
+  ],
+  "mcp_verified": false,
+  "opencode_runtime_verified": false
+}

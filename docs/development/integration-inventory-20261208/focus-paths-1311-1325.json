@@ -1,0 +1,966 @@
+[
+  {
+    "number": 1311,
+    "patches": [
+      {
+        "path": "src/implicit_fields.rs",
+        "chars": 9220,
+        "hunks": [
+          {
+            "old_start": 3,
+            "old_count": 6,
+            "new_start": 3,
+            "new_count": 7,
+            "context": ""
+          },
+          {
+            "old_start": 32,
+            "old_count": 7,
+            "new_start": 33,
+            "new_count": 7,
+            "context": "static TPMS_LATTICE: NodeSpec = NodeSpec {"
+          },
+          {
+            "old_start": 43,
+            "old_count": 7,
+            "new_start": 44,
+            "new_count": 7,
+            "context": "static IMPLICIT_BLEND: NodeSpec = NodeSpec {"
+          },
+          {
+            "old_start": 168,
+            "old_count": 9,
+            "new_start": 169,
+            "new_count": 18,
+            "context": "fn reach(shape: u8, size: f64) -> f64 {"
+          },
+          {
+            "old_start": 184,
+            "old_count": 8,
+            "new_start": 194,
+            "new_count": 11,
+            "context": "fn implicit_blend(a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, Strin"
+          },
+          {
+            "old_start": 204,
+            "old_count": 14,
+            "new_start": 217,
+            "new_count": 7,
+            "context": "fn implicit_blend(a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, Strin"
+          },
+          {
+            "old_start": 309,
+            "old_count": 6,
+            "new_start": 315,
+            "new_count": 119,
+            "context": "mod tests {"
+          }
+        ],
+        "symbols": [
+          "+fn blend_distances(da: f64, db: f64, op: u8, round_intersection: bool, blend: f64) -> f64 {",
+          "+    fn smooth_boolean_analytic_values_and_blend_width() {",
+          "+    fn smooth_boolean_symmetry_order_and_sharp_limits() {",
+          "+    fn smooth_boolean_plane_zero_set_has_continuous_first_derivatives() {",
+          "+    fn zero_width_node_matches_sharp_modes_and_rejects_invalid_widths() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1312,
+    "patches": [
+      {
+        "path": "src/mesh_tools.rs",
+        "chars": 271,
+        "hunks": [
+          {
+            "old_start": 6,
+            "old_count": 6,
+            "new_start": 6,
+            "new_count": 7,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+pub mod normal_sampling;"
+        ]
+      },
+      {
+        "path": "src/mesh_tools/normal_sampling.rs",
+        "chars": 6134,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 153,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+struct FaceNormal {",
+          "+fn direction(v: P) -> Option<P> {",
+          "+pub struct MeshNormalSampler<'a> {",
+          "+    pub fn new(mesh: &'a Mesh, crease_degrees: f64, stop: Stop<'_>) -> Result<Self, String> {",
+          "+    fn smooth(&self, a: usize, b: usize) -> bool {",
+          "+    fn corner_normal(&self, face: usize, vertex: u32, stop: Stop<'_>) -> Result<P, String> {",
+          "+    pub fn sample(&self, face: usize, u: f64, v: f64, stop: Stop<'_>) -> Result<P, String> {"
+        ]
+      },
+      {
+        "path": "tests/mesh_normal_sampling.rs",
+        "chars": 5228,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 140,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn never() -> bool {",
+          "+fn check(actual: [f64; 3], expected: [f64; 3]) {",
+          "+fn fold() -> Mesh {",
+          "+fn known_triangle_and_invalid_barycentrics() {",
+          "+fn unequal_area_weights_and_interior_barycentric_normal() {",
+          "+fn crease_is_discontinuous_on_the_same_shared_edge() {",
+          "+fn regular_cylinder_radial_error_and_smooth_diagonals() {",
+          "+fn point_only_and_duplicate_coordinate_contacts_do_not_smooth() {",
+          "+fn non_manifold_edges_and_undefined_faces_are_barriers() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1313,
+    "patches": [
+      {
+        "path": "tests/subd_mixed_crease_lineage.rs",
+        "chars": 6225,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 169,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn go() -> bool {",
+          "+fn folded_strip(hard: BTreeSet<Edge>, finite: BTreeMap<Edge, f64>) -> Cage {",
+          "+fn incidence(cage: &Cage) -> BTreeMap<Edge, usize> {",
+          "+fn boundary(counts: &BTreeMap<Edge, usize>) -> BTreeSet<Edge> {",
+          "+fn children(edge: Edge, old_count: usize, new_edges: &BTreeSet<Edge>) -> [Edge; 2] {",
+          "+fn split_all(",
+          "+fn verify_step(old: &Cage, expected_counts: (usize, usize, usize)) -> Cage {",
+          "+fn near(actual: [f64; 3], expected: [f64; 3]) {",
+          "+fn mixed_finite_seam_expires_without_losing_hard_or_implicit_boundary() {",
+          "+fn permanent_seam_corners_survive_three_levels_with_finite_boundary_tag() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1314,
+    "patches": [
+      {
+        "path": "tests/sdf_mesh_analytic_topology.rs",
+        "chars": 9341,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 253,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn sub(a: Point, b: Point) -> Point {",
+          "+fn dot(a: Point, b: Point) -> f64 {",
+          "+fn cross(a: Point, b: Point) -> Point {",
+          "+fn norm(a: Point) -> f64 {",
+          "+fn centroid(a: Point, b: Point, c: Point) -> Point {",
+          "+fn topology(mesh: &Mesh, expected_euler: isize) {",
+          "+fn sphere(p: Point) -> f64 {",
+          "+fn sphere_gradient(p: Point) -> Point {",
+          "+fn torus(p: Point) -> f64 {",
+          "+fn torus_gradient(p: Point) -> Point {",
+          "+fn check_resolution(",
+          "+fn shifted_sphere_iso_offset_accuracy_and_outward_normals() {",
+          "+fn torus_preserves_the_handle_and_inner_outward_normals() {",
+          "+fn clipped_plane_has_closed_caps_and_outward_planar_normals() {",
+          "+fn subgrid_sphere_documents_sampling_limit() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1315,
+    "patches": [
+      {
+        "path": "src/lib.rs",
+        "chars": 172,
+        "hunks": [
+          {
+            "old_start": 82,
+            "old_count": 6,
+            "new_start": 82,
+            "new_count": 7,
+            "context": "pub mod templates;"
+          }
+        ],
+        "symbols": [
+          "+pub mod voxel_morphology;"
+        ]
+      },
+      {
+        "path": "src/voxel_morphology.rs",
+        "chars": 5053,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 153,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+pub enum Connectivity {",
+          "+pub enum Operation {",
+          "+fn valid(cell: Cell) -> bool {",
+          "+fn poll(stop: &dyn Fn() -> bool) -> Result<(), String> {",
+          "+fn offsets(connectivity: Connectivity) -> Vec<Cell> {",
+          "+fn neighbor(cell: Cell, offset: Cell) -> Cell {",
+          "+fn step(",
+          "+pub fn apply("
+        ]
+      },
+      {
+        "path": "tests/voxel_morphology.rs",
+        "chars": 7119,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 208,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn cube(lo: i64, hi: i64) -> BTreeSet<Cell> {",
+          "+fn run(",
+          "+fn oracle(",
+          "+fn single_cell_has_analytic_balls() {",
+          "+fn opening_removes_spur_and_closing_fills_cavity() {",
+          "+fn all_operations_match_independent_dense_oracle() {",
+          "+fn empty_identity_negative_coordinates_and_limits() {",
+          "+fn large_dense_and_sparse_performance_fixture() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1316,
+    "patches": [
+      {
+        "path": "docs/development/POINT_CLOUD_DOWNSAMPLE.md",
+        "chars": 3326,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 57,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "src/point_cloud.rs",
+        "chars": 1674,
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_count": 9,
+            "new_start": 1,
+            "new_count": 11,
+            "context": ""
+          },
+          {
+            "old_start": 65,
+            "old_count": 31,
+            "new_start": 67,
+            "new_count": 13,
+            "context": "pub fn parse_xyz(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Vec<Point>, St"
+          }
+        ],
+        "symbols": [
+          "+pub mod downsample;"
+        ]
+      },
+      {
+        "path": "src/point_cloud/downsample.rs",
+        "chars": 7854,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 235,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+pub struct VoxelSample {",
+          "+struct Cell {",
+          "+    fn new(point: Point, index: usize) -> Self {",
+          "+    fn add(&mut self, point: Point) {",
+          "+    fn centroid(&self) -> Point {",
+          "+fn cell_key(point: Point, size: f64) -> Result<Key, String> {",
+          "+fn cells(",
+          "+pub(super) fn centroid_points(",
+          "+fn point_cmp(a: Point, b: Point) -> Ordering {",
+          "+pub fn voxel_representatives(",
+          "+fn spread_bits(mut x: u64) -> u64 {",
+          "+fn morton(point: Point, lo: Point, hi: Point) -> u64 {",
+          "+pub fn sample_count("
+        ]
+      },
+      {
+        "path": "tests/point_cloud_downsample.rs",
+        "chars": 8082,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 207,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn grid(side: usize) -> Vec<Point> {",
+          "+fn voxel_boundaries_ties_and_attributes() {",
+          "+fn translated_centroid_and_planar_grid() {",
+          "+fn exact_count_and_input_order_contract() {",
+          "+fn invalid_and_cancelled_inputs() {",
+          "+fn spherical_representatives_remain_on_surface() {",
+          "+fn measure(name: &str, points: &[Point], sample: impl Fn() -> Vec<Point>) {",
+          "+fn million_point_downsample_measurement() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1317,
+    "patches": [
+      {
+        "path": "tests/sketch_1053_dimensions.rs",
+        "chars": 7982,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 219,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn near(actual: f64, expected: f64) {",
+          "+fn point(session: &SketchSession, id: &str) -> Vec2 {",
+          "+fn dimension_at(session: &SketchSession, line: usize) -> String {",
+          "+fn check_solve(session: &SketchSession, attempt: &SolveAttempt, dof: usize, label: &str) {",
+          "+fn check_point(session: &SketchSession, id: &str, x: f64, y: f64) {",
+          "+fn check_ray(session: &SketchSession, length: f64, degrees: f64) {",
+          "+fn length_and_relative_angle_batch_edit_round_trip() {",
+          "+fn two_distances_keep_the_positive_intersection_branch() {",
+          "+fn coordinate_distances_and_radius_batch_edit_preserve_quadrant() {",
+          "+fn signed_line_angle_edits_use_radians_not_degrees() {",
+          "+fn distance_only_has_one_remaining_degree_of_freedom() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1318,
+    "patches": [
+      {
+        "path": "tests/sketch_geometric_1053_contract.rs",
+        "chars": 10991,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 285,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn point(sk: &mut Sketch, x: f64, y: f64, fixed: bool) -> usize {",
+          "+fn line(sk: &mut Sketch, a: usize, b: usize) -> usize {",
+          "+fn constrain(sk: &mut Sketch, kind: ConstraintKind) -> String {",
+          "+fn position(sk: &Sketch, p: usize) -> Vec2 {",
+          "+fn near(value: f64, expected: f64) {",
+          "+fn solved(sk: &mut Sketch, dof: usize) -> SolveReport {",
+          "+fn unit_direction(sk: &Sketch, a: usize, b: usize) -> Vec2 {",
+          "+fn parallel_and_perpendicular_of_oblique_reference_with_reversed_endpoints() {",
+          "+fn horizontal_and_vertical_line_and_point_forms() {",
+          "+fn coincidence_preserves_floating_translation_then_removes_it_at_origin() {",
+          "+fn concentric_circles_keep_independent_radii() {",
+          "+fn line_circle_tangency_is_distance_to_supporting_line() {",
+          "+fn circle_circle_tangency_external_and_internal_branches() {",
+          "+fn duplicate_horizontal_is_redundant_not_a_conflict() {",
+          "+fn fixed_nondegenerate_lines_cannot_be_parallel_and_perpendicular() {",
+          "+fn conflicting_coincidences_cannot_commit_a_compromise() {",
+          "+fn invalid_geometric_references_are_rejected_without_mutation() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1319,
+    "patches": [
+      {
+        "path": "tests/bake_metadata_fixtures.rs",
+        "chars": 7822,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 217,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn metadata(label: &str, alpha: u8) -> CadMetadata {",
+          "+fn assert_metadata(project: &Project, id: ObjectId, label: &str, alpha: u8) {",
+          "+fn mesh() -> Value {",
+          "+fn shape_cases() -> [(&'static str, u8, Value); 6] {",
+          "+fn bake_attributes_are_preserved_for_six_geometry_kinds() {",
+          "+fn bake_distinct_slots_and_refresh_do_not_mix_metadata() {",
+          "+fn bake_uses_explicit_metadata_and_rejects_invalid_metadata_atomically() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1320,
+    "patches": [
+      {
+        "path": "tests/persistent_topology_reload_oracle.rs",
+        "chars": 10118,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 259,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn invalid(message: &str) -> KernelError {",
+          "+fn make_box(size: [f64; 3]) -> Result<Body> {",
+          "+fn certified(size: [f64; 3]) -> Result<Body> {",
+          "+fn point(size: [f64; 3], role: [f64; 3]) -> Vec3 {",
+          "+fn near(a: Vec3, b: Vec3) -> bool {",
+          "+fn face_at(body: &Body, p: Vec3) -> Result<Entity> {",
+          "+fn edge_at(body: &Body, p: Vec3) -> Result<Entity> {",
+          "+fn vertex_at(body: &Body, p: Vec3) -> Result<Entity> {",
+          "+fn entity_at(body: &Body, size: [f64; 3], role: [f64; 3]) -> Result<Entity> {",
+          "+fn capture_all(tracked: &mut TrackedBody) -> Result<Vec<([f64; 3], Reference)>> {",
+          "+fn reload(body: &TrackedBody) -> Result<TrackedBody> {",
+          "+fn assert_roles(",
+          "+fn all_box_roles_survive_save_then_two_dimension_regenerations() -> Result<()> {",
+          "+fn coincident_unproven_replacement_does_not_retarget_any_subentity() -> Result<()> {",
+          "+fn split_face_stays_ambiguous_across_reload_and_identity_evaluation() -> Result<()> {",
+          "+fn split_edge_stays_ambiguous_after_reload_without_nearest_fallback() -> Result<()> {",
+          "+fn removed_fillet_edge_never_becomes_a_blend_face_after_reload() -> Result<()> {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1321,
+    "patches": [
+      {
+        "path": "docs/development/HATCH_ANALYTIC_CONTRACT.md",
+        "chars": 3033,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 60,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "tests/fixtures/hatch/drafting_adapter.rs",
+        "chars": 3175,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 103,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+mod oracles;",
+          "+fn frame(model: f64) -> ViewFrame {",
+          "+fn style(c: &Case, spacing: f64, angle: f64, space: PatternSpace) -> HatchStyle {",
+          "+fn actual(c: &Case, model: f64) -> Vec<Segment> {",
+          "+fn independent_hatch_geometry_and_winding() {",
+          "+fn invalid_hatch_parameters_do_not_emit_strokes() {"
+        ]
+      },
+      {
+        "path": "tests/hatch_analytic_oracles.rs",
+        "chars": 6035,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 192,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+pub(crate) struct Case {",
+          "+fn p(x: f64, y: f64) -> Vec2 {",
+          "+fn polygon(points: &[Vec2]) -> Loop2 {",
+          "+fn u_case(rotated: bool, phase: f64) -> Case {",
+          "+pub(crate) fn cases() -> Vec<Case> {",
+          "+pub(crate) fn assert_segments(name: &str, actual: &[Segment], expected: &[Segment]) {",
+          "+fn fixture_area_lattice_and_paper_contract() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1322,
+    "patches": [
+      {
+        "path": "docs/development/LASER_NESTING_2D.md",
+        "chars": 3393,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 29,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "src/laser_nesting.rs",
+        "chars": 13499,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 376,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+pub struct NestingSettings {",
+          "+pub enum NestingError {",
+          "+pub struct Placement {",
+          "+pub struct NestingResult {",
+          "+    pub fn success_rate(&self) -> f64 {",
+          "+fn region_bounds(region: &Region2) -> Option<Aabb2> {",
+          "+fn transform(region: &Region2, degrees: f64, shift: Vec2) -> Option<Region2> {",
+          "+fn separated(a: Aabb2, b: Aabb2, gap: f64) -> bool {",
+          "+fn push_free(free: &mut Vec<Aabb2>, min: Vec2, max: Vec2) {",
+          "+fn split_free(free: &mut Vec<Aabb2>, slot: usize, cut: Vec2) {",
+          "+struct Oriented {",
+          "+struct Candidate {",
+          "+pub fn nest(parts: &[Region2], settings: &NestingSettings) -> Result<NestingResult, NestingError> {"
+        ]
+      },
+      {
+        "path": "src/lib.rs",
+        "chars": 194,
+        "hunks": [
+          {
+            "old_start": 40,
+            "old_count": 6,
+            "new_start": 40,
+            "new_count": 7,
+            "context": "mod implicit_fields;"
+          }
+        ],
+        "symbols": [
+          "+pub mod laser_nesting;"
+        ]
+      },
+      {
+        "path": "tests/laser_nesting_tests.rs",
+        "chars": 7121,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 203,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn rect(w: f64, h: f64) -> Region2 {",
+          "+fn settings(w: f64, h: f64, gap: f64) -> NestingSettings {",
+          "+fn verify_lines(result: &NestingResult, parts: &[Region2], s: &NestingSettings) {",
+          "+fn rotation_changes_feasibility_and_exact_cardinal_fit() {",
+          "+fn exact_spacing_and_sheet_margin() {",
+          "+fn hole_area_and_concavity_preserved() {",
+          "+fn arcs_are_preserved_and_separated() {",
+          "+fn arbitrary_rotation_and_invalid_input() {",
+          "+fn repeatable_batch_metrics() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1323,
+    "patches": [
+      {
+        "path": "docs/development/tasks/ui-keyboard-picker-focus-dec08.md",
+        "chars": 5780,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 88,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "src/file_picker.rs",
+        "chars": 12195,
+        "hunks": [
+          {
+            "old_start": 172,
+            "old_count": 6,
+            "new_start": 172,
+            "new_count": 9,
+            "context": "pub struct FilePicker {"
+          },
+          {
+            "old_start": 195,
+            "old_count": 13,
+            "new_start": 198,
+            "new_count": 20,
+            "context": "impl FilePicker {"
+          },
+          {
+            "old_start": 267,
+            "old_count": 7,
+            "new_start": 277,
+            "new_count": 11,
+            "context": "impl FilePicker {"
+          },
+          {
+            "old_start": 354,
+            "old_count": 13,
+            "new_start": 368,
+            "new_count": 34,
+            "context": "impl FilePicker {"
+          },
+          {
+            "old_start": 456,
+            "old_count": 6,
+            "new_start": 491,
+            "new_count": 7,
+            "context": "impl FilePicker {"
+          },
+          {
+            "old_start": 467,
+            "old_count": 6,
+            "new_start": 503,
+            "new_count": 7,
+            "context": "impl FilePicker {"
+          },
+          {
+            "old_start": 484,
+            "old_count": 11,
+            "new_start": 521,
+            "new_count": 23,
+            "context": "impl FilePicker {"
+          },
+          {
+            "old_start": 627,
+            "old_count": 6,
+            "new_start": 676,
+            "new_count": 7,
+            "context": "impl FilePicker {"
+          },
+          {
+            "old_start": 1319,
+            "old_count": 6,
+            "new_start": 1369,
+            "new_count": 133,
+            "context": "mod directory_listing_tests {"
+          }
+        ],
+        "symbols": [
+          "+    fn restore_return_focus(&self, ctx: &egui::Context, is_top_modal: bool) {",
+          "+    fn keyboard_picker_restores_launcher_after_cancel_and_accept() {",
+          "+    fn keyboard_overwrite_starts_on_back_and_returns_to_filename() {",
+          "+    fn keyboard_file_row_focus_survives_insertion_and_draws_a_ring() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1324,
+    "patches": [
+      {
+        "path": "src/help.rs",
+        "chars": 11825,
+        "hunks": [
+          {
+            "old_start": 4,
+            "old_count": 9,
+            "new_start": 4,
+            "new_count": 10,
+            "context": ""
+          },
+          {
+            "old_start": 309,
+            "old_count": 7,
+            "new_start": 310,
+            "new_count": 7,
+            "context": "fn type_hint(kind: DataType) -> &'static str {"
+          },
+          {
+            "old_start": 334,
+            "old_count": 116,
+            "new_start": 335,
+            "new_count": 192,
+            "context": "fn matches(kind: NodeKind, query: &str) -> bool {"
+          },
+          {
+            "old_start": 831,
+            "old_count": 3,
+            "new_start": 908,
+            "new_count": 7,
+            "context": "mod tests {"
+          }
+        ],
+        "symbols": [
+          "+fn input_unit(kind: NodeKind, input: &InputSpec) -> &'static str {",
+          "+fn input_detail(kind: NodeKind, input: &InputSpec) -> String {",
+          "+fn output_unit(kind: NodeKind, port: &OutputPort) -> &'static str {",
+          "+fn output_detail(kind: NodeKind, port: &OutputPort) -> String {",
+          "+fn worked_example(kind: NodeKind) -> Option<&'static str> {",
+          "+pub fn example(kind: NodeKind) -> String {",
+          "+mod display_tests;"
+        ]
+      },
+      {
+        "path": "src/help_display_tests.rs",
+        "chars": 5431,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 159,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn input_details_distinguish_length_angle_and_unknown_units() {",
+          "+fn registered_outputs_preserve_actual_order_labels_and_types() {",
+          "+fn generic_help_never_claims_a_zero_input_node_can_run_without_setup() {",
+          "+fn rendered_labels(kind: NodeKind) -> Vec<String> {",
+          "+    fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {",
+          "+fn point_page_renders_description_input_units_and_every_output() {",
+          "+fn generic_page_renders_setup_guide_and_unknown_units_without_availability_claim() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1325,
+    "patches": [
+      {
+        "path": "docs/development/WINDOWS_JAPANESE_IME.md",
+        "chars": 5265,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 27,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "src/app.rs",
+        "chars": 14501,
+        "hunks": [
+          {
+            "old_start": 34,
+            "old_count": 6,
+            "new_start": 34,
+            "new_count": 7,
+            "context": "use std::sync::{"
+          },
+          {
+            "old_start": 2462,
+            "old_count": 22,
+            "new_start": 2463,
+            "new_count": 31,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 3068,
+            "old_count": 15,
+            "new_start": 3078,
+            "new_count": 15,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 3126,
+            "old_count": 12,
+            "new_start": 3136,
+            "new_count": 12,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 3650,
+            "old_count": 22,
+            "new_start": 3660,
+            "new_count": 7,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 3686,
+            "old_count": 13,
+            "new_start": 3681,
+            "new_count": 24,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 3701,
+            "old_count": 7,
+            "new_start": 3707,
+            "new_count": 7,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 3762,
+            "old_count": 22,
+            "new_start": 3768,
+            "new_count": 7,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 3796,
+            "old_count": 38,
+            "new_start": 3787,
+            "new_count": 47,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 3845,
+            "old_count": 10,
+            "new_start": 3845,
+            "new_count": 10,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 3872,
+            "old_count": 7,
+            "new_start": 3872,
+            "new_count": 7,
+            "context": "impl NodesApp {"
+          },
+          {
+            "old_start": 6155,
+            "old_count": 21,
+            "new_start": 6155,
+            "new_count": 22,
+            "context": "fn inspector_input_transform(ui: &mut egui::Ui, node: &mut Node, input: &str) {"
+          }
+        ],
+        "symbols": [
+          "+mod ime_input;"
+        ]
+      },
+      {
+        "path": "src/app/ime_input.rs",
+        "chars": 13234,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 392,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+struct Composition {",
+          "+    fn scan(active: bool, focused: bool, events: &[Event]) -> Self {",
+          "+pub(super) fn search_guard(ctx: &egui::Context, active: &mut bool) -> bool {",
+          "+struct Draft {",
+          "+pub(super) fn discard(ui: &mut egui::Ui, id: egui::Id) {",
+          "+pub(super) fn singleline(",
+          "+pub(super) fn text_parameter(",
+          "+mod tests {",
+          "+    fn ime(event: ImeEvent) -> Event {",
+          "+    fn key(key: Key, repeat: bool) -> Event {",
+          "+    fn preedit_persists_and_terminal_frame_remains_guarded() {",
+          "+    fn canceled_empty_preedit_and_focus_loss_are_not_commits() {",
+          "+    fn search_guard_observes_raw_events_and_blocks_repeated_enter() {",
+          "+    struct Field {",
+          "+        fn new() -> Self {",
+          "+        fn run(&mut self, events: Vec<Event>) -> egui::FullOutput {",
+          "+    fn native_textedit_keeps_preedit_out_of_value_and_commits_once() {",
+          "+    fn native_textedit_cancellation_keeps_the_old_value_and_focus() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  }
+]

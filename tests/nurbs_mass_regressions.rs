@@ -14,6 +14,43 @@ fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs().max(1e-300)
 }
 
+// Exercise the dependency-crate quadrature from the root CI, too. A
+// high-degree Greville control net reproduces an affine plane exactly, even
+// across nonuniform native knot spans. Its area is 5 * 12 = 60.
+#[test]
+fn native_degree_seven_area_keeps_analytic_value_across_knot_spans() {
+    use solidcraft_geom::Vec3;
+    use solidcraft_geom::bspline::NurbsSurface;
+    use solidcraft_geom::mass_quadrature::surface_area;
+
+    let degree = 7;
+    let count = 10;
+    let mut knots = vec![0.; degree + 1];
+    knots.extend([0.125, 0.75]);
+    knots.extend([1.; 8]);
+    let greville: Vec<f64> = (0..count)
+        .map(|i| knots[i + 1..=i + degree].iter().sum::<f64>() / degree as f64)
+        .collect();
+    let u = Vec3::new(3., 0., 4.);
+    let v = Vec3::new(0., 12., 0.);
+    let mut points = Vec::new();
+    for &b in &greville {
+        for &a in &greville {
+            points.push(u * a + v * b);
+        }
+    }
+    let surface = NurbsSurface::new(
+        [degree; 2],
+        [knots.clone(), knots],
+        &points,
+        &vec![1.; count * count],
+    )
+    .unwrap();
+    let area = surface_area(&surface, 1e-9, 1e-10).unwrap();
+    assert!(rel(area.area, 60.) < 1e-10, "{area:?}");
+    assert_eq!(area.evaluations, 9 * 34);
+}
+
 #[test]
 fn cylinder_mass_matches_closed_forms() {
     let c = kb::cylinder([1., 2., 3.], [0., 0., 1.], 10., 20., &go).unwrap();
@@ -284,7 +321,7 @@ fn coplanar_faces_with_opposite_orientation_have_positive_area_weights() {
         Vec3::ZERO,
         &[
             (&[[0., 0.], [20., 0.], [20., 10.], [0., 10.]], Vec3::Z),
-            (&[[20., 0.], [30., 0.], [30., 10.], [20., 10.]], -Vec3::Z),
+            (&[[20., 0.], [20., 10.], [30., 10.], [30., 0.]], -Vec3::Z),
         ],
     );
     let centroid = body.certified_planar_area_centroid(&go).unwrap();

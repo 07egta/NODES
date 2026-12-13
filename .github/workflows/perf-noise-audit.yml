@@ -1,11 +1,7 @@
 name: Performance interleaved control contracts
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'scripts/perf_noise_audit.py'
-      - 'scripts/test_perf_noise_audit.py'
-      - '.github/workflows/perf-noise-audit.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

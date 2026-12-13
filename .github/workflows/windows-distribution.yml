@@ -1,14 +1,8 @@
 name: Windows distribution candidate
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'packaging/windows/**'
-      - 'scripts/windows_distribution.py'
-      - 'scripts/test-windows-installer.ps1'
-      - '.github/workflows/windows-distribution.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 
@@ -32,8 +26,15 @@ jobs:
         with:
           toolchain: 1.100.0
           targets: x86_64-pc-windows-msvc
-      - name: Verify build-only packaging helper
-        run: python scripts/windows_distribution.py --self-test
+      - name: Verify build-only packaging and native lifecycle receipt helpers
+        shell: pwsh
+        run: |
+          python scripts/windows_distribution.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Packaging helper self-test failed" }
+          python scripts/packaged_smoke.py self-test
+          if ($LASTEXITCODE -ne 0) { throw "Packaged agent self-test failed" }
+          python scripts/windows_native_first_launch.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Native lifecycle receipt self-test failed' }
       - name: Restore separate static CRT build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -46,8 +47,12 @@ jobs:
         shell: pwsh
         run: |
           rustc --version --verbose
+          $cachedAgent = "target/x86_64-pc-windows-msvc/release/nodes-agent.exe"
+          if (Test-Path -LiteralPath $cachedAgent) { Remove-Item -LiteralPath $cachedAgent -Force -ErrorAction Stop }
           cargo build --release --locked --bins --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "Static CRT build failed" }
+          cargo metadata --locked --no-deps --format-version 1 | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/nodes-static-metadata.json"
+          if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed" }
       - name: Build ZIP and three installer candidates
         shell: pwsh
         run: |
@@ -65,7 +70,7 @@ jobs:
           New-Item -ItemType Directory -Path $publish | Out-Null
           foreach ($build in @($id, "$id-test1", "$id-test2")) {
             $package = Join-Path $env:RUNNER_TEMP "nodes-package-$build"
-            python scripts/windows_distribution.py --binaries $binaries --output $package --build-id $build --source $source
+            python scripts/windows_distribution.py --binaries $binaries --output $package --build-id $build --source $source --metadata "$env:RUNNER_TEMP/nodes-static-metadata.json"
             if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
             $setup = Join-Path $package "NODES-$build-Setup-x64.exe"
             & $nsis /INPUTCHARSET UTF8 "/DBUILD_ID=$build" "/DPAYLOAD=$package\payload" "/DOUTPUT=$setup" "/DPAYLOAD_INCLUDE=$package\payload.nsh" packaging/windows/NODES-candidate.nsi
@@ -74,17 +79,20 @@ jobs:
               Copy-Item -LiteralPath $setup -Destination $publish
               Copy-Item -LiteralPath (Join-Path $package "NODES-$build-Windows-x64.zip") -Destination $publish
               Copy-Item -LiteralPath (Join-Path $package 'payload\MANIFEST.json') -Destination $publish
+              $stagedManifest = Get-Content -LiteralPath (Join-Path $package 'payload\MANIFEST.json') -Raw -Encoding UTF8 | ConvertFrom-Json
               $signatureFiles = @($setup, (Join-Path $package 'payload\NODES.exe'), (Join-Path $package 'payload\nodes-cli.exe'))
+              if ($stagedManifest.agent_available) { $signatureFiles += Join-Path $package 'payload\nodes-agent.exe' }
               $signatureRecords = @($signatureFiles | ForEach-Object {
                 $sig = Get-AuthenticodeSignature -LiteralPath $_
                 [pscustomobject]@{
                   name = Split-Path -Leaf $_
                   status = $sig.Status.ToString()
+                  signer_thumbprint = if ($sig.SignerCertificate) { $sig.SignerCertificate.Thumbprint } else { $null }
                   sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
                 }
               })
-              if ($signatureRecords.Count -ne 3 -or @($signatureRecords | Where-Object {
-                [string]::IsNullOrWhiteSpace($_.status) -or $_.sha256 -cnotmatch '^[0-9a-f]{64}$'
+              if ($signatureRecords.Count -ne $signatureFiles.Count -or @($signatureRecords | Where-Object {
+                $_.status -notin @('Valid', 'NotSigned') -or $_.sha256 -cnotmatch '^[0-9a-f]{64}$'
               }).Count -ne 0) { throw 'Missing signature or digest evidence' }
               ConvertTo-Json -InputObject $signatureRecords | Set-Content -LiteralPath (Join-Path $publish 'signature-status.json') -Encoding UTF8
               @(
@@ -94,7 +102,7 @@ jobs:
                 "NSIS: $(& $nsis /VERSION)"
                 "Development candidate; unsigned unless signature evidence says otherwise."
               ) | Set-Content -LiteralPath (Join-Path $publish 'build-provenance.txt') -Encoding UTF8
-              $portable = Join-Path $env:RUNNER_TEMP 'nodes-portable-extracted'
+              $portable = Join-Path $env:RUNNER_TEMP 'NODES 日本語 portable'
               Expand-Archive -LiteralPath (Join-Path $publish "NODES-$build-Windows-x64.zip") -DestinationPath $portable
               # Validate the actual Windows extraction, including Japanese paths, not just the ZIP reader.
               $manifestPath = Join-Path $portable 'MANIFEST.json'
@@ -115,6 +123,38 @@ jobs:
               }
               python scripts/validate_cli_vase.py --cli "$portable\nodes-cli.exe" --request "$portable\examples\interop\ai-vase.json" --output-dir (Join-Path $publish 'portable-cli-evidence') --source-revision $source --source-context 'extracted static CRT ZIP'
               if ($LASTEXITCODE -ne 0) { throw 'Portable CLI validation failed' }
+              python scripts/packaged_smoke.py smoke --manifest $manifestPath --package $portable --report (Join-Path $publish 'portable-executable-smoke.json')
+              if ($LASTEXITCODE -ne 0) { throw 'Portable executable smoke failed' }
+              & scripts/test-windows-portable-update.ps1 -Archive (Join-Path $publish "NODES-$build-Windows-x64.zip") -Source $source -Evidence (Join-Path $publish 'portable-update-evidence')
+              & scripts/test-windows-startup.ps1 -Exe (Join-Path $portable 'NODES.exe') -Evidence (Join-Path $publish 'portable-startup-evidence')
+              # Only treat the hosted runner as an interactive desktop after the
+              # existing real-frame probe has succeeded. Native WM_CLOSE is then
+              # mandatory; a loader-only or diagnostic success is insufficient.
+              $smokePath = Join-Path $publish 'portable-startup-evidence/startup-smoke.json'
+              if (-not (Test-Path -LiteralPath $smokePath -PathType Leaf)) { throw 'Missing GUI startup receipt' }
+              $smoke = Get-Content -LiteralPath $smokePath -Raw -Encoding UTF8 | ConvertFrom-Json
+              $nativeEvidence = Join-Path $publish 'portable-native-lifecycle-evidence'
+              if ($smoke.gui_rendered_frame_verified -eq $true) {
+                python scripts/windows_native_first_launch.py --exe (Join-Path $portable 'NODES.exe') --output $nativeEvidence --source-sha $source
+                if ($LASTEXITCODE -ne 0) { throw 'Packaged Release GUI did not complete native first launch and graceful close' }
+                $native = Get-Content -LiteralPath (Join-Path $nativeEvidence 'summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($native.source_sha -cne $source -or $native.pass_native_lifecycle -ne $true) {
+                  throw 'Native lifecycle evidence is missing or bound to the wrong source SHA'
+                }
+              } else {
+                # Headless Windows Server may have no usable desktop/GPU. This is
+                # explicitly unverified, never a fabricated lifecycle pass.
+                New-Item -ItemType Directory -Path $nativeEvidence | Out-Null
+                @{
+                  source_sha = $source
+                  pass_native_lifecycle = $false
+                  attempted = $false
+                  reason = 'Hosted Windows runner did not verify a rendered GUI frame'
+                  windows_11_physical_verified = $false
+                  intel_arc_verified = $false
+                } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $nativeEvidence 'not-verified.json') -Encoding UTF8
+                Write-Warning 'Native Release first-launch and graceful-close test NOT VERIFIED (GUI unavailable)'
+              }
             }
           }
           $first = Join-Path $env:RUNNER_TEMP "nodes-package-$id-test1\NODES-$id-test1-Setup-x64.exe"

@@ -3,10 +3,16 @@
 //! Everything here reads the latest evaluation the app already holds; nothing evaluates.
 use crate::theme;
 use eframe::egui::{self, RichText};
+use nodes::gcode_job::GcodeJob;
 use nodes::model::{Tree, Value};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+};
 
 #[path = "brep_inspector_ui.rs"]
 mod brep_inspector_ui;
+mod inspection;
 
 /// At most this many value rows are listed; the rest are summarised as 「…ほか N 件」.
 pub const MAX_ROWS: usize = 500;
@@ -98,6 +104,16 @@ fn full_value_text(value: &Value) -> Option<String> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static UI_GCODE_SUMMARY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+fn build_gcode_summary(job: &GcodeJob) -> String {
+    #[cfg(test)]
+    UI_GCODE_SUMMARY_CALLS.with(|n| n.set(n.get() + 1));
+    job.summary()
+}
+
 pub fn value_text(value: &Value) -> String {
     match value {
         Value::Number(v) => compact_number(*v),
@@ -106,6 +122,12 @@ pub fn value_text(value: &Value) -> String {
             compact_number(p[0]),
             compact_number(p[1]),
             compact_number(p[2])
+        ),
+        Value::Plane(p) => format!(
+            "平面 · 原点 ({}, {}, {})",
+            compact_number(p.origin[0]),
+            compact_number(p.origin[1]),
+            compact_number(p.origin[2])
         ),
         Value::Curve(c) => format!(
             "{} · 表示 {} 点 · {}",
@@ -162,7 +184,7 @@ pub fn value_text(value: &Value) -> String {
                 ""
             }
         ),
-        Value::Gcode(j) => j.summary(),
+        Value::Gcode(j) => build_gcode_summary(j),
         Value::Solid(s) => format!(
             "閉じた B-rep · {} 面 / {} 稜線 · 体積 {}",
             s.brep().shell().faces().len(),
@@ -174,7 +196,12 @@ pub fn value_text(value: &Value) -> String {
 
 fn probe_value_text(value: &Value) -> String {
     let Value::Gcode(job) = value else {
-        return value_text(value);
+        return match value {
+            Value::Number(_) | Value::Point(_) => {
+                format!("{} · {}", value.kind().label(), value_text(value))
+            }
+            _ => value_text(value),
+        };
     };
     // Hover only needs counts. Keep multiline messages and the point/path
     // traversal in the full Values viewer.
@@ -198,7 +225,11 @@ fn probe_lines(tree: &Tree) -> Vec<String> {
         tree.item_count()
     )];
     for (path, items) in tree.branches.iter().take(BRANCH_LIMIT) {
-        lines.push(format!("{} · {} 個", path_text(path), items.len()));
+        lines.push(format!(
+            "{} · {} 個",
+            inspection::path_preview(path),
+            items.len()
+        ));
         for value in items.iter().take(ITEM_LIMIT) {
             // Keep the tooltip narrow even for a long textual geometry summary.
             let preview: String = probe_value_text(value).chars().take(96).collect();
@@ -220,8 +251,51 @@ pub fn show_probe(ui: &mut egui::Ui, tree: &Tree) {
     }
 }
 
+// One bounded cache per context, not one temp entry for every scrolled row.
+const GCODE_SUMMARY_ENTRIES: usize = 16;
+const GCODE_SUMMARY_MAX_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Default)]
+struct PinnedGcodeSummaries(VecDeque<(Weak<GcodeJob>, String)>);
+
+impl PinnedGcodeSummaries {
+    fn text(&mut self, job: &Arc<GcodeJob>) -> String {
+        // Never keep the path/preview data alive for a previously edited or
+        // closed project. Counts alone do not identify changes to warnings.
+        let key = Arc::downgrade(job);
+        if let Some(index) = self.0.iter().position(|(old, _)| key.ptr_eq(old))
+            && let Some(entry) = self.0.remove(index)
+        {
+            let text = entry.1.clone();
+            self.0.push_front(entry);
+            return text;
+        }
+        self.0.retain(|(old, _)| old.strong_count() != 0);
+        let text = build_gcode_summary(job);
+        if text.capacity() <= GCODE_SUMMARY_MAX_BYTES {
+            self.0.push_front((key, text.clone()));
+            self.0.truncate(GCODE_SUMMARY_ENTRIES);
+        }
+        text
+    }
+}
+fn cached_row_text(ui: &egui::Ui, value: &Value) -> String {
+    if let Value::Gcode(job) = value {
+        ui.data_mut(|data| {
+            data.get_temp_mut_or_default::<PinnedGcodeSummaries>(egui::Id::new(
+                "pinned-gcode-summaries",
+            ))
+            .text(job)
+        })
+    } else {
+        value_text(value)
+    }
+}
+
 fn show_value(ui: &mut egui::Ui, value: &Value) {
-    let label = RichText::new(value_text(value)).size(11.).monospace();
+    let label = RichText::new(cached_row_text(ui, value))
+        .size(11.)
+        .monospace();
     if !matches!(value, Value::Number(_) | Value::Point(_)) {
         ui.label(label);
         return;
@@ -354,15 +428,19 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
             .size(12.)
             .color(theme::teal()),
     );
+    let summary = inspection::Summary::from_tree(tree);
+    ui.label(theme::small(format!(
+        "{} 枝 · {} 要素",
+        summary.branches, summary.items
+    )));
+    ui.label(theme::small(summary.kind_text()));
+    if summary.empty_branches != 0 {
+        ui.label(theme::small(format!("空の枝: {}", summary.empty_branches)));
+    }
     if tree.branches.is_empty() {
         ui.label(theme::small("値はありません。"));
         return;
     }
-    ui.label(theme::small(format!(
-        "{} 枝 · {} 要素",
-        tree.branches.len(),
-        tree.item_count()
-    )));
     ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
     let inspection_id = ui.make_persistent_id((salt, "brep_inspection"));
     let mut inspection =
@@ -464,6 +542,119 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pinned_gcode_cache_evicts_and_does_not_retain_unbounded_text() {
+        use nodes::gcode_job::{Issue, Preset, Printer};
+        let make = |len| {
+            let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+            job.notes.push(Issue {
+                error: false,
+                text: "x".repeat(len),
+            });
+            Arc::new(job)
+        };
+        let mut cache = PinnedGcodeSummaries::default();
+        let mut jobs = Vec::new();
+        for _ in 0..(GCODE_SUMMARY_ENTRIES + 2) {
+            let job = make(8);
+            assert_eq!(cache.text(&job), job.summary());
+            jobs.push(job);
+        }
+        assert_eq!(cache.0.len(), GCODE_SUMMARY_ENTRIES);
+        assert!(
+            !cache
+                .0
+                .iter()
+                .any(|(key, _)| key.ptr_eq(&Arc::downgrade(&jobs[0])))
+        );
+        let large = make(GCODE_SUMMARY_MAX_BYTES);
+        assert_eq!(cache.text(&large), large.summary());
+        assert_eq!(Arc::weak_count(&large), 0);
+        let last = jobs.pop().unwrap();
+        let hold = Arc::downgrade(&last);
+        assert!(cache.0.front().unwrap().0.ptr_eq(&hold));
+        drop(last);
+        assert!(hold.upgrade().is_none());
+        cache.text(&large);
+        assert!(!cache.0.iter().any(|(key, _)| key.ptr_eq(&hold)));
+    }
+
+    #[test]
+    fn pinned_view_reuses_one_summary_and_releases_replaced_jobs() {
+        use nodes::gcode_job::{GcodeJob, Issue, PathKind, PathSeg, Preset, Printer};
+        use std::sync::Arc;
+        let job = |message: &str| {
+            let mut t = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+            t.paths = (0..16_000)
+                .map(|i| PathSeg {
+                    pts: vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+                    kind: PathKind::Outer,
+                    layer: i % 64,
+                    rank: 0,
+                    closed: false,
+                })
+                .collect();
+            t.notes.push(Issue {
+                error: false,
+                text: message.into(),
+            });
+            Arc::new(t)
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let seen = |v: &Value| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560., 520.),
+                    )),
+                    ..Default::default()
+                },
+                |c| {
+                    egui::CentralPanel::default().show(c, |ui| show_value(ui, v));
+                },
+            )
+        };
+        fn includes(shape: &egui::Shape, text: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text().contains(text),
+                egui::Shape::Vec(s) => s.iter().any(|x| includes(x, text)),
+                _ => false,
+            }
+        }
+        let includes_frame =
+            |f: &egui::FullOutput, s| f.shapes.iter().any(|a| includes(&a.shape, s));
+        let old = job("前の作品だけの注意");
+        let old_weak = Arc::downgrade(&old);
+        let mut value = Value::Gcode(old);
+        let before = UI_GCODE_SUMMARY_CALLS.with(|n| n.get());
+        for _ in 0..60 {
+            let f = seen(&value);
+            assert!(includes_frame(&f, "経路 16000 本"));
+            assert!(includes_frame(&f, "前の作品だけの注意"));
+        }
+        assert_eq!(
+            UI_GCODE_SUMMARY_CALLS.with(|n| n.get()) - before,
+            1,
+            "stable painted frames should build the full summary only once"
+        );
+        value = Value::Gcode(job("次の作品だけの注意"));
+        assert!(
+            old_weak.upgrade().is_none(),
+            "editor retained the large previous job"
+        );
+        for _ in 0..5 {
+            let f = seen(&value);
+            assert!(includes_frame(&f, "次の作品だけの注意"));
+            assert!(!includes_frame(&f, "前の作品だけの注意"));
+        }
+        assert_eq!(
+            UI_GCODE_SUMMARY_CALLS.with(|n| n.get()) - before,
+            2,
+            "new payload with equal path counts cannot reuse stale warnings"
+        );
+    }
 
     #[test]
     fn item_page_footer_does_not_change_another_branchs_page() {
@@ -1067,6 +1258,21 @@ mod tests {
         assert_eq!(lines.last().map(String::as_str), Some("… 残り 1 枝"));
         assert!(!lines.iter().any(|line| line.starts_with("{4}")));
         assert_eq!(probe_lines(&Tree::default()), vec!["0 枝 / 0 個"]);
+    }
+
+    #[test]
+    fn probe_labels_scalar_types_and_limits_deep_paths() {
+        let mut tree = Tree::default();
+        tree.branches.insert(
+            (0..10_000).collect(),
+            vec![Value::Number(1.0), Value::Point([1.0, 2.0, 3.0])],
+        );
+        let lines = probe_lines(&tree);
+        assert_eq!(lines[0], "1 枝 / 2 個");
+        assert_eq!(lines[1], "{0;1;2;3;…} (10000 段) · 2 個");
+        assert!(lines[2].contains("数値"));
+        assert!(lines[3].contains("点"));
+        assert!(lines.iter().all(|line| line.len() < 256));
     }
 
     #[test]

@@ -1,0 +1,1045 @@
+{
+  "schema_version": 1,
+  "version_family": "GH1",
+  "scope": "Reviewed public port metadata subset; not a complete GH1 SDK inventory. Null means unknown, not absent. Legacy primary and experimental mappings only prove registration shape, not external parity.",
+  "baseline_commit": "29305e2b9b9015ac1143966cab004438eed03623",
+  "rows": [
+    {
+      "category": "Sets",
+      "name": "Dispatch",
+      "reference_url": "https://www.rhino3d.com/docs/grasshopper/Sets/Dispatch/",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "L",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "P",
+          "gh_type": "Boolean"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "A",
+          "gh_type": "Generic Data",
+          "route": "experimental_endpoint",
+          "nodes_id": "set_dispatch",
+          "nodes_type": "Any",
+          "port_id": 1
+        },
+        {
+          "index": 1,
+          "nickname": "B",
+          "gh_type": "Generic Data",
+          "route": "experimental_endpoint",
+          "nodes_id": "set_dispatch",
+          "nodes_type": "Any",
+          "port_id": 2
+        }
+      ],
+      "limitation": "Numeric boolean mask, legacy side selector, prototype endpoint routing is not ordinary GUI.",
+      "related_prs": [
+        1119,
+        1232
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Split List",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/splitList.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "L",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "i",
+          "gh_type": "Integer"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "A",
+          "gh_type": "Generic Data",
+          "route": "legacy_primary",
+          "nodes_id": "set_split_head",
+          "nodes_type": "Any",
+          "port_id": 0
+        },
+        {
+          "index": 1,
+          "nickname": "B",
+          "gh_type": "Generic Data",
+          "route": "legacy_primary",
+          "nodes_id": "set_split_tail",
+          "nodes_type": "Any",
+          "port_id": 0
+        }
+      ],
+      "limitation": "Separate legacy nodes; grouped outputs are staged.",
+      "related_prs": [
+        1119
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Split Tree",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/splitTree.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "D",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "M",
+          "gh_type": "Text"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "P",
+          "gh_type": "Generic Data",
+          "route": "draft_only",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        },
+        {
+          "index": 1,
+          "nickname": "N",
+          "gh_type": "Generic Data",
+          "route": "draft_only",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Legacy side selector and script mask; GH1 item masks retain null placeholders; native Null absent.",
+      "related_prs": [
+        1119,
+        687,
+        1105
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED",
+      "additional_reference_url": "https://developer.rhino3d.com/en/guides/grasshopper/gh-algorithms-and-data-structures/advanced-data-structures/"
+    },
+    {
+      "category": "Sets",
+      "name": "Sort List",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/sortList.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "K",
+          "gh_type": "Number"
+        },
+        {
+          "index": 1,
+          "nickname": "A",
+          "gh_type": "Generic Data"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "K",
+          "gh_type": "Number",
+          "route": "legacy_primary",
+          "nodes_id": "sort_list",
+          "nodes_type": "Number",
+          "port_id": 0
+        },
+        {
+          "index": 1,
+          "nickname": "A",
+          "gh_type": "Generic Data",
+          "route": "draft_only",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Key-only legacy route; additional lanes proposed by separate PR. Tie policy not confirmed against GH.",
+      "related_prs": [
+        1119,
+        1236
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED",
+      "variable_arity": true
+    },
+    {
+      "category": "Sets",
+      "name": "List Item",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/listItem.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "L",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "i",
+          "gh_type": "Integer"
+        },
+        {
+          "index": 2,
+          "nickname": "W",
+          "gh_type": "Boolean"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "i",
+          "gh_type": "Generic Data",
+          "route": "legacy_primary",
+          "nodes_id": "list_item",
+          "nodes_type": "Any",
+          "port_id": 0
+        }
+      ],
+      "limitation": "Signed offset dynamic ports staged; numeric wrap is not typed Boolean.",
+      "related_prs": [
+        1237
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED",
+      "variable_arity": true
+    },
+    {
+      "category": "Sets",
+      "name": "Sift Pattern",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/siftPattern.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "L",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "P",
+          "gh_type": "Integer"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "0",
+          "gh_type": "Generic Data",
+          "route": "draft_only",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        },
+        {
+          "index": 1,
+          "nickname": "1",
+          "gh_type": "Generic Data",
+          "route": "draft_only",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Two documented default lanes, variable arity; compact legacy selector is not null-slot-preserving.",
+      "related_prs": [
+        1235,
+        687
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED",
+      "variable_arity": true
+    },
+    {
+      "category": "Sets",
+      "name": "Create Set",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/createSet.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "L",
+          "gh_type": "Generic Data"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "S",
+          "gh_type": "Generic Data",
+          "route": "legacy_primary",
+          "nodes_id": "create_set",
+          "nodes_type": "Any",
+          "port_id": 0
+        },
+        {
+          "index": 1,
+          "nickname": "M",
+          "gh_type": "Integer",
+          "route": "node_local",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "New node-local paired S/M adapter; finite numbers/points and bounded legacy membership search; no native M wire.",
+      "related_prs": [
+        1006,
+        1274
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED",
+      "fixture": "tests/gh_tree_output_contracts_1410.rs"
+    },
+    {
+      "category": "Sets",
+      "name": "Member Index",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/memberIndex.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "S",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "M",
+          "gh_type": "Generic Data"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "I",
+          "gh_type": "Integer",
+          "route": "legacy_primary",
+          "nodes_id": "member_index",
+          "nodes_type": "Number",
+          "port_id": 0
+        },
+        {
+          "index": 1,
+          "nickname": "N",
+          "gh_type": "Integer",
+          "route": "missing",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Flattened match indices, no per-member Count port; query grouping and GH equality need reference captures.",
+      "related_prs": [
+        1006
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Tree Statistics",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/treeStatistics.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "T",
+          "gh_type": "Generic Data"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "P",
+          "gh_type": "Path",
+          "route": "node_local",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        },
+        {
+          "index": 1,
+          "nickname": "L",
+          "gh_type": "Integer",
+          "route": "node_local",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        },
+        {
+          "index": 2,
+          "nickname": "C",
+          "gh_type": "Integer",
+          "route": "node_local",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "P is typed topology metadata, not a runtime Path Value; ordered L/C local contract; legacy main result is per-path length.",
+      "related_prs": [
+        1119,
+        687
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED",
+      "fixture": "tests/gh_tree_output_contracts_1410.rs"
+    },
+    {
+      "category": "Sets",
+      "name": "Explode Tree",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/explodeTree.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "D",
+          "gh_type": "Generic Data"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": null,
+          "gh_type": "Generic Data",
+          "route": "node_local",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        },
+        {
+          "index": 1,
+          "nickname": null,
+          "gh_type": "Generic Data",
+          "route": "node_local",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Default documented two branch ports; actual local API yields one view per original path, including empty branches. No native dynamic IDs or GUI.",
+      "related_prs": [
+        687,
+        1105
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED",
+      "variable_arity": true,
+      "fixture": "tests/gh_tree_output_contracts_1410.rs"
+    },
+    {
+      "category": "Sets",
+      "name": "Construct Path",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/constructPath.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "I",
+          "gh_type": "Integer"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "B",
+          "gh_type": "Path",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Runtime Value::Path not in main; separate typed path contract.",
+      "related_prs": [
+        687,
+        1105
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Deconstruct Path",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/deconstructPath.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "B",
+          "gh_type": "Path"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "I",
+          "gh_type": "Integer",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Legacy TreePathIndex reads topology, not a typed Path input.",
+      "related_prs": [
+        687,
+        1105
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Path Compare",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/pathCompare.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "P",
+          "gh_type": "Path"
+        },
+        {
+          "index": 1,
+          "nickname": "M",
+          "gh_type": "Text"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "C",
+          "gh_type": "Boolean",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Typed Path/Text/Boolean absent; mask comparison, not path equality.",
+      "related_prs": [
+        687,
+        1105
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Replace Paths",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/replacePaths.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "D",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "S",
+          "gh_type": "Text"
+        },
+        {
+          "index": 2,
+          "nickname": "R",
+          "gh_type": "Path"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "D",
+          "gh_type": "Generic Data",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Separate remap contract; native typed Path/Text absent.",
+      "related_prs": [
+        687,
+        1105
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Replace Nulls",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/replaceNulls.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "I",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "R",
+          "gh_type": "Generic Data"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "I",
+          "gh_type": "Generic Data",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        },
+        {
+          "index": 1,
+          "nickname": "N",
+          "gh_type": "Integer",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Native null slots absent; count and replacement policy belong to typed integration.",
+      "related_prs": [
+        687,
+        1105
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Clean Tree",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/cleanTree.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "T",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "X",
+          "gh_type": "Boolean"
+        },
+        {
+          "index": 2,
+          "nickname": "E",
+          "gh_type": "Boolean"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "T",
+          "gh_type": "Generic Data",
+          "route": "legacy_primary",
+          "nodes_id": "tree_clean",
+          "nodes_type": "Any",
+          "port_id": 0
+        }
+      ],
+      "limitation": "Existing cleaner cannot process native Null; numeric flags are not typed Boolean.",
+      "related_prs": [
+        687,
+        1105
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Combine Data",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/combineData.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "0",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 1,
+          "nickname": "1",
+          "gh_type": "Generic Data"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "R",
+          "gh_type": "Generic Data",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        },
+        {
+          "index": 1,
+          "nickname": "I",
+          "gh_type": "Integer",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Requires real null/missing distinction; ordinary Merge is not Combine Data.",
+      "related_prs": [
+        687,
+        1105
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED",
+      "variable_arity": true
+    },
+    {
+      "category": "Sets",
+      "name": "Text Length",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/textLength.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "T",
+          "gh_type": "Text"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "L",
+          "gh_type": "Integer",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Typed text not merged; Unicode unit requires explicit GH reference capture.",
+      "related_prs": [
+        686,
+        1004,
+        1008
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Text Split",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/textSplit.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "T",
+          "gh_type": "Text"
+        },
+        {
+          "index": 1,
+          "nickname": "C",
+          "gh_type": "Text"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "R",
+          "gh_type": "Text",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Typed text not merged; separator character versus literal string mode differs.",
+      "related_prs": [
+        686,
+        1004,
+        1008
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Text Join",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/textJoin.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "T",
+          "gh_type": "Text"
+        },
+        {
+          "index": 1,
+          "nickname": "J",
+          "gh_type": "Text"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "R",
+          "gh_type": "Text",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Typed text not merged.",
+      "related_prs": [
+        686,
+        1004,
+        1008
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Sets",
+      "name": "Format",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/format.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "F",
+          "gh_type": "Text"
+        },
+        {
+          "index": 1,
+          "nickname": "C",
+          "gh_type": "Culture"
+        },
+        {
+          "index": 2,
+          "nickname": "0",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 3,
+          "nickname": "1",
+          "gh_type": "Generic Data"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "T",
+          "gh_type": "Text",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Typed text and culture/variable arguments not integrated.",
+      "related_prs": [
+        686,
+        1004,
+        1008
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED",
+      "variable_arity": true
+    },
+    {
+      "category": "Sets",
+      "name": "Sort Text",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/sortText.html",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": [
+        {
+          "index": 0,
+          "nickname": "K",
+          "gh_type": "Text"
+        },
+        {
+          "index": 1,
+          "nickname": "V",
+          "gh_type": "Generic Data"
+        },
+        {
+          "index": 2,
+          "nickname": "C",
+          "gh_type": "Culture"
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": "K",
+          "gh_type": "Text",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        },
+        {
+          "index": 1,
+          "nickname": "V",
+          "gh_type": "Generic Data",
+          "route": "blocked",
+          "nodes_id": null,
+          "nodes_type": null,
+          "port_id": null
+        }
+      ],
+      "limitation": "Typed Text and cultural ordering absent.",
+      "related_prs": [
+        686,
+        1004,
+        1008
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Params",
+      "name": "Boolean Toggle",
+      "reference_url": "https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.special.gh-booleantoggle/",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": null,
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": null,
+          "gh_type": "Boolean",
+          "route": "legacy_primary",
+          "nodes_id": "param_toggle",
+          "nodes_type": "Number",
+          "port_id": 0
+        }
+      ],
+      "limitation": "SDK declares GH_Boolean; NODES uses numeric 0/1. Input right-click Expression and typed Invert are not integrated.",
+      "related_prs": [
+        1150,
+        1262
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Params",
+      "name": "Boolean",
+      "reference_url": "https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.parameters.param-boolean/",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": null,
+      "outputs": [
+        {
+          "index": 0,
+          "nickname": null,
+          "gh_type": "Boolean",
+          "route": "legacy_primary",
+          "nodes_id": "param_boolean",
+          "nodes_type": "Number",
+          "port_id": 0
+        }
+      ],
+      "limitation": "Numeric cast only; no Boolean Value.",
+      "related_prs": [
+        1150,
+        1262
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    },
+    {
+      "category": "Params",
+      "name": "Panel",
+      "reference_url": "https://developer.rhino3d.com/guides/grasshopper/gh-algorithms-and-data-structures/algorithms-data/",
+      "exact_build": null,
+      "component_guid": null,
+      "inputs": null,
+      "outputs": null,
+      "limitation": "Numeric panel exists; typed editable text panel staged.",
+      "related_prs": [
+        686,
+        1008
+      ],
+      "fixture_status": "NOT_RUN",
+      "external_reference_status": "PUBLIC_SPEC_ONLY",
+      "ordinary_gui_status": "NOT_VERIFIED"
+    }
+  ]
+}

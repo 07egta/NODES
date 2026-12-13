@@ -1,0 +1,196 @@
+name: Resilience soak (manual, 24h)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Self-hosted runner platform
+        type: choice
+        options:
+          - linux
+          - windows
+        default: windows
+        required: true
+      run_gpu:
+        description: Run the ignored real-WGPU device-loss test and GPU soak path
+        type: boolean
+        default: false
+        required: true
+      seed:
+        description: Deterministic workload seed
+        type: string
+        default: "1393"
+        required: true
+      pressure_mib:
+        description: Bounded memory-pressure allocation (MiB, maximum 64)
+        type: number
+        default: 16
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nodes-resilience-soak-${{ inputs.platform }}
+  cancel-in-progress: false
+
+jobs:
+  soak-linux:
+    if: ${{ inputs.platform == 'linux' }}
+    runs-on: [self-hosted, Linux, X64, nodes-soak]
+    timeout-minutes: 1500
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Validate supervisor and runner telemetry
+        run: |
+          python3 scripts/run_resilience_soak.py self-test
+          test "${{ inputs.pressure_mib }}" -ge 0
+          test "${{ inputs.pressure_mib }}" -le 64
+      - name: Run deterministic fault-injection tests
+        run: |
+          cargo test --locked --test resilience_fault_injection
+          cargo test --locked --lib persistence::atomic_save_regression::storage_full_after_partial_staging_write_preserves_destination -- --exact
+          cargo test --locked --lib persistence::atomic_save_regression::pre_publish_failure_removes_staging_and_preserves_destination -- --exact
+      - name: Build release soak workload
+        run: cargo build --release --locked --example resilience_soak
+      - name: Inject real WGPU device loss (opt-in)
+        if: ${{ inputs.run_gpu }}
+        run: cargo test --release --locked --lib compute_wgpu::tests::device_loss_fallback_preserves_adapter_receipt_without_reusing_device -- --ignored --exact --nocapture
+      - name: Start detached 24-hour workload supervisor
+        run: |
+          python3 scripts/run_resilience_soak.py start \
+            --state-dir "$RUNNER_TEMP/nodes-resilience-soak" \
+            --binary target/release/examples/resilience_soak \
+            --duration-seconds 86400 \
+            --sample-seconds 60 \
+            --seed "${{ inputs.seed }}" \
+            --pressure-mib "${{ inputs.pressure_mib }}" \
+            ${{ inputs.run_gpu && '--gpu' || '' }}
+      - name: Observe continuous workload (block 1)
+        timeout-minutes: 360
+        run: python3 scripts/run_resilience_soak.py wait --state-dir "$RUNNER_TEMP/nodes-resilience-soak" --seconds 21500
+      - name: Observe continuous workload (block 2)
+        timeout-minutes: 360
+        run: python3 scripts/run_resilience_soak.py wait --state-dir "$RUNNER_TEMP/nodes-resilience-soak" --seconds 21500
+      - name: Observe continuous workload (block 3)
+        timeout-minutes: 360
+        run: python3 scripts/run_resilience_soak.py wait --state-dir "$RUNNER_TEMP/nodes-resilience-soak" --seconds 21500
+      - name: Observe continuous workload (block 4)
+        timeout-minutes: 360
+        run: python3 scripts/run_resilience_soak.py wait --state-dir "$RUNNER_TEMP/nodes-resilience-soak" --seconds 21500
+      - name: Observe continuous workload (final block)
+        timeout-minutes: 30
+        run: python3 scripts/run_resilience_soak.py wait --state-dir "$RUNNER_TEMP/nodes-resilience-soak" --seconds 400
+      - name: Require full duration and recovery success
+        if: always()
+        run: python3 scripts/run_resilience_soak.py finish --state-dir "$RUNNER_TEMP/nodes-resilience-soak"
+      - name: Upload soak evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: NODES-resilience-soak-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/nodes-resilience-soak/
+          if-no-files-found: warn
+          retention-days: 14
+
+  soak-windows:
+    if: ${{ inputs.platform == 'windows' }}
+    runs-on: [self-hosted, Windows, X64, nodes-soak]
+    timeout-minutes: 1500
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Validate supervisor and runner telemetry
+        shell: pwsh
+        run: |
+          python scripts/run_resilience_soak.py self-test
+          if ($LASTEXITCODE -ne 0) { throw "Soak supervisor self-test failed" }
+          if ([int]${{ inputs.pressure_mib }} -lt 0 -or [int]${{ inputs.pressure_mib }} -gt 64) { throw "pressure_mib must be 0..64" }
+      - name: Run deterministic fault-injection tests
+        shell: pwsh
+        run: |
+          cargo test --locked --test resilience_fault_injection
+          if ($LASTEXITCODE -ne 0) { throw "Fault-injection tests failed" }
+          cargo test --locked --lib persistence::atomic_save_regression::storage_full_after_partial_staging_write_preserves_destination -- --exact
+          if ($LASTEXITCODE -ne 0) { throw "StorageFull test failed" }
+          cargo test --locked --lib persistence::atomic_save_regression::pre_publish_failure_removes_staging_and_preserves_destination -- --exact
+          if ($LASTEXITCODE -ne 0) { throw "Pre-publication test failed" }
+      - name: Build release soak workload
+        shell: pwsh
+        run: |
+          cargo build --release --locked --example resilience_soak
+          if ($LASTEXITCODE -ne 0) { throw "Soak workload build failed" }
+      - name: Inject real WGPU device loss (opt-in)
+        if: ${{ inputs.run_gpu }}
+        shell: pwsh
+        run: |
+          cargo test --release --locked --lib compute_wgpu::tests::device_loss_fallback_preserves_adapter_receipt_without_reusing_device -- --ignored --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "Real WGPU device-loss test failed" }
+      - name: Start detached 24-hour workload supervisor
+        shell: pwsh
+        run: |
+          $pythonArgs = @(
+            "scripts/run_resilience_soak.py", "start",
+            "--state-dir", "$env:RUNNER_TEMP/nodes-resilience-soak",
+            "--binary", "target/release/examples/resilience_soak.exe",
+            "--duration-seconds", "86400",
+            "--sample-seconds", "60",
+            "--seed", "${{ inputs.seed }}",
+            "--pressure-mib", "${{ inputs.pressure_mib }}"
+          )
+          if ("${{ inputs.run_gpu }}" -eq "true") { $pythonArgs += "--gpu" }
+          python @pythonArgs
+          if ($LASTEXITCODE -ne 0) { throw "Could not start detached soak supervisor" }
+      - name: Observe continuous workload (block 1)
+        shell: pwsh
+        timeout-minutes: 360
+        run: |
+          python scripts/run_resilience_soak.py wait --state-dir "$env:RUNNER_TEMP/nodes-resilience-soak" --seconds 21500
+          if ($LASTEXITCODE -ne 0) { throw "Soak ended before target duration" }
+      - name: Observe continuous workload (block 2)
+        shell: pwsh
+        timeout-minutes: 360
+        run: |
+          python scripts/run_resilience_soak.py wait --state-dir "$env:RUNNER_TEMP/nodes-resilience-soak" --seconds 21500
+          if ($LASTEXITCODE -ne 0) { throw "Soak ended before target duration" }
+      - name: Observe continuous workload (block 3)
+        shell: pwsh
+        timeout-minutes: 360
+        run: |
+          python scripts/run_resilience_soak.py wait --state-dir "$env:RUNNER_TEMP/nodes-resilience-soak" --seconds 21500
+          if ($LASTEXITCODE -ne 0) { throw "Soak ended before target duration" }
+      - name: Observe continuous workload (block 4)
+        shell: pwsh
+        timeout-minutes: 360
+        run: |
+          python scripts/run_resilience_soak.py wait --state-dir "$env:RUNNER_TEMP/nodes-resilience-soak" --seconds 21500
+          if ($LASTEXITCODE -ne 0) { throw "Soak ended before target duration" }
+      - name: Observe continuous workload (final block)
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          python scripts/run_resilience_soak.py wait --state-dir "$env:RUNNER_TEMP/nodes-resilience-soak" --seconds 400
+          if ($LASTEXITCODE -ne 0) { throw "Soak ended before target duration" }
+      - name: Require full duration and recovery success
+        if: always()
+        shell: pwsh
+        run: |
+          python scripts/run_resilience_soak.py finish --state-dir "$env:RUNNER_TEMP/nodes-resilience-soak"
+          if ($LASTEXITCODE -ne 0) { throw "Soak evidence did not meet acceptance criteria" }
+      - name: Upload soak evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: NODES-resilience-soak-windows-${{ github.sha }}
+          path: ${{ runner.temp }}/nodes-resilience-soak/
+          if-no-files-found: warn
+          retention-days: 14

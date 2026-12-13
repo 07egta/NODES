@@ -1,0 +1,1070 @@
+[
+  {
+    "number": 1103,
+    "head_sha": "cc1a793181a6c14abdaacd243c47846aaf88d7bd",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": ".github/workflows/auto-merge.yml",
+        "chars": 11551,
+        "hunks": 8,
+        "added_symbols": [
+          "+          def main_check_clear(base):",
+          "+          def coordination_clear(p, base):"
+        ]
+      },
+      {
+        "path": ".github/workflows/merge-audit.yml",
+        "chars": 5144,
+        "hunks": 1,
+        "added_symbols": [
+          "+          def pr(d):"
+        ]
+      },
+      {
+        "path": "docs/development/MERGE_AUDIT.md",
+        "chars": 12194,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/merge-audit-20261207-late.json",
+        "chars": 0,
+        "hunks": 0,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/merge-audit-20261207.json",
+        "chars": 0,
+        "hunks": 0,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/merge-audit-20261208-integration.json",
+        "chars": 0,
+        "hunks": 0,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/merge-audit-followup-20261207.json",
+        "chars": 0,
+        "hunks": 0,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/merge-audit-individual-20261207.json",
+        "chars": 0,
+        "hunks": 0,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/merge-audit-refresh-20261207.json",
+        "chars": 0,
+        "hunks": 0,
+        "added_symbols": []
+      },
+      {
+        "path": "scripts/audit_merge_queue.py",
+        "chars": 29396,
+        "hunks": 1,
+        "added_symbols": [
+          "+def sha(value):",
+          "+def numbers(value):",
+          "+def declaration(body):",
+          "+def covered(path, scope):",
+          "+def file_paths(files):",
+          "+def file_signature(files):",
+          "+class Api:",
+          "+    def __init__(self, repo, budget):",
+          "+    def get(self, path):",
+          "+    def pages(self, path, key=None):",
+          "+def pr_identity(p):",
+          "+def main_sha(api):",
+          "+def collect_checks(api, max_pages):",
+          "+def targeted_check(api, number, head, base_ref):",
+          "+def ci_record(run):",
+          "+def add_missing_ci(api, rows, reserve):",
+          "+def inspect(api, p, base, run_index):",
+          "+def classify(rows, merged_dependencies):",
+          "+def audit(api, baseline, start, count, ci_pages):",
+          "+def self_test():"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "cc1a793181a6c14abdaacd243c47846aaf88d7bd",
+      "status": "diverged",
+      "ahead_by": 19,
+      "behind_by": 72,
+      "total_commits": 19,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+        "html_url": "https://github.com/07egta/NODES/commit/b6adb9e7688104acc1971ac87c617ca8b9fc0699"
+      },
+      "files": [
+        {
+          "filename": ".github/workflows/auto-merge.yml",
+          "status": "modified",
+          "additions": 103,
+          "deletions": 24,
+          "changes": 127,
+          "previous_filename": null
+        },
+        {
+          "filename": ".github/workflows/merge-audit.yml",
+          "status": "added",
+          "additions": 118,
+          "deletions": 0,
+          "changes": 118,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/MERGE_AUDIT.md",
+          "status": "added",
+          "additions": 64,
+          "deletions": 0,
+          "changes": 64,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/merge-audit-20261207-late.json",
+          "status": "added",
+          "additions": 11054,
+          "deletions": 0,
+          "changes": 11054,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/merge-audit-20261207.json",
+          "status": "added",
+          "additions": 7346,
+          "deletions": 0,
+          "changes": 7346,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/merge-audit-20261208-integration.json",
+          "status": "added",
+          "additions": 9297,
+          "deletions": 0,
+          "changes": 9297,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/merge-audit-followup-20261207.json",
+          "status": "added",
+          "additions": 1232,
+          "deletions": 0,
+          "changes": 1232,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/merge-audit-individual-20261207.json",
+          "status": "added",
+          "additions": 5240,
+          "deletions": 0,
+          "changes": 5240,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/merge-audit-refresh-20261207.json",
+          "status": "added",
+          "additions": 1,
+          "deletions": 0,
+          "changes": 1,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/audit_merge_queue.py",
+          "status": "added",
+          "additions": 587,
+          "deletions": 0,
+          "changes": 587,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected, recheck identity before using as exact. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1117,
+    "head_sha": "09673247367e890f9c847fe44fa79cb33782da09",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/development/NATIVE_PORT_GRAPH_CONTRACT.md",
+        "chars": 9561,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/multi_port.rs",
+        "chars": 184,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub mod graph;"
+        ]
+      },
+      {
+        "path": "src/multi_port/graph.rs",
+        "chars": 31408,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub enum PortGraphError {",
+          "+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {",
+          "+pub struct PortGraphParts {",
+          "+pub struct InputReplacement<'a> {",
+          "+pub struct PortGraphIndex<'a> {",
+          "+    pub fn node(&self, id: NodeId) -> Option<&'a Node> {",
+          "+    pub fn incoming(&self, to: NodeId, input: &str) -> Result<&[PortRef], PortGraphError> {",
+          "+    pub fn outgoing(&self, source: PortRef) -> &[&'a Wire] {",
+          "+pub struct PortGraph {",
+          "+    pub fn into_port_graph(self) -> Result<PortGraph, PortGraphError> {",
+          "+    fn try_from(project: &PortProject) -> Result<Self, Self::Error> {",
+          "+    pub fn from_legacy(mut graph: Graph) -> Result<Self, PortGraphError> {",
+          "+    pub fn from_parts(parts: PortGraphParts) -> Result<Self, PortGraphError> {",
+          "+    pub fn into_parts(self) -> PortGraphParts {",
+          "+    pub fn metadata(&self) -> &Graph {",
+          "+    pub fn wires(&self) -> &[Wire] {",
+          "+    pub fn extra_outputs(&self) -> &ExtraOutputs {",
+          "+    pub fn add_node(",
+          "+    pub fn remove_nodes(&mut self, ids: &BTreeSet<NodeId>) -> Result<bool, PortGraphError> {",
+          "+    pub fn set_remote_channel("
+        ]
+      },
+      {
+        "path": "tests/native_port_graph.rs",
+        "chars": 30075,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {",
+          "+fn endpoint(node: NodeId, port: u32) -> PortRef {",
+          "+fn legacy_primary_graph_round_trip_keeps_metadata_and_ids() {",
+          "+fn xyz_and_dispatch_have_distinct_stable_endpoints() {",
+          "+fn arbitrary_declared_output_ids_are_not_socket_indices() {",
+          "+fn ordered_edits_are_atomic_and_compare_full_endpoints() {",
+          "+fn rejects_invalid_ports_types_nodes_and_cycles_without_mutation() {",
+          "+fn hidden_remote_fan_in_dependencies_reject_cycles() {",
+          "+fn constructor_rejects_ambiguous_or_duplicate_connections() {",
+          "+fn primary_only_fan_in_cannot_be_silently_downgraded() {",
+          "+fn tagged_graph_uses_the_same_wire_contract() {",
+          "+fn baked_nodes_keep_restoration_links_but_reject_live_input_edits() {",
+          "+fn canonical_aliases_do_not_create_parallel_input_identities() {",
+          "+fn sparse_high_node_ids_and_output_ids_keep_exact_identity() {",
+          "+fn model_limits_fail_before_replacing_existing_connections() {",
+          "+fn duplicate_remote_senders_remain_diagnostic_not_a_false_cycle() {",
+          "+fn batch_rewire_validates_only_the_final_graph() {",
+          "+fn batch_stale_or_invalid_edit_rolls_back_every_input() {",
+          "+fn batch_rejects_alias_duplicates_and_bounds_edit_count() {",
+          "+fn batch_preserves_unchanged_wire_order_and_appends_new_inputs_in_request_order() {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "09673247367e890f9c847fe44fa79cb33782da09",
+      "status": "diverged",
+      "ahead_by": 7,
+      "behind_by": 3,
+      "total_commits": 7,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+        "html_url": "https://github.com/07egta/NODES/commit/1daf5712ac431d53aad5bdc8fa8db1e64cde10f5"
+      },
+      "files": [
+        {
+          "filename": "docs/development/NATIVE_PORT_GRAPH_CONTRACT.md",
+          "status": "added",
+          "additions": 144,
+          "deletions": 0,
+          "changes": 144,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/multi_port.rs",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "changes": 1,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/multi_port/graph.rs",
+          "status": "added",
+          "additions": 837,
+          "deletions": 0,
+          "changes": 837,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/native_port_graph.rs",
+          "status": "added",
+          "additions": 855,
+          "deletions": 0,
+          "changes": 855,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected, recheck identity before using as exact. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1130,
+    "head_sha": "09ab7845f2e906ab4c988c7095732936ad80432b",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/development/NATIVE_PORT_EVAL.md",
+        "chars": 11003,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/engine.rs",
+        "chars": 278,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub mod port_eval;"
+        ]
+      },
+      {
+        "path": "src/engine/port_eval.rs",
+        "chars": 27349,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub struct Binding {",
+          "+pub struct OutputSpec {",
+          "+pub struct NodePlan {",
+          "+pub struct ResolvedInput {",
+          "+pub struct Request {",
+          "+pub fn route_grouped_results(",
+          "+    fn run(",
+          "+    fn parallel_safe(&self, _node: NodeId) -> bool {",
+          "+pub struct PortEvaluation {",
+          "+struct Key {",
+          "+    fn matches(",
+          "+struct Entry {",
+          "+fn same_value(left: &PortValue, right: &PortValue) -> bool {",
+          "+fn entry_weight(key: &Key, value: &PortValue) -> usize {",
+          "+struct Schedule {",
+          "+fn schedule(",
+          "+enum Work {",
+          "+struct Pending {",
+          "+struct Job {",
+          "+struct Completed {"
+        ]
+      },
+      {
+        "path": "src/engine/port_eval/tests.rs",
+        "chars": 46226,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn port(node: NodeId, port: PortId) -> PortRef {",
+          "+fn number(value: f64) -> Tree {",
+          "+fn scalar(out: &PortEvaluation, endpoint: PortRef) -> f64 {",
+          "+fn spec(bindings: Vec<Binding>) -> OutputSpec {",
+          "+fn binding(source: PortRef) -> Binding {",
+          "+fn node(outputs: impl IntoIterator<Item = (PortId, OutputSpec)>) -> NodePlan {",
+          "+struct FixtureKernel {",
+          "+    fn calls(&self, id: NodeId) -> usize {",
+          "+    fn run(",
+          "+    fn parallel_safe(&self, _node: NodeId) -> bool {",
+          "+fn fixture_plan() -> Plan {",
+          "+fn demand_cache_errors_order_and_exact_revisions() {",
+          "+fn warm_cache_reuses_keys_and_detects_order_changes() {",
+          "+fn dynamic_input_and_declared_output_type_errors_are_isolated() {",
+          "+fn cancellation_is_latched_and_never_commits_partial_cache() {",
+          "+fn cancellation_at_final_cache_checkpoint_preserves_previous_revisions() {",
+          "+fn transient_error_retries_only_affected_endpoints_without_revision_change() {",
+          "+fn rejects_invalid_endpoint_type_and_demanded_cycle() {",
+          "+struct LegacyAdapter<'a> {",
+          "+    fn new(project: &'a PortProject) -> Self {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "09ab7845f2e906ab4c988c7095732936ad80432b",
+      "status": "diverged",
+      "ahead_by": 8,
+      "behind_by": 3,
+      "total_commits": 8,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+        "html_url": "https://github.com/07egta/NODES/commit/1daf5712ac431d53aad5bdc8fa8db1e64cde10f5"
+      },
+      "files": [
+        {
+          "filename": "docs/development/NATIVE_PORT_EVAL.md",
+          "status": "added",
+          "additions": 181,
+          "deletions": 0,
+          "changes": 181,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/engine.rs",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 0,
+          "changes": 2,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/engine/port_eval.rs",
+          "status": "added",
+          "additions": 787,
+          "deletions": 0,
+          "changes": 787,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/engine/port_eval/tests.rs",
+          "status": "added",
+          "additions": 1221,
+          "deletions": 0,
+          "changes": 1221,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected, recheck identity before using as exact. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1165,
+    "head_sha": "5174101d813b9a575a9fd900488eb3b865d1f921",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/development/PORT_EVAL_REFERENCE_1043.md",
+        "chars": 4765,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/multi_port.rs",
+        "chars": 3884,
+        "hunks": 6,
+        "added_symbols": [
+          "+    pub fn set_max_threads(&mut self, threads: usize) {",
+          "+    pub fn clear_cache(&mut self) {"
+        ]
+      },
+      {
+        "path": "tests/port_eval_reference_1043.rs",
+        "chars": 7482,
+        "hunks": 1,
+        "added_symbols": [
+          "+struct Fixture {",
+          "+fn fixture(groups: usize) -> Fixture {",
+          "+fn verify(result: &PortEvaluation, fixture: &Fixture, delta: f64) {",
+          "+fn measure(evaluator: &mut PortEvaluator, document: &PortProject) -> (PortEvaluation, Duration) {",
+          "+fn ten_thousand_authored_nodes_reference_cold_warm_dirty_and_cancel() {",
+          "+fn explicit_cache_clear_restores_cold_evaluation() {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "5174101d813b9a575a9fd900488eb3b865d1f921",
+      "status": "diverged",
+      "ahead_by": 5,
+      "behind_by": 49,
+      "total_commits": 5,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "html_url": "https://github.com/07egta/NODES/commit/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd"
+      },
+      "files": [
+        {
+          "filename": "docs/development/PORT_EVAL_REFERENCE_1043.md",
+          "status": "added",
+          "additions": 87,
+          "deletions": 0,
+          "changes": 87,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/multi_port.rs",
+          "status": "modified",
+          "additions": 37,
+          "deletions": 4,
+          "changes": 41,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/port_eval_reference_1043.rs",
+          "status": "added",
+          "additions": 200,
+          "deletions": 0,
+          "changes": 200,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected, recheck identity before using as exact. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1118,
+    "head_sha": "59c122ca2f9e369cba930c8f72325eecccfe0a84",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/development/PORT_FILE_PERSISTENCE_1045.md",
+        "chars": 3598,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/persistence.rs",
+        "chars": 2244,
+        "hunks": 2,
+        "added_symbols": [
+          "+pub mod ports;",
+          "+fn backup_project_bytes(path: &Path, previous: &[u8]) -> Result<(), String> {"
+        ]
+      },
+      {
+        "path": "src/persistence/ports.rs",
+        "chars": 10715,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub enum SourceFormat {",
+          "+pub struct PortFile {",
+          "+    pub fn open(path: &Path) -> Result<Self, String> {",
+          "+        struct Header {",
+          "+    pub fn source_format(&self) -> SourceFormat {",
+          "+    pub fn document(&self) -> &PortProject {",
+          "+    pub fn document_mut(&mut self) -> &mut PortProject {",
+          "+    pub fn reload(&mut self) -> Result<(), String> {",
+          "+    pub fn save(&mut self) -> Result<(), String> {",
+          "+struct UniqueJson;",
+          "+struct UniqueJsonVisitor;",
+          "+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {",
+          "+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {",
+          "+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {",
+          "+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {",
+          "+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {",
+          "+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {",
+          "+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {",
+          "+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {",
+          "+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {"
+        ]
+      },
+      {
+        "path": "tests/fixtures/morph_1045_v1.morph",
+        "chars": 1173,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/fixtures/morph_1045_v2.json",
+        "chars": 688,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/port_file_persistence.rs",
+        "chars": 11810,
+        "hunks": 1,
+        "added_symbols": [
+          "+struct Scratch(PathBuf);",
+          "+    fn new() -> Self {",
+          "+    fn drop(&mut self) {",
+          "+fn historical_v1_fixture_migrates_and_evaluates_without_overwrite() {",
+          "+fn historical_v2_xyz_retains_order_names_types_and_independent_values() {",
+          "+fn dispatch_muted_consumer_and_named_outputs_survive_manual_save() {",
+          "+fn invalid_reload_and_stale_save_leave_document_and_disk_unchanged() {",
+          "+fn duplicate_json_map_members_are_rejected_without_normalizing_source() {",
+          "+fn invalid_edits_cannot_publish_or_rotate_previous_backup() {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "59c122ca2f9e369cba930c8f72325eecccfe0a84",
+      "status": "diverged",
+      "ahead_by": 3,
+      "behind_by": 49,
+      "total_commits": 3,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "html_url": "https://github.com/07egta/NODES/commit/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd"
+      },
+      "files": [
+        {
+          "filename": "docs/development/PORT_FILE_PERSISTENCE_1045.md",
+          "status": "added",
+          "additions": 30,
+          "deletions": 0,
+          "changes": 30,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/persistence.rs",
+          "status": "modified",
+          "additions": 21,
+          "deletions": 14,
+          "changes": 35,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/persistence/ports.rs",
+          "status": "added",
+          "additions": 302,
+          "deletions": 0,
+          "changes": 302,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/fixtures/morph_1045_v1.morph",
+          "status": "added",
+          "additions": 64,
+          "deletions": 0,
+          "changes": 64,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/fixtures/morph_1045_v2.json",
+          "status": "added",
+          "additions": 1,
+          "deletions": 0,
+          "changes": 1,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/port_file_persistence.rs",
+          "status": "added",
+          "additions": 319,
+          "deletions": 0,
+          "changes": 319,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected, recheck identity before using as exact. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1119,
+    "head_sha": "293c4e4f34177474384d64fab5f36b9f730dd38c",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/development/SPLIT_LIST_1046.md",
+        "chars": 2350,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/STANDARD_MULTI_OUTPUTS_1046.md",
+        "chars": 15779,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/gh_tree_mask.rs",
+        "chars": 1593,
+        "hunks": 3,
+        "added_symbols": [
+          "+pub(crate) fn split_tree_pair(",
+          "+fn partition_tree("
+        ]
+      },
+      {
+        "path": "src/gh_vector.rs",
+        "chars": 613,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub(crate) fn deconstruct_plane_parts(a: &[&Value]) -> Result<[Value; 4], String> {"
+        ]
+      },
+      {
+        "path": "src/lib.rs",
+        "chars": 186,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub mod standard_outputs;"
+        ]
+      },
+      {
+        "path": "src/standard_outputs.rs",
+        "chars": 20421,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub fn ports(kind: K) -> Vec<OutputPort> {",
+          "+fn input_count(kind: K) -> usize {",
+          "+fn single(values: impl IntoIterator<Item = Value>) -> Vec<Vec<Value>> {",
+          "+fn distance(a: [f64; 3], b: [f64; 3]) -> Result<f64, String> {",
+          "+fn curve_evaluation(",
+          "+fn item_values(",
+          "+fn list_values(",
+          "+fn append(",
+          "+pub fn solve("
+        ]
+      },
+      {
+        "path": "tests/curve_closest_point_ports_1046.rs",
+        "chars": 9601,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn tree(entries: &[(Vec<u32>, Vec<Value>)]) -> Tree {",
+          "+fn line(y: f64) -> Value {",
+          "+fn exact_curve(geometry: CurveGeometry, closed: bool, points: Vec<[f64; 3]>) -> Value {",
+          "+fn near(actual: f64, expected: f64, tolerance: f64) {",
+          "+fn check_branch(",
+          "+fn analytic_endpoints_multiple_curves_and_empty_branches() {",
+          "+fn periodic_spline_seam_and_equal_distance_candidates() {",
+          "+fn non_unit_native_domain_documents_normalized_clock_gap() {",
+          "+fn empty_trees_and_invalid_inputs_do_not_publish_partial_lanes() {"
+        ]
+      },
+      {
+        "path": "tests/deconstruct_vector_ports_1046.rs",
+        "chars": 5262,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn tree(entries: Vec<(Vec<u32>, Vec<Value>)>) -> Tree {",
+          "+fn numbers(values: &[f64]) -> Vec<Value> {",
+          "+fn deconstruct_vector_has_three_ordered_numeric_ports_and_preserves_sparse_paths() {",
+          "+fn deconstruct_vector_preserves_empty_trees_and_signed_zero() {",
+          "+fn deconstruct_vector_rejects_invalid_inputs_without_partial_results() {"
+        ]
+      },
+      {
+        "path": "tests/split_list_ports_1046.rs",
+        "chars": 5416,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn numbers(values: &[f64]) -> Vec<Value> {",
+          "+fn tree(entries: &[(Vec<u32>, Vec<Value>)]) -> Tree {",
+          "+fn split_list_both_ports_and_integer_boundaries() {",
+          "+fn split_list_retains_sparse_paths_empty_sides_types_and_order() {",
+          "+fn split_list_empty_input_and_singleton() {",
+          "+fn split_list_invalid_indices_fail_atomically() {"
+        ]
+      },
+      {
+        "path": "tests/standard_outputs_1046.rs",
+        "chars": 25674,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn numbers(values: &[f64]) -> Vec<Value> {",
+          "+fn point(p: [f64; 3]) -> Tree {",
+          "+fn n(v: f64) -> Tree {",
+          "+fn tree(entries: &[(Vec<u32>, Vec<Value>)]) -> Tree {",
+          "+fn xyz_order_types_sparse_paths_and_empty_branches() {",
+          "+fn dispatch_uses_repeating_pattern_and_independent_empty_outputs() {",
+          "+fn split_list_has_index_on_b_and_preserves_old_head_tail() {",
+          "+fn split_tree_and_statistics_use_real_paths_not_flattened_surrogates() {",
+          "+fn plane_parts_use_one_orthonormal_frame() {",
+          "+fn analytic_line_endpoints_and_evaluation() {",
+          "+fn no_primary_collision_and_cancelled_or_invalid_calls_fail() {",
+          "+fn grouped_curve_closest_point_preserves_correspondence() {",
+          "+fn grouped_surface_outputs_have_analytic_plane_expectations() {",
+          "+fn grouped_sort_keys_values_stable_and_legacy_compatible() {",
+          "+fn surface_curvature_group_reuses_analytic_sphere_kernel() {",
+          "+fn deconstruct_mesh_partial_preserves_vertex_normal_order() {",
+          "+fn evaluate_curve_reports_one_sided_kink_angles() {",
+          "+fn evaluate_curve_closed_seam_and_branch_matching() {",
+          "+fn mesh_area_and_centroid_share_one_surface_measurement() {",
+          "+fn mesh_split_plane_retains_above_and_below_when_a_lane_is_empty() {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "293c4e4f34177474384d64fab5f36b9f730dd38c",
+      "status": "diverged",
+      "ahead_by": 12,
+      "behind_by": 49,
+      "total_commits": 12,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "html_url": "https://github.com/07egta/NODES/commit/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd"
+      },
+      "files": [
+        {
+          "filename": "docs/development/SPLIT_LIST_1046.md",
+          "status": "added",
+          "additions": 26,
+          "deletions": 0,
+          "changes": 26,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/STANDARD_MULTI_OUTPUTS_1046.md",
+          "status": "added",
+          "additions": 70,
+          "deletions": 0,
+          "changes": 70,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/gh_tree_mask.rs",
+          "status": "modified",
+          "additions": 24,
+          "deletions": 3,
+          "changes": 27,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/gh_vector.rs",
+          "status": "modified",
+          "additions": 10,
+          "deletions": 0,
+          "changes": 10,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/lib.rs",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "changes": 1,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/standard_outputs.rs",
+          "status": "added",
+          "additions": 502,
+          "deletions": 0,
+          "changes": 502,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/curve_closest_point_ports_1046.rs",
+          "status": "added",
+          "additions": 269,
+          "deletions": 0,
+          "changes": 269,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/deconstruct_vector_ports_1046.rs",
+          "status": "added",
+          "additions": 179,
+          "deletions": 0,
+          "changes": 179,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/split_list_ports_1046.rs",
+          "status": "added",
+          "additions": 167,
+          "deletions": 0,
+          "changes": 167,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/standard_outputs_1046.rs",
+          "status": "added",
+          "additions": 841,
+          "deletions": 0,
+          "changes": 841,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected, recheck identity before using as exact. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1115,
+    "head_sha": "f48a7bb67b12ed843331c8333778fb2a38c777fa",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/USER_GUIDE_JA.md",
+        "chars": 1877,
+        "hunks": 3,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/tasks/canvas-accessible-ports-1044.md",
+        "chars": 7644,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/app.rs",
+        "chars": 4275,
+        "hunks": 3,
+        "added_symbols": [
+          "+    fn keyboard_port_connection_uses_existing_history_checkpoint() {"
+        ]
+      },
+      {
+        "path": "src/canvas.rs",
+        "chars": 23785,
+        "hunks": 45,
+        "added_symbols": [
+          "+mod accessibility;",
+          "+fn group_rect(",
+          "+fn display_size(node: &Node, folded: bool) -> Vec2 {",
+          "+fn display_output(node: &Node, rect: Rect, pan: [f32; 2], zoom: f32, folded: bool) -> Pos2 {",
+          "+fn display_input(",
+          "+fn point_over_card(p: &Project, rect: Rect, point: Pos2, folded: &BTreeSet<NodeId>) -> bool {"
+        ]
+      },
+      {
+        "path": "src/canvas_accessibility.rs",
+        "chars": 54899,
+        "hunks": 1,
+        "added_symbols": [
+          "+enum Socket {",
+          "+    fn node(self) -> NodeId {",
+          "+    fn anchor(self, project: &Project, rect: Rect, folded: &BTreeSet<NodeId>) -> Option<Pos2> {",
+          "+    fn anchor_for(",
+          "+    fn label(self, graph: &impl PortAccess) -> Option<String> {",
+          "+pub(super) fn primary_output(node: &Node) -> OutputPort {",
+          "+pub(super) fn output_caption(port: OutputPort) -> String {",
+          "+pub(super) fn output_connection_label(fanout: usize) -> String {",
+          "+pub(super) fn output_hit_rect(anchor: Pos2, zoom: f32) -> Rect {",
+          "+    fn graph(&self) -> &Graph;",
+          "+    fn output_ports(&self, node: &Node) -> Vec<OutputPort>;",
+          "+    fn connect_endpoint(&mut self, source: PortRef, to: NodeId, key: &str) -> Result<(), String>;",
+          "+    fn incoming(&self, to: NodeId, key: &str) -> Vec<PortRef>;",
+          "+    fn replace_inputs(",
+          "+    fn graph(&self) -> &Graph {",
+          "+    fn output_ports(&self, node: &Node) -> Vec<OutputPort> {",
+          "+    fn connect_endpoint(&mut self, source: PortRef, to: NodeId, key: &str) -> Result<(), String> {",
+          "+    fn incoming(&self, to: NodeId, key: &str) -> Vec<PortRef> {",
+          "+    fn replace_inputs(",
+          "+fn output_port(graph: &impl PortAccess, source: PortRef) -> Option<(usize, OutputPort)> {"
+        ]
+      },
+      {
+        "path": "src/ui_polish.rs",
+        "chars": 464,
+        "hunks": 1,
+        "added_symbols": []
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "f48a7bb67b12ed843331c8333778fb2a38c777fa",
+      "status": "diverged",
+      "ahead_by": 10,
+      "behind_by": 3,
+      "total_commits": 10,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+        "html_url": "https://github.com/07egta/NODES/commit/1daf5712ac431d53aad5bdc8fa8db1e64cde10f5"
+      },
+      "files": [
+        {
+          "filename": "docs/USER_GUIDE_JA.md",
+          "status": "modified",
+          "additions": 8,
+          "deletions": 0,
+          "changes": 8,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/tasks/canvas-accessible-ports-1044.md",
+          "status": "added",
+          "additions": 56,
+          "deletions": 0,
+          "changes": 56,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/app.rs",
+          "status": "modified",
+          "additions": 84,
+          "deletions": 1,
+          "changes": 85,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/canvas.rs",
+          "status": "modified",
+          "additions": 186,
+          "deletions": 60,
+          "changes": 246,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/canvas_accessibility.rs",
+          "status": "added",
+          "additions": 1482,
+          "deletions": 0,
+          "changes": 1482,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/ui_polish.rs",
+          "status": "modified",
+          "additions": 7,
+          "deletions": 0,
+          "changes": 7,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected, recheck identity before using as exact. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  }
+]

@@ -347,6 +347,68 @@ fn representation(e: &Entity) -> Option<(Vec<u64>, Option<u64>)> {
     Some((items, p.get(2).and_then(Param::as_ref_id)))
 }
 
+// Same-target, context-free overrides can be represented by this importer's
+// single style per shape. Cross-target and context-dependent assignments are
+// not resolved by this narrow precedence rule.
+fn direct_style_override(ex: &Exchange, entity: &Entity) -> Option<(u64, u64)> {
+    if entity.name() != "OVER_RIDING_STYLED_ITEM" || entity.is_complex() {
+        return None;
+    }
+    let target = entity.params().get(2)?.as_ref_id()?;
+    let base = entity.params().get(3)?.as_ref_id()?;
+    let base_item = ex.get(base)?;
+    (base_item.name() == "STYLED_ITEM" && base_item.params().get(2)?.as_ref_id()? == target).then_some((target, base))
+}
+
+fn scoped_style_overrides(ex: &Exchange) -> Vec<(u64, u64)> {
+    let direct: Vec<(u64, u64, u64)> = ex
+        .entities
+        .iter()
+        .filter_map(|(&id, entity)| {
+            let (target, base) = direct_style_override(ex, entity)?;
+            Some((target, base, id))
+        })
+        .collect();
+    if direct.is_empty() {
+        return Vec::new();
+    }
+    let mut membership = HashMap::new();
+    let mut default_counts = HashMap::new();
+    for &(target, base, over) in &direct {
+        default_counts.insert(target, 0u8);
+        membership.insert(base, (None, false));
+        membership.insert(over, (None, false));
+    }
+    for (&id, entity) in &ex.entities {
+        if entity.name() == "STYLED_ITEM"
+            && let Some(target) = entity.params().get(2).and_then(Param::as_ref_id)
+            && let Some(count) = default_counts.get_mut(&target)
+        {
+            *count = count.saturating_add(1);
+        }
+        if entity.name() != "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION" {
+            continue;
+        }
+        let Some(items) = entity.params().get(1).and_then(Param::as_list) else { continue };
+        for item in items.iter().filter_map(Param::as_ref_id) {
+            if let Some((first, ambiguous)) = membership.get_mut(&item) {
+                if first.is_some_and(|first| first != id) {
+                    *ambiguous = true;
+                }
+                *first = Some(id);
+            }
+        }
+    }
+    let mut accepted: HashMap<u64, Option<u64>> = HashMap::new();
+    for (target, base, over) in direct {
+        let (placement, ambiguous) = membership[&base];
+        if default_counts[&target] == 1 && !ambiguous && placement.is_some() && membership[&over] == (placement, false) {
+            accepted.entry(target).and_modify(|slot| *slot = None).or_insert(Some(over));
+        }
+    }
+    accepted.into_iter().filter_map(|(target, over)| Some((target, over?))).collect()
+}
+
 fn mat_mul(a: &mt::Matrix4, b: &mt::Matrix4) -> mt::Matrix4 {
     a * b
 }
@@ -575,6 +637,10 @@ impl Reader {
                     }
                 }
                 "STYLED_ITEM" | "OVER_RIDING_STYLED_ITEM" => {
+                    // A direct same-target override is not a second default style.
+                    if direct_style_override(ex, e).is_some() {
+                        continue;
+                    }
                     if let Some(item) = rf(2)
                         && let Some(c) = self.find_colour(p.get(1))
                     {
@@ -585,6 +651,15 @@ impl Reader {
                     }
                 }
                 _ => {}
+            }
+        }
+        for (target, override_id) in scoped_style_overrides(ex) {
+            let styles = ex.get(override_id).and_then(|entity| entity.params().get(1));
+            if let Some(color) = self.find_colour(styles) {
+                self.colors.insert(target, color);
+                if let Some(transparency) = self.find_transparency(styles) {
+                    self.opacity.insert(target, (1.0 - transparency).clamp(0.0, 1.0));
+                }
             }
         }
         if unsupported_items > 16 {
@@ -772,10 +847,27 @@ impl Reader {
 
     /// Representations of a product (its own shape representations and those linked to them).
     fn rep_closure(&self, roots: &[u64]) -> Vec<u64> {
-        let mut seen: Vec<u64> = Vec::new();
-        let mut stack: Vec<u64> = roots.to_vec();
+        const LINEAR_LIMIT: usize = 16;
+        let mut seen = Vec::new();
+        let mut visited = HashSet::new();
+        let mut stack = roots.to_vec();
         while let Some(r) = stack.pop() {
-            if seen.contains(&r) || seen.len() > 1024 {
+            // The legacy limit admits 1025 distinct IDs. Once reached, no
+            // remaining stack entry could be accepted, even if it is new.
+            if seen.len() > 1024 {
+                break;
+            }
+            // Small closures avoid allocating a second collection. Larger
+            // ones index the visited IDs without changing DFS output order.
+            let first_visit = if seen.len() < LINEAR_LIMIT {
+                !seen.contains(&r)
+            } else {
+                if visited.is_empty() {
+                    visited.extend(seen.iter().copied());
+                }
+                visited.insert(r)
+            };
+            if !first_visit {
                 continue;
             }
             seen.push(r);
@@ -1535,5 +1627,7 @@ impl StepReading {
 
 #[cfg(test)]
 mod conic_tests;
+#[cfg(test)]
+mod reference_lookup_tests;
 #[cfg(test)]
 mod tests;

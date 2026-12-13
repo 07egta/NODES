@@ -9,9 +9,12 @@ use std::sync::Arc;
 
 mod adaptive;
 pub mod certified_intersection;
+pub mod face_fillet;
 #[path = "surface_projection.rs"]
 mod projection;
 pub use adaptive::AdaptiveMesh;
+mod control_edit;
+pub use control_edit::SurfaceEditPoint;
 
 pub type Point3 = [f64; 3];
 type R<T> = Result<T, String>;
@@ -70,6 +73,34 @@ fn uv(t: f64) -> R<f64> {
         fail("U/V は 0〜1 の範囲です。")
     }
 }
+// Reduce a normalized periodic angle relative to its nearest seam endpoint.
+// In particular, multiplying a U/V just below 1 by TAU loses the small
+// negative angle that distinguishes it from the seam.
+fn periodic_sin_cos(t: f64) -> (f64, f64) {
+    let angle = if t > 0.5 { TAU * (t - 1.) } else { TAU * t };
+    angle.sin_cos()
+}
+
+// Use distance from the nearest pole rather than subtracting 1/2 before
+// taking cos(latitude). The latter loses tiny but nonzero parallels.
+fn sphere_latitude_sin_cos(v: f64) -> (f64, f64) {
+    if v < 0.25 {
+        let (s, c) = (PI * v).sin_cos();
+        (-c, s)
+    } else if v > 0.75 {
+        let (s, c) = (PI * (1. - v)).sin_cos();
+        (c, s)
+    } else {
+        (PI * (v - 0.5)).sin_cos()
+    }
+}
+
+// Positive convex interpolation avoids subtracting nearly equal large
+// numbers at a narrow end of a frustum and preserves both exact radii.
+fn frustum_radius(r0: f64, r1: f64, v: f64) -> f64 {
+    r0 * (1. - v) + r1 * v
+}
+
 fn check_cancel(stop: &dyn Fn() -> bool) -> R<()> {
     if stop() {
         fail("計算を停止しました。")
@@ -86,13 +117,36 @@ pub struct Sample {
 }
 impl Sample {
     pub fn normal(self) -> R<Point3> {
+        // The direction of a cross product is independent of positive
+        // rescaling of either tangent. Keep the raw product for the ordinary
+        // case so skew tangents retain the analytic normal accuracy, and fall
+        // back to per-tangent scaling only when that product overflows or
+        // vanishes even though the surface is regular.
+        if self.du.iter().chain(&self.dv).any(|x| !x.is_finite()) {
+            return fail("曲面の接線が特異なため法線を決定できません。");
+        }
         let n = cross(self.du, self.dv);
         let len = norm(n);
         let scale = norm(self.du) * norm(self.dv);
-        if !len.is_finite() || !scale.is_finite() || scale == 0. || len <= scale * 1e-12 {
+        if len.is_finite() && scale.is_finite() && scale > 0. && len > scale * 1e-12 {
+            return Ok(n.map(|x| x / len));
+        }
+        let u_scale = self.du.iter().map(|x| x.abs()).fold(0., f64::max);
+        let v_scale = self.dv.iter().map(|x| x.abs()).fold(0., f64::max);
+        if u_scale == 0. || v_scale == 0. {
             return fail("曲面の接線が特異なため法線を決定できません。");
         }
-        Ok(mul(n, 1. / len))
+        let u = self.du.map(|x| x / u_scale);
+        let v = self.dv.map(|x| x / v_scale);
+        let n = cross(u, v);
+        let len = norm(n);
+        let scale = norm(u) * norm(v);
+        // Preserve the angular degeneracy policy; do not fabricate normals
+        // for genuinely singular or numerically ill-conditioned tangents.
+        if !len.is_finite() || len <= scale * 1e-12 {
+            return fail("曲面の接線が特異なため法線を決定できません。");
+        }
+        Ok(n.map(|x| x / len))
     }
     fn checked(self) -> R<Self> {
         if finite(self.point) && self.du.iter().chain(&self.dv).all(|x| x.is_finite()) {
@@ -178,7 +232,13 @@ struct AxisChart<'a> {
     scale: f64,
 }
 
-fn normalized_axis_chart(k: &[f64], n: usize, p: usize, t: f64) -> AxisChart<'_> {
+fn normalized_axis_chart<'a>(
+    k: &'a [f64],
+    n: usize,
+    p: usize,
+    t: f64,
+    buffer: &'a mut Option<BasisBuffer>,
+) -> R<AxisChart<'a>> {
     // The clamped full linear and quadratic spans have Bernstein bases
     // in normalized coordinates. Do not round t through a distant native knot.
     let bezier_knots: Option<&[f64]> = match (n, p) {
@@ -187,18 +247,41 @@ fn normalized_axis_chart(k: &[f64], n: usize, p: usize, t: f64) -> AxisChart<'_>
         _ => None,
     };
     if let Some(knots) = bezier_knots {
-        return AxisChart {
+        return Ok(AxisChart {
             knots,
             t,
             scale: 1.,
-        };
+        });
     }
     let (a, b) = (k[p], k[n]);
-    AxisChart {
-        knots: k,
-        t: if t == 1. { b } else { a + (b - a) * t },
-        scale: b - a,
+    let width = b - a;
+    // When the domain is narrow relative to its origin, mapping t into native
+    // coordinates can jump across a knot. In this same-sign range, subtracting
+    // a from each knot is exact; divide the small offsets after recentering.
+    if width <= a.abs() / 1_048_576. {
+        let buffer = buffer.insert([0.; MAX_CONTROL + MAX_DEGREE + 1]);
+        let local = &mut buffer[..k.len()];
+        for (dst, &src) in local.iter_mut().zip(k) {
+            *dst = (src - a) / width;
+        }
+        if local
+            .windows(2)
+            .zip(k.windows(2))
+            .any(|(local, native)| native[0] < native[1] && local[0] >= local[1])
+        {
+            return fail("U/V の正規化で異なる節点を区別できません。");
+        }
+        return Ok(AxisChart {
+            knots: local,
+            t,
+            scale: 1.,
+        });
     }
+    Ok(AxisChart {
+        knots: k,
+        t: if t == 1. { b } else { a + width * t },
+        scale: width,
+    })
 }
 
 fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (BasisBuffer, BasisBuffer) {
@@ -299,6 +382,46 @@ fn require_second_order_continuity(k: &[f64], n: usize, p: usize, t: f64) -> R<(
         first = end;
     }
     Ok(())
+}
+
+/// Basis and support for a single axis. Retain the existing arithmetic and
+/// endpoint conventions; a grid can reuse this data without retaining charts.
+struct SurfaceAxis<const N: usize> {
+    basis: [BasisBuffer; N],
+    support: std::ops::Range<usize>,
+    scale: f64,
+}
+
+fn surface_grid_count(us: &[f64], vs: &[f64]) -> R<usize> {
+    if us.len() > 4096 || vs.len() > 4096 {
+        return fail("曲面格子の各軸の上限は4096です。");
+    }
+    us.len()
+        .checked_mul(vs.len())
+        .filter(|&count| count <= 1_048_576)
+        .ok_or_else(|| "曲面格子のサンプル数の上限は1048576です。".to_string())
+}
+
+impl SurfaceAxis<2> {
+    fn first(chart: AxisChart<'_>, count: usize, degree: usize) -> Self {
+        let (b, d) = basis(chart.knots, count, degree, chart.t);
+        Self {
+            basis: [b, d],
+            support: support_window(chart.knots, count, degree, chart.t),
+            scale: chart.scale,
+        }
+    }
+}
+
+impl SurfaceAxis<3> {
+    fn second(chart: AxisChart<'_>, count: usize, degree: usize) -> R<Self> {
+        require_second_order_continuity(chart.knots, count, degree, chart.t)?;
+        Ok(Self {
+            basis: basis_second(chart.knots, count, degree, chart.t),
+            support: support_window(chart.knots, count, degree, chart.t),
+            scale: chart.scale,
+        })
+    }
 }
 
 impl NurbsSurface {
@@ -651,7 +774,8 @@ impl NurbsSurface {
         } else {
             (self.nv, self.pv, &self.kv, self.nu, self.pu, &self.ku)
         };
-        let chart = normalized_axis_chart(fixed_knots, fixed_count, fixed_degree, t);
+        let mut buffer = None;
+        let chart = normalized_axis_chart(fixed_knots, fixed_count, fixed_degree, t, &mut buffer)?;
         let (coefficients, _) = basis(chart.knots, fixed_count, fixed_degree, chart.t);
         let mut points = Vec::with_capacity(count);
         let mut weights = Vec::with_capacity(count);
@@ -711,18 +835,30 @@ impl NurbsSurface {
     pub fn derivatives2(&self, u: f64, v: f64, stop: &dyn Fn() -> bool) -> R<SurfaceJet2> {
         check_cancel(stop)?;
         let (u, v) = (uv(u)?, uv(v)?);
-        let u = normalized_axis_chart(&self.ku, self.nu, self.pu, u);
-        let v = normalized_axis_chart(&self.kv, self.nv, self.pv, v);
-        require_second_order_continuity(u.knots, self.nu, self.pu, u.t)?;
-        require_second_order_continuity(v.knots, self.nv, self.pv, v.t)?;
-        let [bu, du, duu] = basis_second(u.knots, self.nu, self.pu, u.t);
-        let [bv, dv, dvv] = basis_second(v.knots, self.nv, self.pv, v.t);
-        let us = support_window(u.knots, self.nu, self.pu, u.t);
-        let vs = support_window(v.knots, self.nv, self.pv, v.t);
-        let origin = self.evaluation_origin(&bu, &bv, us.clone(), vs.clone());
+        let mut ku = None;
+        let mut kv = None;
+        let u = normalized_axis_chart(&self.ku, self.nu, self.pu, u, &mut ku)?;
+        let v = normalized_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?;
+        let u = SurfaceAxis::second(u, self.nu, self.pu)?;
+        let v = SurfaceAxis::second(v, self.nv, self.pv)?;
+        let max_weight = self.weights.iter().copied().fold(0., f64::max);
+        self.derivatives2_prepared(&u, &v, |k| self.weights[k] / max_weight, stop)
+    }
+
+    fn derivatives2_prepared(
+        &self,
+        u: &SurfaceAxis<3>,
+        v: &SurfaceAxis<3>,
+        scaled_weight: impl Fn(usize) -> f64,
+        stop: &dyn Fn() -> bool,
+    ) -> R<SurfaceJet2> {
+        let [bu, du, duu] = &u.basis;
+        let [bv, dv, dvv] = &v.basis;
+        let us = u.support.clone();
+        let vs = v.support.clone();
+        let origin = self.evaluation_origin(bu, bv, us.clone(), vs.clone());
         let su = u.scale;
         let sv = v.scale;
-        let max_weight = self.weights.iter().copied().fold(0., f64::max);
         let mut h = [[0.; 4]; 6];
         for i in 0..self.nu {
             check_cancel(stop)?;
@@ -733,7 +869,7 @@ impl NurbsSurface {
             }
             for j in vs.clone() {
                 let k = i * self.nv + j;
-                let w = self.weights[k] / max_weight;
+                let w = scaled_weight(k);
                 let p = sub(self.points[k], origin);
                 let q = [p[0] * w, p[1] * w, p[2] * w, w];
                 let coeff = [
@@ -778,6 +914,108 @@ impl NurbsSurface {
         }
         .checked()
     }
+    /// Evaluate normalized UV Cartesian products in V-major order (U fastest).
+    /// Reuse the existing first-derivative basis once per axis value, with no
+    /// per-sample heap allocation. Empty axes produce an empty result.
+    /// Both axes are limited to 4096 values and the grid to 1,048,576 samples.
+    pub fn evaluate_grid(&self, us: &[f64], vs: &[f64], stop: &dyn Fn() -> bool) -> R<Vec<Sample>> {
+        check_cancel(stop)?;
+        let count = surface_grid_count(us, vs)?;
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(count)
+            .map_err(|_| "曲面格子のメモリを確保できません。".to_string())?;
+        self.visit_samples(us, vs, stop, |sample| {
+            result.push(sample);
+            Ok(())
+        })?;
+        Ok(result)
+    }
+
+    /// Second-order jets on the same normalized grid, with the same continuity
+    /// checks as derivatives2. A non-C2 knot or cancellation rejects the grid.
+    /// The surface-wide weight scale is calculated only once.
+    pub fn derivatives2_grid(
+        &self,
+        us: &[f64],
+        vs: &[f64],
+        stop: &dyn Fn() -> bool,
+    ) -> R<Vec<SurfaceJet2>> {
+        check_cancel(stop)?;
+        let count = surface_grid_count(us, vs)?;
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(count)
+            .map_err(|_| "曲面格子のメモリを確保できません。".to_string())?;
+        if count == 0 {
+            return Ok(result);
+        }
+        let max_weight = self.weights.iter().copied().fold(0., f64::max);
+        // One division per control point, not per active control per sample.
+        // This is the identical scaling used in the scalar path.
+        let scaled_weights: Vec<_> = self.weights.iter().map(|w| w / max_weight).collect();
+        self.visit_grid(us, vs, stop, SurfaceAxis::second, |u, v| {
+            result.push(self.derivatives2_prepared(u, v, |k| scaled_weights[k], stop)?);
+            Ok(())
+        })?;
+        Ok(result)
+    }
+
+    fn visit_samples(
+        &self,
+        us: &[f64],
+        vs: &[f64],
+        stop: &dyn Fn() -> bool,
+        mut visit: impl FnMut(Sample) -> R<()>,
+    ) -> R<()> {
+        self.visit_grid(
+            us,
+            vs,
+            stop,
+            |chart, count, degree| Ok(SurfaceAxis::first(chart, count, degree)),
+            |u, v| visit(self.evaluate_prepared(u, v)?),
+        )
+    }
+
+    fn visit_grid<const N: usize>(
+        &self,
+        us: &[f64],
+        vs: &[f64],
+        stop: &dyn Fn() -> bool,
+        prepare: impl Fn(AxisChart<'_>, usize, usize) -> R<SurfaceAxis<N>>,
+        mut visit: impl FnMut(&SurfaceAxis<N>, &SurfaceAxis<N>) -> R<()>,
+    ) -> R<()> {
+        check_cancel(stop)?;
+        if surface_grid_count(us, vs)? == 0 {
+            return Ok(());
+        }
+        // U is the inner/output-contiguous dimension. Keep only its basis
+        // table and one V basis at a time, rather than a per-point table.
+        let mut prepared = Vec::new();
+        prepared
+            .try_reserve_exact(us.len())
+            .map_err(|_| "曲面基底のメモリを確保できません。".to_string())?;
+        for &u in us {
+            check_cancel(stop)?;
+            let mut buffer = None;
+            let chart = normalized_axis_chart(&self.ku, self.nu, self.pu, uv(u)?, &mut buffer)?;
+            prepared.push(prepare(chart, self.nu, self.pu)?);
+        }
+        for &v in vs {
+            check_cancel(stop)?;
+            let mut buffer = None;
+            let chart = normalized_axis_chart(&self.kv, self.nv, self.pv, uv(v)?, &mut buffer)?;
+            let v = prepare(chart, self.nv, self.pv)?;
+            for (i, u) in prepared.iter().enumerate() {
+                if i % 64 == 0 {
+                    check_cancel(stop)?;
+                }
+                visit(u, &v)?;
+            }
+        }
+        check_cancel(stop)
+    }
+
     pub fn native_domain(&self) -> [[f64; 2]; 2] {
         [
             [self.ku[self.pu], self.ku[self.nu]],
@@ -786,9 +1024,11 @@ impl NurbsSurface {
     }
     pub fn evaluate(&self, u: f64, v: f64) -> R<Sample> {
         let (u, v) = (uv(u)?, uv(v)?);
+        let mut ku = None;
+        let mut kv = None;
         self.evaluate_in_charts(
-            normalized_axis_chart(&self.ku, self.nu, self.pu, u),
-            normalized_axis_chart(&self.kv, self.nv, self.pv, v),
+            normalized_axis_chart(&self.ku, self.nu, self.pu, u, &mut ku)?,
+            normalized_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?,
         )
     }
     /// Native knot coordinates and native derivatives. Area integration uses
@@ -809,11 +1049,17 @@ impl NurbsSurface {
     }
 
     fn evaluate_in_charts(&self, u: AxisChart<'_>, v: AxisChart<'_>) -> R<Sample> {
-        let (bu, du) = basis(u.knots, self.nu, self.pu, u.t);
-        let (bv, dv) = basis(v.knots, self.nv, self.pv, v.t);
-        let us = support_window(u.knots, self.nu, self.pu, u.t);
-        let vs = support_window(v.knots, self.nv, self.pv, v.t);
-        let origin = self.evaluation_origin(&bu, &bv, us.clone(), vs.clone());
+        let u = SurfaceAxis::first(u, self.nu, self.pu);
+        let v = SurfaceAxis::first(v, self.nv, self.pv);
+        self.evaluate_prepared(&u, &v)
+    }
+
+    fn evaluate_prepared(&self, u: &SurfaceAxis<2>, v: &SurfaceAxis<2>) -> R<Sample> {
+        let [bu, du] = &u.basis;
+        let [bv, dv] = &v.basis;
+        let us = u.support.clone();
+        let vs = v.support.clone();
+        let origin = self.evaluation_origin(bu, bv, us.clone(), vs.clone());
         let (mut h, mut hu, mut hv) = ([0.; 4], [0.; 4], [0.; 4]);
         for i in us {
             for j in vs.clone() {
@@ -972,6 +1218,76 @@ mod linear_uv_chart_tests {
             close(jet.duu, [12. * ddr, 0., 6. * ddr * v]);
             close(jet.duv, [0., 0., 6. * dr]);
             close(jet.dvv, [0.; 3]);
+        }
+    }
+
+    #[test]
+    fn normalized_chart_only_prepares_scratch_when_recentering() {
+        let mut scratch = None;
+        let ordinary = [0., 0., 0.125, 1., 1.];
+        let chart = normalized_axis_chart(&ordinary, 3, 1, 0.375, &mut scratch).unwrap();
+        assert_eq!(chart.knots, &ordinary);
+        assert_eq!(chart.t, 0.375);
+        assert!(scratch.is_none());
+
+        let a = (1_u64 << 29) as f64;
+        let step = a.next_up() - a;
+        let narrow = [a, a, a + 8. * step, a + 64. * step, a + 64. * step];
+        let chart = normalized_axis_chart(&narrow, 3, 1, 0.375, &mut scratch).unwrap();
+        assert_eq!(chart.knots, &ordinary);
+        assert_eq!(chart.t, 0.375);
+        assert!(scratch.is_some());
+    }
+
+    #[test]
+    fn narrow_multispan_uv_keeps_the_correct_side_of_an_interior_knot() {
+        let a = (1_u64 << 29) as f64;
+        let delta = a.next_up() - a;
+        let points = vec![
+            [0., 0., 0.],
+            [0., 8., 0.],
+            [1., 0., 0.],
+            [1., 8., 0.],
+            [17., 0., 0.],
+            [17., 8., 0.],
+        ];
+        for (first, width) in [(0., 1.), (a, 64. * delta), (-a, 64. * delta)] {
+            let split = first + width / 8.;
+            let last = first + width;
+            let surface = NurbsSurface::new(
+                3,
+                2,
+                1,
+                1,
+                vec![first, first, split, last, last],
+                vec![0., 0., 1., 1.],
+                points.clone(),
+                vec![1.; 6],
+            )
+            .unwrap();
+            let transposed = surface.transposed().unwrap();
+            for (t, x, dx) in [
+                (15. / 128., 15. / 16., 8.),
+                (1. / 8., 1., 128. / 7.),
+                (17. / 128., 8. / 7., 128. / 7.),
+            ] {
+                let sample = surface.evaluate(t, 0.5).unwrap();
+                let other = transposed.evaluate(0.5, t).unwrap();
+                close(sample.point, [x, 4., 0.]);
+                close(sample.du, [dx, 0., 0.]);
+                close(other.point, sample.point);
+                close(other.dv, sample.du);
+                let iso = surface.iso_curve(true, t).unwrap();
+                close(iso.point(0.5).unwrap(), sample.point);
+                if t == 0.125 {
+                    assert!(surface.derivatives2(t, 0.5, &|| false).is_err());
+                } else {
+                    let jet2 = surface.derivatives2(t, 0.5, &|| false).unwrap();
+                    close(jet2.first.point, sample.point);
+                    close(jet2.first.du, sample.du);
+                    close(jet2.duu, [0.; 3]);
+                }
+            }
         }
     }
 
@@ -1350,6 +1666,15 @@ impl Surface {
     pub fn domain(&self) -> [[f64; 2]; 2] {
         [[0., 1.], [0., 1.]]
     }
+    /// Original parameter intervals in U, V order, independent of the preview.
+    /// Analytic surfaces have a normalized chart; NURBS retain their knot
+    /// intervals even when closed in U. The evaluation chart remains unchanged.
+    pub fn native_domain(&self) -> [[f64; 2]; 2] {
+        match &self.0 {
+            Geometry::Nurbs(n) => n.native_domain(),
+            _ => self.domain(),
+        }
+    }
     fn periodic(&self) -> (bool, bool) {
         match &self.0 {
             Geometry::Frustum { .. } | Geometry::Sphere { .. } => (true, false),
@@ -1360,13 +1685,12 @@ impl Surface {
     }
     pub fn evaluate(&self, u: f64, v: f64) -> R<Sample> {
         let (u, v) = (uv(u)?, uv(v)?);
-        let t = if u == 1. { 0. } else { TAU * u };
-        let (s, c) = t.sin_cos();
+        let (s, c) = periodic_sin_cos(u);
         let sample = match &self.0 {
             Geometry::Plane(p) => return p.evaluate(u, v),
             Geometry::Nurbs(n) => return n.evaluate(u, v),
             Geometry::Frustum { r0, r1, h } => {
-                let r = r0 + (r1 - r0) * v;
+                let r = frustum_radius(*r0, *r1, v);
                 Sample {
                     point: [r * c, r * s, h * v],
                     du: [-TAU * r * s, TAU * r * c, 0.],
@@ -1374,13 +1698,7 @@ impl Surface {
                 }
             }
             Geometry::Sphere { r } => {
-                // cos(±π/2) is not exactly zero in binary64. At the exact
-                // endpoints all longitudes are the same point with no U tangent.
-                let (sl, cl) = match v {
-                    0. => (-1., 0.),
-                    1. => (1., 0.),
-                    _ => (PI * (v - 0.5)).sin_cos(),
-                };
+                let (sl, cl) = sphere_latitude_sin_cos(v);
                 Sample {
                     point: [r * cl * c, r * cl * s, r * sl],
                     du: [-TAU * r * cl * s, TAU * r * cl * c, 0.],
@@ -1388,7 +1706,7 @@ impl Surface {
                 }
             }
             Geometry::Torus { major, minor } => {
-                let (sv, cv) = (if v == 1. { 0. } else { TAU * v }).sin_cos();
+                let (sv, cv) = periodic_sin_cos(v);
                 let r = major + minor * cv;
                 Sample {
                     point: [r * c, r * s, minor * sv],
@@ -1425,11 +1743,11 @@ impl Surface {
             return fail("球の極はUV特異点です。曲率は極から離れた点で評価してください。");
         }
         let first = self.evaluate(u, v)?;
-        let (s, c) = (if u == 1. { 0. } else { TAU * u }).sin_cos();
+        let (s, c) = periodic_sin_cos(u);
         let (duu, duv, dvv) = match &self.0 {
             Geometry::Plane(_) => ([0.; 3], [0.; 3], [0.; 3]),
             Geometry::Frustum { r0, r1, .. } => {
-                let r = r0 + (r1 - r0) * v;
+                let r = frustum_radius(*r0, *r1, v);
                 let dr = r1 - r0;
                 (
                     [-TAU * TAU * r * c, -TAU * TAU * r * s, 0.],
@@ -1438,7 +1756,7 @@ impl Surface {
                 )
             }
             Geometry::Sphere { r } => {
-                let (sl, cl) = (PI * (v - 0.5)).sin_cos();
+                let (sl, cl) = sphere_latitude_sin_cos(v);
                 (
                     [-TAU * TAU * r * cl * c, -TAU * TAU * r * cl * s, 0.],
                     [TAU * PI * r * sl * s, -TAU * PI * r * sl * c, 0.],
@@ -1450,7 +1768,7 @@ impl Surface {
                 )
             }
             Geometry::Torus { major, minor } => {
-                let (sv, cv) = (if v == 1. { 0. } else { TAU * v }).sin_cos();
+                let (sv, cv) = periodic_sin_cos(v);
                 let r = major + minor * cv;
                 (
                     [-TAU * TAU * r * c, -TAU * TAU * r * s, 0.],
@@ -1529,7 +1847,7 @@ impl Surface {
                 let length2 = dr.mul_add(dr, h * h);
                 let t = dr.mul_add(rho - r0, h * p[2]) / length2;
                 let t = t.clamp(0., 1.);
-                let radius = dr.mul_add(t, *r0);
+                let radius = frustum_radius(*r0, *r1, t);
                 Ok([radius * radial[0], radius * radial[1], h * t])
             }
             Geometry::Torus { major, minor } => {
@@ -1696,7 +2014,7 @@ impl Surface {
             )?))
         };
         let radial = |u: f64| {
-            let (s, c) = (if u == 1. { 0. } else { TAU * u }).sin_cos();
+            let (s, c) = periodic_sin_cos(u);
             [c, s, 0.]
         };
         match &self.0 {
@@ -1714,8 +2032,8 @@ impl Surface {
                 } else {
                     CurveGeometry::arc(
                         [0., 0., h * t],
-                        [r0 + (r1 - r0) * t, 0., 0.],
-                        [0., r0 + (r1 - r0) * t, 0.],
+                        [frustum_radius(*r0, *r1, t), 0., 0.],
+                        [0., frustum_radius(*r0, *r1, t), 0.],
                         0.,
                         TAU,
                     )
@@ -1728,7 +2046,7 @@ impl Surface {
                     if t == 0. || t == 1. {
                         return fail("球の極では等値曲線が一点に縮退します。");
                     }
-                    let (s, c) = (PI * (t - 0.5)).sin_cos();
+                    let (s, c) = sphere_latitude_sin_cos(t);
                     CurveGeometry::arc([0., 0., r * s], [r * c, 0., 0.], [0., r * c, 0.], 0., TAU)
                 }
             }
@@ -1737,7 +2055,7 @@ impl Surface {
                     let q = radial(t);
                     CurveGeometry::arc(mul(q, *major), mul(q, *minor), [0., 0., *minor], 0., TAU)
                 } else {
-                    let (s, c) = (if t == 1. { 0. } else { TAU * t }).sin_cos();
+                    let (s, c) = periodic_sin_cos(t);
                     let r = major + minor * c;
                     CurveGeometry::arc([0., 0., minor * s], [r, 0., 0.], [0., r, 0.], 0., TAU)
                 }
@@ -2499,6 +2817,386 @@ mod basis_scratch_tests {
                         assert_eq!(&actual[..n], expected.as_slice(), "p={p} n={n} t={t}");
                     }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod grid_evaluation_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
+
+    fn plane() -> NurbsSurface {
+        NurbsSurface::bilinear([2., 3., 5.], [2., 11., 5.], [14., 3., 5.], [14., 11., 5.]).unwrap()
+    }
+
+    // Exact rational quadrant of a sphere, not an analytic Surface::sphere
+    // (whose angle-linear parameterization is different).
+    fn sphere() -> NurbsSurface {
+        let arc = [[1., 0.], [1., 1.], [0., 1.]];
+        let w = [1., 0.5_f64.sqrt(), 1.];
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (i, [x, y]) in arc.into_iter().enumerate() {
+            for (j, [r, z]) in arc.into_iter().enumerate() {
+                points.push([7. * x * r, 7. * y * r, 7. * z]);
+                weights.push(w[i] * w[j]);
+            }
+        }
+        NurbsSurface::new(
+            3,
+            3,
+            2,
+            2,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+            points,
+            weights,
+        )
+        .unwrap()
+    }
+
+    fn freeform(n: usize, degree: usize, translated: bool) -> NurbsSurface {
+        let knots = |start: f64, width: f64| {
+            let mut k = vec![start; degree + 1];
+            for i in 1..n - degree {
+                let t = i as f64 / (n - degree) as f64;
+                k.push(start + width * t * t);
+            }
+            k.extend(vec![start + width; degree + 1]);
+            k
+        };
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        let origin = if translated { 100_000_000. } else { 0. };
+        for i in 0..n {
+            for j in 0..n {
+                let x = i as f64;
+                let y = j as f64;
+                points.push([
+                    origin + x,
+                    -origin + y,
+                    0.5 * origin + (x * 0.2).sin() * (y * 0.3).cos(),
+                ]);
+                weights.push(10_f64.powi(((i * 7 + j * 11) % 13) as i32 - 6));
+            }
+        }
+        NurbsSurface::new(
+            n,
+            n,
+            degree,
+            degree,
+            knots(3., 7.),
+            knots(-8., 5.),
+            points,
+            weights,
+        )
+        .unwrap()
+    }
+
+    fn close(actual: Point3, expected: Point3, tolerance: f64) {
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() <= tolerance, "{a} != {b}");
+        }
+    }
+
+    fn scalar_samples(s: &NurbsSurface, us: &[f64], vs: &[f64]) -> Vec<Sample> {
+        let mut result = Vec::with_capacity(us.len() * vs.len());
+        for &v in vs {
+            for &u in us {
+                result.push(s.evaluate(u, v).unwrap());
+            }
+        }
+        result
+    }
+
+    fn scalar_jets(s: &NurbsSurface, us: &[f64], vs: &[f64]) -> Vec<SurfaceJet2> {
+        let mut result = Vec::with_capacity(us.len() * vs.len());
+        for &v in vs {
+            for &u in us {
+                result.push(s.derivatives2(u, v, &|| false).unwrap());
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn planar_grid_keeps_order_duplicates_and_analytic_derivatives() {
+        let s = plane();
+        let us = [1., 0., 0.3, 0.3, 0.7];
+        let vs = [0.6, 0., 1.];
+        let first = s.evaluate_grid(&us, &vs, &|| false).unwrap();
+        let jets = s.derivatives2_grid(&us, &vs, &|| false).unwrap();
+        assert_eq!(first, scalar_samples(&s, &us, &vs));
+        assert_eq!(jets, scalar_jets(&s, &us, &vs));
+        for (j, &v) in vs.iter().enumerate() {
+            for (i, &u) in us.iter().enumerate() {
+                let sample = first[j * us.len() + i];
+                let jet = jets[j * us.len() + i];
+                close(sample.point, [2. + 12. * u, 3. + 8. * v, 5.], 1e-12);
+                close(sample.du, [12., 0., 0.], 1e-12);
+                close(sample.dv, [0., 8., 0.], 1e-12);
+                close(sample.normal().unwrap(), [0., 0., 1.], 1e-12);
+                close(jet.duu, [0.; 3], 1e-12);
+                close(jet.duv, [0.; 3], 1e-12);
+                close(jet.dvv, [0.; 3], 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn rational_sphere_grid_keeps_locus_tangents_normals_and_jets() {
+        let s = sphere();
+        let us = [0., 0.1, 0.37, 0.5, 0.91, 1.];
+        let vs = [0., 0.2, 0.65, 0.99];
+        let first = s.evaluate_grid(&us, &vs, &|| false).unwrap();
+        let jets = s.derivatives2_grid(&us, &vs, &|| false).unwrap();
+        assert_eq!(first, scalar_samples(&s, &us, &vs));
+        assert_eq!(jets, scalar_jets(&s, &us, &vs));
+        for (sample, jet) in first.into_iter().zip(jets) {
+            assert!((norm(sample.point) - 7.).abs() <= 2e-12);
+            assert!(dot(sample.point, sample.du).abs() <= 2e-11);
+            assert!(dot(sample.point, sample.dv).abs() <= 2e-11);
+            close(sample.normal().unwrap(), mul(sample.point, 1. / 7.), 2e-11);
+            assert!(
+                (dot(jet.first.point, jet.duu) + dot(jet.first.du, jet.first.du)).abs() <= 2e-10
+            );
+            assert!(
+                (dot(jet.first.point, jet.duv) + dot(jet.first.du, jet.first.dv)).abs() <= 2e-10
+            );
+            assert!(
+                (dot(jet.first.point, jet.dvv) + dot(jet.first.dv, jet.first.dv)).abs() <= 2e-10
+            );
+        }
+        for sample in s.evaluate_grid(&us, &[1.], &|| false).unwrap() {
+            close(sample.point, [0., 0., 7.], 2e-12);
+            assert!(sample.normal().is_err());
+        }
+    }
+
+    #[test]
+    fn quadratic_freeform_grid_has_analytic_second_partials() {
+        // Degree-2 Bernstein coefficients of z = 4*u²*v + 3*u*v².
+        let linear = [0., 0.5, 1.];
+        let square = [0., 0., 1.];
+        let mut points = Vec::new();
+        for (&u, &u2) in linear.iter().zip(&square) {
+            for (&v, &v2) in linear.iter().zip(&square) {
+                points.push([12. * u, 8. * v, 4. * u2 * v + 3. * u * v2]);
+            }
+        }
+        let s = NurbsSurface::new(
+            3,
+            3,
+            2,
+            2,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+            points,
+            vec![1.; 9],
+        )
+        .unwrap();
+        let us = [0., 0.12, 0.4, 0.98, 1.];
+        let vs = [0., 0.21, 0.68, 1.];
+        let jets = s.derivatives2_grid(&us, &vs, &|| false).unwrap();
+        for (j, &v) in vs.iter().enumerate() {
+            for (i, &u) in us.iter().enumerate() {
+                let jet = jets[j * us.len() + i];
+                close(
+                    jet.first.point,
+                    [12. * u, 8. * v, 4. * u * u * v + 3. * u * v * v],
+                    2e-12,
+                );
+                close(jet.first.du, [12., 0., 8. * u * v + 3. * v * v], 2e-12);
+                close(jet.first.dv, [0., 8., 4. * u * u + 6. * u * v], 2e-12);
+                close(jet.duu, [0., 0., 8. * v], 2e-12);
+                close(jet.duv, [0., 0., 8. * u + 6. * v], 2e-12);
+                close(jet.dvv, [0., 0., 6. * u], 2e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn high_degree_grid_reproduces_affine_greville_net() {
+        // B-splines reproduce affine functions at Greville abscissae.
+        // This independent identity checks degree 8 and multiple knot spans.
+        let n = 32;
+        let p = 8;
+        let mut knots = vec![0.; p + 1];
+        for i in 1..n - p {
+            let t = i as f64 / (n - p) as f64;
+            knots.push(t * t);
+        }
+        knots.extend(vec![1.; p + 1]);
+        let greville: Vec<f64> = (0..n)
+            .map(|i| knots[i + 1..=i + p].iter().sum::<f64>() / p as f64)
+            .collect();
+        let mut points = Vec::new();
+        for &u in &greville {
+            for &v in &greville {
+                points.push([u, v, 2. * u + 3. * v]);
+            }
+        }
+        let s =
+            NurbsSurface::new(n, n, p, p, knots.clone(), knots, points, vec![1.; n * n]).unwrap();
+        let us = [0., 0.001, 0.0625, 0.48, 1.];
+        let vs = [0., 0.017, 0.79, 1.];
+        let jets = s.derivatives2_grid(&us, &vs, &|| false).unwrap();
+        for (j, &v) in vs.iter().enumerate() {
+            for (i, &u) in us.iter().enumerate() {
+                let jet = jets[j * us.len() + i];
+                close(jet.first.point, [u, v, 2. * u + 3. * v], 2e-12);
+                close(jet.first.du, [1., 0., 2.], 2e-10);
+                close(jet.first.dv, [0., 1., 3.], 2e-10);
+                close(jet.duu, [0.; 3], 2e-7);
+                close(jet.duv, [0.; 3], 2e-7);
+                close(jet.dvv, [0.; 3], 2e-7);
+            }
+        }
+    }
+
+    #[test]
+    fn high_degree_and_extreme_weights_match_scalar_at_endpoints_and_knots() {
+        let us = [0., 0.003, 0.0625, 0.3, 0.77, 1.];
+        let vs = [1., 0., 0.01, 0.25, 0.9];
+        for s in [freeform(6, 3, false), freeform(32, 8, true)] {
+            assert_eq!(
+                s.evaluate_grid(&us, &vs, &|| false).unwrap(),
+                scalar_samples(&s, &us, &vs)
+            );
+            assert_eq!(
+                s.derivatives2_grid(&us, &vs, &|| false).unwrap(),
+                scalar_jets(&s, &us, &vs)
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_knots_and_closed_seam_keep_scalar_samples() {
+        let n = NurbsSurface::vase(2., 4., 3., 8.).unwrap();
+        let us = [0., 0.25, 0.5, 0.75, 1.];
+        let vs = [0., 0.5, 1.];
+        assert_eq!(
+            n.evaluate_grid(&us, &vs, &|| false).unwrap(),
+            scalar_samples(&n, &us, &vs)
+        );
+        assert!(n.derivatives2_grid(&us, &vs, &|| false).is_err());
+        let samples = n.evaluate_grid(&[0., 1.], &vs, &|| false).unwrap();
+        for pair in samples.as_chunks::<2>().0 {
+            close(pair[0].point, pair[1].point, 1e-12);
+        }
+    }
+
+    #[test]
+    fn bounded_grids_reject_invalid_input_and_cancel_without_partial_result() {
+        let s = plane();
+        let stop = || false;
+        assert!(s.evaluate_grid(&[], &[0.], &stop).unwrap().is_empty());
+        assert!(s.derivatives2_grid(&[0.], &[], &stop).unwrap().is_empty());
+        for invalid in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
+            assert!(s.evaluate_grid(&[invalid], &[0.], &stop).is_err());
+            assert!(s.derivatives2_grid(&[0.], &[invalid], &stop).is_err());
+        }
+        assert!(s.evaluate_grid(&[0.; 4097], &[0.], &stop).is_err());
+        assert!(
+            s.derivatives2_grid(&[0.; 1025], &[0.; 1025], &stop)
+                .is_err()
+        );
+        let axis: Vec<_> = (0..129).map(|i| i as f64 / 128.).collect();
+        let calls = Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 140
+        };
+        assert!(s.evaluate_grid(&axis, &axis, &stop).is_err());
+        calls.set(0);
+        assert!(s.derivatives2_grid(&axis, &axis, &stop).is_err());
+    }
+
+    fn median_run<T>(mut f: impl FnMut() -> Vec<T>) -> (Duration, Vec<T>) {
+        drop(black_box(f()));
+        let mut times = [Duration::ZERO; 5];
+        let mut last = Vec::new();
+        for elapsed in &mut times {
+            let start = Instant::now();
+            let result = f();
+            let _ = black_box(&result);
+            *elapsed = start.elapsed();
+            last = result;
+        }
+        times.sort_unstable();
+        (times[2], last)
+    }
+
+    fn max_sample_error(a: Sample, b: Sample) -> f64 {
+        [a.point, a.du, a.dv]
+            .into_iter()
+            .flatten()
+            .zip([b.point, b.du, b.dv].into_iter().flatten())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0., f64::max)
+    }
+
+    fn max_jet_error(a: SurfaceJet2, b: SurfaceJet2) -> f64 {
+        [a.duu, a.duv, a.dvv]
+            .into_iter()
+            .flatten()
+            .zip([b.duu, b.duv, b.dvv].into_iter().flatten())
+            .map(|(x, y)| (x - y).abs())
+            .fold(max_sample_error(a.first, b.first), f64::max)
+    }
+
+    /// cargo test --release --locked --lib benchmark_surface_grid -- --ignored --nocapture
+    #[test]
+    #[ignore = "release-mode timing; not a CI wall-clock assertion"]
+    fn benchmark_surface_grid() {
+        for (name, surface) in [
+            ("bilinear plane", plane()),
+            ("rational sphere", sphere()),
+            ("rational freeform", freeform(6, 3, false)),
+            ("degree 8, 32x32 controls", freeform(32, 8, true)),
+        ] {
+            for n in [16, 128, 256] {
+                // Interior UVs avoid the sphere pole's singular normal.
+                let axis: Vec<_> = (0..n).map(|i| (i as f64 + 0.5) / n as f64).collect();
+                let (scalar, a) = median_run(|| scalar_samples(&surface, &axis, &axis));
+                let (batch, b) =
+                    median_run(|| surface.evaluate_grid(&axis, &axis, &|| false).unwrap());
+                assert_eq!(a.len(), b.len());
+                let error = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(&a, &b)| max_sample_error(a, b))
+                    .fold(0., f64::max);
+                let normal_error = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(&a, &b)| match (a.normal(), b.normal()) {
+                        (Ok(a), Ok(b)) => norm(sub(a, b)),
+                        (Err(_), Err(_)) => 0.,
+                        _ => f64::INFINITY,
+                    })
+                    .fold(0., f64::max);
+                assert_eq!(error, 0.);
+                assert_eq!(normal_error, 0.);
+                let (scalar2, a) = median_run(|| scalar_jets(&surface, &axis, &axis));
+                let (batch2, b) =
+                    median_run(|| surface.derivatives2_grid(&axis, &axis, &|| false).unwrap());
+                assert_eq!(a.len(), b.len());
+                let error2 = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(&a, &b)| max_jet_error(a, b))
+                    .fold(0., f64::max);
+                assert_eq!(error2, 0.);
+                println!(
+                    "{name} {n}x{n}: samples scalar={scalar:?} grid={batch:?} {:.2}x max_error={error:e} normal_error={normal_error:e}; jets scalar={scalar2:?} grid={batch2:?} {:.2}x max_error={error2:e}",
+                    scalar.as_secs_f64() / batch.as_secs_f64(),
+                    scalar2.as_secs_f64() / batch2.as_secs_f64(),
+                );
             }
         }
     }

@@ -15,6 +15,7 @@ use std::{
 // the root workspace. These are this crate's types, not a linked desktop API.
 #[path = "../../../src/compute.rs"]
 pub mod compute;
+pub mod fields;
 
 pub type Packed = [f32; 4];
 pub type Reference = [f64; 4];
@@ -334,16 +335,28 @@ impl GpuEngine {
         if self.retired.load(Ordering::Acquire) {
             return Err(Failure::DeviceError);
         }
-        let size = a.len() as u64 * 16;
         self.queue.write_buffer(&self.lhs, 0, bytemuck::cast_slice(a));
         self.queue.write_buffer(&self.rhs, 0, bytemuck::cast_slice(b));
-        self.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&op.words(a.len())));
+        self.submit_batch(a.len(), &op.words(a.len()), cancel)
+    }
+
+    // The scalar-field kernel uploads grid metadata instead of full point arrays.
+    // Both routes share the existing submission, timeout, retirement and readback.
+    // Callers must validate count, cancellation and device state before queue writes.
+    fn submit_batch(
+        &mut self,
+        count: usize,
+        words: &[u32; 16],
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Packed>, Failure> {
+        let size = count as u64 * 16;
+        self.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(words));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bindings, &[]);
-            pass.dispatch_workgroups((a.len() as u32).div_ceil(WORKGROUP), 1, 1);
+            pass.dispatch_workgroups((count as u32).div_ceil(WORKGROUP), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&self.output, 0, &self.readback, 0, size);
         // Once uploaded, submit so queue writes do not accumulate across cancelled jobs.
@@ -543,3 +556,6 @@ mod tests {
         assert_eq!(f32::from_bits(words[15]), 12.);
     }
 }
+
+/// Bounded nearest-seed grid and point-cloud preview kernels.
+pub mod nearest;

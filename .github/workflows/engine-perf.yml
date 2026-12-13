@@ -2,11 +2,9 @@ name: Engine performance comparison
 
 # Opt-in to avoid doubling build load on every concurrent PR. Synchronize reruns
 # labeled PRs automatically against their current base/merge candidate.
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review, labeled]
-
+  workflow_dispatch:
 permissions:
   contents: read
 

@@ -38,6 +38,25 @@ fn stray_point(from: &Mesh, onto: &Near, region: &Aabb3) -> Option<Vec3> {
     })
 }
 
+/// Sample a source boundary that should survive the regularized Boolean. A point
+/// within the chord allowance of the other operand is ambiguous (coincidence,
+/// contact, or seam), so do not classify it by mesh parity. Build the inside
+/// index only if a missing, unambiguous point actually needs classification.
+fn missing_required_point(from: &Mesh, other: &Near<'_>, other_mesh: &Mesh, result: &Near<'_>, keep_inside: bool) -> Option<Vec3> {
+    let step = from.triangles.len().div_ceil(MAX_SAMPLES).max(1);
+    let mut inside = None;
+    for [a, b, c] in from.triangles.iter().step_by(step).filter_map(|tri| from.tri(tri)) {
+        let p = a + (b - a) / 3.0 + (c - a) / 3.0;
+        if other.close(p) || result.close(p) {
+            continue;
+        }
+        if inside.get_or_insert_with(|| other_mesh.inside_index()).contains(p) == keep_inside {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// The smallest radius of a body's cylinders, spheres and tori (their tubes).
 fn smallest_radius(body: &Body) -> Option<f64> {
     use crate::surface_kind::{FaceSurface, face_surface};
@@ -165,10 +184,38 @@ fn check_candidate(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>, strict
             return Err(bad(op, "the intersection boundary could not be checked".into()));
         };
         let step = mr.triangles.len().div_ceil(MAX_SAMPLES).max(1);
-        for [a, b, c] in mr.triangles.iter().step_by(step).filter_map(|tri| mr.tri(tri)) {
-            let p = (a + b + c) / 3.0;
-            if !near_a.close(p) && !near_b.close(p) {
+        let mut inside_a = None;
+        let mut inside_b = None;
+        for tri in mr.triangles.iter().step_by(step) {
+            let Some([a, b, c]) = mr.tri(tri) else {
+                return Err(bad(op, "invalid intersection triangle".into()));
+            };
+            let p = a + (b - a) / 3.0 + (c - a) / 3.0;
+            if ![p.x, p.y, p.z].iter().all(|v| v.is_finite()) {
+                return Err(bad(op, "non-finite intersection boundary".into()));
+            }
+            let on_a = near_a.close(p);
+            let on_b = near_b.close(p);
+            if !on_a && !on_b {
                 return Err(bad(op, format!("intersection boundary away from both operands at ({:.3}, {:.3}, {:.3})", p.x, p.y, p.z)));
+            }
+            // Lying on A is not enough: the point must also lie in or on B,
+            // and conversely. Bounding boxes cannot detect holes or disconnected
+            // pieces. Do not use parity within the chord allowance of either face.
+            if (!on_a && !inside_a.get_or_insert_with(|| ma.inside_index()).contains(p))
+                || (!on_b && !inside_b.get_or_insert_with(|| mb.inside_index()).contains(p))
+            {
+                return Err(bad(op, format!("intersection boundary outside an operand at ({:.3}, {:.3}, {:.3})", p.x, p.y, p.z)));
+            }
+        }
+        if strict {
+            let Some(near_r) = Near::new(&mr, reach) else {
+                return Err(bad(op, "the intersection boundary could not be checked".into()));
+            };
+            if let Some(p) =
+                missing_required_point(&ma, &near_b, &mb, &near_r, true).or_else(|| missing_required_point(&mb, &near_a, &ma, &near_r, true))
+            {
+                return Err(bad(op, format!("intersection loses an interior source boundary at ({:.3}, {:.3}, {:.3})", p.x, p.y, p.z)));
             }
         }
         return Ok(());
@@ -199,22 +246,42 @@ fn check_candidate(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>, strict
             return Err(bad(op, "the tool boundary could not be checked".into()));
         };
         let step = mr.triangles.len().div_ceil(MAX_SAMPLES).max(1);
-        for [p0, p1, p2] in mr.triangles.iter().step_by(step).filter_map(|tri| mr.tri(tri)) {
-            let p = (p0 + p1 + p2) / 3.0;
-            if !near_a.close(p) && !near_b.close(p) {
+        let mut inside_a = None;
+        let mut inside_b = None;
+        for tri in mr.triangles.iter().step_by(step) {
+            let Some([p0, p1, p2]) = mr.tri(tri) else {
+                return Err(bad(op, "invalid result triangle".into()));
+            };
+            let p = p0 + (p1 - p0) / 3.0 + (p2 - p0) / 3.0;
+            if ![p.x, p.y, p.z].iter().all(|v| v.is_finite()) {
+                return Err(bad(op, "non-finite result boundary".into()));
+            }
+            let on_a = near_a.close(p);
+            let on_b = near_b.close(p);
+            if !on_a && !on_b {
                 return Err(bad(op, format!("new boundary away from both operands at {}", at(p))));
             }
-        }
-        // A union must also retain B's exposed boundary outside A, not merely A's
-        // boundary outside B. Otherwise returning A unchanged can pass volume checks.
-        if op == BoolOp::Union {
-            let mut target = ma.bounds();
-            let padding = Vec3::new(reach, reach, reach) * 2.0;
-            target.min -= padding;
-            target.max += padding;
-            if let Some(p) = stray_point(&mb, &near_r, &target) {
-                return Err(bad(op, format!("the union would lose an exposed tool boundary at {}", at(p))));
+            // Away from the other operand's surface, a union must not retain
+            // an interior face. A cut may keep tool faces only inside A and
+            // must not keep target faces strictly inside the tool.
+            let wrong_side = if op == BoolOp::Union {
+                (!on_a && inside_a.get_or_insert_with(|| ma.inside_index()).contains(p))
+                    || (!on_b && inside_b.get_or_insert_with(|| mb.inside_index()).contains(p))
+            } else {
+                (!on_a && !inside_a.get_or_insert_with(|| ma.inside_index()).contains(p))
+                    || (!on_b && inside_b.get_or_insert_with(|| mb.inside_index()).contains(p))
+            };
+            if wrong_side {
+                return Err(bad(op, format!("result boundary on the wrong side of an operand at {}", at(p))));
             }
+        }
+        // The reverse test detects missing components and cavities that pass
+        // loose volume bounds. A's exposed boundary survives both operations.
+        // B's exposed boundary survives union; its interior boundary survives cut.
+        if let Some(p) = missing_required_point(&ma, &near_b, &mb, &near_r, false)
+            .or_else(|| missing_required_point(&mb, &near_a, &ma, &near_r, op == BoolOp::Cut))
+        {
+            return Err(bad(op, format!("result loses a required source boundary at {}", at(p))));
         }
     }
     if let Some(p) = stray_point(&mr, &near_a, &region) {
@@ -317,5 +384,55 @@ mod omega06_tests {
         assert!(check_retry(&a, &b, BoolOp::Cut, Some(&wrong)).is_ok());
         assert!(check_strict(&a, &b, BoolOp::Cut, &wrong).is_err());
         assert!(check_strict(&a, &b, BoolOp::Cut, &right).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod membership_tests {
+    use super::*;
+    use crate::{boolean, box_solid};
+
+    fn bx(min: [f64; 3], max: [f64; 3]) -> Body {
+        box_solid(Vec3::new(min[0], min[1], min[2]), Vec3::new(max[0], max[1], max[2])).unwrap()
+    }
+
+    #[test]
+    fn intersection_rejects_a_body_in_a_gap_between_disconnected_operands() {
+        // A is wholly between B's two pieces. Its bounds fit B's combined
+        // bounds, its volume is smaller, and every candidate face lies on A.
+        // Neither source-boundary proximity nor volume/bounds can reject it.
+        for shift in [0.0, 1000.0, -1000.0] {
+            let a = bx([shift, 0., 0.], [shift + 2., 2., 2.]);
+            let left = bx([shift - 5., -1., -1.], [shift - 2., 3., 3.]);
+            let right = bx([shift + 4., -1., -1.], [shift + 7., 3., 3.]);
+            let b = crate::ops::join_pieces(vec![left, right]).unwrap().unwrap();
+            assert!(check_retry(&a, &b, BoolOp::Intersect, Some(&a)).is_err());
+            assert!(check_retry(&b, &a, BoolOp::Intersect, Some(&a)).is_err());
+        }
+    }
+
+    #[test]
+    fn intersection_keeps_a_valid_slice_for_both_operand_orders() {
+        let a = bx([0., 0., 0.], [2., 2., 2.]);
+        let left = bx([-5., -1., -1.], [-2., 3., 3.]);
+        let right = bx([1., -1., -1.], [7., 3., 3.]);
+        let b = crate::ops::join_pieces(vec![left, right]).unwrap().unwrap();
+        let expected = bx([1., 0., 0.], [2., 2., 2.]);
+        assert!(check_strict(&a, &b, BoolOp::Intersect, &expected).is_ok());
+        assert!(check_strict(&b, &a, BoolOp::Intersect, &expected).is_ok());
+    }
+
+    #[test]
+    fn strict_cut_requires_the_small_internal_tool_boundary() {
+        let a = bx([0., 0., 0.], [100., 100., 100.]);
+        let b = bx([40., 40., 40.], [42., 42., 42.]);
+        // Returning A unchanged meets volume bounds, because the missing 8 mm³
+        // cavity is much smaller than the allowed tessellation volume slack.
+        assert!(check_strict(&a, &b, BoolOp::Cut, &a).is_err());
+        let correct = boolean(&a, &b, BoolOp::Cut).unwrap().unwrap();
+        assert!(check_strict(&a, &b, BoolOp::Cut, &correct).is_ok());
+        // The cavity's surface is strictly inside A, so it is not a union boundary.
+        assert!(check_strict(&a, &b, BoolOp::Union, &correct).is_err());
+        assert!(check_strict(&a, &b, BoolOp::Union, &a).is_ok());
     }
 }

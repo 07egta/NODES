@@ -148,7 +148,10 @@ fn inclusive_bounds_and_invalid_numeric_batch_preserve_original() {
     let number = add(&mut graph, NodeKind::Number);
     let integer = add(&mut graph, NodeKind::ParamInteger);
     let toggle = add(&mut graph, NodeKind::ParamToggle);
-    for (n, i, flag) in [(-1e6, -1e12, 0.0), (1e6, 1e12, 1.0)] {
+    for (n, i, flag) in [
+        (-1e6, f64::from(i32::MIN), 0.0),
+        (1e6, f64::from(i32::MAX), 1.0),
+    ] {
         graph_api::apply(
             &mut graph,
             &request(json!([
@@ -167,7 +170,7 @@ fn inclusive_bounds_and_invalid_numeric_batch_preserve_original() {
         (number, "value", -1_000_001.0),
         (number, "value", 1_000_001.0),
         (integer, "value", 1.5),
-        (integer, "value", 1_000_000_000_001.0),
+        (integer, "value", f64::from(i32::MAX) + 1.0),
         (toggle, "on", -1.0),
         (toggle, "on", 0.5),
         (toggle, "on", 2.0),

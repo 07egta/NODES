@@ -221,6 +221,37 @@ mod normal_pdf_tail_graph {
     }
 }
 
+/// Regression tests moved from math_blur_finite_graph.rs.
+mod math_blur_finite_graph {
+    use nodes::engine::Evaluator;
+    use nodes::model::Value;
+    use nodes::persistence;
+
+    #[test]
+    fn saved_blur_handles_finite_neighbours_whose_sum_overflows() {
+        let mut project =
+            persistence::decode_project(include_bytes!("fixtures/math-blur-finite.morph")).unwrap();
+        let high = 2_f64.powi(1023);
+        let mut evaluator = Evaluator::default();
+        for (strength, middle) in [(0., 1.), (0.5, 2_f64.powi(1022)), (1., high)] {
+            project
+                .graph
+                .node_mut(6)
+                .unwrap()
+                .params
+                .insert("strength".into(), strength);
+            let reopened =
+                persistence::decode_project(&serde_json::to_vec(&project).unwrap()).unwrap();
+            let result = evaluator.evaluate(&reopened.graph, &|| false);
+            let tree = result.outputs[&6].as_ref().unwrap();
+            assert_eq!(tree.branches.len(), 2);
+            let numbers = |xs: [f64; 3]| xs.map(Value::Number).to_vec();
+            assert_eq!(tree.branches[&vec![0, 0]], numbers([high, middle, high]));
+            assert_eq!(tree.branches[&vec![1, 0]], numbers([1., 2., 3.]));
+        }
+    }
+}
+
 // Regression: integer division truncates the exact quotient, not a value rounded up to an integer.
 mod integer_quotient_graph {
     use nodes::{
@@ -385,35 +416,35 @@ mod golden_ratio_subnormal_graph {
             11.326_237_921_249_264
         );
     }
-}
-
-/// Regression tests moved from math_blur_finite_graph.rs.
-mod math_blur_finite_graph {
-    use nodes::engine::Evaluator;
-    use nodes::model::Value;
-    use nodes::persistence;
-
     #[test]
-    fn saved_blur_handles_finite_neighbours_whose_sum_overflows() {
-        let mut project =
-            persistence::decode_project(include_bytes!("fixtures/math-blur-finite.morph")).unwrap();
-        let high = 2_f64.powi(1023);
-        let mut evaluator = Evaluator::default();
-        for (strength, middle) in [(0., 1.), (0.5, 2_f64.powi(1022)), (1., high)] {
-            project
-                .graph
-                .node_mut(6)
-                .unwrap()
-                .params
-                .insert("strength".into(), strength);
-            let reopened =
-                persistence::decode_project(&serde_json::to_vec(&project).unwrap()).unwrap();
-            let result = evaluator.evaluate(&reopened.graph, &|| false);
-            let tree = result.outputs[&6].as_ref().unwrap();
-            assert_eq!(tree.branches.len(), 2);
-            let numbers = |xs: [f64; 3]| xs.map(Value::Number).to_vec();
-            assert_eq!(tree.branches[&vec![0, 0]], numbers([high, middle, high]));
-            assert_eq!(tree.branches[&vec![1, 0]], numbers([1., 2., 3.]));
+    fn saved_golden_ratio_uses_exact_rounding_near_half_a_subnormal_tick() {
+        // Compose the input in three 18-bit chunks so graph parameters
+        // stay within their declared ranges, even near the normal boundary.
+        let fixture = include_bytes!("fixtures/golden-ratio-boundary-limb-inputs.morph");
+        let project = persistence::decode_project(fixture).unwrap();
+        let saved = serde_json::to_vec(&project).unwrap();
+        let reopened = persistence::decode_project(&saved).unwrap();
+        let evaluation = Evaluator::default().evaluate(&reopened.graph, &|| false);
+        let input = evaluation.outputs[&50].as_ref().unwrap();
+        let result = evaluation.outputs[&51].as_ref().unwrap();
+        let examples = [
+            (0x8009_e377_9b97_f4a8_u64, 0x8010_0000_0000_0000_u64),
+            (0x8009_e377_9b97_f4a7_u64, 0x800f_ffff_ffff_ffff_u64),
+            (0x8000_0000_07fc_061c_u64, 0x8000_0000_0ceb_4cd2_u64),
+            (0x8000_0000_0000_0007_u64, 0x8000_0000_0000_000b_u64),
+            (0x0000_0000_0000_0007_u64, 0x0000_0000_0000_000b_u64),
+            (0x0000_0000_07fc_061c_u64, 0x0000_0000_0ceb_4cd2_u64),
+            (0x0009_e377_9b97_f4a7_u64, 0x000f_ffff_ffff_ffff_u64),
+            (0x0009_e377_9b97_f4a8_u64, 0x0010_0000_0000_0000_u64),
+        ];
+        assert_eq!(input.branches.len(), examples.len());
+        assert_eq!(result.branches.len(), examples.len());
+        for (index, (wanted_input, wanted_result)) in examples.into_iter().enumerate() {
+            let path = vec![0, index as u32];
+            let before = input.branches[&path][0].number().unwrap();
+            let after = result.branches[&path][0].number().unwrap();
+            assert_eq!(before.to_bits(), wanted_input, "branch {index}");
+            assert_eq!(after.to_bits(), wanted_result, "branch {index}");
         }
     }
 }

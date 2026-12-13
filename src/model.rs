@@ -28,6 +28,8 @@ pub enum DataType {
     Cage,
     /// A G-code job (printer, settings, toolpaths). See `gcode_job.rs`.
     Gcode,
+    /// Native plane value (origin plus X and Y axes). See `Plane`.
+    Plane,
 }
 impl DataType {
     pub fn label(self) -> &'static str {
@@ -44,6 +46,7 @@ impl DataType {
             Self::Brep => "厳密 B-rep",
             Self::Cage => "SubD ケージ",
             Self::Gcode => "Gコード",
+            Self::Plane => "平面",
         }
     }
     pub fn accepts(self, source: Self) -> bool {
@@ -287,6 +290,9 @@ pub enum NodeKind {
     BoolOr,
     BoolXor,
     BoolNot,
+    BoolNand,
+    BoolNor,
+    BoolXnor,
     Equals,
     LargerThan,
     SmallerThan,
@@ -402,6 +408,11 @@ pub enum NodeKind {
     CurveNurbs,
     CurveWeightedNurbs,
     CurveInterpolate,
+    CurveCircleInFrame,
+    CurveArcInFrame,
+    CurveEllipseInFrame,
+    CurveRectangleInFrame,
+    CurvePolygonInFrame,
     CurveLength,
     CurveEvaluate,
     CurveEvaluateLength,
@@ -974,6 +985,8 @@ pub enum NodeKind {
     ExactMatchSurface,
     ExactTrimByPlane,
     ExactSeamReport,
+    ExactSeamEdges,
+    ExactSeamMarkers,
     ExactCurvatureMap,
     PhysSphereDrop,
     ManifoldMeshBoolean,
@@ -1017,6 +1030,24 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Minimum wall thickness colour check (per-face classes), appended.
+    MeshMinThickness,
+    // Axis-wise tolerance and shrink compensation (`mesh_fabrication`), appended.
+    MeshTolerance,
+    // Quaternion and coordinate adapters, appended.
+    QuaternionCoefficients,
+    QuaternionAxisAngle,
+    QuaternionYawPitchRoll,
+    QuaternionUnitize,
+    QuaternionInverse,
+    QuaternionMultiply,
+    QuaternionSlerp,
+    QuaternionDistance,
+    QuaternionRotatePoints,
+    QuaternionToYawPitchRoll,
+    PointToCylindrical,
+    PointToSpherical,
+    PlaneEquationAxis,
     // Support candidates for overhangs (`gh_params_mesh`), appended.
     MeshSupportColumns,
     // Curve torsion and surface U/V transpose, appended.
@@ -1034,12 +1065,126 @@ pub enum NodeKind {
     Exact3dmImport,
     // Trim by another B-rep's face while keeping several picked regions, appended.
     ExactTrimRegions,
+    // Sets: majority membership across three input sets (append-only serialized ID).
+    SetMajority,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Three-point orientation and affine matrix application, appended.
+    OrientThreePoints,
+    ApplyAffineMatrix,
+    // Surface analysis adapters (no new geometry representations).
+    SurfaceFrameAt,
+    SurfaceClosestDistance,
+    SurfaceDomainBounds,
+    SurfacePrincipalDirection,
+    // Surface parameter editing, appended to preserve saved node IDs.
+    SurfaceReverseUv,
+    SurfaceReparameterize,
+    // Read-only manufacturing diagnostics (append-only).
+    PrintPreflight,
+    PrintRiskFaces,
+    // Structured mesh generation (triangle-backed, legacy primitives unchanged).
+    MeshPlaneGrid,
+    MeshBoxGrid,
+    MeshCylinderGrid,
+    MeshFromGrid,
+    MeshConstructQuads,
+    // Bounded design simulation adapters (append-only serialized kinds).
+    SimGrayScottField,
+    SimLife3d,
+    SimPhysarumPoints,
+    SimCellDivision,
+    SimBallistic,
+    SimMagneticTrajectory,
+    SimFlock,
+    SimSphParticles,
+    SimSphDensity,
+    SimSphPressure,
+    SimPhysarumField,
+    SimMyceliumNetwork,
+    SimSphVelocity,
+    // Bounded scientific design adapters (append-only serialized IDs).
+    ScientificTapeGradient,
+    ScientificTapeHessian,
+    ScientificTensorAxisSum,
+    ScientificOdeLinear,
+    ScientificHeat1d,
+    ScientificCantilever,
+    ScientificTruss2d,
+    ScientificThermalResistance,
+    ScientificRobotYawFk,
+    ScientificRobotYawIk,
+    ScientificRobotTrajectory,
+    ScientificRobot2rClearance,
+    ScientificImageLuminance,
+    ScientificImageContours,
+    ScientificImageHeightMesh,
+    ScientificAssemblyConnections,
+    ScientificCirclePacking,
+    ScientificMeshFrameRods,
+    ScientificLocalDeform,
+    ScientificAssemblyBlocks,
+    ScientificTapeJacobian,
+    ScientificImageResample,
+    ScientificTruss2dForces,
+    // Bounded lattice, substitution tiling and planar textile generators, appended.
+    CrystalGrid,
+    PenroseTriangles,
+    TextilePlainWeave,
+    // Signed path removal (Grasshopper Shift Paths), appended.
+    ShiftPaths,
+    // Typed input holders and bounded numeric selection (Params), appended.
+    ParamVector,
+    ParamSurface,
+    ParamBrep,
+    ParamSolid,
+    ParamGeometry,
+    ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // GH2 Surface Domains, with a separate legacy V adapter.
+    SurfaceDomain,
+    SurfaceDomainV,
+    // Pilot hole diameters for tapped holes and heat-set inserts, appended.
+    ScrewHoleDiameter,
+    // Native plane value: build from three points, and take parts back out, appended.
+    ConstructPlane,
+    DeconstructPlane,
+    // Display-only ARGB numbers and curve annotations, appended.
+    DisplayColorSwatch,
+    DisplayColorRgb,
+    DisplayColorHsv,
+    DisplayColorGradient,
+    DisplayColorMix,
+    DisplayColorChannel,
+    DisplayNumericTag,
+    DisplayPointIndices,
+    // HSL construction; appended to preserve serialized NodeKind identifiers.
+    DisplayColorHsl,
+    // Bridge-span speed and fan override for G-code, appended.
+    GcodeBridge,
+    // SubD primitives (stage 1 of the SolidCraft Forms import), appended.
+    SubdPlaneCage,
+    SubdQuadballCage,
+    // Local-coordinate affine transforms; preserve existing serialized kinds.
+    MoveByVector,
+    RotateInPlane,
+    ScaleAtPoint,
+    ScaleInFrame,
+    MirrorInPlane,
+    ShearInFrame,
+    BoxMapOriented,
+    // Soft control-point moves for NURBS curves and surfaces, appended.
+    CurveSoftMove,
+    SurfaceSoftMove,
 }
 impl NodeKind {
+    /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
+    /// the node, while the value stored on the node itself stays whole.
+    pub(crate) fn rounds_wired_numbers(self) -> bool {
+        self == Self::ParamInteger
+    }
+
     /// Preserve the input keys used by the independent generative-design mission.
     /// ClosestPoint is one operation in the unified registry; canonical keys are
     /// candidates/queries. Unknown keys remain unknown and are still rejected.
@@ -1205,6 +1350,9 @@ impl NodeKind {
             Self::BoolOr,
             Self::BoolXor,
             Self::BoolNot,
+            Self::BoolNand,
+            Self::BoolNor,
+            Self::BoolXnor,
             Self::Equals,
             Self::LargerThan,
             Self::SmallerThan,
@@ -1317,6 +1465,11 @@ impl NodeKind {
             Self::CurveNurbs,
             Self::CurveWeightedNurbs,
             Self::CurveInterpolate,
+            Self::CurveCircleInFrame,
+            Self::CurveArcInFrame,
+            Self::CurveEllipseInFrame,
+            Self::CurveRectangleInFrame,
+            Self::CurvePolygonInFrame,
             Self::CurveLength,
             Self::CurveEvaluate,
             Self::CurveEvaluateLength,
@@ -1381,6 +1534,7 @@ impl NodeKind {
             Self::SurfaceNormalCurvature,
             Self::SurfaceUvCondition,
             Self::SurfaceInsertKnot,
+            Self::MeshMinThickness,
             Self::ArcCurve,
             Self::Polyline,
             Self::SmoothCurve,
@@ -1571,11 +1725,14 @@ impl NodeKind {
             Self::ExactDraftAnalysis,
             Self::ExactDiagnose,
             Self::SubdTsplinePatch,
+            Self::SubdPlaneCage,
+            Self::SubdQuadballCage,
             Self::ExactThicken,
             Self::SpurGearProfile,
             Self::MeshBoundaryLoops,
             Self::MeshIslands,
             Self::MeshTopologyStats,
+            Self::MeshTolerance,
             Self::MechSpurGearProfile,
             Self::MechGearAngle,
             Self::MechRackTravel,
@@ -1857,6 +2014,8 @@ impl NodeKind {
             Self::ExactMatchSurface,
             Self::ExactTrimByPlane,
             Self::ExactSeamReport,
+            Self::ExactSeamEdges,
+            Self::ExactSeamMarkers,
             Self::ExactCurvatureMap,
             Self::ExactBrepFaces,
             Self::ExactBrepVertices,
@@ -1884,6 +2043,19 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::QuaternionCoefficients,
+            Self::QuaternionAxisAngle,
+            Self::QuaternionYawPitchRoll,
+            Self::QuaternionUnitize,
+            Self::QuaternionInverse,
+            Self::QuaternionMultiply,
+            Self::QuaternionSlerp,
+            Self::QuaternionDistance,
+            Self::QuaternionRotatePoints,
+            Self::QuaternionToYawPitchRoll,
+            Self::PointToCylindrical,
+            Self::PointToSpherical,
+            Self::PlaneEquationAxis,
             Self::MeshSupportColumns,
             Self::CurveTorsion,
             Self::SurfaceTranspose,
@@ -1893,8 +2065,94 @@ impl NodeKind {
             Self::Weave,
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
+            Self::SetMajority,
             Self::ExactTrimByCurve,
+            Self::OrientThreePoints,
+            Self::ApplyAffineMatrix,
+            Self::SurfaceFrameAt,
+            Self::SurfaceClosestDistance,
+            Self::SurfaceDomainBounds,
+            Self::SurfacePrincipalDirection,
+            Self::SurfaceReverseUv,
+            Self::SurfaceReparameterize,
+            Self::PrintPreflight,
+            Self::PrintRiskFaces,
+            Self::MeshPlaneGrid,
+            Self::MeshBoxGrid,
+            Self::MeshCylinderGrid,
+            Self::MeshFromGrid,
+            Self::MeshConstructQuads,
+            Self::SimGrayScottField,
+            Self::SimLife3d,
+            Self::SimPhysarumPoints,
+            Self::SimCellDivision,
+            Self::SimBallistic,
+            Self::SimMagneticTrajectory,
+            Self::SimFlock,
+            Self::SimSphParticles,
+            Self::SimSphDensity,
+            Self::SimSphPressure,
+            Self::SimPhysarumField,
+            Self::SimMyceliumNetwork,
+            Self::SimSphVelocity,
+            Self::ScientificTapeGradient,
+            Self::ScientificTapeHessian,
+            Self::ScientificTensorAxisSum,
+            Self::ScientificOdeLinear,
+            Self::ScientificHeat1d,
+            Self::ScientificCantilever,
+            Self::ScientificTruss2d,
+            Self::ScientificThermalResistance,
+            Self::ScientificRobotYawFk,
+            Self::ScientificRobotYawIk,
+            Self::ScientificRobotTrajectory,
+            Self::ScientificRobot2rClearance,
+            Self::ScientificImageLuminance,
+            Self::ScientificImageContours,
+            Self::ScientificImageHeightMesh,
+            Self::ScientificAssemblyConnections,
+            Self::ScientificCirclePacking,
+            Self::ScientificMeshFrameRods,
+            Self::ScientificLocalDeform,
+            Self::ScientificAssemblyBlocks,
+            Self::ScientificTapeJacobian,
+            Self::ScientificImageResample,
+            Self::ScientificTruss2dForces,
+            Self::CrystalGrid,
+            Self::PenroseTriangles,
+            Self::TextilePlainWeave,
+            Self::ShiftPaths,
+            Self::ParamVector,
+            Self::ParamSurface,
+            Self::ParamBrep,
+            Self::ParamSolid,
+            Self::ParamGeometry,
+            Self::ParamValueList,
             Self::ExactHealReport,
+            Self::SurfaceDomain,
+            Self::SurfaceDomainV,
+            Self::ScrewHoleDiameter,
+            Self::ConstructPlane,
+            Self::DeconstructPlane,
+            Self::DisplayColorSwatch,
+            Self::DisplayColorRgb,
+            Self::DisplayColorHsv,
+            Self::DisplayColorHsl,
+            Self::DisplayColorGradient,
+            Self::DisplayColorMix,
+            Self::DisplayColorChannel,
+            Self::DisplayNumericTag,
+            Self::DisplayPointIndices,
+            Self::GcodeBridge,
+            Self::MoveByVector,
+            Self::RotateInPlane,
+            Self::ScaleAtPoint,
+            Self::ScaleInFrame,
+            Self::MirrorInPlane,
+            Self::ShearInFrame,
+            Self::BoxMapOriented,
+            Self::CurveSoftMove,
+            Self::SurfaceSoftMove,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2356,11 +2614,11 @@ impl NodeKind {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "拡大縮小",
                     category: "変形",
-                    description: "原点を基準に形状全体の大きさを変更します。",
+                    description: "原点を基準に拡大縮小します。負倍率は反転。倍率の絶対値は 0.01〜100。",
                     keywords: "scale resize size サイズ 倍率",
                     inputs: &[
                         g("geometry", "形状", DataType::Geometry),
-                        n("factor", "倍率", 1.2, 0.01, 100., 0.05),
+                        n("factor", "倍率", 1.2, -100., 100., 0.05),
                     ],
                     output: DataType::Geometry,
                 };
@@ -2370,13 +2628,13 @@ impl NodeKind {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "非一様スケール",
                     category: "変形",
-                    description: "原点を基準に、X・Y・Z をそれぞれ別の倍率で伸縮します。倍率は 0.01〜100。",
+                    description: "原点を基準に X/Y/Z を別々に拡縮します。負倍率は反転。各倍率の絶対値は 0.01〜100。",
                     keywords: "scale non-uniform nonuniform stretch xyz 非一様 軸別 縦横 引き伸ばし 伸縮 倍率",
                     inputs: &[
                         g("geometry", "形状", DataType::Geometry),
-                        n("sx", "X 倍率", 1., 0.01, 100., 0.05),
-                        n("sy", "Y 倍率", 1., 0.01, 100., 0.05),
-                        n("sz", "Z 倍率", 1., 0.01, 100., 0.05),
+                        n("sx", "X 倍率", 1., -100., 100., 0.05),
+                        n("sy", "Y 倍率", 1., -100., 100., 0.05),
+                        n("sz", "Z 倍率", 1., -100., 100., 0.05),
                     ],
                     output: DataType::Geometry,
                 };
@@ -2567,6 +2825,7 @@ impl NodeKind {
             | Self::MeshUnweld
             | Self::MeshUnify
             | Self::MeshSmooth
+            | Self::MeshTolerance
             | Self::MeshSubdivide
             | Self::MeshCatmullClark
             | Self::MeshOnBed
@@ -2585,13 +2844,16 @@ impl NodeKind {
             | Self::MeshExactContactPairs
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
-            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            | Self::MeshTopologyStats
+            | Self::MeshMinThickness => crate::mesh_fabrication::spec(self),
+            Self::PrintPreflight | Self::PrintRiskFaces => crate::print_preflight::spec(self),
             other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             Self::MeshVertexNeighbours
             | Self::MeshVertexFacets
             | Self::MeshEdgeFacets
             | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
+            other if crate::mesh_generation::is_kind(other) => crate::mesh_generation::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
@@ -2604,6 +2866,9 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
+                .or_else(|| crate::gh_display::spec(other))
+                .or_else(|| crate::gh_coordinates::spec(other))
+                .or_else(|| crate::gh_display::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
@@ -2690,12 +2955,16 @@ pub struct Node {
 }
 /// A fixed output. `inputs` are the wires cut at fixing time and restored on unfix; `data`
 /// is the stored tree (JSON, see `baked.rs`). While present the node has no live inputs.
+///
+/// `data` is immutable once fixed and shared by reference count, so the many
+/// whole-project copies kept by Undo/Redo and the edit tracker never deep-copy
+/// a fixed tree (#1381). Serialization is unchanged (plain JSON value).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Baked {
     #[serde(default, deserialize_with = "deserialize_unique_map")]
     pub inputs: BTreeMap<String, NodeId>,
-    pub data: serde_json::Value,
+    pub data: std::sync::Arc<serde_json::Value>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2773,7 +3042,19 @@ impl Graph {
                 baked.inputs.retain(|_, source| *source != id);
             }
         }
+        self.remove_group_members(&BTreeSet::from([id]));
     }
+
+    // Remove only memberships touched by this deletion. An unrelated empty
+    // group in an older document is not part of the operation.
+    fn remove_group_members(&mut self, ids: &BTreeSet<NodeId>) {
+        self.groups.retain_mut(|group| {
+            let before = group.nodes.len();
+            group.nodes.retain(|id| !ids.contains(id));
+            group.nodes.len() == before || !group.nodes.is_empty()
+        });
+    }
+
     /// Remove a canvas selection atomically. Deletion normally only removes
     /// edges, but removing a duplicate named sender can expose a hidden edge.
     pub fn remove_nodes_checked(&mut self, ids: &BTreeSet<NodeId>) -> Result<(), String> {
@@ -2792,6 +3073,7 @@ impl Graph {
                     baked.inputs.retain(|_, source| !ids.contains(source));
                 }
             }
+            self.remove_group_members(ids);
             return Ok(());
         }
 
@@ -2833,6 +3115,7 @@ impl Graph {
         }
         self.nodes = surviving;
         let Err(error) = self.validate_topology() else {
+            self.remove_group_members(ids);
             return Ok(());
         };
 
@@ -3141,11 +3424,89 @@ impl Graph {
             cursor += 1;
         }
         if order.len() != self.nodes.len() {
-            return Err("この接続は循環します。途中のノードへ戻る線はつなげません。".into());
+            return Err(cycle_error(&nodes, &indegree, &first, &edges, &remote));
         }
         Ok((nodes, order))
     }
 }
+
+/// Kahn's residual includes both cyclic nodes and their downstream dependents.
+/// Every residual node has a residual predecessor. Following one predecessor
+/// per node must eventually repeat; only that repeated segment is a cycle.
+/// This is iterative, reuses the validated adjacency (including hidden wires),
+/// and allocates scratch space only on the invalid-graph path.
+fn cycle_error(
+    nodes: &[&Node],
+    indegree: &[i32],
+    first: &[usize],
+    edges: &[(usize, usize)],
+    remote: &BTreeMap<NodeId, NodeId>,
+) -> String {
+    const MESSAGE: &str = "この接続は循環します。途中のノードへ戻る線はつなげません。";
+    const MAX_SHOWN: usize = 8;
+    let Some(mut current) = indegree.iter().position(|&degree| degree != 0) else {
+        return MESSAGE.into();
+    };
+    let mut predecessor = vec![usize::MAX; nodes.len()];
+    for (parent, &degree) in indegree.iter().enumerate() {
+        if degree == 0 {
+            continue;
+        }
+        let mut edge = first[parent];
+        while edge != usize::MAX {
+            let (child, next) = edges[edge];
+            if indegree[child] != 0 && predecessor[child] == usize::MAX {
+                predecessor[child] = parent;
+            }
+            edge = next;
+        }
+    }
+
+    let mut seen = vec![usize::MAX; nodes.len()];
+    let mut path = Vec::new();
+    while seen[current] == usize::MAX {
+        seen[current] = path.len();
+        path.push(current);
+        current = predecessor[current];
+        if current == usize::MAX {
+            return MESSAGE.into();
+        }
+    }
+    let cycle = &mut path[seen[current]..];
+    cycle.reverse(); // Show the direction of evaluation, not the predecessor walk.
+    let start = cycle
+        .iter()
+        .copied()
+        .enumerate()
+        .min_by_key(|&(_, index)| index)
+        .map_or(0, |(position, _)| position);
+    cycle.rotate_left(start);
+
+    // The evaluator copies this message to each node, so never print an
+    // unbounded path or arbitrary user-controlled labels.
+    let mut route = format!("#{}", nodes[cycle[0]].id);
+    let steps = if cycle.len() <= MAX_SHOWN {
+        cycle.len()
+    } else {
+        MAX_SHOWN - 1
+    };
+    for (&from, &to) in cycle.iter().zip(cycle.iter().cycle().skip(1)).take(steps) {
+        let from = nodes[from].id;
+        let to = nodes[to].id;
+        let arrow = if remote.get(&to) == Some(&from) {
+            " →[無線] "
+        } else {
+            " → "
+        };
+        use std::fmt::Write as _;
+        let _ = write!(route, "{arrow}#{to}");
+    }
+    if cycle.len() > MAX_SHOWN {
+        route.push_str(" → …");
+    }
+    format!("{MESSAGE} 循環経路（{}ノード）: {route}", cycle.len())
+}
+
 pub(crate) fn valid_position(p: [f32; 2]) -> bool {
     p.into_iter()
         .all(|v| v.is_finite() && v.abs() <= 1_000_000.)
@@ -3176,6 +3537,26 @@ pub enum Value {
     /// SubD / T-spline control cage.
     Cage(Arc<crate::subd::Cage>),
     Gcode(Arc<crate::gcode_job::GcodeJob>),
+    /// Native plane: origin plus orthonormal X and Y axes (Z is X cross Y).
+    Plane(Plane),
+}
+/// A plane stored as an origin and two axes. Missing fields in older saved data fall back
+/// to the world XY plane, so the type can grow without breaking earlier files.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plane {
+    pub origin: [f64; 3],
+    pub x_axis: [f64; 3],
+    pub y_axis: [f64; 3],
+}
+impl Default for Plane {
+    fn default() -> Self {
+        Self {
+            origin: [0., 0., 0.],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        }
+    }
 }
 impl Value {
     pub fn kind(&self) -> DataType {
@@ -3189,11 +3570,12 @@ impl Value {
             Self::Brep(_) => DataType::Brep,
             Self::Cage(_) => DataType::Cage,
             Self::Gcode(_) => DataType::Gcode,
+            Self::Plane(_) => DataType::Plane,
         }
     }
     pub fn weight(&self) -> usize {
         match self {
-            Self::Number(_) | Self::Point(_) => 1,
+            Self::Number(_) | Self::Point(_) | Self::Plane(_) => 1,
             Self::Curve(c) => c
                 .points
                 .len()
@@ -3485,6 +3867,8 @@ mod checked_delete_tests {
         graph.connect(source, add, "b")?;
         graph.connect(source, baked, "a")?;
         graph.bake_node(baked, &Tree::single(Value::Number(3.)))?;
+        crate::annotations::add_group(&mut graph, &[source, duplicate], "removed")?;
+        crate::annotations::add_group(&mut graph, &[source, baked], "mixed")?;
         graph.nodes.reverse();
         let before = graph.clone();
         let ids = BTreeSet::from([source, duplicate]);
@@ -3511,6 +3895,33 @@ mod checked_delete_tests {
             .and_then(|node| node.baked.as_ref())
             .ok_or("固定値が見つかりません。")?;
         assert!(baked.inputs.is_empty());
+        assert_eq!(graph.groups.len(), 1);
+        assert_eq!(graph.groups[0].name, "mixed");
+        assert_eq!(graph.groups[0].nodes.len(), 1);
+        assert!(graph.node(graph.groups[0].nodes[0]).is_some());
+        graph.validate()
+    }
+
+    #[test]
+    fn direct_and_checked_deletion_remove_only_touched_group_members() -> Result<(), String> {
+        let mut graph = Graph::default();
+        let keep = graph.add(NodeKind::Number, [0., 0.])?;
+        let first = graph.add(NodeKind::Number, [100., 0.])?;
+        let second = graph.add(NodeKind::Number, [200., 0.])?;
+        crate::annotations::add_group(&mut graph, &[keep, first, second], "mixed")?;
+        crate::annotations::add_group(&mut graph, &[first, second], "temporary")?;
+        graph.groups.push(crate::annotations::Group {
+            name: "legacy empty".into(),
+            color: [0; 3],
+            nodes: Vec::new(),
+        });
+        graph.remove(first);
+        assert_eq!(graph.groups[0].nodes, [keep, second]);
+        assert_eq!(graph.groups[1].nodes, [second]);
+        graph.remove_nodes_checked(&BTreeSet::from([second]))?;
+        assert_eq!(graph.groups.len(), 2);
+        assert_eq!(graph.groups[0].nodes, [keep]);
+        assert_eq!(graph.groups[1].name, "legacy empty");
         graph.validate()
     }
 

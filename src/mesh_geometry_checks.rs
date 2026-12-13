@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 mod exact;
 mod orthogonal;
 pub use exact::triangle_contact;
-pub use orthogonal::{OrthogonalOp, orthogonal_boolean};
+pub use orthogonal::{OrthogonalOp, inspection, orthogonal_boolean};
 
 type P = [f64; 3];
 const TOL: f64 = 1e-8; // model units (mm in the printing workflow)
@@ -179,6 +179,8 @@ struct ContactSearch<'a> {
     work: usize,
     candidates: usize,
     hits: usize,
+    /// Approximate place of the first contacting pair (mean of both triangle centroids).
+    first: Option<P>,
 }
 
 impl ContactSearch<'_> {
@@ -231,6 +233,10 @@ impl ContactSearch<'_> {
         };
         if hit {
             self.hits += 1;
+            if self.first.is_none() {
+                let centre = |t: [P; 3]| add(add(t[0], t[1]), t[2]);
+                self.first = Some(mul(add(centre(a), centre(b)), 1. / 6.));
+            }
         }
         Ok(())
     }
@@ -305,9 +311,17 @@ fn triangle_boxes(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<Box3>, String
 /// Returns an error instead of a partial count if a search budget is exhausted.
 /// Contacts at edges/points count, even between otherwise separate bodies.
 pub fn nonadjacent_contacts(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
+    nonadjacent_contact_site(m, stop).map(|(count, _)| count)
+}
+
+/// Like [`nonadjacent_contacts`], also returning the approximate place of the first contact (mm).
+pub fn nonadjacent_contact_site(
+    m: &Mesh,
+    stop: &dyn Fn() -> bool,
+) -> Result<(usize, Option<P>), String> {
     let mut boxes = triangle_boxes(m, stop)?;
     if boxes.is_empty() {
-        return Ok(0);
+        return Ok((0, None));
     }
     let tree = Bvh::build(&mut boxes, 0, stop)?;
     let mut search = ContactSearch {
@@ -321,10 +335,11 @@ pub fn nonadjacent_contacts(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, 
         work: 0,
         candidates: 0,
         hits: 0,
+        first: None,
     };
     search.within(&tree)?;
     cancelled(stop)?;
-    Ok(search.hits)
+    Ok((search.hits, search.first))
 }
 
 /// Count approximate contacting triangle pairs across two independent meshes.
@@ -332,6 +347,15 @@ pub fn nonadjacent_contacts(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, 
 /// Zero contacts does not distinguish containment from separation and is not a
 /// Boolean result. Uses the same SAT tolerance and budgets as self contact.
 pub fn mesh_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
+    mesh_contacts_impl(a, b, false, stop).map(|(count, _)| count)
+}
+
+/// Like [`mesh_contacts`], also returning the approximate place of the first contact (mm).
+pub fn mesh_contact_site(
+    a: &Mesh,
+    b: &Mesh,
+    stop: &dyn Fn() -> bool,
+) -> Result<(usize, Option<P>), String> {
     mesh_contacts_impl(a, b, false, stop)
 }
 
@@ -340,7 +364,7 @@ pub fn mesh_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usiz
 /// Open meshes are allowed. Containment and intersection coordinates are not
 /// evaluated. The smaller exact-predicate budget fails closed on exhaustion.
 pub fn mesh_exact_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
-    mesh_contacts_impl(a, b, true, stop)
+    mesh_contacts_impl(a, b, true, stop).map(|(count, _)| count)
 }
 
 fn mesh_contacts_impl(
@@ -348,7 +372,7 @@ fn mesh_contacts_impl(
     b: &Mesh,
     exact: bool,
     stop: &dyn Fn() -> bool,
-) -> Result<usize, String> {
+) -> Result<(usize, Option<P>), String> {
     let mut a_boxes = triangle_boxes(a, stop)?;
     let mut b_boxes = triangle_boxes(b, stop)?;
     if exact {
@@ -364,7 +388,7 @@ fn mesh_contacts_impl(
         }
     }
     if a_boxes.is_empty() || b_boxes.is_empty() {
-        return Ok(0);
+        return Ok((0, None));
     }
     let a_tree = Bvh::build(&mut a_boxes, 0, stop)?;
     let b_tree = Bvh::build(&mut b_boxes, 0, stop)?;
@@ -379,10 +403,11 @@ fn mesh_contacts_impl(
         work: 0,
         candidates: 0,
         hits: 0,
+        first: None,
     };
     search.between(&a_tree, &b_tree)?;
     cancelled(stop)?;
-    Ok(search.hits)
+    Ok((search.hits, search.first))
 }
 // A bounded first plane-split kernel. A cut must be transverse to all
 // vertices; the cap path accepts zero or one simple section ring per side.
@@ -617,7 +642,7 @@ pub fn split_by_plane(
     Ok((positive, negative))
 }
 
-fn ray_triangle(origin: P, d: P, t: [P; 3]) -> Option<f64> {
+pub(crate) fn ray_triangle(origin: P, d: P, t: [P; 3]) -> Option<f64> {
     let e1 = sub(t[1], t[0]);
     let e2 = sub(t[2], t[0]);
     let h = cross(d, e2);
@@ -689,6 +714,137 @@ pub fn sampled_thickness(
         minimum = minimum.min(nearest);
     }
     Ok((minimum, samples))
+}
+
+/// Largest triangle count accepted by [`wall_distances`].
+pub const MAX_WALL_FACES: usize = 100_000;
+/// Bounded BVH node visits for one [`wall_distances`] call.
+const MAX_WALL_VISITS: usize = 200_000_000;
+
+/// Slab test: does the ray `origin + t * dir` meet the box within `(TOL, limit]`?
+fn ray_box(origin: P, dir: P, lo: P, hi: P, limit: f64) -> bool {
+    let mut near = TOL;
+    let mut far = limit;
+    for (((o, d), l), h) in origin.iter().zip(dir).zip(lo).zip(hi) {
+        if d.abs() < 1e-15 {
+            if *o < l - TOL || *o > h + TOL {
+                return false;
+            }
+        } else {
+            let inv = 1. / d;
+            let (mut t1, mut t2) = ((l - o) * inv, (h - o) * inv);
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            near = near.max(t1);
+            far = far.min(t2);
+            if near > far {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Shared state for the sampled wall rays of one [`wall_distances`] call.
+struct WallRays<'a> {
+    m: &'a Mesh,
+    boxes: &'a [Box3],
+    tree: &'a Bvh,
+    stop: &'a dyn Fn() -> bool,
+    visits: usize,
+}
+
+impl WallRays<'_> {
+    /// Distance to the nearest surface hit along `dir` from `origin`, skipping face `skip`.
+    /// `None` when the nearest hit is an entry (the origin is outside material) or nothing is hit.
+    fn nearest_exit(&mut self, skip: usize, origin: P, dir: P) -> Result<Option<f64>, String> {
+        let mut best = f64::INFINITY;
+        let mut exit = false;
+        let mut stack: Vec<&Bvh> = vec![self.tree];
+        while let Some(node) = stack.pop() {
+            self.visits += 1;
+            if self.visits.is_multiple_of(4096) {
+                cancelled(self.stop)?;
+            }
+            if self.visits > MAX_WALL_VISITS {
+                return Err("肉厚検査の計算上限です。形状を簡略化してください。".into());
+            }
+            if !ray_box(origin, dir, node.bounds.lo, node.bounds.hi, best) {
+                continue;
+            }
+            if let Some(pair) = &node.children {
+                stack.push(&pair[0]);
+                stack.push(&pair[1]);
+                continue;
+            }
+            for b in node.faces(self.boxes) {
+                if b.face == skip || !ray_box(origin, dir, b.lo, b.hi, best) {
+                    continue;
+                }
+                let u = tri(self.m, b.face);
+                if let Some(d) = ray_triangle(origin, dir, u)
+                    && d < best
+                {
+                    best = d;
+                    exit = dot(cross(sub(u[1], u[0]), sub(u[2], u[0])), dir) > 0.;
+                }
+            }
+        }
+        Ok((best.is_finite() && exit).then_some(best))
+    }
+}
+
+/// For each triangle, the shortest inward distance to the opposite wall, taken over the
+/// centroid and the three edge midpoints of that triangle. `None` when no exit is found.
+/// Outward-oriented closed input is expected; the caller checks that. This is a sampled
+/// estimate: a thin region that lies inside a large triangle away from these samples
+/// can be missed.
+pub fn wall_distances(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<Option<f64>>, String> {
+    let n = m.triangles.len();
+    if n > MAX_WALL_FACES {
+        return Err(format!(
+            "三角形数が上限の {MAX_WALL_FACES} を超えるため、肉厚を計算しません。"
+        ));
+    }
+    let mut boxes = triangle_boxes(m, stop)?;
+    if boxes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tree = Bvh::build(&mut boxes, 0, stop)?;
+    let mut rays = WallRays {
+        m,
+        boxes: &boxes,
+        tree: &tree,
+        stop,
+        visits: 0,
+    };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        cancelled(stop)?;
+        let t = tri(m, i);
+        let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        let len = length(normal);
+        if !(len.is_finite() && len > 0.) {
+            out.push(None);
+            continue;
+        }
+        let dir = mul(normal, -1. / len);
+        let samples = [
+            mul(add(add(t[0], t[1]), t[2]), 1. / 3.),
+            mul(add(t[0], t[1]), 0.5),
+            mul(add(t[1], t[2]), 0.5),
+            mul(add(t[2], t[0]), 0.5),
+        ];
+        let mut best: Option<f64> = None;
+        for origin in samples {
+            if let Some(d) = rays.nearest_exit(i, origin, dir)? {
+                best = Some(best.map_or(d, |b| b.min(d)));
+            }
+        }
+        out.push(best);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -969,6 +1125,7 @@ mod tests {
             work: 0,
             candidates: MAX_PAIRS,
             hits: 0,
+            first: None,
         };
         // Exercise the same guard without executing four million SAT tests.
         assert!(search.pair(tree_boxes[0], tree_boxes[1]).is_err());
@@ -1000,6 +1157,7 @@ mod tests {
                 work: 0,
                 candidates: 0,
                 hits: 0,
+                first: None,
             };
             search.within(&tree).unwrap();
             assert_eq!(search.hits, 0);

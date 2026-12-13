@@ -18,6 +18,8 @@ mod parallelizable {
 
 pub use parallelizable::*;
 
+mod chord_hull;
+
 /// SolidCraft: a disposable preview of a face from already sampled boundary loops.
 /// Caps input points and uses a fixed parameter grid, including periodic seams.
 /// This is approximate display, never an accuracy-controlled modelling mesh.
@@ -52,11 +54,23 @@ pub trait TrySubs: ParametricCurve3D {
     fn try_subs(&self, t: f64) -> Option<Point3> { Some(self.subs(t)) }
     /// A point near the curve at `t` that always exists (an intersection curve's leader).
     fn approx_subs(&self, t: f64) -> Point3 { self.subs(t) }
+    /// A proven whole-interval chord for a supported, near-linear control polygon.
+    /// Unknown curve types and unsupported intervals retain the sampled division.
+    #[doc(hidden)]
+    fn chord_hull_polyline(&self, _range: (f64, f64), _tol: f64) -> Option<[Point3; 2]> { None }
 }
 
 impl TrySubs for truck_geometry::prelude::Line<Point3> {}
-impl TrySubs for truck_geometry::prelude::BSplineCurve<Point3> {}
-impl TrySubs for truck_geometry::prelude::NurbsCurve<Vector4> {}
+impl TrySubs for truck_geometry::prelude::BSplineCurve<Point3> {
+    fn chord_hull_polyline(&self, range: (f64, f64), tol: f64) -> Option<[Point3; 2]> {
+        chord_hull::polynomial(self, range, tol)
+    }
+}
+impl TrySubs for truck_geometry::prelude::NurbsCurve<Vector4> {
+    fn chord_hull_polyline(&self, range: (f64, f64), tol: f64) -> Option<[Point3; 2]> {
+        chord_hull::rational(self, range, tol)
+    }
+}
 impl TrySubs for PolylineCurve {}
 
 impl<C, S> TrySubs for truck_geometry::prelude::IntersectionCurve<C, S>
@@ -79,6 +93,13 @@ impl TrySubs for truck_modeling::Curve {
         match self {
             truck_modeling::Curve::IntersectionCurve(curve) => TrySubs::approx_subs(curve, t),
             other => other.subs(t),
+        }
+    }
+    fn chord_hull_polyline(&self, range: (f64, f64), tol: f64) -> Option<[Point3; 2]> {
+        match self {
+            truck_modeling::Curve::BSplineCurve(c) => TrySubs::chord_hull_polyline(c, range, tol),
+            truck_modeling::Curve::NurbsCurve(c) => TrySubs::chord_hull_polyline(c, range, tol),
+            _ => None,
         }
     }
 }

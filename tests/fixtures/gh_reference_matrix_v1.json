@@ -1,0 +1,662 @@
+{
+  "schema_version": 1,
+  "scope": "GH1 representative scalar/list values; one normalized numeric output only; not captured from Grasshopper",
+  "cases": [
+    {
+      "id": "length",
+      "kind": "ListLength",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ]
+      ],
+      "expected": [
+        4
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "reverse",
+      "kind": "ReverseList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ]
+      ],
+      "expected": [
+        19,
+        11,
+        7,
+        2
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "sort",
+      "kind": "SortList",
+      "mode": "list",
+      "inputs": [
+        [
+          11,
+          2,
+          19,
+          7
+        ]
+      ],
+      "expected": [
+        2,
+        7,
+        11,
+        19
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "item",
+      "kind": "ListItem",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          2
+        ],
+        [
+          0
+        ]
+      ],
+      "expected": [
+        11
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "cull_pattern",
+      "kind": "CullPattern",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19,
+          23
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "expected": [
+        2,
+        11,
+        23
+      ],
+      "tolerance": 0,
+      "source": "public_boolean_mask",
+      "alternate": null
+    },
+    {
+      "id": "cull_inverse",
+      "kind": "CullPattern",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19,
+          23
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "expected": [
+        7,
+        19
+      ],
+      "tolerance": 0,
+      "source": "public_boolean_mask",
+      "alternate": null
+    },
+    {
+      "id": "shift_positive_wrap",
+      "kind": "ShiftList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          1
+        ],
+        [
+          1
+        ]
+      ],
+      "expected": [
+        7,
+        11,
+        19,
+        2
+      ],
+      "tolerance": 0,
+      "source": "public_direction_conflict",
+      "alternate": [
+        19,
+        2,
+        7,
+        11
+      ]
+    },
+    {
+      "id": "shift_negative_wrap",
+      "kind": "ShiftList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          -1
+        ],
+        [
+          1
+        ]
+      ],
+      "expected": [
+        19,
+        2,
+        7,
+        11
+      ],
+      "tolerance": 0,
+      "source": "public_direction_conflict",
+      "alternate": [
+        7,
+        11,
+        19,
+        2
+      ]
+    },
+    {
+      "id": "shift_positive_no_wrap",
+      "kind": "ShiftList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          1
+        ],
+        [
+          0
+        ]
+      ],
+      "expected": [
+        7,
+        11,
+        19
+      ],
+      "tolerance": 0,
+      "source": "public_direction_conflict",
+      "alternate": [
+        2,
+        7,
+        11
+      ]
+    },
+    {
+      "id": "shift_negative_no_wrap",
+      "kind": "ShiftList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          -1
+        ],
+        [
+          0
+        ]
+      ],
+      "expected": [
+        2,
+        7,
+        11
+      ],
+      "tolerance": 0,
+      "source": "public_direction_conflict",
+      "alternate": [
+        7,
+        11,
+        19
+      ]
+    },
+    {
+      "id": "shift_positive_large_wrap",
+      "kind": "ShiftList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          5
+        ],
+        [
+          1
+        ]
+      ],
+      "expected": [
+        7,
+        11,
+        19,
+        2
+      ],
+      "tolerance": 0,
+      "source": "public_direction_conflict",
+      "alternate": [
+        19,
+        2,
+        7,
+        11
+      ]
+    },
+    {
+      "id": "shift_negative_large_wrap",
+      "kind": "ShiftList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          -5
+        ],
+        [
+          1
+        ]
+      ],
+      "expected": [
+        19,
+        2,
+        7,
+        11
+      ],
+      "tolerance": 0,
+      "source": "public_direction_conflict",
+      "alternate": [
+        7,
+        11,
+        19,
+        2
+      ]
+    },
+    {
+      "id": "shift_zero",
+      "kind": "ShiftList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          0
+        ],
+        [
+          1
+        ]
+      ],
+      "expected": [
+        2,
+        7,
+        11,
+        19
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "shift_full_turn",
+      "kind": "ShiftList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          4
+        ],
+        [
+          1
+        ]
+      ],
+      "expected": [
+        2,
+        7,
+        11,
+        19
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "shift_large_no_wrap",
+      "kind": "ShiftList",
+      "mode": "list",
+      "inputs": [
+        [
+          2,
+          7,
+          11,
+          19
+        ],
+        [
+          5
+        ],
+        [
+          0
+        ]
+      ],
+      "expected": [],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "bounds",
+      "kind": "Bounds",
+      "mode": "list",
+      "inputs": [
+        [
+          11,
+          -3,
+          19,
+          2
+        ]
+      ],
+      "expected": [
+        -3,
+        19
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "negate",
+      "kind": "Negate",
+      "mode": "item",
+      "inputs": [
+        [
+          4
+        ]
+      ],
+      "expected": [
+        -4
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "floor",
+      "kind": "Floor",
+      "mode": "item",
+      "inputs": [
+        [
+          -2.25
+        ]
+      ],
+      "expected": [
+        -3
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "ceiling",
+      "kind": "Ceiling",
+      "mode": "item",
+      "inputs": [
+        [
+          -2.25
+        ]
+      ],
+      "expected": [
+        -2
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "exponential",
+      "kind": "Exponential",
+      "mode": "item",
+      "inputs": [
+        [
+          1
+        ]
+      ],
+      "expected": [
+        2.718281828459045
+      ],
+      "tolerance": 1e-12,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "degrees",
+      "kind": "Degrees",
+      "mode": "item",
+      "inputs": [
+        [
+          3.141592653589793
+        ]
+      ],
+      "expected": [
+        180
+      ],
+      "tolerance": 1e-12,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "radians",
+      "kind": "Radians",
+      "mode": "item",
+      "inputs": [
+        [
+          180
+        ]
+      ],
+      "expected": [
+        3.141592653589793
+      ],
+      "tolerance": 1e-12,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "sin",
+      "kind": "SinRadians",
+      "mode": "item",
+      "inputs": [
+        [
+          0.5235987755982988
+        ]
+      ],
+      "expected": [
+        0.5
+      ],
+      "tolerance": 1e-12,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "cos",
+      "kind": "CosRadians",
+      "mode": "item",
+      "inputs": [
+        [
+          1.0471975511965976
+        ]
+      ],
+      "expected": [
+        0.5
+      ],
+      "tolerance": 1e-12,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "tan",
+      "kind": "TanRadians",
+      "mode": "item",
+      "inputs": [
+        [
+          0.7853981633974483
+        ]
+      ],
+      "expected": [
+        1
+      ],
+      "tolerance": 1e-12,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "root",
+      "kind": "Root",
+      "mode": "item",
+      "inputs": [
+        [
+          81
+        ],
+        [
+          4
+        ]
+      ],
+      "expected": [
+        3
+      ],
+      "tolerance": 1e-12,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "log",
+      "kind": "Logarithm",
+      "mode": "item",
+      "inputs": [
+        [
+          100
+        ],
+        [
+          10
+        ]
+      ],
+      "expected": [
+        2
+      ],
+      "tolerance": 1e-12,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "factorial",
+      "kind": "Factorial",
+      "mode": "item",
+      "inputs": [
+        [
+          5
+        ]
+      ],
+      "expected": [
+        120
+      ],
+      "tolerance": 0,
+      "source": "analytic",
+      "alternate": null
+    },
+    {
+      "id": "range",
+      "kind": "GhRange",
+      "mode": "item",
+      "inputs": [
+        [
+          2
+        ],
+        [
+          6
+        ],
+        [
+          4
+        ]
+      ],
+      "expected": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "tolerance": 1e-12,
+      "source": "analytic",
+      "alternate": null
+    }
+  ]
+}

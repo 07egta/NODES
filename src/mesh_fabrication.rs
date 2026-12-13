@@ -8,6 +8,7 @@ use crate::model::*;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+mod closest_index;
 mod topology_ops;
 pub use topology_ops::{TopologySummary, boundary_loops, split_islands, topology_summary};
 
@@ -599,6 +600,120 @@ pub fn unify(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Mesh, String> {
     }
     Ok(out)
 }
+/// Scales each axis about the centre of the bounding box, so the part stays where it is.
+/// A scale of 1 on every axis leaves the vertices exactly as they are.
+fn scale_about_centre(m: &Mesh, s: [f64; 3], stop: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    raw_check(m, stop)?;
+    if s.iter().any(|v| !v.is_finite() || *v <= 0.) {
+        return Err("倍率は 0 より大きい数で指定してください。".into());
+    }
+    if s == [1., 1., 1.] {
+        return Ok(m.clone());
+    }
+    let (lo, hi) = bounds(m)?;
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.);
+    let mut out = m.clone();
+    for (i, p) in out.vertices.iter_mut().enumerate() {
+        tick(i, stop)?;
+        for (k, c) in p.iter_mut().enumerate() {
+            *c = centre[k] + (*c - centre[k]) * s[k];
+        }
+    }
+    Ok(out)
+}
+
+/// Solves a 3 x 3 system by Cramer's rule. `None` when the matrix is singular.
+fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |m: [[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det(a);
+    if !(d.is_finite() && d.abs() > 1e-300) {
+        return None;
+    }
+    let mut x = [0.; 3];
+    for (k, xk) in x.iter_mut().enumerate() {
+        let mut mk = a;
+        for (i, row) in mk.iter_mut().enumerate() {
+            row[k] = b[i];
+        }
+        *xk = det(mk) / d;
+    }
+    x.iter().all(|v| v.is_finite()).then_some(x)
+}
+
+/// Offsets the surface by `distance` along the face normals (+ is outward). Each vertex
+/// moves so that every face it touches moves by `distance`, so corners keep their angles
+/// and a hole's wall moves radially. Topology is unchanged. Vertices whose solution is
+/// unusably long (very sharp spikes) fall back to the mean normal.
+pub fn offset_mitred(m: &Mesh, distance: f64, stop: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    raw_check(m, stop)?;
+    if !distance.is_finite() {
+        return Err("オフセット量が無効です。".into());
+    }
+    if distance == 0. {
+        return Ok(m.clone());
+    }
+    let nv = m.vertices.len();
+    let mut normal_sq = vec![[[0.0f64; 3]; 3]; nv];
+    let mut normal_sum = vec![[0.0f64; 3]; nv];
+    for (k, t) in m.triangles.iter().enumerate() {
+        tick(k, stop)?;
+        let corners = t.map(|v| m.vertices.get(v as usize).copied());
+        let [Some(p), Some(q), Some(r)] = corners else {
+            return Err("メッシュの頂点番号が無効です。".into());
+        };
+        let c = cross(sub(q, p), sub(r, p));
+        let len = dot(c, c).sqrt();
+        if !(len.is_finite() && len > 1e-18) {
+            continue;
+        }
+        let n = c.map(|x| x / len);
+        for &v in t {
+            let v = v as usize;
+            for (i, s) in normal_sum[v].iter_mut().enumerate() {
+                *s += n[i];
+            }
+            for (i, row) in normal_sq[v].iter_mut().enumerate() {
+                for (j, cell) in row.iter_mut().enumerate() {
+                    *cell += n[i] * n[j];
+                }
+            }
+        }
+    }
+    let mut vertices = Vec::with_capacity(nv);
+    for (v, p) in m.vertices.iter().enumerate() {
+        tick(v, stop)?;
+        let sum = normal_sum[v];
+        let len = dot(sum, sum).sqrt();
+        if len.partial_cmp(&1e-12) != Some(std::cmp::Ordering::Greater) {
+            vertices.push(*p);
+            continue;
+        }
+        let trace = normal_sq[v][0][0] + normal_sq[v][1][1] + normal_sq[v][2][2];
+        let ridge = 1e-12 * trace.max(1.);
+        let mut a = normal_sq[v];
+        for (i, row) in a.iter_mut().enumerate() {
+            row[i] += ridge;
+        }
+        let rhs = sum.map(|c| c * distance);
+        let limit = 10. * distance.abs();
+        let step = solve3(a, rhs)
+            .filter(|x| dot(*x, *x).sqrt() <= limit)
+            .unwrap_or_else(|| sum.map(|c| c * distance / len));
+        vertices.push(add(*p, step));
+    }
+    let moved = vertices.clone();
+    let out = Mesh {
+        vertices,
+        triangles: m.triangles.clone(),
+    };
+    crate::mesh_tools::check_offset_sweep(m, &moved, stop)?;
+    Ok(out)
+}
+
 pub fn smooth(
     m: &Mesh,
     iterations: usize,
@@ -613,6 +728,10 @@ pub fn smooth(
     if r.non_manifold_edges > 0 || r.non_manifold_vertices > 0 || r.duplicate_faces > 0 {
         return Err("平滑化には多様体メッシュが必要です。".into());
     }
+    if iterations == 0 || amount == 0. {
+        cancelled(stop)?;
+        return Ok(m.clone());
+    }
     let edges = topology(m, stop)?;
     let mut neighbors = vec![Vec::<usize>::new(); m.vertices.len()];
     let mut fixed = vec![false; m.vertices.len()];
@@ -626,10 +745,13 @@ pub fn smooth(
             fixed[b] = true;
         }
     }
+    // Release the temporary edge map and reuse two Jacobi buffers. Fixed and
+    // isolated vertices are initialized identically in both and never written.
+    drop(edges);
     let mut out = m.clone();
+    let mut next = out.vertices.clone();
     for _ in 0..iterations {
         cancelled(stop)?;
-        let mut next = out.vertices.clone();
         for (i, ns) in neighbors.iter().enumerate() {
             tick(i, stop)?;
             if fixed[i] || ns.is_empty() {
@@ -641,7 +763,7 @@ pub fn smooth(
             );
             next[i] = add(mul(out.vertices[i], 1. - amount), mul(mean, amount));
         }
-        out.vertices = next;
+        std::mem::swap(&mut out.vertices, &mut next);
         validate_mesh(&out, stop)?;
     }
     Ok(out)
@@ -821,32 +943,7 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
     if !finite_point(p) {
         return Err("無効な点です。".into());
     }
-    let mut best = None::<P>;
-    for (i, t) in m.triangles.iter().enumerate() {
-        tick(i, stop)?;
-        let [a, b, c] = t.map(|v| m.vertices[v as usize]);
-        let n = cross(sub(b, a), sub(c, a));
-        let q = sub(p, mul(n, dot(sub(p, a), n) / dot(n, n)));
-        let inside = dot(cross(sub(b, a), sub(q, a)), n) >= 0.
-            && dot(cross(sub(c, b), sub(q, b)), n) >= 0.
-            && dot(cross(sub(a, c), sub(q, c)), n) >= 0.;
-        let mut consider = |x: P| {
-            if best.is_none_or(|previous| {
-                crate::robust_geometry::compare_squared_distances(p, x, previous)
-                    == Some(std::cmp::Ordering::Less)
-            }) {
-                best = Some(x);
-            }
-        };
-        if inside {
-            consider(q);
-        } else {
-            for (u, v) in [(a, b), (b, c), (c, a)] {
-                consider(closest_segment(p, u, v));
-            }
-        }
-    }
-    best.ok_or_else(|| "面がありません。".into())
+    closest_index::scan(m, p, stop)
 }
 fn bounds(m: &Mesh) -> Result<(P, P), String> {
     let mut lo = *m.vertices.first().ok_or("頂点がありません。")?;
@@ -916,19 +1013,21 @@ specs! {
     MeshFaces => ("メッシュ面番号","三角形の頂点番号を3個ずつ連続して出力（0始まり、8192数値まで）。","mesh faces indices deconstruct 面",Number,[M]);
     MeshNormals => ("メッシュ面法線","単位面法線をXYZ点として出力（8192面まで）。","mesh face normals 法線",Point,[M]);
     MeshEdges => ("メッシュ辺","インデックスで共有する辺を1本ずつ線分として出力（8192本まで）。","mesh edges topology 辺",Curve,[M]);
-    MeshBoundary => ("メッシュ開境界","1面だけが接続する辺を線分として出力（8192本まで）。","mesh boundary naked edges 開境界",Curve,[M]);
+    MeshBoundary => ("メッシュ裸辺（Naked Edges）","1面だけが接続する辺を線分として出力。線分の向きは接続面の頂点順に従います。非多様体辺そのものは除外しますが、分岐頂点の裸辺は返します。退化面はエラーです（8192本まで）。","mesh naked edges boundary edges open border 開境界 裸辺",Curve,[M]);
     MeshClosest => ("メッシュ最近点","全三角形を走査し、指定点に最も近い表面上の点を返します。","mesh closest point 最近点",Point,[M,g("point","点",DataType::Point)]);
     MeshFlip => ("メッシュ反転","全三角形の頂点順を反転します。","mesh flip normals 反転",Mesh,[M]);
     MeshWeldExact => ("メッシュ同一点結合","完全に同じXYZの頂点だけを結合。面の崩壊はエラー。Booleanではありません。","mesh weld merge exact vertices 溶接",Mesh,[M]);
     MeshUnweld => ("メッシュ全辺分離","各三角形を独立した頂点に分離します。","mesh unweld split faces 分離",Mesh,[M]);
     MeshUnify => ("メッシュ法線統一","隣接面の向きを一貫させます。内外は自動決定しません。","mesh unify normals 法線統一",Mesh,[M]);
     MeshSmooth => ("メッシュ平滑化","境界を固定したLaplacian平滑化。体積維持・自己交差防止は保証しません。","mesh smooth laplacian 平滑化",Mesh,[M,i("iterations","反復",1.,0.,20.),n("amount","強さ",0.25,0.,1.,0.05)]);
+    MeshTolerance => ("公差・収縮補正","軸ごとの倍率（bbox 中心基準）を先に掛け、そのあと全面に mm のオフセットを足します（+で外側）。穴の直径を d 増やすには「穴の直径の補正」に d を入れます（内部では −d/2 のオフセット。外形も同じ量だけ縮みます。穴だけを変える補正は未対応）。角は面の法線を合わせて動かします。実機の収縮量は未検証です。","mesh tolerance shrink compensation scale axis hole offset 公差 収縮 補正 穴 倍率 オフセット",Mesh,[M,n("sx","X 倍率",1.,0.01,100.,0.001),n("sy","Y 倍率",1.,0.01,100.,0.001),n("sz","Z 倍率",1.,0.01,100.,0.001),n("offset","オフセット mm（+外側）",0.,-100.,100.,0.01),n("hole","穴の直径の補正 mm（+で広げる）",0.,-100.,100.,0.01)]);
     MeshSubdivide => ("メッシュ中点細分化","面を4分割し共有辺を保ちます。曲面への平滑化は行いません。","mesh midpoint subdivide 細分化",Mesh,[M,i("levels","段数",1.,0.,5.)]);
     MeshCatmullClark => ("SubD Catmull–Clark近似","三角形制御メッシュから有限回の四角形細分化。境界ルールあり。極限曲面・内部クリースは未実装。","subd catmull clark subdivision 細分化",Mesh,[M,i("levels","段数",1.,0.,5.)]);
     MeshOnBed => ("メッシュ床置き","面から参照される頂点のXY外接箱の中心を原点、最低Zを0に移動。配置同士の衝突は未検査。","mesh bed center placement 造形台",Mesh,[M]);
     MeshDeleteFace => ("メッシュ面削除","0始まりの面番号を1枚削除します。穴が開く可能性があります。","mesh delete face cull 面削除",Mesh,[M,i("index","面番号",0.,0.,499999.)]);
     MeshSelfContact => ("メッシュ自己接触候補","共有頂点のない面同士の接触ペア数。近似判定。隣接面の重なりは未検査。上限超過はエラー。","mesh self intersection contact 自己交差",Number,[M]);
     MeshThicknessSample => ("肉厚サンプル推定","面中心から内向き法線に沿った出口距離の最小サンプル値と実サンプル数。真の最小肉厚ではありません。","mesh thickness thin wall sample 肉厚",Number,[M,i("samples","サンプル数",64.,1.,512.)]);
+    MeshMinThickness => ("最小肉厚の色分け検査","各三角形について、重心と辺の中点から内側へ最短で壁に届く距離を測り、最小肉厚より薄い面を分類します。出力は面の順に 0=十分・1=薄い・2=判定不能の数値。閉じて向きのそろったメッシュが必要。サンプル点による近似で、真の最小肉厚の厳密値ではありません。上限 100,000 面。","mesh minimum thickness wall thin color 最小肉厚 薄い 色分け 肉厚",Number,[M,n("min","最小肉厚 mm",0.8,0.01,100.,0.01)]);
     MeshBedFit => ("ベッド収まり確認","面から参照される頂点の外接箱の大きさ（いまの向きのまま）を機種のベッドと比べ、[はみ出し X, Y, Z (mm。収まる軸は 0), 収まるなら 1・収まらないなら 0] を出力。機種 0=Bambu A1 mini（角）1=同（中心）2=FlashForge Creator 5 3=粘土 4=Marlin 汎用。機種名のある設定はメーカー公表の造形寸法です。Marlin 汎用の寸法は例です。ベッドの XYZ を 0 より大きくすると機種の値の代わりに使います。","mesh bed fit build volume overflow print ベッド はみ出し 範囲 収まり 印刷",Number,[M,i("preset","機種（0〜4）",0.,0.,4.),n("bed_x","ベッドX（0=機種の値）",0.,0.,1000.,1.),n("bed_y","ベッドY（0=機種の値）",0.,0.,1000.,1.),n("bed_z","ベッド高さ（0=機種の値）",0.,0.,1000.,1.)]);
     MeshCompact => ("未使用頂点削除","面が参照しない頂点を削除して面番号を更新します。","mesh compact cull unused vertices 整理",Mesh,[M]);
     MeshNonManifold => ("メッシュ非多様体辺","3枚以上の面が共有する辺を線分で出力（8192本まで）。","mesh non manifold edges 非多様体 辺",Curve,[M]);
@@ -938,7 +1037,7 @@ specs! {
     MeshOrthogonalUnion => ("直交メッシュ和（Boolean）","2つの閉じた軸平行メッシュの和。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean union 直交 和 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
     MeshOrthogonalDifference => ("直交メッシュ差（Boolean）","AからBの内部を取り除きます。軸平行の閉メッシュ限定。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean difference 直交 差 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
     MeshOrthogonalIntersection => ("直交メッシュ積（Boolean）","2つの閉じた軸平行メッシュの重複体積。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean intersection 直交 積 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
-    MeshBoundaryLoops => ("メッシュ境界ループ","向きのそろった多様体メッシュの開境界を、面の向きに沿った閉じたポリラインとして出力。分岐・退化・重複面はエラー。","mesh boundary loops naked edge ring 境界 輪郭",Curve,[M]);
+    MeshBoundaryLoops => ("メッシュ境界ループ・穴の輪郭","向きのそろった多様体メッシュの全境界を、面の向きに沿った閉じたポリラインとして出力。外周と複数の穴の輪郭を含みます。穴埋めや外周/穴の分類は行いません。分岐、非多様体、面方向不一致、退化・重複面はエラー。","mesh boundary loops hole outlines naked edge ring outer perimeter holes 境界 輪郭 穴",Curve,[M]);
     MeshIslands => ("メッシュ島分離","共有辺でつながる面を独立したメッシュに分けます。頂点だけの接触は別の島。未使用頂点を除き、Booleanや修復は行いません。","mesh islands connected components shells 分離 連結成分",Mesh,[M]);
     MeshTopologyStats => ("メッシュ位相統計","頂点数、辺数、面数、孤立頂点数、辺連結の面成分数、境界辺数、全頂点を含むEuler標数、面だけのEuler標数の順に8数値。自己交差や内外は未検査。","mesh topology Euler characteristic components 位相 統計",Number,[M]);
     MeshConstruct => ("メッシュ構築","各枝の点リストと0始まりの三角形番号列（3個ずつ）を使用。","construct mesh from points indices 構築",Mesh,[g("vertices","頂点リスト",DataType::Point),g("faces","面番号リスト",DataType::Number)]);
@@ -954,8 +1053,11 @@ pub fn run_list(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value
     for (k, v) in pts.iter().enumerate() {
         tick(k, stop)?;
         let Value::Point(p) = v else {
-            return Err("点リストが必要です。".into());
+            return Err(format!("頂点 {k} は点である必要があります。"));
         };
+        if !finite_point(*p) {
+            return Err(format!("頂点 {k} の座標が無効です。"));
+        }
         vertices.push(*p);
     }
     let mut triangles = Vec::with_capacity(ids.len() / 3);
@@ -963,11 +1065,16 @@ pub fn run_list(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value
         tick(k, stop)?;
         let mut t = [0; 3];
         for j in 0..3 {
-            let x = vs[j].number()?;
+            let x = vs[j]
+                .number()
+                .map_err(|_| format!("面 {k} の頂点番号 {j} は有限の数値が必要です。"))?;
             if x < 0. || x.fract() != 0. || x >= vertices.len() as f64 {
-                return Err("面番号が無効です。".into());
+                return Err(format!("面 {k} の頂点番号 {j} ({x}) が無効です。"));
             }
             t[j] = x as u32;
+        }
+        if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
+            return Err(format!("面 {k} に同じ頂点番号が複数あります。"));
         }
         triangles.push(t);
     }
@@ -985,6 +1092,10 @@ pub fn run_item(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     use NodeKind::*;
+    if kind == MeshClosest {
+        // Repeated queries of one mesh skip the per-call mesh checks.
+        return closest_index::run(a, stop);
+    }
     let m = mesh_arg(a)?;
     raw_check(m, stop)?;
     match kind {
@@ -1088,6 +1199,12 @@ pub fn run_item(
             ]))
         }
         MeshEdges | MeshBoundary | MeshNonManifold => {
+            // A naked edge is a valid, non-degenerate face half-edge used once.
+            // Keep this local to extraction; other topology consumers retain their
+            // existing raw-index contract and non-manifold edges remain reportable.
+            if kind == MeshBoundary {
+                validate_mesh(m, stop)?;
+            }
             let es = topology(m, stop)?;
             let select = |uses: &Vec<(usize, bool)>| {
                 kind == MeshEdges
@@ -1100,8 +1217,20 @@ pub fn run_item(
             for (i, (&(a, b), us)) in es.iter().enumerate() {
                 tick(i, stop)?;
                 if select(us) {
+                    // The stored flag records whether the face traverses the
+                    // sorted edge from low to high. Preserve that winding for
+                    // naked edges instead of emitting every segment low-to-high.
+                    let (from, to) = if kind == MeshBoundary
+                        && us.first().is_some_and(|(_, forward)| *forward)
+                    {
+                        (a, b)
+                    } else if kind == MeshBoundary {
+                        (b, a)
+                    } else {
+                        (a, b)
+                    };
                     values.push(Value::Curve(Arc::new(Curve {
-                        points: vec![m.vertices[a as usize], m.vertices[b as usize]],
+                        points: vec![m.vertices[from as usize], m.vertices[to as usize]],
                         closed: false,
                         geometry: None,
                     })));
@@ -1173,10 +1302,31 @@ pub fn run_item(
                 crate::mesh_geometry_checks::sampled_thickness(m, num(a, 1)? as usize, stop)?;
             Ok(numbers([w, n as f64]))
         }
+        MeshMinThickness => {
+            let limit = num(a, 1)?;
+            if !(limit.is_finite() && limit > 0.) {
+                return Err("最小肉厚は 0 より大きい値にしてください。".into());
+            }
+            if !audit(m, stop)?.closed_oriented() {
+                return Err(
+                    "閉じて向きのそろったメッシュだけ検査できます。境界や面の向きを確認してください。"
+                        .into(),
+                );
+            }
+            if signed_volume(m, stop)? <= 0. {
+                return Err("正の向き付き体積が必要です。面方向を確認してください。".into());
+            }
+            let walls = crate::mesh_geometry_checks::wall_distances(m, stop)?;
+            Ok(numbers(walls.into_iter().map(|w| match w {
+                Some(d) if d >= limit => 0.,
+                Some(_) => 1.,
+                None => 2.,
+            })))
+        }
         MeshBedFit => {
-            let preset = crate::gcode_job::Preset::from_index(num(a, 1)? as i64)
-                .ok_or("機種は 0〜4 で指定してください。")?;
-            let mut bed = preset.bed();
+            let spec = crate::printer_presets::by_index(num(a, 1)? as i64)
+                .ok_or("機種の番号が表にありません。")?;
+            let mut bed = spec.bed_mm;
             for (axis, slot) in bed.iter_mut().enumerate() {
                 let v = num(a, 2 + axis)?;
                 if v > 0. {
@@ -1216,12 +1366,7 @@ pub fn run_item(
             }
             as_mesh(out, stop)
         }
-        MeshClosest => {
-            let Some(Value::Point(p)) = a.get(1) else {
-                return Err("点を接続してください。".into());
-            };
-            Ok(vec![Value::Point(closest_point(m, *p, stop)?)])
-        }
+        MeshClosest => closest_index::run(a, stop),
         MeshFlip => {
             let mut out = m.clone();
             for (i, t) in out.triangles.iter_mut().enumerate() {
@@ -1229,6 +1374,12 @@ pub fn run_item(
                 t.swap(1, 2);
             }
             as_mesh(out, stop)
+        }
+        MeshTolerance => {
+            let scaled = scale_about_centre(m, [num(a, 1)?, num(a, 2)?, num(a, 3)?], stop)?;
+            // A hole grows by its diameter change, so its wall moves by half of it.
+            let distance = num(a, 4)? - num(a, 5)? / 2.;
+            as_mesh(offset_mitred(&scaled, distance, stop)?, stop)
         }
         MeshWeldExact => as_mesh(weld_exact(m, stop)?, stop),
         MeshUnweld => {
@@ -1244,7 +1395,13 @@ pub fn run_item(
             as_mesh(out, stop)
         }
         MeshUnify => as_mesh(unify(m, stop)?, stop),
-        MeshSmooth => as_mesh(smooth(m, num(a, 1)? as usize, num(a, 2)?, stop)?, stop),
+        MeshSmooth => {
+            let iterations = num(a, 1)?;
+            if !(0.0..=20.0).contains(&iterations) || iterations.fract() != 0. {
+                return Err("平滑化の反復回数は0〜20の整数です。".into());
+            }
+            as_mesh(smooth(m, iterations as usize, num(a, 2)?, stop)?, stop)
+        }
         MeshSubdivide => as_mesh(subdivide(m, num(a, 1)? as usize, stop)?, stop),
         MeshCatmullClark => as_mesh(catmull_clark(m, num(a, 1)? as usize, stop)?, stop),
         MeshOnBed => {
@@ -1513,6 +1670,69 @@ mod tests {
         false
     }
     #[test]
+    fn legacy_mesh_generation_construct_preserves_indices_and_winding() {
+        let points = [
+            [1., 2., 0.],
+            [4., 2., 0.],
+            [4., 5., 0.],
+            [1., 5., 0.],
+            [9., 9., 9.], // Keep the unused vertex; construction must not weld or compact.
+        ];
+        let vertices = points.map(Value::Point);
+        let indices = [2., 0., 1., 3., 0., 2.].map(Value::Number);
+        let out = run_list(&[&vertices, &indices], &no).unwrap();
+        let Value::Mesh(mesh) = &out[0] else {
+            panic!("expected constructed mesh");
+        };
+        assert_eq!(mesh.vertices.as_slice(), &points);
+        assert_eq!(mesh.triangles.as_slice(), &[[2, 0, 1], [3, 0, 2]]);
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|i| mesh.vertices[i as usize]);
+            assert!(cross(sub(b, a), sub(c, a))[2] > 0.);
+        }
+
+        let reverse = [1., 0., 2.].map(Value::Number);
+        let out = run_list(&[&vertices, &reverse], &no).unwrap();
+        let Value::Mesh(mesh) = &out[0] else {
+            panic!("expected constructed mesh");
+        };
+        assert_eq!(mesh.triangles.as_slice(), &[[1, 0, 2]]);
+        let [a, b, c] = mesh.triangles[0].map(|i| mesh.vertices[i as usize]);
+        assert!(cross(sub(b, a), sub(c, a))[2] < 0.);
+    }
+
+    #[test]
+    fn legacy_mesh_generation_construct_invalid_inputs_are_rejected() {
+        let vertices = [[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]].map(Value::Point);
+        let valid = [0., 1., 2.].map(Value::Number);
+        assert!(run_list(&[&vertices, &[]], &no).is_err());
+        assert!(run_list(&[&vertices, &valid[..2]], &no).is_err());
+        assert!(run_list(&[&[], &valid], &no).is_err());
+        for bad in [-1., 0.5, 3., f64::NAN, f64::INFINITY] {
+            let indices = [0., 1., bad].map(Value::Number);
+            assert!(run_list(&[&vertices, &indices], &no).is_err());
+        }
+        let repeated = [0., 1., 1.].map(Value::Number);
+        assert!(
+            run_list(&[&vertices, &repeated], &no)
+                .unwrap_err()
+                .contains("面 0")
+        );
+        let mut invalid = vertices.clone();
+        invalid[1] = Value::Point([f64::NAN, 0., 0.]);
+        assert!(
+            run_list(&[&invalid, &valid], &no)
+                .unwrap_err()
+                .contains("頂点 1")
+        );
+        invalid[1] = Value::Number(5.);
+        assert!(run_list(&[&invalid, &valid], &no).is_err());
+        invalid[1] = Value::Point([0., 1., 0.]);
+        assert!(run_list(&[&invalid, &valid], &no).is_err());
+        assert!(run_list(&[&vertices, &valid], &|| true).is_err());
+    }
+
+    #[test]
     fn closed_and_open() {
         let mut m = tetra();
         assert!(audit(&m, &no).unwrap().closed_oriented());
@@ -1590,5 +1810,142 @@ mod tests {
             triangles: vec![[0, 1, 2]],
         };
         assert_eq!(smooth(&m, 5, 0.5, &no).unwrap(), m);
+    }
+
+    /// Closed ring-shaped solid: outer radius `ro`, hole radius `ri`, height `h`, `n` sides.
+    fn washer(n: usize, ro: f64, ri: f64, h: f64) -> Mesh {
+        let ring = |r: f64, z: f64| {
+            (0..n).map(move |j| {
+                let a = std::f64::consts::TAU * j as f64 / n as f64;
+                [r * a.cos(), r * a.sin(), z]
+            })
+        };
+        let mut vertices: Vec<P> = Vec::new();
+        vertices.extend(ring(ro, 0.));
+        vertices.extend(ring(ro, h));
+        vertices.extend(ring(ri, 0.));
+        vertices.extend(ring(ri, h));
+        let (ob, ot, ib, it) = (0, n as u32, 2 * n as u32, 3 * n as u32);
+        let mut triangles = Vec::new();
+        for j in 0..n as u32 {
+            let k = (j + 1) % n as u32;
+            triangles.extend([
+                [ob + j, ob + k, ot + k],
+                [ob + j, ot + k, ot + j],
+                [ib + j, it + k, ib + k],
+                [ib + j, it + j, it + k],
+                [ot + j, ot + k, it + k],
+                [ot + j, it + k, it + j],
+                [ob + j, ib + k, ob + k],
+                [ob + j, ib + j, ib + k],
+            ]);
+        }
+        Mesh {
+            vertices,
+            triangles,
+        }
+    }
+
+    /// Unit cube with the outward triangles used by the tests.
+    fn unit_cube() -> Mesh {
+        Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+                [1., 0., 1.],
+                [1., 1., 1.],
+                [0., 1., 1.],
+            ],
+            triangles: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    fn tolerance(m: &Mesh, settings: [f64; 5]) -> Result<Mesh, String> {
+        let value = Value::Mesh(std::sync::Arc::new(m.clone()));
+        let numbers: Vec<Value> = settings.iter().map(|v| Value::Number(*v)).collect();
+        let mut args: Vec<&Value> = vec![&value];
+        args.extend(numbers.iter());
+        match run_item(NodeKind::MeshTolerance, &args, &|| false)?.as_slice() {
+            [Value::Mesh(out)] => Ok((**out).clone()),
+            _ => Err("no mesh".into()),
+        }
+    }
+
+    #[test]
+    fn tolerance_grows_a_hole_by_its_diameter_change_and_keeps_it_closed() {
+        let m = washer(64, 20., 5., 2.);
+        // A diameter change of +0.2 mm moves the hole wall by 0.1 mm, so the offset is -0.1.
+        let out = offset_mitred(&m, -0.1, &|| false).unwrap();
+        let hole_radii: Vec<f64> = out.vertices[128..192]
+            .iter()
+            .map(|p| p[0].hypot(p[1]))
+            .collect();
+        let (lo, hi) = (
+            hole_radii.iter().copied().fold(f64::INFINITY, f64::min),
+            hole_radii.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        );
+        assert!((hi - lo).abs() < 1e-9, "the hole stays round");
+        assert!((2. * hi - 10.2).abs() < 0.01, "diameter {}", 2. * hi);
+        assert!(
+            out.vertices[64..128]
+                .iter()
+                .all(|p| (p[2] - 1.9).abs() < 1e-9)
+        );
+        assert_eq!(out.triangles, m.triangles, "topology is unchanged");
+        assert!(audit(&out, &|| false).unwrap().closed_oriented());
+    }
+
+    #[test]
+    fn tolerance_keeps_corner_angles_and_zero_leaves_vertices_alone() {
+        let cube = unit_cube();
+        let grown = offset_mitred(&cube, 0.5, &|| false).unwrap();
+        assert!(
+            near(grown.vertices[0], [-0.5, -0.5, -0.5]),
+            "{:?}",
+            grown.vertices[0]
+        );
+        assert!(
+            near(grown.vertices[6], [1.5, 1.5, 1.5]),
+            "{:?}",
+            grown.vertices[6]
+        );
+        assert_eq!(offset_mitred(&cube, 0., &|| false).unwrap(), cube);
+        assert_eq!(tolerance(&cube, [1., 1., 1., 0., 0.]).unwrap(), cube);
+        assert!(offset_mitred(&cube, f64::NAN, &|| false).is_err());
+    }
+
+    #[test]
+    fn tolerance_scales_one_axis_about_the_centre() {
+        let m = washer(64, 20., 5., 2.);
+        let out = tolerance(&m, [1.01, 1., 1., 0., 0.]).unwrap();
+        let extent = |mesh: &Mesh, axis: usize| {
+            let v: Vec<f64> = mesh.vertices.iter().map(|p| p[axis]).collect();
+            v.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - v.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        assert!((extent(&out, 0) / extent(&m, 0) - 1.01).abs() < 1e-9);
+        assert!((extent(&out, 1) - extent(&m, 1)).abs() < 1e-9);
+        assert!((extent(&out, 2) - extent(&m, 2)).abs() < 1e-9);
+        assert!(tolerance(&m, [0., 1., 1., 0., 0.]).is_err());
+    }
+
+    fn near(p: [f64; 3], q: [f64; 3]) -> bool {
+        (0..3).all(|k| (p[k] - q[k]).abs() < 1e-9)
     }
 }

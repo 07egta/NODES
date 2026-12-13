@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "name": "精密円の内外オフセット（リング輪郭）",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "circle",
+        "name": "基準円 R35",
+        "position": [
+          20,
+          100
+        ],
+        "params": {
+          "radius": 35,
+          "segments": 64
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "exact_offset_curve",
+        "name": "外側 R38",
+        "position": [
+          300,
+          40
+        ],
+        "params": {
+          "distance": 3
+        },
+        "inputs": {
+          "curve": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "exact_offset_curve",
+        "name": "内側 R32",
+        "position": [
+          300,
+          240
+        ],
+        "params": {
+          "distance": -3
+        },
+        "inputs": {
+          "curve": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

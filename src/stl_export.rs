@@ -2,12 +2,13 @@
 //! body splitting, pre-export checks, and file writing (binary/ASCII STL, 3MF, OBJ).
 //! Pure logic with no egui; the dialog lives in the app binary (`stl_export_ui.rs`).
 
+use crate::mesh_geometry_checks::{mesh_contact_site, nonadjacent_contact_site};
 use crate::model::{Mesh, Tree, Value};
 use crate::persistence;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -34,15 +35,19 @@ pub enum OutputFormat {
     ThreeMf,
     Obj,
     Ply,
+    Gltf,
+    Glb,
 }
 
 impl OutputFormat {
-    pub const ALL: [OutputFormat; 5] = [
+    pub const ALL: [OutputFormat; 7] = [
         OutputFormat::StlBinary,
         OutputFormat::StlAscii,
         OutputFormat::ThreeMf,
         OutputFormat::Obj,
         OutputFormat::Ply,
+        OutputFormat::Gltf,
+        OutputFormat::Glb,
     ];
 
     pub fn extension(self) -> &'static str {
@@ -51,6 +56,8 @@ impl OutputFormat {
             Self::ThreeMf => "3mf",
             Self::Obj => "obj",
             Self::Ply => "ply",
+            Self::Gltf => "gltf",
+            Self::Glb => "glb",
         }
     }
 
@@ -61,6 +68,8 @@ impl OutputFormat {
             Self::ThreeMf => "3MF（試験的）",
             Self::Obj => "OBJ（3D ソフト用）",
             Self::Ply => "PLY（バイナリ・色つき可）",
+            Self::Gltf => "glTF 2.0（形状・埋込バッファ）",
+            Self::Glb => "GLB 2.0（形状・バイナリ）",
         }
     }
 }
@@ -69,12 +78,17 @@ impl OutputFormat {
 pub struct ExportOptions {
     pub format: OutputFormat,
     pub scale: f64,
+    /// Extra per-axis factor (X, Y, Z), applied on top of `scale`. Default 1 on every axis.
+    pub axis_scale: [f64; 3],
     pub place_on_bed: bool,
     pub center_xy: bool,
     pub split_bodies: bool,
     pub max_size_mm: f64,
     /// 3MF / PLY only: give each body its own colour (fixed palette).
     pub color_bodies: bool,
+    /// Refuse to prepare the bodies when a body touches itself or two bodies touch or
+    /// overlap. Off by default: the checks then only warn.
+    pub refuse_contacts: bool,
 }
 
 impl Default for ExportOptions {
@@ -82,11 +96,13 @@ impl Default for ExportOptions {
         Self {
             format: OutputFormat::StlBinary,
             scale: 1.0,
+            axis_scale: [1.0; 3],
             place_on_bed: true,
             center_xy: true,
             split_bodies: false,
             max_size_mm: DEFAULT_MAX_SIZE_MM,
             color_bodies: false,
+            refuse_contacts: false,
         }
     }
 }
@@ -95,6 +111,13 @@ impl ExportOptions {
     pub fn validate(&self) -> Result<(), String> {
         if !self.scale.is_finite() || !(1.0e-6..=1.0e6).contains(&self.scale) {
             return Err("倍率は 0.000001 から 1000000 の間で指定してください。".into());
+        }
+        if !self
+            .axis_scale
+            .iter()
+            .all(|f| f.is_finite() && (1.0e-6..=1.0e6).contains(f))
+        {
+            return Err("軸ごとの倍率は 0.000001 から 1000000 の間で指定してください。".into());
         }
         if !self.max_size_mm.is_finite() || self.max_size_mm <= 0.0 {
             return Err("印刷できる大きさは 0 より大きい値で指定してください。".into());
@@ -210,14 +233,21 @@ fn signed_volume(body: &Mesh) -> f64 {
             .map(|(a, b, c)| dot(sub(a, origin), cross(sub(b, origin), sub(c, origin))) / 6.0),
     )
 }
-fn bounds(bodies: &[Mesh]) -> Option<([f64; 3], [f64; 3])> {
+/// Bounds of the printable triangles, not storage vertices left by modelling operations.
+fn printable_bounds(bodies: &[Mesh]) -> Option<([f64; 3], [f64; 3])> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for body in bodies {
-        for p in &body.vertices {
-            for (axis, value) in p.iter().enumerate() {
-                lo[axis] = lo[axis].min(*value);
-                hi[axis] = hi[axis].max(*value);
+        for (a, b, c) in body
+            .triangles
+            .iter()
+            .filter_map(|&tri| tri_points(body, tri))
+        {
+            for p in [a, b, c] {
+                for (axis, value) in p.into_iter().enumerate() {
+                    lo[axis] = lo[axis].min(value);
+                    hi[axis] = hi[axis].max(value);
+                }
             }
         }
     }
@@ -687,13 +717,19 @@ pub fn prepare_bodies(meshes: &[Mesh], options: &ExportOptions) -> Result<Vec<Me
     };
     for body in &mut bodies {
         for p in &mut body.vertices {
-            for v in p.iter_mut() {
-                *v *= options.scale;
+            for (v, axis) in p.iter_mut().zip(options.axis_scale) {
+                *v *= options.scale * axis;
             }
         }
     }
+    if options.refuse_contacts && !bodies.is_empty() {
+        let found = contact_findings(&bodies, &|| false)?;
+        if found.self_contacts > 0 || found.overlaps > 0 || found.pairs_skipped {
+            return Err("部品の中の接触または部品同士の接触・重なりがあるため、書き出しを止めました。「接触・重なりがあれば書き出さない」を外すか、形状を直してください。".into());
+        }
+    }
     if options.place_on_bed
-        && let Some((lo, hi)) = bounds(&bodies)
+        && let Some((lo, hi)) = printable_bounds(&bodies)
     {
         let shift = [
             if options.center_xy {
@@ -747,6 +783,60 @@ fn check(level: Level, title: &'static str, detail: impl Into<String>) -> Check 
         title,
         detail: detail.into(),
     }
+}
+
+fn level_label(level: Level) -> &'static str {
+    match level {
+        Level::Ok => "OK",
+        Level::Warn => "注意",
+        Level::Error => "エラー",
+    }
+}
+
+fn level_key(level: Level) -> &'static str {
+    match level {
+        Level::Ok => "ok",
+        Level::Warn => "warn",
+        Level::Error => "error",
+    }
+}
+
+/// Plain-text pre-print report: size and counts, then one line per check.
+pub fn check_report_text(checks: &[Check], stats: &BodyStats) -> String {
+    let [sx, sy, sz] = stats.size_mm;
+    let mut out = format!(
+        "造形前チェックレポート\n部品数: {}\n頂点数: {}\n三角形数: {}\n大きさ: {sx:.1} x {sy:.1} x {sz:.1} mm\n\n",
+        stats.bodies, stats.vertices, stats.triangles
+    );
+    for item in checks {
+        out.push_str(&format!(
+            "[{}] {}: {}\n",
+            level_label(item.level),
+            item.title,
+            item.detail
+        ));
+    }
+    out
+}
+
+/// Machine-readable pre-print report with the same content as `check_report_text`.
+pub fn check_report_json(checks: &[Check], stats: &BodyStats) -> serde_json::Value {
+    serde_json::json!({
+        "stats": {
+            "bodies": stats.bodies,
+            "vertices": stats.vertices,
+            "triangles": stats.triangles,
+            "size_mm": stats.size_mm,
+        },
+        "checks": checks
+            .iter()
+            .map(|item| serde_json::json!({
+                "level": level_key(item.level),
+                "title": item.title,
+                "detail": item.detail,
+            }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// Plain-language checks for the traffic-light list. Topology comes from `persistence::mesh_stats`.
@@ -858,7 +948,7 @@ pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, Bo
             ),
         )
     });
-    if let Some([lo, hi]) = report.bounds {
+    if let Some((lo, hi)) = printable_bounds(bodies) {
         stats.size_mm = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     }
     let [sx, sy, sz] = stats.size_mm;
@@ -872,6 +962,7 @@ pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, Bo
     } else {
         check(Level::Ok, "小さすぎない", "1 mm 以上の大きさがあります。")
     });
+    checks.extend(contact_checks(bodies, &|| false));
     let oversize = stats.size_mm.iter().any(|s| *s > max_size_mm);
     checks.push(if oversize {
         check(
@@ -891,9 +982,129 @@ pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, Bo
     Ok((checks, stats))
 }
 
+/// Bodies above this count skip the pairwise contact test, which grows with the square of the count.
+pub const MAX_PAIR_BODIES: usize = 48;
+
+/// Contacts found before writing. Approximate: see `mesh_geometry_checks`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContactFindings {
+    /// Triangle pairs of one body without a shared vertex index (points and edges count).
+    pub self_contacts: usize,
+    /// Body index and approximate place (mm) of the first self contact.
+    pub self_at: Option<(usize, [f64; 3])>,
+    /// Triangle pairs of two different bodies (points and edges count).
+    pub overlaps: usize,
+    /// Body indices and approximate place (mm) of the first overlap.
+    pub overlap_at: Option<(usize, usize, [f64; 3])>,
+    /// True when there are too many bodies for the pairwise test, so overlaps are not known.
+    pub pairs_skipped: bool,
+}
+
+/// Self contact inside each body, then contact between each pair of bodies.
+/// Budget exhaustion returns an error; no partial count is reported.
+pub fn contact_findings(
+    bodies: &[Mesh],
+    stop: &dyn Fn() -> bool,
+) -> Result<ContactFindings, String> {
+    let mut found = ContactFindings::default();
+    for (k, body) in bodies.iter().enumerate() {
+        let (count, at) = nonadjacent_contact_site(body, stop)?;
+        found.self_contacts += count;
+        if found.self_at.is_none()
+            && let Some(p) = at
+        {
+            found.self_at = Some((k, p));
+        }
+    }
+    if bodies.len() > MAX_PAIR_BODIES {
+        found.pairs_skipped = true;
+        return Ok(found);
+    }
+    for (i, a) in bodies.iter().enumerate() {
+        for (offset, b) in bodies[i + 1..].iter().enumerate() {
+            let (count, at) = mesh_contact_site(a, b, stop)?;
+            found.overlaps += count;
+            if found.overlap_at.is_none()
+                && let Some(p) = at
+            {
+                found.overlap_at = Some((i, i + 1 + offset, p));
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn place_mm(p: [f64; 3]) -> String {
+    format!("({:.1}, {:.1}, {:.1}) mm 付近", p[0], p[1], p[2])
+}
+
+/// Traffic-light rows for self contact and contact between bodies. A failed or
+/// skipped search is shown as not decided, never as clear.
+pub fn contact_checks(bodies: &[Mesh], stop: &dyn Fn() -> bool) -> Vec<Check> {
+    let found = match contact_findings(bodies, stop) {
+        Ok(found) => found,
+        Err(reason) => {
+            return vec![check(
+                Level::Warn,
+                "部品の接触・重なり",
+                format!(
+                    "未判定です（{reason}）。形状を簡略化するか、部品を分けて確認してください。"
+                ),
+            )];
+        }
+    };
+    let self_row = if found.self_contacts == 0 {
+        check(
+            Level::Ok,
+            "部品の中で面が接触しない",
+            "共有頂点のない面同士の接触は見つかりませんでした。点や辺での接触も数えます。近似判定です。",
+        )
+    } else {
+        let at = found
+            .self_at
+            .map(|(k, p)| format!("部品 {}、{}", k + 1, place_mm(p)))
+            .unwrap_or_default();
+        check(
+            Level::Warn,
+            "部品の中で面が接触しない",
+            format!(
+                "共有頂点のない面同士の接触が {} 組あります（最初は {at}）。点や辺での接触も含みます。近似判定です。",
+                found.self_contacts
+            ),
+        )
+    };
+    let pair_row = if found.pairs_skipped {
+        check(
+            Level::Warn,
+            "部品同士が接触・重ならない",
+            format!("部品が {MAX_PAIR_BODIES} 個を超えるため、部品同士の接触は未判定です。"),
+        )
+    } else if found.overlaps == 0 {
+        check(
+            Level::Ok,
+            "部品同士が接触・重ならない",
+            "部品同士の接触は見つかりませんでした。点や辺での接触も数えます。近似判定です。",
+        )
+    } else {
+        let at = found
+            .overlap_at
+            .map(|(a, b, p)| format!("部品 {} と {}、{}", a + 1, b + 1, place_mm(p)))
+            .unwrap_or_default();
+        check(
+            Level::Warn,
+            "部品同士が接触・重ならない",
+            format!(
+                "部品同士の接触が {} 組あります（最初は {at}）。点や辺での接触も含みます。近似判定です。",
+                found.overlaps
+            ),
+        )
+    };
+    vec![self_row, pair_row]
+}
+
 /// Refuses meshes with degenerate faces for the formats written here. Returns the triangle count.
 fn ensure_writable(bodies: &[Mesh]) -> Result<usize, String> {
-    let report = persistence::mesh_stats(&to_trees(bodies))?;
+    let report = persistence::mesh_stats_bodies(bodies)?;
     if report.degenerate_triangles > 0 {
         return Err(format!(
             "面積が 0 の面が {} 枚あるため書き出せません。「自動修復」を試してください。",
@@ -1020,15 +1231,65 @@ fn export_parent(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+// Match the single-file persistence writer's refusal of read-only, non-regular
+// and symbolic-link targets. Remember the observed state across staging so
+// that a newly created or visibly changed destination is not silently replaced.
+#[derive(Debug, PartialEq, Eq)]
+enum DestinationState {
+    Missing,
+    Existing {
+        len: u64,
+        modified: SystemTime,
+        created: Option<SystemTime>,
+        #[cfg(unix)]
+        device: u64,
+        #[cfg(unix)]
+        inode: u64,
+    },
+}
+
+fn inspect_destination(path: &Path) -> Result<DestinationState, String> {
+    if path.file_name().is_none() {
+        return Err("保存先のファイル名を指定してください。".into());
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err("保存先には通常のファイル名を指定してください。".into());
+            }
+            if metadata.permissions().readonly() {
+                return Err("保存先は読み取り専用です。別名で保存してください。".into());
+            }
+            let modified = metadata
+                .modified()
+                .map_err(|error| format!("保存先の更新日時を確認できませんでした: {error}"))?;
+            #[cfg(unix)]
+            use std::os::unix::fs::MetadataExt;
+            Ok(DestinationState::Existing {
+                len: metadata.len(),
+                modified,
+                created: metadata.created().ok(),
+                #[cfg(unix)]
+                device: metadata.dev(),
+                #[cfg(unix)]
+                inode: metadata.ino(),
+            })
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DestinationState::Missing),
+        Err(error) => Err(format!("保存先を確認できませんでした: {error}")),
+    }
+}
+
 struct PreparedOutput {
     destination: PathBuf,
+    original: DestinationState,
     stage: PathBuf,
     triangles: usize,
     committed: bool,
 }
 
 impl PreparedOutput {
-    fn reserve(destination: PathBuf) -> Result<Self, String> {
+    fn reserve(destination: PathBuf, original: DestinationState) -> Result<Self, String> {
         let parent = export_parent(&destination);
         for _ in 0..32 {
             let sequence = EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -1049,6 +1310,7 @@ impl PreparedOutput {
                     drop(file);
                     return Ok(Self {
                         destination,
+                        original,
                         stage,
                         triangles: 0,
                         committed: false,
@@ -1084,24 +1346,24 @@ fn prepare_split(
         .map(|index| numbered_path(path, index + 1, bodies.len()))
         .collect();
     // Reject predictable destination failures before preparing or replacing any file.
+    let mut originals = Vec::with_capacity(targets.len());
     for target in &targets {
-        if target.file_name().is_none() || target.is_dir() {
-            return Err(WriteFailure::at(
-                target,
-                "保存先にはフォルダーではなくファイル名を指定してください。",
-            ));
-        }
         if !export_parent(target).is_dir() {
             return Err(WriteFailure::at(
                 target,
                 "保存先のフォルダーが見つかりません。",
             ));
         }
+        originals.push(
+            inspect_destination(target).map_err(|message| WriteFailure::at(target, message))?,
+        );
     }
     let mut prepared = Vec::with_capacity(bodies.len());
     let mut triangles = 0usize;
-    for (index, (target, body)) in targets.into_iter().zip(bodies).enumerate() {
-        let mut output = PreparedOutput::reserve(target.clone())
+    for (index, ((target, original), body)) in
+        targets.into_iter().zip(originals).zip(bodies).enumerate()
+    {
+        let mut output = PreparedOutput::reserve(target.clone(), original)
             .map_err(|message| WriteFailure::at(&target, message))?;
         // Reuse the exact writer/validator for each format. It finishes its
         // atomic write to our owned stage, leaving all destinations untouched.
@@ -1124,19 +1386,45 @@ fn prepare_split(
 fn commit_prepared(prepared: Vec<PreparedOutput>) -> Result<WriteSummary, WriteFailure> {
     let mut completed = WriteSummary::default();
     for mut output in prepared {
-        // Same-directory std::fs::rename replaces existing regular files on
-        // Windows and Unix, as in persistence::atomic_write. Never delete the
-        // destination first; locked files must remain intact on failure.
-        if let Err(error) = fs::rename(&output.stage, &output.destination) {
+        // Recheck immediately before publication. This is not a filesystem
+        // compare-and-swap for existing files: a non-cooperating writer can
+        // still change an existing target between the check and rename.
+        let current = inspect_destination(&output.destination);
+        let publication = match current {
+            Ok(state) if state == output.original => match state {
+                DestinationState::Missing => {
+                    // Publish completed bytes without clobbering a file that
+                    // appeared after the check. No unsafe rename fallback on
+                    // filesystems that do not support hard links.
+                    fs::hard_link(&output.stage, &output.destination).map_err(|error| {
+                        format!(
+                            "新しい保存先を安全に確定できませんでした。既存ファイルとの競合、権限、またはファイルシステムを確認してください: {error}"
+                        )
+                    })
+                    // Drop removes only our staging link; the destination
+                    // retains the already flushed bytes.
+                }
+                DestinationState::Existing { .. } => {
+                    // Never unlink the destination before attempting rename.
+                    fs::rename(&output.stage, &output.destination)
+                        .map(|()| output.committed = true)
+                        .map_err(|error| {
+                            format!(
+                                "保存先を更新できませんでした。別のアプリで開いていないか確認してください: {error}"
+                            )
+                        })
+                }
+            },
+            Ok(_) => Err("書き出し準備中に保存先が変更されました。再度確認してください。".into()),
+            Err(message) => Err(message),
+        };
+        if let Err(message) = publication {
             return Err(WriteFailure {
                 completed,
                 failed_path: Some(output.destination.clone()),
-                message: format!(
-                    "保存先を更新できませんでした。別のアプリで開いていないか確認してください: {error}"
-                ),
+                message,
             });
         }
-        output.committed = true;
         #[cfg(unix)]
         if let Ok(directory) = fs::File::open(export_parent(&output.destination)) {
             let _ = directory.sync_all();
@@ -1156,22 +1444,36 @@ fn write_file(
 ) -> Result<usize, String> {
     match format {
         OutputFormat::StlBinary => {
-            persistence::export_stl(path, &to_trees(bodies)).map(|r| r.triangles)
+            persistence::export_stl_bodies(path, bodies).map(|r| r.triangles)
         }
-        OutputFormat::Obj => persistence::export_obj(path, &to_trees(bodies)).map(|r| r.triangles),
+        OutputFormat::Obj => persistence::export_obj_bodies(path, bodies).map(|r| r.triangles),
         OutputFormat::StlAscii => {
             let triangles = ensure_writable(bodies)?;
             write_ascii(path, bodies)?;
             Ok(triangles)
         }
         OutputFormat::ThreeMf => {
-            let triangles = ensure_writable(bodies)?;
-            let bytes = encode_3mf_inner(bodies, color_bodies, ply_palette_start)?;
-            persistence::atomic_write(path, |file| file.write_all(&bytes))?;
+            // Validate everything first, then stream the package straight into
+            // the staged file: no whole-model string or archive copy in memory.
+            let triangles = validate_3mf(bodies)?;
+            persistence::atomic_write(path, |file| {
+                write_3mf_package(file, bodies, color_bodies, ply_palette_start)
+            })?;
             Ok(triangles)
         }
         OutputFormat::Ply => {
             let (bytes, triangles) = encode_ply_at(bodies, color_bodies, ply_palette_start)?;
+            persistence::atomic_write(path, |file| file.write_all(&bytes))?;
+            Ok(triangles)
+        }
+        OutputFormat::Gltf | OutputFormat::Glb => {
+            let triangles = ensure_writable(bodies)?;
+            let document = crate::gltf_io::Document::from_meshes(bodies, &|| false)?;
+            let bytes = if format == OutputFormat::Glb {
+                document.encode_glb()?
+            } else {
+                document.encode_gltf()?
+            };
             persistence::atomic_write(path, |file| file.write_all(&bytes))?;
             Ok(triangles)
         }
@@ -1236,29 +1538,23 @@ fn encode_3mf_inner(
     colored: bool,
     palette_start: usize,
 ) -> Result<Vec<u8>, String> {
-    ensure_writable(bodies)?;
+    validate_3mf(bodies)?;
+    let mut out = Cursor::new(Vec::new());
+    write_3mf_package(&mut out, bodies, colored, palette_start).map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
+/// Every check runs before the first byte is written, so a refused model never
+/// reaches the destination. Returns the triangle count.
+fn validate_3mf(bodies: &[Mesh]) -> Result<usize, String> {
     if bodies.is_empty() {
         return Err("3MFに書き出せるモデルがありません。".into());
     }
-    let mut model = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"ja-JP\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n <resources>\n",
-    );
-    // Resource ids: objects use 1..=n, the colour table uses n+1.
-    let material_id = bodies.len() + 1;
-    if colored {
-        model.push_str(&format!("  <basematerials id=\"{material_id}\">\n"));
-        let colors = BODY_PALETTE
-            .iter()
-            .cycle()
-            .skip(palette_start % BODY_PALETTE.len());
-        for (index, [r, g, b]) in colors.take(bodies.len()).enumerate() {
-            model.push_str(&format!(
-                "   <base name=\"NODES_{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>\n",
-                index + 1
-            ));
-        }
-        model.push_str("  </basematerials>\n");
-    }
+    let triangles = ensure_writable(bodies)?;
+    // 3MF text keeps binary64 digits, but slicers (lib3mf, PrusaSlicer,
+    // Bambu Studio) store vertices as float32: refuse faces that collapse
+    // there, exactly as the binary STL writer does.
+    persistence::ensure_float32_precision(bodies)?;
     for (index, body) in bodies.iter().enumerate() {
         let id = index + 1;
         // The model object requires indexed, consistently oriented manifold
@@ -1271,42 +1567,92 @@ fn encode_3mf_inner(
                 "3MF オブジェクト {id} の体積が正ではありません。内側の殻を別オブジェクトにせず、面方向を確認してください。"
             ));
         }
+    }
+    Ok(triangles)
+}
+
+/// Writes the stored ZIP package. The model entry is streamed and its CRC and
+/// size are patched into the local header afterwards.
+fn write_3mf_package<W: Write + Seek>(
+    out: &mut W,
+    bodies: &[Mesh],
+    colored: bool,
+    palette_start: usize,
+) -> std::io::Result<()> {
+    let mut zip = ZipStream::start(out)?;
+    zip.entry("[Content_Types].xml", |w| {
+        w.write_all(CONTENT_TYPES.as_bytes())
+    })?;
+    zip.entry("_rels/.rels", |w| w.write_all(RELS.as_bytes()))?;
+    zip.entry("3D/3dmodel.model", |w| {
+        write_3mf_model(w, bodies, colored, palette_start)
+    })?;
+    zip.finish()
+}
+
+fn write_3mf_model(
+    model: &mut dyn Write,
+    bodies: &[Mesh],
+    colored: bool,
+    palette_start: usize,
+) -> std::io::Result<()> {
+    model.write_all(
+        b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"ja-JP\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n <resources>\n",
+    )?;
+    // Resource ids: objects use 1..=n, the colour table uses n+1.
+    let material_id = bodies.len() + 1;
+    if colored {
+        writeln!(model, "  <basematerials id=\"{material_id}\">")?;
+        let colors = BODY_PALETTE
+            .iter()
+            .cycle()
+            .skip(palette_start % BODY_PALETTE.len());
+        for (index, [r, g, b]) in colors.take(bodies.len()).enumerate() {
+            writeln!(
+                model,
+                "   <base name=\"NODES_{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>",
+                index + 1
+            )?;
+        }
+        model.write_all(b"  </basematerials>\n")?;
+    }
+    for (index, body) in bodies.iter().enumerate() {
+        let id = index + 1;
         if colored {
-            model.push_str(&format!(
-                "  <object id=\"{id}\" name=\"NODES_{id}\" type=\"model\" pid=\"{material_id}\" pindex=\"{index}\">\n   <mesh>\n    <vertices>\n"
-            ));
+            writeln!(
+                model,
+                "  <object id=\"{id}\" name=\"NODES_{id}\" type=\"model\" pid=\"{material_id}\" pindex=\"{index}\">\n   <mesh>\n    <vertices>"
+            )?;
         } else {
-            model.push_str(&format!(
-                "  <object id=\"{id}\" type=\"model\">\n   <mesh>\n    <vertices>\n"
-            ));
+            writeln!(
+                model,
+                "  <object id=\"{id}\" type=\"model\">\n   <mesh>\n    <vertices>"
+            )?;
         }
         // Rust's shortest round-trip representation avoids 6-decimal rounding
         // that could collapse close vertices. Coordinates are checked beforehand.
         for p in &body.vertices {
-            model.push_str(&format!(
-                "     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>\n",
+            writeln!(
+                model,
+                "     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>",
                 p[0], p[1], p[2]
-            ));
+            )?;
         }
-        model.push_str("    </vertices>\n    <triangles>\n");
+        model.write_all(b"    </vertices>\n    <triangles>\n")?;
         for t in &body.triangles {
-            model.push_str(&format!(
-                "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>\n",
+            writeln!(
+                model,
+                "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>",
                 t[0], t[1], t[2]
-            ));
+            )?;
         }
-        model.push_str("    </triangles>\n   </mesh>\n  </object>\n");
+        model.write_all(b"    </triangles>\n   </mesh>\n  </object>\n")?;
     }
-    model.push_str(" </resources>\n <build>\n");
+    model.write_all(b" </resources>\n <build>\n")?;
     for id in 1..=bodies.len() {
-        model.push_str(&format!("  <item objectid=\"{id}\"/>\n"));
+        writeln!(model, "  <item objectid=\"{id}\"/>")?;
     }
-    model.push_str(" </build>\n</model>\n");
-    zip_stored(&[
-        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
-        ("_rels/.rels", RELS.as_bytes()),
-        ("3D/3dmodel.model", model.as_bytes()),
-    ])
+    model.write_all(b" </build>\n</model>\n")
 }
 
 /// Binary little-endian PLY, millimetres, `double` coordinates. With `color_bodies`
@@ -1365,85 +1711,196 @@ fn encode_ply_at(
     Ok((out, face_total))
 }
 
-pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+            bit += 1;
         }
+        table[i] = crc;
+        i += 1;
     }
-    !crc
+    table
+};
+
+fn crc32_update(mut crc: u32, data: &[u8]) -> u32 {
+    for &byte in data {
+        crc = CRC_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc
 }
 
-fn put16(out: &mut Vec<u8>, value: u16) {
-    out.extend_from_slice(&value.to_le_bytes());
+pub fn crc32(data: &[u8]) -> u32 {
+    !crc32_update(0xFFFF_FFFF, data)
 }
-fn put32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_le_bytes());
+
+fn too_big() -> std::io::Error {
+    std::io::Error::other("ファイルが大きすぎます。")
+}
+
+/// Passes bytes through while tracking their CRC-32 and length.
+struct CrcCounter<'a> {
+    inner: &'a mut dyn Write,
+    crc: u32,
+    len: u64,
+}
+
+impl Write for CrcCounter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.crc = crc32_update(self.crc, &buf[..written]);
+        self.len += written as u64;
+        Ok(written)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// A ZIP archive of stored (uncompressed) entries written in one pass: each
+/// local header is written with a zero CRC and size, the data is streamed, then
+/// the header is patched. Plain (non-streaming) headers keep every reader happy.
+struct ZipStream<'a, W: Write + Seek> {
+    out: &'a mut W,
+    base: u64,
+    central: Vec<u8>,
+    count: u16,
+}
+
+impl<'a, W: Write + Seek> ZipStream<'a, W> {
+    const DOS_TIME: u16 = 0;
+    const DOS_DATE: u16 = 0x0021; // 1980-01-01
+
+    fn start(out: &'a mut W) -> std::io::Result<Self> {
+        let base = out.stream_position()?;
+        Ok(Self {
+            out,
+            base,
+            central: Vec::new(),
+            count: 0,
+        })
+    }
+
+    fn position(&mut self) -> std::io::Result<u32> {
+        let at = self.out.stream_position()? - self.base;
+        u32::try_from(at).map_err(|_| too_big())
+    }
+
+    fn entry(
+        &mut self,
+        name: &str,
+        data: impl FnOnce(&mut dyn Write) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let offset = self.position()?;
+        let name_len = u16::try_from(name.len()).map_err(|_| too_big())?;
+        self.count = self.count.checked_add(1).ok_or_else(too_big)?;
+        let mut header = Vec::with_capacity(30 + name.len());
+        for (value, wide) in [
+            (0x0403_4b50, true),
+            (20, false),
+            (0, false),
+            (0, false),
+            (u32::from(Self::DOS_TIME), false),
+            (u32::from(Self::DOS_DATE), false),
+            (0, true), // CRC-32, patched below
+            (0, true), // compressed size, patched below
+            (0, true), // size, patched below
+            (u32::from(name_len), false),
+            (0, false),
+        ] {
+            push_le(&mut header, value, wide);
+        }
+        header.extend_from_slice(name.as_bytes());
+        self.out.write_all(&header)?;
+        let mut counter = CrcCounter {
+            inner: &mut *self.out,
+            crc: 0xFFFF_FFFF,
+            len: 0,
+        };
+        data(&mut counter)?;
+        let (crc, len) = (!counter.crc, counter.len);
+        let size = u32::try_from(len).map_err(|_| too_big())?;
+        let end = self.out.stream_position()?;
+        let mut patch = [0u8; 12];
+        patch[..4].copy_from_slice(&crc.to_le_bytes());
+        patch[4..8].copy_from_slice(&size.to_le_bytes());
+        patch[8..].copy_from_slice(&size.to_le_bytes());
+        self.out
+            .seek(SeekFrom::Start(self.base + u64::from(offset) + 14))?;
+        self.out.write_all(&patch)?;
+        self.out.seek(SeekFrom::Start(end))?;
+        for (value, wide) in [
+            (0x0201_4b50, true),
+            (20, false),
+            (20, false),
+            (0, false),
+            (0, false),
+            (u32::from(Self::DOS_TIME), false),
+            (u32::from(Self::DOS_DATE), false),
+            (crc, true),
+            (size, true),
+            (size, true),
+            (u32::from(name_len), false),
+            (0, false),
+            (0, false),
+            (0, false),
+            (0, false),
+            (0, true),
+            (offset, true),
+        ] {
+            push_le(&mut self.central, value, wide);
+        }
+        self.central.extend_from_slice(name.as_bytes());
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<()> {
+        let cd_offset = self.position()?;
+        let cd_size = u32::try_from(self.central.len()).map_err(|_| too_big())?;
+        self.out.write_all(&self.central)?;
+        let mut end = Vec::with_capacity(22);
+        for (value, wide) in [
+            (0x0605_4b50, true),
+            (0, false),
+            (0, false),
+            (u32::from(self.count), false),
+            (u32::from(self.count), false),
+            (cd_size, true),
+            (cd_offset, true),
+            (0, false),
+        ] {
+            push_le(&mut end, value, wide);
+        }
+        self.out.write_all(&end)
+    }
+}
+
+fn push_le(out: &mut Vec<u8>, value: u32, wide: bool) {
+    if wide {
+        out.extend_from_slice(&value.to_le_bytes());
+    } else {
+        out.extend_from_slice(&(value as u16).to_le_bytes());
+    }
 }
 
 /// A ZIP archive with stored (uncompressed) entries, written by hand.
 pub fn zip_stored(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
-    const DOS_TIME: u16 = 0;
-    const DOS_DATE: u16 = 0x0021; // 1980-01-01
-    let too_big = || "ファイルが大きすぎます。".to_string();
-    let mut out: Vec<u8> = Vec::new();
-    let mut central: Vec<u8> = Vec::new();
-    let count = u16::try_from(entries.len()).map_err(|_| too_big())?;
+    let mut out = Cursor::new(Vec::new());
+    let mut zip = ZipStream::start(&mut out).map_err(|e| e.to_string())?;
     for &(name, data) in entries {
-        let size = u32::try_from(data.len()).map_err(|_| too_big())?;
-        let offset = u32::try_from(out.len()).map_err(|_| too_big())?;
-        let name_len = u16::try_from(name.len()).map_err(|_| too_big())?;
-        let crc = crc32(data);
-        // Local file header.
-        put32(&mut out, 0x0403_4b50);
-        put16(&mut out, 20);
-        put16(&mut out, 0);
-        put16(&mut out, 0);
-        put16(&mut out, DOS_TIME);
-        put16(&mut out, DOS_DATE);
-        put32(&mut out, crc);
-        put32(&mut out, size);
-        put32(&mut out, size);
-        put16(&mut out, name_len);
-        put16(&mut out, 0);
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
-        // Central directory entry.
-        put32(&mut central, 0x0201_4b50);
-        put16(&mut central, 20);
-        put16(&mut central, 20);
-        put16(&mut central, 0);
-        put16(&mut central, 0);
-        put16(&mut central, DOS_TIME);
-        put16(&mut central, DOS_DATE);
-        put32(&mut central, crc);
-        put32(&mut central, size);
-        put32(&mut central, size);
-        put16(&mut central, name_len);
-        put16(&mut central, 0);
-        put16(&mut central, 0);
-        put16(&mut central, 0);
-        put16(&mut central, 0);
-        put32(&mut central, 0);
-        put32(&mut central, offset);
-        central.extend_from_slice(name.as_bytes());
+        zip.entry(name, |w| w.write_all(data))
+            .map_err(|e| e.to_string())?;
     }
-    let cd_offset = u32::try_from(out.len()).map_err(|_| too_big())?;
-    let cd_size = u32::try_from(central.len()).map_err(|_| too_big())?;
-    out.extend_from_slice(&central);
-    // End of central directory record.
-    put32(&mut out, 0x0605_4b50);
-    put16(&mut out, 0);
-    put16(&mut out, 0);
-    put16(&mut out, count);
-    put16(&mut out, count);
-    put32(&mut out, cd_size);
-    put32(&mut out, cd_offset);
-    put16(&mut out, 0);
-    Ok(out)
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
 }
 
 /// Name for one of several split files: `base_01.stl`. Unchanged when there is only one file.
@@ -1622,4 +2079,232 @@ mod batch_commit_tests {
         assert_eq!(fs::read(&targets[2]).unwrap(), b"EXISTING");
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 3);
     }
+
+    // Every fault is deterministic: no timing sleeps or administrator rights.
+    struct FaultFixture {
+        root: PathBuf,
+        base: PathBuf,
+        source: PathBuf,
+        targets: Vec<PathBuf>,
+        bodies: Vec<Mesh>,
+    }
+
+    impl FaultFixture {
+        fn new() -> Self {
+            let root = loop {
+                let sequence = EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "nodes-export-fault-{}-{sequence}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => break path,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("fixture directory: {error}"),
+                }
+            };
+            let base = root.join("parts.stl");
+            let source = root.join("original.morph");
+            fs::write(&source, b"SOURCE PROJECT SENTINEL").unwrap();
+            let targets = (1..=3)
+                .map(|index| numbered_path(&base, index, 3))
+                .collect();
+            let mesh = Mesh {
+                vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            };
+            Self {
+                root,
+                base,
+                source,
+                targets,
+                bodies: vec![mesh; 3],
+            }
+        }
+
+        fn prepare(&self) -> Result<Vec<PreparedOutput>, WriteFailure> {
+            prepare_split(OutputFormat::StlBinary, &self.base, &self.bodies, false)
+        }
+
+        fn assert_source_and_no_stages(&self) {
+            assert_eq!(fs::read(&self.source).unwrap(), b"SOURCE PROJECT SENTINEL");
+            for entry in fs::read_dir(&self.root).unwrap() {
+                let path = entry.unwrap().path();
+                assert!(
+                    path == self.source || self.targets.contains(&path) || path == self.base,
+                    "unexpected staging file: {}",
+                    path.display()
+                );
+            }
+            for body in &self.bodies {
+                assert_eq!(
+                    body.vertices,
+                    vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+                );
+                assert_eq!(
+                    body.triangles,
+                    vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+                );
+            }
+        }
+    }
+
+    impl Drop for FaultFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn split_read_only_target_refuses_entire_preparation() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let target = &fixture.targets[1];
+        let original = fs::metadata(target).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(target, read_only).unwrap();
+        let result = fixture.prepare();
+        fs::set_permissions(target, original).unwrap();
+        let Err(error) = result else {
+            panic!("read-only destination accepted");
+        };
+        assert!(error.completed.files.is_empty());
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        for target in &fixture.targets {
+            assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        }
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_new_destination_is_not_overwritten() {
+        let fixture = FaultFixture::new();
+        let prepared = fixture.prepare().unwrap();
+        fs::write(&fixture.targets[1], b"CONCURRENT OUTPUT").unwrap();
+        let error = commit_prepared(prepared).unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.completed.triangles, 4);
+        assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
+        assert_eq!(fs::read(&fixture.targets[0]).unwrap().len(), 84 + 4 * 50);
+        assert_eq!(fs::read(&fixture.targets[1]).unwrap(), b"CONCURRENT OUTPUT");
+        assert!(!fixture.targets[2].exists());
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_changed_existing_destination_is_not_overwritten() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"OLD").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        fs::write(&fixture.targets[1], b"CHANGED CONTENT").unwrap();
+        let error = commit_prepared(prepared).unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
+        assert_eq!(fs::read(&fixture.targets[1]).unwrap(), b"CHANGED CONTENT");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"OLD");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_read_only_target_preserves_remaining_files() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        let target = &fixture.targets[1];
+        let original = fs::metadata(target).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(target, read_only).unwrap();
+        let result = commit_prepared(prepared);
+        fs::set_permissions(target, original).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"EXISTING");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn split_locked_windows_destination_preserves_remaining_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        let target = &fixture.targets[1];
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(target)
+            .unwrap();
+        let result = commit_prepared(prepared);
+        drop(lock);
+        let error = result.unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"EXISTING");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_missing_parent_does_not_create_files_or_touch_source() {
+        let fixture = FaultFixture::new();
+        let missing = fixture.root.join("missing").join("parts.stl");
+        let error = write_bodies_detailed(OutputFormat::StlBinary, &missing, &fixture.bodies, true)
+            .unwrap_err();
+        assert!(error.completed.files.is_empty());
+        assert!(!missing.parent().unwrap().exists());
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_abandoning_prepared_batch_preserves_all_destinations() {
+        let fixture = FaultFixture::new();
+        fs::write(&fixture.targets[0], b"KEEP FIRST").unwrap();
+        fs::write(&fixture.targets[2], b"KEEP THIRD").unwrap();
+        // Models abandoning a prepared operation before its commit boundary,
+        // not a new interactive cancellation mechanism.
+        drop(fixture.prepare().unwrap());
+        assert_eq!(fs::read(&fixture.targets[0]).unwrap(), b"KEEP FIRST");
+        assert!(!fixture.targets[1].exists());
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"KEEP THIRD");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn split_rejects_symlink_without_touching_its_referent() {
+        let fixture = FaultFixture::new();
+        std::os::unix::fs::symlink(&fixture.source, &fixture.targets[1]).unwrap();
+        let Err(error) = fixture.prepare() else {
+            panic!("symbolic-link destination accepted");
+        };
+        assert!(error.completed.files.is_empty());
+        assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
+        assert!(
+            fs::symlink_metadata(&fixture.targets[1])
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!fixture.targets[0].exists());
+        assert!(!fixture.targets[2].exists());
+        fixture.assert_source_and_no_stages();
+    }
 }
+
+#[cfg(test)]
+#[path = "stl_export/roundtrip_tests.rs"]
+mod roundtrip_tests;

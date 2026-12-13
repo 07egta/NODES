@@ -1,0 +1,443 @@
+//! Small modal frontend for the shared CAD command runner. The normal document
+//! edit tracker records the single confirmed graph change; previews run off-thread.
+use crate::viewport::{PreviewItem, Viewport};
+use eframe::egui;
+use nodes::cad_command::{Arg, ArgType, CommandKind, CommandRunner, Prepared, PreviewRequest};
+use nodes::engine::Evaluation;
+use nodes::model::{Graph, NodeId};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, TryRecvError},
+};
+use std::time::Duration;
+
+struct Job {
+    ticket: u64,
+    cancelled: Arc<AtomicBool>,
+    receiver: Receiver<Result<Prepared, String>>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CommandUi {
+    open: bool,
+    runner: CommandRunner,
+    entry: String,
+    focus_entry: bool,
+    message: Option<String>,
+    job: Option<Job>,
+    preview: Option<Arc<Vec<PreviewItem>>>,
+    viewport: Viewport,
+}
+
+enum Action {
+    None,
+    Start(CommandKind),
+    Repeat,
+    Submit(Arg),
+    Invalid(String),
+    Back,
+    Preview,
+    Confirm,
+    Cancel,
+}
+
+impl CommandUi {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(super) fn needs_current_evaluation(&self) -> bool {
+        self.runner.kind() == Some(CommandKind::MoveBrep)
+            && self.runner.next_step().is_none()
+            && !self.runner.pending()
+            && self.preview.is_none()
+    }
+
+    pub(super) fn open(&mut self) {
+        self.open = true;
+        self.message = None;
+    }
+
+    fn stop_job(&self) {
+        if let Some(job) = &self.job {
+            job.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.stop_job();
+        self.runner.cancel();
+        self.open = false;
+        self.entry.clear();
+        self.focus_entry = false;
+        self.message = None;
+        self.clear_preview();
+    }
+
+    fn clear_preview(&mut self) {
+        if self.preview.take().is_some() {
+            // Viewport caches also own the geometry; do not retain it after cancel.
+            self.viewport = Viewport::default();
+        }
+    }
+
+    fn spawn(&mut self, request: PreviewRequest) -> Result<(), String> {
+        let ticket = request.ticket();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancelled);
+        let (sender, receiver) = mpsc::channel();
+        let launched = std::thread::Builder::new()
+            .name("nodes-cad-preview".into())
+            .spawn(move || {
+                let result = request.run(&|| flag.load(Ordering::Relaxed));
+                let _ = sender.send(result);
+            });
+        if let Err(error) = launched {
+            self.runner.reject_preview(ticket);
+            return Err(format!("プレビューを開始できませんでした: {error}"));
+        }
+        self.job = Some(Job {
+            ticket,
+            cancelled,
+            receiver,
+        });
+        Ok(())
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.job else {
+            return;
+        };
+        let ticket = job.ticket;
+        let reply = match job.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(30));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err("プレビュー処理が終了しました。".into()),
+        };
+        self.job = None;
+        match reply {
+            Ok(prepared) => {
+                if self.runner.accept_preview(prepared)
+                    && let Some(tree) = self.runner.preview()
+                {
+                    self.preview = Some(Arc::new(vec![PreviewItem {
+                        node_id: 0,
+                        tree: tree.clone(),
+                        selected: true,
+                    }]));
+                    self.viewport = Viewport::default();
+                    self.message = None;
+                }
+            }
+            Err(error) => {
+                if self.runner.reject_preview(ticket) {
+                    self.message = Some(error);
+                }
+            }
+        }
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        graph: &mut Graph,
+        revision: u64,
+        evaluation: Option<&Evaluation>,
+        selected: Option<NodeId>,
+        at: [f32; 2],
+    ) -> Option<Result<NodeId, String>> {
+        if !self.open {
+            return None;
+        }
+        // Revision checks are constant-time here. Preview and confirmation
+        // also compare the full graph snapshot, including non-evaluation edits.
+        if !self.runner.is_revision_current(revision) {
+            self.cancel();
+            return Some(Err(
+                "作品が変更されました。コマンドを開始し直してください。".into(),
+            ));
+        }
+        let idle = self.runner.kind().is_none();
+        // Capture Escape before the focused TextEdit can consume it.
+        let escape_requested = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if *modifiers == egui::Modifiers::NONE)
+            })
+        });
+        let modal = egui::Modal::new(egui::Id::new("direct_cad_command")).show(ctx, |ui| {
+            ui.set_width(420.);
+            ui.heading("直接モデリング");
+            let mut action = Action::None;
+            if let Some(kind) = self.runner.kind() {
+                ui.label(kind.label());
+                ui.label(format!(
+                    "入力 {}/{}",
+                    self.runner.args().len(),
+                    kind.steps().len()
+                ));
+                for (step, arg) in kind.steps().iter().zip(self.runner.args()) {
+                    ui.label(format!("{}: {arg:?}", step.label));
+                }
+                if let Some(step) = self.runner.next_step() {
+                    ui.separator();
+                    ui.label(step.label);
+                    if step.arg_type == ArgType::BrepNode {
+                        ui.label("開始前に、3D またはノード画面で B-rep を1つ選択してください。");
+                        if ui
+                            .add_enabled(selected.is_some(), egui::Button::new("現在の選択を指定"))
+                            .clicked()
+                            && let Some(id) = selected
+                        {
+                            action = Action::Submit(Arg::BrepNode(id));
+                        }
+                    } else {
+                        let hint = match step.arg_type {
+                            ArgType::Point => "例: 10, 20, 30",
+                            _ => "例: 25",
+                        };
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut self.entry)
+                                .hint_text(hint)
+                                .desired_width(280.)
+                                .char_limit(256),
+                        );
+                        if self.focus_entry {
+                            response.request_focus();
+                            self.focus_entry = false;
+                        }
+                        // The text widget handles Enter; ignore an IME event in the
+                        // same frame so a composition commit isn't a command submit.
+                        let enter = response.lost_focus()
+                            && ui.input(|i| {
+                                i.key_pressed(egui::Key::Enter)
+                                    && !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
+                            });
+                        if ui.button("次へ").clicked() || enter {
+                            action = match Arg::parse_numeric(step.arg_type, &self.entry) {
+                                Ok(arg) => Action::Submit(arg),
+                                Err(error) => Action::Invalid(error),
+                            };
+                        }
+                    }
+                } else if let Some(items) = &self.preview {
+                    ui.label("確定前のプレビュー（元の作品は変更していません）");
+                    let size = egui::vec2(ui.available_width().max(100.), 210.);
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        let _ = self.viewport.show_shared(ui, items);
+                    });
+                    if ui.button("確定").clicked() {
+                        action = Action::Confirm;
+                    }
+                } else if self.runner.pending() {
+                    ui.spinner();
+                    ui.label("プレビュー計算中。いつでも取消できます。");
+                } else {
+                    if ui
+                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー"))
+                        .clicked()
+                    {
+                        action = Action::Preview;
+                    }
+                    if self.job.is_some() {
+                        ui.label("前の計算の終了を待っています。");
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        !self.runner.args().is_empty(),
+                        egui::Button::new("一つ戻る"),
+                    )
+                    .clicked()
+                {
+                    action = Action::Back;
+                }
+            } else {
+                ui.label("コマンドを開始する");
+                for kind in CommandKind::ALL {
+                    if ui.button(kind.label()).clicked() {
+                        action = Action::Start(kind);
+                    }
+                }
+                if let Some(last) = self.runner.last()
+                    && ui
+                        .button(format!("前回を再実行: {} (Enter)", last.label()))
+                        .clicked()
+                {
+                    action = Action::Repeat;
+                }
+            }
+            if let Some(message) = &self.message {
+                ui.label(message);
+            }
+            ui.separator();
+            if ui.button("終了 / 取消 (Esc)").clicked() {
+                action = Action::Cancel;
+            }
+            action
+        });
+        let escape = modal.is_top_modal && !modal.any_popup_open && escape_requested;
+        if escape {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+        let action = if escape {
+            Action::Cancel
+        } else if idle
+            && matches!(modal.inner, Action::None)
+            && self.runner.last().is_some()
+            && modal.is_top_modal
+            && !modal.any_popup_open
+            && !ctx.wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            Action::Repeat
+        } else {
+            modal.inner
+        };
+        let result = match action {
+            Action::None => return None,
+            Action::Cancel => {
+                self.cancel();
+                return None;
+            }
+            Action::Start(kind) => self.runner.start(kind, graph, revision, at),
+            Action::Repeat => self.runner.repeat(graph, revision, at),
+            Action::Submit(arg) => self.runner.submit(arg),
+            Action::Invalid(error) => Err(error),
+            Action::Back => {
+                self.stop_job();
+                let _ = self.runner.back();
+                self.clear_preview();
+                Ok(())
+            }
+            Action::Preview => {
+                if self.job.is_some() {
+                    return None;
+                }
+                self.runner
+                    .request_preview(graph, revision, evaluation)
+                    .and_then(|request| self.spawn(request))
+            }
+            Action::Confirm => match self.runner.confirm(graph, revision) {
+                Ok(id) => {
+                    self.clear_preview();
+                    self.entry.clear();
+                    self.focus_entry = false;
+                    self.message =
+                        Some("確定しました。Enter で前回のコマンドを開始できます。".into());
+                    return Some(Ok(id));
+                }
+                Err(error) => Err(error),
+            },
+        };
+        match result {
+            Ok(()) => {
+                self.entry.clear();
+                self.focus_entry = self.runner.next_step().is_some();
+                self.message = None;
+            }
+            Err(error) => {
+                self.message = Some(error);
+                self.focus_entry = self.runner.next_step().is_some();
+            }
+        }
+        ctx.request_repaint();
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context,
+        modal: &mut CommandUi,
+        graph: &mut Graph,
+        revision: u64,
+        events: Vec<egui::Event>,
+    ) -> Option<Result<NodeId, String>> {
+        let mut outcome = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 700.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                modal.poll(ctx);
+                outcome = modal.show(ctx, graph, revision, None, None, [0., 0.]);
+            },
+        );
+        outcome
+    }
+
+    fn escape() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            modifiers: egui::Modifiers::NONE,
+            pressed: true,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn escape_cancels_active_modal_without_mutating_document() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let before = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0., 0.])
+            .unwrap();
+        modal.runner.submit(Arg::Point([0., 0., 0.])).unwrap();
+        modal.focus_entry = true;
+        assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
+        assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
+        assert!(!modal.is_open());
+        assert!(modal.runner.kind().is_none());
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn changed_revision_closes_modal_and_preserves_new_document() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0., 0.])
+            .unwrap();
+        graph.add(nodes::model::NodeKind::Point, [0., 0.]).unwrap();
+        let changed = graph.clone();
+        assert!(matches!(
+            frame(&ctx, &mut modal, &mut graph, 2, vec![]),
+            Some(Err(_))
+        ));
+        assert!(!modal.is_open());
+        assert_eq!(graph, changed);
+    }
+}

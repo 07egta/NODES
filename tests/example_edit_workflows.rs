@@ -51,6 +51,8 @@ macro_rules! example_cases {
 }
 
 example_cases! {
+    (beginner_proportional_display_stand, "beginner/proportional-display-stand.morph", 0, "value", 60.0, 3, Mesh, true),
+    (beginner_first_tutorial_box_fillet, "beginner/first-tutorial-box-fillet.morph", 0, "width", 50.0, 2, Brep, false),
     (twisted_vase, "01.morph", 0, "height", 112.0, 2, Mesh, true),
     (light_ring, "02.morph", 1, "x", 75.0, 3, Mesh, true),
     (star_totem, "03.morph", 1, "height", 120.0, 3, Mesh, false),
@@ -70,7 +72,12 @@ example_cases! {
     (furniture_profile, "curves/13-furniture-profile.morph", 2, "amp", 25.0, 4, Curve, false),
     (offset_preview, "curves/14-offset-preview.morph", 1, "distance", 5.0, 1, Curve, false),
     (line_intersection, "curves/15-line-intersection.morph", 2, "x", -10.0, 6, Point, false),
+    (seam_locator, "curves/20-seam-locator.morph", 1, "radius", 2.0, 4, Number, false),
     (trimmed_loft, "curves/16-trim-loft.morph", 1, "end", 72.0, 4, Mesh, false),
+    (soft_move, "curves/19-soft-move.morph", 1, "dz", 6.0, 2, Point, false),
+    (display_curvature_colors, "display/01-curvature-colors.morph", 6, "size", 1.5, 6, Curve, false),
+    (display_point_indices, "display/02-point-indices.morph", 2, "size", 4.0, 2, Curve, false),
+    (analytic_ring_offset, "curves/17-analytic-ring-offset.morph", 0, "radius", 30.0, 2, Curve, false),
     (twisted_tower, "generative/01-twisted-tower.morph", 1, "height", 180.0, 4, Mesh, false),
     (voronoi_lamp, "generative/02-voronoi-lamp.morph", 2, "radius", 32.0, 3, Curve, false),
     (wave_facade, "generative/03-wave-facade.morph", 2, "amplitude", 12.0, 4, Mesh, true),
@@ -83,6 +90,9 @@ example_cases! {
     (density_wall, "generative/09-density-wall.morph", 7, "height", 7.0, 10, Mesh, false),
     (surface_lattice, "generative/10-surface-lattice.morph", 1, "radius", 38.0, 2, Curve, false),
     (curve_shape_morph, "generative/11-curve-shape-morph.morph", 4, "radius", 30.0, 6, Curve, false),
+    (pattern_crystal_fcc, "patterns/01-crystal-fcc.morph", 0, "cell", 12.0, 1, Point, false),
+    (pattern_penrose_triangles, "patterns/02-penrose.morph", 0, "radius", 36.0, 1, Curve, false),
+    (pattern_plain_weave, "patterns/03-plain-weave.morph", 0, "pitch", 12.0, 1, Mesh, false),
     (smooth_vase_radius, "math/smooth-vase-radius.morph", 3, "x", 0.9, 2, Mesh, false),
     (ornament_truchet_cylinder, "ornament/truchet-cylinder.morph", 0, "seed", 27.0, 2, Curve, false),
     (ornament_asanoha_screen, "ornament/asanoha-screen.morph", 0, "size", 15.0, 1, Curve, false),
@@ -94,6 +104,7 @@ example_cases! {
     (multiple_parts, "mesh-fabrication/multi-part-check.morph", 0, "width", 24.0, 3, Mesh, true),
     (rounded_box, "mesh-fabrication/rounded-box.morph", 0, "width", 60.0, 3, Mesh, true),
     (twisted_vase_checks, "mesh-fabrication/twisted-vase-check.morph", 0, "height", 112.0, 2, Mesh, false),
+    (print_preflight_checks, "mesh-fabrication/print-preflight.morph", 0, "width", 14.0, 1, Number, false),
     (wave_panel_checks, "mesh-fabrication/wave-panel-check.morph", 2, "amplitude", 25.0, 3, Mesh, false),
     (solid_box_intersection, "surface-box-intersection.morph", 1, "x", 18.0, 5, Mesh, true),
     (surface_curvature, "surface-curvature-study.morph", 0, "minor", 10.0, 5, Number, false),
@@ -101,6 +112,8 @@ example_cases! {
     (nurbs_panel, "surface-panel.morph", 0, "rise", 32.0, 2, Surface, false),
     (ruled_surface, "surface-ruled.morph", 0, "height", 28.0, 3, Surface, false),
     (optimization_bounded_search, "optimization/01-bounded-search.morph", 2, "upper", 12.0, 2, Number, false),
+    (printable_desk_token, "printable/desk-token-24x18x6.morph", 0, "width", 30.0, 1, Mesh, true),
+    (offset_spherical_cover, "surface-offset-spherical-cover.morph", 0, "radius", 12.0, 2, Brep, false),
     (revolved_nurbs_vase, "surface-vase.morph", 0, "middle", 42.0, 2, Surface, false),
     (mesh_topology_laboratory, "mesh-fabrication/topology-laboratory.morph", 0, "width", 48.0, 5, Mesh, false),
     (math_catenoid, "mathematical/catenoid.morph", 0, "radius", 28.0, 1, Mesh, false),
@@ -140,9 +153,20 @@ example_cases! {
     (reality_accessory, "reality/14-accessory.morph", 0, "major", 12.0, 2, Mesh, true),
     (reality_mathematical_knot, "reality/15-mathematical-knot.morph", 0, "minor", 10.0, 2, Mesh, true),
     (omega_expansion11_brep_edit, "omega-expansion11-brep-edit.morph", 0, "width", 50.0, 2, Point, false),
+    (transform_local_affine, "transform-local-affine.morph", 0, "width", 24.0, 8, Mesh, false),
     (loom_vase, "loom-vase.morph", 0, "value", 2.0, 6, Mesh, false),
     (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
     (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
+    (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 5, Mesh, false),
+    (printable_oval_shim, "printable-oval-shim/oval-shim.morph", 0, "value", 52.0, 5, Mesh, true),
+    (printable_cable_pass_through, "printable-cable-pass-through/cable-pass-through.morph", 0, "value", 64.0, 10, Mesh, true),
+    (optimization_evolution_session, "optimization/02-evolution-session.morph", 1, "value", 8.0, 2, Number, false),
+    (scientific_assembly_tenons, "scientific/assembly-tenons.morph", 1, "size", 12.0, 2, Mesh, false),
+    (scientific_image_heightfield, "scientific/image-heightfield.morph", 1, "amplitude", 8.0, 2, Mesh, false),
+    (simulation_life3d, "simulation/01-life3d.morph", 0, "spacing", 3.0, 1, Point, false),
+    (simulation_mycelium, "simulation/02-mycelium.morph", 0, "spacing", 3.0, 1, Curve, false),
+    (simulation_mycelium3d, "simulation/03-mycelium3d.morph", 0, "spacing", 3.0, 1, Curve, false),
+    (simulation_physarum3d, "simulation/04-physarum3d.morph", 0, "spacing", 3.0, 1, Point, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -500,6 +524,45 @@ fn triangle_bounds(meshes: &[&Mesh]) -> [[f64; 3]; 2] {
         }
     }
     bounds
+}
+
+// The tutorial's dimensions are independently calculated, not copied from a
+// generated STL or from the evaluator. Reuse the evaluator across edits.
+#[test]
+fn beginner_proportional_display_stand_dimensions() {
+    let mut project =
+        persistence::load(&examples_root().join("beginner/proportional-display-stand.morph"))
+            .unwrap();
+    let mut evaluator = Evaluator::default();
+    let cases = [
+        (40.0, 0.5, 12.0, [[-20.0, -10.0, 0.0], [20.0, 10.0, 12.0]]),
+        (60.0, 0.5, 12.0, [[-30.0, -15.0, 0.0], [30.0, 15.0, 12.0]]),
+        (60.0, 0.75, 12.0, [[-30.0, -22.5, 0.0], [30.0, 22.5, 12.0]]),
+        (60.0, 0.75, 20.0, [[-30.0, -22.5, 0.0], [30.0, 22.5, 20.0]]),
+    ];
+    for (width, ratio, height, bounds) in cases {
+        for (id, key, value) in [(0, "value", width), (1, "b", ratio), (2, "height", height)] {
+            project
+                .graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert(key.into(), value);
+        }
+        project.validate().unwrap();
+        let result = evaluator.evaluate(&project.graph, &|| false);
+        assert!(!result.cancelled);
+        assert_eq!(result.outputs.len(), 4);
+        assert!(result.outputs.values().all(Result::is_ok));
+        let output = result.outputs[&3].as_ref().unwrap();
+        assert_eq!(output.item_count(), 1);
+        let Value::Mesh(mesh) = output.branches.values().flatten().next().unwrap() else {
+            panic!("expected a single mesh from the tutorial");
+        };
+        assert_eq!(mesh.vertices.len(), 8);
+        assert_eq!(mesh.triangles.len(), 12);
+        assert_eq!(triangle_bounds(&[mesh.as_ref()]), bounds);
+    }
 }
 
 fn verify_stl_roundtrip(tree: &Tree, directory: &Path, fixture: Fixture) {

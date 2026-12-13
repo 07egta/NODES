@@ -206,3 +206,58 @@ mod bake_tree_topology_regressions {
         );
     }
 }
+
+mod quaternion_coordinates {
+    use super::*;
+    use nodes::node_access::{self, InputAccess};
+
+    #[test]
+    fn quaternion_graph_rotates_a_point_and_preserves_ports_after_reopen() {
+        let request =
+            graph_api::parse_request(include_bytes!("../examples/interop/quaternion-slerp.json"))
+                .unwrap();
+        let mut graph = Graph::default();
+        let aliases = graph_api::apply(&mut graph, &request).unwrap();
+        let project = Project::new("四元数で点を回転", graph);
+        let encoded = serde_json::to_vec(&project).unwrap();
+        let reopened = persistence::decode_project(&encoded).unwrap();
+        let evaluation = graph_api::evaluate(&reopened.graph, &|| false).unwrap();
+        assert!(!evaluation.cancelled);
+        assert!(evaluation.outputs.values().all(Result::is_ok));
+        for (alias, expected) in [
+            ("rotated", [5. * 2.0_f64.sqrt(), 5. * 2.0_f64.sqrt(), 0.]),
+            ("angles", [45., 0., 0.]),
+        ] {
+            let tree = evaluation.outputs[&aliases[alias]].as_ref().unwrap();
+            let values: Vec<_> = tree.branches.values().flatten().collect();
+            let [Value::Point(actual)] = values.as_slice() else {
+                panic!("unexpected graph output: {values:?}");
+            };
+            for (got, want) in actual.iter().zip(expected) {
+                assert!((got - want).abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn quaternion_ports_have_exact_branch_cardinality_and_stable_ids() {
+        let kind = K::QuaternionSlerp;
+        assert_eq!(node_access::for_input(kind, 0), Some(InputAccess::List));
+        assert_eq!(node_access::for_input(kind, 1), Some(InputAccess::List));
+        assert_eq!(
+            node_access::for_input(kind, 2),
+            Some(InputAccess::SingleItem)
+        );
+        assert!(!node_access::supports_item_matching(kind));
+        assert_eq!(
+            serde_json::to_string(&kind).unwrap(),
+            "\"quaternion_slerp\""
+        );
+        assert!(
+            graph_api::catalog()
+                .nodes
+                .iter()
+                .any(|node| node.kind == kind)
+        );
+    }
+}

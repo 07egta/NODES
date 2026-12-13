@@ -119,9 +119,11 @@ fn checked_impl(a: &Body, b: &Body, op: BoolOp, stop: &dyn Fn() -> bool, strict:
     if let Err(e) = validation {
         return result(NumericalFailure, None, diagnostics, format!("candidate validation: {e}"));
     }
-    let altered = diagnostics.events.iter().any(|e| e.strategy.alters_result());
+    // The checked and strict APIs must agree on what needs an approximation warning.
+    // A temporary face shift or bore modification may not have been completely undone.
+    let altered = diagnostics.events.iter().any(|e| !strict_retry_allowed(e.strategy));
     if altered {
-        result(Approximate, Some(body), diagnostics, "validated candidate used a geometry-altering retry; not an exact result")
+        result(Approximate, Some(body), diagnostics, "validated candidate used a retry whose geometry recovery is not certified; not an exact result")
     } else {
         result(Success, Some(body), diagnostics, "native shell and sampled checks passed; not a certified Boolean")
     }

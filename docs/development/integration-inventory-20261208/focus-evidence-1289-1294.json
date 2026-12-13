@@ -1,0 +1,378 @@
+[
+  {
+    "number": 1289,
+    "title": "test(surface): independent Iso Curve node oracles for fixed axes and native domains",
+    "url": "https://github.com/07egta/NODES/pull/1289",
+    "head_sha": "76a6f916f0f5cc7023d8cd316069b4f6ac121dcb",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "develop/iso-curve-node-oracles-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 174,
+    "deletions": 0,
+    "diff_chars": 5983,
+    "hunks": 1,
+    "added_lines_observed": 174,
+    "added_symbols": [
+      "+fn near(actual: [f64; 3], expected: [f64; 3]) {",
+      "+fn value(s: Surface) -> Value {",
+      "+fn extract(s: &Value, axis: f64, fixed: f64, steps: f64) -> Arc<Curve> {",
+      "+fn rational_patch() -> Surface {",
+      "+fn oracle(u: f64, v: f64) -> [f64; 3] {",
+      "+fn weighted_nonunit_multispan_node_preserves_both_axes_and_direction() {",
+      "+fn frustum_generators_and_latitudes_keep_orientation_and_locus() {",
+      "+fn normalized_fixed_input_is_not_silently_interpreted_as_native_uv() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,174 @@\n+//! Independent node-level oracles for fixed-axis isocurves.\n+use nodes::{\n+    model::{Curve, NodeKind as K, Value},\n+    surface_kernel::{NurbsSurface, Surface, SurfaceValue},\n+    surface_nodes,\n+};\n+use std::{f64::consts::TAU, sync::Arc};\n+\n+const POINTS: [[f64; 3]; 6] = [\n+    [1., -2., 3.],\n+    [2., 4., 5.],\n+    [5., -1., 4.],\n+    [6., 6., 8.],\n+    [12., 0., 2.],\n+    [10., 7., 9.],\n+];\n+const WEIGHTS: [f64; 6] = [1., 2., 3., 1., 2., 4.];\n+const TOL: f64 = 2e-11;\n+\n+fn near(actual: [f64; 3], expected: [f64; 3]) {\n+ ",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "76a6f916f0f5cc7023d8cd316069b4f6ac121dcb",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943842757,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943842757"
+        },
+        {
+          "id": 47943842947,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943842947"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1290,
+    "title": "fix(curve join): deterministic unique endpoint chains and branch-safe loops",
+    "url": "https://github.com/07egta/NODES/pull/1290",
+    "head_sha": "f9e37dcb0cfdd9822f862c42b0a33187f667015e",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "fix/polyline-join-unique-endpoints-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 2,
+    "additions": 339,
+    "deletions": 52,
+    "diff_chars": 14466,
+    "hunks": 3,
+    "added_lines_observed": 339,
+    "added_symbols": [
+      "+fn join_endpoint_links(",
+      "+fn join_end_order(pieces: &[&Arc<Curve>], a: usize, b: usize) -> Ordering {",
+      "+fn p(x: f64, y: f64) -> Point {",
+      "+fn polyline(points: &[Point], closed: bool) -> Value {",
+      "+fn join(inputs: &[Value], tolerance: f64) -> Vec<Value> {",
+      "+fn signatures(values: &[Value]) -> Vec<Signature> {",
+      "+fn permutations(count: usize) -> Vec<Vec<usize>> {",
+      "+    fn visit(order: &mut [usize], at: usize, result: &mut Vec<Vec<usize>>) {",
+      "+fn assert_all_orientations(edges: &[[Point; 2]], expected: &[Signature]) {",
+      "+fn two_disjoint_chains_are_independent_of_order_and_orientation() {",
+      "+fn square_loop_has_one_canonical_seam_and_no_repeated_closing_vertex() {",
+      "+fn t_junction_does_not_choose_an_arbitrary_continuation() {",
+      "+fn loop_with_a_tail_stops_at_the_ambiguous_junction() {",
+      "+fn tolerance_uses_direct_unique_matches_not_transitive_clustering() {",
+      "+fn untouched_curves_keep_identity_and_short_backtracks_do_not_close() {",
+      "+fn empty_wrong_type_and_cancelled_inputs_are_explicit() {"
+    ],
+    "diff_excerpt": "@@ -575,8 +575,60 @@ fn douglas_peucker(\n     Ok(keep)\n }\n \n+/// A join is allowed only when both endpoints have exactly one candidate.\n+/// This avoids assigning arbitrary continuations at branches or ambiguous gaps.\n+fn join_endpoint_links(\n+    pieces: &[&Arc<Curve>],\n+    tolerance: f64,\n+    stop: &dyn Fn() -> bool,\n+) -> Result<Vec<Option<usize>>, String> {\n+    let endpoints: Vec<_> = pieces\n+        .iter()\n+        .flat_map(|c| [c.points[0], c.points[c.points.len() - 1]])\n+        .collect();\n+    let mut counts = vec![0; endpoints.le",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "f9e37dcb0cfdd9822f862c42b0a33187f667015e",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943874489,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943874489"
+        },
+        {
+          "id": 47943874573,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943874573"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1291,
+    "title": "feat(maths): stable real roots of linear, quadratic and cubic polynomials",
+    "url": "https://github.com/07egta/NODES/pull/1291",
+    "head_sha": "58743a65868a7a0584ada83d557beca2fb62280c",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "fix/polynomial-real-roots-exact-sign-20261208",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 4,
+    "additions": 591,
+    "deletions": 0,
+    "diff_chars": 23999,
+    "hunks": 4,
+    "added_lines_observed": 591,
+    "added_symbols": [
+      "+`cargo test --locked --test polynomial_real_roots`",
+      "+pub mod polynomial_roots;",
+      "+pub struct RealRoot {",
+      "+pub enum RealRoots {",
+      "+pub enum RootError {",
+      "+struct Term {",
+      "+impl Term {",
+      "+    fn product(factors: &[f64]) -> Self {",
+      "+    fn multiply(&mut self, factor: f64) {",
+      "+fn add_shifted(dst: &mut Vec<u32>, words: &[u32], shift: usize) {",
+      "+fn sum_sign(terms: &[Term]) -> Ordering {",
+      "+fn term(factors: &[f64], power: usize) -> (Term, usize) {",
+      "+fn polynomial(coefficients: &[f64]) -> Vec<(Term, usize)> {",
+      "+fn terms_at(expression: &Expression, x: f64) -> Vec<Term> {",
+      "+fn sign_at(expression: &Expression, x: f64) -> Ordering {",
+      "+fn sign_of_products(products: &[&[f64]]) -> Ordering {",
+      "+fn ordered_key(x: f64) -> u64 {",
+      "+fn from_ordered_key(key: u64) -> f64 {",
+      "+fn canonical_zero(x: f64) -> f64 {",
+      "+fn isolate(",
+      "+fn isolate_full(expression: &Expression) -> Result<f64, RootError> {",
+      "+fn interior(expression: &Expression, center: f64, required: Ordering) -> Result<f64, RootError> {",
+      "+fn distinct_quadratic(",
+      "+fn finish(mut roots: Vec<RealRoot>) -> Result<RealRoots, RootError> {",
+      "+fn root(value: f64, multiplicity: u8) -> RealRoot {",
+      "+pub fn solve_real_roots([a, b, c, d]: [f64; 4]) -> Result<RealRoots, RootError> {",
+      "+fn finite(coefficients: [f64; 4]) -> Vec<RealRoot> {",
+      "+fn residual(coefficients: [f64; 4], x: f64) -> f64 {",
+      "+fn check(coefficients: [f64; 4], expected: &[(f64, u8)]) {",
+      "+fn exact_degree_reduction_and_constants() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,21 @@\n+# Low-degree real polynomial roots\n+\n+Baseline: `1daf5712ac431d53aad5bdc8fa8db1e64cde10f5`. The existing Root/MathSquareRoot/MathCubeRoot nodes compute powers, not polynomial roots. ScientificPolynomialFit estimates coefficients, not roots. Direct inspection of math_nodes.rs, gh_maths.rs, model.rs, scientific.rs, gh_nodes.rs, gh_extra.rs, gh_gaps.rs, gh_gaps2.rs and the recursive main tree did not identify a general polynomial-root API in the Maths layer. GitHub code search returned no matches even for known identifiers, so it",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "58743a65868a7a0584ada83d557beca2fb62280c",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943878204,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943878204"
+        },
+        {
+          "id": 47943878211,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943878211"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1292,
+    "title": "test(curve): independent closed-curve split, trim and seam fixtures",
+    "url": "https://github.com/07egta/NODES/pull/1292",
+    "head_sha": "146aa42226628d19f16dc8c4251bafabaaf6b4eb",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "test/closed-curve-local-operations-fixtures-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 320,
+    "deletions": 0,
+    "diff_chars": 10508,
+    "hunks": 1,
+    "added_lines_observed": 320,
+    "added_symbols": [
+      "+//! cargo test --locked --test closed_curve_local_ops_fixtures -- --ignored",
+      "+fn near(a: P, b: P) {",
+      "+fn length(g: &CurveGeometry, expected: f64) {",
+      "+fn circle() -> Value {",
+      "+fn rect() -> Value {",
+      "+fn curve(v: &Value) -> &Arc<Curve> {",
+      "+fn geom(v: &Value) -> CurveGeometry {",
+      "+fn one(mut values: Vec<Value>) -> Value {",
+      "+fn reverse(v: &Value) -> Value {",
+      "+fn seam(v: &Value, t: f64) -> Value {",
+      "+fn trim_ends(v: &Value, start: f64, end: f64) -> Value {",
+      "+fn path(v: &Value, expected: &[P], closed: bool) {",
+      "+fn closed_rectangle_plane_split_rejoins_across_original_seam_in_both_directions() {",
+      "+fn rectangle_seam_moves_by_arc_length_and_keeps_oriented_boundary() {",
+      "+fn rectangle_trim_ends_preserves_orientation_and_length() {",
+      "+fn exact_circle_seam_aliases_do_not_replace_the_curve() {",
+      "+fn closed_circle_shatter_is_seam_anchored_and_keeps_tangent_continuity() {",
+      "+fn decreasing_subcurve_interval_is_reverse_not_forward_wrap() {",
+      "+fn exact_circle_seam_preserves_locus_length_and_tangent() {",
+      "+fn exact_closed_circle_trim_ends_retains_the_half_circle() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,320 @@\n+//! Independent closed-curve editing fixtures; no production changes.\n+//!\n+//! Current contracts: normalized Subcurve/Shatter use the native traversal\n+//! parameter, while CurveSeam and TrimEnds use arc length. The original seam\n+//! remains a Shatter partition boundary. A directed wrapped interval is not\n+//! representable by Subcurve's existing two endpoints alone.\n+//!\n+//! Future explicit forward-wrap case on the radius-2 XY circle: 0.75 -> 0.25\n+//! must go (0,-2) -> (2,0) -> (0,2), with length 2*pi and +X tangent\n+//!",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "146aa42226628d19f16dc8c4251bafabaaf6b4eb",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943935667,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943935667"
+        },
+        {
+          "id": 47943935731,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943935731"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1293,
+    "title": "fix(curve): retain exact NURBS interior during tangent line extension",
+    "url": "https://github.com/07egta/NODES/pull/1293",
+    "head_sha": "c692f01602ccc0af12bf30c12f6aab05db8f854b",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "fix/curve-extend-preserve-exact-interior-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 2,
+    "additions": 290,
+    "deletions": 12,
+    "diff_chars": 11905,
+    "hunks": 4,
+    "added_lines_observed": 290,
+    "added_symbols": [
+      "+fn extend_curve_line(c: &Curve, start: f64, end: f64, stop: &dyn Fn() -> bool) -> R<Value> {",
+      "+fn exact(geometry: CurveGeometry) -> Value {",
+      "+fn extend(input: &Value, start: f64, end: f64) -> Result<Vec<Value>, String> {",
+      "+fn result_curve(values: &[Value]) -> &Curve {",
+      "+fn near(actual: Point, expected: Point, tolerance: f64) {",
+      "+fn normalized_delta(a: Point, b: Point) -> Point {",
+      "+fn quarter() -> CurveGeometry {",
+      "+fn quarter_point(t: f64) -> Point {",
+      "+fn rational_arc_retains_its_native_interval_and_g1_joins() {",
+      "+        // Finite differences from both sides of each join independently test G1.",
+      "+fn single_ended_extension_keeps_the_other_end_and_circle_interior() {",
+      "+fn legacy_three_dimensional_polyline_keeps_every_original_vertex() {",
+      "+fn zero_extension_preserves_exact_trimmed_value_and_invalid_lengths_are_rejected() {",
+      "+fn closed_curve_cannot_be_extended() {"
+    ],
+    "diff_excerpt": "@@ -261,7 +261,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {\n         K::CurveExtend => node_spec!(\n             \"曲線を延長\",\n             \"曲線\",\n-            \"開いた曲線の両端を、端の向きにまっすぐ指定の長さだけのばします。結果は折れ線です。\",\n+            \"開いた曲線を端の接線方向へ直線で延長します。元の形状を保てる端点固定NURBSと折れ線に対応します。\",\n             \"extend curve lengthen 延長 のばす\",\n             Curve,\n             [\n@@ -624,6 +624,122 @@ fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {\n     check_path(path)\n }\n \n+/// Attach degree-elevated straight Bezier spans to a clamped, full-domain NUR",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "c692f01602ccc0af12bf30c12f6aab05db8f854b",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943938847,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943938847"
+        },
+        {
+          "id": 47943938893,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943938893"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1294,
+    "title": "fix(surface): retain nearest knot-cell seeds for distant projection queries",
+    "url": "https://github.com/07egta/NODES/pull/1294",
+    "head_sha": "d15621ae53f1c641771a1167828b8d773422faee",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "develop/surface-projection-seed-ranking-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 236,
+    "deletions": 16,
+    "diff_chars": 9979,
+    "hunks": 5,
+    "added_lines_observed": 236,
+    "added_symbols": [
+      "+fn retain_seed(seeds: &mut Vec<Seed>, seed: Seed, target: Point3, limit: usize) {",
+      "+    fn check_projection(",
+      "+    fn distant_queries_preserve_the_correct_knot_cell() {",
+      "+    fn parabola_strip_with_two_local_minima() {",
+      "+    fn rational_quarter_cylinder_interior_and_rim() {",
+      "+    fn rational_sphere_octant_radial_projection() {"
+    ],
+    "diff_excerpt": "@@ -17,8 +17,15 @@ fn length(v: Point3) -> f64 {\n fn better(candidate: Point3, incumbent: Point3, target: Point3) -> bool {\n     let a = sub(candidate, target);\n     let b = sub(incumbent, target);\n-    let sum = std::array::from_fn(|i| a[i] + b[i]);\n-    dot(sub(candidate, incumbent), sum) < 0.\n+    // Halve before adding: a common distant normal component can otherwise\n+    // overflow, even though the tangential distance difference is finite.\n+    let midpoint = std::array::from_fn(|i| 0.5 * a[i] + 0.5 * b[i]);\n+    let difference = dot(sub(",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "d15621ae53f1c641771a1167828b8d773422faee",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944007305,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944007305"
+        },
+        {
+          "id": 47944007508,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944007508"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  }
+]

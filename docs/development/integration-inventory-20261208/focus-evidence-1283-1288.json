@@ -1,0 +1,353 @@
+[
+  {
+    "number": 1283,
+    "title": "fix(curve): preserve positive short-curve division endpoints and add analytic oracles",
+    "url": "https://github.com/07egta/NODES/pull/1283",
+    "head_sha": "04a58a44338a23beb0e85f0fb2e3b81b5e7ece4a",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "audit/curve-division-contracts-20261208",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 2,
+    "additions": 214,
+    "deletions": 0,
+    "diff_chars": 7183,
+    "hunks": 2,
+    "added_lines_observed": 214,
+    "added_symbols": [
+      "+fn geometry_value(g: CurveGeometry) -> Value {",
+      "+fn line(length: f64) -> Value {",
+      "+fn marks(k: K, c: &Value, input: f64) -> Vec<[f64; 3]> {",
+      "+fn expect(actual: &[[f64; 3]], expected: &[[f64; 3]]) {",
+      "+fn open_line_endpoints_remainder_and_direction() {",
+      "+fn nonuniform_rational_polyline_divides_by_length_not_parameter() {",
+      "+fn circular_arc_and_closed_circle_follow_analytic_angles() {",
+      "+fn closed_square_fixed_length_omits_only_terminal_seam() {",
+      "+fn positive_short_curve_keeps_both_endpoints_even_when_ratio_underflows() {",
+      "+fn native_division_budget_invalid_inputs_and_cancellation() {"
+    ],
+    "diff_excerpt": "@@ -688,6 +688,15 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {\n const MAX_CURVE_DIVISIONS: usize = 512;\n \n fn fixed_length_interval_count(length: f64, step: f64) -> usize {\n+    if step <= 0. {\n+        return 0;\n+    }\n+    // A positive curve shorter than the requested interval still has one\n+    // (partial) segment. Compare before division so a tiny ratio cannot\n+    // underflow to zero and lose both endpoints of an open curve.\n+    if step >= length {\n+        return 1;\n+    }\n     let count = (length / step).c",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "04a58a44338a23beb0e85f0fb2e3b81b5e7ece4a",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943607744,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943607744"
+        },
+        {
+          "id": 47943607742,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943607742"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1284,
+    "title": "test(curve): independent planar offset sign, corner and collapse contracts",
+    "url": "https://github.com/07egta/NODES/pull/1284",
+    "head_sha": "4aa53a8649dbcb31e13f036d6356fcd447278dd1",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "test/planar-curve-offset-contract-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 185,
+    "deletions": 0,
+    "diff_chars": 7232,
+    "hunks": 1,
+    "added_lines_observed": 185,
+    "added_symbols": [
+      "+//! cargo test --locked --test planar_curve_offset_contract -- --include-ignored",
+      "+fn near(actual: [f64; 3], expected: [f64; 3], tolerance: f64) {",
+      "+fn preview(points: &[[f64; 3]], closed: bool, distance: f64) -> Result<Arc<Curve>, String> {",
+      "+fn check_preview(curve: &Curve, expected: &[[f64; 3]], closed: bool) {",
+      "+fn preview_oblique_line_signed_distance_and_reversal() {",
+      "+fn preview_open_right_angle_uses_intersection_of_shifted_lines() {",
+      "+fn preview_rectangle_preserves_closed_seam_and_winding() {",
+      "+fn preview_rejects_non_xy_and_undefined_reversal_corner() {",
+      "+fn preview_rejects_collapsed_and_over_eroded_rectangle() {",
+      "+fn exact_oblique_line_has_analytic_right_normal() {",
+      "+fn tilted_circle() -> CurveGeometry {",
+      "+fn exact_tilted_circle_signed_radius_plane_and_seam() {",
+      "+fn exact_tilted_circle_rejects_collapse_and_past_collapse() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,185 @@\n+//! Independent planar Offset contract fixtures for #892, #988, #993 and #1140.\n+//! Expectations use analytic geometry, not another NODES offset implementation.\n+//! Preview has a left-positive XY contract; ExactOffsetCurve is right-positive\n+//! relative to +Z (positive outward for CCW). Do not silently equate the signs.\n+//! Ignored tests are outstanding contracts, not passing regressions. Run them\n+//! explicitly after the corresponding owner changes:\n+//! cargo test --locked --test planar_curve_offset_contract -- --inclu",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "4aa53a8649dbcb31e13f036d6356fcd447278dd1",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943673736,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943673736"
+        },
+        {
+          "id": 47943673800,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943673800"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1285,
+    "title": "test(curve): audit global closest-point candidates and distance ordering",
+    "url": "https://github.com/07egta/NODES/pull/1285",
+    "head_sha": "248b0b5f47243aae60eccfa39dd510c66cb0909e",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "develop/curve-closest-global-oracles-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 237,
+    "deletions": 0,
+    "diff_chars": 8580,
+    "hunks": 1,
+    "added_lines_observed": 237,
+    "added_symbols": [
+      "+fn exact(g: &CurveGeometry) -> Value {",
+      "+fn projection(g: &CurveGeometry, q: [f64; 3]) -> ([f64; 3], f64) {",
+      "+fn near(actual: f64, expected: f64, tol: f64) {",
+      "+fn near_point(actual: [f64; 3], expected: [f64; 3], tol: f64) {",
+      "+fn distance(p: [f64; 3], q: [f64; 3]) -> f64 {",
+      "+fn check(g: &CurveGeometry, q: [f64; 3], expected: [f64; 3], parameter: f64, d: f64, tol: f64) {",
+      "+fn parabola() -> CurveGeometry {",
+      "+fn circle() -> CurveGeometry {",
+      "+fn u_shape() -> CurveGeometry {",
+      "+fn smooth_unequal_local_minima_choose_the_global_one() {",
+      "+fn smooth_equal_minima_allow_either_consistent_candidate() {",
+      "+fn constrained_minimum_at_open_and_trimmed_endpoints() {",
+      "+fn closed_circle_seam_and_axis_ties() {",
+      "+fn far_circle_query_has_analytic_rational_parameter() {",
+      "+fn later_polyline_span_wins_despite_earlier_local_candidates() {",
+      "+fn very_far_circle_query_must_not_return_the_wrong_location() {",
+      "+fn very_far_polyline_query_must_compare_spans_without_rounded_ties() {",
+      "+fn narrow_interior_quadratic_span_can_hide_the_global_minimum() {",
+      "+fn unrepresentable_distance_must_not_publish_a_spurious_success() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,237 @@\n+//! Independent analytic oracles for the existing Curve Closest Point/Parameter\n+//! entry points. No dependency on the staged grouped-output implementation.\n+//! Distance is derived from the returned point; main has no separate distance\n+//! port on these nodes. The ignored cases express desired behavior, not passes.\n+use nodes::curve_geometry::{CurveGeometry, NurbsCurve};\n+use nodes::curve_nodes::run_item;\n+use nodes::model::{Curve, NodeKind as K, Value};\n+use std::sync::Arc;\n+\n+fn exact(g: &CurveGeometry) -> Value {\n+    V",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "248b0b5f47243aae60eccfa39dd510c66cb0909e",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943800815,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943800815"
+        },
+        {
+          "id": 47943800742,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943800742"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1286,
+    "title": "fix(curve): classify short XY edges and add analytic PointInCurve fixtures",
+    "url": "https://github.com/07egta/NODES/pull/1286",
+    "head_sha": "0e45dee19c48fc5e7b9af31fc469c22611203ce2",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "fix/point-in-curve-short-edges-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 2,
+    "additions": 169,
+    "deletions": 1,
+    "diff_chars": 5531,
+    "hunks": 2,
+    "added_lines_observed": 169,
+    "added_symbols": [
+      "+fn closed_curve(points: Vec<[f64; 3]>) -> Value {",
+      "+fn locate(curve: &Value, point: [f64; 3]) -> f64 {",
+      "+fn assert_variants(vertices: &[[f64; 3]], probes: &[([f64; 3], f64)]) {",
+      "+fn concave_l_shape_and_reflex_vertex() {",
+      "+fn retraced_bridge_hole_is_a_single_contour_not_a_region_api() {",
+      "+fn short_nonzero_edges_are_not_points() {",
+      "+fn separate_outer_and_inner_contours_have_individual_relations() {"
+    ],
+    "diff_excerpt": "@@ -966,7 +966,9 @@ fn locate_in_xy(path: &[P], p: P) -> u8 {\n         let (a, b) = (w[0], w[1]);\n         let (abx, aby) = (b[0] - a[0], b[1] - a[1]);\n         let len2 = abx * abx + aby * aby;\n-        let t = if len2 > EPS {\n+        // A short but nonzero projected edge still has a closest point.\n+        // EPS is a length-scale cutoff, not a squared-length degeneracy test.\n+        let t = if len2 > 0. {\n             (((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len2).clamp(0., 1.)\n         } else {\n             0.\n@@ -0,0 +1,166 @@\n+//!",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "0e45dee19c48fc5e7b9af31fc469c22611203ce2",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943808736,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943808736"
+        },
+        {
+          "id": 47943808591,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943808591"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1287,
+    "title": "feat(curve): open interpolation with uniform, chord and centripetal sites",
+    "url": "https://github.com/07egta/NODES/pull/1287",
+    "head_sha": "138ede552fe5b3938eb1c00ff77d24192be3a769",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "feat/interpolate-knot-styles-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 3,
+    "additions": 207,
+    "deletions": 15,
+    "diff_chars": 10645,
+    "hunks": 8,
+    "added_lines_observed": 207,
+    "added_symbols": [
+      "+pub enum InterpolationParameterization {",
+      "+    pub fn interpolate_with_parameterization(",
+      "+fn near(actual: Point3, expected: Point3) {",
+      "+fn all_styles_hit_interpolation_sites_not_control_points() {",
+      "+fn reversed_input_hits_reversed_sites_and_equal_chords_agree() {",
+      "+fn kernel_boundaries_and_cancellation() {",
+      "+fn node_modes_use_native_geometry_and_preserve_legacy_inputs() {"
+    ],
+    "diff_excerpt": "@@ -118,6 +118,14 @@ fn clamped_knots(count: usize, p: usize) -> Vec<f64> {\n         .collect()\n }\n \n+/// Parameter spacing of the interpolation sites, before averaged knots are built.\n+#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n+pub enum InterpolationParameterization {\n+    Uniform,\n+    ChordLength,\n+    Centripetal,\n+}\n+\n /// Non-uniform rational B-spline with a complete knot vector (count + degree + 1).\n /// Homogeneous coordinates are retained internally; exported weights are normalized by a\n /// common factor (which does not change the ",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "138ede552fe5b3938eb1c00ff77d24192be3a769",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943819708,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943819708"
+        },
+        {
+          "id": 47943819514,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943819514"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1288,
+    "title": "feat(curve): diagnose G0–G4 joins with existing one-sided derivative jets",
+    "url": "https://github.com/07egta/NODES/pull/1288",
+    "head_sha": "31ece9618be2b98e88808675b264601948876ac5",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "fix/curve-join-g4-analysis-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 4,
+    "additions": 217,
+    "deletions": 18,
+    "diff_chars": 10698,
+    "hunks": 5,
+    "added_lines_observed": 217,
+    "added_symbols": [
+      "+fn continuity_norm(v: P3) -> f64 {",
+      "+fn continuity_arc_jet(",
+      "+fn continuity_residual(a: P3, b: P3) -> R<(f64, bool)> {",
+      "+fn exact(g: CurveGeometry) -> Curve {",
+      "+fn bezier(points: Vec<[f64; 3]>) -> Curve {",
+      "+fn incoming() -> Curve {",
+      "+fn polynomial_joins_distinguish_every_grade() {",
+      "+fn disconnected_and_opposed_tangents_are_not_smooth() {",
+      "+fn nonlinear_rational_parameterization_of_line_is_g4() {",
+      "+fn split_circle_with_unequal_intervals_and_reversal_is_g4() {",
+      "+fn trim_at_kink_uses_inward_one_sided_tangents() {",
+      "+fn zero_speed_is_not_a_fabricated_g4() {",
+      "+fn fourth_derivative_detects_out_of_plane_break() {"
+    ],
+    "diff_excerpt": "@@ -761,27 +761,107 @@ fn frame(g: &CurveGeometry, t: f64) -> R<(P3, P3, P3)> {\n     Ok((p, tangent, k))\n }\n \n-/// How two curves meet: the end of `a` against the start of `b`. Returns the continuity level\n-/// reached (0 = G0, 1 = G1, 2 = G2, -1 = apart), the gap (mm), the tangent angle (degrees) and\n-/// the curvature difference (1/mm).\n+// Continuity diagnostics use their own stable length and one-sided jets.\n+// The frame used for constructing blends and matching curves is unchanged.\n+fn continuity_norm(v: P3) -> f64 {\n+    v[0].hypot(v[1])",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "31ece9618be2b98e88808675b264601948876ac5",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47943839638,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943839638"
+        },
+        {
+          "id": 47943839512,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943839512"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  }
+]

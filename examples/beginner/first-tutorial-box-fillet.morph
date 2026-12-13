@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "name": "はじめてのチュートリアル：箱の角を丸めて書き出す",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "exact_box",
+        "name": "厳密直方体：箱",
+        "position": [20, 35],
+        "params": {"width": 40, "depth": 30, "height": 20},
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "exact_fillet",
+        "name": "フィレット：角を丸める",
+        "position": [255, 35],
+        "params": {"radius": 3, "edge": -1},
+        "inputs": {"brep": 0},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "output",
+        "name": "出力：完成形",
+        "position": [490, 35],
+        "params": {},
+        "inputs": {"geometry": 1},
+        "preview": true
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [24, 80],
+  "zoom": 0.8
+}

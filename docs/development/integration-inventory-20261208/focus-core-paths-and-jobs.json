@@ -1,0 +1,829 @@
+[
+  {
+    "number": 1134,
+    "patch": [
+      {
+        "path": "docs/development/INDEPENDENT_CAD_SCENE.md",
+        "patch_chars": 4787,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/app.rs",
+        "patch_chars": 1515,
+        "hunks": 2,
+        "added_symbols": []
+      },
+      {
+        "path": "src/baked.rs",
+        "patch_chars": 512,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub(crate) fn encode_data(tree: &Tree) -> Result<(serde_json::Value, usize), String> {"
+        ]
+      },
+      {
+        "path": "src/cad_scene.rs",
+        "patch_chars": 28179,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub struct ObjectId(pub u64);",
+          "+pub struct CadMetadata {",
+          "+    fn default() -> Self {",
+          "+    fn validate(&self) -> Result<(), String> {",
+          "+pub struct SourceSlot {",
+          "+    fn validate(&self) -> Result<(), String> {",
+          "+pub struct CadObject {",
+          "+    pub fn id(&self) -> ObjectId {",
+          "+    pub fn metadata(&self) -> &CadMetadata {",
+          "+    pub fn transform(&self) -> Transform {",
+          "+    pub fn source(&self) -> Option<&SourceSlot> {",
+          "+    pub fn revision(&self) -> u64 {",
+          "+    pub fn local_value(&self, cancel: &dyn Fn() -> bool) -> Result<Value, String> {",
+          "+    pub fn world_value(&self, cancel: &dyn Fn() -> bool) -> Result<Value, String> {",
+          "+    fn advance_revision(&mut self) -> Result<(), String> {"
+        ]
+      },
+      {
+        "path": "src/lib.rs",
+        "patch_chars": 170,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub mod cad_scene;"
+        ]
+      },
+      {
+        "path": "src/persistence.rs",
+        "patch_chars": 2674,
+        "hunks": 6,
+        "added_symbols": [
+          "+pub(crate) fn check_encoded_size(project: &Project) -> Result<(), String> {"
+        ]
+      },
+      {
+        "path": "tests/cad_scene.rs",
+        "patch_chars": 15446,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn project() -> Project {",
+          "+fn mesh(x: f64) -> Value {",
+          "+fn slot(node: u64) -> SourceSlot {",
+          "+fn graph_free_objects_persist_metadata_transform_and_identity() {",
+          "+fn old_v1_omits_scene_and_loads_without_migration() {",
+          "+fn exact_geometry_round_trips_without_mesh_fallback() {",
+          "+fn independent_bake_reference_refresh_and_detach() {",
+          "+fn refresh_cycles_rejected_and_missing_sources_preserved() {",
+          "+fn invalid_edits_cancel_atomically_and_history_uses_project_snapshots() {",
+          "+fn source_refresh_preserves_object_identity_placement_and_metadata() {",
+          "+fn manually_rebaked_reference_is_diagnosed_and_never_overwritten() {",
+          "+fn undo_then_branch_does_not_recycle_cad_ids_even_after_reload() {",
+          "+fn subd_placement_and_reference_round_trip_keep_control_cage_and_sharpness() {"
+        ]
+      }
+    ],
+    "run_id": 47842729121,
+    "jobs": [
+      {
+        "id": 146710356397,
+        "name": "linux",
+        "status": "completed",
+        "conclusion": "failure",
+        "head_sha": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify checked-out source",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Rust and quality tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install desktop build libraries",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Restore Rust cache",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record compiler",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check formatting",
+            "status": "completed",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Test inventory and checkpoint scripts",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Audit exact dependency declarations",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check all targets",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check Clippy warnings",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Test all targets",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Print evaluator timings (informational, dev profile)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Build Linux desktop and console applications",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare Linux development artifact",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run packaged CLI (Linux)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Upload Linux development artifact",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Restore Rust cache",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146756809312,
+        "name": "windows",
+        "status": "completed",
+        "conclusion": "skipped",
+        "head_sha": null,
+        "steps": null
+      }
+    ],
+    "note": "Diff paths fetched after original metadata; no new head recheck yet. Shared paths are potential overlap only."
+  },
+  {
+    "number": 1142,
+    "patch": [
+      {
+        "path": "crates/sc-sketch/src/dimension_conflicts.rs",
+        "patch_chars": 3093,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub struct DimensionConflict {",
+          "+enum Target {",
+          "+struct Extremes<'a> {",
+          "+pub fn conflicting_dimensions(sk: &Sketch) -> Vec<DimensionConflict> {"
+        ]
+      },
+      {
+        "path": "crates/sc-sketch/src/lib.rs",
+        "patch_chars": 562,
+        "hunks": 2,
+        "added_symbols": [
+          "+mod dimension_conflicts;"
+        ]
+      },
+      {
+        "path": "docs/development/SKETCH_1053.md",
+        "patch_chars": 4622,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "examples/sketch_1053_benchmark.rs",
+        "patch_chars": 3468,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn main() -> Result<(), Box<dyn std::error::Error>> {",
+          "+fn benchmark_drag() -> Result<(), Box<dyn std::error::Error>> {"
+        ]
+      },
+      {
+        "path": "src/sketch_nodes/session.rs",
+        "patch_chars": 4968,
+        "hunks": 5,
+        "added_symbols": [
+          "+pub enum SketchSolveState {",
+          "+    pub fn state(&self) -> SketchSolveState {",
+          "+    pub fn from_sketch(sketch: Sketch) -> Self {",
+          "+    pub fn into_sketch(self) -> Sketch {"
+        ]
+      },
+      {
+        "path": "src/sketch_ui.rs",
+        "patch_chars": 4228,
+        "hunks": 6,
+        "added_symbols": [
+          "+    fn preview_reports_redundancy_and_rejects_conflicting_dimensions() {"
+        ]
+      },
+      {
+        "path": "tests/fixtures/sketch_1053/capsule.txt",
+        "patch_chars": 475,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/fixtures/sketch_1053/plate.txt",
+        "patch_chars": 332,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/fixtures/sketch_1053/rectangle.txt",
+        "patch_chars": 138,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/sketch_1053.rs",
+        "patch_chars": 11057,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn near(actual: f64, expected: f64) {",
+          "+fn point(sk: &Sketch, id: &str) -> Vec2 {",
+          "+fn radius(sk: &Sketch, id: &str) -> f64 {",
+          "+fn check_plate(sk: &Sketch, r: f64) {",
+          "+fn typed_cad_and_text_node_share_the_solver() {",
+          "+fn plate_radius_edit_preserves_center_and_concentricity() {",
+          "+fn mechanical_capsule_has_closed_tangent_ends_and_equal_radii() {",
+          "+fn typed_geometry_orthogonality_angle_and_equal_length() {",
+          "+fn underconstraint_redundancy_and_conflict_are_not_the_same() {",
+          "+fn reversed_point_pairs_and_reference_dimensions() {",
+          "+fn existing_project_codec_and_history_preserve_sketch_source_and_geometry() {",
+          "+fn drag_preserves_distance_and_rejects_invalid_or_fixed_motion() {",
+          "+fn invalid_dimension_batches_leave_the_accepted_model_intact() {"
+        ]
+      }
+    ],
+    "run_id": 47843472260,
+    "jobs": [
+      {
+        "id": 146712959007,
+        "name": "linux",
+        "status": "completed",
+        "conclusion": "failure",
+        "head_sha": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify checked-out source",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Rust and quality tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install desktop build libraries",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Restore Rust cache",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record compiler",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check formatting",
+            "status": "completed",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Test inventory and checkpoint scripts",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Audit exact dependency declarations",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check all targets",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check Clippy warnings",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Test all targets",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Print evaluator timings (informational, dev profile)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Build Linux desktop and console applications",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare Linux development artifact",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run packaged CLI (Linux)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Upload Linux development artifact",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Restore Rust cache",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146745862950,
+        "name": "windows",
+        "status": "completed",
+        "conclusion": "skipped",
+        "head_sha": null,
+        "steps": null
+      }
+    ],
+    "note": "Diff paths fetched after original metadata; no new head recheck yet. Shared paths are potential overlap only."
+  },
+  {
+    "number": 1144,
+    "patch": [
+      {
+        "path": "docs/SOLIDCRAFT_CHANGES.md",
+        "patch_chars": 432,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/HYBRID_SHAPE_1054.md",
+        "patch_chars": 8291,
+        "hunks": 1,
+        "added_symbols": [
+          "+Payload size counts coordinate/triangle bytes, not capacity, allocator, native body, or peak process memory. `triangular_control_mesh` explicitly reconstructs "
+        ]
+      },
+      {
+        "path": "src/hybrid_shape.rs",
+        "patch_chars": 33351,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub struct ShapeRef {",
+          "+pub enum DisplayUnit {",
+          "+    pub fn millimetres_per_unit(self) -> f64 {",
+          "+pub struct Attributes {",
+          "+pub struct Tolerance {",
+          "+    fn default() -> Self {",
+          "+pub struct Metadata {",
+          "+pub enum Kind {",
+          "+pub struct Field {",
+          "+    pub fn new(",
+          "+    pub fn extent_mm(&self) -> f64 {",
+          "+    pub fn sample(&self, point_mm: [f64; 3]) -> R<f64> {",
+          "+pub struct PointCloud {",
+          "+    pub fn new(points: Arc<[Point]>, stop: Stop) -> R<Self> {",
+          "+    pub fn points(&self) -> &[Point] {"
+        ]
+      },
+      {
+        "path": "src/lib.rs",
+        "patch_chars": 174,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub mod hybrid_shape;"
+        ]
+      },
+      {
+        "path": "tests/hybrid_shape.rs",
+        "patch_chars": 19801,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn reference(object: u64) -> ShapeRef {",
+          "+fn approximate() -> Options {",
+          "+fn metadata() -> Metadata {",
+          "+fn tetrahedron() -> Arc<Mesh> {",
+          "+fn brep_box_mesh_is_shared_and_has_independent_volume_oracle() {",
+          "+fn triangular_control_roundtrip_is_distinct_from_limit_surface() {",
+          "+fn rejects_non_manifold_and_invalid_references_or_cancelled_work() {",
+          "+fn grid_cage_extracts_native_periodic_nurbs_without_claiming_id_equivalence() {",
+          "+fn acc_cube_is_approximate_and_retains_six_finite_patches() {",
+          "+fn sdf_sphere_reports_sampled_residual_not_certified_error() {",
+          "+fn implicit_fields_do_not_claim_distance_or_unclipped_surface() {",
+          "+fn planar_tspline_extracts_exact_nurbs_patches() {",
+          "+fn mesh_vertex_sampling_and_cloud_identity_preserve_explicit_metadata() {",
+          "+struct CellFixture {",
+          "+    fn pitch_mm(&self) -> f64 {"
+        ]
+      }
+    ],
+    "run_id": 47844051928,
+    "jobs": [
+      {
+        "id": 146714986087,
+        "name": "linux",
+        "status": "completed",
+        "conclusion": "failure",
+        "head_sha": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify checked-out source",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Rust and quality tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install desktop build libraries",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Restore Rust cache",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record compiler",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check formatting",
+            "status": "completed",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Test inventory and checkpoint scripts",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Audit exact dependency declarations",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check all targets",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check Clippy warnings",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Test all targets",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Print evaluator timings (informational, dev profile)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Build Linux desktop and console applications",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare Linux development artifact",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run packaged CLI (Linux)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Upload Linux development artifact",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Restore Rust cache",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146760823026,
+        "name": "windows",
+        "status": "completed",
+        "conclusion": "skipped",
+        "head_sha": null,
+        "steps": null
+      }
+    ],
+    "note": "Diff paths fetched after original metadata; no new head recheck yet. Shared paths are potential overlap only."
+  },
+  {
+    "number": 1155,
+    "patch": [
+      {
+        "path": "crates/sc-kernel/src/lib.rs",
+        "patch_chars": 228,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub mod persistent_topology;"
+        ]
+      },
+      {
+        "path": "crates/sc-kernel/src/persistent_topology.rs",
+        "patch_chars": 29513,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn invalid(message: &str) -> KernelError {",
+          "+fn budget(message: &str) -> KernelError {",
+          "+pub struct SnapshotId {",
+          "+    fn validate(self) -> Result<()> {",
+          "+pub enum Entity {",
+          "+    fn same_kind(self, other: Self) -> bool {",
+          "+    fn within_budget(self) -> bool {",
+          "+pub struct Reference {",
+          "+pub enum Resolution {",
+          "+    pub fn require_unique(&self) -> Result<Entity> {",
+          "+struct Layout {",
+          "+    fn contains(&self, entity: Entity) -> bool {",
+          "+struct NativeTopology {",
+          "+fn native_topology(body: &Body) -> Result<NativeTopology> {",
+          "+struct Successors {"
+        ]
+      },
+      {
+        "path": "crates/sc-kernel/src/persistent_topology_tests.rs",
+        "patch_chars": 4646,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn exact_merge_aliases_and_sticky_split_ambiguity() -> Result<()> {",
+          "+fn real_glue_reports_merge_until_explicit_reselection() -> Result<()> {",
+          "+fn returned_operand_cannot_reuse_its_older_history() -> Result<()> {",
+          "+fn edge_merge_distinguishes_duplicate_and_distinct_predecessors() -> Result<()> {"
+        ]
+      },
+      {
+        "path": "docs/development/PERSISTENT_TOPOLOGY.md",
+        "patch_chars": 3979,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/persistent_topology_contract.rs",
+        "patch_chars": 13606,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn invalid(message: &str) -> KernelError {",
+          "+fn cube() -> Result<Body> {",
+          "+fn certified_box(size: Vec3, producer: u64) -> Result<Body> {",
+          "+fn top(body: &Body) -> Result<usize> {",
+          "+fn vertex_at(body: &Body, point: Vec3) -> Result<usize> {",
+          "+fn edge_at(body: &Body, point: Vec3) -> Result<usize> {",
+          "+fn dimension_edit_preserves_all_box_roles_and_stable_names() -> Result<()> {",
+          "+fn boolean_split_edge_never_picks_one_piece() -> Result<()> {",
+          "+fn split_face_candidates_match_the_existing_exact_split_map() -> Result<()> {",
+          "+fn fillet_does_not_retarget_removed_edge_to_new_blend_face() -> Result<()> {",
+          "+fn legacy_snapshot_mismatch_and_replacement_fail_closed() -> Result<()> {",
+          "+fn native_save_reload_keeps_names_and_rejects_corrupt_order_or_revision() -> Result<()> {",
+          "+fn same_native_snapshot_preserves_every_kind_without_using_history() -> Result<()> {",
+          "+fn boolean_merge_is_explicit_and_round_trips_as_non_actionable() -> Result<()> {"
+        ]
+      }
+    ],
+    "run_id": 47843339709,
+    "jobs": [
+      {
+        "id": 146712494526,
+        "name": "linux",
+        "status": "completed",
+        "conclusion": "failure",
+        "head_sha": null,
+        "steps": [
+          {
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Verify checked-out source",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install Rust and quality tools",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Install desktop build libraries",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Restore Rust cache",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Record compiler",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Check formatting",
+            "status": "completed",
+            "conclusion": "failure"
+          },
+          {
+            "name": "Test inventory and checkpoint scripts",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Audit exact dependency declarations",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check all targets",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Check Clippy warnings",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Test all targets",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Print evaluator timings (informational, dev profile)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Build Linux desktop and console applications",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Prepare Linux development artifact",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Run packaged CLI (Linux)",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Upload Linux development artifact",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Restore Rust cache",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "Complete job",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "id": 146757796329,
+        "name": "windows",
+        "status": "completed",
+        "conclusion": "skipped",
+        "head_sha": null,
+        "steps": null
+      }
+    ],
+    "note": "Diff paths fetched after original metadata; no new head recheck yet. Shared paths are potential overlap only."
+  }
+]

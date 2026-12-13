@@ -2,21 +2,22 @@
 //! Curves are sampled polylines, not NURBS. All coordinates are in model units.
 mod panels;
 
-use crate::engine::{cancelled, cross, dot, finite_point, length, map_shape, num, shape, sub};
+use crate::engine::{cancelled, cross, dot, finite_point, length, num, shape, sub};
 use crate::model::*;
-use crate::robust_geometry::{incircle2d, orient2d};
+use crate::robust_geometry::{incircle2d, orient2d, orient3d};
 use std::cmp::Ordering;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 mod ornament;
+mod patterns;
 mod spade_planar;
 
 const GEOMETRY: InputSpec = g("geometry", "形状", DataType::Geometry);
 const POINTS: InputSpec = g("points", "点リスト", DataType::Point);
 const GRID: &[InputSpec] = &[
-    i("nx", "列", 8., 1., 64.),
-    i("ny", "行", 6., 1., 64.),
+    i("nx", "列", 8., 1., MAX_ITEMS as f64),
+    i("ny", "行", 6., 1., MAX_ITEMS as f64),
     n("size", "間隔 / 半径", 10., 0.01, 1000., 0.5),
 ];
 const MAX_SITES: usize = 256;
@@ -28,8 +29,8 @@ static RECTGRID: NodeSpec = NodeSpec {
     description: "XY 平面に行優先で等間隔の点を生成。X/Y の個数と間隔を設定します。",
     keywords: "rectangular square grid lattice 格子 四角",
     inputs: &[
-        i("nx", "X 個数", 8., 1., 64.),
-        i("ny", "Y 個数", 6., 1., 64.),
+        i("nx", "X 個数", 8., 1., MAX_ITEMS as f64),
+        i("ny", "Y 個数", 6., 1., MAX_ITEMS as f64),
         n("dx", "X 間隔", 10., 0.01, 1000., 0.5),
         n("dy", "Y 間隔", 10., 0.01, 1000., 0.5),
     ],
@@ -57,8 +58,8 @@ static RADIALGRID: NodeSpec = NodeSpec {
     description: "原点と同心円上の点。円周に点を均等に配置します。",
     keywords: "radial grid polar rings 放射 同心円",
     inputs: &[
-        i("rings", "円の数", 4., 1., 32.),
-        i("spokes", "円周の点数", 12., 3., 128.),
+        i("rings", "円の数", 4., 1., (MAX_ITEMS - 1) as f64),
+        i("spokes", "円周の点数", 12., 3., (MAX_ITEMS - 1) as f64),
         n("step", "半径間隔", 12., 0.01, 1000., 0.5),
     ],
     output: DataType::Point,
@@ -104,8 +105,8 @@ static VORONOI2D: NodeSpec = NodeSpec {
 static CONVEXHULL2D: NodeSpec = NodeSpec {
     label: "凸包 2D",
     category: "曲線",
-    description: "XY 投影の点群を包む最小の凸多角形を作ります。非共線の 3 点以上が必要です。",
-    keywords: "convex hull envelope 凸包 外周",
+    description: "同一平面上の点群から最小の凸多角形を作ります。平面を自動判定し、元の 3D 座標を保持します。非共面または全共線の入力は拒否します。",
+    keywords: "convex hull planar arbitrary plane projection envelope 凸包 外周",
     inputs: &[POINTS],
     output: DataType::Curve,
 };
@@ -161,7 +162,7 @@ static POINTARRAY: NodeSpec = NodeSpec {
 static ROTATE3D: NodeSpec = NodeSpec {
     label: "任意軸回転 3D",
     category: "変形",
-    description: "指定された中心点と軸ベクトルの周りを右手系で回転します。角度は度。ゼロ軸は不可。",
+    description: "指定された中心点と軸ベクトルの周りを右手系で回転します。角度は度。軸の長さには依存せず、ゼロ軸は不可。",
     keywords: "rotate 3d axis angle rodrigues 任意軸 回転",
     inputs: &[
         GEOMETRY,
@@ -234,7 +235,7 @@ static POPULATE_MESH: NodeSpec = NodeSpec {
     keywords: "populate geometry mesh surface random points seed 表面 点 ランダム",
     inputs: &[
         g("mesh", "メッシュ", DataType::Mesh),
-        i("count", "個数", 50., 1., 2048.),
+        i("count", "個数", 50., 1., MAX_ITEMS as f64),
         i("seed", "シード", 1., 0., 100000.),
     ],
     output: DataType::Point,
@@ -310,6 +311,7 @@ pub(crate) fn spec(kind: NodeKind) -> &'static NodeSpec {
         InsetCell => &panels::INSET,
         MeshFacePanels => &panels::FACE_PANELS,
         k if ornament::is_kind(k) => ornament::spec(k),
+        k if patterns::is_kind(k) => patterns::spec(k),
         _ => unreachable!("not a generative node"),
     }
 }
@@ -343,6 +345,7 @@ pub(crate) fn is_kind(kind: NodeKind) -> bool {
             | NodeKind::InsetCell
             | NodeKind::MeshFacePanels
     ) || ornament::is_kind(kind)
+        || patterns::is_kind(kind)
 }
 pub(crate) fn is_list(kind: NodeKind) -> bool {
     matches!(
@@ -365,6 +368,13 @@ fn count(a: &[&Value], k: usize, limit: usize) -> Result<usize, String> {
     }
     Ok(v as usize)
 }
+fn grid_count(nx: usize, ny: usize, extra: usize) -> Result<usize, String> {
+    nx.checked_mul(ny)
+        .and_then(|n| n.checked_add(extra))
+        .filter(|&n| n <= MAX_ITEMS)
+        .ok_or_else(|| "格子の生成個数が上限を超えています。".into())
+}
+
 fn point(v: &Value) -> Result<[f64; 3], String> {
     match v {
         Value::Point(p) if finite_point(*p) => Ok(*p),
@@ -419,17 +429,19 @@ pub(crate) fn estimate(kind: NodeKind, a: &[&Value]) -> Result<(usize, usize), S
     if ornament::is_kind(kind) {
         return ornament::estimate(kind, a);
     }
+    if patterns::is_kind(kind) {
+        return patterns::estimate(kind, a);
+    }
     let n = match kind {
-        RectGrid | TriangularGrid | HexGrid | HexPanels | GridArray => count(
-            a,
-            if kind == GridArray { 1 } else { 0 },
-            64,
-        )?
-        .saturating_mul(count(a, if kind == GridArray { 2 } else { 1 }, 64)?),
+        RectGrid | TriangularGrid | HexGrid => {
+            grid_count(count(a, 0, MAX_ITEMS)?, count(a, 1, MAX_ITEMS)?, 0)?
+        }
+        HexPanels => grid_count(count(a, 0, 64)?, count(a, 1, 64)?, 0)?,
+        GridArray => grid_count(count(a, 1, 32)?, count(a, 2, 32)?, 0)?,
         TriPanels => 2 * count(a, 0, 32)? * count(a, 1, 32)?,
-        RadialGrid => 1 + count(a, 0, 32)? * count(a, 1, 128)?,
+        RadialGrid => grid_count(count(a, 0, MAX_ITEMS - 1)?, count(a, 1, MAX_ITEMS - 1)?, 1)?,
         FractalTree => (1usize << count(a, 3, 10)?) - 1,
-        PopulateMesh => count(a, 1, 2048)?,
+        PopulateMesh => count(a, 1, MAX_ITEMS)?,
         CurveArray => count(a, 2, 128)?,
         LifeGrid => count(a, 0, 64)? * count(a, 1, 64)?,
         MeshFacePanels => match shape(a)? {
@@ -495,26 +507,58 @@ pub(crate) fn run_item(
     if ornament::is_kind(kind) {
         return ornament::run_item(kind, a, cancel);
     }
+    if patterns::is_kind(kind) {
+        return patterns::run_item(kind, a, cancel);
+    }
     match kind {
         ShapeMorph | InsetCell | MeshFacePanels => panels::run(kind, a, cancel),
-        RectGrid | TriangularGrid | HexGrid | HexPanels | TriPanels => {
-            let nx = count(a, 0, 64)?;
-            let ny = count(a, 1, 64)?;
+        RectGrid | TriangularGrid | HexGrid => {
+            let nx = count(a, 0, MAX_ITEMS)?;
+            let ny = count(a, 1, MAX_ITEMS)?;
             let size = num(a, 2)?;
-            let mut out = Vec::new();
+            let dy = if kind == RectGrid { num(a, 3)? } else { 0. };
+            let mut out = crate::engine::generation_buffer(grid_count(nx, ny, 0)?)?;
+            let sqrt3 = 3f64.sqrt();
+            for y in 0..ny {
+                cancelled(cancel)?;
+                let row = y as f64;
+                let offset = if y.is_multiple_of(2) { 0. } else { 0.5 };
+                let py = match kind {
+                    RectGrid => row * dy,
+                    TriangularGrid => row * sqrt3 * 0.5 * size,
+                    HexGrid => row * 1.5 * size,
+                    _ => unreachable!(),
+                };
+                for x in 0..nx {
+                    if x % 256 == 0 && x != 0 {
+                        cancelled(cancel)?;
+                    }
+                    let px = match kind {
+                        RectGrid => x as f64 * size,
+                        TriangularGrid => (x as f64 + offset) * size,
+                        HexGrid => (x as f64 + offset) * sqrt3 * size,
+                        _ => unreachable!(),
+                    };
+                    out.push(Value::Point([px, py, 0.]));
+                }
+            }
+            Ok(out)
+        }
+        HexPanels | TriPanels => {
+            let limit = if kind == TriPanels { 32 } else { 64 };
+            let nx = count(a, 0, limit)?;
+            let ny = count(a, 1, limit)?;
+            let size = num(a, 2)?;
+            let fill = num(a, 3)?;
+            let n = grid_count(nx, ny, 0)? * if kind == TriPanels { 2 } else { 1 };
+            let mut out = crate::engine::generation_buffer(n)?;
             for y in 0..ny {
                 cancelled(cancel)?;
                 for x in 0..nx {
                     match kind {
-                        RectGrid => {
-                            out.push(Value::Point([x as f64 * size, y as f64 * num(a, 3)?, 0.]))
-                        }
-                        TriangularGrid | HexGrid => {
-                            out.push(Value::Point(cell_center(kind, x, y, size)))
-                        }
                         HexPanels => {
                             let c = cell_center(kind, x, y, size);
-                            let r = size * num(a, 3)?;
+                            let r = size * fill;
                             let p = (0..6)
                                 .map(|k| {
                                     let t = PI / 6. + TAU * k as f64 / 6.;
@@ -529,7 +573,6 @@ pub(crate) fn run_item(
                             let q = add(p, [size, 0., 0.]);
                             let r = add(p, [size * 0.5, h, 0.]);
                             let s = add(q, [size * 0.5, h, 0.]);
-                            let fill = num(a, 3)?;
                             out.push(curve(shrink_triangle([p, q, r], fill), true)?);
                             out.push(curve(shrink_triangle([q, s, r], fill), true)?);
                         }
@@ -540,19 +583,36 @@ pub(crate) fn run_item(
             Ok(out)
         }
         RadialGrid => {
-            let rings = count(a, 0, 32)?;
-            let spokes = count(a, 1, 128)?;
+            let rings = count(a, 0, MAX_ITEMS - 1)?;
+            let spokes = count(a, 1, MAX_ITEMS - 1)?;
             let step = num(a, 2)?;
-            let mut out = vec![Value::Point([0.; 3])];
-            for r in 1..=rings {
-                cancelled(cancel)?;
+            let mut out = crate::engine::generation_buffer(grid_count(rings, spokes, 1)?)?;
+            out.push(Value::Point([0.; 3]));
+            if rings == 1 {
                 for k in 0..spokes {
+                    if k % 256 == 0 {
+                        cancelled(cancel)?;
+                    }
                     let t = TAU * k as f64 / spokes as f64;
-                    out.push(Value::Point([
-                        step * r as f64 * t.cos(),
-                        step * r as f64 * t.sin(),
-                        0.,
-                    ]));
+                    out.push(Value::Point([step * t.cos(), step * t.sin(), 0.]));
+                }
+                return Ok(out);
+            }
+            let mut directions = crate::engine::generation_buffer(spokes)?;
+            for k in 0..spokes {
+                if k % 256 == 0 {
+                    cancelled(cancel)?;
+                }
+                let t = TAU * k as f64 / spokes as f64;
+                directions.push([t.cos(), t.sin()]);
+            }
+            for r in 1..=rings {
+                let radius = step * r as f64;
+                for (k, &[cos, sin]) in directions.iter().enumerate() {
+                    if k % 256 == 0 {
+                        cancelled(cancel)?;
+                    }
+                    out.push(Value::Point([radius * cos, radius * sin, 0.]));
                 }
             }
             Ok(out)
@@ -562,8 +622,9 @@ pub(crate) fn run_item(
             let nx = count(a, 1, 32)?;
             let ny = count(a, 2, 32)?;
             let (dx, dy) = (num(a, 3)?, num(a, 4)?);
-            array_budget(v, nx * ny)?;
-            let mut out = Vec::with_capacity(nx * ny);
+            let n = grid_count(nx, ny, 0)?;
+            array_budget(v, n)?;
+            let mut out = crate::engine::generation_buffer(n)?;
             for y in 0..ny {
                 for x in 0..nx {
                     cancelled(cancel)?;
@@ -576,23 +637,44 @@ pub(crate) fn run_item(
             let v = shape(a)?;
             let c = point(a.get(1).ok_or("回転中心が必要です。")?)?;
             let axis = [num(a, 2)?, num(a, 3)?, num(a, 4)?];
-            let len = length(axis);
-            if len < 1e-12 {
+            // Normalize the direction, not its magnitude. Scaling before squaring
+            // avoids overflow and underflow even for very large or tiny inputs.
+            let scale = axis.into_iter().map(f64::abs).fold(0., f64::max);
+            if scale == 0. {
                 return Err("回転軸の長さがゼロです。".into());
             }
-            let u = mul(axis, 1. / len);
-            let (s, k) = num(a, 5)?.to_radians().sin_cos();
+            let scaled = axis.map(|component| component / scale);
+            let u = mul(scaled, 1. / length(scaled));
+
+            // Retain the legacy degree port. Reduce before converting to radians
+            // and make exact full/quarter/half turns independent of libm rounding.
+            let mut degrees = num(a, 5)? % 360.;
+            if degrees > 180. {
+                degrees -= 360.;
+            } else if degrees < -180. {
+                degrees += 360.;
+            }
+            let (sin, one_minus_cos) = match degrees {
+                0. => (0., 0.),
+                90. => (1., 1.),
+                -90. => (-1., 1.),
+                180. | -180. => (0., 2.),
+                _ => {
+                    let rad = degrees.to_radians();
+                    (rad.sin(), 2. * (rad * 0.5).sin().powi(2))
+                }
+            };
             Ok(vec![crate::engine::map_affine_shape(
                 v,
                 |p| {
-                    let d = sub(p, c);
-                    add(
-                        c,
-                        add(
-                            add(mul(d, k), mul(cross(u, d), s)),
-                            mul(u, dot(u, d) * (1. - k)),
-                        ),
-                    )
+                    if degrees == 0. {
+                        return p;
+                    }
+                    // Incremental Rodrigues formula: avoid subtracting and then
+                    // re-adding a distant center, and avoid 1 - cos cancellation.
+                    let perpendicular = cross(u, sub(p, c));
+                    let bend = cross(u, perpendicular);
+                    add(p, add(mul(perpendicular, sin), mul(bend, one_minus_cos)))
                 },
                 cancel,
             )?])
@@ -601,38 +683,16 @@ pub(crate) fn run_item(
             let (x, y) = (num(a, 1)?, num(a, 2)?);
             Ok(vec![crate::engine::map_affine_shape(
                 shape(a)?,
-                |p| [p[0] + x * p[2], p[1] + y * p[2], p[2]],
+                |p| [x.mul_add(p[2], p[0]), y.mul_add(p[2], p[1]), p[2]],
                 cancel,
             )?])
         }
-        Taper => {
-            let v = shape(a)?;
-            let p = match v {
-                Value::Curve(c) => c.points.as_slice(),
-                Value::Mesh(m) => m.vertices.as_slice(),
-                _ => return Err("高さのある曲線またはメッシュが必要です。".into()),
-            };
-            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-            for chunk in p.chunks(256) {
-                cancelled(cancel)?;
-                for q in chunk {
-                    lo = lo.min(q[2]);
-                    hi = hi.max(q[2]);
-                }
-            }
-            if !lo.is_finite() || hi - lo < 1e-9 {
-                return Err("形状の高さがありません。".into());
-            }
-            let f = num(a, 1)?;
-            Ok(vec![map_shape(
-                v,
-                |p| {
-                    let k = 1. + (f - 1.) * (p[2] - lo) / (hi - lo);
-                    [p[0] * k, p[1] * k, p[2]]
-                },
-                cancel,
-            )?])
-        }
+        Taper => Ok(vec![crate::nodes_shape::deformation::legacy_taper(
+            shape(a)?,
+            1.,
+            num(a, 1)?,
+            cancel,
+        )?]),
         CurveAttractor => {
             let p = point(shape(a)?)?;
             let Some(Value::Curve(c)) = a.get(1) else {
@@ -720,7 +780,7 @@ pub(crate) fn run_item(
             let Value::Mesh(mesh) = shape(a)? else {
                 return Err("メッシュが必要です。".into());
             };
-            populate_mesh(mesh, count(a, 1, 2048)?, num(a, 2)? as u64, cancel)
+            populate_mesh(mesh, count(a, 1, MAX_ITEMS)?, num(a, 2)? as u64, cancel)
         }
         CurveArray => {
             let source = shape(a)?;
@@ -771,12 +831,36 @@ pub(crate) fn run_list(
 ) -> Result<Vec<Value>, String> {
     use NodeKind::*;
     cancelled(cancel)?;
-    let input = points(list(lists, 0)?)?;
+    let raw = list(lists, 0)?;
+    if kind == PointArray {
+        if raw.len() > MAX_ITEMS {
+            return Err("点が多すぎます。".into());
+        }
+        // Validate without allocating a second coordinate list.
+        for (index, v) in raw.iter().enumerate() {
+            if index % 256 == 0 {
+                cancelled(cancel)?;
+            }
+            point(v)?;
+        }
+        let shapes = list(lists, 1)?;
+        if shapes.len() != 1 {
+            return Err("点配置にはブランチごとに元形状が 1 個必要です。".into());
+        }
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        array_budget(&shapes[0], raw.len())?;
+        let mut out = crate::engine::generation_buffer(raw.len())?;
+        for v in raw {
+            cancelled(cancel)?;
+            out.push(translated(&shapes[0], point(v)?, cancel)?);
+        }
+        return Ok(out);
+    }
+    let input = points(raw)?;
     if ornament::is_kind(kind) {
         return ornament::run_list(kind, &input, lists, cancel);
-    }
-    if kind == PointArray && list(lists, 1)?.len() != 1 {
-        return Err("点配置にはブランチごとに元形状が 1 個必要です。".into());
     }
     if input.is_empty() {
         return Ok(Vec::new());
@@ -820,17 +904,6 @@ pub(crate) fn run_list(
                 });
             }
             Ok(out)
-        }
-        PointArray => {
-            let shapes = list(lists, 1)?;
-            array_budget(&shapes[0], input.len())?;
-            input
-                .into_iter()
-                .map(|p| {
-                    cancelled(cancel)?;
-                    translated(&shapes[0], p, cancel)
-                })
-                .collect()
         }
         _ => Err("未対応のリストノードです。".into()),
     }
@@ -963,40 +1036,122 @@ fn orientation(a: P2, b: P2, c: P2) -> Result<Ordering, String> {
 }
 
 fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
-    // Signed zero represents the same geometric coordinate. Canonicalize
-    // before total_cmp so all equal X coordinates share one Y ordering.
-    let mut p: Vec<P2> = input
-        .iter()
-        .map(|p| [p[0], p[1]].map(|x| if x == 0. { 0. } else { x }))
-        .collect();
-    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-    p.dedup();
-    if p.len() < 3 {
+    // Canonicalize signed zero before sorting and exact duplicate removal.
+    let mut points = Vec::with_capacity(input.len());
+    for (k, &point) in input.iter().enumerate() {
+        if k % 128 == 0 {
+            cancelled(cancel)?;
+        }
+        if !point.iter().all(|coordinate| coordinate.is_finite()) {
+            return Err("凸包の入力点に非有限値があります。".into());
+        }
+        points.push(point.map(|coordinate| if coordinate == 0. { 0. } else { coordinate }));
+    }
+    points.sort_by(|a, b| {
+        a[0].total_cmp(&b[0])
+            .then(a[1].total_cmp(&b[1]))
+            .then(a[2].total_cmp(&b[2]))
+    });
+    points.dedup();
+    if points.len() < 3 {
         return Err("凸包には異なる 3 点以上が必要です。".into());
     }
-    let mut lo: Vec<P2> = Vec::new();
-    let mut hi: Vec<P2> = Vec::new();
-    for (k, &q) in p.iter().enumerate() {
+
+    // Find a non-collinear triple and a cyclic coordinate projection with a
+    // nonzero projected area. Such a projection is one-to-one on that plane.
+    // The cyclic axis pairs preserve a right-handed orientation convention.
+    let project = |point: [f64; 3], axes: (usize, usize)| [point[axes.0], point[axes.1]];
+    let a = points[0];
+    let b = points[1];
+    let mut plane = None;
+    'find_plane: for (k, &candidate) in points.iter().enumerate().skip(2) {
+        if k % 128 == 0 {
+            cancelled(cancel)?;
+        }
+        for axes in [(0, 1), (1, 2), (2, 0)] {
+            if orientation(project(a, axes), project(b, axes), project(candidate, axes))?
+                != Ordering::Equal
+            {
+                plane = Some((axes, candidate));
+                break 'find_plane;
+            }
+        }
+    }
+    let Some((axes, plane_point)) = plane else {
+        return Err("点が同一直線上にあります。".into());
+    };
+
+    // A 2D hull is defined only for a coplanar point set. Use the existing
+    // exact predicate on represented binary64 coordinates; do not silently
+    // flatten non-planar input or modify the shared predicate implementation.
+    let omitted_axis = 3 - axes.0 - axes.1;
+    // Coordinate-aligned planes need no exact 3D determinant per point.
+    // All other planes are checked against the selected non-collinear triple.
+    let mut axis_aligned = true;
+    for (k, &point) in points.iter().enumerate() {
+        if k % 128 == 0 {
+            cancelled(cancel)?;
+        }
+        if point[omitted_axis] != a[omitted_axis] {
+            axis_aligned = false;
+            break;
+        }
+    }
+    if !axis_aligned {
+        for (k, &point) in points.iter().enumerate() {
+            if k % 128 == 0 {
+                cancelled(cancel)?;
+            }
+            let side = orient3d(a, b, plane_point, point)
+                .map(|result| result.sign)
+                .ok_or_else(|| "凸包の平面判定に有限な座標が必要です。".to_string())?;
+            if side != Ordering::Equal {
+                return Err("二次元凸包には同一平面上の点が必要です。".into());
+            }
+        }
+    }
+
+    // Keep the original 3D vertices. Since the selected projection is
+    // non-degenerate on the validated plane, distinct points remain distinct.
+    let mut projected: Vec<(P2, [f64; 3])> = points
+        .into_iter()
+        .map(|point| (project(point, axes), point))
+        .collect();
+    projected.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])));
+
+    // Andrew's monotone chain with certified orientation signs. Collinear
+    // points on an edge are removed; shallow genuine corners are retained.
+    let mut lo: Vec<usize> = Vec::new();
+    let mut hi: Vec<usize> = Vec::new();
+    for k in 0..projected.len() {
         if k % 128 == 0 {
             cancelled(cancel)?;
         }
         while lo.len() >= 2
-            && orientation(lo[lo.len() - 2], lo[lo.len() - 1], q)? != Ordering::Greater
+            && orientation(
+                projected[lo[lo.len() - 2]].0,
+                projected[lo[lo.len() - 1]].0,
+                projected[k].0,
+            )? != Ordering::Greater
         {
             lo.pop();
         }
-        lo.push(q);
+        lo.push(k);
     }
-    for (k, &q) in p.iter().rev().enumerate() {
-        if k % 128 == 0 {
+    for (step, k) in (0..projected.len()).rev().enumerate() {
+        if step % 128 == 0 {
             cancelled(cancel)?;
         }
         while hi.len() >= 2
-            && orientation(hi[hi.len() - 2], hi[hi.len() - 1], q)? != Ordering::Greater
+            && orientation(
+                projected[hi[hi.len() - 2]].0,
+                projected[hi[hi.len() - 1]].0,
+                projected[k].0,
+            )? != Ordering::Greater
         {
             hi.pop();
         }
-        hi.push(q);
+        hi.push(k);
     }
     lo.pop();
     hi.pop();
@@ -1004,10 +1159,19 @@ fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, Str
     if lo.len() < 3 {
         return Err("点が同一直線上にあります。".into());
     }
-    Ok(vec![curve(
-        lo.into_iter().map(|p| [p[0], p[1], 0.]).collect(),
-        true,
-    )?])
+    let vertices: Vec<[f64; 3]> = lo.into_iter().map(|index| projected[index].1).collect();
+    // Hull vertices are a subset of the finite input points. The shared curve
+    // constructor also enforces the graph's modelling-range bound, which would
+    // reject valid extreme finite inputs given directly to this function; graph
+    // inputs are already bounded by `points` before they reach the hull.
+    if vertices.len() > MAX_VERTICES {
+        return Err("曲線の座標または点数が無効です。".into());
+    }
+    Ok(vec![Value::Curve(Arc::new(Curve {
+        points: vertices,
+        closed: true,
+        geometry: None,
+    }))])
 }
 
 fn life_step(cells: &[bool], nx: usize, ny: usize) -> Vec<bool> {
@@ -1042,7 +1206,10 @@ fn populate_mesh(
     seed: u64,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
-    let mut weights = Vec::with_capacity(mesh.triangles.len());
+    if n > MAX_ITEMS || mesh.triangles.len() > MAX_TOTAL_WEIGHT / 2 {
+        return Err("メッシュ表面の点生成が大きすぎます。".into());
+    }
+    let mut weights = crate::engine::generation_buffer(mesh.triangles.len())?;
     let mut total = 0.;
     for (i, t) in mesh.triangles.iter().enumerate() {
         if i % 256 == 0 {
@@ -1058,7 +1225,7 @@ fn populate_mesh(
         return Err("面積のあるメッシュが必要です。".into());
     }
     let mut rng = crate::gh_nodes::Rng::new(seed);
-    let mut out = Vec::with_capacity(n);
+    let mut out = crate::engine::generation_buffer(n)?;
     for _ in 0..n {
         cancelled(cancel)?;
         let pick = rng.next_f64() * total;
@@ -1451,12 +1618,256 @@ mod tests {
         }
     }
 
+    fn hull_project(point: [f64; 3], axes: (usize, usize)) -> P2 {
+        [point[axes.0], point[axes.1]]
+    }
+
+    fn assert_hull_contract(input: &[[f64; 3]], axes: (usize, usize), value: &Value) {
+        let result = c(value);
+        let ring = &result.points;
+        assert!(result.closed);
+        assert!(ring.len() >= 3);
+        assert_ne!(ring.first(), ring.last());
+        assert!(ring.iter().all(|vertex| input.contains(vertex)));
+        let mut unique = ring
+            .iter()
+            .map(|&vertex| hull_project(vertex, axes))
+            .collect::<Vec<_>>();
+        unique.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        unique.dedup();
+        assert_eq!(unique.len(), ring.len());
+
+        let first = hull_project(ring[0], axes);
+        for &vertex in &ring[1..] {
+            let projected = hull_project(vertex, axes);
+            assert!(
+                first[0] < projected[0] || (first[0] == projected[0] && first[1] <= projected[1])
+            );
+        }
+
+        for index in 0..ring.len() {
+            let a = hull_project(ring[index], axes);
+            let b = hull_project(ring[(index + 1) % ring.len()], axes);
+            let next = hull_project(ring[(index + 2) % ring.len()], axes);
+            assert_eq!(orientation(a, b, next).unwrap(), Ordering::Greater);
+            for &point in input {
+                assert_ne!(
+                    orientation(a, b, hull_project(point, axes)).unwrap(),
+                    Ordering::Less
+                );
+            }
+        }
+    }
+
+    // Independent O(n*h) gift-wrapping oracle using i128 integer determinants.
+    // It intentionally does not call the production monotone-chain predicate.
+    fn gift_wrap_oracle(points: &[[i64; 2]]) -> Vec<[i64; 2]> {
+        let mut points = points.to_vec();
+        points.sort_unstable();
+        points.dedup();
+        if points.len() < 3 {
+            return points;
+        }
+
+        let start = 0;
+        let mut current = start;
+        let mut hull = Vec::new();
+        loop {
+            hull.push(points[current]);
+            let mut next = (0..points.len())
+                .find(|&index| index != current)
+                .expect("at least two distinct points");
+            for candidate in 0..points.len() {
+                if candidate == current || candidate == next {
+                    continue;
+                }
+                let dx = points[next][0] as i128 - points[current][0] as i128;
+                let dy = points[next][1] as i128 - points[current][1] as i128;
+                let cx = points[candidate][0] as i128 - points[current][0] as i128;
+                let cy = points[candidate][1] as i128 - points[current][1] as i128;
+                let turn = dx * cy - dy * cx;
+                let distance = |index: usize| {
+                    let x = points[index][0] as i128 - points[current][0] as i128;
+                    let y = points[index][1] as i128 - points[current][1] as i128;
+                    x * x + y * y
+                };
+                if turn < 0 || (turn == 0 && distance(candidate) > distance(next)) {
+                    next = candidate;
+                }
+            }
+            current = next;
+            if current == start {
+                break;
+            }
+            assert!(
+                hull.len() <= points.len(),
+                "gift-wrapping oracle did not close"
+            );
+        }
+        hull
+    }
+
+    #[test]
+    fn hull_handles_concavity_duplicates_and_edge_collinearity() {
+        let points = [
+            [0., 0., 0.],
+            [4., 0., 0.],
+            [4., 4., 0.],
+            [0., 4., 0.],
+            [2., 1., 0.],
+            [2., 2., 0.],
+            [2., 0., 0.],
+            [0., 0., 0.],
+        ];
+        let values = hull(&points, &|| false).unwrap();
+        assert_eq!(
+            c(&values[0]).points,
+            vec![[0., 0., 0.], [4., 0., 0.], [4., 4., 0.], [0., 4., 0.]]
+        );
+        assert_hull_contract(&points, (0, 1), &values[0]);
+    }
+
+    #[test]
+    fn hull_preserves_vertices_on_a_tilted_plane() {
+        let points = [
+            [0., 0., 0.],
+            [4., 0., -4.],
+            [4., 4., -8.],
+            [0., 4., -4.],
+            [2., 2., -4.],
+            [1., 0., -1.],
+            [0., 0., 0.],
+        ];
+        let values = hull(&points, &|| false).unwrap();
+        assert_eq!(
+            c(&values[0]).points,
+            vec![[0., 0., 0.], [4., 0., -4.], [4., 4., -8.], [0., 4., -4.]]
+        );
+        assert_hull_contract(&points, (0, 1), &values[0]);
+    }
+
+    #[test]
+    fn hull_selects_vertical_and_cyclic_coordinate_projections() {
+        let vertical = [
+            [7., 0., 0.],
+            [7., 4., 0.],
+            [7., 4., 4.],
+            [7., 0., 4.],
+            [7., 2., 2.],
+        ];
+        let vertical_values = hull(&vertical, &|| false).unwrap();
+        assert_hull_contract(&vertical, (1, 2), &vertical_values[0]);
+
+        let constant_y = [
+            [0., 7., 0.],
+            [4., 7., 0.],
+            [4., 7., 4.],
+            [0., 7., 4.],
+            [2., 7., 2.],
+        ];
+        let cyclic_values = hull(&constant_y, &|| false).unwrap();
+        assert_hull_contract(&constant_y, (2, 0), &cyclic_values[0]);
+    }
+
+    #[test]
+    fn hull_rejects_non_coplanar_and_non_finite_inputs() {
+        assert!(
+            hull(
+                &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                &|| false
+            )
+            .is_err()
+        );
+        assert!(
+            hull(
+                &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [f64::NAN, 0., 0.]],
+                &|| false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn hull_handles_opposite_extreme_finite_coordinates() {
+        let m = f64::MAX;
+        let points = [
+            [-m, -m, 0.],
+            [m, -m, 0.],
+            [m, m, 0.],
+            [-m, m, 0.],
+            [0., 0., 0.],
+        ];
+        let values = hull(&points, &|| false).unwrap();
+        assert_eq!(c(&values[0]).points.len(), 4);
+        assert_hull_contract(&points, (0, 1), &values[0]);
+    }
+
+    #[test]
+    fn hull_handles_large_offsets_with_ulp_sized_edges() {
+        let base = 2_f64.powi(500);
+        let step = 2_f64.powi(448);
+        let far = base + 4. * step;
+        let middle = base + 2. * step;
+        let points = [
+            [base, base, 0.],
+            [far, base, 0.],
+            [far, far, 0.],
+            [base, far, 0.],
+            [middle, middle, 0.],
+        ];
+        let values = hull(&points, &|| false).unwrap();
+        assert_eq!(c(&values[0]).points.len(), 4);
+        assert_hull_contract(&points, (0, 1), &values[0]);
+    }
+
+    #[test]
+    fn hull_matches_independent_gift_wrapping_oracle() {
+        let mut seed = 0x5eed_2d2d_u64;
+        let mut checked = 0;
+        for _ in 0..96 {
+            let mut fixture = Vec::with_capacity(32);
+            for _ in 0..32 {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let x = ((seed >> 32) % 81) as i64 - 40;
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let y = ((seed >> 32) % 81) as i64 - 40;
+                fixture.push([x, y]);
+            }
+            let expected = gift_wrap_oracle(&fixture);
+            if expected.len() < 3 {
+                continue;
+            }
+            let input = fixture
+                .iter()
+                .map(|point| [point[0] as f64, point[1] as f64, 0.])
+                .collect::<Vec<_>>();
+            let values = hull(&input, &|| false).unwrap();
+            let actual = c(&values[0])
+                .points
+                .iter()
+                .map(|point| [point[0] as i64, point[1] as i64])
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected);
+            assert_hull_contract(&input, (0, 1), &values[0]);
+            checked += 1;
+        }
+        assert!(
+            checked >= 64,
+            "too few non-degenerate oracle fixtures: {checked}"
+        );
+    }
+
     #[test]
     fn hull_signed_zero_does_not_change_geometric_order() {
         let p = [[-0., 1., 0.], [0., 0., 0.], [1., 0., 0.], [1., 1., 0.]];
         let values = hull(&p, &|| false).unwrap();
         assert_eq!(c(&values[0]).points.len(), 4);
         assert_eq!(area_xy(&values[0]), 1.);
+        assert_hull_contract(&p, (0, 1), &values[0]);
     }
 
     #[test]
@@ -1513,6 +1924,140 @@ mod tests {
         let p = point(&v[0]).unwrap();
         assert!(dist2(p, [2., 2., 0.]) < 1e-20);
     }
+    fn rotate_value(
+        source: Value,
+        center: [f64; 3],
+        axis: [f64; 3],
+        angle: f64,
+    ) -> Result<Value, String> {
+        let args = [
+            source,
+            Value::Point(center),
+            Value::Number(axis[0]),
+            Value::Number(axis[1]),
+            Value::Number(axis[2]),
+            Value::Number(angle),
+        ];
+        let refs: Vec<_> = args.iter().collect();
+        Ok(run_item(NodeKind::Rotate3d, &refs, &|| false)?.remove(0))
+    }
+
+    fn near_affine(actual: [f64; 3], expected: [f64; 3], tolerance: f64) {
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() <= tolerance, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn rotate3d_axis_magnitude_is_irrelevant_even_at_float_limits() {
+        for scale in [f64::from_bits(1), 1e-300, 1e-15, 1., 1e300, f64::MAX] {
+            let result = rotate_value(
+                Value::Point([2., 0., 0.]),
+                [0.; 3],
+                [scale, scale, 0.],
+                180.,
+            )
+            .unwrap();
+            near_affine(point(&result).unwrap(), [0., 2., 0.], 1e-12);
+        }
+        let result = rotate_value(Value::Point([1., 0., 0.]), [0.; 3], [0., 0., -2.], 90.).unwrap();
+        assert_eq!(result, Value::Point([0., -1., 0.]));
+    }
+
+    #[test]
+    fn rotate3d_preserves_full_turn_and_tiny_rotation_at_distant_center() {
+        let source = Value::Point([1e-8, 2e-8, 3.]);
+        let center = [1e9, 0., 0.];
+        for angle in [0., 360., -720., 360_000_000_000.] {
+            assert_eq!(
+                rotate_value(source.clone(), center, [0., 0., 1.], angle).unwrap(),
+                source
+            );
+        }
+        let result = rotate_value(source, center, [0., 0., 1.], 1e-9).unwrap();
+        let p = point(&result).unwrap();
+        assert!(p[0] > 0.99e-8, "lost source coordinate: {p:?}");
+        assert!((p[1] - (2e-8 - 1e9 * 1e-9_f64.to_radians())).abs() < 1e-12);
+        assert_eq!(p[2], 3.);
+    }
+
+    #[test]
+    fn rotate3d_refuses_invalid_axis_and_angle() {
+        for axis in [[0.; 3], [f64::NAN, 0., 0.], [f64::INFINITY, 0., 0.]] {
+            assert!(rotate_value(Value::Point([1., 2., 3.]), [0.; 3], axis, 90.).is_err());
+        }
+        assert!(
+            rotate_value(
+                Value::Point([1., 2., 3.]),
+                [0.; 3],
+                [0., 0., 1.],
+                f64::INFINITY,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn shear_preserves_small_residual_after_cancellation() {
+        let args = [
+            Value::Point([1e9, 0., 1e9]),
+            Value::Number(-1. - f64::EPSILON),
+            Value::Number(0.),
+        ];
+        let refs: Vec<_> = args.iter().collect();
+        let values = run_item(NodeKind::Shear, &refs, &|| false).unwrap();
+        assert_eq!(values, vec![Value::Point([-1e9 * f64::EPSILON, 0., 1e9])]);
+    }
+
+    #[test]
+    fn rotate3d_and_shear_preserve_rational_curve_and_round_trip() {
+        use crate::curve_geometry::{CurveGeometry, NurbsCurve};
+
+        let basis = NurbsCurve::new(
+            2,
+            vec![[1., 2., 3.], [4., 5., 7.], [8., 3., 6.]],
+            vec![1., 0.5, 2.],
+            vec![0., 0., 0., 1., 1., 1.],
+        )
+        .unwrap();
+        let geometry = CurveGeometry::nurbs_on_interval(basis, [0.2, 0.8]).unwrap();
+        let original = Value::Curve(Arc::new(Curve {
+            points: geometry.preview(8, &|| false).unwrap(),
+            closed: false,
+            geometry: Some(geometry.clone()),
+        }));
+        let center = [2., -3., 1.];
+        let axis = [2., -1., 3.];
+        let rotated = rotate_value(original, center, axis, 47.).unwrap();
+        let shear = |source, x, y| {
+            let args = [source, Value::Number(x), Value::Number(y)];
+            let refs: Vec<_> = args.iter().collect();
+            run_item(NodeKind::Shear, &refs, &|| false)
+                .unwrap()
+                .remove(0)
+        };
+        let sheared = shear(rotated, 0.25, -0.5);
+        let back = rotate_value(shear(sheared, -0.25, 0.5), center, axis, -47.).unwrap();
+        let Value::Curve(back) = back else {
+            panic!("expected exact curve");
+        };
+        let restored = back.geometry.as_ref().unwrap();
+        assert!(!back.closed);
+        assert_eq!(geometry.domain(), restored.domain());
+        let (a, b) = (geometry.as_nurbs().unwrap(), restored.as_nurbs().unwrap());
+        assert_eq!(a.degree(), b.degree());
+        assert_eq!(a.knots(), b.knots());
+        assert_eq!(a.weights(), b.weights());
+        for i in 0..=32 {
+            let t = f64::from(i) / 32.;
+            near_affine(
+                restored.point(t).unwrap(),
+                geometry.point(t).unwrap(),
+                1e-10,
+            );
+        }
+    }
+
     #[test]
     fn wrapping_preserves_closed_flag_and_subdivides() {
         let src = curve(
@@ -1667,5 +2212,69 @@ mod hull_coverage_regressions {
             })
             .sum();
         assert!((area - 0.22625).abs() < 1e-14, "{area}");
+    }
+}
+
+#[cfg(test)]
+mod generation_regressions {
+    use super::*;
+
+    #[test]
+    fn large_grids_keep_row_order_and_reject_products_before_allocation() {
+        let a = [
+            Value::Number(128.),
+            Value::Number(128.),
+            Value::Number(0.125),
+            Value::Number(0.375),
+        ];
+        let refs = a.iter().collect::<Vec<_>>();
+        for kind in [
+            NodeKind::RectGrid,
+            NodeKind::TriangularGrid,
+            NodeKind::HexGrid,
+        ] {
+            assert_eq!(estimate(kind, &refs).unwrap(), (MAX_ITEMS, MAX_ITEMS));
+            let out = run_item(kind, &refs, &|| false).unwrap();
+            assert_eq!(out.len(), MAX_ITEMS);
+            for (i, value) in out.iter().enumerate() {
+                let (x, y) = (i % 128, i / 128);
+                let expected = if kind == NodeKind::RectGrid {
+                    [x as f64 * 0.125, y as f64 * 0.375, 0.]
+                } else {
+                    cell_center(kind, x, y, 0.125)
+                };
+                assert_eq!(*value, Value::Point(expected));
+            }
+        }
+        assert!(grid_count(usize::MAX, 2, 0).is_err());
+        let huge = Value::Number(1000.);
+        let refs = [&huge, &huge, &a[2], &a[3]];
+        assert!(estimate(NodeKind::RectGrid, &refs).is_err());
+        assert!(run_item(NodeKind::RectGrid, &refs, &|| false).is_err());
+    }
+
+    #[test]
+    fn radial_grid_preserves_legacy_direction_and_ring_order() {
+        for rings in [1, 32, 127] {
+            let a = [
+                Value::Number(rings as f64),
+                Value::Number(128.),
+                Value::Number(0.3),
+            ];
+            let refs = a.iter().collect::<Vec<_>>();
+            let got = run_item(NodeKind::RadialGrid, &refs, &|| false).unwrap();
+            assert_eq!(got.len(), 1 + rings * 128);
+            assert_eq!(got[0], Value::Point([0.; 3]));
+            for r in 1..=rings {
+                for k in 0..128 {
+                    let t = TAU * k as f64 / 128.;
+                    let want = [0.3 * r as f64 * t.cos(), 0.3 * r as f64 * t.sin(), 0.];
+                    let Value::Point(actual) = &got[1 + (r - 1) * 128 + k] else {
+                        panic!("expected point");
+                    };
+                    assert_eq!(actual.map(f64::to_bits), want.map(f64::to_bits));
+                }
+            }
+        }
     }
 }

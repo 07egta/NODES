@@ -1,0 +1,160 @@
+{
+  "kind": "educational-reference-only-not-a-native-project",
+  "status": "blocked_on_main",
+  "audited_main": "ce63f51c848f4d91eea199396165a292f2e11f2d",
+  "units_for_future_exercise": "mm",
+  "frame": "right-handed world XYZ; +90 degrees about +Z",
+  "operations": [
+    {
+      "operation": "create_box",
+      "label": "base",
+      "corner_min": [
+        0,
+        0,
+        0
+      ],
+      "corner_max": [
+        60,
+        40,
+        8
+      ]
+    },
+    {
+      "operation": "create_box",
+      "label": "upper",
+      "corner_min": [
+        10,
+        10,
+        8
+      ],
+      "corner_max": [
+        30,
+        22,
+        28
+      ]
+    },
+    {
+      "operation": "select_only",
+      "label": "upper"
+    },
+    {
+      "operation": "translate_selected",
+      "delta": [
+        25,
+        0,
+        0
+      ]
+    },
+    {
+      "operation": "rotate_selected",
+      "pivot": [
+        35,
+        10,
+        8
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ],
+      "degrees": 90
+    },
+    {
+      "operation": "save_as_then_reopen",
+      "suggested_name": "stepped-blocks.morph"
+    }
+  ],
+  "expected": {
+    "object_count": 2,
+    "graph_node_count": 0,
+    "base_bounds_xyz": [
+      [
+        0,
+        60
+      ],
+      [
+        0,
+        40
+      ],
+      [
+        0,
+        8
+      ]
+    ],
+    "upper_initial_bounds_xyz": [
+      [
+        10,
+        30
+      ],
+      [
+        10,
+        22
+      ],
+      [
+        8,
+        28
+      ]
+    ],
+    "upper_after_move_bounds_xyz": [
+      [
+        35,
+        55
+      ],
+      [
+        10,
+        22
+      ],
+      [
+        8,
+        28
+      ]
+    ],
+    "upper_after_rotation_bounds_xyz": [
+      [
+        23,
+        35
+      ],
+      [
+        10,
+        30
+      ],
+      [
+        8,
+        28
+      ]
+    ],
+    "volume_mm3": {
+      "base": 19200,
+      "upper": 4800
+    },
+    "combined_bounds_xyz": [
+      [
+        0,
+        60
+      ],
+      [
+        0,
+        40
+      ],
+      [
+        0,
+        28
+      ]
+    ],
+    "selection_before_save": [
+      "upper"
+    ],
+    "selection_after_reopen": "not asserted",
+    "objects_after_reopen": [
+      "base",
+      "upper"
+    ],
+    "save_format": "pending integration; suggested .morph extension, not a generated file"
+  },
+  "verification": {
+    "analytic_bounds_and_pairwise_squared_distances": "pass (8 corners, 64 ordered pairs; independent integer arithmetic)",
+    "nodes_cad_gui": "not_run_blocked",
+    "native_save_reopen": "not_run_blocked",
+    "ci": "not represented by this fixture"
+  }
+}

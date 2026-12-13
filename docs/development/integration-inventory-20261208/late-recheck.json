@@ -1,0 +1,554 @@
+{
+  "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+  "main_recheck": "29305e2b9b9015ac1143966cab004438eed03623",
+  "main_check_runs": [
+    {
+      "id": 48017125979,
+      "name": "Check",
+      "status": "queued",
+      "conclusion": null,
+      "run_number": 4270,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48017125979/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48017125979/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48017015143,
+      "name": "Check",
+      "status": "queued",
+      "conclusion": null,
+      "run_number": 4252,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48017015143/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48017015143/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016922902,
+      "name": "Check",
+      "status": "queued",
+      "conclusion": null,
+      "run_number": 4240,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016922902/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016922902/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016907504,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4236,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016907504/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016907504/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016761379,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4217,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016761379/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016761379/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016687872,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4211,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016687872/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016687872/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016610394,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4206,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016610394/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016610394/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016543913,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4200,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016543913/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016543913/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016511807,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4198,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016511807/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016511807/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016366296,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4185,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016366296/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016366296/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016361216,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4184,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016361216/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016361216/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016355888,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4181,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016355888/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016355888/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016326275,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4176,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016326275/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016326275/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016311376,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4172,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016311376/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016311376/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016248388,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4166,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016248388/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016248388/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48016044478,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4150,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016044478/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016044478/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48015512305,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4120,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48015512305/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48015512305/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48015001148,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4106,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48015001148/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48015001148/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48014669667,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4087,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48014669667/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48014669667/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48014468912,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4077,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48014468912/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48014468912/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48013125258,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4054,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48013125258/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48013125258/logs",
+      "workflow_id": 431434289
+    },
+    {
+      "id": 48012929493,
+      "name": "Check",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "run_number": 4044,
+      "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48012929493/jobs",
+      "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48012929493/logs",
+      "workflow_id": 431434289
+    }
+  ],
+  "coordination_1103_jobs": [
+    {
+      "name": "linux",
+      "id": 147032934601,
+      "status": "completed",
+      "conclusion": "success",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify checked-out source",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install Rust and quality tools",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install desktop build libraries",
+          "conclusion": "success"
+        },
+        {
+          "name": "Restore Rust cache",
+          "conclusion": "success"
+        },
+        {
+          "name": "Record compiler",
+          "conclusion": "success"
+        },
+        {
+          "name": "Check formatting",
+          "conclusion": "success"
+        },
+        {
+          "name": "Test inventory and checkpoint scripts",
+          "conclusion": "success"
+        },
+        {
+          "name": "Audit exact dependency declarations",
+          "conclusion": "success"
+        },
+        {
+          "name": "Check all targets",
+          "conclusion": "success"
+        },
+        {
+          "name": "Check Clippy warnings",
+          "conclusion": "success"
+        },
+        {
+          "name": "Test all targets",
+          "conclusion": "success"
+        },
+        {
+          "name": "Print evaluator timings (informational, dev profile)",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build Linux desktop and console applications",
+          "conclusion": "success"
+        },
+        {
+          "name": "Prepare Linux development artifact",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run packaged CLI (Linux)",
+          "conclusion": "success"
+        },
+        {
+          "name": "Upload Linux development artifact",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Restore Rust cache",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "windows",
+      "id": 147046254284,
+      "status": "completed",
+      "conclusion": "success",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Verify checked-out source",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install Rust",
+          "conclusion": "success"
+        },
+        {
+          "name": "Restore Rust cache",
+          "conclusion": "success"
+        },
+        {
+          "name": "Record compiler",
+          "conclusion": "success"
+        },
+        {
+          "name": "Test all targets",
+          "conclusion": "success"
+        },
+        {
+          "name": "Build Windows desktop and console applications",
+          "conclusion": "success"
+        },
+        {
+          "name": "Test archive helper on Windows",
+          "conclusion": "success"
+        },
+        {
+          "name": "Audit exact Windows checkout dependency declarations",
+          "conclusion": "success"
+        },
+        {
+          "name": "Prepare development artifact",
+          "conclusion": "success"
+        },
+        {
+          "name": "Package and independently reread Windows ZIP",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run packaged CLI from extracted Windows ZIP",
+          "conclusion": "success"
+        },
+        {
+          "name": "Upload Windows development artifact",
+          "conclusion": "success"
+        },
+        {
+          "name": "Upload Windows zip",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Restore Rust cache",
+          "conclusion": "success"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "conclusion": "success"
+        },
+        {
+          "name": "Complete job",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ],
+  "pr1116": {
+    "head_sha": "708d2107552d3a4089fe77efae565811987caf4b",
+    "base_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "expected_new_head": "708d2107552d3a4089fe77efae565811987caf4b",
+    "diff_chars": 92610,
+    "changed_files": 10,
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "708d2107552d3a4089fe77efae565811987caf4b",
+      "status": "ahead",
+      "ahead_by": 17,
+      "behind_by": 0,
+      "total_commits": 17,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "files": [
+        {
+          "filename": ".github/workflows/macos-distribution.yml",
+          "status": "added",
+          "additions": 78,
+          "deletions": 0,
+          "changes": 78,
+          "previous_filename": null
+        },
+        {
+          "filename": ".github/workflows/windows-distribution.yml",
+          "status": "modified",
+          "additions": 38,
+          "deletions": 4,
+          "changes": 42,
+          "previous_filename": null
+        },
+        {
+          "filename": ".github/workflows/windows.yml",
+          "status": "modified",
+          "additions": 27,
+          "deletions": 5,
+          "changes": 32,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/DISTRIBUTION_CHANNELS_1039_1057_1058.md",
+          "status": "added",
+          "additions": 77,
+          "deletions": 0,
+          "changes": 77,
+          "previous_filename": null
+        },
+        {
+          "filename": "packaging/windows/NODES.nsi",
+          "status": "modified",
+          "additions": 9,
+          "deletions": 0,
+          "changes": 9,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/packaged_smoke.py",
+          "status": "added",
+          "additions": 268,
+          "deletions": 0,
+          "changes": 268,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/test-windows-installer.ps1",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 0,
+          "changes": 2,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/test-windows-portable-update.ps1",
+          "status": "added",
+          "additions": 252,
+          "deletions": 0,
+          "changes": 252,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/windows-portable-update.ps1",
+          "status": "added",
+          "additions": 455,
+          "deletions": 0,
+          "changes": 455,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/windows_distribution.py",
+          "status": "modified",
+          "additions": 85,
+          "deletions": 11,
+          "changes": 96,
+          "previous_filename": null
+        }
+      ]
+    },
+    "ci": [
+      {
+        "id": 48016525209,
+        "name": "Windows distribution candidate",
+        "status": "queued",
+        "conclusion": null,
+        "run_number": 26,
+        "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016525209/jobs",
+        "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016525209/logs",
+        "workflow_id": 434325026
+      },
+      {
+        "id": 48016525208,
+        "name": "Engine performance comparison",
+        "status": "completed",
+        "conclusion": "skipped",
+        "run_number": 2909,
+        "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016525208/jobs",
+        "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016525208/logs",
+        "workflow_id": 434407679
+      },
+      {
+        "id": 48016525207,
+        "name": "macOS arm64 distribution candidate",
+        "status": "queued",
+        "conclusion": null,
+        "run_number": 11,
+        "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016525207/jobs",
+        "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016525207/logs",
+        "workflow_id": 444145019
+      },
+      {
+        "id": 48016525214,
+        "name": "Check",
+        "status": "in_progress",
+        "conclusion": null,
+        "run_number": 4199,
+        "jobs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016525214/jobs",
+        "logs_url": "https://api.github.com/repos/07egta/NODES/actions/runs/48016525214/logs",
+        "workflow_id": 431434289
+      }
+    ],
+    "head_matched": true,
+    "decision": "HOLD"
+  },
+  "errors": []
+}

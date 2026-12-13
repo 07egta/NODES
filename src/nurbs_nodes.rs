@@ -1,7 +1,7 @@
 //! Nodes for exact NURBS / B-rep / T-spline (SubD) modelling on the SolidCraft kernel
 //! (through `kernel_bridge` and `subd`). Grasshopper/Rhino names are search keywords; labels
 //! are Japanese. Inputs are few, with defaults that give a useful result straight away.
-use crate::engine::{Evaluation, as_mesh, cancelled, node_inputs, num};
+use crate::engine::{Evaluation, as_mesh, as_shared_mesh, cancelled, node_inputs, num};
 use crate::kernel_bridge::{self as kb, Bool, BrepValue};
 use crate::kernel_ops as ko;
 use crate::model::{DataType as D, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n};
@@ -47,6 +47,8 @@ pub const KINDS: &[K] = &[
     K::SubdToBrep,
     K::SubdToMesh,
     K::SubdCageEdit,
+    K::SubdPlaneCage,
+    K::SubdQuadballCage,
     K::ExactTrimPlane,
     K::ExactFilletVariable,
     K::ExactOffsetSurface,
@@ -72,6 +74,8 @@ pub const KINDS: &[K] = &[
     K::ExactMatchSurface,
     K::ExactTrimByPlane,
     K::ExactSeamReport,
+    K::ExactSeamEdges,
+    K::ExactSeamMarkers,
     K::ExactCurvatureMap,
     K::ExactFilletG2,
     K::ExactFilletChord,
@@ -126,6 +130,15 @@ const B2: crate::model::InputSpec = g("other", "もう一方の B-rep", D::Brep)
 const C: crate::model::InputSpec = g("curve", "曲線", D::Curve);
 const CAGE: crate::model::InputSpec = g("cage", "ケージ", D::Cage);
 
+const SEAM_EDGE: crate::model::InputSpec = i("edge", "稜線番号 (-1 で全体)", -1., -1., 100000.);
+const SEAM_ONLY: crate::model::InputSpec =
+    i("only", "指定次数だけの違反 (0=全て 1=限定)", 0., 0., 1.);
+const SEAM_LEVEL: crate::model::InputSpec = i("grade", "要求する連続性 (G0〜G2)", 1., 0., 2.);
+const SEAM_SAMPLES: crate::model::InputSpec = i("samples", "稜線の初期測定点", 17., 3., 257.);
+const SEAM_GAP: crate::model::InputSpec = n("gap", "隙間の許容 mm", 0.001, 0., 1e3, 0.001);
+const SEAM_ANGLE: crate::model::InputSpec = n("angle", "角度の許容 °", 0.5, 0., 180., 0.1);
+const SEAM_CURVATURE: crate::model::InputSpec =
+    n("curvature", "曲率の許容 1/mm", 0.01, 0., 1e3, 0.001);
 macro_rules! spec {
     ($label:literal,$description:literal,$keywords:literal,$out:ident,[$($input:expr),* $(,)?]) => {{
         static SPEC:NodeSpec=NodeSpec{label:$label,category:"精密曲面",description:$description,
@@ -249,7 +262,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactCurveCurve => spec!(
             "曲線どうしの交点",
-            "曲線上で数値的に交点候補を絞り込みます。接触・重複を含む全交点の保証はありません。",
+            "曲線上で数値的に交点候補を絞り込みます。接触・重複を含む全交点の保証はありません。 現在は点リストのみを返し、Grasshopper CCX の曲線パラメータ tA・tB は未対応です。",
             "curve curve intersection ccx 交点 交差",
             Point,
             [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
@@ -313,12 +326,12 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactShell => spec!(
             "シェル（中空化）",
-            "立体を指定の厚みの殻にします。開ける面: -1 = 一番上の面、-2 = 開けない、0 以上 = 面番号。平面で囲まれた凸形状に対応します。",
+            "立体を指定の厚みの殻にします。正は内向き、負は外向き（開口必須）。開ける面: -1 = 一番上の面、-2 = 開けない、0 以上 = 面番号。外向きの角部は既存の厚み付け接合を使用します。",
             "shell hollow thickness シェル 中空 器",
             Brep,
             [
                 B,
-                n("thickness", "厚み", 2., 0.01, 1e4, 0.2),
+                n("thickness", "厚み（正=内・負=外）", 2., -1e4, 1e4, 0.2),
                 i("open", "開ける面", -1., -2., 1e5)
             ]
         ),
@@ -331,7 +344,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepMesh => spec!(
             "B-rep → メッシュ",
-            "B-rep を水密な三角形メッシュにします（STL・メッシュ系ノード用）。",
+            "B-rep の表示用三角形メッシュを取り出します。開いた面は閉じません。水密性や印刷可否は保証しません。",
             "brep mesh meshbrep tessellate stl メッシュ化",
             Mesh,
             [B]
@@ -450,6 +463,28 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Cage,
             [CAGE]
         ),
+        K::SubdPlaneCage => spec!(
+            "平面ケージ (SubD)",
+            "四角形の格子でできた平らな制御ケージ。細分すると縁が少し内側に寄ります。",
+            "subd plane cage flat quad 平面 ケージ 格子",
+            Cage,
+            [
+                n("width", "幅", 80., 0.01, 1e5, 1.),
+                n("depth", "奥行", 80., 0.01, 1e5, 1.),
+                i("cols", "横の分割", 4., 1., 64.),
+                i("rows", "縦の分割", 4., 1., 64.)
+            ]
+        ),
+        K::SubdQuadballCage => spec!(
+            "球ケージ (Quadball, SubD)",
+            "立方体の 6 面を四角形に分割して球面に押し出したケージ。細分すると丸い球に近づきます。",
+            "subd quadball sphere cage 球 ケージ 四角",
+            Cage,
+            [
+                n("radius", "半径", 25., 0.01, 1e5, 0.5),
+                i("segments", "面の分割", 4., 2., 32.)
+            ]
+        ),
         K::ExactTrimPlane => spec!(
             "平面で切る",
             "B-rep 立体を高さ z の水平面で切り、下（または上）を残します。切り口は厳密な平面です。",
@@ -564,8 +599,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactContinuity => spec!(
             "連続性チェック",
-            "曲線 A の終点と B の始点のつながりを調べ、[レベル (-1=離れている,0=G0,1=G1,2=G2), すき間 mm, 角度°, 曲率差] を出します。",
-            "continuity gcon g0 g1 g2 連続性 解析",
+            "曲線 A の終点と B の始点のつながりを調べ、[レベル (-1=離れている, 0〜4=G0〜G4), すき間 mm, 角度°, 曲率差] を出します。高階は弧長微分で判定し、必要な微分が求まらない場合はエラーになります。",
+            "continuity gcon g0 g1 g2 g3 g4 連続性 解析",
             Number,
             [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
         ),
@@ -581,8 +616,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             ]
         ),
         K::ExactOffsetCurve => spec!(
-            "オフセット曲線（厳密）",
-            "平らな曲線を、その平面内で指定の距離だけずらしたなめらかな NURBS 曲線にします。",
+            "オフセット曲線（直線・円／一般近似）",
+            "平面内の直線・円弧は解析的に移動します。一般の滑らかな曲線は標本誤差 0.01 mm を目標とする NURBS 近似で、連続区間全体の厳密保証はありません。折り返しや確認できない形状は拒否します。直線の方向は +Z（鉛直時は +Y）を基準にします。",
             "offset curve offsetcrv オフセット",
             Curve,
             [C, n("distance", "距離", 5., -1e5, 1e5, 0.5)]
@@ -698,6 +733,39 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("gap", "隙間の許容 mm", 0.001, 0., 1e3, 0.001),
                 n("angle", "角度の許容 °", 0.5, 0., 180., 0.1),
                 n("curvature", "曲率の許容 1/mm", 0.01, 0., 1e3, 0.001)
+            ]
+        ),
+        K::ExactSeamEdges => spec!(
+            "連続性を満たさない稜線",
+            "要求した次数まで検査し、許容を超えた稜線を番号順で出力。0=稜線番号、1=最初に違反した次数、2=最大隙間 mm、3=最大法線角 °、4=最大曲率差 1/mm、5=違反位置の稜線パラメータ比。追加測定による推定値。",
+            "continuity edges seam g0 g1 g2 error 稜線番号 継ぎ目 段差 折れ 精度",
+            Number,
+            [
+                B,
+                SEAM_EDGE,
+                SEAM_LEVEL,
+                SEAM_SAMPLES,
+                SEAM_GAP,
+                SEAM_ANGLE,
+                SEAM_CURVATURE,
+                SEAM_ONLY,
+                i("field", "出力 (0〜5)", 0., 0., 5.)
+            ]
+        ),
+        K::ExactSeamMarkers => spec!(
+            "継ぎ目の違反位置",
+            "許容を超えた稜線ごとに1点を表示。隙間、法線角、法曲率差の順に調べ、最初に違反した項目が最も大きい測定位置を返します。稜線番号順。点間の最大値は保証しません。",
+            "seam marker continuity point g0 g1 g2 連続性 稜線 違反点 継ぎ目",
+            Point,
+            [
+                B,
+                SEAM_EDGE,
+                SEAM_LEVEL,
+                SEAM_SAMPLES,
+                SEAM_GAP,
+                SEAM_ANGLE,
+                SEAM_CURVATURE,
+                SEAM_ONLY
             ]
         ),
         K::ExactCurvatureMap => spec!(
@@ -937,12 +1005,12 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactShellMulti => spec!(
             "複数面シェル",
-            "立体を中空にし、指定した複数の面を開けます。厚みは枝ごとに1個、開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
+            "立体を中空にし、指定した複数の面を開けます。厚みは枝ごとに1個（正は内向き、負は外向き）。平面の凸形状の内向きは厳密、自由曲面は既存の厚み付け（0.01 mm 近似）です。外向きの角部は既存の接合を使用します。",
             "shell hollow multi open faces シェル 中空 複数 面 開口",
             Brep,
             [
                 B,
-                n("thickness", "厚み", 2., 0.01, 1e4, 0.2),
+                n("thickness", "厚み（正=内・負=外）", 2., -1e4, 1e4, 0.2),
                 g("faces", "開ける面番号のリスト", D::Number)
             ]
         ),
@@ -1087,15 +1155,24 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             out(kb::chamfer(brep(a, 0)?, num(a, 1)?, &only, stop)?)
         }
         K::ExactShell => {
-            let open = match num(a, 2)? {
-                v if v <= -1.5 => None,
-                v if v < 0. => Some(usize::MAX),
-                v => Some(v as usize),
+            let b = brep(a, 0)?;
+            let opening = num(a, 2).map_err(|e| format!("開ける面番号: {e}"))?;
+            let open = match opening {
+                -2.0 => None,
+                -1.0 => Some(usize::MAX),
+                v if v.is_finite() && v >= 0. && v.fract() == 0. && v < b.face_count() as f64 => {
+                    Some(v as usize)
+                }
+                v => {
+                    return Err(format!(
+                        "開ける面番号 {v} は -2、-1、または存在する面の整数番号にしてください。"
+                    ));
+                }
             };
-            out(kb::shell(brep(a, 0)?, num(a, 1)?, open, stop)?)
+            out(kb::shell(b, num(a, 1)?, open, stop)?)
         }
         K::ExactCapHoles => out(kb::cap_holes(brep(a, 0)?, stop)?),
-        K::ExactBrepMesh => as_mesh(brep(a, 0)?.preview().as_ref().clone(), stop),
+        K::ExactBrepMesh => as_shared_mesh(brep(a, 0)?.preview(), stop),
         K::ExactMove => out(kb::translate(
             brep(a, 0)?,
             [num(a, 1)?, num(a, 2)?, num(a, 3)?],
@@ -1152,7 +1229,17 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             num(a, 2).unwrap_or(0.).max(0.) as usize,
             stop,
         )?),
-        K::SubdToMesh => as_mesh(cage(a, 0)?.preview().as_ref().clone(), stop),
+        K::SubdToMesh => as_shared_mesh(cage(a, 0)?.preview(), stop),
+        K::SubdPlaneCage => out_cage(Cage::plane_cage(
+            num(a, 0)?,
+            num(a, 1)?,
+            num(a, 2)? as usize,
+            num(a, 3)? as usize,
+            stop,
+        )?),
+        K::SubdQuadballCage => {
+            out_cage(Cage::quadball_cage(num(a, 0)?, num(a, 1)? as usize, stop)?)
+        }
         K::ExactTrimPlane => out(ko::trim_by_plane(
             brep(a, 0)?,
             num(a, 1)?,
@@ -1351,6 +1438,45 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         .into_iter()
         .map(Value::Number)
         .collect()),
+        K::ExactSeamEdges | K::ExactSeamMarkers => {
+            let grade = num(a, 2)?;
+            let only = match num(a, 7)? {
+                0. => false,
+                1. => true,
+                _ => return Err("違反の限定は 0 または 1 を指定してください。".into()),
+            };
+            let field = if kind == K::ExactSeamEdges {
+                num(a, 8)?
+            } else {
+                0.
+            };
+            if !(0.0..=5.0).contains(&field) || field.fract() != 0. {
+                return Err("出力は 0〜5 の整数を指定してください。".into());
+            }
+            let failures = ko::seam_failures(
+                brep(a, 0)?,
+                num(a, 1)?,
+                num(a, 2)?,
+                num(a, 3)?,
+                [num(a, 4)?, num(a, 5)?, num(a, 6)?],
+                stop,
+            )?;
+            Ok(failures
+                .into_iter()
+                .filter(|f| !only || f.order as f64 == grade)
+                .map(|f| {
+                    if kind == K::ExactSeamMarkers {
+                        return Value::Point(f.at);
+                    }
+                    Value::Number(match field as usize {
+                        0 => f.edge as f64,
+                        1 => f.order as f64,
+                        5 => f.fraction,
+                        i => f.maxima[i - 2],
+                    })
+                })
+                .collect())
+        }
         K::ExactCurvatureMap => as_mesh(ko::curvature_map(brep(a, 0)?, num(a, 1)?, stop)?, stop),
         K::ExactBrepFaces
         | K::ExactBrepVertices
@@ -1686,9 +1812,64 @@ pub fn run_cage_edit(
 }
 
 #[cfg(test)]
+mod brep_mesh_boundary_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{box_solid, patch_region};
+
+    #[test]
+    fn brep_to_preview_mesh_does_not_close_an_open_sheet() {
+        let stop = &|| false;
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(2., 0.),
+                Vec2::new(2., 2.),
+                Vec2::new(0., 2.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = patch_region(&Plane::XY, &region).unwrap();
+        let solid = box_solid(Vec3::ZERO, Vec3::new(2., 2., 2.)).unwrap();
+        for (body, closed) in [(sheet, false), (solid, true)] {
+            let source = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+            let rendered = run(K::ExactBrepMesh, &[&source], stop).unwrap();
+            let [mesh @ Value::Mesh(_)] = rendered.as_slice() else {
+                panic!("one preview mesh expected");
+            };
+            let report = crate::persistence::mesh_stats(&[Tree::single(mesh.clone())]).unwrap();
+            assert_eq!(report.is_closed(), closed);
+            assert_eq!(report.open_edges, if closed { 0 } else { 4 });
+        }
+        assert!(
+            spec(K::ExactBrepMesh)
+                .description
+                .contains("開いた面は閉じません")
+        );
+    }
+}
+
+#[cfg(test)]
 mod shell_thickness_tests {
     use super::*;
     use solidcraft_geom::Vec3;
+
+    #[test]
+    fn single_shell_rejects_fractional_and_nonfinite_opening_indices() {
+        let stop = &|| false;
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(20., 20., 20.)).unwrap();
+        let b = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+        let thickness = Value::Number(2.);
+        for index in [0.5, -0.5, -1.5, -3., 6., f64::NAN, f64::INFINITY] {
+            let value = Value::Number(index);
+            let err = run(K::ExactShell, &[&b, &thickness, &value], stop).unwrap_err();
+            assert!(err.contains("面番号"), "{err}");
+        }
+        let outward = Value::Number(-2.);
+        let no_open = Value::Number(-2.);
+        let err = run(K::ExactShell, &[&b, &outward, &no_open], stop).unwrap_err();
+        assert!(err.contains("外向き"), "{err}");
+    }
 
     #[test]
     fn multi_face_shell_never_silently_uses_first_thickness() {

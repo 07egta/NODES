@@ -1,14 +1,8 @@
 name: Existing performance session replay contract
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'scripts/perf_session_audit.py'
-      - 'scripts/test_perf_session_audit.py'
-      - 'docs/development/PERF_SESSION_REPLAY.md'
-      - '.github/workflows/perf-session-replay.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

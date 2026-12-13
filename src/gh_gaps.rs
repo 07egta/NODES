@@ -28,6 +28,8 @@ pub fn is_kind(kind: NodeKind) -> bool {
             | CurveArea
             | CurveAreaCentroid
             | CurveExplode
+            | OrientThreePoints
+            | ApplyAffineMatrix
             | RotateDirection
             | ProjectToZ
             | OrientFrames
@@ -35,7 +37,7 @@ pub fn is_kind(kind: NodeKind) -> bool {
             | ProjectPlane
             | ProjectAlongPlane
             | BoxMapAxisAligned
-    )
+    ) || crate::gh_affine::is_kind(kind)
 }
 
 macro_rules! node_spec {
@@ -93,7 +95,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             "底が e の対数。値は 0 より大きい数にします。",
             "ln natural log 自然対数",
             DataType::Number,
-            [n("x", "値", 1., 1e-9, BIG, 0.01)]
+            [n("x", "値", 1., 0., BIG, 0.01)]
         ),
         MathLog10 => node_spec!(
             "常用対数",
@@ -101,7 +103,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             "底が 10 の対数。値は 0 より大きい数にします。",
             "log10 common log 常用対数",
             DataType::Number,
-            [n("x", "値", 10., 1e-9, BIG, 0.01)]
+            [n("x", "値", 10., 0., BIG, 0.01)]
         ),
         GateNand => node_spec!(
             "論理 NAND",
@@ -142,25 +144,27 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         PointPolar => node_spec!(
             "極座標の点",
             "数値",
-            "原点を中心に、水平角（X 軸から反時計回り）・仰角・半径から点を作ります。ほかの場所へは「移動」で動かします。",
+            "世界座標の原点を中心に、水平角（X 軸から反時計回り）・仰角・半径から点を作ります。ラジアン設定を 1 にすると Grasshopper と同じ角度単位を使えます。0 は従来の度です。任意平面の座標へは別途変換してください。",
             "point polar spherical azimuth elevation 極座標 球座標 角度",
             DataType::Point,
             [
-                n("angle", "水平角 (度)", 0., -3600., 3600., 1.),
-                n("elevation", "仰角 (度)", 0., -90., 90., 1.),
-                n("radius", "半径", 10., 0., BIG, 0.1)
+                n("angle", "水平角 (度 / rad)", 0., -3600., 3600., 1.),
+                n("elevation", "仰角 (度 / rad)", 0., -90., 90., 1.),
+                n("radius", "半径", 10., 0., BIG, 0.1),
+                i("radians", "ラジアン (0/1)", 0., 0., 1.)
             ]
         ),
         PointCylindrical => node_spec!(
             "円柱座標の点",
             "数値",
-            "原点を中心に、水平角・半径・高さ Z から点を作ります。",
+            "世界座標の原点を中心に、水平角・半径・高さ Z から点を作ります。ラジアン設定を 1 にすると Grasshopper と同じ角度単位を使えます。0 は従来の度です。任意平面の座標へは別途変換してください。",
             "point cylindrical polar angle radius height 円柱座標 角度",
             DataType::Point,
             [
-                n("angle", "水平角 (度)", 0., -3600., 3600., 1.),
+                n("angle", "水平角 (度 / rad)", 0., -3600., 3600., 1.),
                 n("radius", "半径", 10., 0., BIG, 0.1),
-                n("height", "高さ Z", 0., -BIG, BIG, 0.1)
+                n("height", "高さ Z", 0., -BIG, BIG, 0.1),
+                i("radians", "ラジアン (0/1)", 0., 0., 1.)
             ]
         ),
         CurveArea => node_spec!(
@@ -186,6 +190,38 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             "explode segments polyline break 分解 線分 折れ線",
             DataType::Curve,
             [g("curve", "曲線", DataType::Curve)]
+        ),
+        OrientThreePoints => node_spec!(
+            "3点で座標系を合わせる",
+            "変形",
+            "元と先の3点を基準に形状を配置。0は剛体、1は3点すべてを一致させる三角形写像（法線方向の距離は維持）。",
+            "orient 3pt three points triangle mapping trimap 座標系 三点",
+            DataType::Geometry,
+            [
+                g("geometry", "形状", DataType::Geometry),
+                g("a0", "元の原点", DataType::Point),
+                g("a1", "元のX軸上の点", DataType::Point),
+                g("a2", "元の平面上の点", DataType::Point),
+                g("b0", "先の原点", DataType::Point),
+                g("b1", "先のX軸上の点", DataType::Point),
+                g("b2", "先の平面上の点", DataType::Point),
+                i("fit", "三角形写像 (0/1)", 0., 0., 1.)
+            ]
+        ),
+        ApplyAffineMatrix => node_spec!(
+            "アフィン変換行列",
+            "変形",
+            "3行と平行移動で指定した4×4アフィン行列を適用。逆変換も可能。最終行は (0,0,0,1)。",
+            "transform matrix affine inverse transformation 行列 逆変換",
+            DataType::Geometry,
+            [
+                g("geometry", "形状", DataType::Geometry),
+                g("row_x", "第1行 XYZ", DataType::Point),
+                g("row_y", "第2行 XYZ", DataType::Point),
+                g("row_z", "第3行 XYZ", DataType::Point),
+                g("translation", "平行移動 XYZ", DataType::Point),
+                i("inverse", "逆変換 (0/1)", 0., 0., 1.)
+            ]
         ),
         RotateDirection => node_spec!(
             "向きを合わせて回転",
@@ -283,7 +319,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
                 g("to_max", "先の最大点", DataType::Point)
             ]
         ),
-        _ => None,
+        _ => crate::gh_affine::spec(kind),
     }
 }
 
@@ -350,16 +386,12 @@ fn length(v: [f64; 3]) -> f64 {
 
 /// Rotation (axis, cos, sin) that carries direction `from` onto direction `to`.
 fn alignment(from: [f64; 3], to: [f64; 3]) -> Result<([f64; 3], f64, f64), String> {
-    let (lf, lt) = (length(from), length(to));
-    if lf < EPS || lt < EPS {
-        return Err("向きの長さが 0 です。XYZ のどれかを 0 以外にしてください。".into());
-    }
-    let f = from.map(|v| v / lf);
-    let t = to.map(|v| v / lt);
+    let f = unit(from)?;
+    let t = unit(to)?;
     let axis = cross(f, t);
     let sin = length(axis);
-    let cos = dot(f, t);
-    if sin > EPS {
+    let cos = dot(f, t).clamp(-1., 1.);
+    if sin > 8. * f64::EPSILON {
         return Ok((axis.map(|v| v / sin), cos, sin));
     }
     if cos > 0. {
@@ -384,18 +416,92 @@ fn point_arg(a: &[&Value], index: usize) -> Result<[f64; 3], String> {
 }
 
 fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
-    let norm = length(v);
-    if !norm.is_finite() || norm < EPS {
-        return Err("方向の長さが 0 または無効です。".into());
+    // Normalize by the largest component first, so direction magnitude
+    // does not impose an arbitrary model-unit cutoff or overflow the norm.
+    if v.iter().any(|x| !x.is_finite()) {
+        return Err("方向が無効です。".into());
     }
-    Ok(v.map(|x| x / norm))
+    let scale = v.into_iter().map(f64::abs).fold(0., f64::max);
+    if scale == 0. {
+        return Err("方向の長さが 0 です。".into());
+    }
+    let scaled = v.map(|x| x / scale);
+    let norm = length(scaled);
+    Ok(scaled.map(|x| x / norm))
 }
 
 /// Orthonormal right-handed frame. The Y hint chooses the orientation about X.
 fn frame(x: [f64; 3], y: [f64; 3]) -> Result<[[f64; 3]; 3], String> {
     let x = unit(x)?;
-    let z = unit(cross(x, unit(y)?))?;
+    let perpendicular = cross(x, unit(y)?);
+    if length(perpendicular) <= EPS {
+        return Err("座標系の2方向が平行またはほぼ平行です。".into());
+    }
+    let z = unit(perpendicular)?;
     Ok([x, cross(z, x), z])
+}
+
+/// A row-major linear matrix; translations are applied separately.
+type Matrix3 = [[f64; 3]; 3];
+
+/// Invert row-normalized coefficients to avoid overflow/underflow in the
+/// determinant. The determinant of the normalized rows has the original sign.
+fn inverse_linear(rows: Matrix3) -> Result<(Matrix3, bool), String> {
+    let scales = rows.map(|row| row.into_iter().map(f64::abs).fold(0., f64::max));
+    if scales.iter().any(|s| !s.is_finite() || *s == 0.) {
+        return Err("変換行列の行がゼロまたは無効です。".into());
+    }
+    let normalized: Matrix3 = std::array::from_fn(|j| rows[j].map(|x| x / scales[j]));
+    let cofactors = [
+        cross(normalized[1], normalized[2]),
+        cross(normalized[2], normalized[0]),
+        cross(normalized[0], normalized[1]),
+    ];
+    let det = dot(normalized[0], cofactors[0]);
+    if !det.is_finite() || det.abs() <= EPS {
+        return Err("変換行列が特異またはほぼ特異です。".into());
+    }
+    let inverse: Matrix3 =
+        std::array::from_fn(|j| std::array::from_fn(|k| (cofactors[k][j] / det) / scales[k]));
+    if inverse.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("逆変換行列を有限値で表せません。".into());
+    }
+    Ok((inverse, det < 0.))
+}
+
+fn orient_point(
+    p: [f64; 3],
+    from: [f64; 3],
+    to: [f64; 3],
+    source: Matrix3,
+    target: Matrix3,
+    fit: Option<[[f64; 2]; 2]>,
+) -> [f64; 3] {
+    let mut q = source.map(|axis| dot(sub(p, from), axis));
+    if let Some(m) = fit {
+        q = [m[0][0] * q[0] + m[0][1] * q[1], m[1][1] * q[1], q[2]];
+    }
+    std::array::from_fn(|j| to[j] + q[0] * target[0][j] + q[1] * target[1][j] + q[2] * target[2][j])
+}
+
+/// Correct triangle orientation after reflection. Mesh normals are derived
+/// from winding in NODES; do not introduce or approximate stored normals.
+fn map_matrix_shape(
+    v: &Value,
+    f: impl Fn([f64; 3]) -> [f64; 3],
+    reflected: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    let mut out = map_affine_shape(v, f, stop)?;
+    if reflected && let Value::Mesh(mesh) = &mut out {
+        for chunk in Arc::make_mut(mesh).triangles.chunks_mut(512) {
+            cancelled(stop)?;
+            for face in chunk {
+                face.swap(1, 2);
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn run_item(
@@ -449,7 +555,10 @@ pub fn run_item(
             flag((p.min(q)..=p.max(q)).contains(&v))
         }
         PointPolar => {
-            let (angle, elevation, radius) = (x()?.to_radians(), y()?.to_radians(), num(a, 2)?);
+            let radians = a.get(3).map_or(Ok(false), |v| bit(v.number()?))?;
+            let angle = if radians { x()? } else { x()?.to_radians() };
+            let elevation = if radians { y()? } else { y()?.to_radians() };
+            let radius = num(a, 2)?;
             point([
                 radius * elevation.cos() * angle.cos(),
                 radius * elevation.cos() * angle.sin(),
@@ -457,7 +566,9 @@ pub fn run_item(
             ])
         }
         PointCylindrical => {
-            let (angle, radius, height) = (x()?.to_radians(), y()?, num(a, 2)?);
+            let radians = a.get(3).map_or(Ok(false), |v| bit(v.number()?))?;
+            let angle = if radians { x()? } else { x()?.to_radians() };
+            let (radius, height) = (y()?, num(a, 2)?);
             point([radius * angle.cos(), radius * angle.sin(), height])
         }
         CurveArea => {
@@ -511,6 +622,52 @@ pub fn run_item(
             }
             Ok(out)
         }
+        OrientThreePoints => {
+            let from = point_arg(a, 1)?;
+            let to = point_arg(a, 4)?;
+            let ax = sub(point_arg(a, 2)?, from);
+            let ay = sub(point_arg(a, 3)?, from);
+            let bx = sub(point_arg(a, 5)?, to);
+            let by = sub(point_arg(a, 6)?, to);
+            let source = frame(ax, ay)?;
+            let target = frame(bx, by)?;
+            let fit = if bit(num(a, 7)?)? {
+                let sx = length(ax);
+                let sy = dot(ay, source[1]);
+                let tx = length(bx);
+                let ty = dot(by, target[1]);
+                let xx = tx / sx;
+                let xy = (dot(by, target[0]) - xx * dot(ay, source[0])) / sy;
+                let yy = ty / sy;
+                if !xx.is_finite() || !xy.is_finite() || !yy.is_finite() || xx <= 0. || yy <= 0. {
+                    return Err("三角形写像の倍率を有限の正値で表せません。".into());
+                }
+                Some([[xx, xy], [0., yy]])
+            } else {
+                None
+            };
+            let transform = |p| orient_point(p, from, to, source, target, fit);
+            Ok(vec![map_affine_shape(shape(a)?, transform, stop)?])
+        }
+        ApplyAffineMatrix => {
+            let rows = [point_arg(a, 1)?, point_arg(a, 2)?, point_arg(a, 3)?];
+            let translation = point_arg(a, 4)?;
+            let invert = bit(num(a, 5)?)?;
+            let (inverse, reflected) = inverse_linear(rows)?;
+            let transform = |p| {
+                if invert {
+                    inverse.map(|row| dot(row, sub(p, translation)))
+                } else {
+                    std::array::from_fn(|j| dot(rows[j], p) + translation[j])
+                }
+            };
+            Ok(vec![map_matrix_shape(
+                shape(a)?,
+                transform,
+                reflected,
+                stop,
+            )?])
+        }
         RotateDirection => {
             let from = [num(a, 1)?, num(a, 2)?, num(a, 3)?];
             let to = [num(a, 4)?, num(a, 5)?, num(a, 6)?];
@@ -539,13 +696,7 @@ pub fn run_item(
             let source = frame(point_arg(a, 2)?, point_arg(a, 3)?)?;
             let to = point_arg(a, 4)?;
             let target = frame(point_arg(a, 5)?, point_arg(a, 6)?)?;
-            let transform = |p| {
-                let local = sub(p, from);
-                let q = source.map(|axis| dot(local, axis));
-                std::array::from_fn(|j| {
-                    to[j] + q[0] * target[0][j] + q[1] * target[1][j] + q[2] * target[2][j]
-                })
-            };
+            let transform = |p| orient_point(p, from, to, source, target, None);
             Ok(vec![map_affine_shape(shape(a)?, transform, stop)?])
         }
         OrientDirectionAtPoints => {
@@ -593,7 +744,7 @@ pub fn run_item(
             };
             Ok(vec![map_affine_shape(shape(a)?, transform, stop)?])
         }
-        _ => Err("このノードは未対応です。".into()),
+        _ => crate::gh_affine::run_item(kind, a, stop),
     }
 }
 
@@ -673,6 +824,38 @@ mod tests {
             run(NodeKind::PointCylindrical, &nums(&[180., 3., 5.])),
             [-3., 0., 5.]
         ));
+    }
+
+    #[test]
+    fn polar_coordinate_angle_units_preserve_legacy_inputs() {
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+        let near = |got: Result<Vec<Value>, String>, want: [f64; 3]| match got.as_deref() {
+            Ok([Value::Point(p)]) => p.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9),
+            _ => false,
+        };
+        let polar = NodeKind::PointPolar;
+        let cylinder = NodeKind::PointCylindrical;
+        assert!(near(
+            run(polar, &nums(&[FRAC_PI_2, 0., 2., 1.])),
+            [0., 2., 0.]
+        ));
+        assert!(near(
+            run(polar, &nums(&[0., FRAC_PI_4, 2., 1.])),
+            [2f64.sqrt(), 0., 2f64.sqrt()]
+        ));
+        assert!(near(run(cylinder, &nums(&[PI, 3., 5., 1.])), [-3., 0., 5.]));
+        assert!(near(
+            run(cylinder, &nums(&[180., 3., 5., 0.])),
+            [-3., 0., 5.]
+        ));
+        for kind in [polar, cylinder] {
+            let spec = spec(kind).unwrap();
+            assert_eq!(spec.inputs[3].key, "radians");
+            assert_eq!(spec.inputs[3].default, Some(0.));
+            assert!(run(kind, &nums(&[0., 1., 2., 0.5])).is_err());
+            assert!(run(kind, &nums(&[0., 1., 2., 2.])).is_err());
+        }
     }
 
     #[test]

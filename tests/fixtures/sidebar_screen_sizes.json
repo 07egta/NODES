@@ -1,0 +1,134 @@
+[
+  {
+    "id": "library-compact-320",
+    "screen_px": 320,
+    "pixels_per_point": 1,
+    "panel": "library",
+    "expected": {
+      "min": 140,
+      "max": 200,
+      "initial": 140
+    }
+  },
+  {
+    "id": "library-narrow-180",
+    "screen_px": 180,
+    "pixels_per_point": 1,
+    "panel": "library",
+    "expected": {
+      "min": 60,
+      "max": 60,
+      "initial": 60
+    }
+  },
+  {
+    "id": "library-tablet-768",
+    "screen_px": 768,
+    "pixels_per_point": 1,
+    "panel": "library",
+    "expected": {
+      "min": 140,
+      "max": 290,
+      "initial": 205
+    }
+  },
+  {
+    "id": "library-wide-1600",
+    "screen_px": 1600,
+    "pixels_per_point": 1,
+    "panel": "library",
+    "expected": {
+      "min": 140,
+      "max": 290,
+      "initial": 205
+    }
+  },
+  {
+    "id": "library-150pct",
+    "screen_px": 1200,
+    "pixels_per_point": 1.5,
+    "panel": "library",
+    "expected": {
+      "min": 140,
+      "max": 290,
+      "initial": 205
+    }
+  },
+  {
+    "id": "library-200pct",
+    "screen_px": 800,
+    "pixels_per_point": 2,
+    "panel": "library",
+    "expected": {
+      "min": 140,
+      "max": 280,
+      "initial": 140
+    }
+  },
+  {
+    "id": "workspace-compact-320",
+    "screen_px": 320,
+    "pixels_per_point": 1,
+    "panel": "workspace",
+    "expected": {
+      "min": 150,
+      "max": 200,
+      "initial": 150
+    }
+  },
+  {
+    "id": "workspace-narrow-180",
+    "screen_px": 180,
+    "pixels_per_point": 1,
+    "panel": "workspace",
+    "expected": {
+      "min": 60,
+      "max": 60,
+      "initial": 60
+    }
+  },
+  {
+    "id": "workspace-tablet-768",
+    "screen_px": 768,
+    "pixels_per_point": 1,
+    "panel": "workspace",
+    "expected": {
+      "min": 150,
+      "max": 648,
+      "initial": 322.56
+    }
+  },
+  {
+    "id": "workspace-wide-1600",
+    "screen_px": 1600,
+    "pixels_per_point": 1,
+    "panel": "workspace",
+    "expected": {
+      "min": 150,
+      "max": 850,
+      "initial": 672
+    }
+  },
+  {
+    "id": "workspace-150pct",
+    "screen_px": 1200,
+    "pixels_per_point": 1.5,
+    "panel": "workspace",
+    "expected": {
+      "min": 150,
+      "max": 680,
+      "initial": 336
+    }
+  },
+  {
+    "id": "workspace-200pct",
+    "screen_px": 800,
+    "pixels_per_point": 2,
+    "panel": "workspace",
+    "expected": {
+      "min": 150,
+      "max": 280,
+      "initial": 168
+    }
+  }
+]

@@ -76,12 +76,13 @@
 | Trees | パスの番号を取り出す（Deconstruct Path）、パスの長さ（Path Length） | 枝ごとに数値1つ。Path 型の値がないため、番号の数値で扱う |
 | Trees | 枝を順番で取り出す（Explode Tree 相当） | 1本だけ取り出す。動的な複数出力は未対応 |
 | Trees | データを 4 つ結合（Merge） | 同じパスのデータを連結 |
+| Trees | パスをシフト（Shift Paths） | 正は先頭、負は末尾から削除。衝突は元のパス順で連結、空枝保持、深さ不足はエラー。オフセットは先頭の値のみ。GH実機比較は未実施 |
 
 ### 未対応で残ったもの
 
 - Combine Data / Replace Nulls / Null Item: Null 値が無いため（BLOCKED）
 - Explode Tree の全出力、Split List の2出力同時、Cross Reference の複数出力: 複数出力の仕組みが前提
-- Construct Path / Replace Paths / Shift Paths / Path Compare / Split Tree（パスマスク）: Path 型の値が無い
+- Construct Path / Replace Paths / Path Compare / Split Tree（パスマスク）: Path 型の値が無い
 - Pick'n'Choose、Weave の3入力以上、Stream Filter の3入力以上: 挙動の確認が不十分、または可変入力が前提
 
 ## Params・Display・Mesh の追加分（未検証・CIで確認）
@@ -203,3 +204,9 @@ Transform の Flow（メッシュ・曲線）と、曲線をメッシュに引�
 | Curve | 曲線をメッシュに引き寄せる | 全面との総当たりで最近点。点数×面数は 5,000 万まで |
 
 既存の表の「未実装」行のうち、ほかの名前で実装済みのもの（例: 曲線どうしの交点、スイープ、ブーリアン、メッシュの交差）は、この追加では扱っていません。
+
+## Display の数値色と注釈（段階1・GH 実機未照合）
+
+`src/gh_display.rs` で色見本、RGB、HSV、HSL、3色グラデーション、2色補間、色成分分解、数値タグ、点番号の9ノードを提供する。既存の数値型に符号なし32 bit ARGBを厳密に格納し、アルファは独立して扱う。色空間はsRGB・線形RGB・OKLabに加え、HSV/HSLの最短色相補間に対応する。点番号は枝内の0始まりで、注釈は既存の曲線として描く。Vector Displayは既存の矢印ノードを再利用する。
+
+専用色型・文字列型・形状ごとの表示属性APIは引き続き存在しないため、Custom Previewの形状着色・透明度、文字列Text Tag、画面固定ラベルは未対応。従来の色・文字型未対応の記載はこの制約を指す。公開仕様に基づく期待値とグラフ回帰テストを追加したが、Grasshopper実機との一致は未検証。詳細は [設計記録](development/DISPLAY_COLOR_NODES.md) と `examples/display/` を参照。

@@ -53,7 +53,8 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
     matches!(
         kind,
         NodeKind::Merge | NodeKind::Loft | NodeKind::MeshConstruct | NodeKind::BioSpaceColonization
-    ) || crate::gh_nodes::is_list_kind(kind)
+    ) || crate::mesh_generation::is_list_kind(kind)
+        || crate::gh_nodes::is_list_kind(kind)
         || crate::data_tree_nodes::is_list_kind(kind)
         || crate::math_nodes::is_list_kind(kind)
         || crate::curve_nodes::is_list_kind(kind)
@@ -63,6 +64,9 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::physics_nodes::is_list_kind(kind)
         || crate::gh_gaps2::is_list_kind(kind)
         || crate::gh_sets::is_list_kind(kind)
+        || crate::gh_display::is_list_kind(kind)
+        || crate::gh_coordinates::is_list_kind(kind)
+        || crate::gh_display::is_list_kind(kind)
         || crate::gh_curve_surface::is_list_kind(kind)
         || crate::gh_maths::is_list_kind(kind)
         || crate::gh_vector::is_list_kind(kind)
@@ -94,6 +98,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
                 FirstItem
             }
         }
+        PartitionList if index == 1 => List,
         TreeBranch | TreeItem if index == 0 => Tree,
         TreeBranch | TreeItem if index == 1 => List,
         TreeItem => FirstItem,
@@ -106,7 +111,9 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         }
         Merge | Loft if index == 0 => List,
         Loft => FirstItem,
-        MeshConstruct => List,
+        MeshConstruct | MeshConstructQuads => List,
+        MeshFromGrid if index == 0 => List,
+        MeshFromGrid => SingleItem,
         ExactNetworkSurface if index <= 1 => List,
         ExactFilletEach if index == 0 => SingleItem,
         ExactFilletEach => List,
@@ -141,7 +148,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ListItem | CullPattern | CullIndex | ReplaceItems | InsertItems if index == 1 => List,
         ReplaceItems | InsertItems if index == 2 => List,
         MemberIndex if index == 1 => List,
-        SetWeave | SetReplaceMembers => List,
+        SetWeave | SetReplaceMembers | SetMajority => List,
         SetSortByKeys
         | SetStack
         | SetSymmetricDifference
@@ -169,6 +176,13 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
                 List
             } else {
                 FirstItem
+            }
+        }
+        k if crate::gh_coordinates::is_list_kind(k) => {
+            if crate::gh_coordinates::input_is_list(k, index) {
+                List
+            } else {
+                SingleItem
             }
         }
         k if uses_list_access(k) => {

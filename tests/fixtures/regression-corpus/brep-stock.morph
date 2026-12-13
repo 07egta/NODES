@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "name": "brep-stock",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "brep_box",
+        "name": "brep_box",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "width": 36,
+          "depth": 20,
+          "height": 15
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "brep_volume",
+        "name": "brep_volume",
+        "position": [
+          260,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "solid": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "brep_mesh",
+        "name": "brep_mesh",
+        "position": [
+          520,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "solid": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "output",
+        "name": "output",
+        "position": [
+          780,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 2
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

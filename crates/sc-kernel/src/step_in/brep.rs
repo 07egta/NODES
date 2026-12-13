@@ -787,11 +787,24 @@ impl Builder {
                 })
                 .collect(),
         };
+        // A loop that passes a vertex twice runs along a surface seam; a single open sheet on a
+        // periodic B-spline surface legitimately repeats its seam edge, so `strict_open` cannot
+        // reject it on truck's wire check alone. Cylinders and other revolved surfaces keep the
+        // authored-seam certificate below: without it, malformed cylinder seams would be accepted.
+        let periodic_seam = matches!(&surface, &mt::Surface::NurbsSurface(_) | &mt::Surface::BSplineSurface(_))
+            && wires.iter().any(|w| {
+                let mut fronts: HashMap<_, usize> = HashMap::new();
+                for e in w.edge_iter() {
+                    *fronts.entry(e.front().id()).or_default() += 1;
+                }
+                fronts.values().any(|n| *n > 1)
+            });
         match mt::Face::try_new(wires.clone(), surface.clone()) {
             Ok(f) => Ok(f),
             // Faces on periodic surfaces run along a seam edge twice: valid in STEP.
             Err(truck_topology::errors::Error::NotSimpleWire)
                 if !self.strict_open
+                    || periodic_seam
                     || (self.allow_periodic_cylinder
                         && depth == 0
                         && e.name() == "ADVANCED_FACE"
@@ -957,7 +970,8 @@ pub(crate) fn read_item(cx: &Ctx, id: u64) -> R<BrepOut> {
     let mut face_origin = Vec::new();
     match e.name() {
         "MANIFOLD_SOLID_BREP" | "FACETED_BREP" | "BREP_WITH_VOIDS" => {
-            let (s, c, n, o) = b.shell(cx, rid(p.get(1), "brep outer shell")?, &mut failed, false)?;
+            let outer_id = rid(p.get(1), "brep outer shell")?;
+            let (s, c, n, o) = b.shell(cx, outer_id, &mut failed, false)?;
             closed &= c;
             file_faces += n;
             shells.push(s);
@@ -965,9 +979,27 @@ pub(crate) fn read_item(cx: &Ctx, id: u64) -> R<BrepOut> {
             if e.name() == "BREP_WITH_VOIDS" {
                 // Omitting an unreadable cavity would turn this item into a
                 // different, sometimes still closed and exportable, solid.
-                let voids = p.get(2).and_then(Param::as_list).filter(|list| !list.is_empty()).ok_or("BREP_WITH_VOIDS without a void shell list")?;
-                for entry in voids {
-                    let v = rid(Some(entry), "void shell")?;
+                let voids = checked_refs(p.get(2), "void shell list", MAX_FACES)?;
+                // A different ORIENTED_CLOSED_SHELL id can still denote the same
+                // underlying CLOSED_SHELL. Count each source shell only once,
+                // including the outer shell; otherwise material can be subtracted
+                // repeatedly even though each individual shell is closed.
+                let source = |id| -> R<u64> {
+                    let shell = entity(cx, id)?;
+                    if matches!(shell.name(), "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL") {
+                        rid(shell.params().get(2), "oriented shell source")
+                    } else {
+                        Ok(id)
+                    }
+                };
+                let mut used = std::collections::HashSet::from([source(outer_id)?]);
+                for &v in &voids {
+                    let id = source(v).map_err(|err| format!("void shell #{v}: {err}"))?;
+                    if !used.insert(id) {
+                        return Err(format!("void shell #{v}: duplicate or outer shell source #{id}"));
+                    }
+                }
+                for v in voids {
                     let (s, is_closed, n, o) = b.shell(cx, v, &mut failed, true).map_err(|err| format!("void shell #{v}: {err}"))?;
                     if !is_closed {
                         return Err(format!("void shell #{v} is not closed"));

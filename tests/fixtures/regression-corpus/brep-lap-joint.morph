@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "name": "brep-lap-joint",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "brep_box",
+        "name": "brep_box",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "width": 40,
+          "depth": 30,
+          "height": 20
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "brep_move",
+        "name": "brep_move",
+        "position": [
+          260,
+          0
+        ],
+        "params": {
+          "x": 10,
+          "y": 5,
+          "z": 0
+        },
+        "inputs": {
+          "solid": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "brep_intersection",
+        "name": "brep_intersection",
+        "position": [
+          520,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "solid": 0,
+          "other": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "brep_volume",
+        "name": "brep_volume",
+        "position": [
+          780,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "solid": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "brep_mesh",
+        "name": "brep_mesh",
+        "position": [
+          0,
+          250
+        ],
+        "params": {},
+        "inputs": {
+          "solid": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "output",
+        "name": "output",
+        "position": [
+          260,
+          250
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 4
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 6
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "units": "mm",
+  "outline": [
+    [
+      10,
+      20
+    ],
+    [
+      70,
+      20
+    ],
+    [
+      70,
+      60
+    ],
+    [
+      10,
+      60
+    ]
+  ],
+  "thickness": 1.6,
+  "holes": [
+    {
+      "id": "H1",
+      "center": [
+        17,
+        27
+      ],
+      "diameter": 3
+    },
+    {
+      "id": "H2",
+      "center": [
+        63,
+        53
+      ],
+      "diameter": 3
+    }
+  ],
+  "components": [
+    {
+      "id": "U1",
+      "bounds": {
+        "min": [
+          25,
+          30,
+          1.6
+        ],
+        "max": [
+          35,
+          40,
+          8
+        ]
+      }
+    }
+  ],
+  "connectors": [
+    {
+      "id": "J1",
+      "side": "max_x",
+      "bounds": {
+        "min": [
+          68,
+          35,
+          1.6
+        ],
+        "max": [
+          76,
+          45,
+          8
+        ]
+      }
+    }
+  ],
+  "keepouts": [
+    {
+      "id": "K1",
+      "bounds": {
+        "min": [
+          45,
+          35,
+          1.6
+        ],
+        "max": [
+          50,
+          40,
+          10
+        ]
+      }
+    }
+  ],
+  "enclosure": {
+    "cavity": {
+      "min": [
+        7,
+        17,
+        -5
+      ],
+      "max": [
+        73,
+        63,
+        15
+      ]
+    },
+    "wall": 2,
+    "clearance": 0.5,
+    "post_wall": 1.5
+  }
+}

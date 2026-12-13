@@ -36,6 +36,10 @@ fn check_tree(t: &Tree, what: &str) {
             Value::Point(p) => assert!(finite3(p), "{what}: non-finite point"),
             Value::Curve(c) => assert!(c.points.iter().all(finite3), "{what}: non-finite curve"),
             Value::Mesh(m) => check_mesh(m, what),
+            Value::Plane(plane) => assert!(
+                finite3(&plane.origin) && finite3(&plane.x_axis) && finite3(&plane.y_axis),
+                "{what}: non-finite plane"
+            ),
             Value::Surface(_) | Value::Solid(_) | Value::Gcode(_) => {}
             Value::Brep(b) => check_mesh(b.preview(), what),
             Value::Cage(c) => check_mesh(c.preview(), what),
@@ -236,32 +240,109 @@ fn randomise(g: &mut Graph, id: NodeId, rng: &mut Rng) {
     }
 }
 
+// FNV-1a over the variant name, not its ordinal or RandomState's process seed.
+fn stable_mix_seed(kind: NodeKind) -> u64 {
+    let hash = format!("{kind:?}")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
+    (hash ^ 0xD1B5_4A32_D192_ED03).max(1)
+}
+
+/// SplitMix64 finaliser: spreads a salt/candidate combination over all 64 bits.
+fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Picks one candidate by rendezvous (highest-random-weight) hashing on the variant name.
+/// Unlike `candidates[rng.below(len)]`, adding a new node kind to the catalogue changes the
+/// pick only when the new kind itself wins, so the fixed random cases stay the same graphs
+/// instead of being reshuffled into unrelated (and possibly much heavier) ones (#424).
+fn stable_pick(candidates: &[NodeKind], rng: &mut Rng) -> Option<NodeKind> {
+    let salt = rng.next();
+    candidates
+        .iter()
+        .copied()
+        .max_by_key(|&kind| (mix64(salt ^ stable_mix_seed(kind)), format!("{kind:?}")))
+}
+
+#[test]
+fn stable_pick_survives_catalogue_additions() {
+    let base: Vec<NodeKind> = NodeKind::all()
+        .iter()
+        .copied()
+        .filter(|k| *k != NodeKind::Circle)
+        .collect();
+    let mut grown = base.clone();
+    grown.push(NodeKind::Circle);
+    let mut reversed = grown.clone();
+    reversed.reverse();
+    let mut changed = 0;
+    for seed in 1..=2000u64 {
+        let before = stable_pick(&base, &mut Rng(seed)).unwrap();
+        let after = stable_pick(&grown, &mut Rng(seed)).unwrap();
+        assert_eq!(
+            after,
+            stable_pick(&reversed, &mut Rng(seed)).unwrap(),
+            "catalogue order must not matter"
+        );
+        if after != before {
+            assert_eq!(
+                after,
+                NodeKind::Circle,
+                "only the added kind may take a pick"
+            );
+            changed += 1;
+        }
+    }
+    // The added kind should win roughly 1/len of the picks, never a large share.
+    assert!(
+        changed * 10 < 2000,
+        "added kind took {changed} of 2000 picks"
+    );
+    assert_eq!(stable_pick(&[], &mut Rng(1)), None);
+}
+
+#[test]
+fn random_mix_seed_is_target_specific_and_reproducible() {
+    let a = stable_mix_seed(NodeKind::Number);
+    let b = stable_mix_seed(NodeKind::Circle);
+    assert_ne!(a, b);
+    assert_eq!(a, stable_mix_seed(NodeKind::Number));
+    let mut left = Rng(a);
+    let mut right = Rng(a);
+    for _ in 0..100 {
+        assert_eq!(left.next(), right.next());
+    }
+}
+
 /// Random in-range parameter mixes (range checks reject out-of-range values early, so the
 /// interesting failures are combinations of legal extremes), alone and behind a chain of
 /// two random upstream nodes feeding each input.
 #[test]
 fn random_in_range_mixes_never_panic() {
-    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
-    let kinds: Vec<NodeKind> = NodeKind::all()
+    let mut kinds: Vec<NodeKind> = NodeKind::all()
         .iter()
         .copied()
         .filter(|k| {
-            // Remote parameters need a sender name that `randomise` cannot supply; they are
-            // covered by tests/core_integration.rs. Their addition also reshuffles this fixed
-            // random sequence into a heavy, pre-existing tessellation case (see PR #374).
+            // These need a definition, script text or file that `randomise` cannot supply;
+            // they are covered by tests/core_integration.rs and the hostile-text test below.
+            // Remote parameters are included: without a sender name they report an error.
             !matches!(
                 k,
-                NodeKind::Cluster
-                    | NodeKind::Script
-                    | NodeKind::ImportMesh
-                    | NodeKind::RemoteSend
-                    | NodeKind::RemoteReceive
+                NodeKind::Cluster | NodeKind::Script | NodeKind::ImportMesh
             )
         })
         .collect();
+    kinds.sort_by_cached_key(|kind| format!("{kind:?}"));
     let mut ok = 0;
     let mut err = 0;
     for &kind in &kinds {
+        // Each target has its own stable stream, independent of target order.
+        let mut rng = Rng(stable_mix_seed(kind));
         for round in 0..60 {
             let mut g = Graph::default();
             let target = g.add(kind, [0., 0.]).unwrap();
@@ -276,7 +357,9 @@ fn random_in_range_mixes_never_panic() {
                     if wanted.is_empty() || rng.below(3) == 0 {
                         continue;
                     }
-                    let up = wanted[rng.below(wanted.len())];
+                    let Some(up) = stable_pick(&wanted, &mut rng) else {
+                        continue;
+                    };
                     let a = g.add(up, [1., 1.]).unwrap();
                     randomise(&mut g, a, &mut rng);
                     // Second hop: feed one input of `a` from another random node.
@@ -290,8 +373,8 @@ fn random_in_range_mixes_never_panic() {
                             .copied()
                             .filter(|k| s2.kind.accepts(k.spec().output))
                             .collect();
-                        if !w2.is_empty() {
-                            let b = g.add(w2[rng.below(w2.len())], [2., 2.]).unwrap();
+                        if let Some(down) = stable_pick(&w2, &mut rng) {
+                            let b = g.add(down, [2., 2.]).unwrap();
                             randomise(&mut g, b, &mut rng);
                             let _ = g.connect(b, a, s2.key);
                         }

@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "name": "Reference integrity oracle",
+  "graph": {
+    "nodes": [
+      {
+        "id": 41,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          41,
+          0
+        ],
+        "params": {
+          "value": 11
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 82,
+        "kind": "add",
+        "name": "add",
+        "position": [
+          82,
+          0
+        ],
+        "params": {
+          "a": 0,
+          "b": 5
+        },
+        "inputs": {
+          "a": 41
+        },
+        "preview": true
+      },
+      {
+        "id": 90,
+        "kind": "cluster",
+        "name": "cluster",
+        "position": [
+          90,
+          0
+        ],
+        "params": {
+          "in0": 0
+        },
+        "inputs": {
+          "in0": 41
+        },
+        "preview": true,
+        "cluster": 7
+      },
+      {
+        "id": 130,
+        "kind": "point",
+        "name": "point",
+        "position": [
+          130,
+          0
+        ],
+        "params": {
+          "x": 2,
+          "y": 3,
+          "z": 5
+        },
+        "inputs": {},
+        "preview": true
+      }
+    ],
+    "next_id": 131,
+    "clusters": [
+      {
+        "id": 7,
+        "name": "Shared input",
+        "graph": {
+          "nodes": [
+            {
+              "id": 3,
+              "kind": "add",
+              "name": "add",
+              "position": [
+                3,
+                0
+              ],
+              "params": {
+                "a": 0,
+                "b": 0
+              },
+              "inputs": {},
+              "preview": true
+            }
+          ],
+          "next_id": 4
+        },
+        "inputs": [
+          {
+            "node": 3,
+            "key": "a",
+            "label": "Shared",
+            "additional_targets": [
+              {
+                "node": 3,
+                "key": "b"
+              }
+            ]
+          }
+        ],
+        "output": 3
+      }
+    ],
+    "groups": [
+      {
+        "name": "Retained marks",
+        "color": [
+          92,
+          160,
+          140
+        ],
+        "nodes": [
+          999,
+          41,
+          41
+        ]
+      }
+    ]
+  },
+  "controls": [
+    999,
+    41,
+    41
+  ]
+}

@@ -1,7 +1,7 @@
 use nodes::engine::Evaluator;
 use nodes::gh_nodes;
 use nodes::ghx::{convert, inspect};
-use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
+use nodes::model::{Graph, Mesh, NodeId, NodeKind, Plane, Tree, Value};
 use nodes::persistence::{
     self, HISTORY_LIMIT, History, MAX_CONTROLS, MAX_PROJECT_BYTES, MAX_PROJECT_NAME_BYTES, Project,
     decode_project,
@@ -98,6 +98,29 @@ fn subd_finite_crease_project_roundtrip_and_reedit() {
     assert!(evaluate_one(&loaded.graph, mesh).is_ok());
     persistence::save(&path, &loaded).unwrap();
     assert_eq!(persistence::load(&path).unwrap(), loaded);
+}
+
+#[test]
+fn plane_value_fills_missing_fields_from_older_data_and_new_kinds_roundtrip() {
+    // Older files have no plane fields: they read as the world XY plane at the origin.
+    assert_eq!(
+        serde_json::from_str::<Plane>("{}").unwrap(),
+        Plane::default()
+    );
+    let partial: Plane = serde_json::from_str(r#"{"origin":[1.0,2.0,3.0]}"#).unwrap();
+    assert_eq!(partial.origin, [1., 2., 3.]);
+    assert_eq!(partial.x_axis, [1., 0., 0.]);
+    assert_eq!(partial.y_axis, [0., 1., 0.]);
+
+    // Existing kind names keep their meaning; the two appended kinds have stable names.
+    assert_eq!(
+        serde_json::from_str::<NodeKind>("\"exact_heal_report\"").unwrap(),
+        NodeKind::ExactHealReport
+    );
+    for kind in [NodeKind::ConstructPlane, NodeKind::DeconstructPlane] {
+        let id = serde_json::to_string(&kind).unwrap();
+        assert_eq!(serde_json::from_str::<NodeKind>(&id).unwrap(), kind);
+    }
 }
 
 #[test]
@@ -1592,12 +1615,14 @@ fn creator_5_build_volume_is_shared_and_custom_axes_override_it() {
     );
 
     for id in [printer, fit] {
-        set(&mut graph, id, &[("bed_y", 260.)]);
+        // The printed preset's rated Y limit is 256 mm, so a valid override
+        // must stay at or below it while still differing from the preset.
+        set(&mut graph, id, &[("bed_y", 250.)]);
     }
-    assert_eq!(printer_bed(&graph), [256., 260., 256.]);
+    assert_eq!(printer_bed(&graph), [256., 250., 256.]);
     assert_eq!(
         numbers_of(&evaluate_one(&graph, fit).unwrap()),
-        [0., 0., 0., 1.]
+        [0., 7., 0., 0.]
     );
 }
 
@@ -1729,8 +1754,8 @@ fn independent_recovery_slots_do_not_overwrite_each_other_or_legacy_snapshot() {
     let first = templates::create(1);
     let second = templates::create(2);
     persistence::save(&legacy, &old).unwrap();
-    let mut slot_a = persistence::RecoverySlot::new(&legacy).unwrap();
-    let mut slot_b = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot_a = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot_b = persistence::RecoverySlot::new(&legacy).unwrap();
     assert_ne!(slot_a.path(), slot_b.path());
     assert_eq!(
         persistence::list_recovery_paths(&legacy).unwrap(),
@@ -1760,7 +1785,7 @@ fn independent_recovery_slots_do_not_overwrite_each_other_or_legacy_snapshot() {
 fn broken_recovery_is_not_opened_and_other_snapshots_remain_available() {
     let temp = TempDir::new();
     let legacy = temp.file("recovery.morph");
-    let mut first = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = persistence::RecoverySlot::new(&legacy).unwrap();
     let second = persistence::RecoverySlot::new(&legacy).unwrap();
     let original = templates::create(0);
     first.save(&original).unwrap();
@@ -1776,9 +1801,10 @@ fn broken_recovery_is_not_opened_and_other_snapshots_remain_available() {
 fn recovery_retains_previous_checkpoint_and_does_not_rotate_unchanged() {
     let temp = TempDir::new();
     let legacy = temp.file("recovery.morph");
-    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot = persistence::RecoverySlot::new(&legacy).unwrap();
     let first = templates::create(0);
     let second = templates::create(1);
+    let third = templates::create(2);
     slot.save(&first).unwrap();
     let first_bytes = fs::read(slot.path()).unwrap();
     let fallback = slot.path().with_file_name("previous.morph");
@@ -1791,10 +1817,15 @@ fn recovery_retains_previous_checkpoint_and_does_not_rotate_unchanged() {
     // An interrupted staging write is not a published recovery checkpoint.
     let staging = slot.path().with_file_name(".morphlet-interrupted.tmp");
     fs::write(&staging, b"{partial").unwrap();
+    fs::write(slot.path(), b"{broken").unwrap();
     let candidates = persistence::list_recovery_paths(&legacy).unwrap();
     assert_eq!(candidates.len(), 2);
     assert!(candidates.contains(&fallback));
     assert!(!candidates.contains(&staging));
+    assert!(slot.save(&third).is_err());
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    assert_eq!(persistence::load(&fallback).unwrap(), first);
+    assert_eq!(fs::read(slot.path()).unwrap(), b"{broken");
 
     slot.clear().unwrap();
     assert!(
@@ -1823,7 +1854,7 @@ fn unreadable_latest_recovery_continues_in_a_new_slot_and_keeps_the_old_snapshot
     let broken = slot.path().to_path_buf();
     fs::write(&broken, b"{broken").unwrap();
     let third = templates::create(2);
-    slot.save(&third).unwrap();
+    slot.save_rotating(&third).unwrap();
     assert_ne!(slot.path(), &broken);
     assert_eq!(fs::read(&broken).unwrap(), b"{broken");
     assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
@@ -1852,7 +1883,7 @@ fn read_only_latest_recovery_continues_in_a_new_slot_without_replacing_it() {
     readonly.set_readonly(true);
     fs::set_permissions(&original_path, readonly).unwrap();
 
-    let result = slot.save(&second);
+    let result = slot.save_rotating(&second);
     // Restore before assertions so the temporary directory can be cleaned up.
     fs::set_permissions(&original_path, permissions).unwrap();
     result.unwrap();
@@ -1871,7 +1902,7 @@ fn read_only_latest_recovery_continues_in_a_new_slot_without_replacing_it() {
 fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
     let temp = TempDir::new();
     let legacy = temp.file("recovery.morph");
-    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot = persistence::RecoverySlot::new(&legacy).unwrap();
     let first = templates::create(0);
     slot.save(&first).unwrap();
     let before = fs::read(slot.path()).unwrap();
@@ -2204,7 +2235,7 @@ mod backup_staging_regressions {
     #[test]
     fn rejected_autosave_keeps_both_current_and_previous_checkpoints() {
         let temp = Dir::new();
-        let mut slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
+        let slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
         let fallback = slot.path().with_file_name("previous.morph");
         slot.save(&project("A")).unwrap();
         let a = fs::read(slot.path()).unwrap();
@@ -2236,7 +2267,7 @@ mod backup_staging_regressions {
         assert!(backup.is_dir());
         assert_no_staging_files(&temp.0);
 
-        let mut slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
+        let slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
         slot.save(&project("B")).unwrap();
         let b = fs::read(slot.path()).unwrap();
         let fallback = slot.path().with_file_name("previous.morph");
@@ -2603,4 +2634,168 @@ fn control_list_length_is_bounded_without_requiring_live_nodes() {
     );
     project.controls.pop();
     assert!(project.validate().is_ok());
+}
+
+#[test]
+fn old_plane_part_selectors_load_and_keep_their_point_outputs() {
+    // Legacy v1 documents store three numeric point coordinates and a part
+    // selector. The typed frame adapter must not reinterpret these as new ports.
+    let old = r##"{
+  "schema_version": 1,
+  "name": "Legacy plane parts",
+  "graph": {
+    "nodes": [
+      {"id": 0, "kind": "point", "name": "Origin", "position": [0.0, 0.0],
+       "params": {"x": 4.0, "y": -2.0, "z": 6.0}, "inputs": {}, "preview": false},
+      {"id": 1, "kind": "point", "name": "Normal", "position": [0.0, 100.0],
+       "params": {"x": 0.0, "y": 0.0, "z": 2.0}, "inputs": {}, "preview": false},
+      {"id": 2, "kind": "plane_from_normal", "name": "Origin part", "position": [200.0, 0.0],
+       "params": {"part": 0.0}, "inputs": {"origin": 0, "normal": 1}, "preview": false},
+      {"id": 3, "kind": "plane_from_normal", "name": "X part", "position": [200.0, 100.0],
+       "params": {"part": 1.0}, "inputs": {"origin": 0, "normal": 1}, "preview": false},
+      {"id": 4, "kind": "plane_from_normal", "name": "Y part", "position": [200.0, 200.0],
+       "params": {"part": 2.0}, "inputs": {"origin": 0, "normal": 1}, "preview": false},
+      {"id": 5, "kind": "plane_from_normal", "name": "Z part", "position": [200.0, 300.0],
+       "params": {"part": 3.0}, "inputs": {"origin": 0, "normal": 1}, "preview": false}
+    ],
+    "next_id": 6
+  },
+  "pan": [0.0, 0.0],
+  "zoom": 1.0
+}"##;
+    let project = decode_project(old.as_bytes()).unwrap();
+    let temp = TempDir::new();
+    let path = temp.file("legacy-plane.morph");
+    persistence::save(&path, &project).unwrap();
+    let reopened = persistence::load(&path).unwrap();
+    assert_eq!(reopened, project);
+    let expected = [[4., -2., 6.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    for graph in [&project.graph, &reopened.graph] {
+        for (id, point) in (2..6).zip(expected) {
+            let tree = evaluate_one(graph, id).unwrap();
+            let items: Vec<_> = tree.branches.values().flatten().cloned().collect();
+            assert_eq!(items, vec![Value::Point(point)]);
+        }
+    }
+}
+
+mod read_boundary_regressions {
+    use super::*;
+
+    // Literal v1 fixture: optional fields intentionally omitted. Do not use
+    // the current serializer as the compatibility oracle.
+    const LEGACY: &str = r#"{"schema_version":1,"name":"旧作","graph":{"nodes":[{"id":0,"kind":"number","name":"数値","position":[0,0],"params":{"value":-0.0},"inputs":{},"preview":false}],"next_id":1}}"#;
+
+    #[test]
+    fn legacy_read_boundary_keeps_defaults_and_parameter_bits() {
+        let project = decode_project(LEGACY.as_bytes()).unwrap();
+        assert_eq!(project.name, "旧作");
+        assert_eq!(project.pan, [0., 0.]);
+        assert_eq!(project.zoom, 1.);
+        assert!(project.controls.is_empty());
+        assert_eq!(
+            project.graph.nodes[0].params["value"].to_bits(),
+            (-0.0_f64).to_bits()
+        );
+    }
+
+    #[test]
+    fn malformed_project_boundaries_are_errors() {
+        let invalid = [
+            LEGACY.replace("\"schema_version\":1,", ""),
+            LEGACY.replace("\"schema_version\":1", "\"schema_version\":4294967295"),
+            LEGACY.replace("\"schema_version\":1", "\"schema_version\":4294967296"),
+            LEGACY.replace("\"next_id\":1", "\"next_id\":-1"),
+            LEGACY.replace("\"id\":0", "\"id\":18446744073709551616"),
+            LEGACY.replace("[0,0]", "[0,0,0]"),
+            LEGACY.replace("[0,0]", "[0]"),
+            LEGACY.replace("\"value\":-0.0", "\"value\":1e999"),
+            LEGACY.replace("\"value\":-0.0", "\"value\":0,\"value\":1"),
+            LEGACY.replace("\"preview\":false", "\"preview\":null"),
+            LEGACY.replace("\"kind\":\"number\"", "\"kind\":\"unknown_kind\""),
+            format!("{LEGACY} trailing"),
+        ];
+        for (index, text) in invalid.iter().enumerate() {
+            assert!(decode_project(text.as_bytes()).is_err(), "case {index}");
+        }
+        assert!(
+            decode_project(
+                LEGACY
+                    .replace("\"schema_version\":1", "\"schema_version\":42")
+                    .as_bytes()
+            )
+            .unwrap_err()
+            .contains("v42")
+        );
+        assert!(decode_project(&[0xff, 0xfe]).is_err());
+        assert!(decode_project(&vec![b' '; MAX_PROJECT_BYTES + 1]).is_err());
+        let mut at_limit = LEGACY.as_bytes().to_vec();
+        at_limit.resize(MAX_PROJECT_BYTES, b' ');
+        assert!(decode_project(&at_limit).is_ok());
+        at_limit.push(b' ');
+        assert!(decode_project(&at_limit).is_err());
+    }
+
+    // A second literal seed exercises the nested fixed-value reader as well.
+    const FIXED: &str = r#"{"schema_version":1,"name":"fixed","graph":{"nodes":[{"id":0,"kind":"number","name":"number","position":[0,0],"params":{"value":1.0},"inputs":{},"preview":false,"baked":{"data":{"branches":[{"path":[0],"items":[{"type":"number","value":2.0}]}]}}}],"next_id":1}}"#;
+
+    #[test]
+    fn corrupt_fixed_values_are_rejected_without_rewriting_source() {
+        let temp = TempDir::new();
+        let path = temp.file("corrupt.morph");
+        assert!(decode_project(FIXED.as_bytes()).is_ok());
+        let invalid = [
+            FIXED.replace("\"value\":2.0", "\"value\":null"),
+            FIXED.replace("\"value\":2.0", "\"unexpected\":2.0"),
+            FIXED.replace("[0]", "[-1]"),
+            FIXED.replace("[0]", "[4294967296]"),
+            FIXED.replace(
+                "{\"type\":\"number\",\"value\":2.0}",
+                "{\"type\":\"mesh\",\"vertices\":[[0,0,0]],\"triangles\":[[0,1,4294967295]]}",
+            ),
+        ];
+        for (index, text) in invalid.iter().enumerate() {
+            fs::write(&path, text).unwrap();
+            assert!(persistence::load(&path).is_err(), "case {index}");
+            assert_eq!(fs::read(&path).unwrap(), text.as_bytes());
+        }
+    }
+
+    // Reproducible byte mutation fuzz smoke test, with no additional runtime or
+    // Cargo dependency. Any panic fails the normal all-targets CI gate.
+    #[test]
+    fn deterministic_project_read_mutation_fuzz() {
+        for fixture in [LEGACY, FIXED] {
+            fuzz_seed(fixture.as_bytes());
+        }
+    }
+
+    fn fuzz_seed(seed: &[u8]) {
+        for end in 0..seed.len() {
+            assert!(decode_project(&seed[..end]).is_err(), "prefix {end}");
+        }
+
+        let mut state = 0x4e4f_4445_u32;
+        for case in 0..2048 {
+            let mut bytes = seed.to_vec();
+            for _ in 0..=case % 4 {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let index = state as usize % bytes.len();
+                match state % 3 {
+                    0 => bytes[index] = (state >> 8) as u8,
+                    1 => {
+                        bytes.remove(index);
+                    }
+                    _ => bytes.insert(index, (state >> 8) as u8),
+                }
+            }
+            if let Ok(project) = decode_project(&bytes) {
+                project.validate().unwrap();
+                let encoded = serde_json::to_vec(&project).unwrap();
+                assert_eq!(decode_project(&encoded).unwrap(), project, "case {case}");
+            }
+        }
+    }
 }

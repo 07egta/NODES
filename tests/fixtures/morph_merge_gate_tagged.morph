@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "format": "nodes-port-graph",
+  "project": {
+    "schema_version": 1,
+    "name": "複数出力・順序監査",
+    "graph": {
+      "nodes": [
+        {"id": 17, "kind": "point", "name": "XYZ", "position": [10.0, 20.0], "params": {"x": 2.0, "y": 7.0, "z": 19.0}, "inputs": {}, "preview": true},
+        {"id": 39, "kind": "add", "name": "X + 100", "position": [130.0, 20.0], "params": {"a": 0.0, "b": 100.0}, "inputs": {}, "preview": true},
+        {"id": 72, "kind": "add", "name": "Z + 200", "position": [130.0, 80.0], "params": {"a": 0.0, "b": 200.0}, "inputs": {}, "preview": true, "off": true}
+      ],
+      "next_id": 90,
+      "groups": [{"name": "配線順", "color": [96, 140, 200], "nodes": [72, 17, 39]}],
+      "notes": [{"text": "Zを先に記録、Xを後に記録", "position": [0.0, -30.0]}]
+    },
+    "pan": [12.5, 25.0],
+    "zoom": 1.25,
+    "controls": [72, 39]
+  },
+  "wires": [
+    {"from": {"node": 17, "port": 3}, "to": 72, "input": "a"},
+    {"from": {"node": 17, "port": 1}, "to": 39, "input": "a"}
+  ]
+}

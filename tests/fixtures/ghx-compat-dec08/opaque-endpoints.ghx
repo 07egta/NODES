@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original synthetic NODES fixture; not a GH_IO export. -->
+<Archive name="Root">
+  <chunks count="1">
+    <chunk name="Definition">
+      <items count="0"></items>
+      <chunks count="1">
+        <chunk name="DefinitionObjects">
+          <items count="1">
+            <item name="ObjectCount">3</item>
+          </items>
+          <chunks count="3">
+            <chunk name="Object" index="2">
+              <items count="2">
+                <item name="GUID">a0d62394-a118-422d-abb3-6af115c75b25</item>
+                <item name="Name">Addition</item>
+              </items>
+              <chunks count="1">
+                <chunk name="Container">
+                  <items count="2">
+                    <item name="InstanceGuid">d08c0000-0000-4000-8000-00000000000d</item>
+                    <item name="Name">Addition</item>
+                  </items>
+                  <chunks count="2">
+                    <chunk name="Attributes">
+                      <items count="1">
+                        <item name="Pivot"><X>410</X><Y>100</Y></item>
+                      </items>
+                      <chunks count="0"></chunks>
+                    </chunk>
+                    <chunk name="ParameterData">
+                      <items count="5">
+                        <item name="InputCount">2</item>
+                        <item name="OutputCount">1</item>
+                        <item name="InputId" index="0">8ec86459-bf01-4409-baee-174d0d2b13d0</item>
+                        <item name="InputId" index="1">8ec86459-bf01-4409-baee-174d0d2b13d0</item>
+                        <item name="OutputId" index="0">8ec86459-bf01-4409-baee-174d0d2b13d0</item>
+                      </items>
+                      <chunks count="3">
+                        <chunk name="OutputParam" index="0">
+                          <items count="3">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000085</item>
+                            <item name="Name">Result</item>
+                            <item name="SourceCount">0</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="InputParam" index="1">
+                          <items count="4">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000084</item>
+                            <item name="Name">B</item>
+                            <item name="SourceCount">1</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-00000000007b</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="InputParam" index="0">
+                          <items count="7">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000083</item>
+                            <item name="Name">A</item>
+                            <item name="SourceCount">4</item>
+                            <item name="Source" index="3">d08c0000-0000-4000-8000-000000000079</item>
+                            <item name="Source" index="2">d08c0000-0000-4000-8000-000000000078</item>
+                            <item name="Source" index="1">d08c0000-0000-4000-8000-0000000003e7</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-00000000007a</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                      </chunks>
+                    </chunk>
+                  </chunks>
+                </chunk>
+              </chunks>
+            </chunk>
+            <chunk name="Object" index="0">
+              <items count="2">
+                <item name="GUID">57da07bd-ecab-415d-9d86-af36d7073abc</item>
+                <item name="Name">Number Slider</item>
+              </items>
+              <chunks count="1">
+                <chunk name="Container">
+                  <items count="4">
+                    <item name="InstanceGuid">d08c0000-0000-4000-8000-00000000000b</item>
+                    <item name="Name">Number Slider</item>
+                    <item name="NickName">Driver</item>
+                    <item name="SourceCount">0</item>
+                  </items>
+                  <chunks count="2">
+                    <chunk name="Attributes">
+                      <items count="1">
+                        <item name="Pivot"><X>10</X><Y>40</Y></item>
+                      </items>
+                      <chunks count="0"></chunks>
+                    </chunk>
+                    <chunk name="Slider">
+                      <items count="3">
+                        <item name="Min">-8</item>
+                        <item name="Max">8</item>
+                        <item name="Value">2</item>
+                      </items>
+                      <chunks count="0"></chunks>
+                    </chunk>
+                  </chunks>
+                </chunk>
+              </chunks>
+            </chunk>
+            <chunk name="Object" index="1">
+              <items count="3">
+                <item name="GUID">d08c0000-0000-4000-8000-000000000384</item>
+                <item name="Name">Addition</item>
+                <item name="Lib">d08c0000-0000-4000-8000-000000000385</item>
+              </items>
+              <chunks count="1">
+                <chunk name="Container">
+                  <items count="4">
+                    <item name="InstanceGuid">d08c0000-0000-4000-8000-00000000000c</item>
+                    <item name="Name">Addition</item>
+                    <item name="NickName">Opaque &amp; inert</item>
+                    <item name="UserText">Never execute: &lt;script&gt;opaque &amp; inert&lt;/script&gt;</item>
+                  </items>
+                  <chunks count="2">
+                    <chunk name="Attributes">
+                      <items count="1">
+                        <item name="Pivot"><X>330</X><Y>100</Y></item>
+                      </items>
+                      <chunks count="0"></chunks>
+                    </chunk>
+                    <chunk name="ParameterData">
+                      <items count="6">
+                        <item name="InputCount">1</item>
+                        <item name="OutputCount">3</item>
+                        <item name="InputId" index="0">8ec86459-bf01-4409-baee-174d0d2b13d0</item>
+                        <item name="OutputId" index="0">8ec86459-bf01-4409-baee-174d0d2b13d0</item>
+                        <item name="OutputId" index="1">8ec86459-bf01-4409-baee-174d0d2b13d0</item>
+                        <item name="OutputId" index="2">8ec86459-bf01-4409-baee-174d0d2b13d0</item>
+                      </items>
+                      <chunks count="4">
+                        <chunk name="OutputParam" index="2">
+                          <items count="3">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-00000000007a</item>
+                            <item name="Name">Third</item>
+                            <item name="SourceCount">0</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="OutputParam" index="1">
+                          <items count="3">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-00000000007b</item>
+                            <item name="Name">Second</item>
+                            <item name="SourceCount">0</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="OutputParam" index="0">
+                          <items count="3">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000079</item>
+                            <item name="Name">First</item>
+                            <item name="SourceCount">0</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="InputParam" index="0">
+                          <items count="4">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000078</item>
+                            <item name="Name">Input</item>
+                            <item name="SourceCount">1</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-00000000000b</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                      </chunks>
+                    </chunk>
+                  </chunks>
+                </chunk>
+              </chunks>
+            </chunk>
+          </chunks>
+        </chunk>
+      </chunks>
+    </chunk>
+  </chunks>
+</Archive>

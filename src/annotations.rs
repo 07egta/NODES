@@ -110,6 +110,63 @@ pub fn add_group(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<usize,
     Ok(graph.groups.len() - 1)
 }
 
+/// An explicit edit of the membership of one existing group.
+#[derive(Clone, Copy)]
+pub enum MembershipEdit {
+    Add,
+    Remove,
+}
+
+/// Edit only the addressed group's live membership. No-op edits leave the
+/// original representation untouched. The last removal dissolves the group,
+/// matching the existing prune policy; it never deletes a node or connection.
+pub fn edit_group_members(
+    graph: &mut Graph,
+    index: usize,
+    ids: &BTreeSet<NodeId>,
+    edit: MembershipEdit,
+) -> bool {
+    let Some(group) = graph.groups.get(index) else {
+        return false;
+    };
+    let live: BTreeSet<_> = graph.nodes.iter().map(|node| node.id).collect();
+    let selected: BTreeSet<_> = ids.intersection(&live).copied().collect();
+    let before: BTreeSet<_> = group
+        .nodes
+        .iter()
+        .copied()
+        .filter(|id| live.contains(id))
+        .collect();
+    let mut after = before.clone();
+    match edit {
+        MembershipEdit::Add => after.extend(selected),
+        MembershipEdit::Remove => after.retain(|id| !selected.contains(id)),
+    }
+    if after == before || after.len() > MAX_NODES {
+        return false;
+    }
+    if after.is_empty() {
+        graph.groups.remove(index);
+    } else {
+        graph.groups[index].nodes = after.into_iter().collect();
+    }
+    true
+}
+
+/// Remove one legacy empty group (including groups with only stale IDs).
+/// A live group or an invalid index is never removed by this operation.
+pub fn delete_empty_group(graph: &mut Graph, index: usize) -> bool {
+    let Some(group) = graph.groups.get(index) else {
+        return false;
+    };
+    let live: BTreeSet<_> = graph.nodes.iter().map(|node| node.id).collect();
+    if group.nodes.iter().any(|id| live.contains(id)) {
+        return false;
+    }
+    graph.groups.remove(index);
+    true
+}
+
 /// Remove every group that holds one of `ids` (the nodes themselves stay).
 /// Returns how many groups were removed.
 pub fn ungroup(graph: &mut Graph, ids: &[NodeId]) -> usize {

@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "name": "translated-gauge",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "box",
+        "name": "box",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "width": 16,
+          "depth": 12,
+          "height": 8
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "move",
+        "name": "move",
+        "position": [
+          260,
+          0
+        ],
+        "params": {
+          "x": 37,
+          "y": -8,
+          "z": 5
+        },
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "mesh_volume",
+        "name": "mesh_volume",
+        "position": [
+          520,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "mesh": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "output",
+        "name": "output",
+        "position": [
+          780,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 1
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

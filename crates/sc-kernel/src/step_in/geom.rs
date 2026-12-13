@@ -252,7 +252,9 @@ const MIN_KNOT_RANGE: f64 = 1.0;
 /// parameters, never the curve (every point is where it was), and nothing read from the file
 /// refers to them: edges are trimmed by their vertices.
 fn spanning_one(knots: Vec<f64>) -> Vec<f64> {
-    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else { return knots };
+    let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+        return knots;
+    };
     let range = last - first;
     if !(range > 0.0 && range < MIN_KNOT_RANGE) {
         return knots;
@@ -324,7 +326,9 @@ fn unclamped_ends(kv: &mt::KnotVec, degree: usize) -> Option<(Option<f64>, Optio
 /// range as its parameter range, and an unclamped curve evaluated outside its domain leaves
 /// its control polygon (a rational one divides by zero at the outermost knots).
 fn clamped_curve<P: mt::control_point::ControlPoint<f64> + mt::Tolerance>(mut c: mt::BSplineCurve<P>) -> mt::BSplineCurve<P> {
-    let Some((lo, hi)) = unclamped_ends(c.knot_vec(), c.degree()) else { return c };
+    let Some((lo, hi)) = unclamped_ends(c.knot_vec(), c.degree()) else {
+        return c;
+    };
     if let Some(lo) = lo {
         c = c.cut(lo);
     }
@@ -478,12 +482,71 @@ pub(crate) fn curve(cx: &Ctx, id: u64, depth: usize) -> R<CurveGeo> {
             k.push((pts.len() - 1) as f64);
             Ok(CurveGeo::BSpline(mt::BSplineCurve::try_new(mt::KnotVec::from(k), pts).map_err(|e| format!("polyline: {e}"))?))
         }
-        "TRIMMED_CURVE" => curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?, depth + 1),
+        "TRIMMED_CURVE" => trimmed_curve(cx, p, depth),
         "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" => {
             curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("surface curve without 3D curve")?, depth + 1)
         }
         n => Err(format!("unsupported curve {n}")),
     }
+}
+
+/// Resolve one STEP conic trimming selector. Cartesian selectors are in model
+/// length units; parameter selectors use the representation's plane angle unit.
+fn conic_trim_angle(cx: &Ctx, trim: Option<&Param>, master: &str, f: &Frame, a: f64, b: f64) -> R<f64> {
+    let entries = trim.and_then(Param::as_list).filter(|p| (1..=2).contains(&p.len())).ok_or("invalid conic trimming selector")?;
+    let mut angle = None;
+    let mut cartesian = None;
+    for entry in entries {
+        match entry {
+            Param::Ref(id) if cartesian.is_none() => {
+                let p = point(cx, *id)?;
+                let t = conic_angle(f, a, b, p);
+                if p.distance(f.at(a * t.cos(), b * t.sin(), 0.0)) > cx.snap {
+                    return Err("conic trim point is off its basis curve".into());
+                }
+                cartesian = Some(t);
+            }
+            Param::Typed(name, _) if name == "PARAMETER_VALUE" && angle.is_none() => {
+                angle = entry.as_f64().map(|t| t * cx.ang).filter(|t| t.is_finite());
+                if angle.is_none() {
+                    return Err("invalid conic trim parameter".into());
+                }
+            }
+            _ => return Err("invalid or repeated conic trimming selector".into()),
+        }
+    }
+    if master == "CARTESIAN" { cartesian.or(angle) } else { angle.or(cartesian) }.ok_or_else(|| "conic trimming information missing".into())
+}
+
+fn trimmed_curve(cx: &Ctx, p: &[Param], depth: usize) -> R<CurveGeo> {
+    let basis = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?, depth + 1)?;
+    // This slice covers circle/ellipse only. In particular, do not map spline
+    // parameter values to conic angles or alter existing non-conic behavior.
+    let CurveGeo::Conic { f, a, b } = basis else {
+        return Ok(basis);
+    };
+    let sense = p.get(4).and_then(Param::as_bool).ok_or("conic trim without a sense")?;
+    let master = p
+        .get(5)
+        .and_then(Param::as_enum)
+        .filter(|m| matches!(*m, "CARTESIAN" | "PARAMETER" | "UNSPECIFIED"))
+        .ok_or("conic trim without a valid master representation")?;
+    let start = conic_trim_angle(cx, p.get(2), master, &f, a, b)?;
+    let end = conic_trim_angle(cx, p.get(3), master, &f, a, b)?;
+    let raw = (end - start) * if sense { 1.0 } else { -1.0 };
+    if !raw.is_finite() {
+        return Err("invalid conic trim interval".into());
+    }
+    let sweep = if (raw.abs() - TAU).abs() <= 1e-12 { TAU } else { raw.rem_euclid(TAU) };
+    if sweep == 0.0 {
+        return Err("conic trim interval has no extent".into());
+    }
+    let start = start.rem_euclid(TAU);
+    let mut exact = conic_arc(&f, a, b, if sense { start } else { start - sweep }, sweep);
+    if !sense {
+        exact.invert();
+    }
+    Ok(CurveGeo::Nurbs(exact))
 }
 
 /// Rational quadratic NURBS arc of an ellipse from angle `t0` over `sweep > 0`.
@@ -1277,7 +1340,9 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
                 mt::Curve::Line(l) => mt::BSplineCurve::new(mt::KnotVec::bezier_knot(1), vec![l.0, l.1]).into(),
                 mt::Curve::BSplineCurve(c) => c.into(),
                 mt::Curve::NurbsCurve(c) => c,
-                mt::Curve::IntersectionCurve(_) => return Err("unsupported extrusion profile".into()),
+                mt::Curve::IntersectionCurve(_) => {
+                    return Err("unsupported extrusion profile".into());
+                }
             };
             let (t0, t1) = nurbs.range_tuple();
             let profile: Vec<mt::Point3> = (0..=32).map(|i| nurbs.subs(t0 + (t1 - t0) * i as f64 / 32.0)).collect();

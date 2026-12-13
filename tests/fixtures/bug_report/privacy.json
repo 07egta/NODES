@@ -1,0 +1,7 @@
+{
+  "log": "NODES 0.1.0 / windows x86_64\nGlow startup/runtime error (software requested=false): C:\\Users\\PRIVATE_USER\\PRIVATE_PROJECT.morph PRIVATE_TOKEN\nPRIVATE_EMAIL@example.invalid\n",
+  "profile": {"schema": 1, "package_version": "0.1.0", "os": "windows", "architecture": "x86_64", "app_update": {"PRIVATE_PROFILE": 123}},
+  "build": "NODES development build\nCommit: 0123456789abcdef0123456789abcdef01234567\nCompiler: PRIVATE_COMPILER\n",
+  "vector": {"cli_version": 1, "api_version": 1, "command": "vector-add", "ok": true, "result": {"values": [[123, 456, 789]], "requested_mode": "gpu", "backend": "cpu_fallback", "fallback": "device_lost", "adapter": {"name": "Intel PRIVATE_GPU_MODEL", "software": false, "backend": "gl", "device_type": "integrated_gpu", "driver": "PRIVATE_DRIVER", "driver_info": "PRIVATE_HOST"}}},
+  "diagnose": {"cli_version": 1, "api_version": 1, "command": "diagnose", "ok": false, "error": {"code": "evaluation_failed", "message": "PRIVATE_TOKEN", "nodes": [{"node_id": 123, "kind": "script", "message": "PRIVATE_SCRIPT"}], "diagnostics": {"schema_version": 1, "graph_error": null, "summary": {"node_count": 987, "failed_count": 1}, "root_failures": [{"node": {"id": 123, "name": "PRIVATE_NODE"}, "message": "PRIVATE_GEOMETRY"}]}}}
+}

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "scope": "acceptance-only; not a NODES settings schema",
+  "product_result": null,
+  "endpoint_template": "http://127.0.0.1:{port}/v1",
+  "models": ["fixture-small", "fixture-large"],
+  "prompt": "synthetic",
+  "cases": [
+    {"id": "endpoint-switch", "peer": "normal A then normal B (distinct ephemeral ports)", "model": "fixture-small", "expect": "Only the explicitly selected peer receives each request; no fallback."},
+    {"id": "model-switch", "peer": "normal", "model": "fixture-large", "expect": "Exact selected model ID is sent after changing from fixture-small."},
+    {"id": "unknown-model", "peer": "normal", "model": "does-not-exist", "expect": "Failure; no alternative model or destination; no graph edit."},
+    {"id": "connection-failure", "peer": "refused", "model": "fixture-large", "expect": "Refusal or bounded timeout is not success; settings and graph remain unchanged."},
+    {"id": "cancel-before-headers", "peer": "before_headers", "model": "fixture-large", "expect": "Explicit cancel after request receipt; no completed result or graph edit; observe peer disconnect separately."},
+    {"id": "cancel-after-delta", "peer": "after_delta", "model": "fixture-large", "expect": "Explicit cancel after a partial SSE delta; no completed result or graph edit; observe peer disconnect separately."},
+    {"id": "no-cancel-control", "peer": "before_headers", "model": "fixture-large", "expect": "An open idle connection reaches observer timeout, not disconnect."}
+  ]
+}

@@ -9,7 +9,7 @@ mod adapter;
 mod binary;
 mod metadata;
 mod preview;
-pub use preview::native_preview_mesh;
+pub use preview::{AdaptivePreview, native_adaptive_preview_mesh, native_preview_mesh, native_preview_mesh_cancellable};
 
 // 01/02 were development-only prototypes; independent metadata records start at 03; 04 stores
 // procedural intersections and placed revolutions exactly, and the measured runtime values.

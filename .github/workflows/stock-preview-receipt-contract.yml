@@ -1,12 +1,8 @@
 name: Stock preview receipt contract
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/compare_stock_preview.py'
-      - 'docs/development/STOCK_PREVIEW_PAIRED_PERF.md'
-      - '.github/workflows/stock-preview-receipt-contract.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

@@ -13,8 +13,8 @@
 use crate::engine::cancelled;
 use crate::gcode;
 use crate::gcode_job::{
-    ColorBy, GcodeJob, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
-    Preview, Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
+    ColorBy, GcodeJob, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preview,
+    Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
 };
 use crate::model::{
     DataType as D, InputSpec, Mesh, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n,
@@ -47,6 +47,7 @@ pub const KINDS: &[K] = &[
     K::GcodeSafety,
     K::GcodeColorChange,
     K::GcodeColorGradient,
+    K::GcodeBridge,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -85,7 +86,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "printer preset bambu a1 mini flashforge tronxy moore marlin gcode プリンタ 機種 ベッド",
             Gcode,
             [
-                i("preset", "機種（0〜4）", 0., 0., 4.),
+                i(
+                    "preset",
+                    "機種（番号。表の順）",
+                    0.,
+                    0.,
+                    (crate::printer_presets::PRINTERS.len() - 1) as f64
+                ),
                 n("bed_x", "ベッドX（0=機種の値）", 0., 0., 1000., 1.),
                 n("bed_y", "ベッドY（0=機種の値）", 0., 0., 1000., 1.),
                 n("bed_z", "ベッド高さ（0=機種の値）", 0., 0., 1000., 1.),
@@ -114,8 +121,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::GcodeContour => spec!(
             "等高線パス",
-            "輪切りの輪郭から、壁（外壁・内壁）の経路を作ります。順序 0=外壁が先 1=内壁が先。底の層は塗りつぶします。壁を 2 本以上にする単純なオフセットは、尖った角や薄い部分で崩れることがあります。",
-            "contour perimeter walls extrude path gcode 等高線 壁 パス 経路",
+            "輪切りの輪郭から、壁（外壁・内壁）の経路を作ります。順序 0=外壁が先 1=内壁が先。底と上面の層は中実（線幅どおりに塗りつぶし）にします。その間の層は充填密度（0〜100 %。0 は充填なし）の間隔で埋めます。穴や空洞は別の輪郭として壁を作ります。壁を 2 本以上にする単純なオフセットは、尖った角や薄い部分で崩れることがあります。",
+            "contour perimeter walls extrude path infill density solid top bottom gcode 等高線 壁 パス 経路 充填 密度 上面 底面 中実",
             Gcode,
             [
                 JOB,
@@ -123,7 +130,24 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("order", "順序（0=外壁が先 1=内壁が先）", 0., 0., 1.),
                 i("bottom_layers", "底の塗りつぶし層数", 3., 0., 50.),
                 n("spacing", "サンプル間隔 (mm)", 1., 0.2, 10., 0.1),
-                i("inset", "外寸を保つ（1=壁を半線幅内側に）", 1., 0., 1.)
+                i("inset", "外寸を保つ（1=壁を半線幅内側に）", 1., 0., 1.),
+                i(
+                    "pattern",
+                    "底の充填（0=ジグザグ 1=格子 2=三角）",
+                    0.,
+                    0.,
+                    2.
+                ),
+                n("angle", "充填の回転角（度）", 0., 0., 180., 1.),
+                i(
+                    "alternate",
+                    "層ごとに 90 度ずらす（0=しない 1=する）",
+                    0.,
+                    0.,
+                    1.
+                ),
+                i("top_layers", "上面の中実層数", 0., 0., 50.),
+                n("density", "充填密度 %（0=充填なし）", 0., 0., 100., 1.)
             ]
         ),
         K::GcodeSpiral => spec!(
@@ -194,6 +218,17 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("travel", "移動 (mm/s)", 150., 5., 1000., 1.),
                 n("first", "1層目 (mm/s)", 20., 1., 500., 1.),
                 i("first_layers", "1層目扱いの層数", 1., 0., 50.)
+            ]
+        ),
+        K::GcodeBridge => spec!(
+            "ブリッジ区間",
+            "両端が支えられた水平の区間（ブリッジ）だけ、速度とファンを変えます。速度 0・ファン -1 のときは変えません。",
+            "bridge overhang speed fan ブリッジ 橋渡し 速度 ファン gcode",
+            Gcode,
+            [
+                JOB,
+                n("speed", "速度 (mm/s、0=そのまま)", 0., 0., 500., 1.),
+                n("fan", "ファン (%、-1=そのまま)", -1., -1., 100., 1.)
             ]
         ),
         K::GcodeTemp => spec!(
@@ -358,10 +393,10 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::GcodeEstimate => spec!(
             "時間・材料見積り",
-            "経路から数値を計算します。出す値 0=印刷時間（分）1=フィラメント長（m）2=重さ（g・PLA 1.24 g/cm³）3=層数 4=印刷距離（m）5=体積（cm³）6=色替え回数。加減速と加熱待ちは含まない目安です。",
+            "経路から数値を計算します。出す値 0=印刷時間（分）1=フィラメント長（m）2=重さ（g・PLA 1.24 g/cm³）3=層数 4=印刷距離（m）5=体積（cm³）6=色替え回数 7〜10=種類別の時間（分、外壁・内壁・充填・らせん）11〜14=種類別の印刷距離（m、同じ順）。移動・引き戻しの時間は、その先の経路の種類に含めます。加減速と加熱待ちは含まない目安です。",
             "estimate time material weight filament 見積り 時間 材料 重さ gcode",
             Number,
-            [JOB, i("item", "出す値（0〜6）", 0., 0., 6.)]
+            [JOB, i("item", "出す値（0〜14）", 0., 0., 14.)]
         ),
         K::GcodeColorChange => spec!(
             "色替え（M600）",
@@ -490,7 +525,9 @@ pub fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tr
                     4 => stats.print_mm / 1000.0,
                     5 => stats.volume_cm3,
                     6 => stats.color_changes as f64,
-                    _ => return Err("出す値は 0〜6 で指定してください。".into()),
+                    7..=10 => stats.by_kind[(item - 7) as usize].seconds / 60.0,
+                    11..=14 => stats.by_kind[(item - 11) as usize].mm / 1000.0,
+                    _ => return Err("出す値は 0〜14 で指定してください。".into()),
                 };
                 values.push(Value::Number(v));
             }
@@ -526,6 +563,12 @@ fn apply(
                 bottom: index_of(inputs, 3)?.clamp(0, 50) as usize,
                 spacing: s(4)?,
                 inset: index_of(inputs, 5)? == 1,
+                pattern: gcode::FillPattern::from_index(index_of(inputs, 6)?)
+                    .ok_or("底の充填は 0〜2 で指定してください。")?,
+                angle_deg: s(7)?.clamp(0., 180.),
+                alternate: index_of(inputs, 8)? == 1,
+                top: index_of(inputs, 9)?.clamp(0, 50) as usize,
+                density: s(10)?,
             };
             job.paths = contour_paths(&job, cfg, cancel)?;
             job.notes.clear();
@@ -561,6 +604,12 @@ fn apply(
             job.profile.speed_travel = s(3)?;
             job.profile.speed_first = s(4)?;
             job.profile.first_layers = index_of(inputs, 5)?.clamp(0, 50) as u32;
+        }
+        K::GcodeBridge => {
+            let speed = s(1)?;
+            let fan = s(2)?;
+            job.profile.bridge_speed = (speed > 0.0).then_some(speed);
+            job.profile.bridge_fan_pct = (fan >= 0.0).then_some(fan);
         }
         K::GcodeTemp => {
             job.profile.nozzle_c = s(1)?;
@@ -701,9 +750,10 @@ fn require_paths(job: &GcodeJob) -> Result<(), String> {
 }
 
 fn printer(inputs: &[Tree]) -> Result<Tree, String> {
-    let preset =
-        Preset::from_index(index_of(inputs, 0)?).ok_or("機種は 0〜4 で指定してください。")?;
-    let mut printer = Printer::from_preset(preset);
+    let spec = crate::printer_presets::by_index(index_of(inputs, 0)?).ok_or(
+        "機種は 0〜(機種の数-1) で指定してください。機種の番号は説明の一覧を見てください。",
+    )?;
+    let mut printer = Printer::from_spec(spec);
     for (axis, index) in [(0usize, 1usize), (1, 2), (2, 3)] {
         let v = scalar(inputs, index)?;
         if v > 0.0
@@ -925,6 +975,18 @@ struct ContourConfig {
     bottom: usize,
     spacing: f64,
     inset: bool,
+    pattern: gcode::FillPattern,
+    angle_deg: f64,
+    alternate: bool,
+    /// Solid layers at the top of the part (filled at line width).
+    top: usize,
+    /// Infill density in percent for the layers between the solid ones; 0 gives no infill.
+    density: f64,
+}
+
+/// Distance between infill lines for a density in percent. A solid layer uses the line width.
+fn density_spacing(width: f64, density: f64) -> Option<f64> {
+    (density > 0.0).then(|| width * 100.0 / density)
 }
 
 fn point_in(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
@@ -1011,6 +1073,9 @@ fn contour_paths(
     if job.slices.is_empty() {
         return Err("輪切りがありません。「輪切り」のあとにつないでください。".into());
     }
+    if !(cfg.density.is_finite() && (0.0..=100.0).contains(&cfg.density)) {
+        return Err("充填密度は 0〜100 % で指定してください。".into());
+    }
     let width = job.profile.width;
     let half = if cfg.inset { 0.5 } else { 0.0 };
     let mut paths: Vec<PathSeg> = Vec::new();
@@ -1028,7 +1093,7 @@ fn contour_paths(
         let mut walls: Vec<Wall> = Vec::new();
         let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
         for (loop_index, lp) in slice.loops.iter().enumerate() {
-            let Some(mut base) = gcode::resample_ring(lp, cfg.spacing) else {
+            let Some(mut base) = gcode::resample_ring(lp, cfg.spacing)? else {
                 continue;
             };
             let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
@@ -1053,6 +1118,13 @@ fn contour_paths(
                 if !same_side || !sensible {
                     break;
                 }
+                if points.saturating_add(ring.len()) > MAX_POINTS {
+                    return Err("経路の点が多すぎます。サンプル間隔を大きくしてください。".into());
+                }
+                if paths.len().saturating_add(walls.len()) >= crate::gcode_job::MAX_PATHS {
+                    return Err("経路が多すぎます。形状を簡略化してください。".into());
+                }
+                points += ring.len();
                 previous = area.abs();
                 if let Some(s) = seam {
                     gcode::rotate_to_nearest(&mut ring, s);
@@ -1089,7 +1161,6 @@ fn contour_paths(
             seam = Some(*first);
         }
         for wall in walls {
-            points += wall.ring.len();
             paths.push(PathSeg {
                 pts: lift(&wall.ring, z),
                 kind: wall.kind,
@@ -1098,8 +1169,15 @@ fn contour_paths(
                 closed: true,
             });
         }
-        if layer < cfg.bottom {
-            for (a, b) in gcode::infill(&innermost, width) {
+        let solid = layer < cfg.bottom || layer + cfg.top >= job.slices.len();
+        let spacing = if solid {
+            Some(width)
+        } else {
+            density_spacing(width, cfg.density)
+        };
+        if let Some(spacing) = spacing {
+            let angle = gcode::fill_angle(cfg.angle_deg, cfg.alternate, layer);
+            for (a, b) in gcode::infill_pattern(&innermost, spacing, cfg.pattern, angle) {
                 points += 2;
                 paths.push(PathSeg {
                     pts: vec![[a[0], a[1], z], [b[0], b[1], z]],
@@ -1150,7 +1228,7 @@ fn spiral_paths(
         let outer = gcode::vase_outer(&slice.loops, &mut nesting_budget, cancel)
             .map_err(|e| format!("層 {}: {e}", layer + 1))?
             .ok_or_else(|| format!("層 {} に輪郭がありません。", layer + 1))?;
-        let base = gcode::resample_ring(outer, spacing)
+        let base = gcode::resample_ring(outer, spacing)?
             .ok_or("断面の輪郭が小さすぎるため、らせんにできません。")?;
         let area0 = gcode::signed_area(&base);
         let mut ring = offset_left(&base, d).ok_or("壁の位置を計算できません。")?;
@@ -1186,6 +1264,11 @@ fn spiral_paths(
         } else {
             // Z rises with the distance travelled, so the pitch is equal everywhere.
             let count = ring.len();
+            if spiral.len().saturating_add(count).saturating_add(1) > MAX_POINTS {
+                return Err(
+                    "らせんの点が多すぎます。層の高さやサンプル間隔を大きくしてください。".into(),
+                );
+            }
             let perimeter: f64 = ring
                 .iter()
                 .zip(ring.iter().cycle().skip(1))
@@ -1230,9 +1313,7 @@ pub fn write_job(
     path: &std::path::Path,
     job: &GcodeJob,
 ) -> Result<crate::gcode_job::Stats, String> {
-    use std::io::Write;
-    let (text, stats) = job.render(&|| false)?;
-    persistence::atomic_write(path, |file| file.write_all(text.as_bytes()))?;
+    let (stats, _) = crate::gcode_verify::write_verified(path, job, &|| false)?;
     Ok(stats)
 }
 
@@ -1260,6 +1341,7 @@ pub fn span(path: &PathSeg) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gcode_job::Preset;
     use crate::model::Graph;
 
     fn never() -> bool {
@@ -1317,7 +1399,7 @@ mod tests {
                 "{kind:?}"
             );
         }
-        assert_eq!(KINDS.len(), 23);
+        assert_eq!(KINDS.len(), 24);
     }
 
     #[test]
@@ -1356,6 +1438,11 @@ mod tests {
             bottom: 2,
             spacing: 1.0,
             inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            top: 0,
+            density: 0.,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         let outer = paths.iter().filter(|p| p.kind == PathKind::Outer).count();
@@ -1538,5 +1625,246 @@ mod tests {
             spiral_paths(&job, 1, 1., false, &|| false),
             Err(error) if error.contains("別々の外側輪郭")
         ));
+    }
+
+    /// Outer box from `lo` to `hi`, with a through cavity from `ilo` to `ihi` in X/Y
+    /// (two closed shells sharing the same Z range).
+    fn hollow_box(lo: f64, hi: f64, ilo: f64, ihi: f64) -> Mesh {
+        let faces: [[u32; 3]; 12] = [
+            [0, 2, 3],
+            [0, 3, 1],
+            [4, 5, 7],
+            [4, 7, 6],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 6, 7],
+            [2, 7, 3],
+            [1, 3, 7],
+            [1, 7, 5],
+            [0, 4, 6],
+            [0, 6, 2],
+        ];
+        let corners = |a: f64, b: f64, z0: f64, z1: f64| -> Vec<[f64; 3]> {
+            (0..8)
+                .map(|k| {
+                    [
+                        if k & 1 == 0 { a } else { b },
+                        if k & 2 == 0 { a } else { b },
+                        if k & 4 == 0 { z0 } else { z1 },
+                    ]
+                })
+                .collect()
+        };
+        let mut vertices = corners(lo, hi, lo, hi);
+        let mut triangles = faces.to_vec();
+        vertices.extend(corners(ilo, ihi, lo, hi));
+        triangles.extend(faces.iter().map(|t| {
+            // The cavity shell faces into the cavity: flip winding and offset indices.
+            [t[0] + 8, t[2] + 8, t[1] + 8]
+        }));
+        Mesh {
+            vertices,
+            triangles,
+        }
+    }
+
+    /// Torus around the z axis (major radius 50, tube radius 10), outward-facing.
+    fn torus_mesh(u: usize, v: usize) -> Mesh {
+        use std::f64::consts::TAU;
+        let mut m = Mesh::default();
+        for i in 0..u {
+            for j in 0..v {
+                let a = i as f64 * TAU / u as f64;
+                let b = j as f64 * TAU / v as f64;
+                let r = 50. + 10. * b.cos();
+                m.vertices.push([r * a.cos(), r * a.sin(), 10. * b.sin()]);
+            }
+        }
+        let id = |i: usize, j: usize| ((i % u) * v + j % v) as u32;
+        for i in 0..u {
+            for j in 0..v {
+                let (a, b, c, d) = (id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
+                m.triangles.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn hollow_box_keeps_the_cavity_wall_as_its_own_contour() {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let job = GcodeJob::new(printer);
+        let mesh = hollow_box(0., 20., 5., 15.);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
+        assert!(slices.iter().all(|s| s.loops.len() == 2));
+        let mut j = job.clone();
+        j.slices = slices;
+        j.profile.layer_h = 1.0;
+        let cfg = ContourConfig {
+            walls: 2,
+            inner_first: false,
+            bottom: 2,
+            spacing: 1.0,
+            inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            top: 0,
+            density: 0.,
+        };
+        let paths = contour_paths(&j, cfg, &never).unwrap();
+        // Every layer: outer boundary (2 walls) and cavity boundary (2 walls).
+        for layer in 0..j.slices.len() as u32 {
+            let walls: Vec<&PathSeg> = paths
+                .iter()
+                .filter(|p| p.layer == layer && p.kind != PathKind::Infill)
+                .collect();
+            assert_eq!(walls.len(), 4, "layer {layer}");
+            let near_cavity = walls
+                .iter()
+                .filter(|p| p.pts.iter().all(|q| (4.0..=16.0).contains(&q[0])))
+                .count();
+            assert_eq!(near_cavity, 2, "cavity walls in layer {layer}");
+        }
+        // Bottom infill must not fill the cavity.
+        for p in paths.iter().filter(|p| p.kind == PathKind::Infill) {
+            let (a, b) = (p.pts[0], p.pts[1]);
+            let mid = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
+            let in_cavity = (5.5..=14.5).contains(&mid[0]) && (5.5..=14.5).contains(&mid[1]);
+            assert!(!in_cavity, "infill inside cavity at {mid:?}");
+        }
+    }
+
+    #[test]
+    fn torus_middle_layers_have_outer_and_hole_contours() {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let job = GcodeJob::new(printer);
+        let mesh = torus_mesh(48, 16);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let two_loop_layers: Vec<usize> = slices
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.loops.len() == 2)
+            .map(|(k, _)| k)
+            .collect();
+        assert!(
+            !two_loop_layers.is_empty(),
+            "a torus must slice into a ring"
+        );
+        let mut j = job.clone();
+        j.slices = slices;
+        j.profile.layer_h = 1.0;
+        let cfg = ContourConfig {
+            walls: 2,
+            inner_first: false,
+            bottom: 0,
+            spacing: 1.0,
+            inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            top: 0,
+            density: 0.,
+        };
+        let paths = contour_paths(&j, cfg, &never).unwrap();
+        for layer in two_loop_layers {
+            let walls = paths.iter().filter(|p| p.layer == layer as u32).count();
+            assert_eq!(walls, 4, "layer {layer}");
+        }
+    }
+
+    /// Infill rows (distinct Y values) of the given layer, sorted.
+    fn infill_rows(paths: &[PathSeg], layer: u32) -> Vec<f64> {
+        let mut ys: Vec<f64> = paths
+            .iter()
+            .filter(|p| p.kind == PathKind::Infill && p.layer == layer)
+            .map(|p| p.pts[0][1])
+            .collect();
+        ys.sort_by(f64::total_cmp);
+        ys.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        ys
+    }
+
+    fn cube_contour_with(bottom: usize, top: usize, density: f64) -> (Vec<PathSeg>, f64) {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let job = GcodeJob::new(printer);
+        let mesh = cube_mesh(20.);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let mut j = job.clone();
+        j.slices = slices;
+        j.profile.layer_h = 1.0;
+        let width = j.profile.width;
+        let cfg = ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom,
+            spacing: 1.0,
+            inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            top,
+            density,
+        };
+        (contour_paths(&j, cfg, &never).unwrap(), width)
+    }
+
+    #[test]
+    fn density_twenty_percent_spaces_infill_lines_five_widths_apart() {
+        let (paths, width) = cube_contour_with(0, 0, 20.);
+        let rows = infill_rows(&paths, 10);
+        assert!(rows.len() > 3, "expected infill rows, got {}", rows.len());
+        let expected = width * 5.;
+        for pair in rows.windows(2) {
+            assert!(((pair[1] - pair[0]) - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn density_zero_gives_no_infill_between_solid_layers() {
+        let (paths, _) = cube_contour_with(0, 0, 0.);
+        assert!(paths.iter().all(|p| p.kind != PathKind::Infill));
+    }
+
+    #[test]
+    fn top_layers_are_solid_at_line_width_and_lower_layers_are_not() {
+        let (paths, width) = cube_contour_with(0, 3, 0.);
+        for layer in [17u32, 18, 19] {
+            let rows = infill_rows(&paths, layer);
+            assert!(rows.len() > 10, "layer {layer}");
+            for pair in rows.windows(2) {
+                assert!(((pair[1] - pair[0]) - width).abs() < 1e-6, "layer {layer}");
+            }
+        }
+        assert!(infill_rows(&paths, 10).is_empty());
+    }
+
+    #[test]
+    fn density_outside_zero_to_hundred_is_refused() {
+        for bad in [-1.0, 100.5, f64::NAN] {
+            let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+            let job = GcodeJob::new(printer);
+            let mesh = cube_mesh(20.);
+            let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+            let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+            let mut j = job.clone();
+            j.slices = slices;
+            let cfg = ContourConfig {
+                walls: 1,
+                inner_first: false,
+                bottom: 0,
+                spacing: 1.0,
+                inset: true,
+                pattern: gcode::FillPattern::Zigzag,
+                angle_deg: 0.,
+                alternate: false,
+                top: 0,
+                density: bad,
+            };
+            assert!(contour_paths(&j, cfg, &never).is_err());
+        }
     }
 }

@@ -1,0 +1,1294 @@
+{
+  "centre": [
+    4,
+    -2
+  ],
+  "position_mm": [
+    100,
+    80
+  ],
+  "point_model": [
+    -4,
+    -6,
+    37
+  ],
+  "layers": [
+    "DRAWING_BORDER",
+    "TITLE_BLOCK"
+  ],
+  "model_groups": [
+    {
+      "object": 42,
+      "kind": "drawing_border",
+      "items": [
+        {
+          "kind": "stroke",
+          "path": [
+            {
+              "type": "line",
+              "a": [
+                -4,
+                -6
+              ],
+              "b": [
+                8,
+                0
+              ]
+            }
+          ],
+          "closed": false,
+          "width_mm": 0.25
+        },
+        {
+          "kind": "stroke",
+          "path": [
+            {
+              "type": "line",
+              "a": [
+                -8,
+                2
+              ],
+              "b": [
+                0,
+                2
+              ]
+            },
+            {
+              "type": "line",
+              "a": [
+                0,
+                2
+              ],
+              "b": [
+                0,
+                8
+              ]
+            }
+          ],
+          "closed": false,
+          "width_mm": 0.35
+        },
+        {
+          "kind": "stroke",
+          "path": [
+            {
+              "type": "line",
+              "a": [
+                -6,
+                -4
+              ],
+              "b": [
+                6,
+                -4
+              ]
+            },
+            {
+              "type": "line",
+              "a": [
+                6,
+                -4
+              ],
+              "b": [
+                6,
+                4
+              ]
+            },
+            {
+              "type": "line",
+              "a": [
+                6,
+                4
+              ],
+              "b": [
+                -6,
+                -4
+              ]
+            }
+          ],
+          "closed": true,
+          "width_mm": 0.7
+        },
+        {
+          "kind": "stroke",
+          "path": [
+            {
+              "type": "line",
+              "a": [
+                -6,
+                -4
+              ],
+              "b": [
+                6,
+                -4
+              ]
+            },
+            {
+              "type": "line",
+              "a": [
+                6,
+                -4
+              ],
+              "b": [
+                6,
+                4
+              ]
+            },
+            {
+              "type": "line",
+              "a": [
+                6,
+                4
+              ],
+              "b": [
+                -6,
+                -4
+              ]
+            }
+          ],
+          "closed": false,
+          "width_mm": 0.5
+        }
+      ]
+    },
+    {
+      "object": 17,
+      "kind": "title_block",
+      "items": [
+        {
+          "kind": "stroke",
+          "path": [
+            {
+              "type": "arc",
+              "center": [
+                10,
+                10
+              ],
+              "radius": 4,
+              "start": 0,
+              "sweep": -1.5707963267948966
+            }
+          ],
+          "closed": false,
+          "width_mm": 0.18
+        },
+        {
+          "kind": "stroke",
+          "path": [
+            {
+              "type": "arc",
+              "center": [
+                -10,
+                10
+              ],
+              "radius": 4,
+              "start": 0,
+              "sweep": 6.283185307179586
+            }
+          ],
+          "closed": true,
+          "width_mm": 0.25
+        },
+        {
+          "kind": "stroke",
+          "path": [
+            {
+              "type": "cubic",
+              "p0": [
+                2,
+                -8
+              ],
+              "p1": [
+                6,
+                -8
+              ],
+              "p2": [
+                6,
+                0
+              ],
+              "p3": [
+                10,
+                0
+              ]
+            }
+          ],
+          "closed": false,
+          "width_mm": 0.35
+        },
+        {
+          "kind": "stroke",
+          "path": [
+            {
+              "type": "conic",
+              "a": [
+                0,
+                0
+              ],
+              "apex": [
+                4,
+                8
+              ],
+              "b": [
+                8,
+                0
+              ],
+              "w": 0.5
+            }
+          ],
+          "closed": false,
+          "width_mm": 0.5
+        },
+        {
+          "kind": "stroke",
+          "path": [
+            {
+              "type": "bezier",
+              "n": 4,
+              "p": [
+                [
+                  -12,
+                  -12
+                ],
+                [
+                  -8,
+                  -12
+                ],
+                [
+                  -4,
+                  -4
+                ],
+                [
+                  0,
+                  -12
+                ],
+                [
+                  4,
+                  -12
+                ],
+                [
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0
+                ]
+              ]
+            }
+          ],
+          "closed": false,
+          "width_mm": 0.7
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "scale": "1:2",
+      "point_paper": [
+        96,
+        78
+      ],
+      "expected_scene": {
+        "size_mm": [
+          210,
+          297
+        ],
+        "groups": [
+          {
+            "object": 42,
+            "kind": "drawing_border",
+            "items": [
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      96,
+                      78
+                    ],
+                    "b": [
+                      102,
+                      81
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.25
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      94,
+                      82
+                    ],
+                    "b": [
+                      98,
+                      82
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      98,
+                      82
+                    ],
+                    "b": [
+                      98,
+                      85
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.35
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      95,
+                      79
+                    ],
+                    "b": [
+                      101,
+                      79
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      101,
+                      79
+                    ],
+                    "b": [
+                      101,
+                      83
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      101,
+                      83
+                    ],
+                    "b": [
+                      95,
+                      79
+                    ]
+                  }
+                ],
+                "closed": true,
+                "width_mm": 0.7
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      95,
+                      79
+                    ],
+                    "b": [
+                      101,
+                      79
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      101,
+                      79
+                    ],
+                    "b": [
+                      101,
+                      83
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      101,
+                      83
+                    ],
+                    "b": [
+                      95,
+                      79
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.5
+              }
+            ]
+          },
+          {
+            "object": 17,
+            "kind": "title_block",
+            "items": [
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "arc",
+                    "center": [
+                      103,
+                      86
+                    ],
+                    "radius": 2,
+                    "start": 0,
+                    "sweep": -1.5707963267948966
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.18
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "arc",
+                    "center": [
+                      93,
+                      86
+                    ],
+                    "radius": 2,
+                    "start": 0,
+                    "sweep": 6.283185307179586
+                  }
+                ],
+                "closed": true,
+                "width_mm": 0.25
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "cubic",
+                    "p0": [
+                      99,
+                      77
+                    ],
+                    "p1": [
+                      101,
+                      77
+                    ],
+                    "p2": [
+                      101,
+                      81
+                    ],
+                    "p3": [
+                      103,
+                      81
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.35
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "conic",
+                    "a": [
+                      98,
+                      81
+                    ],
+                    "apex": [
+                      100,
+                      85
+                    ],
+                    "b": [
+                      102,
+                      81
+                    ],
+                    "w": 0.5
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.5
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "bezier",
+                    "n": 4,
+                    "p": [
+                      [
+                        92,
+                        75
+                      ],
+                      [
+                        94,
+                        75
+                      ],
+                      [
+                        96,
+                        79
+                      ],
+                      [
+                        98,
+                        75
+                      ],
+                      [
+                        100,
+                        75
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ]
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.7
+              }
+            ]
+          }
+        ]
+      },
+      "midpoints": [
+        {
+          "group": 1,
+          "item": 0,
+          "point": [
+            104.41421356237309,
+            84.58578643762691
+          ]
+        },
+        {
+          "group": 1,
+          "item": 1,
+          "point": [
+            91,
+            86
+          ]
+        },
+        {
+          "group": 1,
+          "item": 2,
+          "point": [
+            101,
+            79
+          ]
+        },
+        {
+          "group": 1,
+          "item": 3,
+          "point": [
+            100,
+            82.33333333333333
+          ]
+        },
+        {
+          "group": 1,
+          "item": 4,
+          "point": [
+            96,
+            76.5
+          ]
+        }
+      ]
+    },
+    {
+      "scale": "1:1",
+      "point_paper": [
+        92,
+        76
+      ],
+      "expected_scene": {
+        "size_mm": [
+          210,
+          297
+        ],
+        "groups": [
+          {
+            "object": 42,
+            "kind": "drawing_border",
+            "items": [
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      92,
+                      76
+                    ],
+                    "b": [
+                      104,
+                      82
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.25
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      88,
+                      84
+                    ],
+                    "b": [
+                      96,
+                      84
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      96,
+                      84
+                    ],
+                    "b": [
+                      96,
+                      90
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.35
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      90,
+                      78
+                    ],
+                    "b": [
+                      102,
+                      78
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      102,
+                      78
+                    ],
+                    "b": [
+                      102,
+                      86
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      102,
+                      86
+                    ],
+                    "b": [
+                      90,
+                      78
+                    ]
+                  }
+                ],
+                "closed": true,
+                "width_mm": 0.7
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      90,
+                      78
+                    ],
+                    "b": [
+                      102,
+                      78
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      102,
+                      78
+                    ],
+                    "b": [
+                      102,
+                      86
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      102,
+                      86
+                    ],
+                    "b": [
+                      90,
+                      78
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.5
+              }
+            ]
+          },
+          {
+            "object": 17,
+            "kind": "title_block",
+            "items": [
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "arc",
+                    "center": [
+                      106,
+                      92
+                    ],
+                    "radius": 4,
+                    "start": 0,
+                    "sweep": -1.5707963267948966
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.18
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "arc",
+                    "center": [
+                      86,
+                      92
+                    ],
+                    "radius": 4,
+                    "start": 0,
+                    "sweep": 6.283185307179586
+                  }
+                ],
+                "closed": true,
+                "width_mm": 0.25
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "cubic",
+                    "p0": [
+                      98,
+                      74
+                    ],
+                    "p1": [
+                      102,
+                      74
+                    ],
+                    "p2": [
+                      102,
+                      82
+                    ],
+                    "p3": [
+                      106,
+                      82
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.35
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "conic",
+                    "a": [
+                      96,
+                      82
+                    ],
+                    "apex": [
+                      100,
+                      90
+                    ],
+                    "b": [
+                      104,
+                      82
+                    ],
+                    "w": 0.5
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.5
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "bezier",
+                    "n": 4,
+                    "p": [
+                      [
+                        84,
+                        70
+                      ],
+                      [
+                        88,
+                        70
+                      ],
+                      [
+                        92,
+                        78
+                      ],
+                      [
+                        96,
+                        70
+                      ],
+                      [
+                        100,
+                        70
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ]
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.7
+              }
+            ]
+          }
+        ]
+      },
+      "midpoints": [
+        {
+          "group": 1,
+          "item": 0,
+          "point": [
+            108.82842712474618,
+            89.17157287525382
+          ]
+        },
+        {
+          "group": 1,
+          "item": 1,
+          "point": [
+            82,
+            92
+          ]
+        },
+        {
+          "group": 1,
+          "item": 2,
+          "point": [
+            102,
+            78
+          ]
+        },
+        {
+          "group": 1,
+          "item": 3,
+          "point": [
+            100,
+            84.66666666666667
+          ]
+        },
+        {
+          "group": 1,
+          "item": 4,
+          "point": [
+            92,
+            73
+          ]
+        }
+      ]
+    },
+    {
+      "scale": "2:1",
+      "point_paper": [
+        84,
+        72
+      ],
+      "expected_scene": {
+        "size_mm": [
+          210,
+          297
+        ],
+        "groups": [
+          {
+            "object": 42,
+            "kind": "drawing_border",
+            "items": [
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      84,
+                      72
+                    ],
+                    "b": [
+                      108,
+                      84
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.25
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      76,
+                      88
+                    ],
+                    "b": [
+                      92,
+                      88
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      92,
+                      88
+                    ],
+                    "b": [
+                      92,
+                      100
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.35
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      80,
+                      76
+                    ],
+                    "b": [
+                      104,
+                      76
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      104,
+                      76
+                    ],
+                    "b": [
+                      104,
+                      92
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      104,
+                      92
+                    ],
+                    "b": [
+                      80,
+                      76
+                    ]
+                  }
+                ],
+                "closed": true,
+                "width_mm": 0.7
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "line",
+                    "a": [
+                      80,
+                      76
+                    ],
+                    "b": [
+                      104,
+                      76
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      104,
+                      76
+                    ],
+                    "b": [
+                      104,
+                      92
+                    ]
+                  },
+                  {
+                    "type": "line",
+                    "a": [
+                      104,
+                      92
+                    ],
+                    "b": [
+                      80,
+                      76
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.5
+              }
+            ]
+          },
+          {
+            "object": 17,
+            "kind": "title_block",
+            "items": [
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "arc",
+                    "center": [
+                      112,
+                      104
+                    ],
+                    "radius": 8,
+                    "start": 0,
+                    "sweep": -1.5707963267948966
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.18
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "arc",
+                    "center": [
+                      72,
+                      104
+                    ],
+                    "radius": 8,
+                    "start": 0,
+                    "sweep": 6.283185307179586
+                  }
+                ],
+                "closed": true,
+                "width_mm": 0.25
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "cubic",
+                    "p0": [
+                      96,
+                      68
+                    ],
+                    "p1": [
+                      104,
+                      68
+                    ],
+                    "p2": [
+                      104,
+                      84
+                    ],
+                    "p3": [
+                      112,
+                      84
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.35
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "conic",
+                    "a": [
+                      92,
+                      84
+                    ],
+                    "apex": [
+                      100,
+                      100
+                    ],
+                    "b": [
+                      108,
+                      84
+                    ],
+                    "w": 0.5
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.5
+              },
+              {
+                "kind": "stroke",
+                "path": [
+                  {
+                    "type": "bezier",
+                    "n": 4,
+                    "p": [
+                      [
+                        68,
+                        60
+                      ],
+                      [
+                        76,
+                        60
+                      ],
+                      [
+                        84,
+                        76
+                      ],
+                      [
+                        92,
+                        60
+                      ],
+                      [
+                        100,
+                        60
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ],
+                      [
+                        0,
+                        0
+                      ]
+                    ]
+                  }
+                ],
+                "closed": false,
+                "width_mm": 0.7
+              }
+            ]
+          }
+        ]
+      },
+      "midpoints": [
+        {
+          "group": 1,
+          "item": 0,
+          "point": [
+            117.65685424949238,
+            98.34314575050762
+          ]
+        },
+        {
+          "group": 1,
+          "item": 1,
+          "point": [
+            64,
+            104
+          ]
+        },
+        {
+          "group": 1,
+          "item": 2,
+          "point": [
+            104,
+            76
+          ]
+        },
+        {
+          "group": 1,
+          "item": 3,
+          "point": [
+            100,
+            89.33333333333333
+          ]
+        },
+        {
+          "group": 1,
+          "item": 4,
+          "point": [
+            84,
+            66
+          ]
+        }
+      ]
+    }
+  ]
+}

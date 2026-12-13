@@ -194,42 +194,88 @@ fn halton(mut i: usize, b: usize) -> f64 {
     r
 }
 
-/// Fraction of sample points where `result` disagrees with `op` applied to `a` and `b`
-/// (membership by ray parity). Samples cover the overlap box densely and the union box lightly.
+/// Keep the original strict mismatch limit, using all scheduled samples as
+/// the denominator even when a candidate can already be rejected.
+fn membership_agrees(sample_count: usize, disagreements: impl Iterator<Item = bool>) -> bool {
+    let samples = sample_count.max(1) as f64;
+    let mut bad = 0;
+    for disagrees in disagreements {
+        if disagrees {
+            bad += 1;
+            if bad as f64 / samples >= 0.004 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Expected membership depends only on the two operand meshes, not on the
+/// candidate. Build it lazily and reuse it for successive retries in this call.
+struct MismatchSamples<'a> {
+    a: &'a solidcraft_geom::Mesh,
+    b: &'a solidcraft_geom::Mesh,
+    op: BoolOp,
+    expected: std::cell::OnceCell<Vec<(Vec3, bool)>>,
+}
+impl<'a> MismatchSamples<'a> {
+    fn new(a: &'a solidcraft_geom::Mesh, b: &'a solidcraft_geom::Mesh, op: BoolOp) -> Self {
+        Self { a, b, op, expected: std::cell::OnceCell::new() }
+    }
+
+    /// Validate candidate membership, or skip it when the mesh cap is exceeded.
+    fn agrees(&self, result: &solidcraft_geom::Mesh) -> Option<bool> {
+        if self.a.triangles.len() + self.b.triangles.len() + result.triangles.len() > 60_000 {
+            return None;
+        }
+        let expected = self.expected.get_or_init(|| self.operand_membership());
+        let index = result.inside_index();
+        Some(membership_agrees(expected.len(), expected.iter().map(|&(p, want)| index.contains(p) != want)))
+    }
+
+    fn operand_membership(&self) -> Vec<(Vec3, bool)> {
+        let (ba, bb) = (self.a.bounds(), self.b.bounds());
+        let lo = ba.min.max(bb.min);
+        let hi = ba.max.min(bb.max);
+        let all = ba.union(&bb);
+        let mut boxes = vec![(all, 300usize)];
+        // A touching seam can overlap by round-off only. Samples there sit on the
+        // operands' boundaries, where ray parity cannot classify membership reliably.
+        let gap = all.diagonal().max(1.0) * 1e-9;
+        if hi.x - lo.x > gap && hi.y - lo.y > gap && hi.z - lo.z > gap {
+            boxes.push((solidcraft_geom::Aabb3 { min: lo, max: hi }, 900));
+        }
+        let mut expected = Vec::with_capacity(boxes.iter().map(|&(_, count)| count).sum());
+        let (ia_idx, ib_idx) = (self.a.inside_index(), self.b.inside_index());
+        for (bx, count) in boxes {
+            let s = bx.size();
+            for i in 1..=count {
+                let p = bx.min + Vec3::new(s.x * halton(i, 2), s.y * halton(i, 3), s.z * halton(i, 5));
+                let (ia, ib) = (ia_idx.contains(p), ib_idx.contains(p));
+                let want = match self.op {
+                    BoolOp::Union => ia || ib,
+                    BoolOp::Cut => ia && !ib,
+                    BoolOp::Intersect => ia && ib,
+                };
+                expected.push((p, want));
+            }
+        }
+        expected
+    }
+}
+
+/// Fraction of sample points where `result` disagrees with `op` applied to `a`
+/// and `b`, kept for diagnostic tests that print the full fraction.
+#[cfg(test)]
 fn mismatch(a: &solidcraft_geom::Mesh, b: &solidcraft_geom::Mesh, result: &solidcraft_geom::Mesh, op: BoolOp) -> Option<f64> {
     if a.triangles.len() + b.triangles.len() + result.triangles.len() > 60_000 {
         return None;
     }
-    let (ba, bb) = (a.bounds(), b.bounds());
-    let lo = ba.min.max(bb.min);
-    let hi = ba.max.min(bb.max);
-    let all = ba.union(&bb);
-    let mut boxes = vec![(all, 300usize)];
-    // A touching seam can overlap by round-off only. Samples there sit on the
-    // operands' boundaries, where ray parity cannot classify membership reliably.
-    let gap = all.diagonal().max(1.0) * 1e-9;
-    if hi.x - lo.x > gap && hi.y - lo.y > gap && hi.z - lo.z > gap {
-        boxes.push((solidcraft_geom::Aabb3 { min: lo, max: hi }, 900));
-    }
-    let (ia_idx, ib_idx, ir_idx) = (a.inside_index(), b.inside_index(), result.inside_index());
-    let (mut n, mut bad) = (0usize, 0usize);
-    for (bx, count) in boxes {
-        let s = bx.size();
-        for i in 1..=count {
-            let p = bx.min + Vec3::new(s.x * halton(i, 2), s.y * halton(i, 3), s.z * halton(i, 5));
-            let (ia, ib) = (ia_idx.contains(p), ib_idx.contains(p));
-            let want = match op {
-                BoolOp::Union => ia || ib,
-                BoolOp::Cut => ia && !ib,
-                BoolOp::Intersect => ia && ib,
-            };
-            n += 1;
-            if ir_idx.contains(p) != want {
-                bad += 1;
-            }
-        }
-    }
-    Some(bad as f64 / n.max(1) as f64)
+    let samples = MismatchSamples::new(a, b, op);
+    let expected = samples.operand_membership();
+    let index = result.inside_index();
+    let bad = expected.iter().filter(|&&(p, want)| index.contains(p) != want).count();
+    Some(bad as f64 / expected.len().max(1) as f64)
 }
 
 /// How one body sits relative to another, from sample points: (fraction of `b`'s samples
@@ -905,7 +951,7 @@ fn with_hollow_tool(a: &Body, b: &Body, op: BoolOp) -> Option<Option<Body>> {
         Some(r) => r.tessellate_with(t, true).ok()?,
         None => solidcraft_geom::Mesh::default(),
     };
-    mismatch(&a.tessellate_with(t, true).ok()?, &b.tessellate_with(t, true).ok()?, &mr, op).is_some_and(|f| f < 0.004).then_some(r)
+    MismatchSamples::new(&a.tessellate_with(t, true).ok()?, &b.tessellate_with(t, true).ok()?, op).agrees(&mr).unwrap_or(false).then_some(r)
 }
 
 /// [`with_hollow_tool`]'s booleans, with `b` as its outer shell's solid, then its voids'.
@@ -1279,6 +1325,7 @@ where
             && b.union_lumps().is_ok()
             && crate::coplanar::faces_touch(a, b)
     };
+    let membership = meshes.0.as_ref().zip(meshes.1.as_ref()).map(|(ma, mb)| MismatchSamples::new(ma, mb, op));
     let stock = near_tangent_stock(a, b, op);
     let check = |r: &Body| -> (bool, f64) {
         if radial_cut_rejects(stock.as_ref(), r) {
@@ -1297,10 +1344,7 @@ where
         if unfused(r) || crate::coplanar::has_skin(r, &mr) {
             return (false, v);
         }
-        let consistent = match &meshes {
-            (Some(ma), Some(mb)) => mismatch(ma, mb, &mr, op).is_none_or(|f| f < 0.004),
-            _ => true,
-        };
+        let consistent = membership.as_ref().is_none_or(|samples| samples.agrees(&mr).unwrap_or(true));
         (consistent, v)
     };
     if refine {
@@ -2281,12 +2325,18 @@ pub fn half_space(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -
     // only take by nudging the box, by a share of its own size: the cut face then moves off the
     // plane, a different way for each part, and the parts lose the slab between (#1510). Moved
     // off the plane to the side the box leaves out, those faces change nothing of the part, and
-    // the cap meets no face. Asked only when the boolean failed or nudged the box: a part made
-    // without, its faces' names included, stays as it is.
+    // the cap meets no face. Asked only when the boolean failed, nudged the box or gave a part
+    // off its side (below): a part made without, its faces' names included, stays as it is.
     let nudged = report.events.iter().any(|e| e.strategy == BooleanStrategy::ToolNudge);
-    if (part.is_err() || nudged)
-        && let Some(moved) = off_plane(body, plane, positive)
-    {
+    // Faces near the plane but off it are taken for in it at the boolean's tolerance, which
+    // follows the box (many times the body): a part that reaches past the plane, or none where
+    // the body does reach to that side (a slab whose top is 1e-3 above the plane, #2077).
+    let misplaced = part.as_ref().is_ok_and(|p| misplaced(body, plane, positive, p.as_ref()));
+    if !(part.is_err() || nudged || misplaced) {
+        merge(report);
+        return Ok((part?, tool));
+    }
+    if let Some(moved) = off_plane(body, plane, positive) {
         let (exact, moved_report) = capture_boolean_diagnostics(|| boolean(&moved, &tool, BoolOp::Intersect));
         if let Ok(exact) = exact {
             merge(moved_report);
@@ -2301,8 +2351,68 @@ pub fn half_space(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -
             return Ok((exact, tool));
         }
     }
+    // Faces close to the plane but off it bound real slivers, which no face may be moved over:
+    // the body divided along the plane itself, its section exact (#2077). Taken over the
+    // boolean's part only when that is sound and lies on its side.
+    if let Some(exact) = split_part(body, &tool, plane, positive) {
+        return Ok((Some(exact), tool));
+    }
     merge(report);
     Ok((part?, tool))
+}
+
+/// The signed distance of `p` from `plane` towards the side the part on the `positive` side
+/// keeps, and the tolerance the body's points count as in the plane within.
+fn kept_side(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -> Option<(impl Fn(mt::Point3) -> f64, f64)> {
+    let m = plane.normal().normalized()?;
+    let keep = if positive { m } else { -m };
+    let o = plane.origin;
+    Some((move |p: mt::Point3| keep.dot(from_p3(p) - o), (body.size() * 1e-7).max(1e-9)))
+}
+
+/// Whether [`half_space`]'s `part` can't be the body's part on its side: a vertex of it lies
+/// beyond the plane, or there is none while a vertex of the body lies on that side, more than
+/// the body's tolerance off the plane.
+fn misplaced(body: &Body, plane: &solidcraft_geom::Plane, positive: bool, part: Option<&Body>) -> bool {
+    let Some((side, tol)) = kept_side(body, plane, positive) else { return false };
+    match part {
+        Some(p) => p.solid.vertex_iter().any(|v| side(v.point()) < -tol),
+        None => body.solid.vertex_iter().any(|v| side(v.point()) > tol),
+    }
+}
+
+/// The body's part on one side of a plane from [`crate::split_body`], as [`half_space`] gives
+/// it (one body, its history over the body and `tool`). `None` when the split fails, leaves
+/// nothing on that side or a piece across the plane, or its part is unsound or fails the checks
+/// a boolean's retry is held to.
+fn split_part(body: &Body, tool: &Body, plane: &solidcraft_geom::Plane, positive: bool) -> Option<Body> {
+    let (side, tol) = kept_side(body, plane, positive)?;
+    let parts = crate::splitface::split_body(body, &crate::splitface::SplitTool::Plane(*plane)).ok()?;
+    let mut pieces: Vec<Traced> = Vec::new();
+    for p in parts {
+        let (lo, hi) = p.solid.vertex_iter().map(|v| side(v.point())).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        let kept = if lo < -tol {
+            if hi > tol {
+                return None;
+            }
+            false
+        } else if hi > tol {
+            true
+        } else {
+            // Every vertex in the plane (a dome on a circle): the side its middle is on.
+            let c = crate::measure(&p).ok()?.centroid;
+            side(crate::body::p3(c)) > 0.0
+        };
+        if kept {
+            let h = recorded::placed(p.history().cloned(), 0, 2);
+            pieces.push((p, h));
+        }
+    }
+    let part = recorded::join(pieces, &record::counts(&[body, tool])).ok()??;
+    (part.validity().is_empty()
+        && part.solid.vertex_iter().all(|v| side(v.point()) >= -tol)
+        && crate::boolean_guard::check_retry(body, tool, BoolOp::Intersect, Some(&part)).is_ok())
+    .then_some(part)
 }
 
 /// `body` with its planar faces lying in `plane` moved off it, a thousandth of the body's size,
@@ -2349,6 +2459,20 @@ pub(crate) fn off_plane(body: &Body, plane: &solidcraft_geom::Plane, positive: b
                 })
         };
         if !taken.iter().all(|f| lies(f)) {
+            return None;
+        }
+        // Edges in the plane go along with the faces (seams across a curved side, #2077), and
+        // corners on them: whatever is near enough to be taken for in the plane must be in it.
+        let near = |p: mt::Point3| (n.dot(from_p3(p)) - d).abs() < tol * 10.0;
+        let off = |p: mt::Point3| near(p) && (n.dot(from_p3(p)) - d).abs() >= exact;
+        let skewed = |e: &mt::Edge| {
+            use mt::{BoundedCurve, ParametricCurve};
+            let c = e.curve();
+            let (t0, t1) = c.range_tuple();
+            let at: Vec<mt::Point3> = [0.25, 0.5, 0.75].iter().map(|k| c.subs(t0 + (t1 - t0) * k)).collect();
+            near(e.absolute_front().point()) && near(e.absolute_back().point()) && at.iter().all(|p| near(*p)) && at.iter().any(|p| off(*p))
+        };
+        if body.solid.vertex_iter().any(|v| off(v.point())) || body.solid.edge_iter().any(|e| skewed(&e)) {
             return None;
         }
         // Along -keep: inwards for a face facing the kept side, outwards for one facing away.
@@ -2412,6 +2536,51 @@ pub enum BoolOp {
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
+
+    #[test]
+    fn retry_membership_samples_are_lazy_and_candidate_independent() {
+        let box_mesh = |lo, hi| crate::box_solid(lo, hi).unwrap().tessellate_with(0.001, true).unwrap();
+        let a = box_mesh(Vec3::ZERO, Vec3::new(4., 4., 4.));
+        let b = box_mesh(Vec3::new(2., 1., 1.), Vec3::new(6., 3., 3.));
+        let t = solidcraft_geom::Mesh { triangles: vec![[0; 3]; 60_001], ..Default::default() };
+        let empty = solidcraft_geom::Mesh::default();
+        for op in [BoolOp::Union, BoolOp::Cut, BoolOp::Intersect] {
+            let check = MismatchSamples::new(&a, &b, op);
+            assert!(check.expected.get().is_none());
+            assert_eq!(check.agrees(&t), None);
+            assert!(check.expected.get().is_none());
+            for candidate in [&empty, &a, &b] {
+                assert_eq!(check.agrees(candidate), Some(false));
+                assert_eq!(check.expected.get().unwrap().len(), 1200);
+            }
+            assert_eq!(check.agrees(&t), None);
+            assert_eq!(check.expected.get().unwrap().len(), 1200);
+        }
+
+        // Disjoint A - B is A. Reusing the same operand cache cannot make
+        // an empty second candidate agree with the first candidate's answer.
+        let away = box_mesh(Vec3::new(5., 1., 1.), Vec3::new(6., 3., 3.));
+        let cut = MismatchSamples::new(&a, &away, BoolOp::Cut);
+        assert_eq!(cut.agrees(&a), Some(true));
+        assert_eq!(cut.agrees(&empty), Some(false));
+        assert_eq!(cut.agrees(&a), Some(true));
+        assert_eq!(cut.expected.get().unwrap().len(), 300);
+    }
+
+    #[test]
+    fn membership_cutoff_stops_at_first_irreversible_rejection() {
+        for (total, first_rejection) in [(250, 1), (300, 2), (1200, 5)] {
+            let visited = std::cell::Cell::new(0);
+            let accepted = (0..total).map(|i| i < first_rejection - 1).inspect(|_| visited.set(visited.get() + 1));
+            assert!(membership_agrees(total, accepted));
+            assert_eq!(visited.get(), total);
+
+            visited.set(0);
+            let rejected = (0..total).map(|i| i < first_rejection).inspect(|_| visited.set(visited.get() + 1));
+            assert!(!membership_agrees(total, rejected));
+            assert_eq!(visited.get(), first_rejection);
+        }
+    }
 
     #[test]
     fn seam_roundoff_is_not_a_thin_meeting_but_real_thin_solids_are() {

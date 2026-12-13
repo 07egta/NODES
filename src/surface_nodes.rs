@@ -1,14 +1,19 @@
 //! Node adapters for the mathematical surface kernel. One output per node
 //! because the current graph schema has one output per node.
-use crate::curve_geometry::{CurveGeometry, NurbsCurve};
+use crate::curve_geometry::{self as cg, CurveGeometry, NurbsCurve, cross, norm, unit};
+use crate::curve_nodes::soft_move;
 use crate::engine::{as_mesh, cancelled, num, shape};
 use crate::model::{DataType as D, NodeKind as K, NodeSpec, Value, g, i, n};
-use crate::surface_kernel::{ClosedSolid, NurbsSurface, Surface, SurfaceValue};
+use crate::surface_kernel::{ClosedSolid, ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::sync::Arc;
+
+pub mod brep_edges;
+pub mod divide_surface;
 
 pub const KINDS: &[K] = &[
     K::PlaneSurface,
     K::NurbsPanel,
+    K::SurfaceSoftMove,
     K::BilinearSurface,
     K::CylinderSurface,
     K::FrustumSurface,
@@ -45,6 +50,14 @@ pub const KINDS: &[K] = &[
     K::SurfaceUvCondition,
     K::SurfaceInsertKnot,
     K::SurfaceTranspose,
+    K::SurfaceDomain,
+    K::SurfaceDomainV,
+    K::SurfaceFrameAt,
+    K::SurfaceClosestDistance,
+    K::SurfaceDomainBounds,
+    K::SurfacePrincipalDirection,
+    K::SurfaceReverseUv,
+    K::SurfaceReparameterize,
 ];
 const S: crate::model::InputSpec = g("surface", "曲面", D::Surface);
 const B: crate::model::InputSpec = g("solid", "閉じた立体", D::Solid);
@@ -76,6 +89,22 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "nurbs bezier surface patch panel 曲面",
             Surface,
             [W, DEP, n("rise", "中央制御点高さ", 20., -1e6, 1e6, 1.)]
+        ),
+        K::SurfaceSoftMove => spec!(
+            "曲面のソフト移動",
+            "NURBS または平面上の正規化 UV の点を指定量だけ移動。平面は8×8の制御格子に変換。格子に沿って減衰します。固定層は 0 で自由、1 で外周、2 で接平面、3 で曲率まで保持。閉じた U 継ぎ目は保護します。",
+            "soft move edit surface falloff nurbs ソフト変形 制御点 固定",
+            Surface,
+            [
+                S,
+                U,
+                V,
+                soft_move::RADIUS,
+                soft_move::DX,
+                soft_move::DY,
+                soft_move::DZ,
+                soft_move::LOCK
+            ]
         ),
         K::BilinearSurface => spec!(
             "4点から曲面",
@@ -122,10 +151,40 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::EvaluateSurface => spec!(
             "曲面上の点",
-            "正規化されたU/Vで曲面上の点を評価します。",
-            "evaluate surface uv point evalsrf",
+            "曲面上の点を評価します。UVモード0は正規化0〜1、1は非周期NURBSの元の節点領域。表現できない変換はエラー。解析曲面は両モードとも0〜1。",
+            "evaluate surface uv point evalsrf native domain",
             Point,
-            [S, U, V]
+            [
+                S,
+                n("u", "U", 0.5, -1e9, 1e9, 0.01),
+                n("v", "V", 0.5, -1e9, 1e9, 0.01),
+                i("uv_mode", "UV領域 (0:正規化 1:元の節点)", 0., 0., 1.)
+            ]
+        ),
+        K::SurfaceDomain => spec!(
+            "曲面のU区間",
+            "曲面の元のU区間を始点・終点の2数値で返します。複数出力版ではV区間も別ポートから取得できます。解析曲面は0〜1です。",
+            "surface domains surface domain Du native U interval 曲面 U 区間",
+            Number,
+            [S]
+        ),
+        K::SurfaceDomainV => spec!(
+            "曲面のV区間",
+            "曲面の元のV区間を始点・終点の2数値で返します。通常版の単一出力ノード。解析曲面は0〜1です。",
+            "surface domain Dv native V interval 曲面 V 区間",
+            Number,
+            [S]
+        ),
+        K::SurfaceFrameAt => spec!(
+            "曲面の局所座標系",
+            "UV点のX/Yで評価し、0:位置、1:単位法線、2:単位U接線、3:単位V接線、4:直交フレームY軸を選択。正規化UV。方向は点型で返します。極などの特異点では位置・定義可能な法線のみ。",
+            "surface frame at evaluate surface uv plane normal tangent 局所座標系",
+            Point,
+            [
+                S,
+                g("uv", "UV点", D::Point),
+                i("output", "出力", 0., 0., 4.)
+            ]
         ),
         K::SurfaceDirection => spec!(
             "曲面方向成分",
@@ -157,10 +216,27 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::SurfacePrincipalCurvatures => spec!(
             "主曲率",
-            "符号付き主曲率2値を昇順で返します。法線Su×Sv。外向き球の両曲率は-1/r。",
+            "符号付き主曲率2値。順序0は従来の符号付き昇順、1は絶対値の大きい順。法線Su×Sv、外向き球は-1/r。",
             "surface principal curvature k1 k2 曲率",
             Number,
-            [S, U, V]
+            [
+                S,
+                U,
+                V,
+                i("order", "順序 (0:符号付き昇順 1:絶対値降順)", 0., 0., 1.)
+            ]
+        ),
+        K::SurfacePrincipalDirection => spec!(
+            "主曲率の単位方向",
+            "主曲率に対応する2つの単位方向を点型で返します。順序0は符号付き昇順、1は絶対値降順。主曲率が等しい点では方向を定義できません。",
+            "principal curvature directions vectors eigenvectors 主曲率方向",
+            Point,
+            [
+                S,
+                U,
+                V,
+                i("order", "順序 (0:符号付き昇順 1:絶対値降順)", 0., 0., 1.)
+            ]
         ),
         K::SurfacePrincipalLines => spec!(
             "主曲率方向の表示",
@@ -197,6 +273,20 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Point,
             [S, g("point", "点", D::Point)]
         ),
+        K::SurfaceClosestDistance => spec!(
+            "曲面までの最短距離",
+            "有限な支持曲面上の最近点までの距離。NURBSは既存の数値探索による候補距離で、大域最適保証なし。トリム付きB-repは未対応。",
+            "surface closest point distance projection 距離 最近点",
+            Number,
+            [S, g("point", "点", D::Point)]
+        ),
+        K::SurfaceDomainBounds => spec!(
+            "曲面のUV領域",
+            "U/Vの最小・最大を [Umin,Umax,Vmin,Vmax] で返します。0:評価用の正規化領域、1:非周期NURBSのネイティブノット領域（情報用）。",
+            "surface domain uv bounds native knot interval 曲面 領域",
+            Number,
+            [S, i("mode", "領域 (0:正規化 1:ネイティブ)", 0., 0., 1.)]
+        ),
         K::SurfaceInsertKnot => spec!(
             "曲面ノット挿入",
             "NURBSまたは平面に内部ノットを1個挿入。形状を保持し、制御点を増やします。",
@@ -210,14 +300,32 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::SurfaceTranspose => spec!(
             "曲面 U と V の入れ替え",
-            "NURBSまたは平面の U と V の向きを入れ替えます。新しい曲面の点は元の曲面の(v, u)の点と一致します。回転体は未対応。",
+            "非周期NURBSまたは平面の U と V を入れ替えます。新しい曲面の点は元の曲面の(v, u)に一致し、法線は反転します。回転体と閉じたNURBSは未対応。",
             "surface transpose swap uv 転置 入れ替え",
+            Surface,
+            [S]
+        ),
+        K::SurfaceReverseUv => spec!(
+            "曲面 UV 反転",
+            "平面・非周期NURBSのU/Vを個別に逆向きにします。片軸だけの反転は法線も反転します。回転体と閉じたNURBSは未対応で、近似せずエラーにします。",
+            "reverse surface flip surface normal reverse u v uv 曲面 反転 法線",
+            Surface,
+            [
+                S,
+                i("reverse_u", "Uを反転 (0/1)", 1., 0., 1.),
+                i("reverse_v", "Vを反転 (0/1)", 0., 0., 1.)
+            ]
+        ),
+        K::SurfaceReparameterize => spec!(
+            "曲面パラメータを正規化",
+            "非周期NURBSのネイティブ節点範囲をU/Vとも0〜1に変換し、制御点・重みを保持します。平面・解析回転体は既に0〜1です。閉じたNURBSは未対応。",
+            "reparameterize surface normalize domain uv knot 正規化 再パラメータ化",
             Surface,
             [S]
         ),
         K::SurfaceIsoCurve => spec!(
             "曲面の等値曲線",
-            "UまたはVを固定した精密曲線。表示分割と独立したNURBSを保持。解析曲面の円弧パラメータは角度と異なります。",
+            "UまたはVを固定した精密曲線。軸は0/1、表示分割は4〜512の整数。球の極で一点に縮退する曲線はエラー。解析曲面の円弧パラメータは角度と異なります。",
             "iso curve isocurve surface 等値曲線",
             Curve,
             [
@@ -229,13 +337,15 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::DivideSurface => spec!(
             "曲面を点に分割",
-            "均等なUV格子上の点のリスト。面積の均等分割ではありません。",
-            "divide surface grid uv 点格子",
+            "UV格子をU優先・V内側の順で返します。分割モード0は従来の点数、1は区間数（両端を含む）。出力0:点、1:法線、2:UV、3:単位U軸、4:直交Y軸。Plane型や同時出力ではありません。",
+            "divide surface surface frames grid uv normal 点格子",
             Point,
             [
                 S,
-                i("u_count", "U点数", 8., 2., 32.),
-                i("v_count", "V点数", 8., 2., 32.)
+                i("u_count", "U 数", 8., 1., 32.),
+                i("v_count", "V 数", 8., 1., 32.),
+                i("segments_mode", "数え方 (0:点 1:区間)", 0., 0., 1.),
+                i("output_mode", "出力 (0:点 1:N 2:uv 3:X 4:Y)", 0., 0., 4.)
             ]
         ),
         K::SurfaceMesh => spec!(
@@ -373,6 +483,61 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         _ => unreachable!("non-surface node"),
     }
 }
+// Convert native knots to the existing normalized evaluation contract.
+// A multi-span chart is evaluated through native knots by the current kernel.
+// Refuse a lossy round trip instead of evaluating a different narrow knot cell.
+fn native_evaluation_axis(t: f64, knots: &[f64], p: usize, n: usize) -> Result<f64, String> {
+    let (lo, hi) = (knots[p], knots[n]);
+    if !(lo..=hi).contains(&t) {
+        return Err("U/V が元の節点領域の範囲外です。".into());
+    }
+    if t == lo {
+        return Ok(0.);
+    }
+    if t == hi {
+        return Ok(1.);
+    }
+    let span = hi - lo;
+    let uv = (t - lo) / span;
+    if uv > 0. && uv < 1. {
+        // The kernel evaluates these full-span Bernstein charts directly
+        // in normalized coordinates, without a native round trip.
+        if matches!((n, p), (2, 1) | (3, 2)) {
+            return Ok(uv);
+        }
+        // Division and multiplication can round in opposite directions.
+        for candidate in [uv, uv.next_down(), uv.next_up()] {
+            if candidate > 0. && candidate < 1. && lo + span * candidate == t {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("元のUVを正規化領域で安全に表現できません。".into())
+}
+
+fn evaluate_point_uv(s: &Surface, u: f64, v: f64, mode: f64) -> Result<[f64; 3], String> {
+    let (u, v) = match mode {
+        0. => (u, v),
+        1. => match s.exact_form()? {
+            crate::surface_kernel::ExactSurface::Nurbs {
+                nu,
+                nv,
+                pu,
+                pv,
+                ku,
+                kv,
+                ..
+            } => (
+                native_evaluation_axis(u, &ku, pu, nu)?,
+                native_evaluation_axis(v, &kv, pv, nv)?,
+            ),
+            _ => (u, v),
+        },
+        _ => return Err("UV領域モードは0または1にしてください。".into()),
+    };
+    Ok(s.evaluate(u, v)?.point)
+}
+
 fn surface<'a>(a: &[&'a Value]) -> Result<&'a Surface, String> {
     match shape(a)? {
         Value::Surface(s) => Ok(s.geometry()),
@@ -403,12 +568,259 @@ fn made(s: Surface, stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
 fn body(s: ClosedSolid) -> Vec<Value> {
     vec![Value::Solid(Arc::new(s))]
 }
+// Keep projection validation in the node adapter, not the geometry kernel.
+pub(crate) fn checked_closest_point(
+    s: &Surface,
+    target: [f64; 3],
+    stop: &dyn Fn() -> bool,
+) -> Result<[f64; 3], String> {
+    let p = s.closest_point_cancellable(target, stop)?;
+    if p.iter().any(|x| !x.is_finite()) {
+        return Err("最近点が有限の座標になりません。".into());
+    }
+    Ok(p)
+}
+
+fn principal_order(a: &[&Value]) -> Result<bool, String> {
+    match if a.len() > 3 { num(a, 3)? } else { 0. } {
+        0. => Ok(false),
+        1. => Ok(true),
+        _ => Err("主曲率の順序は0または1にしてください。".into()),
+    }
+}
+
+// The same permutation is used for signed curvature values and directions.
+// Equal absolute values retain signed ascending order deterministically.
+fn reverse_principal(order_by_magnitude: bool, principal: [f64; 2]) -> bool {
+    order_by_magnitude && principal[1].abs() > principal[0].abs()
+}
+
+fn domain_bounds(s: &Surface, mode: f64) -> Result<[[f64; 2]; 2], String> {
+    match mode {
+        0. => Ok(s.domain()),
+        1. => match s.exact_form()? {
+            ExactSurface::Nurbs {
+                nu,
+                nv,
+                pu,
+                pv,
+                ku,
+                kv,
+                ..
+            } => Ok([[ku[pu], ku[nu]], [kv[pv], kv[nv]]]),
+            _ => Ok(s.domain()),
+        },
+        _ => Err("領域モードは0または1にしてください。".into()),
+    }
+}
+
+fn frame_component(s: &Surface, uv: [f64; 3], mode: f64) -> Result<[f64; 3], String> {
+    let (u, v) = (uv[0], uv[1]);
+    match mode {
+        0. => Ok(s.evaluate(u, v)?.point),
+        // A sphere's pole has a well-defined normal even though its UV frame
+        // is singular. Preserve that distinction in the independent output.
+        1. => s.normal(u, v),
+        2. | 3. | 4. => {
+            let sample = s.evaluate(u, v)?;
+            // Do not invent a tangent frame at a collapsed parameter direction.
+            sample.normal()?;
+            let x = unit(sample.du)?;
+            match mode {
+                2. => Ok(x),
+                3. => unit(sample.dv),
+                _ => unit(cross(s.normal(u, v)?, x)),
+            }
+        }
+        _ => Err("局所座標系の出力は0〜4の整数にしてください。".into()),
+    }
+}
+
+// The public exact-form boundary only exposes open, clamped NURBS. Do
+// not silently convert unsupported periodic or trimmed shapes to a grid.
+fn uv_flag(value: f64) -> Result<bool, String> {
+    match value {
+        0. => Ok(false),
+        1. => Ok(true),
+        _ => Err("反転の指定は0または1です。".into()),
+    }
+}
+
+// Preserve every positive knot span and every repeated knot. Refuse mappings
+// whose binary64 rounding would change a span materially (or collapse it).
+fn check_mapped_spans(
+    original: impl Iterator<Item = f64>,
+    mapped: &[f64],
+    scale: f64,
+) -> Result<(), String> {
+    for (old, pair) in original.zip(mapped.windows(2)) {
+        let expected = old * scale;
+        let actual = pair[1] - pair[0];
+        if !actual.is_finite()
+            || (old == 0. && actual != 0.)
+            || (old > 0.
+                && (expected <= 0. || actual <= 0. || (actual / expected - 1.).abs() > 1e-10))
+        {
+            return Err("節点区間を数値精度で保持できません。曲面を変更していません。".into());
+        }
+    }
+    Ok(())
+}
+
+fn reverse_knots(knots: &[f64]) -> Result<Vec<f64>, String> {
+    let a = *knots.first().ok_or("節点がありません。")?;
+    let b = *knots.last().ok_or("節点がありません。")?;
+    let result: Vec<_> = knots
+        .iter()
+        .rev()
+        .map(|&k| {
+            if k == a {
+                b
+            } else if k == b {
+                a
+            } else if k - a <= b - k {
+                b - (k - a)
+            } else {
+                a + (b - k)
+            }
+        })
+        .collect();
+    check_mapped_spans(knots.windows(2).rev().map(|w| w[1] - w[0]), &result, 1.)?;
+    Ok(result)
+}
+
+fn normalize_knots(knots: &[f64]) -> Result<Vec<f64>, String> {
+    let a = *knots.first().ok_or("節点がありません。")?;
+    let b = *knots.last().ok_or("節点がありません。")?;
+    let width = b - a;
+    if !width.is_finite() || width <= 0. {
+        return Err("節点の範囲が無効です。".into());
+    }
+    let result: Vec<_> = knots
+        .iter()
+        .map(|&k| {
+            if k == a {
+                0.
+            } else if k == b {
+                1.
+            } else {
+                (k - a) / width
+            }
+        })
+        .collect();
+    check_mapped_spans(knots.windows(2).map(|w| w[1] - w[0]), &result, 1. / width)?;
+    Ok(result)
+}
+
+fn reverse_uv(
+    surface: &Surface,
+    reverse_u: bool,
+    reverse_v: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<Surface, String> {
+    cancelled(stop)?;
+    if !reverse_u && !reverse_v {
+        return Ok(surface.clone());
+    }
+    let mut form = surface
+        .exact_form()
+        .map_err(|_| "閉じたNURBSのUV反転は未対応です。近似曲面には変換しません。".to_string())?;
+    match &mut form {
+        ExactSurface::Plane { origin, u, v } => {
+            if reverse_u {
+                for (o, d) in origin.iter_mut().zip(u.iter_mut()) {
+                    *o += *d;
+                    *d = -*d;
+                }
+            }
+            if reverse_v {
+                for (o, d) in origin.iter_mut().zip(v.iter_mut()) {
+                    *o += *d;
+                    *d = -*d;
+                }
+            }
+        }
+        ExactSurface::Nurbs {
+            nu,
+            nv,
+            ku,
+            kv,
+            points,
+            weights,
+            ..
+        } => {
+            let (nu, nv) = (*nu, *nv);
+            if reverse_u {
+                *ku = reverse_knots(ku)?;
+                for i in 0..nu / 2 {
+                    cancelled(stop)?;
+                    for j in 0..nv {
+                        let a = i * nv + j;
+                        let b = (nu - 1 - i) * nv + j;
+                        points.swap(a, b);
+                        weights.swap(a, b);
+                    }
+                }
+            }
+            if reverse_v {
+                *kv = reverse_knots(kv)?;
+                for i in 0..nu {
+                    cancelled(stop)?;
+                    for j in 0..nv / 2 {
+                        let a = i * nv + j;
+                        let b = i * nv + nv - 1 - j;
+                        points.swap(a, b);
+                        weights.swap(a, b);
+                    }
+                }
+            }
+        }
+        _ => return Err("この解析曲面のUV反転は未対応です。近似曲面には変換しません。".into()),
+    }
+    Surface::from_exact_form(form)
+}
+
+fn normalized_uv(surface: &Surface, stop: &dyn Fn() -> bool) -> Result<Surface, String> {
+    cancelled(stop)?;
+    let mut form = surface
+        .exact_form()
+        .map_err(|_| "閉じたNURBSのネイティブ節点の正規化は未対応です。".to_string())?;
+    if let ExactSurface::Nurbs { ku, kv, .. } = &mut form {
+        *ku = normalize_knots(ku)?;
+        *kv = normalize_knots(kv)?;
+        Surface::from_exact_form(form)
+    } else {
+        // Analytic primitives already have the normalized external domain.
+        Ok(surface.clone())
+    }
+}
+
+// Identity edits keep the existing preview and exact geometry, including
+// periodic primitives whose external domain was already normalized.
+fn made_uv_edit(
+    a: &[&Value],
+    edited: Surface,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    cancelled(stop)?;
+    if let Value::Surface(original) = shape(a)?
+        && original.geometry() == &edited
+    {
+        return Ok(vec![Value::Surface(original.clone())]);
+    }
+    made(edited, stop)
+}
+
 pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
     match kind {
         K::PlaneSurface => made(Surface::plane(num(a, 0)?, num(a, 1)?)?, stop),
         K::NurbsPanel => made(
             Surface::nurbs(NurbsSurface::panel(num(a, 0)?, num(a, 1)?, num(a, 2)?)?),
+            stop,
+        ),
+        K::SurfaceSoftMove => made(
+            surface(a)?.soft_move(num(a, 1)?, num(a, 2)?, soft_move::motion(a, 3)?, stop)?,
             stop,
         ),
         K::BilinearSurface => made(
@@ -424,17 +836,31 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::FrustumSurface => made(Surface::frustum(num(a, 0)?, num(a, 1)?, num(a, 2)?)?, stop),
         K::SphereSurface => made(Surface::sphere(num(a, 0)?)?, stop),
         K::TorusSurface => made(Surface::torus(num(a, 0)?, num(a, 1)?)?, stop),
-        K::EvaluateSurface => Ok(vec![Value::Point(
-            surface(a)?.evaluate(num(a, 1)?, num(a, 2)?)?.point,
-        )]),
+        K::EvaluateSurface => Ok(vec![Value::Point(evaluate_point_uv(
+            surface(a)?,
+            num(a, 1)?,
+            num(a, 2)?,
+            if a.len() > 3 { num(a, 3)? } else { 0. },
+        )?)]),
+        K::SurfaceDomain | K::SurfaceDomainV => {
+            let [u, v] = surface(a)?.native_domain();
+            let interval = if kind == K::SurfaceDomain { u } else { v };
+            Ok(interval.into_iter().map(Value::Number).collect())
+        }
+        K::SurfaceFrameAt => Ok(vec![Value::Point(frame_component(
+            surface(a)?,
+            point(a, 1)?,
+            num(a, 2)?,
+        )?)]),
         K::SurfaceDirection => {
             let s = surface(a)?;
             let u = num(a, 1)?;
             let v = num(a, 2)?;
-            let p = match num(a, 3)? as usize {
-                0 => s.normal(u, v)?,
-                1 => s.evaluate(u, v)?.du,
-                _ => s.evaluate(u, v)?.dv,
+            let p = match num(a, 3)? {
+                0. => s.normal(u, v)?,
+                1. => s.evaluate(u, v)?.du,
+                2. => s.evaluate(u, v)?.dv,
+                _ => return Err("曲面方向は0、1、2のいずれかにしてください。".into()),
             };
             Ok(vec![Value::Point(p)])
         }
@@ -457,9 +883,24 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             let values = match kind {
                 K::SurfaceGaussianCurvature => vec![result.gaussian],
                 K::SurfaceMeanCurvature => vec![result.mean],
-                _ => result.principal.to_vec(),
+                _ => {
+                    let mut principal = result.principal;
+                    if reverse_principal(principal_order(a)?, principal) {
+                        principal.reverse();
+                    }
+                    principal.to_vec()
+                }
             };
             Ok(values.into_iter().map(Value::Number).collect())
+        }
+        K::SurfacePrincipalDirection => {
+            let order = principal_order(a)?;
+            let jet = surface(a)?.derivatives2(num(a, 1)?, num(a, 2)?, stop)?;
+            let mut directions = jet.principal_directions()?;
+            if order && reverse_principal(true, jet.curvature()?.principal) {
+                directions.reverse();
+            }
+            Ok(directions.into_iter().map(Value::Point).collect())
         }
         K::SurfacePrincipalLines => {
             let jet = surface(a)?.derivatives2(num(a, 1)?, num(a, 2)?, stop)?;
@@ -498,31 +939,98 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::SurfaceArea => Ok(vec![Value::Number(
             surface(a)?.area(num(a, 1)? as usize, stop)?,
         )]),
-        K::SurfaceClosestPoint => Ok(vec![Value::Point(
-            surface(a)?.closest_point_cancellable(point(a, 1)?, stop)?,
-        )]),
+        K::SurfaceClosestPoint => Ok(vec![Value::Point(checked_closest_point(
+            surface(a)?,
+            point(a, 1)?,
+            stop,
+        )?)]),
+        K::SurfaceClosestDistance => {
+            let target = point(a, 1)?;
+            let closest = checked_closest_point(surface(a)?, target, stop)?;
+            let distance = norm(std::array::from_fn(|i| target[i] - closest[i]));
+            if !distance.is_finite() {
+                return Err("最近点までの距離が有限値になりません。".into());
+            }
+            Ok(vec![Value::Number(distance)])
+        }
+        K::SurfaceDomainBounds => Ok(domain_bounds(surface(a)?, num(a, 1)?)?
+            .into_iter()
+            .flatten()
+            .map(Value::Number)
+            .collect()),
         K::SurfaceInsertKnot => made(
             surface(a)?.insert_nurbs_knot(num(a, 1)? == 0., num(a, 2)?, stop)?,
             stop,
         ),
         K::SurfaceTranspose => made(surface(a)?.transposed()?, stop),
-        K::SurfaceIsoCurve => Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
-            num(a, 1)? == 0.,
-            num(a, 2)?,
-            num(a, 3)? as usize,
+        K::SurfaceReverseUv => made_uv_edit(
+            a,
+            reverse_uv(
+                surface(a)?,
+                uv_flag(num(a, 1)?)?,
+                uv_flag(num(a, 2)?)?,
+                stop,
+            )?,
             stop,
-        )?))]),
+        ),
+        K::SurfaceReparameterize => made_uv_edit(a, normalized_uv(surface(a)?, stop)?, stop),
+        K::SurfaceIsoCurve => {
+            let constant_u = match num(a, 1)? {
+                0. => true,
+                1. => false,
+                _ => return Err("固定軸は0 (U) または1 (V) にしてください。".into()),
+            };
+            let steps = num(a, 3)?;
+            if !(4. ..=512.).contains(&steps) || steps.fract() != 0. {
+                return Err("等値曲線の表示分割数は4〜512の整数にしてください。".into());
+            }
+            Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
+                constant_u,
+                num(a, 2)?,
+                steps as usize,
+                stop,
+            )?))])
+        }
         K::DivideSurface => {
             let s = surface(a)?;
-            let (nu, nv) = (num(a, 1)? as usize, num(a, 2)? as usize);
+            let segments = match if a.len() > 3 { num(a, 3)? } else { 0. } {
+                0. => false,
+                1. => true,
+                _ => return Err("数え方は0または1にしてください。".into()),
+            };
+            let mode = if a.len() > 4 { num(a, 4)? } else { 0. };
+            if !matches!(mode, 0. | 1. | 2. | 3. | 4.) {
+                return Err("出力モードは0〜4の整数にしてください。".into());
+            }
+            let grid_count = |value: f64| -> Result<usize, String> {
+                let min = if segments { 1. } else { 2. };
+                if !(min..=32.).contains(&value) || value.fract() != 0. {
+                    return Err("格子の数を許容範囲内の整数にしてください。".into());
+                }
+                Ok(value as usize + usize::from(segments))
+            };
+            let (nu, nv) = (grid_count(num(a, 1)?)?, grid_count(num(a, 2)?)?);
             let mut out = Vec::with_capacity(nu * nv);
             for u in 0..nu {
-                cancelled(stop)?;
                 for v in 0..nv {
-                    out.push(Value::Point(
-                        s.evaluate(u as f64 / (nu - 1) as f64, v as f64 / (nv - 1) as f64)?
-                            .point,
-                    ));
+                    cancelled(stop)?;
+                    let (uu, vv) = (u as f64 / (nu - 1) as f64, v as f64 / (nv - 1) as f64);
+                    let point = match mode {
+                        0. => s.evaluate(uu, vv)?.point,
+                        1. => s.normal(uu, vv)?,
+                        2. => [uu, vv, 0.],
+                        3. | 4. => {
+                            let z = s.normal(uu, vv)?;
+                            let x = cg::unit(s.evaluate(uu, vv)?.du)?;
+                            if mode == 3. {
+                                x
+                            } else {
+                                cg::unit(cg::cross(z, x))?
+                            }
+                        }
+                        _ => unreachable!("validated grid output mode"),
+                    };
+                    out.push(Value::Point(point));
                 }
             }
             Ok(out)
@@ -626,5 +1134,30 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::BrepOffset => Ok(body(solid(a, 0)?.offset_box(num(a, 1)?)?)),
         K::BrepMesh => Ok(vec![Value::Mesh(solid(a, 0)?.preview().clone())]),
         _ => Err("未対応の曲面ノードです。".into()),
+    }
+}
+
+#[cfg(test)]
+mod uv_edit_precision_tests {
+    use super::{normalize_knots, reverse_knots};
+
+    #[test]
+    fn native_knot_edits_preserve_multiplicity_and_nonunit_bounds() {
+        let original = [-4., -4., -4., -2., -2., 4., 4., 4.];
+        let reversed = reverse_knots(&original).unwrap();
+        assert_eq!(reversed, vec![-4., -4., -4., 2., 2., 4., 4., 4.]);
+        assert_eq!(reverse_knots(&reversed).unwrap(), original);
+        assert_eq!(
+            normalize_knots(&original).unwrap(),
+            vec![0., 0., 0., 0.25, 0.25, 1., 1., 1.]
+        );
+    }
+
+    #[test]
+    fn reject_rounded_away_nonzero_knot_spans() {
+        let tiny = 2_f64.powi(-54);
+        let near_one = f64::from_bits(1_f64.to_bits() - 1);
+        assert!(reverse_knots(&[0., 0., 0., tiny, 1., 1., 1.]).is_err());
+        assert!(normalize_knots(&[-1., -1., -1., near_one, 1., 1., 1.]).is_err());
     }
 }

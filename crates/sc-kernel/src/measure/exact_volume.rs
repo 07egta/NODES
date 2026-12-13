@@ -30,24 +30,152 @@ fn certified_compound_interval(desc: Brep) -> Option<I> {
     if !(2..=8).contains(&desc.shells.len()) {
         return None;
     }
-    let mut boxes: Vec<[I; 3]> = Vec::with_capacity(desc.shells.len());
+    let mut previous: Vec<([I; 3], Brep)> = Vec::with_capacity(desc.shells.len());
     let mut total = I::p(0.)?;
+    let mut budget = 1024;
     for shell in desc.shells {
         if shell.faces.len() != 4 || shell.vertices.len() != 4 {
             return None;
         }
         let bound = convex_edge_box(&shell)?;
-        if boxes.iter().any(|other| !bound.iter().zip(other).any(|(a, b)| a.hi < b.lo || b.hi < a.lo)) {
-            return None;
-        }
-        let component = volume(&Brep { version: desc.version, shells: vec![shell] })?;
+        let shell = Brep { version: desc.version, shells: vec![shell] };
+        let component = volume(&shell)?;
         if component.lo <= 0. {
             return None;
         }
+        for (other, before) in &previous {
+            if !bound.iter().zip(other).any(|(a, b)| a.hi < b.lo || b.hi < a.lo) && !refined_separated_xy(before, &shell, &mut budget)? {
+                return None;
+            }
+        }
         total = total.add(component)?;
-        boxes.push(bound);
+        previous.push((bound, shell));
     }
     Some(total)
+}
+
+// Only considered after both independent raw axial-prism volume certificates.
+// Their fill, identical projected cap outlines and carried rails make XY
+// support of that boundary sufficient for support of the *whole* extrusion.
+fn refined_separated_xy(a: &Brep, b: &Brep, budget: &mut usize) -> Option<bool> {
+    // Common representable coordinate frame for both bodies, never
+    // independently subtract their centers. The carried inputs are enclosed
+    // on read and every homogeneous operation below rounds outwards.
+    fn span_set(body: &Brep) -> Option<Vec<Patch>> {
+        let [shell] = body.shells.as_slice() else {
+            return None;
+        };
+        let admitted = paired_caps::admit(body)?;
+        let edges = live_edges(shell, admitted.upper)?;
+        let mut spans = Vec::with_capacity(8);
+        for edge in edges {
+            spans.extend(around(edge, [0., 0.])?);
+        }
+        (!spans.is_empty() && spans.len() <= 8).then_some(spans)
+    }
+
+    #[derive(Clone, Copy)]
+    struct Leaf {
+        // Row [projected homogeneous numerator, homogeneous weight].
+        points: [[I; 2]; 3],
+        upper: f64,
+        depth: u8,
+    }
+
+    struct Support {
+        leaves: Vec<Leaf>,
+        lower: f64,
+    }
+
+    impl Support {
+        fn push(&mut self, points: [[I; 2]; 3], depth: u8, inherited: f64) -> Option<()> {
+            let [a, b, c] = points;
+            let [a, b, c] = [a[0].div(a[1])?, b[0].div(b[1])?, c[0].div(c[1])?];
+            // The actual endpoints provide a lower bound for this support;
+            // the internal control point is used only for the upper bound.
+            self.lower = self.lower.max(a.lo).max(c.lo);
+            let upper = inherited.min(a.hi.max(b.hi).max(c.hi));
+            self.leaves.push(Leaf { points, upper, depth });
+            Some(())
+        }
+
+        fn new(spans: &[Patch], [x, y]: [i8; 2]) -> Option<Self> {
+            fn signed(i: I, s: i8) -> Option<I> {
+                match s {
+                    -1 => I::new(-i.hi, -i.lo),
+                    0 => I::p(0.),
+                    1 => Some(i),
+                    _ => None,
+                }
+            }
+            let mut support = Self { leaves: Vec::with_capacity(spans.len()), lower: f64::NEG_INFINITY };
+            for &[a, b, c] in spans {
+                let project = |[u, v, w]: [I; 3]| Some([signed(u, x)?.add(signed(v, y)?)?, w]);
+                support.push([project(a)?, project(b)?, project(c)?], 0, f64::INFINITY)?;
+            }
+            Some(support)
+        }
+
+        fn top(&self) -> Option<(usize, Leaf)> {
+            self.leaves.iter().copied().enumerate().max_by(|(_, a), (_, b)| a.upper.total_cmp(&b.upper).then_with(|| b.depth.cmp(&a.depth)))
+        }
+
+        fn split(&mut self, top: usize, budget: &mut usize) -> Option<()> {
+            let top = self.leaves.swap_remove(top);
+            if top.depth == 16 {
+                return None;
+            }
+            *budget = budget.checked_sub(1)?;
+            let half = I::p(0.5)?;
+            let midpoint = |a: [I; 2], b: [I; 2]| Some([a[0].add(b[0])?.mul(half)?, a[1].add(b[1])?.mul(half)?]);
+            let [a, b, c] = top.points;
+            let d = midpoint(a, b)?;
+            let e = midpoint(b, c)?;
+            let f = midpoint(d, e)?;
+            self.push([a, d, f], top.depth + 1, top.upper)?;
+            self.push([f, e, c], top.depth + 1, top.upper)?;
+            Some(())
+        }
+    }
+
+    let vertices = |body: &Brep, x: i8, y: i8| {
+        body.shells.first()?.vertices.iter().try_fold(f64::NEG_INFINITY, |upper, p| {
+            let u = I::p(f64::from(x))?.mul(I::p(p[0])?)?;
+            let v = I::p(f64::from(y))?.mul(I::p(p[1])?)?;
+            Some(upper.max(u.add(v)?.hi))
+        })
+    };
+    let (a_body, b_body) = (a, b);
+    let a = span_set(a_body)?;
+    let b = span_set(b_body)?;
+    for [x, y] in [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]] {
+        let (mut a, mut b) = (Support::new(&a, [x, y])?, Support::new(&b, [-x, -y])?);
+        let (a_vertices, b_vertices) = (vertices(a_body, x, y)?, vertices(b_body, -x, -y)?);
+        for step in 0..=64 {
+            let ((ia, la), (ib, lb)) = (a.top()?, b.top()?);
+            // Include explicit vertices and the independently admitted raw
+            // cap/rail endpoint residuals. Padding only makes the result
+            // more conservative. Round it toward the unsafe side.
+            let a_upper = (la.upper.max(a_vertices) + 2e-8).next_up();
+            let b_upper = (lb.upper.max(b_vertices) + 2e-8).next_up();
+            if a_upper < -b_upper {
+                return Some(true);
+            }
+            if a.lower >= -b.lower || *budget == 0 || step == 64 {
+                break;
+            }
+            let (first_a, first_b) = (la.depth < 16, lb.depth < 16);
+            if !first_a && !first_b {
+                break;
+            }
+            if first_a && (!first_b || la.upper - a.lower >= lb.upper - b.lower) {
+                a.split(ia, budget)?;
+            } else {
+                b.split(ib, budget)?;
+            }
+        }
+    }
+    Some(false)
 }
 
 // The complete axial-prism proof subsequently validates that the sides use
@@ -782,4 +910,43 @@ fn volume(b: &Brep) -> Option<I> {
     }
     let [lo, hi] = cap_levels(sh, &a)?;
     sum.mul(I::p(hi)?.sub(I::p(lo)?)?)
+}
+
+#[cfg(test)]
+mod refined_asymmetric_cases {
+    use super::*;
+    use solidcraft_geom::Vec3;
+
+    fn cylinder(x: f64, y: f64, r: f64, h: f64) -> Brep {
+        let body = crate::cylinder(Vec3::new(x, y, 0.), Vec3::Z, r, h).unwrap();
+        let (raw, tolerance) = body.inspection_topology().unwrap();
+        assert!(tolerance.is_none());
+        raw.validate().unwrap();
+        assert!(volume(&raw).is_some(), "single cap ({x}, {y})");
+        raw
+    }
+
+    #[test]
+    fn proves_near_separation_but_refuses_tangent_overlap_and_exhaustion() {
+        let d = 2f64.powi(-12);
+        for [x, y] in [[0., 0.], [512., -512.], [65536., -65536.]] {
+            let a = cylinder(x, y, 5., 10.);
+            for [dx, dy, good] in [[8. + d, 0., 1.], [8., 0., 0.], [8. - d, 0., 0.], [5.7, 5.7, 1.]] {
+                let b = cylinder(x + dx, y + dy, 3., 4.);
+                for (a, b) in [(&a, &b), (&b, &a)] {
+                    let (ab, bb) = (convex_edge_box(&a.shells[0]).unwrap(), convex_edge_box(&b.shells[0]).unwrap());
+                    assert!(!ab.iter().zip(bb).any(|(u, v)| u.hi < v.lo || v.hi < u.lo));
+                    assert_ne!(refined_separated_xy(a, b, &mut 0), Some(true));
+                    let box_pair = Brep { version: a.version, shells: vec![a.shells[0].clone(), b.shells[0].clone()] };
+                    let r = certified_compound_interval(box_pair);
+                    if good == 1. {
+                        let r = r.unwrap_or_else(|| panic!("refused gap/diagonal ({x},{y}) + ({dx},{dy})"));
+                        assert!(((r.lo + r.hi) * 0.5 - 286. * std::f64::consts::PI).abs() < 3e-8);
+                    } else {
+                        assert!(r.is_none(), "added tangent/overlap at ({x},{y}) + ({dx},{dy})");
+                    }
+                }
+            }
+        }
+    }
 }
