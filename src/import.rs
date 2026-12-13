@@ -1,4 +1,4 @@
-//! Mesh file import (STL, OBJ, limited 3MF, 3DM, glTF and GLB) for the ファイル読み込み node.
+//! Mesh file import (STL, OBJ, limited 3MF, 3DM, glTF, GLB and PLY) for the ファイル読み込み node.
 //!
 //! The files come from outside the app, so every input is treated as hostile: sizes are
 //! checked before anything is allocated, coordinates must be finite, slices are read with
@@ -9,6 +9,7 @@
 //! STL degenerate triangles are dropped;
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
 //! 3MF preserves indexed geometry and converts its declared units to millimetres.
+pub mod ply;
 mod rhino;
 mod rhino_brep;
 pub use rhino::parse_3dm;
@@ -48,7 +49,8 @@ enum FileReadError {
     Cancelled,
 }
 
-const NO_FILE: &str = "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM・glTF・GLB を選んでください。";
+const NO_FILE: &str =
+    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM・glTF・GLB・PLY を選んでください。";
 const BAD_FORMAT: &str = "STL または OBJ として読めませんでした。ファイルが途中で切れていないか、形式を確認してください。";
 const BAD_NUMBER: &str =
     "座標の数値が正しくありません（NaN・無限大・極端に大きな値は使えません）。";
@@ -64,6 +66,7 @@ pub enum Format {
     Rhino3dm,
     Gltf,
     Glb,
+    Ply,
 }
 
 /// File format from the extension (case-insensitive). None for other files.
@@ -76,6 +79,7 @@ pub fn format_of(path: &Path) -> Option<Format> {
         "3dm" => Some(Format::Rhino3dm),
         "gltf" => Some(Format::Gltf),
         "glb" => Some(Format::Glb),
+        "ply" => Some(Format::Ply),
         _ => None,
     }
 }
@@ -95,7 +99,7 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
         return Err(NO_FILE.into());
     }
     let format = format_of(Path::new(path)).ok_or(
-        "STL・OBJ・3MF・3DM・glTF・GLB 以外のファイルは読み込めません。拡張子を確認してください。",
+        "STL・OBJ・3MF・3DM・glTF・GLB・PLY 以外のファイルは読み込めません。拡張子を確認してください。",
     )?;
     if format == Format::Stl {
         return read_stl_file(Path::new(path), cancel);
@@ -115,6 +119,7 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
             }
             crate::gltf_io::Document::decode(&bytes, cancel)?.to_mesh(cancel)
         }
+        Format::Ply => ply::parse_mesh(&bytes, cancel),
     }
 }
 
