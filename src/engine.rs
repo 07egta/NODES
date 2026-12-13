@@ -4100,5 +4100,4 @@ mod generation_regressions {
 }
 
 #[cfg(test)]
-
 mod output_identity_tests;
