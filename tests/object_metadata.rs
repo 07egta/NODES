@@ -17,7 +17,7 @@ fn slot(node: u64, path: &[u32], index: usize) -> OutputSlot {
 
 fn evaluation() -> Evaluation {
     Evaluation {
-        outputs: BTreeMap::from([(
+        outputs: nodes::engine::Outputs::from([(
             7,
             Ok(Tree {
                 branches: BTreeMap::from([
