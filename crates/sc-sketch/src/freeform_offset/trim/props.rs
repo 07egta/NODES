@@ -272,7 +272,7 @@ fn random_closed_splines_offset_at_the_distance_and_cover_the_boundary() {
 fn random_open_splines_offset_at_the_distance_and_cover_the_boundary() {
     let mut rng = Rng(0x5EED);
     let mut tally = Tally::default();
-    let mut linked = Tally::default();
+    let mut linked = 0usize;
     for case in 0..12 {
         let (sk, c) = wiggle(&mut rng);
         let Some(source) = sk.exact_segs(c) else { continue };
@@ -283,27 +283,21 @@ fn random_open_splines_offset_at_the_distance_and_cover_the_boundary() {
             tally.cases += 1;
             let mut out = sk.clone();
             let Ok(result) = out.offset_freeform(c, true, d) else { continue };
-            match result {
-                // A linked offset of an open curve is the plain normal offset. With no round
-                // caps at the ends, an end can pass nearer than the distance to another part
-                // of the source without crossing itself; that is measured, not asserted.
+            // A linked offset of an open curve is the plain normal offset, which has no round
+            // caps at its ends; it must still keep the distance everywhere (an end that would
+            // pass nearer another part of the source is trimmed or refused).
+            let curves = match result {
                 FreeformOffsetOutput::Linked(i) => {
-                    tally.cases -= 1;
-                    let r = measure(&out, &source, &[i], d, false);
-                    linked.worst_distance = linked.worst_distance.max(r.worst_distance);
-                    linked.worst_coverage = linked.worst_coverage.max(r.worst_coverage);
-                    linked.ok += 1;
+                    linked += 1;
+                    vec![i]
                 }
-                FreeformOffsetOutput::Unlinked(v) => check(&mut tally, format!("wiggle {case} d={d}"), &out, &source, &v, d, false),
-            }
+                FreeformOffsetOutput::Unlinked(v) => v,
+            };
+            check(&mut tally, format!("wiggle {case} d={d}"), &out, &source, &curves, d, false);
         }
     }
-    eprintln!(
-        "open splines, linked: {} results, worst distance error {:.3e} (open-end interference), worst coverage {:.3e}",
-        linked.ok, linked.worst_distance, linked.worst_coverage
-    );
-    assert!(linked.worst_coverage <= OFFSET_TOLERANCE, "a linked offset misses part of its boundary");
-    tally.finish("open splines, trimmed");
+    eprintln!("open splines: {linked} linked results");
+    tally.finish("open splines");
 }
 
 #[test]

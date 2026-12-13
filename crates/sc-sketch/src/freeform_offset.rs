@@ -477,6 +477,9 @@ impl Sketch {
             }
         }
         let (divisions, (points, pieces, closed)) = result.ok_or_else(|| failure.unwrap_or_else(|| bad("offset subdivision limit exceeded")))?;
+        if !closed {
+            trim::plain_open_offset_keeps_distance(self, source, forward, distance)?;
+        }
         let mut candidate = self.clone();
         let indices = points.iter().map(|p| candidate.add_point(*p, None)).collect::<Result<Vec<_>>>()?;
         for i in &indices {
@@ -549,6 +552,9 @@ impl Sketch {
             };
             if closed != record.closed {
                 return Err(bad("offset source topology changed"));
+            }
+            if !closed {
+                trim::plain_open_offset_keeps_distance(&candidate, source, record.forward, record.distance)?;
             }
             let old_indices = match &candidate.curves[output].kind {
                 CurveKind::Spline { pts, control: false, degree: 3, periodic }
