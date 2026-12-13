@@ -244,7 +244,6 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurvePlaneIntersect => node_spec!(
             "曲線と平面の交点",
             "曲線",
-            "軸に垂直な平面（X・Y・Z = 位置）と曲線が交わる点を曲線順に返します。点列上の端点・接触点を含め、重複区間はエラーです。滑らかな曲線は点列近似なので全接触点の保証はありません。",
             "軸に垂直な平面（X・Y・Z = 位置）との交点・接点を、点列に沿った順で返します。平面と重なる区間は出入りの端だけ返し、全体が重なる場合は点を返しません。",
             "curve plane intersection crossing 交点 平面",
             Point,

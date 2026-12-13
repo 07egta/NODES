@@ -1,6 +1,5 @@
 //! Independent egui floating-panel layout fixtures. No graph or saved-file codecs.
 //! These tests exercise the same stable IDs and built-in Window behavior as the app.
-use super::*;
 use eframe::egui;
 
 const CASES: &[(f32, f32)] = &[(1280., 800.), (800., 600.), (480., 320.), (1920., 1080.)];

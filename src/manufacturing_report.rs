@@ -438,12 +438,16 @@ struct Orientation {
     height_mm: f64,
 }
 
+/// Bed-contact outline: corner count, longest boundary edge and longest straight run,
+/// all `None` when the contact edges do not form a clean outline.
+type BedBoundary = (Option<usize>, Option<f64>, Option<f64>);
+
 fn bed_boundary(
     m: &Mesh,
     floor: f64,
     tolerance: f64,
     stop: &dyn Fn() -> bool,
-) -> Result<(Option<usize>, Option<f64>, Option<f64>), String> {
+) -> Result<BedBoundary, String> {
     use std::collections::{BTreeMap, BTreeSet};
     let mut edges = BTreeMap::<(u32, u32), usize>::new();
     for (i, face) in m.triangles.iter().enumerate() {

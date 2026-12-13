@@ -105,7 +105,7 @@ fn holes_split_passes_without_crossing_protected_material() {
         let circle_dist = (circle.x - circle.x.clamp(lo, hi)).hypot(circle.y - y);
         assert!(circle_dist >= 2.2);
         // Rectangular obstacle expanded by the cutter's radius.
-        assert!(y < 7.0 || y > 13.0 || hi < 6.0 || lo > 10.0);
+        assert!(!(7.0..=13.0).contains(&y) || hi < 6.0 || lo > 10.0);
     }
     // Protected islands necessarily reduce the removed material.
     let plain = job(Operation::Pocket).preview(&|| false).unwrap();

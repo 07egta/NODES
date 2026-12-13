@@ -85,7 +85,7 @@ mod tests {
         let c = graph.add(NodeKind::Circle, [600., 30.]).unwrap();
         graph.node_mut(b).unwrap().baked = Some(Baked {
             inputs: Default::default(),
-            data: serde_json::Value::Null,
+            data: serde_json::Value::Null.into(),
         });
         (graph, BTreeSet::new(), [a, b, c])
     }

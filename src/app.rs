@@ -1264,15 +1264,6 @@ impl NodesApp {
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
-                    FileTask::Save => {
-                        if self.save_to(path) {
-                            if let Some(action) = self.after_save.take() {
-                                self.perform(action, ctx);
-                            }
-                        } else {
-                            self.after_save = None;
-                        }
-                    }
                     FileTask::ManualBackup => {
                         self.apply_departing_gcode_drafts(ctx);
                         self.manual_backup_to(&path);
