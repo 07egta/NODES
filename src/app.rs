@@ -38,9 +38,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod about;
-mod cluster_editor;
 mod cad_command_ui;
 mod cad_workspace;
+mod cluster_editor;
 mod cold_open;
 mod evolution_ui;
 mod gui_ipc;
@@ -6251,8 +6251,6 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
-        let allowed = !self.cluster_editor.is_open()
-            && self.coordinate_popup_allowed()
         self.cad_commands.poll(ctx);
         if self.confirm_action.is_some()
             || !self.recovery.is_empty()
@@ -6295,7 +6293,8 @@ impl eframe::App for NodesApp {
                 }
             }
         }
-        let allowed = self.coordinate_popup_allowed()
+        let allowed = !self.cluster_editor.is_open()
+            && self.coordinate_popup_allowed()
             && !self.cad_commands.is_open()
             && !self.suppress_history
             && !ctx.input(|i| i.viewport().close_requested());

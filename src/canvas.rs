@@ -1989,7 +1989,8 @@ impl GraphCanvas {
                         color
                     };
                     let color = focus_wire_color(color, self.wire_focus, any_selected, selected);
-                    let probe_at = probe_pointer.filter(|&pos| bounds.expand(WIRE_PROBE_RADIUS).contains(pos));
+                    let probe_at =
+                        probe_pointer.filter(|&pos| bounds.expand(WIRE_PROBE_RADIUS).contains(pos));
                     let mut scratch = None;
                     let points = if matches!(shape, Some(WireStyle::Tree | WireStyle::Empty))
                         || probe_at.is_some()
