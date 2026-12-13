@@ -1183,6 +1183,9 @@ pub enum NodeKind {
     MeshBoundaryLoopIndices,
     // Stateful data barrier, appended for stable legacy registry order.
     DataDam,
+    // Dense row-major matrix operations, appended.
+    MatrixAdd,
+    MatrixDeterminant,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2163,6 +2166,8 @@ impl NodeKind {
             Self::MeshFaceComponentIds,
             Self::MeshBoundaryLoopIndices,
             Self::DataDam,
+            Self::MatrixAdd,
+            Self::MatrixDeterminant,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
