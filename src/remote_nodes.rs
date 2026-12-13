@@ -103,12 +103,29 @@ fn published_source(sender: &Node) -> Option<NodeId> {
 /// Hidden dependency of each live receiver on the value's source.
 /// A fixed receiver has no live dependency; fixed senders are themselves sources.
 pub fn sources(graph: &Graph) -> BTreeMap<NodeId, NodeId> {
+    // Index senders by name once; resolving each receiver with `sender_of` would
+    // rescan every node per receiver on each topology validation.
+    let mut by_name: BTreeMap<&str, Vec<&Node>> = BTreeMap::new();
+    for node in graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::RemoteSend)
+    {
+        by_name.entry(node.script.as_str()).or_default().push(node);
+    }
     graph
         .nodes
         .iter()
         .filter(|n| n.kind == NodeKind::RemoteReceive && n.baked.is_none())
         .filter_map(|receiver| {
-            let sender = sender_of(graph, receiver).ok()?;
+            let name = receiver.script.as_str();
+            if name.trim().is_empty() {
+                return None;
+            }
+            // Exactly one sender, as in `sender_of`; duplicates publish nothing.
+            let [sender] = by_name.get(name)?.as_slice() else {
+                return None;
+            };
             Some((receiver.id, published_source(sender)?))
         })
         .collect()
