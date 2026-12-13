@@ -402,6 +402,7 @@ impl FilePicker {
         let mut selection = None;
         let mut activate_file = false;
         let mut location_id = None;
+        let mut filename_id = None;
         let mut go_to_location = false;
         let mut submit = false;
         let response = egui::Modal::new(egui::Id::new("morphlet_file_picker"))
@@ -653,6 +654,7 @@ impl FilePicker {
                             .desired_width(ui.available_width())
                             .hint_text(format!("作品.{}", self.task.extension())),
                     );
+                    filename_id = Some(field.id);
                     if self.focus_filename {
                         field.request_focus();
                         self.focus_filename = false;
@@ -730,6 +732,19 @@ impl FilePicker {
         }
         if go_to_location {
             self.move_to_location();
+            if self.task == FileTask::Open {
+                // Enter in the location edit navigates, never opens. Focus the name
+                // before the next input frame, or keep a failed path ready to edit.
+                let next = if self.error.is_none() {
+                    filename_id
+                } else {
+                    location_id
+                };
+                if let Some(id) = next {
+                    ctx.memory_mut(|memory| memory.request_focus(id));
+                }
+                return None;
+            }
         } else if let Some(directory) = navigate {
             self.navigate(directory);
         } else if refresh_current {
@@ -741,9 +756,15 @@ impl FilePicker {
         if submit || activate_file {
             // The location edit can contain a newly committed IME string
             // while the listing still belongs to the previous directory.
-            if self.task == FileTask::Save && self.location != self.directory.to_string_lossy() {
-                self.error =
-                    Some("保存先は未確定です。Enter または「移動」で確定してください。".into());
+            if matches!(self.task, FileTask::Save | FileTask::Open)
+                && self.location != self.directory.to_string_lossy()
+            {
+                let message = if self.task == FileTask::Open {
+                    "場所が未確定です。Enter または「移動」で確定してください。"
+                } else {
+                    "保存先は未確定です。Enter または「移動」で確定してください。"
+                };
+                self.error = Some(message.into());
                 if let Some(id) = location_id {
                     ctx.memory_mut(|memory| memory.request_focus(id));
                 }
@@ -2016,6 +2037,51 @@ mod directory_listing_tests {
             |ctx| event = event.take().or_else(|| picker.show(ctx)),
         );
         event
+    }
+
+    #[test]
+    fn open_location_never_uses_stale_name_and_routes_next_key_to_the_right_edit() {
+        use egui::{Event, Key, Modifiers};
+        let dir = temp_directory("open-keyboard-path");
+        let name = "照明・提出版.morph";
+        let target = dir.0.join("自宅").join(name);
+        fs::create_dir(dir.0.join("自宅")).unwrap();
+        fs::write(&target, b"intended").unwrap();
+        fs::write(dir.0.join(name), b"old").unwrap();
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::Open, dir.0.clone(), name.into());
+        let frame = |picker: &mut FilePicker, events| {
+            keyboard_picker_frame(&ctx, picker, Modifiers::NONE, events)
+        };
+        let enter = || {
+            let down = picker_key_event(Key::Enter, Modifiers::NONE);
+            let mut up = down.clone();
+            if let Event::Key { pressed, .. } = &mut up {
+                *pressed = false;
+            }
+            vec![down, up]
+        };
+        frame(&mut picker, vec![]);
+        frame(&mut picker, vec![]);
+        let filename = ctx.memory(|m| m.focused()).unwrap();
+        // A newly committed location is not the folder behind the current list.
+        picker.location = dir.0.join("未定").to_string_lossy().into_owned();
+        assert!(frame(&mut picker, enter()).is_none());
+        assert!(picker.error.as_deref().unwrap().contains("場所が未確定"));
+        let location = ctx.memory(|m| m.focused()).unwrap();
+        assert_ne!(location, filename);
+        assert!(frame(&mut picker, enter()).is_none());
+        assert!(picker.error.as_deref().unwrap().contains("見つかりません"));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(location));
+
+        picker.location = target.to_string_lossy().into_owned();
+        assert!(frame(&mut picker, enter()).is_none());
+        assert_eq!(picker.selected_file.as_ref(), Some(&target));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(filename));
+        assert!(matches!(
+            frame(&mut picker, enter()),
+            Some(PickerEvent::Chosen(path)) if path == target
+        ));
     }
 
     #[test]

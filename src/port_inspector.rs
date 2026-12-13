@@ -1050,6 +1050,19 @@ impl eframe::App for Inspector {
                                         if focus_after_clear.as_ref() == Some(&r.trace) {
                                             response.request_focus();
                                         }
+                                        // A fan-out can push the next wire below the fold.
+                                        // Reveal keyboard focus once; never pin manual scroll.
+                                        if response.gained_focus()
+                                            && !ui.clip_rect().contains_rect(response.rect)
+                                            && !ui.input(|i| {
+                                                i.pointer.any_down() || i.pointer.any_released()
+                                            })
+                                        {
+                                            response.scroll_to_me_animation(
+                                                Some(egui::Align::Center),
+                                                egui::style::ScrollAnimation::none(),
+                                            );
+                                        }
                                         if response.clicked() {
                                             self.trace = Some(r.trace.clone());
                                         }
@@ -2559,6 +2572,117 @@ mod inspector_tests {
     fn long_same_name_wire_uses_unelided_ids_in_compact_keyboard_layout() {
         replay_dispatch(true, true, true);
     }
+    #[test]
+    fn compact_tab_reveals_same_destination_from_adjacent_outputs_before_enter() {
+        use egui::{Event, Key, Modifiers};
+        use nodes::multi_port::{X_PORT, Y_PORT};
+        let mut graph = Graph {
+            next_id: 1_042_000_000_000_000_042,
+            ..Graph::default()
+        };
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let mut targets = Vec::new();
+        for i in 0..6 {
+            let id = graph.add(NodeKind::Add, [350., i as f32 * 100.]).unwrap();
+            graph.node_mut(id).unwrap().name = "寸法".into();
+            targets.push(id);
+        }
+        let last = *targets.last().unwrap();
+        let x = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        let y = PortRef {
+            node: point,
+            port: Y_PORT,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("配線", graph)).unwrap();
+        for &target in &targets {
+            doc.connect(x, target, "a").unwrap();
+        }
+        doc.connect(y, last, "b").unwrap();
+        let initial = doc.encode().unwrap();
+        for scale in [1.5, 2.] {
+            let mut app = Inspector::new(PortProject::decode(&initial));
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut render = |app: &mut Inspector, events| {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                ctx.run(raw, |ctx| eframe::App::update(app, ctx, &mut frame))
+            };
+            let _ = render(&mut app, vec![]);
+            let _ = render(&mut app, vec![]);
+            let mut tap = |app: &mut Inspector, key| {
+                for pressed in [true, false] {
+                    let _ = render(
+                        app,
+                        vec![Event::Key {
+                            key,
+                            pressed,
+                            physical_key: None,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        }],
+                    );
+                }
+                let _ = render(app, vec![]);
+                render(app, vec![])
+            };
+            // Calculate, ID, Apply, the scroll area, then the first five X wires.
+            for _ in 0..9 {
+                let _ = tap(&mut app, Key::Tab);
+            }
+            for (from, axis, input) in [(x, "X", "a"), (y, "Y", "b")] {
+                let visible = tap(&mut app, Key::Tab);
+                let label = format!("接続先 #{last} / {input}: 寸法");
+                let focused = ctx
+                    .memory(|m| m.focused())
+                    .and_then(|id| ctx.read_response(id))
+                    .unwrap();
+                let shown = has_full_text(&visible, &label)
+                    && visible
+                        .shapes
+                        .iter()
+                        .any(|s| find(&s.shape, &label).is_some_and(|p| focused.rect.contains(p)));
+                let selected = tap(&mut app, Key::Enter);
+                assert_eq!(
+                    app.trace,
+                    Some(Trace {
+                        from,
+                        to: last,
+                        input: input.into()
+                    })
+                );
+                assert!(
+                    shown,
+                    "traced unseen {label} at {:?} (scale={scale})",
+                    focused.rect
+                );
+                assert!(has_full_text(
+                    &selected,
+                    &format!(
+                        "出力 {axis} [{}] · #{point} → 入力 {input} · #{last}",
+                        from.port
+                    )
+                ));
+            }
+            assert!(app.job.is_none() && app.published.is_empty());
+            assert_eq!(app.document.unwrap().encode().unwrap(), initial);
+        }
+    }
+
     fn has_full_text(frame: &egui::FullOutput, label: &str) -> bool {
         fn includes(shape: &egui::Shape, clip: egui::Rect, label: &str) -> bool {
             match shape {
