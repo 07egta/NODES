@@ -2937,10 +2937,21 @@ impl NodesApp {
                 });
                 let search_changed = ui
                     .horizontal(|ui| {
-                        let width = (ui.available_width()
-                            - ui.spacing().interact_size.x
-                            - ui.spacing().item_spacing.x)
-                            .max(32.0);
+                        // Match the real Japanese button width, or egui grows the
+                        // sidebar after paint and the rows shift beneath the pointer.
+                        let button_text = ui.painter().layout_no_wrap(
+                            "消去".into(),
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            ui.visuals().text_color(),
+                        );
+                        let clear_width = (button_text.size().x
+                            + 2. * ui.spacing().button_padding.x)
+                            .ceil()
+                            .max(ui.spacing().interact_size.x)
+                            + 1.;
+                        let width =
+                            (ui.available_width() - clear_width - ui.spacing().item_spacing.x)
+                                .max(1.);
                         let id = ui.make_persistent_id("library_node_search");
                         let (response, committed) =
                             ime_input::singleline(ui, id, &self.search, |ui, text, id| {
@@ -3024,61 +3035,24 @@ impl NodesApp {
                     self.library_purpose = None;
                     ui.ctx().request_repaint();
                 }
-                let mut list = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                let mut list = egui::ScrollArea::vertical()
+                    .animated(false)
+                    .auto_shrink([false, false]);
                 if search_changed
                     || previous_purpose != self.library_purpose
                     || previous_filter != self.library_filter
                 {
                     list = list.vertical_scroll_offset(0.);
                 }
-                list.show(ui, |ui| {
-                    let mut last = "";
-                    for kind in ordered {
-                        let spec = kind.spec();
-                        if self.search.trim().is_empty()
-                            && self.library_filter != 2
-                            && self.library_filter != 3
-                            && last != spec.category
-                        {
-                            ui.add_space(5.);
-                            ui.label(theme::small(spec.category));
-                            last = spec.category;
-                        }
-                        ui.horizontal(|ui| {
-                            let starred = self.favorites.contains(&kind);
-                            if ui
-                                .small_button(if starred { "★" } else { "☆" })
-                                .on_hover_text(if starred {
-                                    "お気に入りから外す"
-                                } else {
-                                    "お気に入りに追加"
-                                })
-                                .clicked()
-                            {
-                                favorite = Some(kind);
-                            }
-                            let (r, _) =
-                                ui.allocate_exact_size(egui::vec2(6., 17.), Sense::hover());
-                            ui.painter()
-                                .rect_filled(r, 2, theme::category_color(spec.category));
-                            if ui
-                                .add(
-                                    egui::Button::new(ui_polish::one_line(spec.label, 10))
-                                        .frame(false),
-                                )
-                                .on_hover_text(format!(
-                                    "{}\n{}\n{}\n{}",
-                                    spec.label,
-                                    spec.description,
-                                    ui_polish::signature(kind),
-                                    node_shelf::palette_metadata::category_hint(kind)
-                                ))
-                                .clicked()
-                            {
-                                add = Some(kind);
-                            }
-                        });
-                    }
+                let grouped = self.search.trim().is_empty()
+                    && self.library_filter != 2
+                    && self.library_filter != 3;
+                list.show_viewport(ui, |ui, viewport| {
+                    let changes = library_rows::show(ui, viewport, &ordered, grouped, |kind| {
+                        self.favorites.contains(&kind)
+                    });
+                    favorite = changes.favorite;
+                    add = changes.add;
                     if let Some(action) = crate::script_ui::library_parts(ui, &self.project.graph) {
                         self.part_action(action);
                     }
@@ -10504,3 +10478,4 @@ mod wire_palette_ui_tests;
 
 #[path = "app/chrome.rs"]
 mod chrome;
+mod library_rows;
