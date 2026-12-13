@@ -169,3 +169,73 @@ fn invalid_inputs_knot_barriers_point_budget_and_cancellation_are_reported() {
     );
     assert!(calls.get() > 35);
 }
+#[test]
+fn unrolled_cone_sector_matches_the_geodesic_endpoint() {
+    let mut worst: f64 = 0.;
+    for (r0, r1, height) in [(10_f64, 20_f64, 80_f64), (4., 40., 50.), (15., 15.01, 35.)] {
+        let s = Surface::frustum(r0, r1, height).unwrap();
+        let k = (r1 - r0) / (r1 - r0).hypot(height);
+        let start = (r0 + r1) * 0.5;
+        for i in 0..24 {
+            let angle = 15. * i as f64;
+            let (sn, cs) = angle.to_radians().sin_cos();
+            let line = s
+                .geodesic([0.98, 0.5], angle, 12., 1e-4, &|| false)
+                .unwrap();
+            let (x, y) = (start / k + 12. * sn, 12. * cs);
+            let theta = 0.98 * TAU + y.atan2(x) / k;
+            let r = k * x.hypot(y);
+            let z = height * (r - r0) / (r1 - r0);
+            let end = *line.points.last().unwrap();
+            for (a, b) in end.into_iter().zip([r * theta.cos(), r * theta.sin(), z]) {
+                worst = worst.max((a - b).abs());
+                close(a, b, 1e-6);
+            }
+        }
+    }
+    println!("cone maximum coordinate error: {worst:e}");
+}
+#[test]
+fn parabolic_nurbs_unrolls_by_the_analytic_arc_primitive() {
+    // S(u,v) = (20u,40v,20u²), developable by X=20 integral sqrt(1+4u²) du.
+    let arc = |u: f64| 10. * u * (1. + 4. * u * u).sqrt() + 5. * (2. * u).asinh();
+    let p = (0..3)
+        .flat_map(|i| {
+            (0..2).map(move |j| {
+                [
+                    10. * i as f64,
+                    40. * j as f64,
+                    if i == 2 { 20. } else { 0. },
+                ]
+            })
+        })
+        .collect();
+    let s = Surface::nurbs(
+        NurbsSurface::new(
+            3,
+            2,
+            2,
+            1,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 1., 1.],
+            p,
+            vec![1.; 6],
+        )
+        .unwrap(),
+    );
+    let mut worst: f64 = 0.;
+    for i in 0..24 {
+        let angle = 15. * i as f64;
+        let (sn, cs) = angle.to_radians().sin_cos();
+        let line = s.geodesic([0.5, 0.5], angle, 8., 1e-4, &|| false).unwrap();
+        let [x, y, z] = *line.points.last().unwrap();
+        let delta = arc(x / 20.) - arc(0.5);
+        worst = worst
+            .max((delta - 8. * cs).abs())
+            .max((y - 20. - 8. * sn).abs());
+        close(z, x * x / 20., 1e-12);
+        close(delta, 8. * cs, 1e-6);
+        close(y, 20. + 8. * sn, 1e-6);
+    }
+    println!("parabola maximum developed error: {worst:e}");
+}
