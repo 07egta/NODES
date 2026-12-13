@@ -954,6 +954,9 @@ fn continuity_arc_jet(
             *d = d.map(|x| x / speed);
         }
     }
+    if order == 1 {
+        return Ok(jet);
+    }
     let tangent = jet[1];
     let a = jet[2];
     let ds = dot(tangent, a);
@@ -1079,73 +1082,8 @@ pub fn blend_curve(a: &Curve, b: &Curve, g2: bool, bulge: f64, stop: Stop) -> R<
     kb::curve_value(CurveGeometry::nurbs(NurbsCurve::bezier(points)?), stop)
 }
 
-/// Change the end of `a` so that it meets the start of `b` with G0, G1 or G2 continuity, by
-/// moving the last one, two or three control points of `a` (a non-rational NURBS with a clamped end).
-pub fn match_curve(a: &Curve, b: &Curve, level: usize, stop: Stop) -> R<Curve> {
-    let ga = geometry(a)?;
-    let n = ga
-        .as_nurbs()
-        .ok_or("合わせる曲線は NURBS にしてください（「曲線を再構築」を通すと確実です）。")?;
-    if ga.domain() != n.domain() {
-        return Err("向きを反転した・切り出した曲線は、先に「曲線を再構築」してください。".into());
-    }
-    let p = n.degree();
-    let mut pts = n.control_points();
-    let weights = n.weights();
-    let knots = n.knots().to_vec();
-    if weights.iter().any(|w| (w - 1.).abs() > 1e-12) {
-        return Err(
-            "重み付き（有理）曲線は合わせられません。「曲線を再構築」を通してください。".into(),
-        );
-    }
-    let count = pts.len();
-    if level > 2 || count < level + 2 || p < level.max(1) {
-        return Err("制御点が足りません。G2 には制御点 4 個以上・次数 2 以上が必要です。".into());
-    }
-    let last = count - 1;
-    let end = n.domain()[1];
-    // With an unclamped end, the last control is not the actual endpoint;
-    // applying these formulas would silently miss the requested continuity.
-    if knots.iter().rev().take(p + 1).any(|&k| k != end) {
-        return Err("曲線 A の終端をクランプしてください。".into());
-    }
-    let target = geometry(b)?;
-    let set = |pts: &mut Vec<P3>, i: usize, v: P3| {
-        if let Some(slot) = pts.get_mut(i) {
-            *slot = v;
-        }
-    };
-    if level == 0 {
-        // A position match does not require the target's tangent or curvature.
-        set(&mut pts, last, target.point(0.)?);
-    } else {
-        let (pb, tb, kb_) = frame(&target, 0.)?;
-        let k = |i: usize| knots.get(i).copied().unwrap_or(0.);
-        // Native end derivative of `a` now; its length is kept.
-        let [_, d1, _] = n.derivatives(end)?;
-        let speed = norm(d1).max(tol::ABS);
-        set(&mut pts, last, pb);
-        let q1 = scale(tb, speed);
-        let span = k(last + p) - k(last);
-        if span <= 0. {
-            return Err("曲線の端のノットが重なっています。".into());
-        }
-        let p_prev = sub(pb, scale(q1, span / p as f64));
-        set(&mut pts, last - 1, p_prev);
-        if level >= 2 {
-            let c2 = scale(kb_, speed * speed);
-            let span2 = k(last + p - 1) - k(last);
-            let span3 = k(last + p - 1) - k(last - 1);
-            if span2 <= 0. || span3 <= 0. || p < 2 {
-                return Err("曲線の端のノットが重なっています。".into());
-            }
-            let q0 = sub(q1, scale(c2, span2 / (p - 1) as f64));
-            set(&mut pts, last - 2, sub(p_prev, scale(q0, span3 / p as f64)));
-        }
-    }
-    let curve = NurbsCurve::new(p, pts, weights, knots)?;
-    kb::curve_value(CurveGeometry::nurbs(curve), stop)
-}
+mod form;
+pub use form::{form_blend, form_deviation, match_curve};
 
 /// A curvature comb: at `count` points, a line from the curve along the curvature vector,
 /// `scale_mm` long per 1/mm of curvature (Rhino's CurvatureGraph).
@@ -1755,13 +1693,7 @@ pub fn match_sheet(
     let order = grade(order)?;
     let on_target = edge_point(target, edge, stop)?;
     let body = kernel("曲面のマッチ", stop, || {
-        sk::match_surface(
-            sheet.body(),
-            &[at],
-            target.body(),
-            &[on_target],
-            order,
-        )
+        sk::match_surface(sheet.body(), &[at], target.body(), &[on_target], order)
     })?;
     brep(body, stop)
 }

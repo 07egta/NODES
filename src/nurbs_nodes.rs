@@ -105,6 +105,10 @@ pub const KINDS: &[K] = &[
     K::ExactTrimRegions,
     K::ExactTrimByCurve,
     K::ExactHealReport,
+    K::CurveFormBlend,
+    K::CurveFormDeviation,
+    K::SurfaceFormMove,
+    K::SurfaceFormMatch,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -563,6 +567,66 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Brep,
             [C]
         ),
+        K::CurveFormBlend => spec!(
+            "フォームブレンド曲線",
+            "A終点とB始点のG0〜G3を別々に指定します。各端のふくらみと、中央点の追加移動量を調整できます。",
+            "form blend curve blendcrv フォーム ブレンド 曲率変化 連続 g0 g1 g2 g3",
+            Curve,
+            [
+                g("a", "曲線 A", D::Curve),
+                g("b", "曲線 B", D::Curve),
+                i("grade_a", "A の連続性 (0〜3)", 3., 0., 3.),
+                i("grade_b", "B の連続性 (0〜3)", 3., 0., 3.),
+                n("bulge_a", "A のふくらみ", 1., 0.01, 10., 0.05),
+                n("bulge_b", "B のふくらみ", 1., 0.01, 10., 0.05),
+                n("dx", "中央 X 移動 (mm)", 0., -1e6, 1e6, 0.5),
+                n("dy", "中央 Y 移動 (mm)", 0., -1e6, 1e6, 0.5),
+                n("dz", "中央 Z 移動 (mm)", 0., -1e6, 1e6, 0.5)
+            ]
+        ),
+        K::CurveFormDeviation => spec!(
+            "曲線の接続偏差",
+            "A終点とB始点で、0=位置差(mm)、1=接線角(°)、2=曲率ベクトル差(1/mm)、3=曲率ベクトルの弧長微分差(1/mm²)を返します。下位の条件も確認してください。",
+            "curve continuity residual curvature variation 接続 偏差 曲率変化 g0 g1 g2 g3",
+            Number,
+            [
+                g("a", "曲線 A", D::Curve),
+                g("b", "曲線 B", D::Curve),
+                i("order", "測定次数 (0〜3)", 3., 0., 3.)
+            ]
+        ),
+        K::SurfaceFormMove => spec!(
+            "外周拘束フォーム",
+            "平面・開いたNURBSの指定点を移動し、制御格子の曲げを最小化。外周で0=位置、1=接線、2=曲率、3=曲率変化まで保持。硬くすると変形が局所化します。",
+            "surface form fair thin plate sculpt smooth 移動 曲げ フォーム 外周固定 g0 g1 g2 g3",
+            Surface,
+            [
+                g("surface", "曲面", D::Surface),
+                n("u", "U", 0.5, 0., 1., 0.01),
+                n("v", "V", 0.5, 0., 1., 0.01),
+                n("dx", "X 移動 (mm)", 0., -1e6, 1e6, 0.5),
+                n("dy", "Y 移動 (mm)", 0., -1e6, 1e6, 0.5),
+                n("dz", "Z 移動 (mm)", 5., -1e6, 1e6, 0.5),
+                i("grade", "外周の連続性 (0〜3)", 3., 0., 3.),
+                n("stiffness", "硬さ", 0.02, 0., 100., 0.01)
+            ]
+        ),
+        K::SurfaceFormMatch => spec!(
+            "NURBS 境界マッチ",
+            "Aの境界列をBに合わせ、反対側の条件も保持します。辺は0=U始、1=U終、2=V始、3=V終。辺方向の次数・ノットが一致する開いた面が対象。平面と4次以下の単一ベジェ面は制御格子を自動で細分します。",
+            "form match surface tensor matchsrf フォーム 曲面 マッチ 境界 g0 g1 g2 g3",
+            Surface,
+            [
+                g("a", "動かす曲面 A", D::Surface),
+                g("b", "基準曲面 B", D::Surface),
+                i("side_a", "A の辺 (0〜3)", 1., 0., 3.),
+                i("side_b", "B の辺 (0〜3)", 0., 0., 3.),
+                i("grade", "接続次数 (0〜3)", 3., 0., 3.),
+                i("keep", "反対側を保持 (0〜3)", 0., 0., 3.),
+                i("reverse", "B の辺を反転 (1=はい)", 0., 0., 1.),
+                n("scale", "横断方向の倍率", 1., 0.01, 100., 0.05)
+            ]
+        ),
         K::ExactBlendCurve => spec!(
             "ブレンド曲線",
             "曲線 A の終点から曲線 B の始点へ、なめらかにつなぐ曲線を作ります（G1 または G2）。",
@@ -577,13 +641,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactMatchCurve => spec!(
             "曲線のマッチ",
-            "曲線 A の終わりを動かして、曲線 B の始点に位置 (G0)・接線 (G1)・曲率 (G2) を合わせます。",
-            "match curve matchcrv マッチ 合わせる 連続",
+            "曲線 A の終わりを動かして、曲線 B の始点に位置 (G0)・接線 (G1)・曲率 (G2)・曲率変化 (G3) を合わせます。重み付きNURBSにも対応。",
+            "match curve matchcrv マッチ 合わせる 連続 g0 g1 g2 g3",
             Curve,
             [
                 g("a", "曲線 A", D::Curve),
                 g("b", "曲線 B", D::Curve),
-                i("level", "連続性 (0〜2)", 2., 0., 2.)
+                i("level", "連続性 (0〜3)", 2., 0., 3.)
             ]
         ),
         K::ExactContinuity => spec!(
@@ -1048,6 +1112,33 @@ fn out_cage(c: Cage) -> Result<Vec<Value>, String> {
     Ok(vec![Value::Cage(Arc::new(c))])
 }
 
+fn form_index(a: &[&Value], i: usize) -> Result<usize, String> {
+    match num(a, i)? {
+        0. => Ok(0),
+        1. => Ok(1),
+        2. => Ok(2),
+        3. => Ok(3),
+        _ => Err("次数と辺は0〜3の整数で指定してください。".into()),
+    }
+}
+fn form_surface<'a>(
+    a: &[&'a Value],
+    i: usize,
+) -> Result<&'a crate::surface_kernel::Surface, String> {
+    match a.get(i) {
+        Some(Value::Surface(s)) => Ok(s.geometry()),
+        _ => Err("曲面を接続してください。".into()),
+    }
+}
+fn form_value(
+    s: crate::surface_kernel::Surface,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    Ok(vec![Value::Surface(Arc::new(
+        crate::surface_kernel::SurfaceValue::new(s, stop)?,
+    ))])
+}
+
 /// Item-wise evaluation.
 pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
@@ -1231,6 +1322,47 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         )?),
         K::ExactPipe => out(ko::pipe(curve(a, 0)?, num(a, 1)?, stop)?),
         K::ExactPatch => out(ko::planar_patch(curve(a, 0)?, stop)?),
+        K::CurveFormBlend => Ok(vec![Value::Curve(Arc::new(ko::form_blend(
+            curve(a, 0)?,
+            curve(a, 1)?,
+            [form_index(a, 2)?, form_index(a, 3)?],
+            [num(a, 4)?, num(a, 5)?],
+            [num(a, 6)?, num(a, 7)?, num(a, 8)?],
+            stop,
+        )?))]),
+        K::CurveFormDeviation => Ok(vec![Value::Number(ko::form_deviation(
+            curve(a, 0)?,
+            curve(a, 1)?,
+            form_index(a, 2)?,
+        )?)]),
+        K::SurfaceFormMove => form_value(
+            form_surface(a, 0)?.form_move(
+                [num(a, 1)?, num(a, 2)?],
+                [num(a, 3)?, num(a, 4)?, num(a, 5)?],
+                form_index(a, 6)?,
+                num(a, 7)?,
+                stop,
+            )?,
+            stop,
+        ),
+        K::SurfaceFormMatch => {
+            let reverse = match num(a, 6)? {
+                0. => false,
+                1. => true,
+                _ => return Err("辺の反転は0か1で指定してください。".into()),
+            };
+            form_value(
+                form_surface(a, 0)?.form_match(
+                    form_surface(a, 1)?,
+                    [form_index(a, 2)?, form_index(a, 3)?],
+                    [form_index(a, 4)?, form_index(a, 5)?],
+                    reverse,
+                    num(a, 7)?,
+                    stop,
+                )?,
+                stop,
+            )
+        }
         K::ExactBlendCurve => Ok(vec![Value::Curve(Arc::new(ko::blend_curve(
             curve(a, 0)?,
             curve(a, 1)?,
@@ -1241,7 +1373,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::ExactMatchCurve => Ok(vec![Value::Curve(Arc::new(ko::match_curve(
             curve(a, 0)?,
             curve(a, 1)?,
-            num(a, 2)? as usize,
+            form_index(a, 2)?,
             stop,
         )?))]),
         K::ExactContinuity => Ok(ko::continuity(curve(a, 0)?, curve(a, 1)?)?
