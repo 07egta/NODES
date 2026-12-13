@@ -1,7 +1,7 @@
 //! Deterministic randomized checks for the closed-mesh Boolean node.
 //!
 //! Boxes, UV spheres and cylinders are placed at random rigid transforms and
-//! scales (1e-4 to 1e5), and in the hard configurations a mesh Boolean meets in
+//! scales (1e-2 to 1e5), and in the hard configurations a mesh Boolean meets in
 //! practice: identical solids, coplanar faces, faces / edges / single points in
 //! contact and nested solids. Every result must be a closed, edge-manifold,
 //! consistently oriented mesh the node output accepts, and the volumes must
@@ -224,6 +224,9 @@ fn case(seed: u64) -> (Config, Mesh, Mesh, Known) {
         Config::PointContact,
         Config::Nested,
     ][r.below(8)];
+    // Smaller parts are a few micrometres across: there the output check's
+    // absolute zero-area bound (1e-12) and the 10 nm sliver collapse are no
+    // longer negligible against the part, so exact volumes are not expected.
     let scale = [1e-2, 0.1, 1., 1., 1., 37.5, 1e3, 1e5][r.below(8)];
     let exact = r.chance(0.5);
     let common = rotation(&mut r, exact);
