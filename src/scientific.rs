@@ -4,6 +4,8 @@ use crate::engine::cancelled;
 use crate::model::{DataType, NodeKind as K, NodeSpec, Value, g, i};
 use solidcraft_sketch::linalg::{Mat, least_squares};
 
+mod extensions;
+
 const ROWS: usize = 256;
 const COLS: usize = 32;
 const SPARSE_LIMIT: usize = 4096;
@@ -34,7 +36,7 @@ pub fn is_kind(kind: K) -> bool {
             | K::ScientificBoxLeastSquares
             | K::ScientificBoxConvergence
             | K::ScientificSampleIntegral
-    )
+    ) || extensions::is_kind(kind)
 }
 
 pub fn input_is_list(kind: K, index: usize) -> bool {
@@ -45,7 +47,7 @@ pub fn input_is_list(kind: K, index: usize) -> bool {
         | K::ScientificSampleIntegral => index < 2,
         K::ScientificBoxLeastSquares | K::ScientificBoxConvergence => index < 5,
         K::ScientificParetoIndices => index == 0,
-        _ => false,
+        _ => extensions::input_is_list(kind, index),
     }
 }
 
@@ -122,7 +124,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "numerical integration trapezoid sampled 積分",
             [g("x", "X", DataType::Number), g("y", "Y", DataType::Number),]
         ),
-        _ => None,
+        _ => extensions::spec(kind),
     }
 }
 
@@ -390,7 +392,7 @@ pub fn run(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<V
             &list(lists, 1, SPARSE_LIMIT)?,
             stop,
         )?],
-        _ => return Err("未知の科学計算ノードです。".into()),
+        _ => return extensions::run(kind, lists, stop),
     };
     output(result)
 }
@@ -449,12 +451,15 @@ mod tests {
     #[test]
     fn registry_has_scientific_access_contract() {
         for &kind in K::all().iter().filter(|&&k| is_kind(k)) {
-            assert_eq!(kind.spec().category, "数値");
             assert!(crate::node_access::uses_list_access(kind));
-            assert_eq!(
-                crate::node_access::for_input(kind, 0),
-                Some(crate::node_access::InputAccess::List)
-            );
+            for index in 0..kind.spec().inputs.len() {
+                let expected = if input_is_list(kind, index) {
+                    crate::node_access::InputAccess::List
+                } else {
+                    crate::node_access::InputAccess::FirstItem
+                };
+                assert_eq!(crate::node_access::for_input(kind, index), Some(expected));
+            }
         }
     }
 }
