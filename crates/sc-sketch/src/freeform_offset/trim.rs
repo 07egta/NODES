@@ -500,14 +500,11 @@ fn crossings(raw: &Raw, us: &[f64], pts: &[Vec2]) -> Result<Vec<Crossing>> {
 }
 
 /// Is any point of the source nearer to `q` than `|d|`? The sampled source gives the
-/// candidates; Newton on each nearby local minimum gives the exact distance.
-fn nearer_than_offset(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2) -> Result<bool> {
-    let spacing = src.windows(2).map(|w| w[0].dist(w[1])).fold(0.0_f64, f64::max);
-    nearer_among(raw, us, src, q, 0..src.len(), spacing)
-}
-
-/// [`nearer_than_offset`] over the source samples `near`, which must include every sample
-/// within `|d| + spacing` of `q` (`spacing` being the widest step between samples).
+/// candidates; Newton on each nearby local minimum gives the exact distance. `near` are the
+/// source samples to look at, in increasing order, and must include every sample within
+/// `|d| + spacing` of `q` (`spacing` being the widest step between samples): no other
+/// sample can be nearer than `|d|` or be a candidate, so the answer is the same as over all
+/// the samples.
 fn nearer_among(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2, near: impl Iterator<Item = usize>, spacing: f64) -> Result<bool> {
     // A kept point's nearest source point is its own foot, exactly `|d|` away (to rounding);
     // a point inside a small inner corner is nearer by about `|d|·θ²/8`, which for any
@@ -528,7 +525,7 @@ fn nearer_among(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2, near: impl Iterato
             candidates.push((here, i));
         }
     }
-    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     candidates.truncate(64);
     for (_, i) in candidates {
         let Some(&u0) = us.get(i) else { continue };
@@ -568,31 +565,63 @@ fn nearer_among(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2, near: impl Iterato
     Ok(false)
 }
 
-/// Source samples bucketed on a square grid at least `|d|` + the sample spacing wide, so the
-/// samples that can be nearer to a point than `|d|` are found without scanning them all.
+/// Bounding boxes of runs of consecutive source samples, merged pairwise into a tree, so the
+/// samples that can be nearer to a point than `|d|` (those within `|d|` + the sample
+/// spacing) are found by skipping every run whose box is farther than that, without
+/// scanning them all. A curve's samples are spread along it, so a query visits the runs
+/// near the point and a few boxes on the way down.
 struct NearIndex {
-    cell: f64,
     spacing: f64,
-    buckets: std::collections::HashMap<(i64, i64), Vec<usize>>,
+    /// Every sample within this of the query point is visited.
+    reach: f64,
+    /// `levels[0][k]` bounds samples `k·RUN ..= (k + 1)·RUN - 1`; `levels[l + 1][k]` bounds
+    /// `levels[l][2k]` and `levels[l][2k + 1]`.
+    levels: Vec<Vec<(Vec2, Vec2)>>,
+    len: usize,
 }
 
 impl NearIndex {
+    const RUN: usize = 8;
+
     fn new(raw: &Raw, src: &[Vec2]) -> Self {
         let spacing = src.windows(2).map(|w| w[0].dist(w[1])).fold(0.0_f64, f64::max);
-        let cell = (raw.d.abs() + spacing) * (1.0 + 1e-9) + 1e-9;
-        let mut buckets: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
-        for (i, p) in src.iter().enumerate() {
-            buckets.entry(Self::key(cell, *p)).or_default().push(i);
+        // A little wider than needed, so rounding in the box test never drops a sample.
+        let reach = (raw.d.abs() + spacing) * (1.0 + 1e-9) + 1e-9;
+        let mut levels = vec![src.chunks(Self::RUN).map(bounds).collect::<Vec<_>>()];
+        while let Some(top) = levels.last().filter(|top| top.len() > 1) {
+            let up = top.chunks(2).map(|pair| pair.iter().fold(pair[0], |(lo, hi), (a, b)| (Vec2::new(lo.x.min(a.x), lo.y.min(a.y)), Vec2::new(hi.x.max(b.x), hi.y.max(b.y))))).collect();
+            levels.push(up);
         }
-        Self { cell, spacing, buckets }
+        Self { spacing, reach, levels, len: src.len() }
     }
-    fn key(cell: f64, p: Vec2) -> (i64, i64) {
-        ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64)
+
+    /// The samples whose run's box is within `reach` of `q`, in increasing order.
+    fn near(&self, q: Vec2) -> Vec<usize> {
+        let mut out = Vec::new();
+        let Some(top) = self.levels.len().checked_sub(1) else { return out };
+        let mut stack: Vec<(usize, usize)> = (0..self.levels[top].len()).rev().map(|k| (top, k)).collect();
+        while let Some((level, k)) = stack.pop() {
+            let Some((lo, hi)) = self.levels.get(level).and_then(|l| l.get(k)) else { continue };
+            let dx = (lo.x - q.x).max(q.x - hi.x).max(0.0);
+            let dy = (lo.y - q.y).max(q.y - hi.y).max(0.0);
+            if dx.hypot(dy) > self.reach {
+                continue;
+            }
+            if level == 0 {
+                out.extend(k * Self::RUN..((k + 1) * Self::RUN).min(self.len));
+            } else {
+                stack.push((level - 1, 2 * k + 1));
+                stack.push((level - 1, 2 * k));
+            }
+        }
+        out
     }
+
     fn nearer(&self, raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2) -> Result<bool> {
-        let (x, y) = Self::key(self.cell, q);
-        let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy))).filter_map(|k| self.buckets.get(&k)).flatten().copied();
-        nearer_among(raw, us, src, q, near, self.spacing)
+        if !(q.x.is_finite() && q.y.is_finite()) {
+            return nearer_among(raw, us, src, q, 0..src.len(), self.spacing);
+        }
+        nearer_among(raw, us, src, q, self.near(q).into_iter(), self.spacing)
     }
 }
 
@@ -605,11 +634,10 @@ impl NearIndex {
 /// where the offset point is at the distance from its own foot and from the nearer part.
 /// The kept stretch then ends there freely (there is no other branch to meet). Changes at
 /// a crossing of the offset with itself are that crossing's.
-fn near_cuts(raw: &Raw, us: &[f64], src: &[Vec2], crossings: &[Crossing]) -> Result<Vec<f64>> {
+fn near_cuts(raw: &Raw, us: &[f64], src: &[Vec2], index: &NearIndex, crossings: &[Crossing]) -> Result<Vec<f64>> {
     if raw.closed {
         return Ok(Vec::new());
     }
-    let index = NearIndex::new(raw, src);
     let nearer = |u: f64| -> Result<bool> { index.nearer(raw, us, src, raw.point(u)?) };
     let flags = us.iter().map(|u| nearer(*u)).collect::<Result<Vec<_>>>()?;
     let mut cuts = Vec::new();
@@ -686,7 +714,7 @@ fn test_parameter(raw: &Raw, a: f64, b: f64) -> f64 {
 }
 
 /// The kept arcs of the plain offset, between consecutive crossings.
-fn kept_arcs(raw: &Raw, crossings: &[Crossing], near: &[f64], us: &[f64], src: &[Vec2]) -> Result<Vec<Arc>> {
+fn kept_arcs(raw: &Raw, crossings: &[Crossing], near: &[f64], us: &[f64], src: &[Vec2], index: &NearIndex) -> Result<Vec<Arc>> {
     let n = raw.span();
     let norm = |u: f64| if raw.closed { u.rem_euclid(n) } else { u };
     let mut cuts: Vec<(f64, End)> =
@@ -716,7 +744,7 @@ fn kept_arcs(raw: &Raw, crossings: &[Crossing], near: &[f64], us: &[f64], src: &
         if b - a < 1e-9 {
             return Err(bad("the offset crosses itself at an ambiguous point; change the distance slightly"));
         }
-        if !nearer_than_offset(raw, us, src, raw.point(test_parameter(raw, a, b))?)? {
+        if !index.nearer(raw, us, src, raw.point(test_parameter(raw, a, b))?)? {
             arcs.push(Arc { a, b, start, end });
         } else {
             dropped.push((a, b));
@@ -741,7 +769,7 @@ fn kept_arcs(raw: &Raw, crossings: &[Crossing], near: &[f64], us: &[f64], src: &
             if !kept && (q.dist(pa) <= OFFSET_TOLERANCE || q.dist(pb) <= OFFSET_TOLERANCE) {
                 continue;
             }
-            if nearer_than_offset(raw, us, src, q)? == kept {
+            if index.nearer(raw, us, src, q)? == kept {
                 let at = raw.source(*u)?;
                 return Err(bad(&format!(
                     "the offset comes nearer the source than the distance near ({:.3}, {:.3}) without crossing itself there, so it cannot be trimmed",
@@ -1119,13 +1147,17 @@ fn samples(raw: &Raw) -> Vec<f64> {
     let mut out = Vec::new();
     let direction = |u: f64| raw.velocity(u).ok().and_then(Vec2::normalized);
     let mut budget = MAX_SAMPLES;
+    // Each direction is evaluated once: an interval's end is the next one's start.
+    let mut start = direction(0.0);
+    let mut stack = Vec::new();
     for j in 0..raw.pieces.len() * per {
         let (a, b) = (j as f64 / per as f64, (j + 1) as f64 / per as f64);
         out.push(a);
+        let end = direction(b);
         // Depth-first refinement of [a, b], emitting interior samples in order.
-        let mut stack = vec![(a, b, 0u8)];
-        while let Some((lo, hi, depth)) = stack.pop() {
-            let turn = match (direction(lo), direction(hi)) {
+        stack.push((a, b, start, end, 0u8));
+        while let Some((lo, hi, dlo, dhi, depth)) = stack.pop() {
+            let turn = match (dlo, dhi) {
                 (Some(p), Some(q)) => p.cross(q).atan2(p.dot(q)).abs(),
                 _ => f64::INFINITY,
             };
@@ -1137,9 +1169,11 @@ fn samples(raw: &Raw) -> Vec<f64> {
             }
             budget -= 1;
             let mid = (lo + hi) / 2.0;
-            stack.push((mid, hi, depth + 1));
-            stack.push((lo, mid, depth + 1));
+            let dmid = direction(mid);
+            stack.push((mid, hi, dmid, dhi, depth + 1));
+            stack.push((lo, mid, dlo, dmid, depth + 1));
         }
+        start = end;
     }
     out.push(raw.span());
     out.dedup();
@@ -1197,11 +1231,12 @@ impl Sketch {
         let pts = us.iter().map(|u| raw.point(*u)).collect::<Result<Vec<_>>>()?;
         let src = us.iter().map(|u| raw.source(*u)).collect::<Result<Vec<_>>>()?;
         let crossings = crossings(raw, us, &pts)?;
-        let near = near_cuts(raw, us, &src, &crossings)?;
+        let index = NearIndex::new(raw, &src);
+        let near = near_cuts(raw, us, &src, &index, &crossings)?;
         if crossings.is_empty() && near.is_empty() && require_crossing {
             return Err(Trim::NothingToTrim);
         }
-        let arcs = kept_arcs(raw, &crossings, &near, us, &src)?;
+        let arcs = kept_arcs(raw, &crossings, &near, us, &src, &index)?;
         let mut work = MAX_OFFSET_WORK;
         let fitted = arcs.iter().map(|arc| fit_arc(raw, arc, &crossings, &mut work)).collect::<Result<Vec<_>>>()?;
         verify_trimmed(&fitted)?;
@@ -1459,5 +1494,85 @@ mod tests {
             }
         }
         let _ = chain.clone().offset_freeform_chain(&[], 1.0);
+    }
+}
+
+#[cfg(test)]
+mod bench_tmp {
+    use super::*;
+    use std::hash::{Hash, Hasher};
+    use std::time::Instant;
+    fn rng_next(s: &mut u64) -> f64 {
+        *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+    #[test]
+    fn bench_tmp_open_check() {
+        let mut s = 0x5EEDu64;
+        let (mut check, mut worst, mut add, mut off) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let mut n = 0;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut h2 = std::collections::hash_map::DefaultHasher::new();
+        let (mut ts, mut te, mut ti, mut tq) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for _case in 0..24 {
+            let k = 3 + (rng_next(&mut s) * 6.0) as usize;
+            let mut sk = Sketch::new();
+            let mut p = Vec2::new(0.0, 0.0);
+            let mut heading: f64 = 0.0;
+            let mut pts = Vec::new();
+            for _ in 0..k {
+                pts.push(sk.add_point(p, None).unwrap());
+                heading += -1.6 + 3.2 * rng_next(&mut s);
+                p += Vec2::new(heading.cos(), heading.sin()) * (4.0 + 10.0 * rng_next(&mut s));
+            }
+            let c = sk.add_curve(CurveKind::Spline { pts, control: false, degree: 3, periodic: false }, None).unwrap();
+            for d in [0.5, -0.5, 2.0, -2.0, 4.5, -4.5, 9.0, -9.0] {
+                let mut best = f64::INFINITY;
+                let mut v = String::new();
+                for _ in 0..3 {
+                    let t = Instant::now();
+                    let r = plain_open_offset_keeps_distance(&sk, c, true, d);
+                    best = best.min(t.elapsed().as_secs_f64());
+                    v = format!("{r:?}");
+                }
+                v.hash(&mut h);
+                if let Ok(raw) = Raw::chain(&sk, &[(c, true)], d) {
+                    let t = Instant::now();
+                    let us = samples(&raw);
+                    ts += t.elapsed().as_secs_f64();
+                    let t = Instant::now();
+                    let src = us.iter().map(|u| raw.source(*u).unwrap()).collect::<Vec<_>>();
+                    let pts = us.iter().map(|u| raw.point(*u).unwrap()).collect::<Vec<_>>();
+                    te += t.elapsed().as_secs_f64();
+                    let t = Instant::now();
+                    let index = NearIndex::new(&raw, &src);
+                    ti += t.elapsed().as_secs_f64();
+                    let t = Instant::now();
+                    let mut cnt = 0usize;
+                    for q in &pts { if index.nearer(&raw, &us, &src, *q).unwrap() { cnt += 1; } }
+                    tq += t.elapsed().as_secs_f64();
+                    cnt.hash(&mut h2);
+                }
+                check += best;
+                worst = worst.max(best);
+                let mut out = sk.clone();
+                let t = Instant::now();
+                let r = out.add_freeform_offset(c, true, d);
+                add += t.elapsed().as_secs_f64();
+                format!("{r:?} {out:?}").hash(&mut h);
+                let mut out = sk.clone();
+                let t = Instant::now();
+                let r = out.offset_freeform(c, true, d);
+                off += t.elapsed().as_secs_f64();
+                format!("{r:?} {out:?}").hash(&mut h);
+                n += 1;
+            }
+        }
+        let n = n as f64;
+        eprintln!("BENCH n={n} check avg {:.3} ms worst {:.3} ms | add_freeform_offset avg {:.3} ms | offset_freeform avg {:.3} ms | hash {:016x}", check * 1e3 / n, worst * 1e3, add * 1e3 / n, off * 1e3 / n, h.finish());
+        eprintln!("PARTS samples {:.3} eval {:.3} index {:.3} query {:.3} ms/check | hash2 {:016x}", ts * 1e3 / n, te * 1e3 / n, ti * 1e3 / n, tq * 1e3 / n, h2.finish());
     }
 }
