@@ -1651,7 +1651,10 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         Point => Ok(vec![Value::Point([num(a, 0)?, num(a, 1)?, num(a, 2)?])]),
         Circle => {
             let r = num(a, 0)?;
-            let n = num(a, 1)? as usize;
+            let n = generation_count(num(a, 1)?, MAX_VERTICES)?;
+            if n < 1 {
+                return Err("円の分割数は 1 以上にしてください。".into());
+            }
             let geom = crate::curve_geometry::CurveGeometry::circle([0.; 3], [0., 0., 1.], r)?;
             // Keep the legacy angular sampling and vertex count for existing lofts/exports.
             let points = (0..n)
@@ -1668,7 +1671,10 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         Polygon => {
             let r = num(a, 0)?;
-            let n = num(a, 1)? as usize;
+            let n = generation_count(num(a, 1)?, MAX_VERTICES)?;
+            if n < 1 {
+                return Err("多角形の分割数は 1 以上にしてください。".into());
+            }
             as_curve(
                 (0..n)
                     .map(|i| {
@@ -1682,14 +1688,19 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         Star => {
             let r = num(a, 0)?;
             let inner = num(a, 1)?;
-            let n = num(a, 2)? as usize;
+            // A star emits two points per division; cap the doubled count.
+            let n = generation_count(num(a, 2)?, MAX_VERTICES / 2)?;
+            if n < 1 {
+                return Err("星形の分割数は 1 以上にしてください。".into());
+            }
             if inner >= r {
                 return Err("内半径は外半径より小さくしてください。".into());
             }
+            let points = n.saturating_mul(2);
             as_curve(
-                (0..n * 2)
+                (0..points)
                     .map(|i| {
-                        let t = TAU * i as f64 / (n * 2) as f64;
+                        let t = TAU * i as f64 / points as f64;
                         let radius = if i % 2 == 0 { r } else { inner };
                         [radius * t.cos(), radius * t.sin(), 0.]
                     })
@@ -1709,7 +1720,11 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let r = num(a, 0)?;
             let h = num(a, 1)?;
             let turns = num(a, 2)?;
-            let n = num(a, 3)? as usize;
+            // n + 1 sampled points; n is also the angle denominator.
+            let n = generation_count(num(a, 3)?, MAX_VERTICES.saturating_sub(1))?;
+            if n < 1 {
+                return Err("螺旋の分割数は 1 以上にしてください。".into());
+            }
             let geometry = crate::curve_geometry::CurveGeometry::helix(
                 [0.; 3],
                 [r, 0., 0.],
@@ -2526,11 +2541,22 @@ fn vase(
     if thickness >= height * 0.5 || thickness >= radius * 0.65 * (1. - amplitude) {
         return Err("肉厚が大きすぎます。高さの半分・最小半径より十分小さくしてください。".into());
     }
-    if lobes > 0 && segments < lobes * 4 {
+    // Unbounded loaded counts must not reach `layers + 1`, `layers * segments`
+    // or the `0..=layers` loop with a zero divisor.
+    if segments < 3 || layers < 1 {
+        return Err("花瓶の分割は周 3 以上・高さ方向 1 以上にしてください。".into());
+    }
+    if lobes > 0 && segments < lobes.saturating_mul(4) {
         return Err("周の分割を波の数の 4 倍以上にしてください。".into());
     }
-    let ring_size = (layers + 1) * segments;
-    checked_size(ring_size * 2 + 2, layers * segments * 4 + segments * 4)?;
+    let ring_size = layers.saturating_add(1).saturating_mul(segments);
+    checked_size(
+        ring_size.saturating_mul(2).saturating_add(2),
+        layers
+            .saturating_mul(segments)
+            .saturating_mul(4)
+            .saturating_add(segments.saturating_mul(4)),
+    )?;
     let profile = |z: f64, a: f64| {
         let t = z / height;
         radius
@@ -2604,6 +2630,11 @@ fn extrude(
             "押し出しには閉じた断面が必要です。円・星形・長方形などを接続してください。".into(),
         );
     }
+    // Loaded parameters are not clamped to the inspector range. Zero layers
+    // would divide by zero and a huge value would overflow `layers + 1`.
+    if layers < 1 {
+        return Err("押し出しの層数は 1 以上にしてください。".into());
+    }
     let mut points = curve.points.clone();
     let z = points[0][2];
     if points.iter().any(|p| (p[2] - z).abs() > 1e-6) {
@@ -2614,7 +2645,14 @@ fn extrude(
     }
     let caps = triangulate_polygon(&points, cancel)?;
     let n = points.len();
-    checked_size(n * (layers + 1), 2 * n * layers + 2 * caps.len())?;
+    let rows = layers.saturating_add(1);
+    checked_size(
+        n.saturating_mul(rows),
+        2usize
+            .saturating_mul(n)
+            .saturating_mul(layers)
+            .saturating_add(2usize.saturating_mul(caps.len())),
+    )?;
     let mut m = Mesh::default();
     for row in 0..=layers {
         cancelled(cancel)?;
@@ -2713,6 +2751,9 @@ fn revolve(
     if curve.points.len() < 2 {
         return Err("回転する断面に 2 点以上が必要です。".into());
     }
+    if steps < 1 {
+        return Err("回転の分割数は 1 以上にしてください。".into());
+    }
     if curve
         .points
         .iter()
@@ -2721,9 +2762,15 @@ fn revolve(
         return Err("断面を XZ 平面に置き、全ての X 座標を 0 より大きくしてください。移動と X 軸回転を使えます。".into());
     }
     let full = (angle - 360.).abs() < 1e-8;
-    let columns = if full { steps } else { steps + 1 };
+    let columns = if full { steps } else { steps.saturating_add(1) };
     let n = curve.points.len();
-    checked_size(n * columns, steps * n * 2 + n * 2)?;
+    checked_size(
+        n.saturating_mul(columns),
+        steps
+            .saturating_mul(n)
+            .saturating_mul(2)
+            .saturating_add(n.saturating_mul(2)),
+    )?;
     let mut m = Mesh::default();
     for column in 0..columns {
         cancelled(cancel)?;
@@ -3643,6 +3690,61 @@ mod tests {
             .is_err()
         );
         assert_eq!(calls.get(), 6);
+    }
+
+    #[test]
+    fn curve_primitives_reject_unbounded_point_counts() {
+        // Circle, Polygon and Helix previously sampled `0..n` points with no
+        // cap, so a loaded count above the mesh budget could run for a very
+        // long time. One point over the limit must be a fast error instead.
+        let over = Value::Number((MAX_VERTICES + 1) as f64);
+        for kind in [NodeKind::Circle, NodeKind::Polygon] {
+            let radius = Value::Number(10.);
+            assert!(run(kind, &[&radius, &over], &|| false).is_err(), "{kind:?}");
+        }
+        let (radius, height, turns) = (Value::Number(10.), Value::Number(10.), Value::Number(2.));
+        let over = Value::Number(MAX_VERTICES as f64);
+        assert!(
+            run(NodeKind::Helix, &[&radius, &height, &turns, &over], &|| {
+                false
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn star_rejects_overflowing_division_counts_before_doubling() {
+        let (radius, inner) = (Value::Number(10.), Value::Number(5.));
+        let count = Value::Number(f64::MAX);
+        assert!(run(NodeKind::Star, &[&radius, &inner, &count], &|| false).is_err());
+    }
+
+    #[test]
+    fn extrude_rejects_zero_or_overflowing_layer_counts() {
+        let profile = Curve {
+            points: vec![[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]],
+            closed: true,
+            geometry: None,
+        };
+        assert!(extrude(&profile, 10., 0, &|| false).is_err());
+        assert!(extrude(&profile, 10., usize::MAX, &|| false).is_err());
+    }
+
+    #[test]
+    fn revolve_rejects_zero_or_overflowing_step_counts() {
+        let axial = Curve {
+            points: vec![[10., 0., 0.], [10., 0., 10.]],
+            closed: false,
+            geometry: None,
+        };
+        assert!(revolve(&axial, 90., 0, &|| false).is_err());
+        assert!(revolve(&axial, 90., usize::MAX, &|| false).is_err());
+    }
+
+    #[test]
+    fn vase_rejects_zero_or_overflowing_layer_counts() {
+        assert!(vase(20., 80., 2., 0, 0., 64, 0, &|| false).is_err());
+        assert!(vase(20., 80., 2., 0, 0., 64, usize::MAX, &|| false).is_err());
     }
 
     #[test]
