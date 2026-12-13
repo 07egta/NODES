@@ -696,6 +696,8 @@ impl CommandPalette {
                 });
                 ui.separator();
                 egui::ScrollArea::vertical()
+                    // A keyboard reveal must settle before the next pointer press.
+                    .animated(false)
                     .id_salt("command_palette_rows")
                     .max_height(list_height)
                     .show(ui, |ui| {
@@ -708,7 +710,11 @@ impl CommandPalette {
                             if index == self.cursor && scroll_to_cursor {
                                 row.scroll_to_me(Some(egui::Align::Center));
                             }
-                            if row.clicked() && item.enabled && !query_changed && !composing {
+                            if item.enabled
+                                && !query_changed
+                                && !composing
+                                && command_row_activated(ui, &row)
+                            {
                                 chosen = Some(item.action);
                             }
                         }
@@ -722,20 +728,44 @@ impl CommandPalette {
                     });
             });
 
-        if let Some(action) = chosen {
-            self.close();
-            return Some(action);
-        }
+        // Cancellation wins even when Enter or a release is in the same frame.
         if !open || escape {
             self.close();
+            return None;
         }
-        None
+        if chosen.is_some() {
+            self.close();
+        }
+        chosen
     }
 }
 
 /// Shortcut gate shared with `app.rs`: text fields and other modals win.
 pub fn shortcut_allowed(app_focused: bool, wants_keyboard_input: bool, modal_open: bool) -> bool {
     app_focused && !wants_keyboard_input && !modal_open
+}
+
+// egui associates clicks with the previous layout. The same command can
+// move away during a wheel gesture or resize, even when its ID is stable.
+fn command_row_activated(ui: &egui::Ui, row: &egui::Response) -> bool {
+    if row.clicked_by(egui::PointerButton::Primary) {
+        return ui.input(|i| {
+            i.events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } => Some(row.interact_rect.contains(*pos)),
+                    _ => None,
+                })
+                .unwrap_or(false)
+        });
+    }
+    row.clicked() && ui.clip_rect().contains_rect(row.rect)
 }
 
 fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Response {
@@ -1235,6 +1265,99 @@ mod tests {
                 }
             }
             _ => {}
+        }
+    }
+
+    #[test]
+    fn delete_requires_a_release_on_the_same_visible_result_and_escape_wins() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
+
+        for dpi in [1.5, 2.] {
+            for (wheel, height, escape) in [
+                (false, 540., false),
+                (true, 540., false),
+                (false, 820., false),
+                (false, 540., true),
+            ] {
+                let ctx = egui::Context::default();
+                theme::configure(&ctx, theme::Mode::Melt);
+                theme::set_reduce_motion(&ctx, true);
+                let context = sample_context();
+                let mut palette = CommandPalette::default();
+                palette.request_open();
+                palette.cursor = palette
+                    .results(&context)
+                    .iter()
+                    .position(|item| item.action == CommandAction::Delete)
+                    .unwrap();
+                let mut frame = |events, height| {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            egui::vec2(800., height),
+                        )),
+                        events,
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(dpi);
+                    let mut chosen = None;
+                    let output = ctx.run(input, |ctx| chosen = palette.show(ctx, &context));
+                    (output, chosen)
+                };
+                for _ in 0..10 {
+                    frame(vec![], 540.);
+                }
+                let pos = frame(vec![], 540.)
+                    .0
+                    .shapes
+                    .iter()
+                    .find_map(|shape| {
+                        let egui::Shape::Text(text) = &shape.shape else {
+                            return None;
+                        };
+                        let center = text.visual_bounding_rect().center();
+                        (text.galley.text() == "選択ノードを削除"
+                            && shape.clip_rect.contains(center))
+                        .then_some(center)
+                    })
+                    .expect("delete result is visible before pressing");
+                let click = |pressed| Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                frame(vec![Event::PointerMoved(pos)], 540.);
+                let mut press = vec![click(true)];
+                if wheel {
+                    press.push(Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -290.),
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                assert!(frame(press, 540.).1.is_none());
+                let mut release = vec![click(false)];
+                if escape {
+                    release.push(Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                let ordinary = !wheel && height == 540. && !escape;
+                assert_eq!(
+                    frame(release, height).1,
+                    ordinary.then_some(CommandAction::Delete)
+                );
+                assert_eq!(palette.open, !ordinary && !escape);
+            }
         }
     }
 

@@ -3411,6 +3411,42 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             ]),
         ],
     ),
+    // Same closed profile, one or two guides. Keep the right side open
+    // so the rails can still be counted without a label.
+    (
+        NodeKind::ExactSweep1,
+        &[
+            Part::Ring([0.25, 0.62, 0.19]),
+            Part::Line(&[
+                [0.44, 0.62],
+                [0.56, 0.61],
+                [0.69, 0.55],
+                [0.81, 0.43],
+                [0.89, 0.28],
+                [0.95, 0.11],
+            ]),
+        ],
+    ),
+    (
+        NodeKind::ExactSweep2,
+        &[
+            Part::Ring([0.25, 0.62, 0.19]),
+            Part::Line(&[
+                [0.25, 0.43],
+                [0.45, 0.42],
+                [0.62, 0.37],
+                [0.77, 0.28],
+                [0.93, 0.09],
+            ]),
+            Part::Line(&[
+                [0.25, 0.81],
+                [0.47, 0.81],
+                [0.65, 0.79],
+                [0.81, 0.74],
+                [0.95, 0.64],
+            ]),
+        ],
+    ),
     (
         NodeKind::ExactNetworkSurface,
         &[
@@ -3842,6 +3878,39 @@ mod tests {
     }
 
     #[test]
+    fn small_sweep_icons_show_the_number_of_guide_rails() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(16.));
+        let x = 0.75 * rect.width();
+        for (kind, count) in [(NodeKind::ExactSweep1, 1), (NodeKind::ExactSweep2, 2)] {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                paint(
+                    &ctx.debug_painter(),
+                    rect,
+                    kind,
+                    kind.spec().category,
+                    Color32::WHITE,
+                );
+            });
+            let mut crossings = Vec::new();
+            for s in output.shapes {
+                if let egui::Shape::Path(line) = s.shape {
+                    for pair in line.points.windows(2) {
+                        let (a, b) = (pair[0], pair[1]);
+                        if (a.x <= x) != (b.x <= x) {
+                            crossings.push(a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x));
+                        }
+                    }
+                }
+            }
+            assert_eq!(crossings.len(), count, "{kind:?}");
+            if count == 2 {
+                assert!((crossings[0] - crossings[1]).abs() >= outline_width(rect.width()) + 2.);
+            }
+        }
+    }
+
+    #[test]
     fn small_curve_seam_and_boolean_icons_have_distinct_monochrome_shapes() {
         let kinds = [
             NodeKind::CurveNurbs,
@@ -3852,6 +3921,8 @@ mod tests {
             NodeKind::ExactCurvatureComb,
             NodeKind::NurbsPanel,
             NodeKind::ExactLoftSurface,
+            NodeKind::ExactSweep1,
+            NodeKind::ExactSweep2,
             NodeKind::ExactNetworkSurface,
             NodeKind::ExactBlendSurface,
             NodeKind::ExactMatchSurface,
