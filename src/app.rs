@@ -8698,6 +8698,23 @@ fn inspector_input_transform(ui: &mut egui::Ui, node: &mut Node, input: &str) {
     }
 }
 
+/// A group slot can be reused after removal. Keep the native edit buffer and
+/// its local undo history within a single opening of the rename menu.
+pub(crate) fn canvas_group_name(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    opening: bool,
+    name: &str,
+) -> Option<String> {
+    if opening {
+        ime_input::discard(ui, id);
+    }
+    ime_input::singleline(ui, id, name, |ui, text, id| {
+        ui.add(egui::TextEdit::singleline(text).id(id))
+    })
+    .1
+}
+
 /// A display name must fit the UTF-8 byte limit enforced by Graph::validate.
 fn inspector_node_name(ui: &mut egui::Ui, id: NodeId, name: &mut String) {
     const MAX_NODE_NAME_BYTES: usize = 512;

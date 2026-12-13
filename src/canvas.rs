@@ -3267,13 +3267,20 @@ impl GraphCanvas {
                     }
                 }
             }
-            lr.context_menu(|ui| {
+            let menu = egui::Popup::context_menu(&lr)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            menu.show(|ui| {
                 // The popup closes on Escape only after this callback.
                 let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if let Some(g) = p.graph.groups.get_mut(gi) {
                     ui.label(theme::small("グループ名"));
-                    if ui.text_edit_singleline(&mut g.name).changed() {
-                        g.name = annotations::truncate_bytes(&g.name, MAX_GROUP_NAME_BYTES);
+                    if let Some(name) = crate::app::canvas_group_name(
+                        ui,
+                        lr.id.with("group_name"),
+                        lr.secondary_clicked(),
+                        &g.name,
+                    ) {
+                        g.name = annotations::truncate_bytes(&name, MAX_GROUP_NAME_BYTES);
                     }
                     if cancel {
                         return;
@@ -3296,6 +3303,7 @@ impl GraphCanvas {
                             }
                             if resp.clicked() {
                                 g.color = c;
+                                ui.close();
                             }
                         }
                     });
@@ -5910,6 +5918,74 @@ mod premium_tests {
             );
             assert_eq!(p.graph, original);
             assert!(!egui::Popup::is_any_open(&ctx));
+        }
+    }
+
+    #[test]
+    fn group_name_click_commits_only_finished_ime_and_does_not_replay_previous_group() {
+        use egui::{Event::Ime, ImeEvent, PointerButton};
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        for (name, x) in [("先頭", 90.), ("二番目", 410.)] {
+            let id = graph.add(NodeKind::Number, [x, 112.]).unwrap();
+            annotations::add_group(&mut graph, &[id], name).unwrap();
+        }
+        let mut p = Project::new("グループ名", graph);
+        p.pan = [0., 0.];
+        p.zoom = 1.;
+        for name in ["先頭", "二番目"] {
+            wire_frame(&ctx, &mut canvas, &mut p, false, vec![]);
+            let band = group_layouts(&p, &canvas.node_indices, canvas.last_rect.unwrap())[0]
+                .bounds
+                .min
+                + egui::vec2(44., 12.);
+            let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut p, false, events);
+            wire_click(&mut frame, band, PointerButton::Secondary, false);
+            let menu = frame(vec![]);
+            let at = |label: &str| {
+                menu.shapes
+                    .iter()
+                    .rev()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == label && t.pos.y > band.y => {
+                            Some(t.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            wire_click(&mut frame, at(name), PointerButton::Primary, false);
+            assert!(egui::Popup::is_any_open(&ctx) && ctx.wants_keyboard_input());
+            if name == "先頭" {
+                frame(vec![
+                    Ime(ImeEvent::Enabled),
+                    Ime(ImeEvent::Preedit("へん".into())),
+                ]);
+                assert_eq!(p.graph.groups[0].name, "先頭");
+                wire_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut p,
+                    false,
+                    vec![
+                        Ime(ImeEvent::Commit("変更".into())),
+                        Ime(ImeEvent::Disabled),
+                    ],
+                );
+                assert!(p.graph.groups[0].name.contains("変更"));
+                wire_click(
+                    |events| wire_frame(&ctx, &mut canvas, &mut p, false, events),
+                    at("グループを解除（ノードは残す）"),
+                    PointerButton::Primary,
+                    false,
+                );
+                assert_eq!(p.graph.groups.len(), 1);
+            } else {
+                frame(vec![note_key(egui::Key::Z, egui::Modifiers::COMMAND)]);
+                assert_eq!(p.graph.groups[0].name, "二番目");
+            }
         }
     }
 
