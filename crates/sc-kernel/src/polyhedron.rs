@@ -441,7 +441,9 @@ pub fn round_all_edges(b: &Body, r: f64) -> Result<Body> {
     }
     let normal = |hi: usize| hs.get(hi).map(|h| h.n).unwrap_or(Vec3::Z);
     // Edges of the inner polyhedron: (vertex a, vertex b) → (face left, face right).
-    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    // Ordered by edge, so the rounded faces come out in the same order every run (a HashMap's
+    // order changes from run to run, and with it the result's face numbering).
+    let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> = std::collections::BTreeMap::new();
     for (hi, lp) in &faces {
         let n = lp.len();
         for k in 0..n {
