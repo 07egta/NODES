@@ -9354,7 +9354,7 @@ mod tests {
         let theme = app.theme_mode;
         let scale = app.ui_scale;
         let selected = app.canvas.selected.clone();
-        let favorites = app.favorites.clone();
+        let favorites = app.shelf.favorites().to_vec();
         let revision = app.revision;
         let undo = app.history.can_undo();
         let redo = app.history.can_redo();
@@ -9390,7 +9390,7 @@ mod tests {
         assert_eq!(app.preview_mode, 2);
         assert_eq!(app.search, "保持する検索");
         assert_eq!(app.canvas.selected, selected);
-        assert_eq!(app.favorites, favorites);
+        assert_eq!(app.shelf.favorites(), favorites.as_slice());
         assert_eq!(app.revision, revision);
         assert_eq!(app.history.can_undo(), undo);
         assert_eq!(app.history.can_redo(), redo);
