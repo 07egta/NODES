@@ -50,6 +50,7 @@ mod node_name_edit;
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
 mod multi_selection_properties;
+mod unsaved_presentation;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -2832,9 +2833,12 @@ impl NodesApp {
                                     );
                                 }
                             }
-                            if self.dirty {
-                                ui.label(theme::small("未保存"));
-                            }
+                            unsaved_presentation::project_indicator(
+                                ui,
+                                &self.project.name,
+                                self.dirty,
+                                self.file_path.as_deref(),
+                            );
                         }
                     },
                 );
@@ -5500,7 +5504,13 @@ impl NodesApp {
             ui.set_width(390.);
             ui.heading("作品に未保存の変更があります");
             ui.add_space(9.);
-            ui.label("変更を保存してから進みますか？");
+            unsaved_presentation::departure_message(
+                ui,
+                &self.project.name,
+                self.dirty,
+                self.file_path.as_deref(),
+                &action,
+            );
             ui.add_space(14.);
             ui.horizontal(|ui| {
                 let save = ui.button("保存して進む").clicked();
