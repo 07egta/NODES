@@ -1188,6 +1188,11 @@ pub enum NodeKind {
     TextCase,
     TextReplace,
     TextFormat,
+    TextJoinList,
+    TextSubstring,
+    TextMatch,
+    TextTrim,
+    TextFormatList,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2171,6 +2176,11 @@ impl NodeKind {
             Self::TextCase,
             Self::TextReplace,
             Self::TextFormat,
+            Self::TextJoinList,
+            Self::TextSubstring,
+            Self::TextMatch,
+            Self::TextTrim,
+            Self::TextFormatList,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
