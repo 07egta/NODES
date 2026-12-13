@@ -58,6 +58,12 @@ impl PortSession {
         if bytes.len() > MAX_PROJECT_BYTES {
             return Err("port graph file exceeds the project byte limit".into());
         }
+        // Baked trees contain raw JSON values. Check keys before the typed
+        // reader can collapse duplicate branch paths, items or coordinates.
+        if let Err(syntax) = crate::persistence::unique_json::validate(bytes) {
+            let typed = serde_json::from_slice::<PortProject>(bytes).map_err(|e| e.to_string());
+            return Err(crate::persistence::unique_json::explain(syntax, typed));
+        }
         let doc = serde_json::from_slice::<PortProject>(bytes).map_err(|e| e.to_string())?;
         Self::from_document(doc)
     }

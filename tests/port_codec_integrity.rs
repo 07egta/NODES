@@ -131,3 +131,46 @@ fn legacy_migration_rejects_duplicate_parameters_and_retains_valid_source() {
     assert!(PortProject::load_tagged(&path).is_err());
     assert_eq!(fs::read(&path).unwrap(), LEGACY);
 }
+
+#[test]
+fn ambiguous_baked_branch_cannot_replace_a_tagged_session() {
+    use nodes::model::{Graph, NodeKind};
+    use nodes::multi_port::session::PortSession;
+    use nodes::persistence::Project;
+    let mut graph = Graph::default();
+    let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+    let sink = graph.add(NodeKind::Reroute, [300., 0.]).unwrap();
+    let tree = Tree {
+        branches: [
+            (vec![2, 3], vec![Value::Point([11., -5., 27.])]),
+            (vec![5], vec![]),
+        ]
+        .into(),
+    };
+    graph.bake_node(point, &tree).unwrap();
+    let y = PortRef {
+        node: point,
+        port: Y_PORT,
+    };
+    let mut doc = PortProject::from_legacy(Project::new("固定した枝", graph)).unwrap();
+    doc.connect(y, sink, "value").unwrap();
+    let original = doc.encode().unwrap();
+    let mut session = PortSession::open_tagged(&original).unwrap();
+    session.disconnect_output(&session.lease(), y).unwrap();
+    assert!(session.undo().unwrap());
+    let lease = session.lease();
+
+    // Baked data deserializes through a JSON object before its typed shape
+    // is checked. A repeated member would otherwise replace the path in place.
+    let raw = std::str::from_utf8(&original).unwrap();
+    let bad = raw.replacen(r#""path":[2,3]"#, r#""path":[2,3],"\u0070ath":[7]"#, 1);
+    assert_ne!(bad, raw);
+    assert_duplicate_error(PortProject::decode(bad.as_bytes()));
+    assert!(PortSession::open_tagged(bad.as_bytes()).is_err());
+    assert!(session.reopen_tagged(bad.as_bytes()).is_err());
+    assert!(session.lease_is_current(&lease));
+    assert_eq!(session.encoded(), original);
+    assert!(session.can_redo());
+    assert!(session.redo().unwrap());
+    assert!(session.document().wires.is_empty());
+}
