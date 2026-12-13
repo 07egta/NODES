@@ -137,7 +137,7 @@ impl FileTask {
             Self::ExportGltf => ".gltf",
             Self::ExportGlb => ".glb",
             Self::SavePart | Self::LoadPart => ".morphpart",
-            Self::ImportMesh => ".stl / .obj / .3dm / .3mf / .gltf / .glb",
+            Self::ImportMesh => ".stl / .obj / .3dm / .3mf / .gltf / .glb / .ply",
             Self::ExportStep | Self::ImportStep => ".step / .stp / .iges / .igs",
             Self::ExportGcode => ".gcode",
             Self::ExportThreeMf => ".3mf",
@@ -1426,6 +1426,7 @@ mod directory_listing_tests {
             "model.3dm",
             "model.GLTF",
             "model.glb",
+            "model.PLY",
         ] {
             let p = Path::new(name);
             assert!(FileTask::ImportMesh.accepts(p));
