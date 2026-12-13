@@ -1173,6 +1173,9 @@ impl Viewport {
             self.box_drag = None;
             self.gumball.suspend();
             self.touch_navigation.cancel();
+            // The previous frame's projection must not remain interactive while
+            // the surface is minimized or collapsed. Scene geometry is retained.
+            self.projected = None;
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -4091,6 +4094,10 @@ fn normalize(a: V3) -> V3 {
         [0.0, 0.0, 1.0]
     }
 }
+
+#[cfg(test)]
+#[path = "viewport_resize_tests.rs"]
+mod viewport_resize_tests;
 
 #[cfg(test)]
 mod box_select_tests {
