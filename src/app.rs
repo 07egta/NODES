@@ -5510,10 +5510,13 @@ impl NodesApp {
                 recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
         }
+        // The shutdown checkpoint needs the same recovery guarantee as the
+        // periodic autosave: never fail forever because the latest snapshot
+        // became unreadable or read-only. Rotation keeps that old snapshot.
         self.recovery_slot
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-            .save(&self.project)
+            .save_rotating(&self.project)
     }
 
     fn save_recovery(&mut self) {
@@ -5653,6 +5656,63 @@ mod unexpected_exit_checkpoint_tests {
         app.allow_close = true;
         eframe::App::on_exit(&mut app, None);
         assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+    }
+
+    #[test]
+    fn unexpected_exit_rotates_when_latest_recovery_is_unreadable() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-unexpected-exit-corrupt-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let original_path = root.0.join("original.morph");
+        let original = Project::new("Original", Graph::default());
+        persistence::save(&original_path, &original).unwrap();
+        let original_bytes = std::fs::read(&original_path).unwrap();
+        let legacy_path = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy_path).unwrap();
+        slot.save(&original).unwrap();
+        let broken = slot.path().to_path_buf();
+        std::fs::write(&broken, b"{broken").unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(
+            &cc,
+            Some(original_path.clone()),
+            Some(root.0.join("unused.png")),
+        );
+        app.recovery_slot = Some(slot);
+        app.screenshot = None;
+        app.project.graph.add(NodeKind::Add, [90., 120.]).unwrap();
+        app.dirty = true;
+        let latest = app.project.clone();
+
+        eframe::App::on_exit(&mut app, None);
+
+        let rotated = app
+            .recovery_slot
+            .as_ref()
+            .expect("the shutdown checkpoint keeps a recovery slot")
+            .path()
+            .to_path_buf();
+        assert_ne!(rotated, broken);
+        assert_eq!(std::fs::read(&broken).unwrap(), b"{broken");
+        assert_eq!(persistence::load(&rotated).unwrap(), latest);
+        assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+        let candidates = persistence::list_recovery_paths(&legacy_path).unwrap();
+        assert!(candidates.contains(&broken));
+        assert!(candidates.contains(&rotated));
     }
 }
 
