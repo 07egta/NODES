@@ -26,6 +26,7 @@ pub enum Marker {
     Ring,
     VerticalPill,
     Parallelogram,
+    TextLines,
 }
 
 /// Stable, non-colour cue for every declared port type. The type tooltip and
@@ -45,6 +46,7 @@ pub fn marker_of(kind: DataType) -> Marker {
         DataType::Any => Marker::Ring,
         DataType::Gcode => Marker::VerticalPill,
         DataType::Plane => Marker::Parallelogram,
+        DataType::Text => Marker::TextLines,
     }
 }
 
@@ -162,6 +164,28 @@ pub fn port_marker(
                 fill,
                 stroke,
             ));
+        }
+        Marker::TextLines => {
+            // A small page with two text lines reads as a string value.
+            let rect = Rect::from_center_size(center, egui::vec2(r * 2.3, r * 1.7));
+            painter.rect(rect, radius(r * 0.2), fill, stroke, StrokeKind::Inside);
+            let detail = Stroke::new(
+                width * 0.75,
+                if color == fill {
+                    theme::canvas_bg()
+                } else {
+                    color
+                },
+            );
+            for dy in [-0.3, 0.3] {
+                painter.line_segment(
+                    [
+                        center + egui::vec2(-r * 0.7, r * dy),
+                        center + egui::vec2(r * 0.7, r * dy),
+                    ],
+                    detail,
+                );
+            }
         }
     }
 }
@@ -923,6 +947,7 @@ mod tests {
             DataType::Any,
             DataType::Gcode,
             DataType::Plane,
+            DataType::Text,
         ];
         for (index, kind) in kinds.iter().enumerate() {
             for other in &kinds[index + 1..] {

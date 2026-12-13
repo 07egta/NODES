@@ -31,6 +31,7 @@ mod shortcut_help;
 mod sketch_ui;
 mod startup;
 mod stl_export_ui;
+mod text_ui;
 mod theme;
 mod tutorial;
 mod typed_port_editor;

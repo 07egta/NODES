@@ -602,6 +602,7 @@ pub fn port_color(kind: nodes::model::DataType) -> Color32 {
         Any => ((102, 118, 119), (151, 159, 164), (175, 182, 168)),
         Gcode => ((133, 59, 18), (222, 163, 99), (221, 142, 73)),
         Plane => ((55, 60, 180), (125, 140, 255), (125, 130, 255)),
+        Text => ((112, 64, 40), (224, 208, 144), (232, 216, 136)),
     };
     pick3(
         c(light.0, light.1, light.2),
@@ -773,6 +774,7 @@ mod tests {
             DataType::Any,
             DataType::Gcode,
             DataType::Plane,
+            DataType::Text,
         ];
         for mode in Mode::ALL {
             set_mode(mode);

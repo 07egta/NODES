@@ -137,6 +137,7 @@ pub mod subd;
 pub mod surface_development_metrics;
 pub mod templates;
 pub mod text_geometry;
+pub mod text_nodes;
 mod threemf_import;
 pub mod time_view_nodes;
 pub mod timeline;

@@ -2597,6 +2597,10 @@ impl Viewport {
                                 v.to_bits().hash(&mut hasher);
                             }
                         }
+                        Value::Text(t) => {
+                            10u8.hash(&mut hasher);
+                            t.hash(&mut hasher);
+                        }
                     }
                 }
             }
@@ -2682,6 +2686,8 @@ impl Viewport {
                         Value::Gcode(job) => {
                             add_gcode(&mut scene, job, item.node_id, item.selected);
                         }
+                        // Text has no shape to draw; it is shown in the value view.
+                        Value::Text(_) => {}
                     }
                 }
             }
