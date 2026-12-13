@@ -1513,7 +1513,8 @@ mod directory_listing_tests {
             assert!(picker.overwrite.is_none());
         }
 
-        for name in ["", "  ", "bad\\0name"] {
+        // "bad\0name" holds a real NUL, which every platform rejects.
+        for name in ["", "  ", "bad\0name"] {
             let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
             assert!(picker.choose().is_none());
             assert!(picker.overwrite.is_none());

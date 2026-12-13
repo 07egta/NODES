@@ -2083,9 +2083,6 @@ impl Viewport {
             .on_hover_text("通常グリッドの色付きXY軸だけを切り替えます。格子を非表示にすると軸も隠れます。");
             ui.checkbox(&mut self.show_orientation_axes, "XYZ方向軸")
                 .on_hover_text("画面右下の方向表示だけを切り替えます。床の格子や形状には影響しません。");
-            ui.checkbox(&mut self.orthographic, "正投影")
-                .on_hover_text("外すと透視投影になります");
-            ui.checkbox(&mut self.show_grid, "グリッド");
             let mut orthographic = self.orthographic;
             if ui
                 .checkbox(&mut orthographic, "正投影")
@@ -4440,6 +4437,9 @@ mod box_select_gesture_tests {
         items: Vec<PreviewItem>,
         point: Pos2,
         picked: Option<u64>,
+        /// Explicit input clock, so separate presses never merge into an
+        /// egui double click (egui otherwise advances 1/60 s per frame).
+        time: f64,
     }
 
     #[test]
@@ -4502,6 +4502,7 @@ mod box_select_gesture_tests {
                 items,
                 point: Pos2::ZERO,
                 picked: None,
+                time: 0.0,
             };
             fixture.frame(egui::Modifiers::NONE, vec![]);
             fixture.point = fixture
@@ -4512,9 +4513,11 @@ mod box_select_gesture_tests {
         }
 
         fn frame(&mut self, modifiers: egui::Modifiers, events: Vec<egui::Event>) {
+            self.time += 1.0 / 60.0;
             let _ = self.ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    time: Some(self.time),
                     modifiers,
                     events,
                     ..Default::default()
@@ -4539,6 +4542,8 @@ mod box_select_gesture_tests {
         }
 
         fn press(&mut self, start: Pos2, modifiers: egui::Modifiers) {
+            // Each gesture is a separate click, well past egui's 0.3 s double-click window.
+            self.time += 1.0;
             self.frame(modifiers, vec![egui::Event::PointerMoved(start)]);
             self.frame(
                 modifiers,
@@ -5724,6 +5729,8 @@ mod rendering_tests {
         items: Vec<PreviewItem>,
         project: persistence::Project,
         saved: Vec<u8>,
+        /// The 3D view's area on the last frame, below the controls.
+        view_rect: Rect,
     }
 
     impl BedGridFixture {
@@ -5756,10 +5763,12 @@ mod rendering_tests {
                 items,
                 project,
                 saved,
+                view_rect: Rect::NOTHING,
             }
         }
         fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
-            self.ctx.run(
+            let mut view_rect = Rect::NOTHING;
+            let output = self.ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(730., 560.))),
                     events,
@@ -5768,10 +5777,13 @@ mod rendering_tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         self.viewport.controls(ui);
+                        view_rect = ui.available_rect_before_wrap();
                         self.viewport.show(ui, &self.items);
                     });
                 },
-            )
+            );
+            self.view_rect = view_rect;
+            output
         }
         fn click(&mut self, caption: &str) {
             fn label(s: &Shape, clip: Rect, caption: &str) -> Option<Pos2> {
@@ -5949,10 +5961,17 @@ mod rendering_tests {
 
     #[test]
     fn viewport_grid_and_orientation_controls_are_independent() {
-        fn axis_labels(shape: &Shape) -> usize {
+        // Count only labels drawn inside the 3D view: the dimension-guide
+        // controls above it also have "X"/"Y"/"Z" checkbox captions.
+        fn axis_labels(shape: &Shape, view: Rect) -> usize {
             match shape {
-                Shape::Text(text) if matches!(text.galley.text(), "X" | "Y" | "Z") => 1,
-                Shape::Vec(shapes) => shapes.iter().map(axis_labels).sum(),
+                Shape::Text(text)
+                    if matches!(text.galley.text(), "X" | "Y" | "Z")
+                        && view.contains(text.visual_bounding_rect().center()) =>
+                {
+                    1
+                }
+                Shape::Vec(shapes) => shapes.iter().map(|s| axis_labels(s, view)).sum(),
                 _ => 0,
             }
         }
@@ -5962,14 +5981,18 @@ mod rendering_tests {
             f.viewport.printer = printer;
             f.frame(vec![]);
             let initial = f.frame(vec![]);
-            let labels = |output: &egui::FullOutput| {
+            let labels = |output: &egui::FullOutput, view: Rect| {
                 output
                     .shapes
                     .iter()
-                    .map(|s| axis_labels(&s.shape))
+                    .map(|s| axis_labels(&s.shape, view))
                     .sum::<usize>()
             };
-            assert_eq!(labels(&initial), 3);
+            assert_eq!(labels(&initial, f.view_rect), 3);
+            let fresh_labels = |f: &mut BedGridFixture| {
+                let output = f.frame(vec![]);
+                labels(&output, f.view_rect)
+            };
             let floor = f.floor_lines();
             let volume = f.volume_lines();
             let generation = f.viewport.generation;
@@ -5990,20 +6013,20 @@ mod rendering_tests {
 
             f.click("XYZ方向軸");
             assert!(!f.viewport.show_orientation_axes);
-            assert_eq!(labels(&f.frame(vec![])), 0);
+            assert_eq!(fresh_labels(&mut f), 0);
             assert_eq!(f.floor_lines(), floor);
             assert_eq!(f.volume_lines(), volume);
             assert_eq!(f.viewport.projected.as_ref().unwrap().hash, hash);
 
             f.click("グリッド");
             assert!(!f.viewport.show_grid);
-            assert_eq!(labels(&f.frame(vec![])), 0);
+            assert_eq!(fresh_labels(&mut f), 0);
             assert_eq!(f.floor_lines(), if printer == Printer::Off { 0 } else { 4 });
             assert_eq!(f.volume_lines(), volume);
 
             f.click("XYZ方向軸");
             assert!(f.viewport.show_orientation_axes);
-            assert_eq!(labels(&f.frame(vec![])), 3);
+            assert_eq!(fresh_labels(&mut f), 3);
             assert!(!f.viewport.show_grid);
             f.click("グリッド");
             assert!(f.viewport.show_grid);

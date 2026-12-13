@@ -240,16 +240,42 @@ fn member_search_budgets_geometry_comparison_work() {
     }));
     let list = vec![shape.clone(); 100];
     let members = vec![shape; 100];
-    // Only 10,000 pairs, but up to 2,000,000 point comparisons.
-    let error = run_list(
+    // Since #2112 Member Index hashes each curve once and walks a linked chain
+    // of matches, so 10,000 pairs no longer cost 2,000,000 point comparisons.
+    // The structural-comparison budget now lives in set_ops (16M weighted
+    // units per index) and is checked below with values that share a bucket.
+    let found = run_list(
         NodeKind::MemberIndex,
         &[&list, &members],
         MAX_ITEMS,
         MAX_TOTAL_WEIGHT,
         &|| false,
     )
+    .unwrap();
+    let ascending = (0..100).map(|i| Value::Number(i as f64));
+    let expected: Vec<Value> = (0..100).flat_map(|_| ascending.clone()).collect();
+    assert_eq!(found, expected);
+    // Planes have no structural hash, so distinct ones share one candidate
+    // bucket. Building the index for 6,000 of them needs ~18M weighted
+    // comparisons, which must still hit the 16M set_ops budget.
+    use nodes::model::Plane;
+    let distinct: Vec<Value> = (0..6_000)
+        .map(|i| {
+            Value::Plane(Plane {
+                origin: [i as f64, 0., 0.],
+                ..Plane::default()
+            })
+        })
+        .collect();
+    let error = run_list(
+        NodeKind::MemberIndex,
+        &[&distinct, &distinct[..1]],
+        MAX_ITEMS,
+        MAX_TOTAL_WEIGHT,
+        &|| false,
+    )
     .unwrap_err();
-    assert!(error.contains("計算量"));
+    assert!(error.contains("計算量"), "{error}");
     let list = values(&[7., 8., 7.]);
     assert_eq!(
         run_list(

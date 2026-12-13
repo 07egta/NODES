@@ -124,6 +124,13 @@ fn output_description(kind: NodeKind, id: PortId) -> &'static str {
             _ => "Unreviewed secondary output.",
         };
     }
+    if kind == NodeKind::SurfaceDomain {
+        // Port ids are per kind; id 1 here is the V domain, not an X projection.
+        return match id {
+            multi_port::SURFACE_DOMAIN_V_PORT => "V parameter domain of each surface.",
+            _ => "Unreviewed secondary output.",
+        };
+    }
     match id {
         multi_port::X_PORT => "X component of each point or vector tuple.",
         multi_port::Y_PORT => "Y component of each point or vector tuple.",
@@ -259,6 +266,8 @@ pub fn catalog() -> Json {
                             "legacy_primary"
                         } else if dispatch {
                             "dispatch_partition"
+                        } else if kind == NodeKind::SurfaceDomain {
+                            "parameter_domain"
                         } else {
                             "coordinate_projection"
                         },
@@ -747,6 +756,19 @@ mod tests {
                 assert_eq!(outputs.len(), 3);
                 assert_eq!(outputs[1]["label"], "A");
                 assert_eq!(outputs[2]["label"], "B");
+            } else if *kind == NodeKind::SurfaceDomain {
+                // main's separate GH2 U/V domain ports (d45ac356) landed after #2153 branched.
+                assert_eq!(outputs.len(), 2);
+                assert_eq!(outputs[0]["label"], "U Domain");
+                assert_eq!(outputs[1]["label"], "V Domain");
+                assert_eq!(outputs[1]["id"], json!(multi_port::SURFACE_DOMAIN_V_PORT));
+                assert!(
+                    !outputs[1]["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains("X component")
+                );
+                assert_eq!(outputs[1]["role"], "parameter_domain");
             } else {
                 assert_eq!(outputs.len(), 1);
             }

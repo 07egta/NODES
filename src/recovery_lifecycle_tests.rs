@@ -125,6 +125,19 @@ fn write_case(root: &Path, case: &str) {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     let mut app = NodesApp::new(&cc, Some(source.clone()), None);
+    // An explicit open still offers existing snapshots (#2126) without
+    // replacing the opened document; skip the offer through the real dialog.
+    if case == "stale" {
+        assert_eq!(app.recovery, vec![legacy.clone()]);
+        assert_eq!(app.project, version(0.));
+        click(
+            &mut app,
+            &ctx,
+            NodesApp::recovery_dialog,
+            "今回は開かない（復旧ファイルを保持）",
+        );
+        assert_eq!(app.project, version(0.));
+    }
     assert!(app.recovery.is_empty());
     checkpoint(&mut app, 10.);
     checkpoint(&mut app, 20.);
@@ -202,7 +215,9 @@ fn verify_case(root: &Path, case: &str) {
     let explicit_ctx = egui::Context::default();
     let explicit_cc = eframe::CreationContext::_new_kittest(explicit_ctx);
     let explicit = NodesApp::new(&explicit_cc, Some(source.clone()), None);
-    assert!(explicit.recovery.is_empty());
+    // Recovery is offered after an explicit open too (#2126), but the opened
+    // document stays in place until the user chooses a snapshot.
+    assert_eq!(explicit.recovery, paths);
     assert_eq!(explicit.project, expected);
     assert_eq!(explicit.file_path.as_deref(), Some(source.as_path()));
     assert!(!explicit.dirty);

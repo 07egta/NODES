@@ -99,6 +99,7 @@ example_cases! {
     (multiple_parts, "mesh-fabrication/multi-part-check.morph", 0, "width", 24.0, 3, Mesh, true),
     (rounded_box, "mesh-fabrication/rounded-box.morph", 0, "width", 60.0, 3, Mesh, true),
     (twisted_vase_checks, "mesh-fabrication/twisted-vase-check.morph", 0, "height", 112.0, 2, Mesh, false),
+    (print_preflight_checks, "mesh-fabrication/print-preflight.morph", 0, "width", 14.0, 1, Number, false),
     (wave_panel_checks, "mesh-fabrication/wave-panel-check.morph", 2, "amplitude", 25.0, 3, Mesh, false),
     (solid_box_intersection, "surface-box-intersection.morph", 1, "x", 18.0, 5, Mesh, true),
     (surface_curvature, "surface-curvature-study.morph", 0, "minor", 10.0, 5, Number, false),
@@ -151,7 +152,7 @@ example_cases! {
     (loom_vase, "loom-vase.morph", 0, "value", 2.0, 6, Mesh, false),
     (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
     (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
-    (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 4, Mesh, false),
+    (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 5, Mesh, false),
     (printable_oval_shim, "printable-oval-shim/oval-shim.morph", 0, "value", 52.0, 5, Mesh, true),
     (printable_cable_pass_through, "printable-cable-pass-through/cable-pass-through.morph", 0, "value", 64.0, 10, Mesh, true),
 }
