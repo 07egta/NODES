@@ -522,7 +522,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "unpack-part" | "vector-add" | "site-analysis" => 2,
-        | "migration-ghx" | "unpack-part" | "vector-add" => 2,
+        "migration-ghx" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
