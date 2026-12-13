@@ -3058,7 +3058,7 @@ impl GraphCanvas {
         } else if self.connecting.is_some() {
             "入力へドラッグして接続  ·  Esc で中止  ·  空いた所で離すと検索して追加"
         } else {
-            "ドラッグで移動  ·  ホイールで拡大  ·  中ボタンでパン  ·  線: 細=1個  二重=リスト  点線=ツリー  ·  ? でノード検索"
+            "ドラッグで移動 · ホイールで拡大 · 中ボタンでパン · 線: 細=1個 二重=リスト 点線=ツリー · ? でノード検索"
         };
         painter.rect_filled(
             Rect::from_min_max(
@@ -3075,7 +3075,7 @@ impl GraphCanvas {
                 if self.connecting.is_some() {
                     "入力へ接続 · Esc で中止"
                 } else {
-                    "Tab: 追加 · ?: 操作一覧"
+                    "Tab / ? でノード検索"
                 }
             } else {
                 hint

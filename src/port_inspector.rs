@@ -1,6 +1,6 @@
 //! Separate experimental viewer; does not enter the normal editor/history/save paths.
 use crate::typed_port_editor::{ImeChange, filename_or_filter_ime_event};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use nodes::engine::NodeTiming;
 use nodes::model::{DataType, NodeId, Tree, Value};
 use nodes::multi_port::{PortEvaluator, PortProject, PortRef, declared_outputs};
@@ -108,12 +108,34 @@ struct Trace {
 struct Receiver {
     trace: Trace,
     title: String,
+    input_label: &'static str,
+}
+impl Receiver {
+    fn new(wire: &nodes::multi_port::Wire, target: &nodes::model::Node) -> Self {
+        let input_label = target
+            .kind
+            .spec()
+            .inputs
+            .iter()
+            .find(|input| input.key == wire.input)
+            .map_or("入力", |input| input.label);
+        Self {
+            trace: Trace {
+                from: wire.from,
+                to: wire.to,
+                input: wire.input.clone(),
+            },
+            title: clip(&target.name),
+            input_label,
+        }
+    }
 }
 #[derive(Debug)]
 struct Row {
     endpoint: PortRef,
     port_label: &'static str,
     declared_kind: DataType,
+    source_name: String,
     title: String,
     receivers: Vec<Receiver>,
     total_receivers: usize,
@@ -247,17 +269,13 @@ impl Inspector {
                 wired.into_iter().chain(unwired).take(MAX_ROWS)
             {
                 selected.insert(endpoint, rows.len());
+                let source_name = clip(&n.name);
                 rows.push(Row {
                     endpoint,
                     port_label,
                     declared_kind,
-                    title: format!(
-                        "{} #{} · {} [{}]",
-                        clip(&n.name),
-                        n.id,
-                        port_label,
-                        endpoint.port
-                    ),
+                    title: format!("{source_name} #{} · {port_label} [{}]", n.id, endpoint.port),
+                    source_name,
                     receivers: Vec::new(),
                     total_receivers,
                     receiver_page: 0,
@@ -269,14 +287,7 @@ impl Inspector {
                     if items.len() < MAX_TARGETS
                         && let Some(target) = nodes.get(&w.to)
                     {
-                        items.push(Receiver {
-                            trace: Trace {
-                                from: w.from,
-                                to: w.to,
-                                input: w.input.clone(),
-                            },
-                            title: clip(&target.name),
-                        });
+                        items.push(Receiver::new(w, target));
                     }
                 }
             }
@@ -305,14 +316,7 @@ impl Inspector {
             .take(MAX_TARGETS)
             .filter_map(|wire| {
                 let target = doc.project.graph.node(wire.to)?;
-                Some(Receiver {
-                    trace: Trace {
-                        from: wire.from,
-                        to: wire.to,
-                        input: wire.input.clone(),
-                    },
-                    title: clip(&target.name),
-                })
+                Some(Receiver::new(wire, target))
             })
             .collect();
         // A trace on another output remains selected; never show an invisible trace on this one.
@@ -795,13 +799,13 @@ impl eframe::App for Inspector {
             match &self.document {
                 Err(error) => {
                     ui.colored_label(
-                        Color32::LIGHT_RED,
+                        crate::theme::error(),
                         format!("作品を開けませんでした: {}", clip(error)),
                     );
                     return;
                 }
                 Ok(doc) => {
-                    ui.label(clip(&doc.project.name));
+                    ui.add(egui::Label::new(clip(&doc.project.name)).truncate());
                 }
             }
             let mut cancel_held = false;
@@ -834,6 +838,9 @@ impl eframe::App for Inspector {
                     self.rows.len(),
                     self.total_rows
                 ));
+                if let Some(id) = self.focused_node {
+                    ui.add(egui::Label::new(format!("ノード #{id}")).extend());
+                }
                 if self.wired_rows > MAX_ROWS {
                     ui.label(format!(
                         "接続済みの出力を {} 件省略",
@@ -850,7 +857,7 @@ impl eframe::App for Inspector {
                 }
             }
             if let Some(Err(error)) = &self.results {
-                ui.colored_label(Color32::LIGHT_RED, clip(error));
+                ui.colored_label(crate::theme::error(), clip(error));
             }
             let allow_filter = self.job.is_none() && self.focus_action.is_none();
             ui.add_enabled_ui(allow_filter, |ui| {
@@ -867,7 +874,9 @@ impl eframe::App for Inspector {
                         .add(
                             egui::TextEdit::singleline(&mut self.filter_text)
                                 .id(id)
-                                .desired_width(96.)
+                                // Fit a full-width ＃ and all 20 digits without
+                                // pushing the filter actions off the minimum width.
+                                .desired_width(280.)
                                 .char_limit(MAX_ID_CHARS + 1)
                                 .hint_text("例: #42"),
                         )
@@ -889,18 +898,13 @@ impl eframe::App for Inspector {
                         self.focus_action = Some(FocusAction::Apply(self.filter_text.clone()));
                         ctx.request_repaint();
                     }
-                    if self.focused_node.is_some() {
-                        if ui.button("一覧に戻る").clicked() {
-                            self.focus_action = Some(FocusAction::Clear);
-                            ctx.request_repaint();
-                        }
-                        if let Some(id) = self.focused_node {
-                            ui.label(format!("ノード #{id}"));
-                        }
+                    if self.focused_node.is_some() && ui.button("一覧に戻る").clicked() {
+                        self.focus_action = Some(FocusAction::Clear);
+                        ctx.request_repaint();
                     }
                 });
                 if let Some(error) = self.filter_error {
-                    ui.colored_label(Color32::LIGHT_RED, error);
+                    ui.colored_label(crate::theme::error(), error);
                 }
             });
             let detail = self.trace.as_ref().and_then(|selected| {
@@ -921,7 +925,10 @@ impl eframe::App for Inspector {
                                         clip(&selected.input),
                                         selected.to
                                     ),
-                                    format!("配線: {} → {}", row.title, r.title),
+                                    format!(
+                                        "配線: {} → {}（{}）",
+                                        row.source_name, r.title, r.input_label
+                                    ),
                                 )
                             })
                     })
@@ -937,7 +944,9 @@ impl eframe::App for Inspector {
                 if self.trace.is_some()
                     && let Some((identity, _)) = &detail
                 {
-                    ui.label(RichText::new(identity).strong());
+                    // Keep both full IDs and the stable input key visible even
+                    // when the clear button leaves too little room for one line.
+                    ui.add(egui::Label::new(RichText::new(identity).strong()).wrap());
                 } else {
                     ui.label("接続先を選ぶと配線の両端が表示されます。");
                 }
@@ -1046,7 +1055,10 @@ impl eframe::App for Inspector {
                                                 )
                                                 .truncate(),
                                             )
-                                            .on_hover_text("この配線を確認");
+                                            .on_hover_text(format!(
+                                                "{} · この配線を確認",
+                                                r.input_label
+                                            ));
                                         if focus_after_clear.as_ref() == Some(&r.trace) {
                                             response.request_focus();
                                         }
@@ -2680,6 +2692,72 @@ mod inspector_tests {
             }
             assert!(app.job.is_none() && app.published.is_empty());
             assert_eq!(app.document.unwrap().encode().unwrap(), initial);
+        }
+    }
+
+    #[test]
+    fn compact_trace_keeps_twenty_digit_endpoints_and_declared_input_visible() {
+        use crate::theme::{self, Mode};
+        use nodes::multi_port::SURFACE_DOMAIN_V_PORT;
+        let mut graph = Graph {
+            next_id: 18_440_700_000_000_000_000,
+            ..Graph::default()
+        };
+        let source = graph.add(NodeKind::SurfaceDomain, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::MathBounds, [0.; 2]).unwrap();
+        graph.node_mut(source).unwrap().name = "曲面の範囲".into();
+        graph.node_mut(target).unwrap().name = "上下限".into();
+        let port = PortRef {
+            node: source,
+            port: SURFACE_DOMAIN_V_PORT,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("接続", graph)).unwrap();
+        doc.connect(port, target, "values").unwrap();
+        let mut app = Inspector::new(Ok(doc));
+        let query = "＃１８４４０７００００００００００００００";
+        app.filter_text = query.into();
+        app.apply_focus_query(query);
+        assert_eq!(app.focused_node, Some(source));
+        app.trace = Some(app.rows[0].receivers[0].trace.clone());
+        app.published
+            .insert(port, describe(&Tree::single(Value::Number(1.25))));
+        let identity = format!("出力 V Domain [1] · #{source} → 入力 values · #{target}");
+        for (mode, scale, width) in [
+            (Mode::Dark, 1.5, 560.),
+            (Mode::Light, 2., 560.),
+            (Mode::Light, 1.5, 760.),
+        ] {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, mode);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut draw = || {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 400.),
+                    )),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                ctx.run(input, |ctx| eframe::App::update(&mut app, ctx, &mut frame))
+            };
+            let _ = draw();
+            let output = draw();
+            for label in [
+                query,
+                &identity,
+                "配線: 曲面の範囲 → 上下限（数値のリスト）",
+                "{0}  1 個  |  [1.25]",
+            ] {
+                assert!(
+                    has_full_text(&output, label),
+                    "clipped at {width} × {scale}: {label}"
+                );
+            }
         }
     }
 
