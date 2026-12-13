@@ -7,6 +7,8 @@ struct Harness {
     ctx: egui::Context,
     frame: eframe::Frame,
     width: f32,
+    height: f32,
+    ppp: f32,
 }
 
 fn text_center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
@@ -46,23 +48,31 @@ impl Harness {
             ctx,
             frame: eframe::Frame::_new_kittest(),
             width,
+            height: 1000.,
+            ppp: 1.,
         }
     }
 
     fn draw(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         let editor = &mut self.editor;
         let frame = &mut self.frame;
-        self.ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(self.width, 1000.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ctx| eframe::App::update(editor, ctx, frame),
-        )
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(self.width, self.height),
+            )),
+            events,
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(self.ppp);
+        let output = self
+            .ctx
+            .run(raw, |ctx| eframe::App::update(editor, ctx, frame));
+        assert_eq!(output.pixels_per_point, self.ppp);
+        output
     }
 
     fn click(&mut self, label: &str, button: egui::PointerButton) {
@@ -198,4 +208,125 @@ fn typed_fold_wraps_ports_and_starts_expanded_in_a_new_editor() {
     let fresh = Harness::new(&doc, 480.);
     assert!(fresh.editor.folded_nodes.is_empty());
     assert_eq!(fresh.editor.session.encoded(), before);
+}
+
+fn whole_label(frame: &egui::FullOutput, label: &str) -> bool {
+    fn whole(shape: &egui::Shape, clip: egui::Rect, label: &str) -> bool {
+        match shape {
+            egui::Shape::Text(t) => {
+                t.galley.text() == label
+                    && !t.galley.elided
+                    && clip.contains(t.pos)
+                    && clip.contains(t.pos + t.galley.size())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| whole(s, clip, label)),
+            _ => false,
+        }
+    }
+    frame
+        .shapes
+        .iter()
+        .any(|s| whole(&s.shape, s.clip_rect, label))
+}
+
+#[test]
+fn identical_z_ports_keep_their_source_in_the_menu_and_receipt() {
+    for ppp in [1.5, 2.] {
+        for first in [42, 104_242] {
+            let mut graph = Graph {
+                next_id: first,
+                ..Graph::default()
+            };
+            let left = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+            let right = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+            let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+            for source in [left, right] {
+                graph.node_mut(source).unwrap().name = "寸法".into();
+            }
+            let mut doc = PortProject::from_legacy(Project::new("同名の点", graph)).unwrap();
+            let z = |node| PortRef { node, port: Z_PORT };
+            doc.connect(z(left), target, "a").unwrap();
+            doc.connect(z(right), target, "b").unwrap();
+            for (chosen, kept, removed, remaining) in
+                [(left, right, "a", "b"), (right, left, "b", "a")]
+            {
+                let mut h = Harness::new(&doc, 360.);
+                h.ppp = ppp;
+                h.height = if first == 42 { 500. } else { 760. };
+                h.ctx.style_mut(|style| style.animation_time = 0.);
+                let before = h.editor.session.encoded().to_vec();
+                let label = format!("#{chosen} 出力 Z");
+                let tap = |h: &mut Harness, key| {
+                    for pressed in [true, false] {
+                        let _ = h.draw(vec![egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }]);
+                    }
+                };
+                let _ = h.draw(vec![]);
+                let mut focused = false;
+                for _ in 0..18 {
+                    tap(&mut h, egui::Key::Tab);
+                    let f = h.draw(vec![]);
+                    let at = visible(&f, &label);
+                    if h.ctx
+                        .memory(|m| m.focused())
+                        .and_then(|id| h.ctx.read_response(id))
+                        .is_some_and(|r| r.rect.center().distance(at) < 3.0)
+                    {
+                        assert!(whole_label(&f, &label));
+                        focused = true;
+                        break;
+                    }
+                }
+                assert!(focused, "Tab failed for {label} at {ppp}");
+                tap(&mut h, egui::Key::Enter);
+                assert_eq!(h.editor.pending.as_ref().map(|p| p.0), Some(z(chosen)));
+                assert!(whole_label(&h.draw(vec![]), &format!("選択中: {label}")));
+                tap(&mut h, egui::Key::Escape);
+                assert!(h.editor.pending.is_none());
+                h.click(&label, egui::PointerButton::Secondary);
+                let menu = h.draw(vec![]);
+                let action = "この出力の配線をすべて外す（1 本）";
+                assert!(whole_label(&menu, action));
+                assert!(whole_label(&menu, "出力解除をキャンセル"));
+                assert_eq!(h.editor.session.encoded(), before);
+                let marked = whole_label(&menu, &format!("対象: {label}"));
+                h.click(action, egui::PointerButton::Primary);
+                let receipt = h.draw(vec![]);
+                assert_eq!(h.editor.input_source(target, removed), None);
+                assert_eq!(h.editor.input_source(target, remaining), Some(z(kept)));
+                let identified =
+                    whole_label(&receipt, &format!("{label} の配線を 1 本外しました。"));
+                // The read-only declaration cards still report each exact route.
+                h.height = 1200.;
+                h.click("宣言順の出力一覧（表示のみ）", egui::PointerButton::Primary);
+                let cards = h.draw(vec![]);
+                let y = |label: &str| {
+                    assert!(whole_label(&cards, label), "{label} clipped");
+                    visible(&cards, label).y
+                };
+                let left_heading = y(&format!("#{left} 寸法"));
+                let right_heading = y(&format!("#{right} 寸法"));
+                let wired = y("Z · 数値 · 接続済み");
+                let open = y("Z · 数値 · 未接続");
+                let (left_z, right_z) = if chosen == left {
+                    (open, wired)
+                } else {
+                    (wired, open)
+                };
+                assert!(left_heading < left_z && left_z < right_heading && right_heading < right_z);
+                h.click("元に戻す", egui::PointerButton::Primary);
+                assert_eq!(h.editor.session.encoded(), before);
+                assert!(
+                    marked && identified,
+                    "{label} at {ppp}: menu={marked}, receipt={identified}"
+                );
+            }
+        }
+    }
 }

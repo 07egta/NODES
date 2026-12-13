@@ -625,7 +625,13 @@ impl Editor {
         };
     }
 
-    fn output_disconnect_menu(&mut self, output: &egui::Response, endpoint: PortRef, cancel: bool) {
+    fn output_disconnect_menu(
+        &mut self,
+        output: &egui::Response,
+        endpoint: PortRef,
+        source_kinds: &HashMap<NodeId, NodeKind>,
+        cancel: bool,
+    ) {
         // A menu is an intent for a particular endpoint and session generation,
         // not permission to delete whatever happens to be connected later.
         let key = egui::Id::new("typed-output-disconnect-intent");
@@ -651,6 +657,9 @@ impl Editor {
                 && intent.as_ref().is_some_and(|(from, lease)| {
                     *from == endpoint && self.session.lease_is_current(lease)
                 });
+            // Counts and axis names can be identical on neighboring outputs.
+            let caption = source_caption(source_kinds, endpoint);
+            ui.add(egui::Label::new(format!("対象: {caption}")).wrap());
             let remove = ui.add_enabled(
                 enabled,
                 egui::Button::new(format!("この出力の配線をすべて外す（{count} 本）")),
@@ -658,7 +667,7 @@ impl Editor {
             if enabled && remove.clicked() {
                 if let Some((_, lease)) = intent {
                     self.notice = match self.session.disconnect_output(&lease, endpoint) {
-                        Ok(n) => format!("出力の配線を {n} 本外しました。"),
+                        Ok(n) => format!("{caption} の配線を {n} 本外しました。"),
                         Err(e) => format!("配線を外せません。{e}"),
                     };
                 }
@@ -877,7 +886,7 @@ impl eframe::App for Editor {
                                     Err(err) => self.notice = err,
                                 }
                             }
-                            self.output_disconnect_menu(&output, endpoint, cancel);
+                            self.output_disconnect_menu(&output, endpoint, &source_kinds, cancel);
                             if move_to_match && first_output.is_none() && output.enabled() {
                                 first_output = Some(output);
                             }
