@@ -1094,6 +1094,11 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                         return Err("長さゼロの曲線を分割できません。".into());
                     }
                     let v = num(a, 1)?;
+                    if k == CurveDivide
+                        && (v.fract() != 0. || !(1.0..=MAX_CURVE_DIVISIONS as f64).contains(&v))
+                    {
+                        return Err("分割数を1〜512にしてください。".into());
+                    }
                     let count = if k == CurveDivide {
                         v as usize
                     } else {

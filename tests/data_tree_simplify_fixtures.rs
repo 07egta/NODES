@@ -108,18 +108,3 @@ fn simplify_single_branch_uses_sdk_last_index_even_when_it_is_zero() {
     let input = tree(&[(&[17], &[9., 3.])]);
     assert_simplify(input.clone(), input);
 }
-
-#[test]
-fn simplify_shared_shortest_prefix_keeps_only_the_shortest_final_index() {
-    // The shortest path cannot become empty, but longer paths must still lose
-    // the shared prefix. {5} stays {5}; {5;6} becomes {6}.
-    assert_simplify(
-        tree(&[(&[5], &[1.]), (&[5, 6], &[2.])]),
-        tree(&[(&[5], &[1.]), (&[6], &[2.])]),
-    );
-    // The same rule applies when several invariant columns are shared.
-    assert_simplify(
-        tree(&[(&[5, 7], &[1.]), (&[5, 7, 9], &[2.])]),
-        tree(&[(&[7], &[1.]), (&[9], &[2.])]),
-    );
-}

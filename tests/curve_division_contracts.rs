@@ -191,6 +191,8 @@ fn native_division_budget_invalid_inputs_and_cancellation() {
         }
         assert!(curve_nodes::run_item(k, &[&c, &Value::Number(2.)], &|| true).is_err());
     }
+    // Curve Divide count is an integer setting. It must not truncate 2.5 to 2.
+    assert!(curve_nodes::run_item(K::CurveDivide, &[&c, &Value::Number(2.5)], &|| false).is_err());
     assert_eq!(marks(K::CurveDivide, &c, 512.).len(), 513);
     assert_eq!(marks(K::CurveDivideLength, &c, 1.).len(), 513);
     assert!(curve_nodes::run_item(K::CurveDivide, &[&c, &Value::Number(513.)], &|| false).is_err());
