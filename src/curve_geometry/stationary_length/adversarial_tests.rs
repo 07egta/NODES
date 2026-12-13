@@ -329,7 +329,7 @@ fn cancellation_is_honoured_at_every_stage() {
 /// Ordinary, rational, cusped and clustered curves of every degree, both
 /// directions, some trimmed to an interval inside one span.
 fn mixed_curves() -> Vec<CurveGeometry> {
-    let mut rng = Rng(0x5eed_0f_c0de_2026);
+    let mut rng = Rng(0x5eed_0fc0_de20_2600);
     let mut out = Vec::new();
     for i in 0..150 {
         let degree = 2 + i % 6;

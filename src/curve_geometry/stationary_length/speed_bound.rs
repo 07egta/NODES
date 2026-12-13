@@ -56,7 +56,9 @@ fn hull_distance_above(points: &[Point3], start: Point3, floor: f64) -> Option<f
     let mut x = start;
     for _ in 0..HULL_STEPS {
         let len = norm(x);
-        if !(len > floor) {
+        // NaN compares false: give up.
+        let clear = len > floor;
+        if !clear {
             return None;
         }
         let (v, support) = points
@@ -70,7 +72,8 @@ fn hull_distance_above(points: &[Point3], start: Point3, floor: f64) -> Option<f
         }
         let e = sub(x, v);
         let ee = dot(e, e);
-        if !(ee > 0.) {
+        let moves = ee > 0.;
+        if !moves {
             return None;
         }
         let t = (dot(x, e) / ee).clamp(0., 1.);
@@ -108,8 +111,8 @@ impl Piece {
         let mut c = [0.; 3];
         for (k, v) in self.n[..=deg_n].iter().enumerate() {
             let b = binomial(deg_n, k) * scale;
-            for d in 0..3 {
-                c[d] += b * v[d];
+            for (c, v) in c.iter_mut().zip(v) {
+                *c += b * v;
             }
         }
         c
@@ -175,8 +178,8 @@ pub(super) fn speed_stays_above(
         w: [0.; MAX_DEGREE + 1],
     };
     let a = |j: usize| -> Point3 { [b[j][0], b[j][1], b[j][2]] };
-    for j in 0..=p {
-        piece.w[j] = b[j][3];
+    for (w, b) in piece.w.iter_mut().zip(&b[..=p]) {
+        *w = b[3];
     }
     // N = A' w - A w' as a product of Bernstein polynomials of degrees
     // p - 1 and p.
@@ -189,8 +192,8 @@ pub(super) fn speed_stays_above(
             let f = ci * binomial(p, j) / binomial(deg_n, i + j);
             let aj = a(j);
             let wj = b[j][3];
-            for c in 0..3 {
-                piece.n[i + j][c] += f * (da[c] * wj - dw * aj[c]);
+            for ((x, da), aj) in piece.n[i + j].iter_mut().zip(da).zip(aj) {
+                *x += f * (da * wj - dw * aj);
             }
         }
     }
@@ -201,8 +204,9 @@ pub(super) fn speed_stays_above(
     // Rounding guard: evaluator speeds and these bounds agree to far better
     // than one part in 1e9 of the span's speed scale.
     const GUARD: f64 = 1e-9;
-    // The window ends and the ends of every piece are exact speeds: once the
-    // smallest seen is within `ratio` of the largest, no bound can certify.
+    // The window ends and the ends of every piece are actual speeds: once the
+    // smallest seen is within `ratio` of the largest, no bound can certify,
+    // so give up early (declining is always safe).
     let (mut seen_lo, mut seen_hi) = (end_lo, end_hi);
     let mut pending = vec![piece];
     // Certified (lower, upper) speed bounds of the pieces that passed.
@@ -226,7 +230,8 @@ pub(super) fn speed_stays_above(
                 seen_hi = seen_hi.max(speed);
             }
         }
-        if !(seen_lo > floor_of(seen_hi)) {
+        let hopeful = seen_lo > floor_of(seen_hi);
+        if !hopeful {
             return false;
         }
         let floor = floor_of(top);
