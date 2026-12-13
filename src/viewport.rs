@@ -7356,3 +7356,7 @@ mod grid_spacing_baseline_tests;
 #[cfg(test)]
 #[path = "viewport/frame_scaling_bench_tests.rs"]
 mod frame_scaling_bench_tests;
+
+#[cfg(test)]
+#[path = "viewport/lod_motion_tests.rs"]
+mod lod_motion_tests;
