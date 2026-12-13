@@ -343,3 +343,30 @@ fn a_fold_tip_is_not_a_crossing() {
         Err(error) => assert_eq!(out, sk, "a refused offset leaves the sketch unchanged ({error})"),
     }
 }
+
+/// Found by the random open splines: offsets of 4.5 and 9 mm of this curve never cross
+/// themselves, but near its free end they run into the round cap about the other end and
+/// came up to 0.71 mm nearer the source than asked, as a linked offset. The plain offset is
+/// not the offset there: it must be trimmed where it meets the cap (or refused).
+#[test]
+fn an_open_offset_is_trimmed_where_it_runs_into_an_end_cap() {
+    let mut rng = Rng(0x5EED);
+    let mut case = None;
+    for _ in 0..10 {
+        case = Some(wiggle(&mut rng));
+    }
+    let (sk, c) = case.unwrap();
+    let source = sk.exact_segs(c).unwrap();
+    for d in [4.5, 9.0] {
+        let mut linked = sk.clone();
+        assert!(linked.add_freeform_offset(c, true, d).is_err(), "d={d}: the plain offset is not at the distance, so it cannot be linked");
+        assert_eq!(linked, sk, "a refused linked offset leaves the sketch unchanged");
+        let mut out = sk.clone();
+        let FreeformOffsetOutput::Unlinked(curves) = out.offset_freeform(c, true, d).unwrap() else {
+            panic!("d={d}: the offset must be trimmed, not linked");
+        };
+        let r = measure(&out, &source, &curves, d, false);
+        assert!(r.worst_distance <= OFFSET_TOLERANCE, "d={d}: trimmed result is {} off the distance", r.worst_distance);
+        assert!(r.worst_coverage <= OFFSET_TOLERANCE, "d={d}: trimmed result misses {} of its boundary", r.worst_coverage);
+    }
+}
