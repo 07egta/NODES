@@ -10,6 +10,13 @@
 //! like a linked offset; a corner's arc is exact. Every pair of fitted spans is proven
 //! apart except at the nodes they share. The result is ordinary curves: it is not linked
 //! to its source.
+//!
+//! An open curve's offset ends on the normal at each end of the source; it has no round
+//! caps. So near a free end the plain offset can run into the region nearer the source than
+//! the distance (round the cap about an end, or across the other side's offset) without
+//! crossing itself. It is trimmed where it meets that region's boundary, and the kept
+//! stretch ends there freely. A linked offset of an open curve is refused when this
+//! happens anywhere, so every point of every result is at the distance.
 use super::{Certificate, H, MAX_OFFSET_WORK, MAX_PIECES, OFFSET_TOLERANCE, Result, bad, certify, normal_point};
 use crate::{CurveKind, Sketch, fit_beziers};
 use solidcraft_geom::{Seg2, Vec2};
