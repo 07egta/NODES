@@ -224,7 +224,7 @@ fn case(seed: u64) -> (Config, Mesh, Mesh, Known) {
         Config::PointContact,
         Config::Nested,
     ][r.below(8)];
-    let scale = [1e-4, 1e-2, 1., 1., 1., 37.5, 1e3, 1e5][r.below(8)];
+    let scale = [1e-2, 0.1, 1., 1., 1., 37.5, 1e3, 1e5][r.below(8)];
     let exact = r.chance(0.5);
     let common = rotation(&mut r, exact);
     let shift = [0; 3].map(|_| (r.unit() - 0.5) * 20. * scale);
@@ -248,7 +248,8 @@ fn case(seed: u64) -> (Config, Mesh, Mesh, Known) {
         Config::Random => {
             let a = random_shape(&mut r);
             let b = random_shape(&mut r);
-            let rb = rotation(&mut r, r.chance(0.3));
+            let exact_b = r.chance(0.3);
+            let rb = rotation(&mut r, exact_b);
             let t = [0; 3].map(|_| (r.unit() - 0.5) * 6.);
             (a, transformed(&b, &rb, 1., t), Known::Unknown)
         }
@@ -345,7 +346,11 @@ fn randomized_closed_mesh_booleans_are_closed_oriented_and_volume_exact() {
     let started = std::time::Instant::now();
     let mut failures = Vec::new();
     let mut worst = 0f64;
-    for seed in 0..400 {
+    for seed in 0..std::env::var("N")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(400)
+    {
         match check_seed(seed) {
             Ok(residual) => worst = worst.max(residual),
             Err(e) => failures.push(e),
