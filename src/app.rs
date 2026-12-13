@@ -504,6 +504,8 @@ pub struct NodesApp {
     /// ショートカット一覧 window (?).
     shortcuts_open: bool,
     keyboard_bindings: Bindings,
+    /// Search text used only by the read-only shortcut help.
+    shortcuts_search: String,
     /// Selected theme (saved in the settings file).
     theme_mode: theme::Mode,
     /// Node shelf: tabs, favourites, and the drag / Space state.
@@ -714,6 +716,7 @@ impl NodesApp {
             palette_wire_port: 0,
             shortcuts_open: false,
             keyboard_bindings,
+            shortcuts_search: String::new(),
             theme_mode,
             shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
             saved_lists: (favorites, saved_recent),
@@ -5045,23 +5048,28 @@ impl NodesApp {
             Tutorial => self.tutorial.start(),
         }
     }
-    /// Configurable app shortcuts; panel-local input stays in its own handler.
+    /// Configurable app shortcuts (panel-local input stays in its own handler),
+    /// plus a searchable, read-only catalog of default keys and gestures.
     fn shortcuts_dialog(&mut self, ctx: &egui::Context) {
         if !self.shortcuts_open {
             return;
         }
         let mut open = true;
         let mut error = None;
-        egui::Window::new("キーボードショートカット")
+        egui::Window::new("キーボードショートカット / Keyboard shortcuts")
             .open(&mut open)
             .collapsible(false)
-            .default_width(520.)
-            .max_width((ctx.content_rect().width() - 64.0).clamp(280.0, 520.0))
+            .default_width(560.)
+            .max_width((ctx.content_rect().width() - 48.0).clamp(260.0, 560.0))
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
+                ui.label(theme::small(
+                    "Windows: Ctrl 表記。? はノード検索です。ヘルプはメニューや操作検索から開けます。",
+                ));
+                ui.add_space(6.);
                 egui::ScrollArea::vertical()
                     .id_salt("keyboard_shortcuts_body")
-                    .max_height((ctx.content_rect().height() - 150.0).max(160.0))
+                    .max_height((ctx.content_rect().height() - 190.0).max(120.0))
                     .show(ui, |ui| {
                         if let Err(message) = self.keyboard_bindings.editor(ui) {
                             error = Some(message);
@@ -5069,17 +5077,45 @@ impl NodesApp {
                         ui.separator();
                         ui.collapsing("固定操作と既定の操作一覧", |ui| {
                             ui.label("一覧の変更可能なキーは既定値です。現在の割り当ては上の設定欄を参照してください。");
+                            ui.horizontal(|ui| {
+                                ui.label("検索 / Search");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.shortcuts_search)
+                                        .hint_text("操作名・English・Ctrl+S・未割当"),
+                                );
+                                if ui.small_button("クリア").clicked() {
+                                    self.shortcuts_search.clear();
+                                }
+                            });
+                            let entries = crate::shortcut_help::rows();
+                            let matches =
+                                crate::shortcut_help::search(&entries, &self.shortcuts_search);
+                            ui.label(theme::small(format!(
+                                "{} / {} 件（未割当操作も表示）",
+                                matches.len(),
+                                entries.len(),
+                            )));
+                            ui.add_space(6.);
                             egui::Grid::new("shortcut_grid")
                                 .num_columns(2)
-                                .spacing([8., 7.])
+                                .spacing([16., 7.])
+                                .striped(true)
                                 .show(ui, |ui| {
-                                    for (keys, what) in ui_polish::SHORTCUTS {
-                                        ui.label(RichText::new(*keys).size(12.).color(theme::teal()));
-                                        ui.label(RichText::new(if *keys == "?" {
-                                            "ノード検索を開く"
+                                    for row in matches {
+                                        let color = if row.assigned {
+                                            theme::teal()
                                         } else {
-                                            *what
-                                        }).size(12.));
+                                            ui.visuals().weak_text_color()
+                                        };
+                                        ui.label(RichText::new(row.keys.as_str()).size(12.).color(color));
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(&row.label_ja).size(12.))
+                                                .on_hover_text(&row.keywords_en);
+                                            if row.duplicate {
+                                                ui.label(RichText::new("同じキーの登録あり / Duplicate")
+                                                    .size(10.).color(ui.visuals().warn_fg_color));
+                                            }
+                                        });
                                         ui.end_row();
                                     }
                                 });
