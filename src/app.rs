@@ -2397,16 +2397,25 @@ impl NodesApp {
 
     fn topbar(&mut self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
-        let focus_key = egui::Id::new("nodes.file_toolbar_focus_once");
-        let request = ctx.data_mut(|data| {
-            let previous = data.get_temp::<u64>(focus_key);
-            data.remove::<u64>(focus_key);
-            previous
+        let pending = ctx.data_mut(|data| {
+            let mut take = |name| {
+                let key = egui::Id::new(name);
+                let queued = data.get_temp::<u64>(key);
+                data.remove::<u64>(key);
+                queued.filter(|queued| frame.saturating_sub(*queued) <= 1)
+            };
+            let file = take("nodes.file_toolbar_focus_once");
+            let view = take("nodes.view_toolbar_focus_once");
+            if view.is_some() && view >= file {
+                Some(CommandAction::FocusViewToolbar)
+            } else {
+                file.map(|_| CommandAction::FocusFileToolbar)
+            }
         });
         // Focus only after a deliberate palette command, and never take it
         // away from a dialog, the canvas's text editor, or a pointer action
         // that arrived after the command. Consume the request even if blocked.
-        let focus_file_tools = request.is_some_and(|queued| frame.saturating_sub(queued) <= 1)
+        let toolbar_focus_allowed = pending.is_some()
             && !self.departure_modal_active()
             && self.recovery.is_empty()
             && self.file_picker.is_none()
@@ -2433,6 +2442,10 @@ impl NodesApp {
                     && !i.pointer.any_down()
                     && i.raw.dropped_files.is_empty()
             });
+        let focus_file_tools =
+            toolbar_focus_allowed && pending == Some(CommandAction::FocusFileToolbar);
+        let focus_view_tools =
+            toolbar_focus_allowed && pending == Some(CommandAction::FocusViewToolbar);
         egui::TopBottomPanel::top("topbar")
             .exact_height(44.)
             .frame(
@@ -2758,21 +2771,7 @@ impl NodesApp {
                             labels,
                             focus_file_tools,
                         );
-                        let repeat_activation = open_tool.has_focus()
-                            && ctx.input(|i| {
-                                i.events.iter().any(|event| matches!(event,
-                                    egui::Event::Key {
-                                        key: egui::Key::Enter | egui::Key::Space,
-                                        pressed: true,
-                                        repeat: true,
-                                        ..
-                                    }))
-                            });
-                        if open_tool.clicked()
-                            && !focus_file_tools
-                            && (open_tool.clicked_by(egui::PointerButton::Primary)
-                                || (!repeat_activation && !self.keyboard_bindings.ime_blocked))
-                        {
+                        if toolbar_activation(ctx, &open_tool, focus_file_tools, self.keyboard_bindings.ime_blocked) {
                             self.open_dialog(ctx);
                         }
                         if melt::tool_button(
@@ -2837,16 +2836,16 @@ impl NodesApp {
                         .max_rect(full)
                         .layout(Layout::right_to_left(Align::Center)),
                     |ui| {
-                        if melt::tool_button(
+                        let fit_tool = melt::tool_button_focused(
                             ui,
                             melt::Tool::Fit,
                             "全体",
-                            "すべてのノードを画面に収める  F",
+                            "全体を画面に収める  F",
                             false,
                             wide,
-                        )
-                        .clicked()
-                        {
+                            focus_view_tools,
+                        );
+                        if toolbar_activation(ctx, &fit_tool, focus_view_tools, self.keyboard_bindings.ime_blocked) {
                             self.canvas.fit_requested = true;
                             self.fit_preview();
                         }
@@ -5088,11 +5087,14 @@ impl NodesApp {
         match action {
             NewProject => self.request(PendingAction::New, ctx),
             OpenProject => self.open_dialog(ctx),
-            FocusFileToolbar => {
+            FocusFileToolbar | FocusViewToolbar => {
+                let name = if action == FocusFileToolbar {
+                    "nodes.file_toolbar_focus_once"
+                } else {
+                    "nodes.view_toolbar_focus_once"
+                };
                 let frame = ctx.cumulative_frame_nr();
-                ctx.data_mut(|data| {
-                    data.insert_temp(egui::Id::new("nodes.file_toolbar_focus_once"), frame);
-                });
+                ctx.data_mut(|data| data.insert_temp(egui::Id::new(name), frame));
                 ctx.request_repaint();
             }
             SaveProject => {
@@ -6690,6 +6692,37 @@ mod node_duplicate_command_tests;
 #[cfg(test)]
 #[path = "unsaved_departure_tests.rs"]
 mod unsaved_departure_tests;
+
+// A palette action transfers focus only. A carried Return, IME confirmation
+// or Space repeat must not activate the newly focused tool.
+fn toolbar_activation(
+    ctx: &egui::Context,
+    response: &egui::Response,
+    focus_only: bool,
+    ime_blocked: bool,
+) -> bool {
+    if focus_only || !response.clicked() {
+        return false;
+    }
+    if response.clicked_by(egui::PointerButton::Primary) {
+        return true;
+    }
+    !ime_blocked
+        && !(response.has_focus()
+            && ctx.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter | egui::Key::Space,
+                            pressed: true,
+                            repeat: true,
+                            ..
+                        }
+                    )
+                })
+            }))
+}
 
 // Leave Shift+Tab and other modified Tab events to the normal focus/input route.
 fn plain_palette_tab_pressed(ctx: &egui::Context) -> bool {

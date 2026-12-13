@@ -30,6 +30,7 @@ pub enum CommandAction {
     NewProject,
     OpenProject,
     FocusFileToolbar,
+    FocusViewToolbar,
     SaveProject,
     SaveProjectAs,
     ExportStl,
@@ -371,6 +372,13 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
             "keyboard toolbar focus file ツールバー フォーカス ふぁいるつーる",
             None,
             CommandAction::FocusFileToolbar,
+        ),
+        command(
+            "focus.view_toolbar",
+            "表示ツールに移動",
+            "keyboard view toolbar focus show display area 表示 ひょうじ つーるばー 格子 地図 全体",
+            None,
+            CommandAction::FocusViewToolbar,
         ),
         command(
             "help.tutorial",
