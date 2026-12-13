@@ -1,0 +1,78 @@
+name: macOS arm64 distribution candidate
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/bin/nodes-agent.rs'
+      - 'scripts/packaged_smoke.py'
+      - '.github/workflows/macos-distribution.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-distribution-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Record actual platform and build
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustc --version --verbose
+          cargo build --release --locked --bins
+          cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/nodes-metadata.json"
+      - name: Package and verify development tarball
+        run: |
+          package="$RUNNER_TEMP/NODES-macos-arm64"
+          mkdir "$package"
+          cp target/release/NODES target/release/nodes-cli README.md LICENSE-MIT LICENSE-APACHE Cargo.lock "$package/"
+          cp -R examples licenses docs "$package/"
+          python3 scripts/packaged_smoke.py stage-agent --metadata "$RUNNER_TEMP/nodes-metadata.json" --binaries target/release --package "$package"
+          printf 'NODES development build\nCommit: %s\nTarget: aarch64-apple-darwin\nNot notarized; interactive GUI and physical hardware unverified.\n' "$GITHUB_SHA" > "$package/BUILD-INFO.txt"
+          tar -czf "$RUNNER_TEMP/NODES-macos-arm64.tar.gz" -C "$package" .
+          (cd "$RUNNER_TEMP" && shasum -a 256 NODES-macos-arm64.tar.gz > NODES-macos-arm64.tar.gz.sha256 && shasum -a 256 -c NODES-macos-arm64.tar.gz.sha256)
+      - name: Extract and run native binaries
+        run: |
+          package="$RUNNER_TEMP/NODES macOS portable"
+          mkdir "$package"
+          tar -xzf "$RUNNER_TEMP/NODES-macos-arm64.tar.gz" -C "$package"
+          python3 scripts/packaged_smoke.py smoke --metadata "$RUNNER_TEMP/nodes-metadata.json" --package "$package" --report "$RUNNER_TEMP/nodes-macos-smoke.json"
+          for executable in "$package/NODES" "$package/nodes-cli" "$package/nodes-agent"; do
+            test -f "$executable" || continue
+            file "$executable" >> "$RUNNER_TEMP/nodes-macos-dependencies.txt"
+            otool -L "$executable" >> "$RUNNER_TEMP/nodes-macos-dependencies.txt"
+            if codesign --verify --strict "$executable" >> "$RUNNER_TEMP/nodes-macos-signatures.txt" 2>&1; then
+              printf '%s: codesign verification passed (not notarization)\n' "$executable" >> "$RUNNER_TEMP/nodes-macos-signatures.txt"
+            else
+              printf '%s: codesign verification failed or unsigned; development only\n' "$executable" >> "$RUNNER_TEMP/nodes-macos-signatures.txt"
+            fi
+          done
+      - name: Upload development artifact and evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: NODES-macos-arm64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/NODES-macos-arm64.tar.gz
+            ${{ runner.temp }}/NODES-macos-arm64.tar.gz.sha256
+            ${{ runner.temp }}/nodes-macos-smoke.json
+            ${{ runner.temp }}/nodes-macos-dependencies.txt
+            ${{ runner.temp }}/nodes-macos-signatures.txt
+          if-no-files-found: error
+          retention-days: 14

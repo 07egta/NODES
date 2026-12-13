@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
+use crate::print_info::bridge_paths::inspect_bridges;
+
 /// Upper bound on stored path points (and slice points), so a graph cannot exhaust memory.
 pub const MAX_POINTS: usize = 800_000;
 /// Upper bound on the number of paths.
@@ -208,6 +210,10 @@ pub struct Profile {
     pub preflow_dwell_ms: u32,
     /// Safety limit for the volumetric flow, mm³/s. 0 = not checked.
     pub max_flow_mm3_s: f64,
+    /// Speed of bridge spans (mm/s). None = same as the normal speed.
+    pub bridge_speed: Option<f64>,
+    /// Fan of bridge spans (%). None = same as the normal fan.
+    pub bridge_fan_pct: Option<f64>,
     /// Arc fitting tolerance, mm. 0 = off. Uses G2/G3, so the firmware must support arcs.
     pub arc_tol_mm: f64,
     /// Leave out X/Y/Z words that equal the last written position (F is already left out
@@ -260,6 +266,8 @@ impl Profile {
                 pressure_dwell_ms: 0,
                 preflow_dwell_ms: 0,
                 max_flow_mm3_s: 0.0,
+                bridge_speed: None,
+                bridge_fan_pct: None,
                 arc_tol_mm: 0.0,
                 compact: false,
                 skip_retract_inside: false,
@@ -287,6 +295,8 @@ impl Profile {
                 pressure_dwell_ms: 0,
                 preflow_dwell_ms: 0,
                 max_flow_mm3_s: 15.0,
+                bridge_speed: None,
+                bridge_fan_pct: None,
                 arc_tol_mm: 0.0,
                 compact: false,
                 skip_retract_inside: false,
@@ -322,14 +332,23 @@ impl Profile {
         if !in_range(self.fan_pct, 0.0, 100.0) {
             return Err("ファンは 0〜100 % にしてください。".into());
         }
+        if !in_range(self.arc_tol_mm, 0.0, 0.5) {
+            return Err("円弧の許容誤差は 0〜0.5 mm にしてください。".into());
+        }
+        if self.bridge_speed.is_some_and(|v| !in_range(v, 1.0, 500.0)) {
+            return Err("ブリッジの速度は 1〜500 mm/s にしてください。".into());
+        }
+        if self
+            .bridge_fan_pct
+            .is_some_and(|v| !in_range(v, 0.0, 100.0))
+        {
+            return Err("ブリッジのファンは 0〜100 % にしてください。".into());
+        }
         if !in_range(self.retract_mm, 0.0, 30.0)
             || !in_range(self.retract_speed, 1.0, 200.0)
             || !in_range(self.retract_min_travel, 0.0, 500.0)
         {
             return Err("リトラクトの値が範囲外です。".into());
-        }
-        if !in_range(self.arc_tol_mm, 0.0, 0.5) {
-            return Err("円弧の許容誤差は 0〜0.5 mm にしてください。".into());
         }
         if !in_range(self.hop_mm, 0.0, 50.0) || !in_range(self.hop_min_travel, 0.0, 500.0) {
             return Err("Zホップの値が範囲外です。".into());
@@ -572,6 +591,41 @@ impl GcodeJob {
             / 100.0
     }
 
+    /// Arc-length ranges (mm, measured from each path's first point) of the bridge spans,
+    /// sorted per path. Empty unless a bridge speed or fan is set, so a default job walks
+    /// exactly as before.
+    fn bridge_arcs(&self, cancel: &dyn Fn() -> bool) -> Result<Vec<Vec<(f64, f64)>>, String> {
+        let mut out: Vec<Vec<(f64, f64)>> = vec![Vec::new(); self.paths.len()];
+        if self.profile.bridge_speed.is_none() && self.profile.bridge_fan_pct.is_none() {
+            return Ok(out);
+        }
+        let report = inspect_bridges(self, cancel)?;
+        let mut cached: Option<(usize, Vec<f64>)> = None;
+        for span in &report.spans {
+            let Some(path) = self.paths.get(span.path_index) else {
+                continue;
+            };
+            if cached.as_ref().is_none_or(|(i, _)| *i != span.path_index) {
+                cached = Some((span.path_index, arc_table(path)));
+            }
+            let Some((_, cum)) = cached.as_ref() else {
+                continue;
+            };
+            let (Some(&base), Some(a)) = (cum.get(span.first_edge), path.pts.get(span.first_edge))
+            else {
+                continue;
+            };
+            let s0 = base + (span.start_mm[0] - a[0]).hypot(span.start_mm[1] - a[1]);
+            if let Some(slot) = out.get_mut(span.path_index) {
+                slot.push((s0, s0 + span.length_mm));
+            }
+        }
+        for slot in &mut out {
+            slot.sort_by(|x, y| x.0.total_cmp(&y.0));
+        }
+        Ok(out)
+    }
+
     /// Visit every move of the job in print order. This is the one place that decides
     /// where retractions, hops and dwells go.
     pub fn walk(
@@ -585,13 +639,15 @@ impl GcodeJob {
         let mut retracted = false;
         let mut last_layer: Option<u32> = None;
         let mut steps = 0usize;
+        let bridges = self.bridge_arcs(cancel)?;
         // None = retract every long travel (the option is off, or the grid is too big).
         let walls = if p.skip_retract_inside {
             self.wall_grid(cancel)?
         } else {
             None
         };
-        for path in &self.paths {
+        let empty: &[(f64, f64)] = &[];
+        for (path_index, path) in self.paths.iter().enumerate() {
             let Some(&first) = path.pts.first() else {
                 continue;
             };
@@ -613,6 +669,7 @@ impl GcodeJob {
                 kind,
                 layer,
                 hop,
+                bridge: false,
             };
             if last_layer != Some(layer) {
                 visit(&mk(Op::Layer, first, first, 0.0, 0.0, false))?;
@@ -677,6 +734,10 @@ impl GcodeJob {
                 ))?;
             }
             let feed = self.feed_for(kind, layer);
+            let bridge_feed = p.bridge_speed.unwrap_or(feed);
+            let ranges = bridges.get(path_index).map_or(empty, Vec::as_slice);
+            let mut cursor = 0usize;
+            let mut arc = 0.0_f64;
             let n = path.pts.len();
             let mut at = first;
             for i in 0..path.edge_count() {
@@ -684,8 +745,20 @@ impl GcodeJob {
                     break;
                 };
                 let len = dist3(at, to);
+                let (c0, c1) = (arc, arc + len);
+                arc = c1;
                 if len > 1e-9 {
-                    visit(&mk(Op::Print, at, to, feed, len * e_mm, false))?;
+                    for (t0, t1, bridge) in bridge_pieces(ranges, &mut cursor, c0, c1) {
+                        let from = if t0 <= 0.0 { at } else { lerp3(at, to, t0) };
+                        let end = if t1 >= 1.0 { to } else { lerp3(at, to, t1) };
+                        let piece = dist3(from, end);
+                        if piece > 1e-9 {
+                            let feed_here = if bridge { bridge_feed } else { feed };
+                            let mut mv = mk(Op::Print, from, end, feed_here, piece * e_mm, false);
+                            mv.bridge = bridge;
+                            visit(&mv)?;
+                        }
+                    }
                 }
                 at = to;
                 steps += 1;
@@ -700,6 +773,82 @@ impl GcodeJob {
         }
         Ok(())
     }
+}
+
+/// Cumulative arc length at each point of a path: entry k is the length up to point k.
+fn arc_table(path: &PathSeg) -> Vec<f64> {
+    let mut cum = vec![0.0];
+    let mut total = 0.0;
+    let n = path.pts.len();
+    for i in 0..path.edge_count() {
+        let (Some(&a), Some(&b)) = (path.pts.get(i), path.pts.get((i + 1) % n)) else {
+            break;
+        };
+        total += dist3(a, b);
+        cum.push(total);
+    }
+    cum
+}
+
+fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+/// Splits the edge that runs from arc length `c0` to `c1` where it enters or leaves a
+/// bridge range. Returns (start, end, bridge) as fractions of the edge. `ranges` is sorted
+/// and disjoint; `cursor` only moves forward, so one path is scanned in linear time.
+fn bridge_pieces(
+    ranges: &[(f64, f64)],
+    cursor: &mut usize,
+    c0: f64,
+    c1: f64,
+) -> Vec<(f64, f64, bool)> {
+    while ranges.get(*cursor).is_some_and(|r| r.1 <= c0) {
+        *cursor += 1;
+    }
+    let start = *cursor;
+    let overlapping = ranges.get(start..).unwrap_or(&[]);
+    let mut cuts = vec![c0, c1];
+    for &(s, e) in overlapping.iter().take_while(|r| r.0 < c1) {
+        cuts.extend([s, e].into_iter().filter(|v| *v > c0 && *v < c1));
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let span = c1 - c0;
+    cuts.windows(2)
+        .filter(|w| w[1] > w[0])
+        .map(|w| {
+            let mid = (w[0] + w[1]) / 2.0;
+            let bridge = overlapping
+                .iter()
+                .take_while(|r| r.0 < c1)
+                .any(|r| r.0 <= mid && mid <= r.1);
+            ((w[0] - c0) / span, (w[1] - c0) / span, bridge)
+        })
+        .collect()
+}
+
+/// Decides whether the fan must change before a move. `want` is true for a print inside
+/// a bridge while the normal fan is on. Returns the M106 value to write, and updates `active`.
+pub fn bridge_fan_switch(
+    active: &mut bool,
+    want: bool,
+    normal: f64,
+    bridge: Option<f64>,
+) -> Option<f64> {
+    let want = want && bridge.is_some();
+    if want == *active {
+        return None;
+    }
+    *active = want;
+    Some(match (want, bridge) {
+        (true, Some(value)) => value,
+        _ => normal,
+    })
 }
 
 impl GcodeJob {
@@ -782,6 +931,8 @@ pub struct Move {
     pub layer: u32,
     /// A travel at lifted height (Z hop).
     pub hop: bool,
+    /// A print inside a detected bridge span (see `bridge_paths`).
+    pub bridge: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1326,7 +1477,8 @@ fn push_script(t: &mut Text, text: &str) -> Result<(), String> {
 }
 
 /// Writes the body of the file from the walk. Keeps the modal state (E total, feed,
-/// fan, last position) that the text depends on.
+/// fan, last position) that the text depends on. Print moves are held until their run
+/// ends so that consecutive ones can be fitted with arcs.
 struct Body<'a> {
     t: Text,
     job: &'a GcodeJob,
@@ -1341,20 +1493,27 @@ struct Body<'a> {
     emitted: Option<[i64; 3]>,
     /// Print moves waiting for the end of their run.
     run: Vec<Move>,
+    fan_value: f64,
+    bridge_fan: Option<f64>,
+    bridge_active: bool,
 }
 
 impl Body<'_> {
     fn visit(&mut self, m: &Move) -> Result<(), String> {
         if m.op == Op::Print {
             if let Some(prev) = self.run.last()
-                && (prev.layer != m.layer || prev.feed != m.feed)
+                && (prev.layer != m.layer || prev.feed != m.feed || prev.bridge != m.bridge)
             {
                 self.flush()?;
             }
+            self.bridge_switch(m.bridge)?;
             self.run.push(*m);
             return Ok(());
         }
         self.flush()?;
+        if m.op != Op::Layer {
+            self.bridge_switch(false)?;
+        }
         let pr = &self.job.printer;
         let pf = &self.job.profile;
         match m.op {
@@ -1377,12 +1536,12 @@ impl Body<'_> {
                 }
                 self.t.line(&format!(";LAYER:{}", m.layer))?;
                 self.t.line(&format!(";Z:{:.3}", m.to[2]))?;
-                let fan_value = (pf.fan_pct * 2.55).round();
                 if pr.heated
                     && pf.fan_pct > 0.0
                     && !self.fan_on
                     && (m.layer >= pf.fan_from_layer || m.kind == PathKind::Spiral)
                 {
+                    let fan_value = self.fan_value;
                     self.t.line(&format!("M106 S{fan_value:.0} ; ファン開始"))?;
                     self.fan_on = true;
                 }
@@ -1403,6 +1562,21 @@ impl Body<'_> {
                 self.t.line(&words.join(" "))?;
             }
             Op::Dwell(ms) => self.t.line(&format!("G4 P{ms}"))?,
+        }
+        Ok(())
+    }
+
+    /// Writes the fan change for a bridge span, when the state changes.
+    fn bridge_switch(&mut self, bridge: bool) -> Result<(), String> {
+        let want = self.fan_on && bridge;
+        if let Some(v) = bridge_fan_switch(
+            &mut self.bridge_active,
+            want,
+            self.fan_value,
+            self.bridge_fan,
+        ) {
+            self.t
+                .line(&format!("M106 S{v:.0} ; ファン（ブリッジ区間）"))?;
         }
         Ok(())
     }
@@ -1446,10 +1620,10 @@ impl Body<'_> {
     }
 
     fn print_line(&mut self, m: &Move) -> Result<(), String> {
-        let pf = &self.job.profile;
+        let relative = self.job.profile.relative_e;
         self.top_z = self.top_z.max(m.to[2]);
         self.e_abs += m.e;
-        let e = if pf.relative_e { m.e } else { self.e_abs };
+        let e = if relative { m.e } else { self.e_abs };
         let mut words = vec!["G1".to_string()];
         words.extend(self.axis_words(m.to));
         words.push(format!("E{e:.5}"));
@@ -1471,11 +1645,11 @@ impl Body<'_> {
         let (Some(first), Some(end)) = (segs.first(), segs.last()) else {
             return Ok(());
         };
-        let pf = &self.job.profile;
+        let relative = self.job.profile.relative_e;
         let e_sum: f64 = segs.iter().map(|m| m.e).sum();
         self.top_z = self.top_z.max(end.to[2]);
         self.e_abs += e_sum;
-        let e = if pf.relative_e { e_sum } else { self.e_abs };
+        let e = if relative { e_sum } else { self.e_abs };
         let mut words = vec![if ccw { "G3" } else { "G2" }.to_string()];
         words.extend(self.axis_words(end.to));
         words.push(format!(
@@ -1604,6 +1778,7 @@ impl GcodeJob {
         t.line(";BODY-START")?;
 
         // Body. Print moves are held until their run ends so that arcs can be fitted.
+        let fan_value = (pf.fan_pct * 2.55).round();
         let mut body = Body {
             t,
             job: self,
@@ -1616,9 +1791,18 @@ impl GcodeJob {
             last: [0.0, 0.0, 0.0],
             emitted: None,
             run: Vec::new(),
+            fan_value,
+            bridge_fan: pf.bridge_fan_pct.map(|p| (p * 2.55).round()),
+            bridge_active: false,
         };
         self.walk(cancel, &mut |m| body.visit(m))?;
         body.flush()?;
+        if let Some(v) =
+            bridge_fan_switch(&mut body.bridge_active, false, fan_value, body.bridge_fan)
+        {
+            body.t
+                .line(&format!("M106 S{v:.0} ; ファン（ブリッジ区間の終了）"))?;
+        }
         let t = &mut body.t;
         let e_abs = body.e_abs;
         let top_z = body.top_z;
@@ -3129,11 +3313,24 @@ mod tests {
     }
 
     #[test]
+    fn bridge_pieces_split_only_at_range_edges() {
+        let ranges = [(2.0, 5.0), (7.0, 8.0)];
+        let mut cursor = 0;
+        let pieces = bridge_pieces(&ranges, &mut cursor, 0.0, 10.0);
+        let flags: Vec<bool> = pieces.iter().map(|p| p.2).collect();
+        assert_eq!(flags, [false, true, false, true, false]);
+        assert!((pieces[0].1 - 0.2).abs() < 1e-12);
+        assert!((pieces[3].0 - 0.7).abs() < 1e-12);
+        // A later edge that starts past every range keeps the cursor and gets one piece.
+        let after = bridge_pieces(&ranges, &mut cursor, 10.0, 12.0);
+        assert_eq!(after, vec![(0.0, 1.0, false)]);
+    }
+
+    #[test]
     fn cancel_stops_the_walk() {
         let job = job_with(vec![square(0.2, 0, PathKind::Outer); 5000]);
         assert!(job.stats(&|| true).is_err());
     }
-
     fn line_at(x: f64) -> PathSeg {
         PathSeg {
             pts: vec![[x, 10.0, 0.2], [x + 1.0, 10.0, 0.2]],
