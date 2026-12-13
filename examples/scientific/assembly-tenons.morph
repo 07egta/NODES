@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "name": "離散組み立て — 2×2×1 ほぞ付き立方体",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "scientific_assembly_connections",
+        "name": "接続表",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "nx": 2,
+          "ny": 2,
+          "nz": 1
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "scientific_assembly_blocks",
+        "name": "ほぞ付き部品",
+        "position": [
+          20,
+          250
+        ],
+        "params": {
+          "nx": 2,
+          "ny": 2,
+          "nz": 1,
+          "size": 10,
+          "width": 2,
+          "depth": 1,
+          "clearance": 0.1
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          350,
+          250
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 1
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 1
+}
