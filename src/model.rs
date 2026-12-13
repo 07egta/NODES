@@ -1090,6 +1090,12 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Branch-local sample quantiles, appended to preserve serialized identities.
+    Quartiles,
+    Percentile,
+    // Dense row-major matrix operations, appended.
+    MatrixAdd,
+    MatrixDeterminant,
     // GH2 Surface Domains, with a separate legacy V adapter.
     SurfaceDomain,
     SurfaceDomainV,
@@ -2027,6 +2033,10 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::Quartiles,
+            Self::Percentile,
+            Self::MatrixAdd,
+            Self::MatrixDeterminant,
             Self::SurfaceDomain,
             Self::SurfaceDomainV,
             Self::ScrewHoleDiameter,

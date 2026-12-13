@@ -292,9 +292,34 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "中央値",
                 category: "数値",
-                description: "枝ごとに中央値。",
+                description: "枝ごとに中央値。偶数個は中央2値の平均、空枝は空出力。",
                 keywords: "median statistics",
                 inputs: &[g("values", "数値リスト", DataType::Number)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        Quartiles => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "四分位数",
+                category: "数値",
+                description: "枝ごとに最小・Q1・中央値・Q3・最大の5値 (Type 7)。空枝は空出力。",
+                keywords: "quartile quartiles quantile statistics 四分位",
+                inputs: &[g("values", "数値リスト", DataType::Number)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        Percentile => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "パーセンタイル",
+                category: "数値",
+                description: "枝ごとに0〜100の百分位数 (Type 7)。設定は枝の先頭値、空枝は空出力。",
+                keywords: "percentile quantile statistics 百分位",
+                inputs: &[
+                    g("values", "数値リスト", DataType::Number),
+                    n("percent", "百分位 (0〜100)", 50.0, 0.0, 100.0, 0.1),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -1094,6 +1119,36 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             };
             Some(&SPEC)
         }
+        MatrixAdd => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "行列加算",
+                category: "数値",
+                description: "同じ行数・列数の行列 A と B を要素ごとに加算。行優先の数値列。",
+                keywords: "matrix add addition sum",
+                inputs: &[
+                    g("a", "行列 A", DataType::Number),
+                    g("b", "行列 B", DataType::Number),
+                    i("rows", "行数", 2.0, 1.0, 64.0),
+                    i("cols", "列数", 2.0, 1.0, 64.0),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        MatrixDeterminant => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "行列式",
+                category: "数値",
+                description: "行優先の正方行列の行列式。ピボット付き消去法。",
+                keywords: "matrix determinant det",
+                inputs: &[
+                    g("matrix", "行優先の数値列", DataType::Number),
+                    i("size", "次数", 2.0, 1.0, 32.0),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
         MatrixTranspose => {
             static SPEC: NodeSpec = NodeSpec {
                 label: "行列転置",
@@ -1274,6 +1329,8 @@ pub fn is_list_kind(kind: NodeKind) -> bool {
             | Product
             | Average
             | Median
+            | Quartiles
+            | Percentile
             | Variance
             | StdDeviation
             | DomainEndpoint
@@ -1289,6 +1346,8 @@ pub fn is_list_kind(kind: NodeKind) -> bool {
             | CreateSet
             | DuplicateDetection
             | ClosestPoint
+            | MatrixAdd
+            | MatrixDeterminant
             | MatrixTranspose
             | MatrixMultiply
             | MatrixInverse
@@ -1800,6 +1859,114 @@ fn matrix_shape(data: &[f64], rows: usize, cols: usize) -> Result<(), String> {
         Ok(())
     }
 }
+// Split a finite, positive nonzero magnitude into [1, 2) * 2^exponent,
+// including subnormals. Keep the determinant product in this representation
+// to avoid premature overflow/underflow when large and small pivots cancel.
+fn determinant_parts(mut magnitude: f64) -> (f64, i32) {
+    let mut shift = 0;
+    if magnitude < f64::MIN_POSITIVE {
+        magnitude *= (1_u64 << 52) as f64;
+        shift = 52;
+    }
+    let bits = magnitude.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023 - shift;
+    let fraction = f64::from_bits((bits & ((1_u64 << 52) - 1)) | (1023_u64 << 52));
+    (fraction, exponent)
+}
+
+// Only normal powers of two are needed here; subnormal results are rounded
+// once, in the final multiplication.
+fn determinant_power(exponent: i32) -> f64 {
+    debug_assert!((-1022..=1023).contains(&exponent));
+    f64::from_bits(((exponent + 1023) as u64) << 52)
+}
+
+/// Partial-pivot elimination without the inverse/solve pivot tolerance.
+/// A computed zero pivot gives zero, while a nonrepresentable nonzero
+/// determinant or an unsafe intermediate produces an explicit error.
+/// This is an approximate f64 determinant, not an exact rank oracle.
+fn matrix_determinant(
+    mut a: Vec<f64>,
+    size: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<f64, String> {
+    matrix_shape(&a, size, size)?;
+    let mut exponent = 0;
+    let mut fraction = 1.0;
+    let mut negative = false;
+    for row in a.chunks_exact_mut(size) {
+        cancelled(stop)?;
+        let largest = row.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        if largest == 0.0 {
+            return Ok(0.0);
+        }
+        // Exact power-of-two rescaling bounds ordinary rows. If it would
+        // discard a nonzero entry or its low bits, keep that row unchanged.
+        let row_exponent = determinant_parts(largest).1.max(-1022);
+        let scale = determinant_power(row_exponent);
+        if row.iter().all(|&x| (x / scale) * scale == x) {
+            for x in row {
+                *x /= scale;
+            }
+            exponent += row_exponent;
+        }
+    }
+    for k in 0..size {
+        cancelled(stop)?;
+        let mut pivot = k;
+        for row in k + 1..size {
+            if a[row * size + k].abs() > a[pivot * size + k].abs() {
+                pivot = row;
+            }
+        }
+        if a[pivot * size + k] == 0.0 {
+            return Ok(0.0);
+        }
+        if pivot != k {
+            for col in k..size {
+                a.swap(k * size + col, pivot * size + col);
+            }
+            negative = !negative;
+        }
+        let diagonal = a[k * size + k];
+        negative ^= diagonal.is_sign_negative();
+        let (part, power) = determinant_parts(diagonal.abs());
+        fraction *= part;
+        exponent += power;
+        if fraction >= 2.0 {
+            fraction *= 0.5;
+            exponent += 1;
+        }
+        for row in k + 1..size {
+            cancelled(stop)?;
+            let entry = a[row * size + k];
+            let factor = entry / diagonal;
+            if factor == 0.0 && entry != 0.0 {
+                return Err("行列式の消去係数が表現範囲外です。".into());
+            }
+            for col in k + 1..size {
+                let index = row * size + col;
+                a[index] = (-factor).mul_add(a[k * size + col], a[index]);
+                if !a[index].is_finite() {
+                    return Err("行列式の途中計算が有限ではありません。".into());
+                }
+            }
+        }
+    }
+    if !(-1075..=1023).contains(&exponent) {
+        return Err("行列式が数値の表現範囲外です。".into());
+    }
+    let result = if exponent < -1022 {
+        (fraction * f64::MIN_POSITIVE) * determinant_power(exponent + 1022)
+    } else {
+        fraction * determinant_power(exponent)
+    };
+    if !result.is_finite() || result == 0.0 {
+        return Err("非ゼロの行列式が数値の表現範囲外です。".into());
+    }
+    Ok(if negative { -result } else { result })
+}
+
 /// Scaled partial-pivot Gauss-Jordan elimination on an augmented system.
 /// Returns the right block in row-major order. Rejects numerically tiny pivots.
 /// Large rows are normalized before elimination to avoid overflowing subtraction
@@ -1892,6 +2059,58 @@ fn eliminate(
         out.extend_from_slice(&aug[i * w + size..(i + 1) * w]);
     }
     Ok(out)
+}
+
+/// Type 7 sample quantile, on a nonempty sorted finite list and p in [0, 1].
+/// The rank is computed in binary64; the existing affine interpolator rounds
+/// the value without overflowing on finite endpoints.
+fn quantile_sorted(data: &[f64], p: f64) -> f64 {
+    let last = data.len() - 1;
+    let rank = last as f64 * p;
+    let lower = rank.floor() as usize;
+    if lower == last || rank == lower as f64 {
+        data[lower]
+    } else {
+        lerp(data[lower], data[lower + 1], rank - lower as f64)
+    }
+}
+
+fn order_statistics(
+    kind: NodeKind,
+    input: &[Value],
+    settings: &[Value],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    use NodeKind::*;
+    if input.is_empty() {
+        return Ok(vec![]);
+    }
+    let probability = if kind == Percentile {
+        let Some(value) = settings.first() else {
+            return Ok(vec![]);
+        };
+        let percent = value.number()?;
+        if !(0.0..=100.0).contains(&percent) {
+            return Err("百分位は 0〜100 の範囲で指定してください。".into());
+        }
+        percent / 100.0
+    } else {
+        0.5
+    };
+    let mut data = Vec::with_capacity(input.len());
+    for value in input {
+        cancelled(stop)?;
+        data.push(value.number()?);
+    }
+    data.sort_by(f64::total_cmp);
+    cancelled(stop)?;
+    if kind == Quartiles {
+        Ok([0.0, 0.25, 0.5, 0.75, 1.0]
+            .map(|p| Value::Number(quantile_sorted(&data, p)))
+            .to_vec())
+    } else {
+        scalar(quantile_sorted(&data, probability))
+    }
 }
 
 pub fn run_list(
@@ -1993,6 +2212,24 @@ pub fn run_list(
             }
             Ok(out)
         }
+        MatrixAdd => {
+            let r = dim(lists, 2, 64)?;
+            let c = dim(lists, 3, 64)?;
+            let a = numeric_list(a)?;
+            let b = numeric_list(b)?;
+            matrix_shape(&a, r, c)?;
+            matrix_shape(&b, r, c)?;
+            let mut out = Vec::with_capacity(r * c);
+            for (left, right) in a.chunks_exact(c).zip(b.chunks_exact(c)) {
+                cancelled(stop)?;
+                out.extend(left.iter().zip(right).map(|(x, y)| x + y));
+            }
+            values(out)
+        }
+        MatrixDeterminant => {
+            let size = dim(lists, 1, 32)?;
+            scalar(matrix_determinant(numeric_list(a)?, size, stop)?)
+        }
         MatrixTranspose => {
             let r = dim(lists, 1, 64)?;
             let c = dim(lists, 2, 64)?;
@@ -2062,7 +2299,8 @@ pub fn run_list(
             }
             values(out)
         }
-        Summation | Product | Average | Median | Variance | StdDeviation => {
+        Median | Quartiles | Percentile => order_statistics(kind, a, b, stop),
+        Summation | Product | Average | Variance | StdDeviation => {
             let mut data = Vec::with_capacity(a.len());
             for v in a {
                 cancelled(stop)?;
@@ -2077,15 +2315,6 @@ pub fn run_list(
                 } else {
                     Ok(vec![])
                 };
-            }
-            if kind == Median {
-                data.sort_by(f64::total_cmp);
-                let m = data.len() / 2;
-                return scalar(if data.len() % 2 == 1 {
-                    data[m]
-                } else {
-                    lerp(data[m - 1], data[m], 0.5)
-                });
             }
             if matches!(kind, Variance | StdDeviation) {
                 // Missing mode in legacy direct callers means population.

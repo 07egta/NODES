@@ -1,5 +1,6 @@
 // Every `unsafe` block must state its invariant in a `// SAFETY:` comment (#1391).
 #![deny(clippy::undocumented_unsafe_blocks)]
+pub mod advanced_generation;
 pub mod ai_plan;
 pub mod ai_session;
 pub mod annotations;
@@ -10,8 +11,10 @@ mod biomorph;
 pub mod brep_edges;
 pub mod brep_edit_nodes;
 pub mod cad_command;
+pub mod cam;
 pub mod cluster;
 pub mod cluster_reuse;
+pub mod collaboration;
 pub mod compatibility;
 pub mod compute;
 pub mod compute_policy;
@@ -27,6 +30,8 @@ pub mod engine;
 pub mod export_3dm;
 pub mod expr;
 pub mod extension_contract;
+pub mod fabrication_calibration;
+pub mod fabrication_estimates;
 mod field_nodes;
 pub mod forms_primitives;
 pub mod friendly;
@@ -134,6 +139,7 @@ mod weave;
 
 pub mod curve_geometry;
 pub mod curve_nodes;
+pub mod curve_sampling_delta;
 pub mod math_nodes;
 mod set_ops;
 pub mod surface_curvature;
