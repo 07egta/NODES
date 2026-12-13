@@ -1,5 +1,4 @@
 //! GH1 Repeat Last examples and the existing NODES SetMatchLength contract.
-use nodes::data_tree::MATCH_PARAM;
 use nodes::engine::Evaluator;
 use nodes::gh_sets::run_list;
 use nodes::model::{Graph, MAX_ITEMS, Mesh, NodeKind, Tree, Value};
@@ -123,11 +122,10 @@ fn graph_preserves_sparse_paths_empty_branch_and_last_branch_broadcast() {
         .unwrap();
     graph.connect(a, node, "list").unwrap();
     graph.connect(b, node, "other").unwrap();
-    graph
-        .node_mut(node)
-        .unwrap()
-        .params
-        .insert(MATCH_PARAM.into(), 0.);
+    // SetMatchLength is a list adapter: its inputs are List/List/Item, so the
+    // reserved item-matching parameter is rejected by `validate_parameter`.
+    // Non-legacy adapters already use ordinal branch matching by default, which
+    // is the Longest-List branch policy this fixture exercises.
     let result = Evaluator::default().evaluate(&graph, &|| false);
     assert_eq!(
         result.outputs[&node],
