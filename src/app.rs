@@ -41,6 +41,7 @@ mod cad_command_ui;
 mod cold_open;
 mod gui_ipc;
 mod keyboard_bindings;
+mod multi_selection_properties;
 mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
@@ -3233,38 +3234,7 @@ impl NodesApp {
     fn multi_selection_tools(&mut self, ui: &mut egui::Ui, kind: NodeKind) {
         let selected = self.canvas.selected.clone();
         ui.label(RichText::new(format!("{} ノードを一括編集", selected.len())).strong());
-        let (mut enabled, mut visible) = (0, 0);
-        for node in self
-            .project
-            .graph
-            .nodes
-            .iter()
-            .filter(|node| selected.contains(&node.id))
-        {
-            enabled += usize::from(!node.off);
-            visible += usize::from(node.preview);
-        }
-        ui.label(theme::small(format!(
-            "有効 {enabled}/{} · 3D表示 {visible}/{}",
-            selected.len(),
-            selected.len()
-        )));
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button("有効 / 無効")
-                .on_hover_text("Ctrl+E")
-                .clicked()
-            {
-                self.toggle_off_selected();
-            }
-            if ui
-                .small_button("表示 / 非表示")
-                .on_hover_text("Ctrl+Q")
-                .clicked()
-            {
-                self.toggle_preview_selected();
-            }
-        });
+mod multi_selection_properties;
         if kind == NodeKind::Cluster
             || self
                 .project
