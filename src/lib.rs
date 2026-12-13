@@ -62,6 +62,7 @@ pub mod ghx_migration;
 pub mod gltf_io;
 pub mod graph_api;
 pub mod hybrid_shape;
+pub mod graph_clipboard;
 pub mod hybrid_voxel;
 pub mod image_export;
 pub mod implicit;
