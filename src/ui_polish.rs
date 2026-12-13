@@ -811,7 +811,9 @@ impl PaletteCommand {
             Self::Help => "help dictionary f1 辞典 へるぷ",
             Self::Tutorial => "tutorial learn 練習 初心者 チュートリアル",
             Self::Examples => "examples template 作例 テンプレート",
-            Self::Shortcuts => "shortcuts keyboard ショートカット",
+            Self::Shortcuts => {
+                "shortcuts keyboard ショートカット ショートカット一覧 キーボード操作 キーボードショートカット"
+            }
             Self::Diagnostics => "diagnostics errors エラー 原因 診断",
             Self::Fit => "fit zoom 全体 ズーム",
         }
@@ -2377,6 +2379,26 @@ mod tests {
             assert_eq!(rank_commands(query).unwrap().first(), Some(&expected));
         }
         assert!(rank_commands(">sv").unwrap().is_empty());
+    }
+
+    #[test]
+    fn prefixed_shortcuts_accepts_menu_welcome_and_palette_names() {
+        for name in [
+            "ショートカット一覧",
+            "キーボード操作",
+            "キーボードショートカット",
+        ] {
+            assert_eq!(rank_commands(name), None);
+            for prefix in [">", "＞　"] {
+                let query = format!("{prefix}{name}");
+                assert_eq!(
+                    rank_commands(&query),
+                    Some(vec![PaletteCommand::Shortcuts]),
+                    "{query}"
+                );
+            }
+        }
+        assert_eq!(rank_commands(">ショートカット一覧zz"), Some(vec![]));
     }
 
     #[test]

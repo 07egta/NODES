@@ -1021,7 +1021,7 @@ fn shelf_label_galley(
             label.rfind('（')
         } else {
             // Keep operation names intact even after a katakana stem (ソリッド).
-            ["オフセット", "フィレット"]
+            ["オフセット", "フィレット", "面取り"]
                 .into_iter()
                 .find_map(|suffix| label.strip_suffix(suffix))
                 .map(str::len)
@@ -1961,6 +1961,7 @@ mod tests {
                     (NodeKind::ExactOffsetSolid, "オフセット"),
                     (NodeKind::ExactFilletChord, "フィレット"),
                     (NodeKind::ExactFilletEach, "フィレット"),
+                    (NodeKind::ExactChamferAngle, "面取り"),
                 ] {
                     let label = kind.spec().label;
                     let name = shelf_label_galley(&painter, label, BUTTON_W - 6.);

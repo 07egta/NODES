@@ -982,6 +982,14 @@ impl NodesApp {
             self.preview_revision = None;
         }
     }
+    // A queued canvas fit is consumed the next time the graph is shown.
+    // In CAD, leave the hidden graph (including any pending fit) alone.
+    fn fit_workspace(&mut self) {
+        if !self.workspace_mode.is_cad() {
+            self.canvas.fit_requested = true;
+        }
+        self.fit_preview();
+    }
     fn fit_preview(&mut self) {
         if let Some(items) = self.previews() {
             self.viewport.fit(&items);
@@ -2201,7 +2209,7 @@ impl NodesApp {
             if self.workspace_mode.is_cad() {
                 // Do not route hidden-canvas editing shortcuts into the graph.
                 if self.keyboard_bindings.take(ctx, A::FitAll, false) {
-                    self.fit_preview();
+                    self.fit_workspace();
                 }
                 if command_palette::shortcut_allowed(
                     ctx.input(|i| i.focused),
@@ -2278,8 +2286,7 @@ impl NodesApp {
             if self.keyboard_bindings.take(ctx, A::FitSelection, false) {
                 self.canvas.fit_selection_requested = true;
             } else if self.keyboard_bindings.take(ctx, A::FitAll, false) {
-                self.fit_preview();
-                self.canvas.fit_requested = true;
+                self.fit_workspace();
             }
             if self.keyboard_bindings.take(ctx, A::NextNode, false) {
                 self.select_adjacent_node(true);
@@ -2723,13 +2730,19 @@ impl NodesApp {
                                 self.diagnostics_window.open = true;
                                 ui.close();
                             }
-                            if ui.button("選択にズーム  Shift+F").clicked() {
+                            if ui
+                                .add_enabled(
+                                    !self.workspace_mode.is_cad(),
+                                    egui::Button::new("選択にズーム  Shift+F"),
+                                )
+                                .on_disabled_hover_text("通常CADではノードキャンバスを表示していません")
+                                .clicked()
+                            {
                                 self.canvas.fit_selection_requested = true;
                                 ui.close();
                             }
                             if ui.button("全体表示  F").clicked() {
-                                self.canvas.fit_requested = true;
-                                self.fit_preview();
+                                self.fit_workspace();
                                 ui.close();
                             }
                             ui.menu_button("テーマ", |ui| {
@@ -2891,8 +2904,7 @@ impl NodesApp {
                             focus_view_tools,
                         );
                         if toolbar_activation(ctx, &fit_tool, focus_view_tools, self.keyboard_bindings.ime_blocked) {
-                            self.canvas.fit_requested = true;
-                            self.fit_preview();
+                            self.fit_workspace();
                         }
                         if self.workspace_mode.is_cad() || right.width() < slot * 2. + 4. {
                             return;
@@ -5095,10 +5107,7 @@ impl NodesApp {
             Examples => self.template_open = true,
             Shortcuts => self.shortcuts_open = true,
             Diagnostics => self.diagnostics_window.open = true,
-            Fit => {
-                self.canvas.fit_requested = true;
-                self.fit_preview();
-            }
+            Fit => self.fit_workspace(),
         }
     }
 
@@ -5245,10 +5254,7 @@ impl NodesApp {
             Redo => self.redo(ctx),
             Duplicate => self.duplicate_selected(),
             Delete => self.delete_selected(),
-            FitAll => {
-                self.canvas.fit_requested = true;
-                self.fit_preview();
-            }
+            FitAll => self.fit_workspace(),
             FitSelection => self.canvas.fit_selection_requested = true,
             ToggleCanvasGrid => self.toggle_canvas_grid(),
             ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
@@ -9402,6 +9408,44 @@ mod first_launch_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cad_fit_all_does_not_reframe_the_hidden_node_canvas() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-cad-fit.png")));
+        app.switch_workspace(WorkspaceMode::Nodes);
+        app.canvas.fit_requested = false;
+        app.project.pan = [140., -85.];
+        app.project.zoom = 1.7;
+        let view = (app.project.pan, app.project.zoom);
+        app.switch_workspace(WorkspaceMode::Cad);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.execute_command(CommandAction::FitAll, ctx);
+        });
+        assert!(!app.canvas.fit_requested);
+        app.switch_workspace(WorkspaceMode::Nodes);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200., 800.),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            let _ = app.center_panel(ctx);
+        });
+        assert_eq!((app.project.pan, app.project.zoom), view);
+
+        // The same command in Nodes still queues a fit. CAD must not erase it.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.execute_command(CommandAction::FitAll, ctx);
+        });
+        assert!(app.canvas.fit_requested);
+        app.switch_workspace(WorkspaceMode::Cad);
+        app.fit_workspace();
+        assert!(app.canvas.fit_requested);
+    }
 
     // The supervisor assigns this fresh test process to a Windows Job Object
     // before opening the gate. Never run this pressure probe in the normal suite.

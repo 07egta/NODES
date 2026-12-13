@@ -3307,6 +3307,37 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             [0.06, 0.06],
         ])],
     ),
+    // Right-angle examples at the default settings. Mark one setback
+    // and its 45° angle, or dimension the 1:2 setbacks independently.
+    (
+        NodeKind::ExactChamferAngle,
+        &[
+            Part::Line(&[[0.05, 0.14], [0.2, 0.14], [0.86, 0.8], [0.86, 0.95]]),
+            Part::Line(&[[0.2, 0.14], [0.86, 0.14]]),
+            Part::Line(&[
+                [0.645, 0.14],
+                [0.6395, 0.2096],
+                [0.6232, 0.2775],
+                [0.5965, 0.342],
+                [0.56, 0.4016],
+                [0.5147, 0.4547],
+            ]),
+            Part::Dot([0.2, 0.14]),
+            Part::Dot([0.86, 0.14]),
+        ],
+    ),
+    (
+        NodeKind::ExactChamferUnequal,
+        &[
+            Part::Line(&[[0.09, 0.3], [0.26, 0.3], [0.51, 0.8], [0.51, 0.95]]),
+            Part::Line(&[[0.26, 0.065], [0.51, 0.065]]),
+            Part::Line(&[[0.81, 0.3], [0.81, 0.8]]),
+            Part::Dot([0.26, 0.065]),
+            Part::Dot([0.51, 0.065]),
+            Part::Dot([0.81, 0.3]),
+            Part::Dot([0.81, 0.8]),
+        ],
+    ),
     // One edge: the rounded sections grow in the default 2:4:6
     // radius ratio. Per-edge radii: mark two separate corners, each
     // with its own constant radius.
@@ -4406,6 +4437,7 @@ mod tests {
 
     #[test]
     fn shelf_lines_and_dots_match_their_svg() {
+        let chamfers = include_str!("../assets/ui/chamfer-controls.svg");
         let radii = include_str!("../assets/ui/fillet-radii.svg");
         let fillets = include_str!("../assets/ui/fillet-sections.svg");
         let edits = include_str!("../assets/ui/face-edits.svg");
@@ -4418,6 +4450,8 @@ mod tests {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
         for (sheet, kind, counts) in [
+            (chamfers, NodeKind::ExactChamferAngle, (3, 2)),
+            (chamfers, NodeKind::ExactChamferUnequal, (3, 4)),
             (radii, NodeKind::ExactFilletVariable, (2, 0)),
             (radii, NodeKind::ExactFilletEach, (2, 2)),
             (fillets, NodeKind::ExactFilletG2, (4, 0)),
