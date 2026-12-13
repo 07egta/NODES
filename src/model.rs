@@ -1189,6 +1189,8 @@ pub enum NodeKind {
     // Scalar numeric rounding, appended to preserve existing serialized identities.
     Truncate,
     RoundToMultiple,
+    // GH1 Curve Extremes: plane-normal high/low selections (single-output compatibility mode).
+    CurveExtremes,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2173,6 +2175,7 @@ impl NodeKind {
             Self::MatrixDeterminant,
             Self::Truncate,
             Self::RoundToMultiple,
+            Self::CurveExtremes,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
