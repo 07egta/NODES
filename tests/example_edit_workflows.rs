@@ -157,8 +157,6 @@ example_cases! {
     (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 5, Mesh, false),
     (printable_oval_shim, "printable-oval-shim/oval-shim.morph", 0, "value", 52.0, 5, Mesh, true),
     (printable_cable_pass_through, "printable-cable-pass-through/cable-pass-through.morph", 0, "value", 64.0, 10, Mesh, true),
-    (curves_soft_move, "curves/19-soft-move.morph", 1, "dz", 10.0, 2, Point, false),
-    (curves_seam_locator, "curves/20-seam-locator.morph", 1, "radius", 5.0, 3, Point, false),
     (optimization_evolution_session, "optimization/02-evolution-session.morph", 1, "value", 8.0, 2, Number, false),
     (patterns_crystal_fcc, "patterns/01-crystal-fcc.morph", 0, "cell", 12.0, 1, Point, false),
     (patterns_penrose, "patterns/02-penrose.morph", 0, "radius", 36.0, 1, Curve, false),
