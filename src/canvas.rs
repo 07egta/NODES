@@ -903,7 +903,8 @@ impl GraphCanvas {
             }
         }
         if released {
-            if self.snap {
+            // Ctrl held at the release event skips the snap for this drop only.
+            if self.snap_at_release(ui) {
                 self.snap_selected(p);
             }
             self.clear_node_drag();
@@ -1983,20 +1984,6 @@ impl GraphCanvas {
                     && !cancel_node_gesture
                     && !node_gesture_active
                 {
-                    let d = ui.input(|i| i.pointer.delta()) / p.zoom;
-                    for id in &self.selected {
-                        if let Some(index) = self.node_indices.get(*id) {
-                            let m = &mut p.graph.nodes[index];
-                            m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
-                            m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
-                        }
-                    }
-                }
-                if body.drag_stopped_by(egui::PointerButton::Primary)
-                    && self.dragging == Some(n.id)
-                    && self.snap_at_release(ui)
-                {
-                    self.snap_selected(p);
                     self.start_node_drag(ui, p, n.id);
                 }
                 if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
@@ -2191,20 +2178,6 @@ impl GraphCanvas {
                 && !cancel_node_gesture
                 && !node_gesture_active
             {
-                let d = ui.input(|i| i.pointer.delta()) / p.zoom;
-                for id in &self.selected {
-                    if let Some(index) = self.node_indices.get(*id) {
-                        let m = &mut p.graph.nodes[index];
-                        m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
-                        m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
-                    }
-                }
-            }
-            if hr.drag_stopped_by(egui::PointerButton::Primary)
-                && self.dragging == Some(n.id)
-                && self.snap_at_release(ui)
-            {
-                self.snap_selected(p);
                 self.start_node_drag(ui, p, n.id);
             }
             let fixed_note = if n.baked.is_some() {
