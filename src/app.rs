@@ -49,6 +49,7 @@ mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
+mod multi_selection_properties;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -3493,22 +3494,7 @@ impl NodesApp {
             selected.len(),
             selected.len()
         )));
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button("有効 / 無効")
-                .on_hover_text("Ctrl+E")
-                .clicked()
-            {
-                self.toggle_off_selected();
-            }
-            if ui
-                .small_button("表示 / 非表示")
-                .on_hover_text("Ctrl+Q")
-                .clicked()
-            {
-                self.toggle_preview_selected();
-            }
-        });
+        let _ = multi_selection_properties::show(ui, &mut self.project.graph, &selected);
         if nodes::cluster::is_definition_node(kind)
             || self
                 .project
