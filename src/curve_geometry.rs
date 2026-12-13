@@ -10,6 +10,7 @@ use std::{
 mod certified_quadratic_length;
 mod evaluation;
 mod high_order;
+mod scalar_length_fast;
 mod scalar_quadratic_length;
 mod scalar_rational_length;
 mod stationary_length;
@@ -1376,6 +1377,11 @@ impl CurveGeometry {
         if let Some(length) = scalar_quadratic_length::try_length(self) {
             stopped(cancel)?;
             return Ok(length);
+        }
+        // Analytic circular arcs, helices and straight higher-degree Beziers.
+        if let Some(value) = scalar_length_fast::try_length(self) {
+            stopped(cancel)?;
+            return Ok(value);
         }
         if let Some(length) = scalar_rational_length::try_length(self, cancel, &mut 0)? {
             return Ok(length);
