@@ -33,12 +33,12 @@ pub(crate) use context_menu::ViewportContextAction;
 #[path = "viewport/frame_budget.rs"]
 mod frame_budget;
 
-#[cfg(test)]
-#[path = "viewport/frame_budget_tests.rs"]
-mod frame_budget_tests;
 mod camera_navigation;
 #[path = "viewport_dimensions.rs"]
 mod dimensions;
+#[cfg(test)]
+#[path = "viewport/frame_budget_tests.rs"]
+mod frame_budget_tests;
 pub(crate) mod gumball;
 mod lighting_controls;
 #[path = "viewport_orientation.rs"]
@@ -1681,6 +1681,7 @@ impl Viewport {
             dimensions::paint(&painter, rect, bounds, self.dimension_axes, dark, |p| {
                 camera.project(p)
             });
+        }
         if self
             .projected
             .as_ref()

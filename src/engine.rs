@@ -1,7 +1,7 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
-pub mod port_eval;
 mod order_cache;
+pub mod port_eval;
 
 use crate::data_tree as dt;
 use crate::model::*;
@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-mod scheduler;
 mod expression_cache;
+mod scheduler;
 
 /// Wall-clock time spent processing one top-level node during this evaluation.
 /// Includes input/cache preparation, evaluation or retrieval, resource checks and

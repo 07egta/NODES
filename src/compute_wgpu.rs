@@ -442,12 +442,7 @@ impl Session {
         });
         let pipeline_time = stage.elapsed();
         let stage = Instant::now();
-        let compilation_error = wait_for(
-            error_scope.pop(),
-            cancel,
-            deadline,
-            Failure::Dispatch,
-        )?;
+        let compilation_error = wait_for(error_scope.pop(), cancel, deadline, Failure::Dispatch)?;
         if compilation_error.is_some() || dispatch_failed.load(Ordering::Relaxed) {
             return Err(Failure::Dispatch);
         }

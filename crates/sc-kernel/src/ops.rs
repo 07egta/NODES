@@ -2444,6 +2444,8 @@ fn split_part(body: &Body, tool: &Body, plane: &solidcraft_geom::Plane, positive
         && part.solid.vertex_iter().all(|v| side(v.point()) >= -tol)
         && crate::boolean_guard::check_retry(body, tool, BoolOp::Intersect, Some(&part)).is_ok())
     .then_some(part)
+}
+
 /// The half-box is an extrusion rather than a certified box. For a certified
 /// target and an exactly axis-aligned plane, independently check each side
 /// against the ORIGINAL target, including candidates from a moved-face retry.

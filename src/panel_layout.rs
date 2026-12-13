@@ -43,7 +43,11 @@ impl FloatingPanel {
         let (title, size, offset) = match self {
             Self::Values => ("値を見る", egui::vec2(420., 460.), 0.),
             Self::Diagnostics => ("問題と処理時間", egui::vec2(590., 460.), 12.),
-            Self::Control => (crate::control_panel::PANEL_TITLE, egui::vec2(430., 360.), 24.),
+            Self::Control => (
+                crate::control_panel::PANEL_TITLE,
+                egui::vec2(430., 360.),
+                24.,
+            ),
             Self::Help => ("ヘルプ · ノード辞典", egui::vec2(760., 540.), 36.),
         };
         let id = self.id();

@@ -7,8 +7,8 @@ mod cage_edit;
 mod canvas;
 #[cfg(test)]
 mod canvas_interaction_bench;
-mod canvas_touch;
 mod canvas_menu_placement;
+mod canvas_touch;
 mod command_palette;
 mod control_panel;
 mod data_view;

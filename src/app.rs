@@ -49,10 +49,10 @@ mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
-mod toast;
-mod undo_redo_display;
 mod project_open_error;
 mod release_info;
+mod toast;
+mod undo_redo_display;
 #[cfg(test)]
 mod visual_regression_tests;
 mod work_plane_ui;
@@ -4502,10 +4502,14 @@ impl NodesApp {
                                 self.repeat_last_add();
                             }
                             use undo_redo_display::{Direction, HistoryActionDisplay};
-                            let undo =
-                                HistoryActionDisplay::from_availability(self.can_undo_edit(), Direction::Undo);
-                            let redo =
-                                HistoryActionDisplay::from_availability(self.can_redo_edit(), Direction::Redo);
+                            let undo = HistoryActionDisplay::from_availability(
+                                self.can_undo_edit(),
+                                Direction::Undo,
+                            );
+                            let redo = HistoryActionDisplay::from_availability(
+                                self.can_redo_edit(),
+                                Direction::Redo,
+                            );
                             if ui
                                 .add_enabled(undo.enabled, egui::Button::new("↩"))
                                 .on_disabled_hover_text(&undo.tooltip)
@@ -8374,7 +8378,11 @@ mod project_name_limit_ui_tests {
         );
         assert_eq!(app.project.name, ORIGINAL);
         assert!(!app.dirty);
-        let (message, error) = app.toast.active().map(|t| (&t.message, &t.error)).expect("name rejection notification");
+        let (message, error) = app
+            .toast
+            .active()
+            .map(|t| (&t.message, &t.error))
+            .expect("name rejection notification");
         assert!(*error);
         assert!(message.contains("1024"), "{message}");
 
