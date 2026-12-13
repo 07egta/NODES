@@ -2220,3 +2220,8 @@
 - ロック済み `ce6ad878` のライブラリをリンクしたLinuxヘッドレスEGL App（SHA-256 `9d48e062d1074a6f45d333ccd8e39d7301777e851de9a1ea1757a6358d709a7c`）。150%・200%のApp操作4実行、関連143件合格・失敗なし（ファイル選択27件と視点キューブ2件を含む）、手動計測等3件除外。OS実機IMEやWindowsでの結果ではなく、mainへの統合も未完了。
 - [Windows配布監査の別枝](https://github.com/07egta/NODES/tree/fix/windows-redistribution-audit-20261213) は `41c0aeaf08baa57faf980bb4a55f5451777dcedb`、tree `49ef50307e5df674ce246395a57f11f7fd598935`。配布同梱の通知文と、配布前のシミュレーションに必要なメタデータ検証を修正。重複・大小文字違いの実行ファイルを拒否し、合成ZIPの試験合格。配布の権利・署名・実機は未確認、公開判定HOLD。通常のCI用ZIP・ワークフロー・mainを変更していない。
 - [#2231 Check 49122268019](https://github.com/07egta/NODES/actions/runs/49122268019) はLinuxのClippy通過、全ターゲット試験実行中。Windows側と通常の統合条件は未確認。
+
+## 2026-12-13 23:59 JST — キーボードの移動と誤操作対策
+
+- [デザイン枝](https://github.com/07egta/NODES/tree/design/nodes-ui-20261213) `74308a4c27be96f597361a043aa6456d5228b7a1`（tree `ecf2eccd413c58e80db4dff2e5ef0d776975c704`）。コマンド検索からファイルツールへ移動し、フォーカスしたアイコンに日本語の操作名を表示。保存先の未確定入力やIME・押しっぱなしのEnterで保存を実行しない。複数指の操作で視点キューブが誤発火せず、画面外の配線先は表示してから新しいキー入力を求める。
+- `ce6ad878` のライブラリを使ったLinuxヘッドレスEGL Appで150%/200%を確認。関連153件合格・0失敗・3件除外。main統合、実機Windows・OS IMEは未確認。[CI修正 #2231](https://github.com/07egta/NODES/pull/2231)はLinuxの全ターゲット試験中。
