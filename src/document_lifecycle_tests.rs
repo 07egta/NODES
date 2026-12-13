@@ -87,6 +87,7 @@ fn paint_then_hide_indices(app: &mut NodesApp, ctx: &egui::Context) {
                 &app.project.graph,
                 false,
                 app.revision,
+                None,
             );
         },
     );

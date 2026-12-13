@@ -1,7 +1,7 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
-mod outputs;
 mod order_cache;
+mod outputs;
 pub mod port_eval;
 pub use outputs::{NodeResult, Outputs};
 

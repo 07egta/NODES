@@ -292,7 +292,7 @@ impl<'a> ScalarPlan<'a> {
     pub(crate) fn try_evaluate(
         &self,
         id: NodeId,
-        outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+        outputs: &crate::engine::Outputs,
         cancel: &dyn Fn() -> bool,
     ) -> Option<Result<Tree, String>> {
         let instruction = self.instruction(id)?;

@@ -53,19 +53,19 @@ mod node_name_edit;
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod laptop_perf;
 mod layers;
-mod palette_type_filter;
+mod manual_backup;
 mod multi_selection_properties;
 mod operation_status;
-mod manual_backup;
+mod palette_type_filter;
 #[cfg(test)]
 #[path = "panel_layout_tests.rs"]
 mod panel_layout_tests;
-mod project_properties;
 mod project_open_error;
+mod project_properties;
 mod release_info;
-mod unsaved_presentation;
 mod toast;
 mod undo_redo_display;
+mod unsaved_presentation;
 #[cfg(test)]
 mod visual_regression_tests;
 mod work_plane_ui;
@@ -139,7 +139,6 @@ impl Worker {
                     if document_generation != Some(request.document_generation) {
                         evaluator.reset_recorders();
                         evaluator.reset_data_dams();
-                        pending_dam_checkpoint = None;
                         document_generation = Some(request.document_generation);
                     } else if let Some((previous, checkpoint)) = pending_dam_checkpoint.take()
                         && request.accepted_revision != Some(previous)
@@ -230,9 +229,12 @@ mod data_dam_worker_tests {
                 .sender
                 .send(ComputeRequest {
                     revision,
-                    document_epoch: epoch,
+                    // A new document bumps both, as install_document does.
+                    document_generation: epoch,
                     accepted_revision,
                     graph: graph.clone(),
+                    performance: laptop_perf::Settings::default(),
+                    document_epoch: epoch,
                 })
                 .is_ok()
         );
@@ -1462,6 +1464,10 @@ impl NodesApp {
         if let Some((project, path, source)) = new {
             self.install_document(project, path, false, ctx);
             self.file_source_bytes = source;
+            if let Some(mode) = start_mode {
+                self.focus_mode = false;
+                self.switch_workspace(mode);
+            }
         }
     }
 
@@ -1553,10 +1559,6 @@ impl NodesApp {
             self.preview_mode = 0;
             if let Some(n) = self.project.graph.nodes.first() {
                 self.canvas.select_only(n.id);
-            }
-            if let Some(mode) = start_mode {
-                self.focus_mode = false;
-                self.switch_workspace(mode);
             }
         }
     }
@@ -5605,7 +5607,12 @@ impl NodesApp {
                         "「>」から保存・書き出しなどの操作を検索できます。",
                     ));
                 }
-                let matches = palette_type_filter::rank(ordered, &self.palette_query, &self.recent, wire_type);
+                let matches = palette_type_filter::rank(
+                    ordered,
+                    &self.palette_query,
+                    &self.recent,
+                    wire_type,
+                );
                 let last = matches.len().saturating_sub(1);
                 if down && !query_changed {
                     self.palette_cursor = (self.palette_cursor + 1).min(last);

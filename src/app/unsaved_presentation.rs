@@ -49,7 +49,10 @@ impl<'a> UnsavedPresentation<'a> {
     fn departure(self, action: &PendingAction) -> &'static str {
         match action {
             PendingAction::Exit => "終了すると、この作品の未保存の変更は失われます。",
-            PendingAction::New | PendingAction::Template(_) | PendingAction::Open(_) => {
+            PendingAction::New
+            | PendingAction::NewInWorkspace(_)
+            | PendingAction::Template(_)
+            | PendingAction::Open(_) => {
                 "別の作品に切り替えると、この作品の未保存の変更は失われます。"
             }
         }

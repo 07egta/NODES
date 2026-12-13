@@ -566,7 +566,7 @@ pub fn check_loop_count(value: f64) -> Result<usize, String> {
 fn eval_loop_node(
     defs: &[ClusterDef],
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
     mode: RunMode<'_>,
     stack: &mut Vec<u64>,
     budget: &Cell<usize>,

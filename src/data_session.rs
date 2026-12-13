@@ -5,7 +5,6 @@ use crate::engine::Evaluation;
 use crate::model::{
     DataType, Graph, MAX_ITEMS, Node, NodeId, NodeKind, NodeSpec, Tree, Value, g, i,
 };
-use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -302,7 +301,7 @@ fn scalar(tree: &Tree) -> Result<f64, String> {
 
 pub(crate) fn evaluate_recorder(
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
     previous: Option<&GraphRecorder>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(GraphRecorder, Tree), String> {

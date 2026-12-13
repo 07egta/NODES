@@ -4757,7 +4757,6 @@ fn wire_control_bounds([p0, p1, p2, p3]: [Pos2; 4]) -> Rect {
     Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)).expand(WIRE_INSERT_RADIUS)
 }
 
-#[cfg(test)]
 fn wire_bounds(a: Pos2, b: Pos2) -> Rect {
     wire_control_bounds(wire_control_points(a, b))
 }
@@ -4784,7 +4783,6 @@ fn cubic_points<const N: usize>([p0, p1, p2, p3]: [Pos2; 4], weights: &[[f32; 4]
     })
 }
 
-#[cfg(test)]
 fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
     cubic_points(wire_control_points(a, b), &cubic_weights::<N>())
 }
@@ -4875,7 +4873,6 @@ impl WireProbe<'_> {
     }
 }
 
-#[cfg(test)]
 fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<f32> {
     if !bounds.expand(WIRE_PROBE_RADIUS).contains(pointer) {
         return None;

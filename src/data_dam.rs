@@ -1,7 +1,6 @@
 //! Session-local whole-tree barrier. The graph stores only the pass flag, never a held tree.
 use crate::engine::{cancelled, checked_tree};
-use crate::model::{DataType, MAX_TOTAL_WEIGHT, Node, NodeId, NodeSpec, Tree, g, i};
-use std::collections::BTreeMap;
+use crate::model::{DataType, MAX_TOTAL_WEIGHT, Node, NodeSpec, Tree, g, i};
 
 pub(crate) const HOLD_WEIGHT_LIMIT: usize = MAX_TOTAL_WEIGHT / 2;
 pub(crate) static SPEC: NodeSpec = NodeSpec {
@@ -20,7 +19,7 @@ pub(crate) static SPEC: NodeSpec = NodeSpec {
 /// A closed dam does not read its data source, including upstream errors.
 pub(crate) fn resolve(
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
     held: Option<&Tree>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(Tree, bool), String> {
@@ -61,7 +60,9 @@ pub(crate) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Outputs;
     use crate::model::{Graph, NodeKind, Value};
+    use std::collections::BTreeMap;
 
     #[test]
     fn closed_dam_retains_full_tree_even_with_upstream_error() {
@@ -76,13 +77,13 @@ mod tests {
                 (vec![9], Vec::new()),
             ]),
         };
-        let output = BTreeMap::from([(source, Ok(held.clone()))]);
+        let output = Outputs::from([(source, Ok(held.clone()))]);
         assert_eq!(
             resolve(node, &output, None, &|| false).unwrap(),
             (held.clone(), true)
         );
         node.params.insert("pass".into(), 0.);
-        let error = BTreeMap::from([(source, Err("bad upstream".into()))]);
+        let error = Outputs::from([(source, Err("bad upstream".into()))]);
         assert_eq!(
             resolve(node, &error, Some(&held), &|| false).unwrap(),
             (held, false)
@@ -119,7 +120,7 @@ mod tests {
             Tree::single(Value::Number(f64::INFINITY)),
             Tree::single(Value::Point([0.; 3])),
         ] {
-            let outputs = BTreeMap::from([(gate, Ok(tree))]);
+            let outputs = Outputs::from([(gate, Ok(tree))]);
             assert!(resolve(node, &outputs, None, &|| false).is_err());
         }
     }
@@ -140,7 +141,7 @@ mod tests {
                 (vec![9], Vec::new()),
             ]),
         };
-        let mut outputs = BTreeMap::from([
+        let mut outputs = Outputs::from([
             (source, Ok(latest.clone())),
             (gate, Ok(Tree::single(Value::Number(0.)))),
         ]);

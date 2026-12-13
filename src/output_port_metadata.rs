@@ -23,6 +23,9 @@ fn english_type(kind: DataType) -> &'static str {
         DataType::Cage => "SubD cage",
         DataType::Gcode => "G-code",
         DataType::Plane => "Plane",
+        DataType::Path => "Path",
+        DataType::Null => "Null",
+        DataType::Text => "Text",
     }
 }
 

@@ -193,10 +193,10 @@ mod manual_backup_tests {
         assert!(app.manual_backup_to(&backup));
         assert_eq!(fs::read(&backup).unwrap(), expected);
         assert_eq!(persistence::load(&backup).unwrap(), snapshot);
-        assert!(app.toast.as_ref().is_some_and(|(_, error, _)| !*error));
+        assert!(app.toast.active().is_some_and(|toast| !toast.error));
 
         assert!(!app.manual_backup_to(&backup));
-        assert!(app.toast.as_ref().is_some_and(|(_, error, _)| *error));
+        assert!(app.toast.active().is_some_and(|toast| toast.error));
         assert!(!app.manual_backup_to(&source));
         assert!(!app.manual_backup_to(&recovery_path));
         assert!(!app.manual_backup_to(&folder.join("missing").join("copy.morph")));

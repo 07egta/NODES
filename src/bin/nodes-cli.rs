@@ -23,9 +23,9 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+mod nodes_cli_quality;
 #[path = "nodes-cli/ports.rs"]
 mod ports;
-mod nodes_cli_quality;
 mod scan_report;
 #[path = "nodes_workflow/mod.rs"]
 mod workflow;
@@ -808,8 +808,13 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     }
     let expected = match command {
         "catalog" | "capabilities" | "version" | "--version" => 0,
-        "validate" | "evaluate" | "diagnose" | "inspect-package" | "port-inspect"
-        | "port-evaluate" | "manufacturing-check" => 1,
+        "validate"
+        | "evaluate"
+        | "diagnose"
+        | "inspect-package"
+        | "port-inspect"
+        | "port-evaluate"
+        | "manufacturing-check" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "unpack-part" | "vector-add" | "recognize-scan" | "site-analysis" | "port-migrate"
         | "cad-preview" => 2,

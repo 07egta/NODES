@@ -177,7 +177,6 @@ pub(super) fn speed_stays_above(
         n: [[0.; 3]; N_MAX],
         w: [0.; MAX_DEGREE + 1],
     };
-    let a = |j: usize| -> Point3 { [b[j][0], b[j][1], b[j][2]] };
     for (w, b) in piece.w.iter_mut().zip(&b[..=p]) {
         *w = b[3];
     }
@@ -188,10 +187,10 @@ pub(super) fn speed_stays_above(
         let da: Point3 = std::array::from_fn(|c| p as f64 * (b[i + 1][c] - b[i][c]));
         let dw = p as f64 * (b[i + 1][3] - b[i][3]);
         let ci = binomial(p - 1, i);
-        for j in 0..=p {
+        for (j, bj) in b.iter().enumerate().take(p + 1) {
             let f = ci * binomial(p, j) / binomial(deg_n, i + j);
-            let aj = a(j);
-            let wj = b[j][3];
+            let aj: Point3 = [bj[0], bj[1], bj[2]];
+            let wj = bj[3];
             for ((x, da), aj) in piece.n[i + j].iter_mut().zip(da).zip(aj) {
                 *x += f * (da * wj - dw * aj);
             }

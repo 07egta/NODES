@@ -1,6 +1,6 @@
 //! Interchange and session contracts, independent of pending display/Dam PRs.
 use nodes::data_session::{MAX_RECORDS, Recorder, ReleaseClock, ReleaseMode};
-use nodes::engine::{Evaluation, Evaluator};
+use nodes::engine::{Evaluation, Evaluator, Outputs};
 use nodes::model::{Graph, MAX_ITEMS, NodeId, NodeKind, Tree, Value};
 use nodes::persistence::Project;
 use nodes::tabular::{self, Cell, Format, MAX_CELL_BYTES, MAX_TABLE_BYTES, Sheet, Workbook};
@@ -254,7 +254,7 @@ fn fixed_import_reuses_native_graph_codec_and_numeric_tree_json() {
 
 fn output(id: NodeId, tree: Tree) -> Evaluation {
     Evaluation {
-        outputs: BTreeMap::from([(id, Ok(tree))]),
+        outputs: Outputs::from([(id, Ok(tree))]),
         ..Evaluation::default()
     }
 }

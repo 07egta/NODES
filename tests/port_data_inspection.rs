@@ -108,7 +108,10 @@ fn large_source_is_borrowed_and_summary_allocation_is_constant() {
     assert_eq!(summary.branches, 3);
     assert_eq!(summary.empty_branches, 1);
     assert_eq!(summary.items, 250_001);
-    assert_eq!(summary.counts, [1, 0, 0, 250_000, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        summary.counts,
+        [1, 0, 0, 250_000, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
     assert_eq!(Arc::strong_count(&mesh), refs);
     assert_eq!(
         std::mem::size_of_val(&summary),

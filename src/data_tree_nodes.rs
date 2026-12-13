@@ -673,7 +673,10 @@ pub(crate) fn run_tree_borrowed<T: Borrow<Tree>>(
         ReplaceNull => replace_nulls(inputs, cancel),
         ReplacePaths => replace_paths(
             t,
-            inputs.get(1).ok_or("置き換えるパスがありません。")?,
+            inputs
+                .get(1)
+                .ok_or("置き換えるパスがありません。")?
+                .borrow(),
             cancel,
         ),
         _ => Err("ツリーノードではありません。".into()),
@@ -730,9 +733,18 @@ fn null_flags(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     Ok(out)
 }
 
-fn compare_paths(inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+/// Branch matching over borrowed (Cow or owned) input trees.
+fn borrowed_matches<T: Borrow<Tree>>(inputs: &[T]) -> Result<Vec<dt::BranchMatch<'_>>, String> {
+    if inputs.len() > 64 {
+        return Err("入力数の上限を超えました。".into());
+    }
+    let refs: Vec<&Tree> = inputs.iter().map(Borrow::borrow).collect();
+    Ok(dt::branch_matches(&refs)?.collect())
+}
+
+fn compare_paths<T: Borrow<Tree>>(inputs: &[T], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     let mut out = Tree::default();
-    for m in dt::match_branches(inputs)? {
+    for m in borrowed_matches(inputs)? {
         cancelled(cancel)?;
         let pairs = dt::ItemMatches::new(&m.lists, dt::MatchMode::Longest, MAX_ITEMS)?;
         let mut flags = Vec::new();
@@ -749,9 +761,9 @@ fn compare_paths(inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, Str
     Ok(out)
 }
 
-fn replace_nulls(inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+fn replace_nulls<T: Borrow<Tree>>(inputs: &[T], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     let mut out = Tree::default();
-    for m in dt::match_branches(inputs)? {
+    for m in borrowed_matches(inputs)? {
         cancelled(cancel)?;
         let own = m.lists.first().copied().unwrap_or_default();
         let other = m.lists.get(1).copied().unwrap_or_default();
