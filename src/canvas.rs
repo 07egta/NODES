@@ -1,5 +1,7 @@
 #[path = "canvas_midpoint_insert.rs"]
 mod midpoint_insert;
+#[path = "canvas_welcome.rs"]
+mod welcome;
 
 use crate::canvas_touch::TouchGate;
 use crate::data_view;
@@ -2996,62 +2998,11 @@ impl GraphCanvas {
             self.clear_node_drag();
         }
         if p.graph.nodes.is_empty() {
-            painter.text(
-                rect.center() - egui::vec2(0., 62.),
-                Align2::CENTER_CENTER,
-                "ここから、形をつくろう。",
-                FontId::proportional(24.),
-                theme::ink(),
-            );
-            let area = Rect::from_center_size(rect.center(), egui::vec2(360., 40.));
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(area)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.add_space(((area.width() - 304.) / 2.).max(0.));
-                    if melt::tool_button(
-                        ui,
-                        melt::Tool::Plus,
-                        "ノードを追加",
-                        "検索してノードを置く  Tab / Ctrl+K",
-                        true,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        out.add_at = Some(to_world(rect.center(), rect, p.pan, p.zoom));
-                    }
-                    if melt::tool_button(
-                        ui,
-                        melt::Tool::Open,
-                        "作品例を開く",
-                        "できあがった作品例から始める",
-                        false,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        out.open_templates = true;
-                    }
-                },
-            );
-            for (i, line) in [
-                "1  Tab を押してノードを探して置く（例: 円）",
-                "2  右の丸から次の左の丸へドラッグしてつなぐ",
-                "3  Ctrl+S で保存。形ができたら「書き出し」",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                painter.text(
-                    rect.center() + egui::vec2(0., 48. + 20. * i as f32),
-                    Align2::CENTER_CENTER,
-                    line,
-                    FontId::proportional(12.5),
-                    theme::muted(),
-                );
+            let [add, examples] = welcome::draw(ui, rect);
+            if add {
+                out.add_at = Some(to_world(rect.center(), rect, p.pan, p.zoom));
             }
+            out.open_templates |= examples;
         }
         let hint = if self.rewire.is_some() {
             "未接続の入力へドラッグして配線を移動 · Esc または空白で中止"
