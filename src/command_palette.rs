@@ -738,6 +738,15 @@ fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Respo
         if background != Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, 6, background);
         }
+        // Keep the keyboard cursor distinct from hover without moving labels,
+        // shortcuts or the hit target. The existing text inset is 9 pt.
+        if selected && theme::is_melt() {
+            let rail = egui::Rect::from_min_max(
+                rect.left_top() + egui::vec2(3.0, 5.0),
+                rect.left_bottom() + egui::vec2(5.0, -5.0),
+            );
+            ui.painter().rect_filled(rail, 1, theme::teal());
+        }
         let color = if item.enabled {
             theme::ink()
         } else {
@@ -1252,6 +1261,74 @@ mod tests {
             "the save-as row must be visible: {texts:?}"
         );
         assert!(!texts.iter().any(|text| text.contains("一致する")));
+    }
+
+    #[test]
+    fn melt_result_marker_follows_arrow_keys_at_high_dpi() {
+        for dpi in [1.5, 2.0] {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            theme::set_reduce_motion(&ctx, true);
+            let context = sample_context();
+            let mut palette = CommandPalette::default();
+            palette.request_open();
+            palette.query = "save".into();
+            let frame = |palette: &mut CommandPalette, events| {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420.0, 540.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                ctx.run(raw, |ctx| assert!(palette.show(ctx, &context).is_none()))
+            };
+            frame(&mut palette, vec![]);
+            frame(&mut palette, vec![]);
+            for (key, index) in [(egui::Key::ArrowDown, 1), (egui::Key::ArrowUp, 0)] {
+                let output = frame(
+                    &mut palette,
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                assert_eq!(output.pixels_per_point, dpi);
+                assert_eq!(palette.cursor, index);
+                let label = palette.results(&context)[index].label_ja;
+                let mut markers = output.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == theme::teal() && r.rect.width() == 2.0 => {
+                        assert!(s.clip_rect.contains_rect(r.rect));
+                        Some(r.rect)
+                    }
+                    _ => None,
+                });
+                let marker = markers.next().expect("selected result has a teal marker");
+                assert!(markers.next().is_none());
+                let text = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+                        _ => None,
+                    })
+                    .expect("current result label");
+                assert!(marker.right() < text.pos.x);
+                assert!(
+                    marker
+                        .y_range()
+                        .contains(text.pos.y + text.galley.size().y * 0.5)
+                );
+            }
+        }
     }
 
     #[test]
