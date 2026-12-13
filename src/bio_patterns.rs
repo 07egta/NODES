@@ -19,11 +19,30 @@ const KINDS: &[NodeKind] = &[
     NodeKind::ReactionDiffusion,
     NodeKind::PoissonDisk2d,
     NodeKind::SpurGearProfile,
+    NodeKind::CirclePack,
 ];
+
+/// Upper bound on circles in one packing, so a tiny radius cannot allocate without limit.
+const MAX_PACKED_CIRCLES: usize = 5_000;
+const CIRCLE_SIDES: usize = 32;
 
 pub(crate) fn is_kind(kind: NodeKind) -> bool {
     KINDS.contains(&kind)
 }
+
+static CIRCLE_PACK: NodeSpec = NodeSpec {
+    label: "円のパッキング",
+    category: "生成デザイン",
+    description: "長方形の中へ同じ大きさの円を、重ならないように六角格子で詰めます。円は境界から半径以上離れます。隙間 0 でも円どうしは接します。",
+    keywords: "circle packing hex lattice 円 詰める 配置 網 ふるい 穴 坪",
+    inputs: &[
+        n("width", "幅", 40., 0.01, 1000., 0.5),
+        n("height", "高さ", 40., 0.01, 1000., 0.5),
+        n("radius", "円の半径", 1., 0.01, 100., 0.1),
+        n("gap", "円どうしの隙間", 0.5, 0., 100., 0.1),
+    ],
+    output: DataType::Curve,
+};
 
 static PHYLLOTAXIS: NodeSpec = NodeSpec {
     label: "黄金角の葉序",
@@ -207,6 +226,7 @@ pub(crate) fn spec(kind: NodeKind) -> &'static NodeSpec {
         ReactionDiffusion => &REACTION_DIFFUSION,
         PoissonDisk2d => &POISSON_DISK2D,
         SpurGearProfile => &SPUR_GEAR_PROFILE,
+        CirclePack => &CIRCLE_PACK,
         _ => unreachable!("not a procedural pattern"),
     }
 }
@@ -253,6 +273,17 @@ pub(crate) fn estimate(kind: NodeKind, args: &[&Value]) -> Result<(usize, usize)
         }
         PoissonDisk2d => {
             let n = count(args, 3)?;
+            (n, n)
+        }
+        CirclePack => {
+            let n = circle_centers(
+                num(args, 0)?,
+                num(args, 1)?,
+                num(args, 2)?,
+                num(args, 3)?,
+                &|| false,
+            )?
+            .len();
             (n, n)
         }
         _ => return Err("生成デザインの種類が無効です。".into()),
@@ -339,6 +370,59 @@ fn hilbert(n: usize, mut d: usize) -> [usize; 2] {
 fn random(state: &mut u64) -> f64 {
     *state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
     (*state >> 11) as f64 / (1_u64 << 53) as f64
+}
+
+/// Centres of equal circles on a hexagonal lattice inside `width` × `height`, with every
+/// circle wholly inside the rectangle. Neighbours are `2 r + gap` apart, so no two overlap.
+/// Deterministic: the same input always gives the same centres.
+fn circle_centers(
+    width: f64,
+    height: f64,
+    radius: f64,
+    gap: f64,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<[f64; 2]>, String> {
+    if width < 2. * radius || height < 2. * radius {
+        return Err(
+            "長方形が円の直径より小さいため、円を置けません。幅・高さを大きくしてください。".into(),
+        );
+    }
+    let pitch = 2. * radius + gap;
+    let row = pitch * 3f64.sqrt() / 2.;
+    let (x_hi, y_hi) = (width - radius, height - radius);
+    let mut centers = Vec::new();
+    let mut y = radius;
+    let mut odd = false;
+    while y <= y_hi + 1e-9 {
+        cancelled(cancel)?;
+        let mut x = radius + if odd { pitch / 2. } else { 0. };
+        while x <= x_hi + 1e-9 {
+            if centers.len() >= MAX_PACKED_CIRCLES {
+                return Err(format!(
+                    "円が {MAX_PACKED_CIRCLES} 個を超えます。半径を大きくするか、長方形を小さくしてください。"
+                ));
+            }
+            centers.push([x, y]);
+            x += pitch;
+        }
+        y += row;
+        odd = !odd;
+    }
+    Ok(centers)
+}
+
+fn circle(center: [f64; 2], radius: f64) -> Result<Value, String> {
+    let points = (0..CIRCLE_SIDES)
+        .map(|k| {
+            let t = TAU * k as f64 / CIRCLE_SIDES as f64;
+            [
+                center[0] + radius * t.cos(),
+                center[1] + radius * t.sin(),
+                0.,
+            ]
+        })
+        .collect();
+    curve(points, true)
 }
 
 fn poisson(args: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
@@ -649,6 +733,18 @@ pub(crate) fn run_item(
         )?]),
         ReactionDiffusion => reaction(args, cancel),
         PoissonDisk2d => poisson(args, cancel),
+        CirclePack => {
+            let radius = num(args, 2)?;
+            let centers =
+                circle_centers(num(args, 0)?, num(args, 1)?, radius, num(args, 3)?, cancel)?;
+            centers
+                .into_iter()
+                .map(|c| {
+                    cancelled(cancel)?;
+                    circle(c, radius)
+                })
+                .collect()
+        }
         _ => Err("生成デザインの種類が無効です。".into()),
     }
 }
@@ -679,5 +775,35 @@ mod reality_gear_tests {
             }
         }
         assert!(spur_gear_profile(24, 2., &|| true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod circle_packing_tests {
+    use super::*;
+
+    #[test]
+    fn circles_stay_inside_and_do_not_overlap() {
+        let centers = circle_centers(10., 10., 1., 0., &|| false).unwrap();
+        assert!(centers.len() >= 20, "got {}", centers.len());
+        for (i, a) in centers.iter().enumerate() {
+            assert!(a[0] >= 1. - 1e-9 && a[0] <= 9. + 1e-9);
+            assert!(a[1] >= 1. - 1e-9 && a[1] <= 9. + 1e-9);
+            for b in &centers[i + 1..] {
+                let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+                assert!(d >= 2. - 1e-9, "circles {a:?} and {b:?} overlap");
+            }
+        }
+        // Same input, same result.
+        assert_eq!(
+            centers,
+            circle_centers(10., 10., 1., 0., &|| false).unwrap()
+        );
+    }
+
+    #[test]
+    fn packing_rejects_a_rectangle_smaller_than_one_circle_and_honours_cancel() {
+        assert!(circle_centers(1., 10., 1., 0., &|| false).is_err());
+        assert!(circle_centers(10., 10., 1., 0., &|| true).is_err());
     }
 }
