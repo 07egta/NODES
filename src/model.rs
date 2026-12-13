@@ -1122,6 +1122,8 @@ pub enum NodeKind {
     MirrorInPlane,
     ShearInFrame,
     BoxMapOriented,
+    // Cantilever snap-fit hook profile with a strain check, appended.
+    SnapFitHook,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2049,6 +2051,7 @@ impl NodeKind {
             Self::MirrorInPlane,
             Self::ShearInFrame,
             Self::BoxMapOriented,
+            Self::SnapFitHook,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
