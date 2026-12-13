@@ -132,14 +132,10 @@ fn distance(s: &NurbsSurface, q: Point3, uv: [f64; 2]) -> f64 {
 /// Dense grid plus compass polishing of every discrete local minimum.
 fn reference(s: &NurbsSurface, q: Point3) -> (f64, [f64; 2]) {
     const N: usize = 96;
+    let node = |i: usize| i as f64 / N as f64;
     let grid: Vec<f64> = (0..=N)
-        .flat_map(|i| {
-            (0..=N).map(move |j| {
-                let uv = [i as f64 / N as f64, j as f64 / N as f64];
-                (uv, ())
-            })
-        })
-        .map(|(uv, ())| distance(s, q, uv))
+        .flat_map(|i| (0..=N).map(move |j| [node(i), node(j)]))
+        .map(|uv| distance(s, q, uv))
         .collect();
     let at = |i: usize, j: usize| grid[i * (N + 1) + j];
     let mut starts = Vec::new();
@@ -158,14 +154,13 @@ fn reference(s: &NurbsSurface, q: Point3) -> (f64, [f64; 2]) {
                 (1, -1),
             ] {
                 let (a, b) = (i as isize + di, j as isize + dj);
-                if a >= 0 && b >= 0 && a <= N as isize && b <= N as isize {
-                    if at(a as usize, b as usize) < d {
-                        local = false;
-                    }
+                let inside = (0..=N as isize).contains(&a) && (0..=N as isize).contains(&b);
+                if inside && at(a as usize, b as usize) < d {
+                    local = false;
                 }
             }
             if local {
-                starts.push((d, [i as f64 / N as f64, j as f64 / N as f64]));
+                starts.push((d, [node(i), node(j)]));
             }
         }
     }
