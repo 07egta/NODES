@@ -2170,7 +2170,7 @@ mod tests {
         for kind in K::all() {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
         }
-        assert_eq!(KINDS.len(), 44);
+        assert_eq!(KINDS.len(), 45);
         for kind in KINDS {
             assert!(K::all().contains(kind), "{kind:?} missing from all()");
         }
