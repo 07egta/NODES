@@ -131,6 +131,10 @@ fn import(
 }
 
 #[cfg(test)]
+#[path = "manifold_boolean_fuzz.rs"]
+mod fuzz;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
