@@ -432,7 +432,7 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         CurveOffsetPreview => spec!(
             "XY 折れ線オフセット（近似）",
             "offset curve preview polyline",
-            "表示点列からXY平面でマイター結合を作る。一般NURBSの厳密Offsetではない。自己交差未検査。",
+            "距離0では元の曲線を保持する。それ以外は表示点列からXY平面でマイター結合を作る近似。自己交差未検査。",
             Curve,
             [C, n("distance", "左向き距離", 2., -10000., 10000., 0.1)]
         ),
@@ -541,6 +541,13 @@ fn setting(l: &[&[Value]], k: usize) -> R<f64> {
         .ok_or("設定がありません。")?
         .number()
 }
+fn edit_preview_segments(value: f64) -> R<usize> {
+    if value.fract() != 0. || !(1. ..=cg::MAX_PREVIEW as f64).contains(&value) {
+        return Err("表示分割数は範囲内の整数にしてください。".into());
+    }
+    Ok(value as usize)
+}
+
 fn numbers(l: &[Value]) -> R<Vec<f64>> {
     l.iter().map(Value::number).collect()
 }
@@ -637,7 +644,7 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
             let seg = segments as usize;
             let mut out = Vec::new();
             let mut weight = 0usize;
-            for v in first {
+            for (index, v) in first.iter().enumerate() {
                 cancelled(cancel)?;
                 let g = geometry(cv(v)?)?;
                 if t.len() == 2 {
@@ -650,9 +657,9 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
                 }
                 for w in t.windows(2) {
                     cancelled(cancel)?;
-                    let piece = g
-                        .subcurve(w[0], w[1])
-                        .map_err(|err| format!("分割区間 {}〜{}: {err}", w[0], w[1]))?;
+                    let piece = g.subcurve(w[0], w[1]).map_err(|err| {
+                        format!("曲線 {} の分割区間 {}〜{}: {err}", index + 1, w[0], w[1])
+                    })?;
                     let result = preview(piece, seg, cancel)?;
                     weight = weight.saturating_add(result.weight());
                     if weight > MAX_TOTAL_WEIGHT / 2 {
@@ -1305,7 +1312,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                 }
                 CurveSubcurve => preview(
                     g.subcurve(num(a, 1)?, num(a, 2)?)?,
-                    num(a, 3)? as usize,
+                    edit_preview_segments(num(a, 3)?)?,
                     cancel,
                 )?,
                 CurveControls | CurveWeights | CurveKnots | CurveDegree | CurveInsertKnot => {

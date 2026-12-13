@@ -1,0 +1,48 @@
+name: SDK multi-output sample
+
+on:
+  pull_request:
+    branches:
+      - main
+      - feat/rust-plugin-sdk-contract-dec07
+    paths:
+      - 'sdk/rust/**'
+      - 'examples/rust_sdk_multi_output_report.rs'
+      - '.github/workflows/sdk-multi-output-sample.yml'
+  push:
+    branches:
+      - test/sdk-multi-output-report-dec08
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate SHA
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Test standalone sample
+        run: cargo test --manifest-path sdk/rust/Cargo.toml --example multi_output_report
+      - name: Verify executable JSON boundary
+        shell: bash
+        run: |
+          cargo run --quiet --manifest-path sdk/rust/Cargo.toml --example multi_output_report -- --manifest > sdk/rust/target/report-manifest.json
+          cargo run --quiet --manifest-path sdk/rust/Cargo.toml --example multi_output_report < sdk/rust/fixtures/point_report_request.json > sdk/rust/target/report-response.json
+          python -c "import json; from pathlib import Path; p=Path('sdk/rust'); m=json.loads((p/'target/report-manifest.json').read_text(encoding='utf-8')); assert [o['key'] for o in m['nodes'][0]['outputs']]==['height_delta','projected','coordinates']; assert json.loads((p/'target/report-response.json').read_text(encoding='utf-8'))==json.loads((p/'fixtures/point_report_response.json').read_text(encoding='utf-8'))"

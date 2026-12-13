@@ -30,6 +30,10 @@ pub enum DataType {
     Gcode,
     /// Native plane value (origin plus X and Y axes). See `Plane`.
     Plane,
+    /// A data-tree branch path as one item (`Value::Path`). See `data_tree_nodes`.
+    Path,
+    /// The explicit null item (`Value::Null`), distinct from an empty branch.
+    Null,
 }
 impl DataType {
     pub fn label(self) -> &'static str {
@@ -47,6 +51,8 @@ impl DataType {
             Self::Cage => "SubD ケージ",
             Self::Gcode => "Gコード",
             Self::Plane => "平面",
+            Self::Path => "パス",
+            Self::Null => "Null",
         }
     }
     pub fn accepts(self, source: Self) -> bool {
@@ -1199,6 +1205,28 @@ pub enum NodeKind {
     SnapFitHook,
     // G-code path and travel optimisation (`gcode_job`), appended.
     GcodeOptimize,
+    // Path and Null values (#401), appended.
+    NullValue,
+    ConstructPath,
+    PathCompare,
+    IsNull,
+    ReplaceNull,
+    ReplacePaths,
+    // Intersect component adapters (single-output companions, #405), appended.
+    ExactCurveCurveParamA,
+    ExactCurveCurveParamB,
+    ExactCurveCurveEventKind,
+    MeshRayFirst,
+    MeshRayHit,
+    BrepPlaneSectionApprox,
+    CurvePlaneFramePoints,
+    CurvePlaneFrameParams,
+    CurvePlaneFrameUv,
+    // Branch-local sample quantiles (Quartiles, Percentile), appended.
+    Quartiles,
+    Percentile,
+    // Session Data Recorder (#695), appended.
+    DataRecorder,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2190,6 +2218,24 @@ impl NodeKind {
             Self::CurveFilletAtParameter,
             Self::SnapFitHook,
             Self::GcodeOptimize,
+            Self::NullValue,
+            Self::ConstructPath,
+            Self::PathCompare,
+            Self::IsNull,
+            Self::ReplaceNull,
+            Self::ReplacePaths,
+            Self::ExactCurveCurveParamA,
+            Self::ExactCurveCurveParamB,
+            Self::ExactCurveCurveEventKind,
+            Self::MeshRayFirst,
+            Self::MeshRayHit,
+            Self::BrepPlaneSectionApprox,
+            Self::CurvePlaneFramePoints,
+            Self::CurvePlaneFrameParams,
+            Self::CurvePlaneFrameUv,
+            Self::Quartiles,
+            Self::Percentile,
+            Self::DataRecorder,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2828,6 +2874,7 @@ impl NodeKind {
                 };
                 &SPEC
             }
+            Self::DataRecorder => &crate::data_session::RECORDER_SPEC,
             Self::Script => &crate::script::SCRIPT_SPEC,
             Self::Cluster => &crate::cluster::CLUSTER_SPEC,
             Self::ClusterLoop => &crate::cluster::LOOP_SPEC,
@@ -3580,6 +3627,10 @@ pub enum Value {
     Gcode(Arc<crate::gcode_job::GcodeJob>),
     /// Native plane: origin plus orthonormal X and Y axes (Z is X cross Y).
     Plane(Plane),
+    /// A branch path (indices, 1 to 32 entries) carried as one data item.
+    Path(Vec<u32>),
+    /// An explicit null item. An empty branch is not a null.
+    Null,
 }
 /// A plane stored as an origin and two axes. Missing fields in older saved data fall back
 /// to the world XY plane, so the type can grow without breaking earlier files.
@@ -3612,11 +3663,14 @@ impl Value {
             Self::Cage(_) => DataType::Cage,
             Self::Gcode(_) => DataType::Gcode,
             Self::Plane(_) => DataType::Plane,
+            Self::Path(_) => DataType::Path,
+            Self::Null => DataType::Null,
         }
     }
     pub fn weight(&self) -> usize {
         match self {
-            Self::Number(_) | Self::Point(_) | Self::Plane(_) => 1,
+            Self::Number(_) | Self::Point(_) | Self::Plane(_) | Self::Null => 1,
+            Self::Path(p) => p.len().max(1),
             Self::Curve(c) => c
                 .points
                 .len()

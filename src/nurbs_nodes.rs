@@ -25,6 +25,9 @@ pub const KINDS: &[K] = &[
     K::ExactNetworkSurface,
     K::ExactRebuildCurve,
     K::ExactCurveCurve,
+    K::ExactCurveCurveParamA,
+    K::ExactCurveCurveParamB,
+    K::ExactCurveCurveEventKind,
     K::ExactCurveBrep,
     K::ExactBrepBrep,
     K::ExactUnion,
@@ -262,21 +265,42 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactCurveCurve => spec!(
             "曲線どうしの交点",
-            "曲線上で数値的に交点候補を絞り込みます。接触・重複を含む全交点の保証はありません。 現在は点リストのみを返し、Grasshopper CCX の曲線パラメータ tA・tB は未対応です。",
+            "既存の交差カーネルが返す交点座標候補です。同一・逆向き曲線と検出可能な直線重複区間はエラーです。同じ座標への複数訪問は点専用カーネルでは区別できません。",
             "curve curve intersection ccx 交点 交差",
             Point,
             [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
         ),
+        K::ExactCurveCurveParamA => spec!(
+            "曲線交差のパラメータ A",
+            "交点候補と同じ順で曲線 A 上の正規化パラメータ (0〜1) を返します。直線区間で同一点に複数のパラメータが対応する場合は推測せずエラーにします。",
+            "curve curve intersection ccx parameter ta 交差 曲線 パラメータ",
+            Number,
+            [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
+        ),
+        K::ExactCurveCurveParamB => spec!(
+            "曲線交差のパラメータ B",
+            "交点候補と同じ順で曲線 B 上の正規化パラメータ (0〜1) を返します。直線区間で同一点に複数のパラメータが対応する場合は推測せずエラーにします。",
+            "curve curve intersection ccx parameter tb 交差 曲線 パラメータ",
+            Number,
+            [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
+        ),
+        K::ExactCurveCurveEventKind => spec!(
+            "曲線交差の接線候補判定",
+            "交点候補ごとに接線方向が非平行なら 0、平行なら 1 を返します。平行は接触候補であり、重複・厳密な接触分類ではありません。端点・角点は片側接線による判定です。",
+            "curve curve intersection ccx tangent event contact 交差 接触 接線",
+            Number,
+            [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
+        ),
         K::ExactCurveBrep => spec!(
             "曲線と面の交点",
-            "曲線が B-rep の面を通る点（表示メッシュの精度で計算する近似です）。",
+            "曲線が B-rep の面を通る点候補（表示メッシュを用いる近似です）。接線接触・重複曲線・面の UV や曲線パラメータの全取得は未対応です。",
             "curve brep surface intersection cbx csx 交点",
             Point,
             [C, B]
         ),
         K::ExactBrepBrep => spec!(
             "面どうしの交線",
-            "閉じた立体では曲面上の交線を数値近似します。開いた面や失敗時は表示メッシュで近似します。",
+            "閉じた立体では検査された近似交線を返し、計算に失敗すればエラーを返します。開いた面は表示メッシュで近似します。同一 B-rep、孤立交点、面の重複領域は未対応です。空の結果は非接触の証明ではありません。",
             "brep brep surface surface intersection bbx ssx 交線",
             Curve,
             [B, B2]
@@ -1092,6 +1116,237 @@ fn out_cage(c: Cage) -> Result<Vec<Value>, String> {
     Ok(vec![Value::Cage(Arc::new(c))])
 }
 
+type IntersectionPoint = [f64; 3];
+
+fn vector_norm(v: IntersectionPoint) -> f64 {
+    v[0].hypot(v[1]).hypot(v[2])
+}
+
+fn intersection_direction(v: IntersectionPoint) -> Result<IntersectionPoint, String> {
+    let len = vector_norm(v);
+    if !len.is_finite() || len == 0. {
+        return Err("交差イベントの接線が無効です。".into());
+    }
+    Ok(v.map(|x| x / len))
+}
+
+/// Recognize the overlap cases which the point-only bridge cannot represent.
+/// This is not a new intersection solver: general coincident curves still
+/// require interval/provenance information from the kernel.
+fn linear_spans(
+    g: &crate::curve_geometry::CurveGeometry,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Vec<(IntersectionPoint, IntersectionPoint)>>, String> {
+    if !g.as_nurbs().is_some_and(|curve| curve.degree() == 1) {
+        return Ok(None);
+    }
+    let breaks = g.breaks();
+    let mut spans = Vec::with_capacity(breaks.len().saturating_sub(1));
+    for pair in breaks.windows(2) {
+        cancelled(stop)?;
+        let a = g.point(pair[0])?;
+        let b = g.point(pair[1])?;
+        if vector_norm(crate::engine::sub(b, a)) > 0. {
+            spans.push((a, b));
+        }
+    }
+    Ok(Some(spans))
+}
+
+fn positive_linear_overlap(
+    a0: IntersectionPoint,
+    a1: IntersectionPoint,
+    b0: IntersectionPoint,
+    b1: IntersectionPoint,
+    tolerance: f64,
+) -> Result<bool, String> {
+    use crate::engine::{cross, dot, sub};
+    let da = sub(a1, a0);
+    let db = sub(b1, b0);
+    let (la, lb) = (vector_norm(da), vector_norm(db));
+    if !la.is_finite() || !lb.is_finite() {
+        return Err("交差区間の長さが無効です。".into());
+    }
+    if la == 0. || lb == 0. {
+        return Ok(false);
+    }
+    let u = intersection_direction(da)?;
+    let v = intersection_direction(db)?;
+    if vector_norm(cross(u, v)) > kb::tol::ANGLE
+        || vector_norm(cross(sub(b0, a0), u)) > tolerance
+        || vector_norm(cross(sub(b1, a0), u)) > tolerance
+    {
+        return Ok(false);
+    }
+    let (s, t) = (dot(sub(b0, a0), u), dot(sub(b1, a0), u));
+    Ok(s.max(t).min(la) - s.min(t).max(0.) > tolerance)
+}
+
+fn reject_known_curve_overlap(
+    a: &crate::curve_geometry::CurveGeometry,
+    b: &crate::curve_geometry::CurveGeometry,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let overlap_error = "重複区間の交差イベントは未対応です。交点だけでは表現できません。";
+    if a == b || a == &b.reversed() {
+        return Err(overlap_error.into());
+    }
+    let (Some(a_spans), Some(b_spans)) = (linear_spans(a, stop)?, linear_spans(b, stop)?) else {
+        return Ok(());
+    };
+    let tolerance = kb::tol::ABS * 10.;
+    for &(a0, a1) in &a_spans {
+        for &(b0, b1) in &b_spans {
+            cancelled(stop)?;
+            if positive_linear_overlap(a0, a1, b0, b1, tolerance)? {
+                return Err(overlap_error.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn curve_curve_points(
+    a: &crate::model::Curve,
+    b: &crate::model::Curve,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<IntersectionPoint>, String> {
+    cancelled(stop)?;
+    let ga = crate::curve_nodes::geometry(a)?;
+    let gb = crate::curve_nodes::geometry(b)?;
+    reject_known_curve_overlap(&ga, &gb, stop)?;
+    kb::curve_curve(a, b, stop)
+}
+
+/// Recheck every degree-one knot span before publishing a recovered parameter.
+/// Shared knot endpoints are one parameter; a closed curve's 0/1 seam is one
+/// canonical parameter. Distinct preimages are ambiguous and must not be guessed.
+fn linear_parameter_candidates(
+    g: &crate::curve_geometry::CurveGeometry,
+    p: IntersectionPoint,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Vec<f64>>, String> {
+    let Some(nurbs) = g.as_nurbs().filter(|curve| curve.degree() == 1) else {
+        return Ok(None);
+    };
+    let [native_start, native_end] = g.domain();
+    let breaks = g.breaks();
+    let tolerance = kb::tol::ABS * 10.;
+    let mut parameters = Vec::new();
+    for pair in breaks.windows(2) {
+        cancelled(stop)?;
+        let lo = pair[0];
+        let hi = pair[1];
+        let span_interval = [
+            (native_end - native_start).mul_add(lo, native_start),
+            (native_end - native_start).mul_add(hi, native_start),
+        ];
+        let span =
+            crate::curve_geometry::CurveGeometry::nurbs_on_interval(nurbs.clone(), span_interval)?;
+        let start = span.point(0.)?;
+        let end = span.point(1.)?;
+        if vector_norm(crate::engine::sub(end, start)) <= tolerance {
+            if vector_norm(crate::engine::sub(start, p)) <= tolerance {
+                return Err("ゼロ長区間内で交点候補の曲線パラメータが一意ではありません。".into());
+            }
+            continue;
+        }
+        let local = span.closest_parameter(p, stop)?;
+        if vector_norm(crate::engine::sub(span.point(local)?, p)) <= tolerance {
+            parameters.push(lo + (hi - lo) * local);
+        }
+    }
+    parameters.sort_by(f64::total_cmp);
+    parameters.dedup_by(|a, b| (*a - *b).abs() <= 1e-10);
+    if g.closed()?
+        && parameters.iter().any(|t| *t <= 1e-10)
+        && parameters.iter().any(|t| *t >= 1. - 1e-10)
+    {
+        parameters.retain(|t| *t < 1. - 1e-10);
+    }
+    Ok(Some(parameters))
+}
+
+/// A closest parameter alone is not evidence of a valid correspondence.
+/// Check the residual and reject multiple linear-span preimages before publishing.
+fn checked_intersection_parameter(
+    g: &crate::curve_geometry::CurveGeometry,
+    p: IntersectionPoint,
+    stop: &dyn Fn() -> bool,
+) -> Result<f64, String> {
+    let mut t = g.closest_parameter(p, stop)?;
+    let tolerance = kb::tol::ABS * 10.;
+    let residual = vector_norm(crate::engine::sub(g.point(t)?, p));
+    if !(0. ..=1.).contains(&t) || !residual.is_finite() || residual > tolerance {
+        return Err("交点候補の曲線パラメータを許容差内で復元できません。".into());
+    }
+    if let Some(parameters) = linear_parameter_candidates(g, p, stop)? {
+        if parameters.len() > 1 {
+            return Err(
+                "同じ交差点に複数の曲線パラメータが対応します。点だけからイベントを一意に復元できません。"
+                    .into(),
+            );
+        }
+        let candidate = parameters
+            .first()
+            .copied()
+            .ok_or("交点候補の曲線パラメータを各直線区間で再確認できません。")?;
+        let closed_seam_alias = g.closed()? && candidate <= 1e-10 && t >= 1. - 1e-10;
+        if closed_seam_alias {
+            t = 0.;
+        } else if (candidate - t).abs() > 1e-7 {
+            return Err("交点候補の最近接パラメータと一意な区間パラメータが一致しません。".into());
+        } else {
+            t = candidate;
+        }
+    } else if g.closed()?
+        && vector_norm(crate::engine::sub(g.point(0.)?, p)) <= tolerance
+        && vector_norm(crate::engine::sub(g.point(1.)?, p)) <= tolerance
+    {
+        // A non-NURBS closed curve can still expose its seam alias deterministically.
+        t = 0.;
+    }
+    Ok(t)
+}
+
+fn curve_curve_companion(
+    kind: K,
+    a: &crate::model::Curve,
+    b: &crate::model::Curve,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    let hits = curve_curve_points(a, b, stop)?;
+    if hits.len() > kb::limits::MAX_PIECES {
+        return Err("交差イベントが多すぎます。入力を分割してください。".into());
+    }
+    let ga = crate::curve_nodes::geometry(a)?;
+    let gb = crate::curve_nodes::geometry(b)?;
+    hits.into_iter()
+        .map(|p| {
+            cancelled(stop)?;
+            // Recover both before publishing either companion; an unresolved
+            // correspondence must not silently shift the output list.
+            let ta = checked_intersection_parameter(&ga, p, stop)?;
+            let tb = checked_intersection_parameter(&gb, p, stop)?;
+            let value = match kind {
+                K::ExactCurveCurveParamA => ta,
+                K::ExactCurveCurveParamB => tb,
+                K::ExactCurveCurveEventKind => {
+                    let ua = intersection_direction(ga.derivatives(ta)?[1])?;
+                    let ub = intersection_direction(gb.derivatives(tb)?[1])?;
+                    if vector_norm(crate::engine::cross(ua, ub)) <= 1e-6 {
+                        1.
+                    } else {
+                        0.
+                    }
+                }
+                _ => return Err("不明な交差イベント出力です。".into()),
+            };
+            Ok(Value::Number(value))
+        })
+        .collect()
+}
+
 /// Item-wise evaluation.
 pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
@@ -1133,18 +1388,29 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             let c = kb::rebuild_curve(source, count as usize, degree as usize, stop)?;
             Ok(vec![Value::Curve(Arc::new(c))])
         }
-        K::ExactCurveCurve => Ok(kb::curve_curve(curve(a, 0)?, curve(a, 1)?, stop)?
+        K::ExactCurveCurve => Ok(curve_curve_points(curve(a, 0)?, curve(a, 1)?, stop)?
             .into_iter()
             .map(Value::Point)
             .collect()),
+        K::ExactCurveCurveParamA | K::ExactCurveCurveParamB | K::ExactCurveCurveEventKind => {
+            curve_curve_companion(kind, curve(a, 0)?, curve(a, 1)?, stop)
+        }
         K::ExactCurveBrep => Ok(kb::curve_brep(curve(a, 0)?, brep(a, 1)?, stop)?
             .into_iter()
             .map(Value::Point)
             .collect()),
-        K::ExactBrepBrep => Ok(kb::brep_brep(brep(a, 0)?, brep(a, 1)?, stop)?
-            .into_iter()
-            .map(|c| Value::Curve(Arc::new(c)))
-            .collect()),
+        K::ExactBrepBrep => {
+            let (a, b) = (brep(a, 0)?, brep(a, 1)?);
+            if Arc::ptr_eq(a, b) {
+                return Err(
+                    "同一 B-rep の重複面は交線・孤立点として表現できないため未対応です。".into(),
+                );
+            }
+            Ok(kb::brep_brep(a, b, stop)?
+                .into_iter()
+                .map(|c| Value::Curve(Arc::new(c)))
+                .collect())
+        }
         K::ExactUnion => out(kb::boolean(brep(a, 0)?, brep(a, 1)?, Bool::Union, stop)?),
         K::ExactDifference => out(kb::boolean(
             brep(a, 0)?,

@@ -26,6 +26,8 @@ pub enum Marker {
     Ring,
     VerticalPill,
     Parallelogram,
+    Tag,
+    Slashed,
 }
 
 /// Stable, non-colour cue for every declared port type. The type tooltip and
@@ -45,6 +47,8 @@ pub fn marker_of(kind: DataType) -> Marker {
         DataType::Any => Marker::Ring,
         DataType::Gcode => Marker::VerticalPill,
         DataType::Plane => Marker::Parallelogram,
+        DataType::Path => Marker::Tag,
+        DataType::Null => Marker::Slashed,
     }
 }
 
@@ -162,6 +166,36 @@ pub fn port_marker(
                 fill,
                 stroke,
             ));
+        }
+        Marker::Tag => {
+            // A label tag pointing right reads as a branch address.
+            let (w, h) = (r * 1.25, r * 0.85);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    center + egui::vec2(-w, -h),
+                    center + egui::vec2(w * 0.35, -h),
+                    center + egui::vec2(w, 0.0),
+                    center + egui::vec2(w * 0.35, h),
+                    center + egui::vec2(-w, h),
+                ],
+                fill,
+                stroke,
+            ));
+        }
+        Marker::Slashed => {
+            // An empty-set sign: a circle crossed by one diagonal.
+            painter.circle_filled(center, r, fill);
+            painter.circle_stroke(center, r, stroke);
+            let detail = if color == fill {
+                theme::canvas_bg()
+            } else {
+                color
+            };
+            let d = r * 0.95;
+            painter.line_segment(
+                [center + egui::vec2(-d, d), center + egui::vec2(d, -d)],
+                Stroke::new(width, detail),
+            );
         }
     }
 }
@@ -962,6 +996,8 @@ mod tests {
             DataType::Any,
             DataType::Gcode,
             DataType::Plane,
+            DataType::Path,
+            DataType::Null,
         ];
         for (index, kind) in kinds.iter().enumerate() {
             for other in &kinds[index + 1..] {

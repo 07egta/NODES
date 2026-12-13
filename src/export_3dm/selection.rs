@@ -27,7 +27,11 @@ impl SceneSelection {
                 | Value::Surface(_)
                 | Value::Solid(_)
                 | Value::Cage(_) => scene.unsupported_geometry += 1,
-                Value::Number(_) | Value::Gcode(_) | Value::Plane(_) => {}
+                Value::Number(_)
+                | Value::Gcode(_)
+                | Value::Plane(_)
+                | Value::Path(_)
+                | Value::Null => {}
             }
         }
         if scene.meshes.is_empty() && scene.breps.is_empty() {

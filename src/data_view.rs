@@ -188,6 +188,11 @@ pub fn value_text(value: &Value) -> String {
             }
         ),
         Value::Gcode(j) => build_gcode_summary(j),
+        Value::Path(p) => format!(
+            "パス {{{}}}",
+            p.iter().map(u32::to_string).collect::<Vec<_>>().join(";")
+        ),
+        Value::Null => "Null（値なし）".to_string(),
         Value::Solid(s) => format!(
             "閉じた B-rep · {} 面 / {} 稜線 · 体積 {}",
             s.brep().shell().faces().len(),

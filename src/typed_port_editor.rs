@@ -2,6 +2,7 @@
 mod copy;
 #[cfg(test)]
 mod fold_tests;
+pub(crate) use copy::publish_manual_backup;
 
 use eframe::egui;
 use nodes::model::{Node, NodeId, NodeKind};

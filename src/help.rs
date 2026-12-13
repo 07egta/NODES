@@ -326,6 +326,8 @@ fn type_hint(kind: DataType) -> &'static str {
         DataType::Cage => "SubD / T-spline の制御ケージ",
         DataType::Gcode => "Gコード（機種・設定・経路）",
         DataType::Plane => "平面（原点と X・Y 軸）",
+        DataType::Path => "データツリーの枝のパス（番号の並び）",
+        DataType::Null => "値がないこと（空の枝とは別）",
     }
 }
 
@@ -719,6 +721,7 @@ impl HelpWindow {
         let mut add = None;
         egui::Window::new("ヘルプ · ノード辞典")
             .open(&mut open)
+            .constrain_to(ctx.content_rect())
             .collapsible(false)
             .resizable(true)
             .default_size([760., 540.])

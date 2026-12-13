@@ -55,6 +55,7 @@ Usage:
   nodes-cli build REQUEST.json OUTPUT.morph
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
+  nodes-cli manufacturing-check PROJECT.morph
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli recognize-scan INPUT.xyz TOLERANCE
   nodes-cli site-analysis REQUEST.json OUTPUT.obj|OUTPUT.stl
@@ -66,11 +67,17 @@ Usage:
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
   nodes-cli workflow WORKSPACE PLAN.json [--validate|--evaluate-only]
   nodes-cli quality PROJECT.morph NODE_ID PATH_JSON INDEX SETTINGS.json|- [--timeout-ms MS]
+  nodes-cli table-convert INPUT.{csv,tsv,json,xlsx} OUTPUT.{csv,tsv,json,xlsx}
+  nodes-cli table-import INPUT.{csv,tsv,json,xlsx} OUTPUT.morph
+  nodes-cli table-import-skip-text INPUT.{csv,tsv,json,xlsx} OUTPUT.morph
+  nodes-cli table-export PROJECT.morph NODE_ID OUTPUT.{csv,tsv,json,xlsx}
+  nodes-cli tree-export PROJECT.morph NODE_ID OUTPUT.json
+  nodes-cli tree-import INPUT.json OUTPUT.morph
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-capability-apply, cad, port-evaluate, convert-ghx or site-analysis to limit cooperative
-graph evaluation (not file I/O).
+capability-apply, cad, port-evaluate, convert-ghx, manufacturing-check or site-analysis to
+limit cooperative graph evaluation (not file I/O).
 recognize-scan also accepts --timeout-ms to limit cooperative scan processing.
 Commands return one JSON document on stdout, including operational errors.
 version reports the compiled Cargo app version, not the CLI/API protocol version.
@@ -84,7 +91,9 @@ Port commands use the experimental tagged format; port-evaluate reports each dec
 output, including unconnected ports, with bounded tree previews and endpoint errors.
 build and apply evaluate every node before an atomic project save.
 apply preserves project metadata and supports saving back to the input project.
-export-stl requires explicit, enabled, nonempty Output nodes containing only Mesh.
+export-stl and manufacturing-check require explicit, enabled, nonempty mesh Output nodes.
+manufacturing-check returns read-only JSON and text, using the default 180 mm bed profile.
+It does not certify printability or modify the project.
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
 GHX migration reports retain unsupported objects and unverified replacement candidates.
@@ -326,6 +335,8 @@ fn value_kind(value: &Value) -> &'static str {
         Value::Cage(_) => "cage",
         Value::Gcode(_) => "gcode",
         Value::Plane(_) => "plane",
+        Value::Path(_) => "path",
+        Value::Null => "null",
     }
 }
 
@@ -355,6 +366,8 @@ fn preview(value: &Value) -> Json {
         Value::Plane(p) => json!({
             "kind": "plane", "origin": p.origin, "x_axis": p.x_axis, "y_axis": p.y_axis
         }),
+        Value::Path(path) => json!({"kind": "path", "indices": path}),
+        Value::Null => json!({"kind": "null"}),
     }
 }
 
@@ -426,31 +439,11 @@ fn save_evaluated(
     }))
 }
 
-fn export_stl(
+// Shared selection rules for export and read-only manufacturing inspection.
+fn mesh_outputs(
     project_path: &Path,
-    destination: &Path,
     budget: Option<Duration>,
-) -> Result<Json, CliError> {
-    if project_path == destination
-        || matches!((fs::canonicalize(project_path), fs::canonicalize(destination)),
-            (Ok(source), Ok(target)) if source == target)
-    {
-        return Err(problem(
-            "invalid_destination",
-            "STL output must differ from the input project.",
-        ));
-    }
-    // Keep extensionless output for existing automation, but never write
-    // binary STL to a filename that explicitly advertises another format.
-    if destination
-        .extension()
-        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
-    {
-        return Err(problem(
-            "invalid_destination",
-            "STL output extension must be .stl if specified.",
-        ));
-    }
+) -> Result<(Project, Vec<Tree>, Vec<u64>), CliError> {
     let project = load_project(project_path)?;
     let mut evaluation = checked_evaluate(&project, budget)?;
     let outputs: Vec<_> = project
@@ -518,6 +511,62 @@ fn export_stl(
         output_ids.push(node.id);
         trees.push(tree);
     }
+    Ok((project, trees, output_ids))
+}
+
+fn manufacturing_check(project_path: &Path, budget: Option<Duration>) -> Result<Json, CliError> {
+    let start = Instant::now();
+    let (project, trees, output_ids) = mesh_outputs(project_path, budget)?;
+    let stop = || budget.is_some_and(|limit| start.elapsed() >= limit);
+    let meshes: Vec<_> = trees
+        .iter()
+        .flat_map(|tree| tree.branches.values().flatten())
+        .filter_map(|value| match value {
+            Value::Mesh(mesh) => Some(mesh.as_ref()),
+            _ => None,
+        })
+        .take(17)
+        .collect();
+    let report = nodes::manufacturing_report::inspect(
+        &meshes,
+        nodes::manufacturing_report::Settings::default(),
+        &stop,
+    )
+    .map_err(|message| problem("manufacturing_check_failed", message))?;
+    Ok(json!({
+        "project": project_summary(&project),
+        "output_node_ids": output_ids,
+        "report": report,
+        "text": report.to_text()
+    }))
+}
+
+fn export_stl(
+    project_path: &Path,
+    destination: &Path,
+    budget: Option<Duration>,
+) -> Result<Json, CliError> {
+    if project_path == destination
+        || matches!((fs::canonicalize(project_path), fs::canonicalize(destination)),
+            (Ok(source), Ok(target)) if source == target)
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output must differ from the input project.",
+        ));
+    }
+    // Keep extensionless output for existing automation, but never write
+    // binary STL to a filename that explicitly advertises another format.
+    if destination
+        .extension()
+        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output extension must be .stl if specified.",
+        ));
+    }
+    let (project, trees, output_ids) = mesh_outputs(project_path, budget)?;
     // Every selected value was checked before any write. The shared exporter
     // validates indices, coordinates, degeneracy and f32 STL precision, then
     // uses persistence::atomic_write; no intermediate graph output is exported.
@@ -546,6 +595,85 @@ fn export_stl(
     }))
 }
 
+fn table_command(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    use nodes::tabular::{self, Format};
+    let input = Path::new(&arguments[0]);
+    let output = Path::new(&arguments[arguments.len() - 1]);
+    protect_input(input, output, "Table output must differ from its input.")?;
+    let fail = |message: String| problem("table_exchange", message);
+    match command {
+        "table-convert" => {
+            let workbook = Format::for_path(input)
+                .and_then(|format| format.decode(&tabular::read_file(input)?))
+                .map_err(fail)?;
+            let bytes = Format::for_path(output)
+                .and_then(|format| format.encode(&workbook))
+                .map_err(fail)?;
+            persistence::save_bytes_atomic(output, &bytes).map_err(fail)?;
+            Ok(json!({"sheets": workbook.sheets.len(), "bytes": bytes.len()}))
+        }
+        "table-import" | "table-import-skip-text" | "tree-import" => {
+            if !output
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("morph"))
+            {
+                return Err(problem("invalid_destination", "Expected .morph output."));
+            }
+            let bytes = tabular::read_file(input).map_err(fail)?;
+            let mut graph = nodes::model::Graph::default();
+            let (id, missing, skipped) = if command == "tree-import" {
+                let tree = tabular::decode_tree_json(&bytes).map_err(fail)?;
+                let id = graph.add(NodeKind::Number, [0., 0.]).map_err(fail)?;
+                graph.bake_node(id, &tree).map_err(fail)?;
+                (id, 0, Vec::new())
+            } else {
+                let workbook = Format::for_path(input)
+                    .and_then(|format| format.decode(&bytes))
+                    .map_err(fail)?;
+                let (id, projected) = workbook
+                    .import_fixed(&mut graph, [0., 0.], command == "table-import-skip-text")
+                    .map_err(fail)?;
+                (id, projected.missing, projected.skipped)
+            };
+            let project = Project::new("Table snapshot", graph);
+            persistence::save(output, &project).map_err(fail)?;
+            Ok(json!({
+                "node_id": id, "missing": missing, "skipped_paths": skipped,
+                "fixed_snapshot": true
+            }))
+        }
+        "table-export" | "tree-export" => {
+            let id = arguments[1]
+                .to_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| problem("usage", "Expected numeric node ID."))?;
+            let project = load_project(input)?;
+            let evaluation = checked_evaluate(&project, None)?;
+            let tree = evaluation
+                .outputs
+                .get(&id)
+                .ok_or_else(|| problem("table_exchange", "Node not found."))?
+                .as_ref()
+                .map_err(|message| problem("table_exchange", message))?;
+            let bytes = if command == "tree-export" {
+                if Format::for_path(output).map_err(fail)? != Format::Json {
+                    return Err(problem("invalid_destination", "Expected .json output."));
+                }
+                tabular::encode_tree_json(tree).map_err(fail)?
+            } else {
+                let book = tabular::workbook_from_tree(tree).map_err(fail)?;
+                Format::for_path(output)
+                    .and_then(|format| format.encode(&book))
+                    .map_err(fail)?
+            };
+            persistence::save_bytes_atomic(output, &bytes).map_err(fail)?;
+            Ok(json!({"node_id": id, "bytes": bytes.len()}))
+        }
+        _ => Err(problem("usage", "Unknown table command.")),
+    }
+}
+
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     if command == "files" {
         return ai_files::run(arguments);
@@ -553,11 +681,13 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     let expected = match command {
         "catalog" | "capabilities" | "version" | "--version" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" | "port-inspect"
-        | "port-evaluate" => 1,
+        | "port-evaluate" | "manufacturing-check" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "unpack-part" | "vector-add" | "recognize-scan" | "site-analysis" | "port-migrate" => 2,
         "migration-ghx" => 2,
+        "table-convert" | "table-import" | "table-import-skip-text" | "tree-import" => 2,
         "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" => 3,
+        "table-export" | "tree-export" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
@@ -573,6 +703,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             | "recognize-scan"
             | "site-analysis"
             | "port-evaluate"
+            | "manufacturing-check"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -606,6 +737,12 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             "app_version": env!("CARGO_PKG_VERSION"),
             "release_channel": null
         })),
+        "table-convert"
+        | "table-import"
+        | "table-import-skip-text"
+        | "tree-import"
+        | "table-export"
+        | "tree-export" => table_command(command, arguments),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
         "capabilities" => Ok(json!({"catalog": capabilities::catalog()})),
         "port-inspect" => ports::inspect(Path::new(&arguments[0])),
@@ -802,6 +939,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
                 .map_err(|message| problem("site_analysis_failed", message))
         }
         "vector-add" => vector_add(Path::new(&arguments[0]), &arguments[1]),
+        "manufacturing-check" => manufacturing_check(Path::new(&arguments[0]), budget),
         "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1]), budget),
         _ => unreachable!(),
     }
