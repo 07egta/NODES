@@ -302,6 +302,27 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.66, 0.14], [0.86, 0.12], [0.8, 0.32]]),
         ],
     ),
+    // The same target plane, seen edge-on. ProjectPlane follows
+    // its normal; ProjectAlongPlane accepts a separate direction.
+    // Rotate the arrowhead with the ray (3:4 here), leaving a clear gap.
+    (
+        NodeKind::ProjectPlane,
+        &[
+            Part::Line(&[[0.07, 0.88], [0.93, 0.88]]),
+            Part::Line(&[[0.5, 0.08], [0.5, 0.64]]),
+            Part::Line(&[[0.28, 0.48], [0.5, 0.64], [0.72, 0.48]]),
+            Part::Dot([0.5, 0.08]),
+        ],
+    ),
+    (
+        NodeKind::ProjectAlongPlane,
+        &[
+            Part::Line(&[[0.07, 0.88], [0.93, 0.88]]),
+            Part::Line(&[[0.24, 0.08], [0.66, 0.64]]),
+            Part::Line(&[[0.388, 0.644], [0.66, 0.64], [0.74, 0.38]]),
+            Part::Dot([0.24, 0.08]),
+        ],
+    ),
     (
         NodeKind::VectorPlaneProject,
         &[
@@ -4065,13 +4086,16 @@ mod tests {
     }
 
     #[test]
-    fn face_index_shelf_marks_match_their_svg() {
-        let sheet = include_str!("../assets/ui/face-indices.svg");
+    fn face_index_and_projection_shelf_marks_match_their_svg() {
+        let indices = include_str!("../assets/ui/face-indices.svg");
+        let projections = include_str!("../assets/ui/plane-projections.svg");
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
-        for (kind, counts) in [
-            (NodeKind::ExactBrepFaceEdges, (1, 4)),
-            (NodeKind::ExactBrepFaceNeighbors, (2, 2)),
+        for (sheet, kind, counts) in [
+            (indices, NodeKind::ExactBrepFaceEdges, (1, 4)),
+            (indices, NodeKind::ExactBrepFaceNeighbors, (2, 2)),
+            (projections, NodeKind::ProjectPlane, (3, 1)),
+            (projections, NodeKind::ProjectAlongPlane, (3, 1)),
         ] {
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 paint(
@@ -4291,6 +4315,10 @@ mod tests {
             NodeKind::ExactThicken,
             NodeKind::MeshOffset,
             NodeKind::MeshThicken,
+            NodeKind::ProjectPlane,
+            NodeKind::ProjectAlongPlane,
+            NodeKind::VectorPlaneProject,
+            NodeKind::PointProjectAlong,
             NodeKind::ExactBrepFaceEdges,
             NodeKind::ExactBrepFaceNeighbors,
             NodeKind::ExactRemoveFace,

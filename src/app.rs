@@ -5680,15 +5680,28 @@ impl NodesApp {
         {
             self.values_node = None;
         }
-        let name = |node: &nodes::model::Node| {
-            format!("{} · #{}", ui_polish::one_line(&node.name, 24), node.id)
-        };
         egui::Window::new("値を見る")
             .id(egui::Id::new("values_window"))
             .open(&mut open)
             .resizable(true)
             .default_size([420., 460.])
             .show(ctx, |ui| {
+                // Budget the status and full node ID before shortening the name.
+                // Virtualized rows need to stay on one line, even for 20-digit IDs.
+                let width = ui.available_width() - 60.; // combo arrow, padding and popup margins
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let name = |node: &nodes::model::Node| {
+                    let state = if node.off { "無効 · " } else { "" };
+                    let suffix = format!(" · #{}", node.id);
+                    let fixed = ctx.fonts_mut(|fonts| {
+                        fonts
+                            .layout_no_wrap(format!("{state}…{suffix}"), font.clone(), theme::ink())
+                            .size()
+                            .x
+                    });
+                    let limit = ((width - fixed) / font.size).clamp(0., 24.) as usize;
+                    format!("{state}{}{suffix}", ui_polish::one_line(&node.name, limit))
+                };
                 if selected.len() > 1 {
                     let choice = selected
                         .iter()
@@ -5728,6 +5741,17 @@ impl NodesApp {
                 };
                 if selected.len() == 1 {
                     ui.label(RichText::new(name(selected[0])).strong());
+                }
+                // Disabled and genuinely empty results share the same empty tree.
+                // Ctrl+E acts on the canvas selection, not just the combo-box target.
+                if !stale && selected.iter().any(|node| node.id == id && node.off) {
+                    ui.label("このノードは無効です。出力はありません。");
+                    ui.label(theme::small(if selected.len() == 1 {
+                        "Ctrl+E で有効にできます。"
+                    } else {
+                        "キャンバスでこのノードだけを選び、Ctrl+E で有効にできます。"
+                    }));
+                    return;
                 }
                 ui.push_id(("window_value_node", self.values_document, id), |ui| {
                     show_values_window_result(

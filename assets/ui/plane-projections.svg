@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" role="img" aria-labelledby="title">
+  <title id="title">NODES 平面への投影</title>
+  <g id="normal-projection" transform="translate(0 0)">
+    <title>任意平面へ投影</title>
+    <polyline points="3.91625,21.02750 22.08375,21.02750"/>
+    <polyline points="13.00000,4.12750 13.00000,15.95750"/>
+    <polyline points="8.35250,12.57750 13.00000,15.95750 17.64750,12.57750"/>
+    <circle cx="13.00000" cy="4.12750" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+  <g id="directional-projection" transform="translate(30 0)">
+    <title>方向を指定して平面へ投影</title>
+    <polyline points="3.91625,21.02750 22.08375,21.02750"/>
+    <polyline points="7.50750,4.12750 16.38000,15.95750"/>
+    <polyline points="10.63400,16.04200 16.38000,15.95750 18.07000,10.46500"/>
+    <circle cx="7.50750" cy="4.12750" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+</svg>
