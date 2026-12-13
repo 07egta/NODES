@@ -270,7 +270,15 @@ impl RecentProjects {
         let ime_blocked = menu_ime_blocked(ui);
         let block_activation = ime_blocked || app_ime_blocked;
         let activated = |r: egui::Response| {
-            r.clicked() && (!block_activation || r.clicked_by(egui::PointerButton::Primary))
+            let visible = r.interact_rect.contains_rect(r.rect);
+            // Focus can advance to a clipped control before the scroll offset
+            // catches up, or the wheel can move a focused action out of view.
+            if !visible && r.has_focus() && (r.gained_focus() || r.clicked()) {
+                r.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+            }
+            visible
+                && r.clicked()
+                && (!block_activation || r.clicked_by(egui::PointerButton::Primary))
         };
         // The main canvas uses an unfocused Tab to add a node. Give a
         // pointer-opened submenu a neutral starting point, never an action.
@@ -289,6 +297,31 @@ impl RecentProjects {
                 hint.request_focus();
             }
         }
+        // Bound the menu at larger UI scales. Avoid a focusable drag surface
+        // before the first entry: Tab still goes straight to the first file.
+        let spacing = ui.spacing();
+        let row = spacing.interact_size.y + spacing.item_spacing.y;
+        let room = (ui.ctx().content_rect().height()
+            - ui.min_rect().height()
+            - spacing.menu_margin.sum().y
+            - 2. * spacing.item_spacing.y)
+            .max(row);
+        if row * (self.paths.len() + 1) as f32 + spacing.item_spacing.y * 2. > room {
+            use egui::scroll_area::ScrollSource;
+            return egui::ScrollArea::vertical()
+                .scroll_source(ScrollSource::SCROLL_BAR | ScrollSource::MOUSE_WHEEL)
+                .max_height(room)
+                .show(ui, |ui| self.rows(ui, activated))
+                .inner;
+        }
+        self.rows(ui, activated)
+    }
+
+    fn rows(
+        &self,
+        ui: &mut egui::Ui,
+        activated: impl Fn(egui::Response) -> bool,
+    ) -> Option<Action> {
         let labels: Vec<_> = self
             .paths
             .iter()
@@ -743,9 +776,18 @@ mod tests {
             (1.5, 5, 2),
             (2., 14, 11),
             (2., 1, 0),
+            (2., 15, 11),
         ] {
             let ctx = egui::Context::default();
-            crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+            let compact = tabs == 15;
+            let zoom = if compact { 1.35 } else { 1. };
+            let mode = if compact {
+                crate::theme::Mode::HighContrast
+            } else {
+                crate::theme::Mode::Melt
+            };
+            crate::theme::configure(&ctx, mode);
+            ctx.set_zoom_factor(zoom);
             let mut t = 0.;
             let inherited_preedit = std::cell::Cell::new(false);
             let mut frame = |events| {
@@ -753,7 +795,10 @@ mod tests {
                 let mut input = egui::RawInput {
                     focused: true,
                     time: Some(t),
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 540.))),
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(800., 540.) / zoom,
+                    )),
                     events,
                     ..Default::default()
                 };
@@ -795,6 +840,46 @@ mod tests {
             frame(vec![Event::PointerMoved(recent)]);
             frame(vec![]);
             let initial = frame(vec![]).0;
+            if compact {
+                // Two open/remove pairs + ten missing rows + clear, in order.
+                let clear_visible = |o: &egui::FullOutput| {
+                    o.shapes.iter().any(|s| {
+                        let Shape::Text(t) = &s.shape else {
+                            return false;
+                        };
+                        t.galley.text() == "履歴をすべて消去"
+                            && s.clip_rect
+                                .contains_rect(Rect::from_min_size(t.pos, t.galley.size()))
+                    })
+                };
+                assert!(!clear_visible(&initial));
+                for _ in 0..tabs {
+                    assert!(frame(press(Key::Tab)).1.is_none());
+                }
+                frame(vec![]);
+                let visible = frame(vec![]).0;
+                assert!(clear_visible(&visible));
+                let point = pos(&visible, "履歴をすべて消去");
+                frame(vec![
+                    Event::PointerMoved(point),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., 800.),
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                for _ in 0..4 {
+                    frame(vec![]);
+                }
+                assert!(!clear_visible(&frame(vec![]).0));
+                // A first Enter must only reveal the hidden focused control.
+                assert!(frame(press(Key::Enter)).1.is_none());
+                frame(vec![]);
+                assert!(clear_visible(&frame(vec![]).0));
+                assert!(matches!(frame(press(Key::Enter)).1, Some(Action::Clear)));
+                assert_eq!(history.paths, original);
+                continue;
+            }
             // Check actually laid out glyphs, not the untruncated source text.
             for label in ["学校用", "自宅用", "履歴をすべて消去"] {
                 assert!(
