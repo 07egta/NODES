@@ -656,3 +656,90 @@ fn zoomed_click_xyz_then_tab_must_reveal_the_replacement_before_enter() {
         "Enter replaced an unseen target in {obscured:?}"
     );
 }
+
+#[test]
+fn deep_query_navigation_never_resumes_the_previous_results_scroll() {
+    use egui::{Event, Key, Modifiers, PointerButton};
+    let mut g = Graph::default();
+    for (kind, name) in [
+        (NodeKind::Point, "寸法の基点"),
+        (NodeKind::Add, "寸法の合計"),
+    ] {
+        for i in 0..263 {
+            let id = g.add(kind, [0., i as f32 * 100.]).unwrap();
+            g.node_mut(id).unwrap().name = name.into();
+        }
+    }
+    let mut doc = PortProject::from_legacy(Project::new("寸法の一覧", g)).unwrap();
+    let old = PortRef {
+        node: 1,
+        port: X_PORT,
+    };
+    let next = PortRef {
+        node: 0,
+        port: Z_PORT,
+    };
+    for id in [263, 525] {
+        doc.connect(old, id, "a").unwrap();
+    }
+    let before = doc.encode().unwrap();
+    let mut h = Harness::new(&doc, 360.);
+    h.height = 600.;
+    h.ppp = 2.;
+    let _ = h.draw(vec![]);
+    h.click("#0 出力 Z", PointerButton::Primary);
+    let key = |key, pressed, modifiers| Event::Key {
+        key,
+        pressed,
+        modifiers,
+        physical_key: None,
+        repeat: false,
+    };
+    let query = |h: &mut Harness, text: &str| {
+        for pressed in [true, false] {
+            let _ = h.draw(vec![key(Key::F, pressed, Modifiers::COMMAND)]);
+        }
+        let _ = h.draw(vec![key(Key::A, true, Modifiers::COMMAND)]);
+        let out = h.draw(vec![
+            key(Key::A, false, Modifiers::COMMAND),
+            Event::Paste(text.into()),
+        ]);
+        assert_eq!(h.editor.node_filter.applied, text);
+        out
+    };
+    let down = |p| key(Key::ArrowDown, p, Modifiers::NONE);
+    let enter = |p| key(Key::Enter, p, Modifiers::NONE);
+
+    // With Z pending, Down jumps over 256 sources to the first matching input.
+    // Refine before the former animated jump would have reached that row.
+    let _ = query(&mut h, "寸法");
+    let _ = h.draw(vec![down(true)]);
+    let _ = h.draw(vec![down(false)]);
+    for _ in 0..5 {
+        let _ = h.draw(vec![]);
+    }
+    let top = "#263 Aを差し替え";
+    assert!(whole_label(&query(&mut h, "合計"), top));
+    for _ in 0..20 {
+        assert!(
+            whole_label(&h.draw(vec![]), top),
+            "old scroll displaced the new matches"
+        );
+    }
+    assert_eq!(h.editor.pending.as_ref().map(|p| p.0), Some(next));
+    assert_eq!(h.editor.session.encoded(), before);
+    assert!(!h.editor.session.can_undo());
+
+    // A fresh activation still targets only the late full-width ID match.
+    assert!(whole_label(&query(&mut h, "＃５２５"), "#525 Aを差し替え"));
+    let _ = h.draw(vec![down(true), enter(true)]);
+    let _ = h.draw(vec![down(false), enter(false)]);
+    assert_eq!(h.editor.session.encoded(), before);
+    let _ = h.draw(vec![enter(true)]);
+    let _ = h.draw(vec![enter(false)]);
+    doc.replace_input_wire(Some(old), Some(next), 525, "a")
+        .unwrap();
+    assert_eq!(h.editor.session.encoded(), doc.encode().unwrap());
+    h.click("元に戻す", PointerButton::Primary);
+    assert_eq!(h.editor.session.encoded(), before);
+}

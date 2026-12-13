@@ -992,7 +992,8 @@ impl eframe::App for Editor {
                 // key must not activate a control that did not yet have focus.
                 if let Some(next) = first_input.or(first_output) {
                     next.request_focus();
-                    next.scroll_to_me(None);
+                    // A queued animation would outlive a new filter's reset to the top.
+                    next.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
                 }
                 output_declarations::show(ui, self.session.document(), &matches_filter);
             });
