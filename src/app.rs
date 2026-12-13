@@ -8750,7 +8750,37 @@ mod slider_track_tests;
 pub(crate) fn parameter_drag_value<'a>(
     value: &'a mut f64,
     spec: &InputSpec,
-) -> egui::DragValue<'a> {
+) -> impl egui::Widget + 'a {
+    let spec = *spec;
+    move |ui: &mut egui::Ui| {
+        let before = *value;
+        let mut response = ui.add(
+            parameter_drag_builder(value, &spec)
+                .custom_parser(move |text| {
+                    // egui also parses untouched text on focus loss. Do not
+                    // clamp a loaded out-of-range value just by inspecting it.
+                    if text == before.to_string() {
+                        None
+                    } else {
+                        parse_parameter_number(text)
+                    }
+                })
+                // Keep the draft (including incomplete signs/exponents) in
+                // egui until Enter or focus loss. Escape discards the draft.
+                .update_while_editing(false),
+        );
+        // egui 0.33.3 also reports TextEdit keystrokes as changed. Expose
+        // committed value changes only, including a change of zero's sign.
+        response.flags.set(
+            egui::response::Flags::CHANGED,
+            value.to_bits() != before.to_bits(),
+        );
+        response
+    }
+}
+
+/// The shared numeric DragValue configuration, before commit policy is applied.
+fn parameter_drag_builder<'a>(value: &'a mut f64, spec: &InputSpec) -> egui::DragValue<'a> {
     egui::DragValue::from_get_set(parameter_binding(value, *spec))
         .speed(spec.step)
         .range(spec.min..=spec.max)
@@ -8764,8 +8794,9 @@ pub(crate) fn parameter_drag_value<'a>(
 fn inspector_drag_value(ui: &mut egui::Ui, value: &mut f64, spec: &InputSpec) -> egui::Response {
     let invalid = std::cell::Cell::new(None);
     let original_text = value.to_string();
-    let response = ui.add(
-        parameter_drag_value(value, spec)
+    let before = value.to_bits();
+    let mut response = ui.add(
+        parameter_drag_builder(value, spec)
             .update_while_editing(false)
             .custom_parser(|text| {
                 // DragValue also parses on an unchanged focus loss. Do not
@@ -8779,6 +8810,10 @@ fn inspector_drag_value(ui: &mut egui::Ui, value: &mut f64, spec: &InputSpec) ->
                 parsed
             }),
     );
+    // egui 0.33.3 also reports draft keystrokes as changed; expose commits only.
+    response
+        .flags
+        .set(egui::response::Flags::CHANGED, value.to_bits() != before);
     let key = response.id.with("invalid_inspector_number");
     if let Some(invalid) = invalid.get() {
         ui.data_mut(|data| data.insert_temp(key, invalid));
