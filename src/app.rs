@@ -2579,16 +2579,32 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
-                            ui.label("操作モード");
-                            for mode in WorkspaceMode::ALL {
-                                if ui
-                                    .selectable_label(self.workspace_mode == mode, mode.label())
-                                    .clicked()
-                                {
-                                    self.switch_workspace(mode);
-                                    ui.close();
+                            // The mode list and view controls each need to fit a
+                            // compact window even with the high-contrast theme.
+                            let fit_menu = |ui: &mut egui::Ui| {
+                                let pitch = ((ui.ctx().content_rect().height() - 76.) / 16.)
+                                    .floor()
+                                    .max(21.);
+                                let spacing = ui.spacing_mut();
+                                spacing.interact_size.y = spacing.interact_size.y.min(pitch - 2.);
+                                spacing.item_spacing.y = spacing
+                                    .item_spacing
+                                    .y
+                                    .min(pitch - spacing.interact_size.y);
+                            };
+                            fit_menu(ui);
+                            ui.menu_button("操作モード", |ui| {
+                                fit_menu(ui);
+                                for mode in WorkspaceMode::ALL {
+                                    if ui
+                                        .selectable_label(self.workspace_mode == mode, mode.label())
+                                        .clicked()
+                                    {
+                                        self.switch_workspace(mode);
+                                        ui.close();
+                                    }
                                 }
-                            }
+                            });
                             ui.separator();
                             ui.add_enabled(
                                 !self.workspace_mode.is_cad(),

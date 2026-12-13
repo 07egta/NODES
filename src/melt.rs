@@ -323,6 +323,15 @@ pub enum Tool {
 }
 
 impl Tool {
+    // "on" also highlights the empty-canvas Add action. Only persistent
+    // visibility controls should announce a state.
+    fn visibility(self, on: bool) -> Option<bool> {
+        match self {
+            Self::Library | Self::Cube | Self::Diag | Self::Grid | Self::Map => Some(on),
+            Self::Plus | Self::Open | Self::Save | Self::Export | Self::Fit => None,
+        }
+    }
+
     fn glyph(self) -> &'static [Part] {
         match self {
             Tool::Plus => &[
@@ -446,6 +455,13 @@ pub fn button_colors(hot: f32, on: f32, pressed: bool) -> (Color32, Color32) {
     (fill, edge)
 }
 
+fn tool_rail(rect: Rect) -> Rect {
+    Rect::from_center_size(
+        egui::pos2(rect.left() + 4.75, rect.center().y),
+        egui::vec2(2.0, 10.0),
+    )
+}
+
 // The common painter includes margins. Center a 20-point drawing box in
 // the existing 16-point slot without moving labels or changing click targets.
 fn tool_art(slot: Rect) -> Rect {
@@ -460,14 +476,29 @@ fn tool_help(
     tip: &str,
     icon_only: bool,
     explicitly_focused: bool,
+    visibility: Option<bool>,
 ) -> Response {
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+    // Callers flip visibility on click just after this function returns.
+    // Announce the new state in that event, not the previous frame's value.
+    let visibility = visibility.map(|shown| shown ^ response.clicked());
+    response.widget_info(|| match visibility {
+        Some(shown) => {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, response.enabled(), shown, label)
+        }
+        None => egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label),
     });
+    let title = |ui: &mut Ui| {
+        if let Some(shown) = visibility {
+            let state = if shown { "表示中" } else { "非表示" };
+            ui.label(format!("{label}：{state}"));
+        } else {
+            ui.label(label);
+        }
+    };
     if icon_only && response.has_focus() && response.enabled() {
         let key = response.id.with("tool_focus_hint");
         let gained = explicitly_focused || response.gained_focus();
-        let dismiss = response.clicked()
+        let dismiss = (response.clicked() && visibility.is_none())
             || response.ctx.input(|i| {
                 i.key_pressed(egui::Key::Escape)
                     || i.events.iter().any(|event| {
@@ -486,13 +517,18 @@ fn tool_help(
             data.get_temp::<bool>(key).unwrap_or(false)
         });
         if show && !response.hovered() {
-            egui::Tooltip::for_widget(&response).show(|ui| {
-                ui.label(label);
-            });
+            egui::Tooltip::for_widget(&response).show(title);
             return response;
         }
     }
-    response.on_hover_text(tip)
+    if icon_only && visibility.is_some() {
+        response.on_hover_ui(|ui| {
+            title(ui);
+            ui.label(tip);
+        })
+    } else {
+        response.on_hover_text(tip)
+    }
 }
 
 /// Icon with optional label. Hover strengthens the edge, selection adds a
@@ -519,6 +555,7 @@ pub(super) fn tool_button_focused(
     show_label: bool,
     request_focus: bool,
 ) -> Response {
+    let visibility = tool.visibility(on);
     if !theme::is_melt() {
         if show_label {
             let response = ui.selectable_label(on, label);
@@ -547,6 +584,12 @@ pub(super) fn tool_button_focused(
                     StrokeKind::Inside,
                 );
             }
+            // Light uses the same fill for hover and selection. Keep the
+            // state visible under the pointer without dimming the glyph.
+            if on && tool != Tool::Plus {
+                ui.painter()
+                    .rect_filled(tool_rail(response.rect), 1, v.fg_stroke.color);
+            }
             response
         });
         let icon_rect = Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0));
@@ -556,7 +599,7 @@ pub(super) fn tool_button_focused(
             tool.glyph(),
             ui.style().interact(&response).fg_stroke.color,
         );
-        return tool_help(response, label, tip, true, request_focus);
+        return tool_help(response, label, tip, true, request_focus, visibility);
     }
     let enabled = ui.is_enabled();
     let galley = show_label.then(|| {
@@ -606,12 +649,8 @@ pub(super) fn tool_button_focused(
     ui.painter()
         .rect(rect, 6, fill, Stroke::new(weight, edge), StrokeKind::Inside);
     if on {
-        let mark = Rect::from_center_size(
-            egui::pos2(rect.left() + 4.75, rect.center().y),
-            egui::vec2(2.0, 10.0),
-        );
         ui.painter().rect_filled(
-            mark,
+            tool_rail(rect),
             1,
             if enabled {
                 theme::BTN_ON_EDGE
@@ -648,7 +687,7 @@ pub(super) fn tool_button_focused(
         let pos = egui::pos2(icon_rect.right() + 6.0, rect.center().y - g.size().y / 2.0);
         ui.painter().galley(pos, g, ink);
     }
-    tool_help(resp, label, tip, !show_label, request_focus)
+    tool_help(resp, label, tip, !show_label, request_focus, visibility)
 }
 
 #[cfg(test)]
@@ -771,6 +810,50 @@ mod tests {
     }
 
     #[test]
+    fn compact_toggle_reports_visibility_and_updates_the_keyboard_hint() {
+        // The Add action can be highlighted without being a toggle.
+        assert_eq!(Tool::Plus.visibility(true), None);
+        for mode in theme::Mode::ALL {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, mode);
+            theme::set_reduce_motion(&ctx, true);
+            let frame = |time, on, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(360., 240.))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::TopBottomPanel::top("tools").show(ctx, |ui| {
+                            tool_button(ui, Tool::Grid, "格子", "格子を切り替え", on, false);
+                        });
+                    },
+                )
+            };
+            let check = |out: egui::FullOutput, shown| {
+                assert_eq!(out.platform_output.events.len(), 1);
+                let info = out.platform_output.events[0].widget_info();
+                assert_eq!(info.label.as_deref(), Some("格子"));
+                assert_eq!(info.selected, Some(shown), "{mode:?}");
+            };
+            let hint = |out: egui::FullOutput, text: &str| {
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+            };
+            frame(0., false, vec![]);
+            check(frame(0.1, false, vec![key_press(egui::Key::Tab)]), false);
+            assert!(hint(frame(0.2, false, vec![]), "格子：非表示"));
+            check(frame(0.3, false, vec![key_press(egui::Key::Enter)]), true);
+            assert!(hint(frame(0.4, true, vec![]), "格子：表示中"));
+            frame(0.5, true, vec![key_press(egui::Key::Escape)]);
+            assert!(!hint(frame(0.6, true, vec![]), "格子：表示中"));
+        }
+    }
+
+    #[test]
     fn melt_toolbar_preserves_idle_and_pressed_paint_without_a_disabled_ring() {
         let ctx = egui::Context::default();
         theme::configure(&ctx, theme::Mode::Melt);
@@ -888,6 +971,48 @@ mod tests {
                 idle.iter()
                     .all(|b| button_rect(&off, rail(b.rect)).is_none())
             );
+        }
+    }
+
+    #[test]
+    fn compact_selected_rail_survives_hover_in_non_melt_themes() {
+        for mode in theme::Mode::ALL {
+            if mode == theme::Mode::Melt {
+                continue;
+            }
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, mode);
+            let frame = |on, events| {
+                let mut button = None;
+                let output = ctx.run(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            button = Some(tool_button(ui, Tool::Grid, "格子", "格子", on, false));
+                        });
+                    },
+                );
+                (button.unwrap(), output)
+            };
+            let (idle, _) = frame(false, vec![]);
+            let rail = tool_rail(idle.rect);
+            let (off, output) = frame(false, vec![egui::Event::PointerMoved(idle.rect.center())]);
+            assert!(off.hovered());
+            assert!(button_rect(&output, rail).is_none());
+            let (on, output) = frame(true, vec![]);
+            assert!(on.hovered());
+            assert_eq!(off.id, on.id);
+            assert_eq!(off.rect, on.rect);
+            assert_eq!(
+                button_rect(&output, rail).unwrap().fill,
+                ctx.style().visuals.selection.stroke.color,
+                "{mode:?}"
+            );
+            let (_, output) = frame(false, vec![]);
+            assert!(button_rect(&output, rail).is_none());
         }
     }
 

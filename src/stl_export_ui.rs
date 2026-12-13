@@ -104,6 +104,9 @@ pub struct StlExportUi {
     settings_loaded: bool,
     project_destination: Option<PathBuf>,
     last_files: Vec<PathBuf>,
+    // Keep path history for quick re-export, separately from the content
+    // identity required to offer a file to the slicer.
+    last_export: Option<ExportKey>,
     status: Option<(String, bool)>,
     notice: Option<(String, bool)>,
     output_stl_success: bool,
@@ -130,6 +133,7 @@ impl StlExportUi {
             settings_loaded: false,
             project_destination: None,
             last_files: Vec::new(),
+            last_export: None,
             status: None,
             notice: None,
             output_stl_success: false,
@@ -347,6 +351,7 @@ impl StlExportUi {
         self.cancel_picker();
         self.project_destination = None;
         self.last_files.clear();
+        self.last_export = None;
         self.status = None;
         self.notice = None;
         self.output_stl_success = false;
@@ -457,6 +462,7 @@ impl StlExportUi {
     /// Writes to `base` (the chosen name; split bodies get numbered suffixes).
     fn export_to(&mut self, sources: &StlSources, base: &Path) {
         self.output_stl_success = false;
+        self.last_export = None;
         match self.write(sources, base) {
             Ok(summary) => {
                 self.output_stl_success = self.mode == SourceMode::Output
@@ -480,6 +486,7 @@ impl StlExportUi {
                     ),
                 };
                 self.last_files = summary.files;
+                self.last_export = self.export_key(sources).ok();
                 self.say(text, false);
             }
             Err(error) => {
@@ -535,12 +542,26 @@ impl StlExportUi {
         }
     }
 
+    fn current_export(&self, sources: &StlSources) -> bool {
+        self.last_export.as_ref().is_some_and(|last| {
+            self.export_key(sources)
+                .is_ok_and(|current| current == *last)
+        })
+    }
+
     fn open_slicer(&mut self, sources: &StlSources) -> Option<UiRequest> {
         self.ensure_settings();
         let Some(file) = self.last_files.first().cloned() else {
             self.say("先に書き出してから開いてください。", true);
             return None;
         };
+        if !self.current_export(sources) {
+            self.say(
+                "前回のファイルを開けません。現在の内容で再書き出ししてください。",
+                true,
+            );
+            return None;
+        }
         let exe = self
             .stored
             .slicer_exe
@@ -733,8 +754,12 @@ impl StlExportUi {
             {
                 action = Some(Action::Quick);
             }
-            if !self.last_files.is_empty() && ui.button("スライサーで開く").clicked() {
-                action = Some(Action::OpenSlicer);
+            if !self.last_files.is_empty() {
+                if !self.current_export(sources) {
+                    ui.colored_label(warning_color(), "スライサー用に再書き出しが必要です");
+                } else if ui.button("スライサーで開く").clicked() {
+                    action = Some(Action::OpenSlicer);
+                }
             }
             if ui.small_button("スライサー設定…")
                 .on_hover_text(self.stored.slicer_exe.as_ref().map_or_else(
@@ -1053,6 +1078,53 @@ mod tests {
         let mut updating = second;
         updating.output = Err("updating".into());
         assert_eq!(dialog.analyze(&updating).unwrap_err(), "updating");
+    }
+
+    #[test]
+    fn slicer_follows_only_the_last_successful_export_key() {
+        let first = sources(1, 10.);
+        let second = sources(2, 20.);
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        dialog.open_tutorial_stl();
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-slicer-fresh-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("寸法確認.stl");
+        assert!(!dialog.current_export(&first));
+        dialog.export_to(&first, &path);
+        assert!(dialog.current_export(&first));
+        assert!(!dialog.current_export(&second));
+        let original = std::fs::read(&path).unwrap();
+
+        let mut revised = sources(1, 30.);
+        revised.revision += 1;
+        assert!(!dialog.current_export(&revised));
+        dialog.options.scale = 2.;
+        assert!(!dialog.current_export(&first));
+        dialog.options.scale = 1.;
+        assert!(dialog.current_export(&first));
+        let mut pending = sources(1, 10.);
+        pending.output = Err("更新中".into());
+        assert!(!dialog.current_export(&pending));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        assert!(dialog.quick(&revised).is_none());
+        assert!(dialog.current_export(&revised));
+        let bytes = std::fs::read(&path).unwrap();
+        let mesh = nodes::import::parse_stl(&bytes, &|| false).unwrap();
+        let (_, stats) = check_bodies(&[mesh], 256.).unwrap();
+        assert_eq!(stats.size_mm, [30., 30., 0.]);
+        dialog.project_changed();
+        assert!(!dialog.current_export(&revised));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]
