@@ -1622,6 +1622,19 @@ impl NodesApp {
         canvas.connecting = None;
         Ok(())
     }
+    /// Current key text for an action, shown in tooltips. Follows user rebinding.
+    fn shortcut_hint(&self, action: KeyboardAction) -> String {
+        self.keyboard_bindings
+            .hint(action)
+            .unwrap_or_else(|| "未割り当て".to_owned())
+    }
+    /// Suffix for a status message that says how to undo an action.
+    fn undo_hint(&self, action: KeyboardAction) -> String {
+        self.keyboard_bindings
+            .hint(action)
+            .map(|keys| format!(" · {keys} で戻せます"))
+            .unwrap_or_default()
+    }
     fn selected_nodes(&self) -> Vec<Node> {
         self.project
             .graph
@@ -1829,9 +1842,12 @@ impl NodesApp {
         }
         self.notify(
             if turn_off {
-                "選択したノードを無効にしました（出力なし）· Ctrl+E で戻せます"
+                format!(
+                    "選択したノードを無効にしました（出力なし）{}",
+                    self.undo_hint(KeyboardAction::ToggleOff)
+                )
             } else {
-                "選択したノードを有効に戻しました"
+                "選択したノードを有効に戻しました".to_owned()
             },
             false,
         );
@@ -1854,9 +1870,12 @@ impl NodesApp {
         }
         self.notify(
             if show {
-                "選択したノードのプレビューを表示します"
+                "選択したノードのプレビューを表示します".to_owned()
             } else {
-                "選択したノードのプレビューを隠しました（計算は続きます）· Ctrl+Q で戻せます"
+                format!(
+                    "選択したノードのプレビューを隠しました（計算は続きます）{}",
+                    self.undo_hint(KeyboardAction::TogglePreview)
+                )
             },
             false,
         );
@@ -3252,14 +3271,14 @@ impl NodesApp {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .small_button("有効 / 無効")
-                .on_hover_text("Ctrl+E")
+                .on_hover_text(self.shortcut_hint(KeyboardAction::ToggleOff))
                 .clicked()
             {
                 self.toggle_off_selected();
             }
             if ui
                 .small_button("表示 / 非表示")
-                .on_hover_text("Ctrl+Q")
+                .on_hover_text(self.shortcut_hint(KeyboardAction::TogglePreview))
                 .clicked()
             {
                 self.toggle_preview_selected();
