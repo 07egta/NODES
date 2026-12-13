@@ -781,10 +781,10 @@ mod print_export_face_bounds {
         assert_eq!(bytes.len(), 84 + 50 * count as usize);
         let mut lo = [f32::INFINITY; 3];
         let mut hi = [f32::NEG_INFINITY; 3];
-        for tri in bytes[84..].chunks_exact(50) {
-            for corner in tri[12..48].chunks_exact(12) {
-                for (axis, coordinate) in corner.chunks_exact(4).enumerate() {
-                    let v = f32::from_le_bytes(coordinate.try_into().unwrap());
+        for tri in bytes[84..].as_chunks::<50>().0 {
+            for corner in tri[12..48].as_chunks::<12>().0 {
+                for (axis, coordinate) in corner.as_chunks::<4>().0.iter().enumerate() {
+                    let v = f32::from_le_bytes(*coordinate);
                     lo[axis] = lo[axis].min(v);
                     hi[axis] = hi[axis].max(v);
                 }
