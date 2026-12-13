@@ -49,8 +49,7 @@ enum FileReadError {
     Cancelled,
 }
 
-const NO_FILE: &str =
-    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM・glTF・GLB・PLY を選んでください。";
+const NO_FILE: &str = "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM・glTF・GLB・PLY を選んでください。";
 const BAD_FORMAT: &str = "STL または OBJ として読めませんでした。ファイルが途中で切れていないか、形式を確認してください。";
 const BAD_NUMBER: &str =
     "座標の数値が正しくありません（NaN・無限大・極端に大きな値は使えません）。";

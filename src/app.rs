@@ -37,8 +37,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod about;
-mod cluster_editor;
 mod cad_command_ui;
+mod cluster_editor;
 mod cold_open;
 mod gui_ipc;
 mod keyboard_bindings;
@@ -854,7 +854,7 @@ impl NodesApp {
                     id,
                     temporary.is_some()
                         || (self.layers.selectable(id)
-                            && (self.canvas.selected.contains(&id) || self.preview_mode == 0))
+                            && (self.canvas.selected.contains(&id) || self.preview_mode == 0)),
                 )
             })
             .collect();
@@ -5542,12 +5542,13 @@ impl eframe::App for NodesApp {
         let tutorial_action = if self.cluster_editor.is_open() {
             None
         } else {
-            let tutorial_evaluation =
-                if !self.stale() && same_calculation(&self.edits.previous.graph, &self.project.graph) {
-                    self.evaluation.as_ref()
-                } else {
-                    None
-                };
+            let tutorial_evaluation = if !self.stale()
+                && same_calculation(&self.edits.previous.graph, &self.project.graph)
+            {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
             self.tutorial
                 .show(ctx, &self.project.graph, tutorial_evaluation)
         };
@@ -5654,8 +5655,6 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
-        let allowed = !self.cluster_editor.is_open()
-            && self.coordinate_popup_allowed()
         self.cad_commands.poll(ctx);
         if self.confirm_action.is_some()
             || !self.recovery.is_empty()
