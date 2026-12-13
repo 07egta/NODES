@@ -788,6 +788,19 @@ pub fn mesh_stats(trees: &[Tree]) -> Result<ExportReport, String> {
     mesh_stats_of(&meshes, skipped, TopologyCoordinates::Model)
 }
 
+/// `mesh_stats` for bodies the export dialog already owns, without copying
+/// them into temporary trees first.
+pub(crate) fn mesh_stats_bodies(bodies: &[Mesh]) -> Result<ExportReport, String> {
+    mesh_stats_of(&body_refs(bodies)?, 0, TopologyCoordinates::Model)
+}
+
+/// Refuses faces that are valid in binary64 but collapse at float32, the
+/// precision binary STL stores and 3MF slicers (lib3mf, PrusaSlicer, Bambu
+/// Studio) parse coordinates into. ASCII STL deliberately keeps binary64 text.
+pub(crate) fn ensure_float32_precision(bodies: &[Mesh]) -> Result<(), String> {
+    mesh_stats_of(&body_refs(bodies)?, 0, TopologyCoordinates::BinaryStl).map(|_| ())
+}
+
 /// `mesh_stats` for trees that are only borrowed, e.g. the viewport's preview items.
 pub fn mesh_stats_refs<'a>(trees: impl Iterator<Item = &'a Tree>) -> Result<ExportReport, String> {
     let (meshes, skipped) = meshes_of(trees)?;
