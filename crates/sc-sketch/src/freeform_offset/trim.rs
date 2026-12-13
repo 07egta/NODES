@@ -514,14 +514,23 @@ fn nearer_among(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2, near: impl Iterato
     // A corner's samples all stand for its one point, already measured exactly above; only
     // samples on source pieces (a piece's first sample included) are refined.
     let on_piece = |i: usize| us.get(i).and_then(|u| raw.locate(*u).ok()).is_some_and(|(p, _)| matches!(raw.pieces.get(p), Some(Src::Seg(_))));
+    let reach = raw.d.abs() + spacing;
+    // Squared distances screen out the samples plainly farther than `reach` (neither nearer
+    // than the distance nor candidates) without the exact length, which decides the rest.
+    let screen = reach * reach * (1.0 + 1e-6);
     let mut candidates = Vec::new();
     for i in near {
+        if let Some(p) = src.get(i) {
+            let v = *p - q;
+            if v.x * v.x + v.y * v.y > screen {
+                continue;
+            }
+        }
         let here = at(i);
         if here < limit {
             return Ok(true);
         }
-        let before = if i == 0 { f64::INFINITY } else { at(i - 1) };
-        if here < raw.d.abs() + spacing && here <= before && here <= at(i + 1) && on_piece(i) {
+        if here < reach && here <= (if i == 0 { f64::INFINITY } else { at(i - 1) }) && here <= at(i + 1) && on_piece(i) {
             candidates.push((here, i));
         }
     }
@@ -597,14 +606,16 @@ impl NearIndex {
 
     /// The samples whose run's box is within `reach` of `q`, in increasing order.
     fn near(&self, q: Vec2) -> Vec<usize> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(16 * Self::RUN);
         let Some(top) = self.levels.len().checked_sub(1) else { return out };
-        let mut stack: Vec<(usize, usize)> = (0..self.levels[top].len()).rev().map(|k| (top, k)).collect();
+        let mut stack: Vec<(usize, usize)> = Vec::with_capacity(2 * self.levels.len() + 2);
+        stack.extend((0..self.levels[top].len()).rev().map(|k| (top, k)));
+        let reach = self.reach * self.reach;
         while let Some((level, k)) = stack.pop() {
             let Some((lo, hi)) = self.levels.get(level).and_then(|l| l.get(k)) else { continue };
             let dx = (lo.x - q.x).max(q.x - hi.x).max(0.0);
             let dy = (lo.y - q.y).max(q.y - hi.y).max(0.0);
-            if dx.hypot(dy) > self.reach {
+            if dx * dx + dy * dy > reach {
                 continue;
             }
             if level == 0 {
@@ -1574,5 +1585,31 @@ mod bench_tmp {
         let n = n as f64;
         eprintln!("BENCH n={n} check avg {:.3} ms worst {:.3} ms | add_freeform_offset avg {:.3} ms | offset_freeform avg {:.3} ms | hash {:016x}", check * 1e3 / n, worst * 1e3, add * 1e3 / n, off * 1e3 / n, h.finish());
         eprintln!("PARTS samples {:.3} eval {:.3} index {:.3} query {:.3} ms/check | hash2 {:016x}", ts * 1e3 / n, te * 1e3 / n, ti * 1e3 / n, tq * 1e3 / n, h2.finish());
+    }
+
+    #[test]
+    fn bench_tmp_query_only() {
+        let mut s = 0x5EEDu64;
+        let cases: usize = std::env::var("BQ").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let mut cnt = 0usize;
+        for _case in 0..cases {
+            let k = 3 + (rng_next(&mut s) * 6.0) as usize;
+            let mut sk = Sketch::new();
+            let mut p = Vec2::new(0.0, 0.0);
+            let mut heading: f64 = 0.0;
+            let mut pts = Vec::new();
+            for _ in 0..k {
+                pts.push(sk.add_point(p, None).unwrap());
+                heading += -1.6 + 3.2 * rng_next(&mut s);
+                p += Vec2::new(heading.cos(), heading.sin()) * (4.0 + 10.0 * rng_next(&mut s));
+            }
+            let c = sk.add_curve(CurveKind::Spline { pts, control: false, degree: 3, periodic: false }, None).unwrap();
+            for d in [0.5, -0.5, 2.0, -2.0, 4.5, -4.5, 9.0, -9.0] {
+                if plain_open_offset_keeps_distance(&sk, c, true, d).is_ok() {
+                    cnt += 1;
+                }
+            }
+        }
+        eprintln!("QUERY ok {cnt}");
     }
 }

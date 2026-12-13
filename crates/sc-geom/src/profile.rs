@@ -187,6 +187,22 @@ fn casteljau(c: &[Vec2], t: f64) -> (Vec2, Vec<Vec2>, Vec<Vec2>) {
     (left.last().copied().unwrap_or(Vec2::ZERO), left, right)
 }
 
+/// The point of [`casteljau`] alone, by the same arithmetic (so bit for bit the same), without
+/// the halves and, for up to [`MAX_BEZIER_CTRL`] controls, without allocating: evaluation and
+/// derivatives are called in hot loops (offset sampling and closest-point refinement).
+fn casteljau_point(c: &[Vec2], t: f64) -> Vec2 {
+    let mut buf = [Vec2::ZERO; MAX_BEZIER_CTRL];
+    let Some(w) = buf.get_mut(..c.len()) else { return casteljau(c, t).0 };
+    w.copy_from_slice(c);
+    for len in (1..w.len()).rev() {
+        for i in 0..len {
+            let next = w[i + 1];
+            w[i] = w[i].lerp(next, t);
+        }
+    }
+    w.first().copied().unwrap_or(Vec2::ZERO)
+}
+
 /// Binomial coefficient `C(n, k)` for the small orders the derivative rules need (0 when
 /// `k > n`).
 pub(crate) fn binom(n: usize, k: usize) -> f64 {
@@ -204,17 +220,30 @@ fn bezier_derivatives(c: &[Vec2], t: f64, order: usize) -> Option<Vec<Vec2>> {
         return None;
     }
     let n = c.len() - 1;
-    let mut diffs = c.to_vec();
+    // The differences are taken in place on the stack when they fit (always, for a segment).
+    let mut buf = [Vec2::ZERO; MAX_BEZIER_CTRL];
+    let mut len = c.len();
+    let in_place = buf.get_mut(..len).map(|w| w.copy_from_slice(c)).is_some();
+    let mut diffs = if in_place { Vec::new() } else { c.to_vec() };
     let mut scale = 1.0;
     let mut out = Vec::with_capacity(order);
     for j in 1..=order {
-        if diffs.len() < 2 {
+        if len < 2 {
             out.push(Vec2::ZERO);
             continue;
         }
-        diffs = diffs.windows(2).map(|w| w[1] - w[0]).collect();
+        len -= 1;
         scale *= (n + 1 - j) as f64;
-        out.push(casteljau(&diffs, t).0 * scale);
+        if in_place {
+            for i in 0..len {
+                let next = buf[i + 1];
+                buf[i] = next - buf[i];
+            }
+            out.push(casteljau_point(&buf[..len], t) * scale);
+        } else {
+            diffs = diffs.windows(2).map(|w| w[1] - w[0]).collect();
+            out.push(casteljau_point(&diffs, t) * scale);
+        }
     }
     Some(out)
 }
@@ -250,7 +279,7 @@ impl Seg2 {
             Seg2::Bezier { n, ref p } => {
                 let c = Self::bez(n, p);
                 let diffs: Vec<Vec2> = c.windows(2).map(|w| (w[1] - w[0]) * (c.len() - 1) as f64).collect();
-                casteljau(&diffs, t).0
+                casteljau_point(&diffs, t)
             }
         }
     }
@@ -363,7 +392,7 @@ impl Seg2 {
                 let d = u * u + 2.0 * w * u * t + t * t;
                 (a * (u * u) + apex * (2.0 * w * u * t) + b * (t * t)) / d.max(1e-300)
             }
-            Seg2::Bezier { n, ref p } => casteljau(Self::bez(n, p), t).0,
+            Seg2::Bezier { n, ref p } => casteljau_point(Self::bez(n, p), t),
         }
     }
     pub fn mid(&self) -> Vec2 {
@@ -1000,6 +1029,48 @@ fn segment_distance(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The allocation-free de Casteljau point and Bézier derivatives give bit for bit what the
+    /// plain vector forms give, for every degree a segment can have.
+    #[test]
+    fn stack_casteljau_and_derivatives_match_the_vector_forms() {
+        let mut state = 0x0C45_7E17_u64;
+        let mut next = move || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((state >> 11) as f64 / (1u64 << 53) as f64) * 40.0 - 20.0
+        };
+        let reference = |c: &[Vec2], t: f64, order: usize| -> Vec<Vec2> {
+            let n = c.len() - 1;
+            let mut diffs = c.to_vec();
+            let mut scale = 1.0;
+            let mut out = Vec::new();
+            for j in 1..=order {
+                if diffs.len() < 2 {
+                    out.push(Vec2::ZERO);
+                    continue;
+                }
+                diffs = diffs.windows(2).map(|w| w[1] - w[0]).collect();
+                scale *= (n + 1 - j) as f64;
+                out.push(casteljau(&diffs, t).0 * scale);
+            }
+            out
+        };
+        for len in 1..=MAX_BEZIER_CTRL + 2 {
+            for _ in 0..50 {
+                let c: Vec<Vec2> = (0..len).map(|_| Vec2::new(next(), next())).collect();
+                for t in [0.0, 1.0, 0.5, (next() + 20.0) / 40.0, 1.25, -0.5] {
+                    let (a, b) = (casteljau_point(&c, t), casteljau(&c, t).0);
+                    assert!(a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits(), "point {len} {t}");
+                    let got = bezier_derivatives(&c, t, MAX_DERIVATIVE_ORDER).unwrap_or_default();
+                    let want = reference(&c, t, MAX_DERIVATIVE_ORDER);
+                    assert_eq!(got.len(), want.len());
+                    for (g, w) in got.iter().zip(&want) {
+                        assert!(g.x.to_bits() == w.x.to_bits() && g.y.to_bits() == w.y.to_bits(), "derivative {len} {t}");
+                    }
+                }
+            }
+        }
+    }
 
     fn square(x: f64, y: f64, size: f64) -> Loop2 {
         Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + size, y), Vec2::new(x + size, y + size), Vec2::new(x, y + size)])
