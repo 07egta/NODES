@@ -473,6 +473,7 @@ impl NodesApp {
         let theme_mode = ui_polish::load_theme_from(&settings);
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
+        ui_polish::set_profiler(ui_polish::load_profiler(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
         theme::set_reduce_motion(&cc.egui_ctx, ui_polish::load_reduce_motion(&settings));
         let ui_scale = if screenshot.is_some() {
@@ -2371,6 +2372,17 @@ impl NodesApp {
                             {
                                 ui_polish::set_hover_labels(hover_labels);
                                 if let Err(error) = ui_polish::save_hover_labels(hover_labels) {
+                                    self.notify(error, true);
+                                }
+                            }
+                            let mut profiler = ui_polish::profiler_enabled();
+                            if ui
+                                .checkbox(&mut profiler, "プロファイラ")
+                                .on_hover_text("ノード評価ごとの処理時間を別ウインドウに表示します（既定は off）")
+                                .changed()
+                            {
+                                ui_polish::set_profiler(profiler);
+                                if let Err(error) = ui_polish::save_profiler(profiler) {
                                     self.notify(error, true);
                                 }
                             }
@@ -5300,6 +5312,13 @@ impl eframe::App for NodesApp {
                 && !self.keyboard_bindings.ime_blocked,
         );
         let _ui_sample = crate::ui_profile::begin(ctx);
+        if ui_polish::profiler_enabled() {
+            puffin::GlobalProfiler::lock().new_frame();
+            if !puffin_egui::profiler_window(ctx) {
+                // Closing the window turns the session setting off; the saved value is unchanged.
+                ui_polish::set_profiler(false);
+            }
+        }
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
         self.cage_edit

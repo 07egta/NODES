@@ -36,6 +36,9 @@ xml-rs = "=1.0.0"
 # Existing locked permissively licensed package, used for bounded 3MF DEFLATE.
 miniz_oxide = "=0.9.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Optional in-app frame profiler (プロファイラ, default off). Pinned to egui 0.33.3.
+puffin = "=0.20.0"
+puffin_egui = { version = "=0.30.0", default-features = false }
 # Sandboxed user scripts (スクリプトノード). Exact pin; see docs/ARCHITECTURE.md section 10.
 # No "sync" (the engine lives on one helper thread) and no "unchecked" (limits must stay on).
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "no_module", "no_time", "no_custom_syntax"] }

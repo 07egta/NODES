@@ -22,6 +22,13 @@ const TEMP: crate::model::InputSpec = n("temperature", "初期温度", 1., 1e-9,
 const POPULATION: crate::model::InputSpec = i("population", "個体数", 24., 2., 64.);
 const GENERATIONS: crate::model::InputSpec = i("generations", "世代数", 40., 1., 200.);
 const MAXIMIZE: crate::model::InputSpec = i("maximize", "最大化=1 / 最小化=0", 0., 0., 1.);
+const METHOD: crate::model::InputSpec = i(
+    "method",
+    "解法（0=遺伝的 / 1=CMA-ES / 2=NSGA-II）",
+    0.,
+    0.,
+    2.,
+);
 /// The expression reads at most four variables (x, y, z, w), one per gene.
 const MAX_GENES: usize = 4;
 
@@ -114,8 +121,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::OptEvolution => spec!(
             "進化ソルバー",
-            "下限・上限（遺伝子ごと1〜4個）を遺伝的アルゴリズムで探索し、式 f(x,y,z,w) の最良の遺伝子を一覧で返します。乱数シードで再現できます。",
-            "evolution solver genetic algorithm galapagos optimization 進化 遺伝的 最適化",
+            "下限・上限（遺伝子ごと1〜4個）を探索し、最良の遺伝子を一覧で返します。解法 0 は式 f(x,y,z,w) の遺伝的探索、1 は CMA-ES、2 は NSGA-II で、NSGA-II は式を改行で区切った複数の目的を同時に最適化し、パレート前線の各解を枝ごとに返します。乱数シードで再現できます。",
+            "evolution solver genetic algorithm galapagos cma-es nsga-ii optimization pareto 進化 遺伝的 最適化 多目的",
             [
                 g("lower", "下限（遺伝子ごと）", DataType::Number),
                 g("upper", "上限（遺伝子ごと）", DataType::Number),
@@ -123,6 +130,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 GENERATIONS,
                 SEED,
                 MAXIMIZE,
+                METHOD,
                 LIMIT
             ]
         ),
@@ -473,6 +481,334 @@ fn evolve(inputs: &[Tree], f: &expr::Expr, budget: &Budget<'_>) -> Result<Vec<f6
     Ok(best_genes)
 }
 
+/// Shared settings of the evolution node, read from inputs 0..=5 (method is input 6).
+struct EvolutionSetup {
+    bounds: Vec<(f64, f64)>,
+    population: usize,
+    generations: usize,
+    seed: u64,
+    maximize: bool,
+}
+
+fn evolution_setup(inputs: &[Tree]) -> Result<EvolutionSetup, String> {
+    let lower = numbers(inputs, 0)?;
+    let upper = numbers(inputs, 1)?;
+    let dims = lower.len();
+    if dims == 0 || dims > MAX_GENES || dims != upper.len() {
+        return Err("遺伝子は1〜4個で、下限と上限の個数を揃えてください。".into());
+    }
+    let bounds: Vec<(f64, f64)> = lower.into_iter().zip(upper).collect();
+    if bounds
+        .iter()
+        .any(|&(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo > hi)
+    {
+        return Err("遺伝子の下限は上限以下の有限値にしてください。".into());
+    }
+    let population = whole(scalar(inputs, 2)?, 2., 64.)?;
+    let generations = whole(scalar(inputs, 3)?, 1., 200.)?;
+    let seed = whole(scalar(inputs, 4)?, 0., 4294967295.)? as u64;
+    let maximize = match scalar(inputs, 5)? {
+        0. => false,
+        1. => true,
+        _ => return Err("最大化の設定は 0 か 1 にしてください。".into()),
+    };
+    Ok(EvolutionSetup {
+        bounds,
+        population,
+        generations,
+        seed,
+        maximize,
+    })
+}
+
+/// Score to minimize. Non-finite values rank last instead of aborting.
+fn evolution_score(
+    f: &expr::Expr,
+    genes: &[f64],
+    maximize: bool,
+    budget: &Budget<'_>,
+) -> Result<f64, String> {
+    budget.check()?;
+    let mut vars = [0.; 4];
+    for (slot, &gene) in vars.iter_mut().zip(genes) {
+        *slot = gene;
+    }
+    let raw = f.eval(vars)?;
+    budget.check()?;
+    if !raw.is_finite() {
+        return Ok(f64::INFINITY);
+    }
+    Ok(if maximize { -raw } else { raw })
+}
+
+fn box_muller(state: &mut u64) -> f64 {
+    let u1 = random(state).max(f64::MIN_POSITIVE);
+    let u2 = random(state);
+    (-2. * u1.ln()).sqrt() * (2. * std::f64::consts::PI * u2).cos()
+}
+
+/// Jacobi eigendecomposition of a symmetric matrix: (eigenvalues, eigenvectors as columns).
+#[allow(clippy::needless_range_loop)] // dense matrix and vector index arithmetic
+fn eigen_symmetric(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
+    let n = matrix.len();
+    let mut a = matrix.to_vec();
+    let mut v: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| f64::from(u8::from(i == j))).collect())
+        .collect();
+    for _ in 0..100 {
+        let off: f64 = (0..n)
+            .flat_map(|p| (0..n).filter(move |&q| q != p).map(move |q| (p, q)))
+            .map(|(p, q)| a[p][q] * a[p][q])
+            .sum();
+        if off < 1e-30 {
+            break;
+        }
+        for p in 0..n {
+            for q in p + 1..n {
+                if a[p][q].abs() < 1e-300 {
+                    continue;
+                }
+                let theta = (a[q][q] - a[p][p]) / (2. * a[p][q]);
+                let t = theta.signum() / (theta.abs() + (theta * theta + 1.).sqrt());
+                let c = 1. / (t * t + 1.).sqrt();
+                let s = t * c;
+                for k in 0..n {
+                    let (akp, akq) = (a[k][p], a[k][q]);
+                    a[k][p] = c * akp - s * akq;
+                    a[k][q] = s * akp + c * akq;
+                }
+                for k in 0..n {
+                    let (apk, aqk) = (a[p][k], a[q][k]);
+                    a[p][k] = c * apk - s * aqk;
+                    a[q][k] = s * apk + c * aqk;
+                }
+                for row in v.iter_mut() {
+                    let (vkp, vkq) = (row[p], row[q]);
+                    row[p] = c * vkp - s * vkq;
+                    row[q] = s * vkp + c * vkq;
+                }
+            }
+        }
+    }
+    ((0..n).map(|i| a[i][i]).collect(), v)
+}
+
+/// Standard (mu/mu_w, lambda)-CMA-ES (Hansen's tutorial formulation). Samples are
+/// clamped to the bounds before evaluation; the update uses the clamped steps.
+#[allow(clippy::needless_range_loop)] // dense matrix and vector index arithmetic
+fn cma_es(setup: &EvolutionSetup, f: &expr::Expr, budget: &Budget<'_>) -> Result<Vec<f64>, String> {
+    let n = setup.bounds.len();
+    let nf = n as f64;
+    let lambda = setup.population;
+    let mu = (lambda / 2).max(1);
+    let mut weights: Vec<f64> = (1..=mu)
+        .map(|i| ((mu as f64 + 0.5).ln() - (i as f64).ln()))
+        .collect();
+    let total: f64 = weights.iter().sum();
+    for w in &mut weights {
+        *w /= total;
+    }
+    let mu_eff = 1. / weights.iter().map(|w| w * w).sum::<f64>();
+    let c_s = (mu_eff + 2.) / (nf + mu_eff + 5.);
+    let d_s = 1. + 2. * (((mu_eff - 1.) / (nf + 1.)).sqrt() - 1.).max(0.) + c_s;
+    let c_c = (4. + mu_eff / nf) / (nf + 4. + 2. * mu_eff / nf);
+    let c_1 = 2. / ((nf + 1.3) * (nf + 1.3) + mu_eff);
+    let c_mu = (1. - c_1).min(2. * (mu_eff - 2. + 1. / mu_eff) / ((nf + 2.) * (nf + 2.) + mu_eff));
+    let chi = nf.sqrt() * (1. - 1. / (4. * nf) + 1. / (21. * nf * nf));
+
+    let mut mean: Vec<f64> = setup
+        .bounds
+        .iter()
+        .map(|&(lo, hi)| 0.5 * (lo + hi))
+        .collect();
+    let spread = setup.bounds.iter().map(|&(lo, hi)| hi - lo).sum::<f64>() / nf;
+    let mut sigma = 0.3 * spread;
+    let mut cov: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| f64::from(u8::from(i == j))).collect())
+        .collect();
+    let mut p_s = vec![0.; n];
+    let mut p_c = vec![0.; n];
+    let mut state = setup.seed;
+    let mut best = f64::INFINITY;
+    let mut best_genes: Option<Vec<f64>> = None;
+
+    for generation in 0..setup.generations {
+        budget.check()?;
+        let (eigenvalues, basis) = eigen_symmetric(&cov);
+        let roots: Vec<f64> = eigenvalues.iter().map(|&e| e.max(1e-300).sqrt()).collect();
+        let mut samples: Vec<(f64, Vec<f64>, Vec<f64>)> = Vec::with_capacity(lambda);
+        for _ in 0..lambda {
+            budget.check()?;
+            let z: Vec<f64> = (0..n).map(|_| box_muller(&mut state)).collect();
+            // y = B * D * z
+            let y: Vec<f64> = (0..n)
+                .map(|i| (0..n).map(|j| basis[i][j] * roots[j] * z[j]).sum())
+                .collect();
+            let genes: Vec<f64> = (0..n)
+                .map(|i| {
+                    let (lo, hi) = setup.bounds[i];
+                    (mean[i] + sigma * y[i]).clamp(lo, hi)
+                })
+                .collect();
+            let y_clamped: Vec<f64> = if sigma > 0. {
+                (0..n).map(|i| (genes[i] - mean[i]) / sigma).collect()
+            } else {
+                vec![0.; n]
+            };
+            let score = evolution_score(f, &genes, setup.maximize, budget)?;
+            if score < best || best_genes.is_none() {
+                best = score;
+                best_genes = Some(genes.clone());
+            }
+            samples.push((score, genes, y_clamped));
+        }
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let elite = &samples[..mu];
+
+        let mut new_mean = vec![0.; n];
+        let mut y_w = vec![0.; n];
+        for (w, (_, genes, y)) in weights.iter().zip(elite) {
+            for i in 0..n {
+                new_mean[i] += w * genes[i];
+                y_w[i] += w * y[i];
+            }
+        }
+        mean = new_mean;
+
+        // C^(-1/2) y_w = B D^-1 B^T y_w
+        let projected: Vec<f64> = {
+            let bt_y: Vec<f64> = (0..n)
+                .map(|j| (0..n).map(|i| basis[i][j] * y_w[i]).sum::<f64>() / roots[j])
+                .collect();
+            (0..n)
+                .map(|i| (0..n).map(|j| basis[i][j] * bt_y[j]).sum())
+                .collect()
+        };
+        let cs_factor = (c_s * (2. - c_s) * mu_eff).sqrt();
+        for i in 0..n {
+            p_s[i] = (1. - c_s) * p_s[i] + cs_factor * projected[i];
+        }
+        let p_s_norm = p_s.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let decay = (1. - (1. - c_s).powi(2 * (generation as i32 + 1))).sqrt();
+        let h_sig = if p_s_norm / decay / chi < 1.4 + 2. / (nf + 1.) {
+            1.
+        } else {
+            0.
+        };
+        let cc_factor = h_sig * (c_c * (2. - c_c) * mu_eff).sqrt();
+        for i in 0..n {
+            p_c[i] = (1. - c_c) * p_c[i] + cc_factor * y_w[i];
+        }
+        let keep = 1. - c_1 - c_mu + (1. - h_sig) * c_1 * c_c * (2. - c_c);
+        for i in 0..n {
+            for j in 0..n {
+                let mut value = keep * cov[i][j] + c_1 * p_c[i] * p_c[j];
+                for (w, (_, _, y)) in weights.iter().zip(elite) {
+                    value += c_mu * w * y[i] * y[j];
+                }
+                cov[i][j] = value;
+            }
+        }
+        sigma *= ((c_s / d_s) * (p_s_norm / chi - 1.)).exp();
+        let max_root = roots.iter().cloned().fold(0., f64::max);
+        if !sigma.is_finite() || sigma * max_root < 1e-12 {
+            break;
+        }
+    }
+    if !best.is_finite() {
+        return Err("評価値が有限の解が見つかりませんでした。".into());
+    }
+    best_genes.ok_or_else(|| "個体がありません。".to_string())
+}
+
+/// NSGA-II style search over the node's expression lines as objectives. Returns
+/// the front as gene lists; the caller maps each member to its own branch.
+fn nsga2(
+    setup: &EvolutionSetup,
+    objectives: &[expr::Expr],
+    budget: &Budget<'_>,
+) -> Result<Vec<Vec<f64>>, String> {
+    if setup.population < 4 {
+        return Err("NSGA-II は個体数を4以上にしてください。".into());
+    }
+    let config = evolution_search::SearchConfig {
+        bounds: setup
+            .bounds
+            .iter()
+            .map(|&(lower, upper)| evolution_search::Bound { lower, upper })
+            .collect(),
+        objectives: vec![
+            if setup.maximize {
+                evolution_search::Direction::Maximize
+            } else {
+                evolution_search::Direction::Minimize
+            };
+            objectives.len()
+        ],
+        constraints: Vec::new(),
+        population: setup.population,
+        generations: setup.generations,
+        evaluation_budget: setup.population * setup.generations,
+        seed: setup.seed,
+        time_limit: None,
+        convergence: None,
+    };
+    let halt = std::sync::atomic::AtomicBool::new(false);
+    let report = evolution_search::search(
+        &config,
+        &|| halt.load(std::sync::atomic::Ordering::Relaxed),
+        |genes, _stop| {
+            if budget.check().is_err() {
+                halt.store(true, std::sync::atomic::Ordering::Relaxed);
+                return Err("評価を停止しました。".into());
+            }
+            let mut vars = [0.; 4];
+            for (slot, &gene) in vars.iter_mut().zip(genes) {
+                *slot = gene;
+            }
+            let mut values = Vec::with_capacity(objectives.len());
+            for f in objectives {
+                values.push(f.eval(vars)?);
+            }
+            if budget.check().is_err() {
+                halt.store(true, std::sync::atomic::Ordering::Relaxed);
+                return Err("評価を停止しました。".into());
+            }
+            Ok(evolution_search::Observation {
+                objectives: values,
+                constraints: Vec::new(),
+            })
+        },
+    )?;
+    budget.check()?;
+    if report.pareto_front.is_empty() {
+        return Err("評価値が有限の解が見つかりませんでした。".into());
+    }
+    Ok(report.pareto_front.into_iter().map(|c| c.genes).collect())
+}
+
+/// Expression lines of the evolution node: one objective per non-empty line.
+fn objective_lines(script: &str) -> Result<Vec<expr::Expr>, String> {
+    let lines: Vec<&str> = script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() || lines.len() > 8 {
+        return Err("NSGA-II の目的式は1〜8行で入力してください。".into());
+    }
+    lines.into_iter().map(expr::parse).collect()
+}
+
+fn method(inputs: &[Tree]) -> Result<usize, String> {
+    match scalar(inputs, 6)? {
+        0. => Ok(0),
+        1. => Ok(1),
+        2. => Ok(2),
+        _ => Err("解法は 0（遺伝的）・1（CMA-ES）・2（NSGA-II）から選んでください。".into()),
+    }
+}
+
 fn pareto(inputs: &[Tree], budget: &Budget<'_>) -> Result<Tree, String> {
     let a = inputs.first().ok_or("目的 A がありません。")?;
     let b = inputs.get(1).ok_or("目的 B がありません。")?;
@@ -542,6 +878,23 @@ pub(crate) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Re
     if node.kind == K::OptParetoIndices {
         return pareto(inputs, &budget);
     }
+    if node.kind == K::OptEvolution && method(inputs)? == 2 {
+        let objectives = objective_lines(&node.script)?;
+        let setup = evolution_setup(inputs)?;
+        let front = nsga2(&setup, &objectives, &budget)?;
+        budget.check()?;
+        let branches = front
+            .into_iter()
+            .enumerate()
+            .map(|(index, genes)| {
+                (
+                    vec![index as u32],
+                    genes.into_iter().map(Value::Number).collect(),
+                )
+            })
+            .collect();
+        return Ok(Tree { branches });
+    }
     let f = expr::parse(&node.script)?;
     if node.kind == K::IterationHistory {
         let values = history(&f, &budget, scalar(inputs, 0)?, steps(inputs, 1)?)?;
@@ -549,7 +902,10 @@ pub(crate) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Re
         return Ok(list_tree(values));
     }
     if node.kind == K::OptEvolution {
-        let genes = evolve(inputs, &f, &budget)?;
+        let genes = match method(inputs)? {
+            1 => cma_es(&evolution_setup(inputs)?, &f, &budget)?,
+            _ => evolve(inputs, &f, &budget)?,
+        };
         budget.check()?;
         return Ok(list_tree(genes));
     }
@@ -637,6 +993,7 @@ mod tests {
             Tree::single(Value::Number(60.)),
             Tree::single(Value::Number(7.)),
             Tree::single(Value::Number(0.)),
+            Tree::single(Value::Number(0.)),
             Tree::single(Value::Number(250.)),
         ];
         let first = evolve(&inputs, &f, &open_budget()).unwrap();
@@ -655,5 +1012,123 @@ mod tests {
         let mut inputs = vec![list(5), list(5)];
         inputs.extend((0..5).map(|_| Tree::single(Value::Number(1.))));
         assert!(evolve(&inputs, &f, &open_budget()).is_err());
+    }
+
+    fn list(values: &[f64]) -> Tree {
+        Tree {
+            branches: BTreeMap::from([(
+                vec![0],
+                values.iter().map(|&x| Value::Number(x)).collect(),
+            )]),
+        }
+    }
+
+    fn setup(lower: &[f64], upper: &[f64], population: usize, seed: u64) -> EvolutionSetup {
+        EvolutionSetup {
+            bounds: lower.iter().zip(upper).map(|(&lo, &hi)| (lo, hi)).collect(),
+            population,
+            generations: 200,
+            seed,
+            maximize: false,
+        }
+    }
+
+    #[test]
+    fn cma_es_converges_on_sphere_and_rosenbrock() {
+        let sphere = expr::parse("(x - 3)^2 + (y + 1)^2").unwrap();
+        let genes = cma_es(
+            &setup(&[-10., -10.], &[10., 10.], 24, 7),
+            &sphere,
+            &open_budget(),
+        )
+        .unwrap();
+        assert!((genes[0] - 3.).abs() < 1e-3, "{genes:?}");
+        assert!((genes[1] + 1.).abs() < 1e-3, "{genes:?}");
+
+        let rosenbrock = expr::parse("(1 - x)^2 + 100 * (y - x^2)^2").unwrap();
+        let genes = cma_es(
+            &setup(&[-2., -2.], &[2., 2.], 24, 7),
+            &rosenbrock,
+            &open_budget(),
+        )
+        .unwrap();
+        assert!((genes[0] - 1.).abs() < 0.05, "{genes:?}");
+        assert!((genes[1] - 1.).abs() < 0.1, "{genes:?}");
+    }
+
+    #[test]
+    fn cma_es_and_nsga2_are_reproducible_for_a_seed() {
+        let f = expr::parse("(x - 0.5)^2 + y^2").unwrap();
+        let s = setup(&[-4., -4.], &[4., 4.], 16, 11);
+        assert_eq!(
+            cma_es(&s, &f, &open_budget()).unwrap(),
+            cma_es(&s, &f, &open_budget()).unwrap()
+        );
+        let objectives = objective_lines("(x - 1)^2 + y^2\n(x - 3)^2 + y^2").unwrap();
+        let s = setup(&[-4., -4.], &[4., 4.], 16, 11);
+        let a = nsga2(&s, &objectives, &open_budget()).unwrap();
+        let b = nsga2(&s, &objectives, &open_budget()).unwrap();
+        assert_eq!(a, b);
+        let other = nsga2(
+            &setup(&[-4., -4.], &[4., 4.], 16, 12),
+            &objectives,
+            &open_budget(),
+        )
+        .unwrap();
+        assert_ne!(a, other);
+    }
+
+    #[test]
+    fn nsga2_front_spans_the_trade_off_between_two_objectives() {
+        let objectives = objective_lines("(x - 1)^2 + y^2\n(x - 3)^2 + y^2").unwrap();
+        let front = nsga2(
+            &setup(&[-4., -4.], &[4., 4.], 32, 5),
+            &objectives,
+            &open_budget(),
+        )
+        .unwrap();
+        assert!(front.len() >= 2, "{front:?}");
+        let xs: Vec<f64> = front.iter().map(|g| g[0]).collect();
+        let (lo, hi) = xs
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &x| {
+                (l.min(x), h.max(x))
+            });
+        assert!(lo < 1.5 && hi > 2.5, "{front:?}");
+    }
+
+    #[test]
+    fn cancelled_or_expired_solvers_stop_with_an_error() {
+        let f = expr::parse("(x - 3)^2").unwrap();
+        let s = setup(&[-10.], &[10.], 16, 1);
+        let cancelled = Budget {
+            deadline: Instant::now() + Duration::from_secs(30),
+            cancel: &|| true,
+        };
+        assert!(cma_es(&s, &f, &cancelled).is_err());
+        let expired = Budget {
+            deadline: Instant::now(),
+            cancel: &|| false,
+        };
+        assert_eq!(cma_es(&s, &f, &expired).unwrap_err(), TIMEOUT_ERROR);
+        let objectives = objective_lines("x\ny").unwrap();
+        assert!(nsga2(&s, &objectives, &cancelled).is_err());
+    }
+
+    #[test]
+    fn method_choice_and_objective_lines_are_checked() {
+        let with_method = |value: f64| {
+            let mut inputs = vec![list(&[0.]), list(&[1.])];
+            inputs.extend((0..4).map(|_| Tree::single(Value::Number(4.))));
+            inputs.push(Tree::single(Value::Number(value)));
+            inputs.push(Tree::single(Value::Number(250.)));
+            inputs
+        };
+        assert_eq!(method(&with_method(0.)).unwrap(), 0);
+        assert_eq!(method(&with_method(1.)).unwrap(), 1);
+        assert_eq!(method(&with_method(2.)).unwrap(), 2);
+        assert!(method(&with_method(3.)).is_err());
+        assert!(objective_lines("").is_err());
+        assert!(objective_lines(&"x\n".repeat(9)).is_err());
     }
 }

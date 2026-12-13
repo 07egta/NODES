@@ -1293,6 +1293,27 @@ pub fn set_hover_labels(on: bool) {
 }
 
 /// Reads `hover_labels=on|off`. A missing or unknown value keeps the labels on.
+static PROFILER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// プロファイラ（ノード評価の時間計測）。既定は off で、計測しない時は負荷もない。
+pub fn profiler_enabled() -> bool {
+    PROFILER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_profiler(on: bool) {
+    PROFILER.store(on, std::sync::atomic::Ordering::Relaxed);
+    puffin::set_scopes_on(on);
+}
+
+/// Reads `profiler=on|off`. A missing or unknown value keeps the profiler off.
+pub fn load_profiler(settings: &SettingsSnapshot) -> bool {
+    matches!(settings.get("profiler").as_deref(), Some("on"))
+}
+
+pub fn save_profiler(on: bool) -> Result<(), String> {
+    save_setting_line(if on { "profiler=on" } else { "profiler=off" })
+}
+
 pub fn load_hover_labels(settings: &SettingsSnapshot) -> bool {
     !matches!(settings.get("hover_labels").as_deref(), Some("off"))
 }
@@ -1607,6 +1628,16 @@ mod tests {
         }
         assert!(load_reduce_motion(&SettingsSnapshot::from_text(
             "theme=dark\nreduce_motion=on\n"
+        )));
+    }
+
+    #[test]
+    fn profiler_defaults_off_and_reads_only_an_explicit_on() {
+        for text in ["", "profiler=off", "profiler=yes", "theme=dark"] {
+            assert!(!load_profiler(&SettingsSnapshot::from_text(text)));
+        }
+        assert!(load_profiler(&SettingsSnapshot::from_text(
+            "theme=dark\nprofiler=on\n"
         )));
     }
 
