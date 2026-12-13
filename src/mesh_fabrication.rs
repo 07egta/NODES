@@ -8,6 +8,7 @@ use crate::model::*;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+mod closest_index;
 mod topology_ops;
 pub use topology_ops::{TopologySummary, boundary_loops, split_islands, topology_summary};
 
@@ -942,32 +943,7 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
     if !finite_point(p) {
         return Err("無効な点です。".into());
     }
-    let mut best = None::<P>;
-    for (i, t) in m.triangles.iter().enumerate() {
-        tick(i, stop)?;
-        let [a, b, c] = t.map(|v| m.vertices[v as usize]);
-        let n = cross(sub(b, a), sub(c, a));
-        let q = sub(p, mul(n, dot(sub(p, a), n) / dot(n, n)));
-        let inside = dot(cross(sub(b, a), sub(q, a)), n) >= 0.
-            && dot(cross(sub(c, b), sub(q, b)), n) >= 0.
-            && dot(cross(sub(a, c), sub(q, c)), n) >= 0.;
-        let mut consider = |x: P| {
-            if best.is_none_or(|previous| {
-                crate::robust_geometry::compare_squared_distances(p, x, previous)
-                    == Some(std::cmp::Ordering::Less)
-            }) {
-                best = Some(x);
-            }
-        };
-        if inside {
-            consider(q);
-        } else {
-            for (u, v) in [(a, b), (b, c), (c, a)] {
-                consider(closest_segment(p, u, v));
-            }
-        }
-    }
-    best.ok_or_else(|| "面がありません。".into())
+    closest_index::scan(m, p, stop)
 }
 fn bounds(m: &Mesh) -> Result<(P, P), String> {
     let mut lo = *m.vertices.first().ok_or("頂点がありません。")?;
@@ -1052,7 +1028,6 @@ specs! {
     MeshSelfContact => ("メッシュ自己接触候補","共有頂点のない面同士の接触ペア数。近似判定。隣接面の重なりは未検査。上限超過はエラー。","mesh self intersection contact 自己交差",Number,[M]);
     MeshThicknessSample => ("肉厚サンプル推定","面中心から内向き法線に沿った出口距離の最小サンプル値と実サンプル数。真の最小肉厚ではありません。","mesh thickness thin wall sample 肉厚",Number,[M,i("samples","サンプル数",64.,1.,512.)]);
     MeshMinThickness => ("最小肉厚の色分け検査","各三角形について、重心と辺の中点から内側へ最短で壁に届く距離を測り、最小肉厚より薄い面を分類します。出力は面の順に 0=十分・1=薄い・2=判定不能の数値。閉じて向きのそろったメッシュが必要。サンプル点による近似で、真の最小肉厚の厳密値ではありません。上限 100,000 面。","mesh minimum thickness wall thin color 最小肉厚 薄い 色分け 肉厚",Number,[M,n("min","最小肉厚 mm",0.8,0.01,100.,0.01)]);
-    MeshBedFit => ("ベッド収まり確認","メッシュの外接箱の大きさ（いまの向きのまま）を機種のベッドと比べ、[はみ出し X, Y, Z (mm。収まる軸は 0), 収まるなら 1・収まらないなら 0] を出力。機種 0=Bambu A1 mini（角）1=同（中心）2=FlashForge Creator 5 3=粘土 4=Marlin 汎用。機種名のある設定はメーカー公表の造形寸法です。Marlin 汎用の寸法は例です。ベッドの XYZ を 0 より大きくすると機種の値の代わりに使います。","mesh bed fit build volume overflow print ベッド はみ出し 範囲 収まり 印刷",Number,[M,i("preset","機種（0〜4）",0.,0.,4.),n("bed_x","ベッドX（0=機種の値）",0.,0.,1000.,1.),n("bed_y","ベッドY（0=機種の値）",0.,0.,1000.,1.),n("bed_z","ベッド高さ（0=機種の値）",0.,0.,1000.,1.)]);
     MeshBedFit => ("ベッド収まり確認","面から参照される頂点の外接箱の大きさ（いまの向きのまま）を機種のベッドと比べ、[はみ出し X, Y, Z (mm。収まる軸は 0), 収まるなら 1・収まらないなら 0] を出力。機種 0=Bambu A1 mini（角）1=同（中心）2=FlashForge Creator 5 3=粘土 4=Marlin 汎用。機種名のある設定はメーカー公表の造形寸法です。Marlin 汎用の寸法は例です。ベッドの XYZ を 0 より大きくすると機種の値の代わりに使います。","mesh bed fit build volume overflow print ベッド はみ出し 範囲 収まり 印刷",Number,[M,i("preset","機種（0〜4）",0.,0.,4.),n("bed_x","ベッドX（0=機種の値）",0.,0.,1000.,1.),n("bed_y","ベッドY（0=機種の値）",0.,0.,1000.,1.),n("bed_z","ベッド高さ（0=機種の値）",0.,0.,1000.,1.)]);
     MeshCompact => ("未使用頂点削除","面が参照しない頂点を削除して面番号を更新します。","mesh compact cull unused vertices 整理",Mesh,[M]);
     MeshNonManifold => ("メッシュ非多様体辺","3枚以上の面が共有する辺を線分で出力（8192本まで）。","mesh non manifold edges 非多様体 辺",Curve,[M]);
@@ -1117,6 +1092,10 @@ pub fn run_item(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     use NodeKind::*;
+    if kind == MeshClosest {
+        // Repeated queries of one mesh skip the per-call mesh checks.
+        return closest_index::run(a, stop);
+    }
     let m = mesh_arg(a)?;
     raw_check(m, stop)?;
     match kind {
@@ -1387,12 +1366,7 @@ pub fn run_item(
             }
             as_mesh(out, stop)
         }
-        MeshClosest => {
-            let Some(Value::Point(p)) = a.get(1) else {
-                return Err("点を接続してください。".into());
-            };
-            Ok(vec![Value::Point(closest_point(m, *p, stop)?)])
-        }
+        MeshClosest => closest_index::run(a, stop),
         MeshFlip => {
             let mut out = m.clone();
             for (i, t) in out.triangles.iter_mut().enumerate() {
