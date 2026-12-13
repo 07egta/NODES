@@ -1183,6 +1183,8 @@ pub enum NodeKind {
     PrintCalibrationCoupon,
     PrintSnapFit,
     PrintScrewHole,
+    // Adaptive knot removal with a whole-curve position bound.
+    CurveReduceKnots,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2164,6 +2166,7 @@ impl NodeKind {
             Self::PrintCalibrationCoupon,
             Self::PrintSnapFit,
             Self::PrintScrewHole,
+            Self::CurveReduceKnots,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
