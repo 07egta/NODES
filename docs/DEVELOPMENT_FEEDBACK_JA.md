@@ -2207,3 +2207,9 @@
 - 最近の作品はキーボードで移動すると現在の行を表示し、画面外の履歴消去はEnterでまず表示するだけ。複数出力の配線解除では対象のノード番号と出力をメニュー・結果に表示。ファイルの形式や配線解除の処理自体は不変。
 - デザイン枝のLinuxヘッドレスEGL App（SHA-256 `b7c513270c33ab6f793f2d599a81037b660823ed40c99efc65b9bfdb25590acf`）、150%/200%で選択行と別名保存、同名作品の再読込、プレビューを実操作。関連120件合格・失敗なし・手動ベンチ等3件スキップ。Windows実機・統合は未確認。
 - 23:26時点のmainは `ce6ad8789b8bf5ed8acf41a58b9ba8211ad10703`。[新しいmain Check 49121323145](https://github.com/07egta/NODES/actions/runs/49121323145) 待ち。#2231の旧合成候補は前main 5c124cf7 基準のため統合判定には使わない。新mainとの差はスケッチ、Data Tree、評価器、メッシュBooleanの対象で、上記UIの5ファイルには重複なし。上記UIテストはデザイン枝の証拠で、新mainに統合した検証ではない。
+
+## 2026-12-13 23:40 JST — デザイン枝を現行mainに追随させて検証
+
+- [デザイン作業ブランチ](https://github.com/07egta/NODES/tree/design/nodes-ui-20261213) を `ab4fb797266a08d350b95e29bdbd1b72bef2dee7`（tree `6755cccebd36acda047fd99fff1564f85ca6e014`）へ非強制更新。旧デザイン枝と `ce6ad878` の両方を親として保持。狭い3Dビューで中央の形状選択を維持し、形が空なら短い日本語案内を表示。長いIDの出力ボタンは全体を描画できるよう折り返し、履歴でポインターとキーボードを切り替える際の隠れた行への誤操作を防ぐ。
+- `ce6ad878` 自体のロック済みLinuxライブラリ（SHA-256 `f87d5608baf7cbc4f9783b5b9db5dd0e77ba283dfdbb98691c85069e30c889d3`）に、上記treeのAppをリンクしてEGLで検証。実行ファイル `cc57a55bd1bfe8ea733c8f58a8197a2f362f0142457e0452a9e50af26356c06b`。150%/200%の操作8実行、関連120件合格・失敗なし、手動ベンチ等3件除外。Windows実機、通常のOS IME、mainへの統合は未確認。
+- 現行mainの [Check 49121323145](https://github.com/07egta/NODES/actions/runs/49121323145) が同一Clippy警告で停止。既存[PR #2231](https://github.com/07egta/NODES/pull/2231) の差分を1ファイルのまま `ce6ad878` に非強制同期。head `c750978a`、合成 `cac25cd5`、tree `26cd1e43`。新しい[Check 49122268019](https://github.com/07egta/NODES/actions/runs/49122268019) は実行中。mainやワークフローへの書き込みなし。旧候補のCI判定は流用しない。
