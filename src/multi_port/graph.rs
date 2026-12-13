@@ -686,6 +686,15 @@ fn input_spec_for_node(node: &Node, input: &str) -> Result<&'static InputSpec, P
         })
 }
 
+/// Whether a tagged document's wires form a cycle under the same conservative
+/// node-level order as `PortGraph` (hidden remote dependencies included).
+pub(super) fn has_node_cycle(project: &PortProject) -> bool {
+    matches!(
+        connection_order(&project.project.graph, &project.wires, &ExtraOutputs::new()),
+        Err(PortGraphError::Cycle)
+    )
+}
+
 fn connection_order(
     graph: &Graph,
     wires: &[Wire],

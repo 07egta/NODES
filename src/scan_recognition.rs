@@ -4,7 +4,7 @@
 use crate::kernel_bridge::{self, BrepValue};
 use crate::point_cloud::{self, DeviationStats, KdTree, MAX_POINTS, Point};
 use crate::surface_kernel::{NurbsSurface, PlaneSurface, Surface, SurfaceValue};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
 
 type R<T> = Result<T, String>;
 type Stop<'a> = &'a dyn Fn() -> bool;
@@ -701,7 +701,7 @@ fn observed_bounds(
                 [0., 1., 0.],
                 [0., 0., 1.],
                 [0.5773502691896258; 3],
-                [0.7071067811865476, -0.7071067811865476, 0.],
+                [FRAC_1_SQRT_2, -FRAC_1_SQRT_2, 0.],
             ];
             let mut best = (axes[0], f64::INFINITY);
             for axis in axes {

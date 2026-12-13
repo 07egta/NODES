@@ -9,11 +9,12 @@
 //! The 3D print helpers (build plate, fit check, volume, weight, overhang
 //! colouring) are in `print_info.rs`.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 use eframe::egui::{
     self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Vec2,
@@ -27,10 +28,16 @@ use crate::{theme, ui_polish};
 
 mod camera_navigation;
 mod lighting_controls;
+
+#[path = "viewport_dimensions.rs"]
+mod dimensions;
+pub(crate) mod gumball;
+mod pick_index;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
 
+mod precision_measure;
 mod snap_adapter;
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -44,6 +51,11 @@ const MAX_COORDINATE: f64 = 1.0e14;
 /// Pixel budget for the z-buffer texture. Above this the supersampling scale
 /// is reduced so that large windows keep a usable frame rate.
 const MAX_RASTER_PIXELS: usize = 1_500_000;
+/// egui refuses (panics on) a texture with a side above the backend's
+/// limit. 2048 is egui's default `max_texture_side` and the guaranteed
+/// minimum on every wgpu/WebGL2 target, so a tall or wide preview is
+/// shrunk to it instead of crashing the frame.
+const MAX_RASTER_SIDE: usize = 2048;
 /// Scenes with more triangles than this thin out triangles smaller than one pixel (LOD).
 const LOD_MIN_TRIANGLES: usize = 100_000;
 /// Of those sub-pixel triangles, every n-th one is still drawn so the shape does not vanish.
@@ -428,6 +440,10 @@ impl NamedViews {
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
+    /// Visibility of the colored floor axes when the world grid is visible.
+    show_floor_axes: bool,
+    /// Session-only visibility of the screen-space XYZ orientation indicator.
+    show_orientation_axes: bool,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
     pub orthographic: bool,
@@ -438,6 +454,7 @@ pub struct Viewport {
     /// Colour faces steeper than `overhang_limit_deg` in orange.
     pub overhang_preview: bool,
     pub overhang_limit_deg: f64,
+    dimension_axes: [bool; 3],
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
     lighting: lighting_controls::LightingPanel,
@@ -445,6 +462,7 @@ pub struct Viewport {
     pub cage_overlay: Option<crate::cage_edit::CageOverlay>,
     /// Picks and drags on the cage since the app last took them.
     pub cage_events: Vec<crate::cage_edit::CageEvent>,
+    pub(crate) gumball: gumball::Gumball,
     yaw: f64,
     pitch: f64,
     target: V3,
@@ -461,6 +479,8 @@ pub struct Viewport {
     scene: Scene,
     generation: u64,
     projected: Option<Projection>,
+    // One selection-index worker per viewport, including across projection replacements.
+    pick_build_busy: Arc<AtomicBool>,
     first_fit: bool,
     fit_requested: bool,
     selected_camera_request: Option<(BTreeSet<u64>, SelectedCameraAction)>,
@@ -477,6 +497,7 @@ pub struct Viewport {
     /// The app clears this while a newer evaluation is pending. A stale scene
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
+    precision_measure: precision_measure::PrecisionMeasure,
     /// Set by the app before painting; search and modal controls take priority.
     pub keyboard_orbit_enabled: bool,
     #[cfg(test)]
@@ -488,16 +509,20 @@ impl Default for Viewport {
         Self {
             wireframe: false,
             show_grid: true,
+            show_floor_axes: true,
+            show_orientation_axes: true,
             auto_rotate: false,
             orthographic: true,
             printer: Printer::Off,
             custom_bed: [200.0; 3],
             overhang_preview: false,
             overhang_limit_deg: 45.0,
+            dimension_axes: [false; 3],
             accurate_depth: true,
             lighting: lighting_controls::LightingPanel::default(),
             cage_overlay: None,
             cage_events: Vec::new(),
+            gumball: gumball::Gumball::default(),
             yaw: -PI / 3.0,
             pitch: 0.48,
             target: [0.0; 3],
@@ -511,6 +536,7 @@ impl Default for Viewport {
             scene: Scene::default(),
             generation: 0,
             projected: None,
+            pick_build_busy: Arc::new(AtomicBool::new(false)),
             first_fit: true,
             fit_requested: false,
             selected_camera_request: None,
@@ -521,6 +547,7 @@ impl Default for Viewport {
             box_drag: None,
             pending_box_selection: None,
             box_select_enabled: true,
+            precision_measure: precision_measure::PrecisionMeasure::default(),
             keyboard_orbit_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
@@ -724,6 +751,8 @@ struct PickPoint {
     node_id: u64,
 }
 
+type PickResult = Option<(u64, ElementKind)>;
+
 struct Projection {
     hash: u64,
     /// `true` when the solid surfaces are in `image`, not in `under`.
@@ -739,9 +768,12 @@ struct Projection {
     // triangle hits only for the painter mode; raster selection is O(1).
     raster_owners: Vec<u32>,
     raster_nodes: Vec<u64>,
-    triangles: Vec<PickTriangle>,
-    segments: Vec<PickSegment>,
-    points: Vec<PickPoint>,
+    triangles: Arc<Vec<PickTriangle>>,
+    segments: Arc<Vec<PickSegment>>,
+    points: Arc<Vec<PickPoint>>,
+    pick_indices: Arc<OnceLock<pick_index::PickIndices>>,
+    // Exact-position memo, including misses, scoped to this immutable projection.
+    last_pick: Cell<Option<(Pos2, PickResult)>>,
 }
 
 /// Which colour a surface triangle gets.
@@ -973,7 +1005,7 @@ impl Viewport {
     }
 
     /// Keep the completed scene while another evaluation is pending. Camera
-    /// controls and picking remain live; the caller labels this as a previous result.
+    /// controls remain live, but old geometry cannot issue selection requests.
     pub fn show_previous(&mut self, ui: &mut egui::Ui) -> Option<u64> {
         self.show_snapshot(ui, None, false, false)
     }
@@ -1061,6 +1093,7 @@ impl Viewport {
             self.hover.0 = None;
             self.empty_box_press = None;
             self.box_drag = None;
+            self.gumball.suspend();
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -1075,10 +1108,18 @@ impl Viewport {
             self.fit_requested = false;
         }
 
+        let gumball_available = items.is_some()
+            && self.box_select_enabled
+            && self.cage_overlay.is_none()
+            && self.box_drag.is_none();
+        let interaction_camera = self.camera(rect);
+        let gumball_used =
+            self.gumball
+                .interact(ui, &response, interaction_camera, gumball_available);
         self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        if response.hovered() {
+        if response.hovered() && !gumball_used {
             let options = ui.ctx().options(|options| options.input_options);
             let preset = ui_polish::nav_preset();
             let wheel = ui.input(|input| Self::wheel_zoom(input, options));
@@ -1127,8 +1168,14 @@ impl Viewport {
                 i.pointer.primary_down(),
             )
         });
-        let box_available =
-            focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
+        let was_capturing = self.precision_measure.capturing();
+        let box_available = focused
+            && self.box_select_enabled
+            && items.is_some()
+            && self.cage_overlay.is_none()
+            && !gumball_used;
+        self.precision_measure
+            .validate_capture(self.generation, box_available);
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -1171,7 +1218,7 @@ impl Viewport {
         }
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
-        if let Some(overlay) = &self.cage_overlay {
+        if !gumball_used && let Some(overlay) = &self.cage_overlay {
             let camera = self.camera(rect);
             let project = move |p: V3| camera.project(p);
             let view = crate::cage_edit::View {
@@ -1220,16 +1267,18 @@ impl Viewport {
             },
         );
         match drag {
-            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active => {
+            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active && !gumball_used => {
                 self.pan_by_screen(rect, delta)
             }
-            Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
+            Some(ui_polish::NavAction::Orbit)
+                if !cage_used && !cage_drag && !box_drag_active && !gumball_used =>
+            {
                 self.orbit_by_screen(delta);
             }
             _ => {}
         }
 
-        if self.auto_rotate && !response.dragged() && !box_drag_active {
+        if self.auto_rotate && !response.dragged() && !box_drag_active && !gumball_used {
             let dt = ui.input(|i| i.stable_dt.min(0.05));
             self.advance_yaw(f64::from(dt) * 0.24);
             ui.ctx().request_repaint();
@@ -1278,6 +1327,9 @@ impl Viewport {
                 scale: camera.scale,
             };
             overlay.paint(&painter, &view, dark);
+        }
+        if gumball_available {
+            self.gumball.paint(&painter, camera, rect);
         }
         // Later input in this frame can change the cursor and modifiers.
         let release = if box_drag_active && response.drag_stopped_by(PointerButton::Primary) {
@@ -1362,6 +1414,22 @@ impl Viewport {
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
+        if items.is_some() && self.box_select_enabled {
+            if response.hovered()
+                && !ui.ctx().wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.precision_measure.clear();
+            }
+            self.precision_measure.paint(&painter, rect, camera, ink);
+        }
+        if self.dimension_axes.iter().any(|&shown| shown)
+            && let Some(bounds) = self.model_box()
+        {
+            dimensions::paint(&painter, rect, bounds, self.dimension_axes, dark, |p| {
+                camera.project(p)
+            });
+        }
 
         if self.scene.bounds.is_none() {
             let center = rect.center();
@@ -1420,7 +1488,9 @@ impl Viewport {
             FontId::proportional(10.0),
             muted,
         );
-        self.paint_axes(&painter, rect, camera, dark);
+        if self.show_orientation_axes {
+            self.paint_axes(&painter, rect, camera, dark);
+        }
 
         // Probe the current projection once, not the previous scene on every
         // moving frame. show_previous has no live items and is never labeled.
@@ -1437,14 +1507,22 @@ impl Viewport {
         let key = pointer
             .filter(|_| {
                 items.is_some()
+                    && focused
+                    && self.box_select_enabled
                     && labels_enabled
                     && response.hovered()
                     && !response.dragged()
                     && !blocked
                     && !self.auto_rotate
+                    && !gumball_used
                     && self.cage_overlay.is_none()
             })
             .map(|p| ([p.x, p.y], projection_hash));
+        // Start the selection-only worker during pointer dwell, before the
+        // eventual hover probe. A moving/dragging pointer does not queue work.
+        if key.is_some() && !moving {
+            self.request_pick_index();
+        }
         match self
             .hover
             .step(now, key, moving, ui_polish::HOVER_LABEL_DELAY)
@@ -1469,7 +1547,30 @@ impl Viewport {
         // Snap hints are a separate opt-in query, never a replacement for
         // element_at/pick, or a source of graph edits. Do not advertise stale
         // geometry while an evaluation, a drag or camera motion is in flight.
-        if self.snap.enabled_for(ctrl)
+        let mut measurement_hit = None;
+        let measuring = self.precision_measure.capturing();
+        let snap_cursor = if measuring && response.clicked() {
+            response.interact_pointer_pos()
+        } else {
+            pointer
+        };
+        let snap_ctrl = if measuring && response.clicked() {
+            ui.input(|i| {
+                i.events.iter().rev().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                        ..
+                    } => Some(modifiers.ctrl || modifiers.command),
+                    _ => None,
+                })
+            })
+            .unwrap_or(ctrl)
+        } else {
+            ctrl
+        };
+        if self.snap.enabled_for(snap_ctrl)
             && focused
             && response.hovered()
             && !response.dragged()
@@ -1477,7 +1578,7 @@ impl Viewport {
             && !self.auto_rotate
             && self.cage_overlay.is_none()
             && let Some(items) = items
-            && let Some(cursor) = pointer
+            && let Some(cursor) = snap_cursor
         {
             let grid = snap_adapter::grid_for(self, camera);
             if let Some(hit) = self.snap.resolve(snap_adapter::SnapFrame {
@@ -1490,6 +1591,7 @@ impl Viewport {
             }) {
                 let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
                 if rect.contains(pos) {
+                    measurement_hit = Some((hit.position, hit.approximate));
                     let color = ui.visuals().selection.stroke.color;
                     painter.circle_stroke(pos, 5.0, Stroke::new(1.5_f32, color));
                     theme::paint_hover_label(
@@ -1522,7 +1624,18 @@ impl Viewport {
             );
         }
 
-        if cage_used {
+        // The app already rejects stale IDs; avoid even issuing a pick when
+        // displaying an adopted old result or processing a focus-loss batch.
+        if cage_used || gumball_used || !focused || !self.box_select_enabled || items.is_none() {
+            return None;
+        }
+        // Explicit measurement mode consumes only primary click gestures; a
+        // missing, stale or disabled snap never falls through into selection.
+        if was_capturing && response.clicked() {
+            if !response.double_clicked() && !alt && measuring {
+                self.precision_measure
+                    .capture_hit(measurement_hit, self.generation);
+            }
             return None;
         }
         if response.clicked()
@@ -1546,6 +1659,7 @@ impl Viewport {
 
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
+        self.precision_measure.clear();
         self.empty_box_press = None;
         self.ensure_scene(&[]);
     }
@@ -1610,6 +1724,8 @@ impl Viewport {
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         self.snap.controls(ui);
+        egui::CollapsingHeader::new("精密計測（世界XYZ）")
+            .show(ui, |ui| self.precision_measure.controls(ui));
         ui.horizontal_wrapped(|ui| {
             let before = ui_polish::nav_preset();
             let mut preset = before;
@@ -1645,7 +1761,18 @@ impl Viewport {
             });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
-            ui.checkbox(&mut self.show_grid, "グリッド");
+            ui.checkbox(&mut self.show_grid, "グリッド")
+                .on_hover_text(format!(
+                    "床の格子を表示します。通常はズームに応じた自動間隔、造形台は固定{} mm。キャンバスの格子吸着とは別の設定です。",
+                    BED_GRID_MM
+                ));
+            ui.add_enabled(
+                self.printer == Printer::Off,
+                egui::Checkbox::new(&mut self.show_floor_axes, "床XY軸"),
+            )
+            .on_hover_text("通常グリッドの色付きXY軸だけを切り替えます。格子を非表示にすると軸も隠れます。");
+            ui.checkbox(&mut self.show_orientation_axes, "XYZ方向軸")
+                .on_hover_text("画面右下の方向表示だけを切り替えます。床の格子や形状には影響しません。");
             let mut orthographic = self.orthographic;
             if ui
                 .checkbox(&mut orthographic, "正投影")
@@ -1698,6 +1825,13 @@ impl Viewport {
                     ui.ctx().request_repaint();
                 }
             });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("寸法線")
+                .on_hover_text("表示中の形を囲む箱の大きさです。単位は mm です。");
+            for (axis, shown) in ["X", "Y", "Z"].into_iter().zip(&mut self.dimension_axes) {
+                ui.checkbox(shown, axis);
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("ズーム速度");
             ui.add(
@@ -1798,78 +1932,140 @@ impl Viewport {
         let size = print_info::size_of(min, max);
         let volume_cm3 = print_info::mm3_to_cm3(report.signed_volume_mm3.abs());
         let weight = print_info::pla_weight_g(volume_cm3);
-        let ok = if dark {
-            Color32::from_rgb(132, 214, 186)
-        } else {
-            Color32::from_rgb(28, 120, 98)
-        };
         let warn = if dark {
             Color32::from_rgb(255, 98, 86)
         } else {
             Color32::from_rgb(200, 36, 28)
         };
-        let mut lines = vec![
-            (
-                format!(
-                    "寸法  X {:.1} × Y {:.1} × Z {:.1} mm",
-                    size[0], size[1], size[2]
-                ),
-                ink,
-            ),
-            if report.is_closed() {
+        let visible = rect.intersect(painter.clip_rect());
+        let footer = if self.scene.reduced || self.scene.invalid != 0 {
+            40.0
+        } else {
+            24.0
+        };
+        let allowed = Rect::from_min_max(
+            Pos2::new(visible.min.x, visible.min.y),
+            Pos2::new(visible.max.x - 8.0, visible.max.y.min(rect.max.y - footer)),
+        );
+        let x = rect.min.x + 14.0;
+        let mut y = rect.min.y + 30.0;
+        if allowed.width() <= 0.0 || allowed.max.y - y < 11.0 {
+            return;
+        }
+        let mut row = |variants: &[String], color| {
+            let at = Pos2::new(x, y);
+            for text in variants {
+                let galley =
+                    painter.layout_no_wrap(text.clone(), FontId::proportional(11.0), color);
+                if !allowed.contains_rect(galley.mesh_bounds.translate(at.to_vec2())) {
+                    continue;
+                }
+                painter.galley(at, galley, color);
+                y += 16.0;
+                break;
+            }
+        };
+        let volume = |v: f64| {
+            if v.abs() >= 1.0e6 || (v != 0.0 && v.abs() < 0.01) {
+                format!("{v:.2e}")
+            } else {
+                format!("{v:.2}")
+            }
+        };
+        let shown_volume = volume(volume_cm3);
+        let (mass, mass_color) =
+            if report.is_closed() && volume_cm3.is_finite() && weight.is_finite() {
                 (
-                    format!(
-                        "体積  {:.2} cm³  ・  重さ（PLA 中実の目安）約 {:.1} g",
-                        volume_cm3, weight
-                    ),
+                    vec![
+                        format!(
+                            "メッシュの概算体積 {shown_volume} cm³ ・ PLA中実 約 {:.1} g",
+                            weight
+                        ),
+                        format!("メッシュ概算 {shown_volume} cm³"),
+                    ],
                     ink,
                 )
             } else {
-                ("体積・重量は未判定（閉じた多様体が必要です）".into(), warn)
-            },
-            (
-                format!("三角形 {} 枚  ・  {}", report.triangles, mesh_state(report)),
-                ink,
-            ),
-            ("自己交差・殻の内外・肉厚は未検査".into(), muted),
-        ];
-        if let Some(plan) = self.bed_plan() {
+                (
+                    vec![
+                        "体積・重量は未判定（有効な閉じたメッシュが必要です）".into(),
+                        "体積・重量は未判定".into(),
+                    ],
+                    warn,
+                )
+            };
+        let bed = self.bed_plan();
+        // An out-of-bed warning should survive restricted height and width
+        // before informational rows. This only describes the preview mesh.
+        if let Some(plan) = bed.as_ref().filter(|p| !p.fits) {
+            let axes: Vec<&str> = ["X", "Y", "Z"]
+                .into_iter()
+                .zip(plan.exceeding)
+                .filter(|(_, over)| *over)
+                .map(|(axis, _)| axis)
+                .collect();
+            let axes = axes.join("・");
+            row(
+                &[
+                    format!("表示メッシュは造形台の範囲外: {axes}"),
+                    format!("表示メッシュは台外: {axes}"),
+                    "表示メッシュは台外".into(),
+                    "表示は台外".into(),
+                ],
+                warn,
+            );
+        }
+        row(&mass, mass_color);
+        if report.skipped_values > 0 {
+            row(
+                &[
+                    format!("表示中に計測対象外が{}件", report.skipped_values),
+                    "計測対象外あり".into(),
+                ],
+                muted,
+            );
+        }
+        row(
+            &[format!(
+                "表示メッシュ寸法  X {:.1} × Y {:.1} × Z {:.1} mm",
+                size[0], size[1], size[2]
+            )],
+            ink,
+        );
+        row(
+            &[format!(
+                "三角形 {} 枚  ・  {}",
+                report.triangles,
+                mesh_state(report)
+            )],
+            ink,
+        );
+        row(
+            &[
+                "印刷可否は未判定（重なり・自己交差・殻の内外・肉厚は未検査）".into(),
+                "印刷可否は未判定".into(),
+            ],
+            muted,
+        );
+        if let Some(plan) = bed.filter(|p| p.fits) {
             let [w, d, h] = plan.volume;
             let name = format!("{} {:.0}×{:.0}×{:.0} mm", self.printer.name(), w, d, h);
-            if plan.fits {
-                lines.push((format!("造形台（{name}）に収まります"), ok));
-            } else {
-                let axes: Vec<&str> = ["X", "Y", "Z"]
-                    .into_iter()
-                    .zip(plan.exceeding)
-                    .filter(|(_, over)| *over)
-                    .map(|(axis, _)| axis)
-                    .collect();
-                lines.push((
-                    format!("造形台（{name}）より大きい軸: {}", axes.join("・")),
-                    warn,
-                ));
-            }
+            row(
+                &[
+                    format!("表示メッシュの外形寸法は造形台（{name}）内"),
+                    "表示メッシュ寸法は台内".into(),
+                ],
+                muted,
+            );
         }
         if self.overhang_preview {
-            lines.push((
-                format!(
+            row(
+                &[format!(
                     "張り出し: {:.0}° より下向きに急な面をオレンジで表示",
                     self.overhang_limit_deg
-                ),
+                )],
                 muted,
-            ));
-        }
-        let mut y = rect.min.y + 30.0;
-        for (text, color) in lines {
-            painter.text(
-                Pos2::new(rect.min.x + 14.0, y),
-                Align2::LEFT_TOP,
-                text,
-                FontId::proportional(11.0),
-                color,
             );
-            y += 16.0;
         }
     }
 
@@ -2069,6 +2265,17 @@ impl Viewport {
                             8u8.hash(&mut hasher);
                             (Arc::as_ptr(j) as usize).hash(&mut hasher);
                         }
+                        Value::Plane(plane) => {
+                            9u8.hash(&mut hasher);
+                            for v in plane
+                                .origin
+                                .iter()
+                                .chain(&plane.x_axis)
+                                .chain(&plane.y_axis)
+                            {
+                                v.to_bits().hash(&mut hasher);
+                            }
+                        }
                     }
                 }
             }
@@ -2113,7 +2320,7 @@ impl Viewport {
                         break 'items;
                     }
                     match value {
-                        Value::Number(_) => {}
+                        Value::Number(_) | Value::Plane(_) => {}
                         Value::Point(p) => {
                             if !valid(*p) {
                                 scene.invalid += 1;
@@ -2194,6 +2401,9 @@ impl Viewport {
         }
         self.wireframe.hash(&mut h);
         self.show_grid.hash(&mut h);
+        if self.show_grid && self.printer == Printer::Off {
+            self.show_floor_axes.hash(&mut h);
+        }
         dark.hash(&mut h);
         self.orthographic.hash(&mut h);
         self.printer.hash(&mut h);
@@ -2218,7 +2428,14 @@ impl Viewport {
         );
         match bed {
             Some(plan) => paint_bed(&mut under, &mut over, camera, plan, self.show_grid, dark),
-            None if self.show_grid => paint_grid(&mut under, camera, self.span, ground, dark),
+            None if self.show_grid => paint_grid(
+                &mut under,
+                camera,
+                self.span,
+                ground,
+                dark,
+                self.show_floor_axes,
+            ),
             None => {}
         }
         if let Some(bounds) = self.scene.bounds {
@@ -2496,14 +2713,29 @@ impl Viewport {
             over,
             raster_owners,
             raster_nodes,
-            triangles,
-            segments,
-            points,
+            triangles: Arc::new(triangles),
+            segments: Arc::new(segments),
+            points: Arc::new(points),
+            pick_indices: Arc::new(OnceLock::new()),
+            last_pick: Cell::new(None),
         }
     }
 
     fn pick(&self, point: Pos2) -> Option<u64> {
         self.element_at(point).map(|(node_id, _)| node_id)
+    }
+
+    fn request_pick_index(&self) {
+        if let Some(projection) = self.projected.as_ref() {
+            pick_index::request(
+                &self.pick_build_busy,
+                &projection.pick_indices,
+                projection.rect,
+                &projection.points,
+                &projection.segments,
+                &projection.triangles,
+            );
+        }
     }
 
     /// The node and the kind of element (point, edge or surface) under `point`.
@@ -2512,27 +2744,58 @@ impl Viewport {
         if !projection.rect.contains(point) {
             return None;
         }
-        // Points and curves are deliberately drawn on top of solid surfaces.
-        // Reverse their paint order, keeping the existing hit tolerance.
-        for p in projection.points.iter().rev() {
-            if p.p.distance(point) < 8.0 {
-                return Some((p.node_id, ElementKind::Point));
-            }
+        self.request_pick_index();
+        if let Some((at, result)) = projection.last_pick.get()
+            && at == point
+        {
+            return result;
         }
-        for segment in projection.segments.iter().rev() {
-            if segment_distance(point, segment.a, segment.b) < 6.0 {
-                return Some((segment.node_id, ElementKind::Curve));
-            }
+        let result = Self::element_at_projection(projection, point);
+        projection.last_pick.set(Some((point, result)));
+        result
+    }
+
+    fn element_at_projection(projection: &Projection, point: Pos2) -> PickResult {
+        let indices = projection.pick_indices.get();
+        // Points and curves are deliberately drawn on top of solid surfaces.
+        // Both paths keep the exact predicates and reverse paint priority.
+        let point_hit = indices.map_or_else(
+            || {
+                projection
+                    .points
+                    .iter()
+                    .rposition(|p| p.p.distance(point) < 8.0)
+            },
+            |index| index.point(point, &projection.points),
+        );
+        if let Some(i) = point_hit {
+            return Some((projection.points[i].node_id, ElementKind::Point));
+        }
+        let segment_hit = indices.map_or_else(
+            || {
+                projection
+                    .segments
+                    .iter()
+                    .rposition(|s| segment_distance(point, s.a, s.b) < 6.0)
+            },
+            |index| index.segment(point, &projection.segments),
+        );
+        if let Some(i) = segment_hit {
+            return Some((projection.segments[i].node_id, ElementKind::Curve));
         }
         if !projection.raster {
             // The fallback painter sorts surfaces back-to-front. The last
             // covering triangle is the topmost layer, even in wireframe mode.
-            return projection
-                .triangles
-                .iter()
-                .rev()
-                .find(|t| in_triangle(point, t.p))
-                .map(|t| (t.node_id, ElementKind::Face));
+            let triangle_hit = indices.map_or_else(
+                || {
+                    projection
+                        .triangles
+                        .iter()
+                        .rposition(|t| in_triangle(point, t.p))
+                },
+                |index| index.triangle(point, &projection.triangles),
+            );
+            return triangle_hit.map(|i| (projection.triangles[i].node_id, ElementKind::Face));
         }
 
         // Use the centre of the actual texture pixel under the pointer. This
@@ -2936,7 +3199,14 @@ fn skip_tiny(lod: bool, index: usize, width: f32, height: f32) -> bool {
     lod && width < 1.0 && height < 1.0 && index & (LOD_KEEP_EVERY - 1) != 0
 }
 
-fn paint_grid(shapes: &mut Vec<Shape>, camera: Camera, span: f64, z: f64, dark: bool) {
+fn paint_grid(
+    shapes: &mut Vec<Shape>,
+    camera: Camera,
+    span: f64,
+    z: f64,
+    dark: bool,
+    show_axes: bool,
+) {
     let desired = (span / 13.0).max(1.0e-9);
     let power = 10.0_f64.powf(desired.log10().floor());
     let fraction = desired / power;
@@ -2974,6 +3244,9 @@ fn paint_grid(shapes: &mut Vec<Shape>, camera: Camera, span: f64, z: f64, dark: 
             ],
             Stroke::new(width, color),
         ));
+    }
+    if !show_axes {
+        return;
     }
     let axis_alpha = if dark { 66 } else { 83 };
     shapes.push(Shape::line_segment(
@@ -3148,6 +3421,12 @@ fn raster_dimensions(rect: Rect, scale: f32) -> [usize; 2] {
         } else {
             height = height.min(MAX_RASTER_PIXELS / width);
         }
+    }
+    let longest = width.max(height);
+    if longest > MAX_RASTER_SIDE {
+        let ratio = MAX_RASTER_SIDE as f64 / longest as f64;
+        width = ((width as f64 * ratio).floor() as usize).clamp(1, MAX_RASTER_SIDE);
+        height = ((height as f64 * ratio).floor() as usize).clamp(1, MAX_RASTER_SIDE);
     }
     [width, height]
 }
@@ -3618,6 +3897,42 @@ mod box_select_gesture_tests {
         view: Viewport,
         items: Vec<PreviewItem>,
         point: Pos2,
+        picked: Option<u64>,
+        /// Explicit input clock, so separate presses never merge into an
+        /// egui double click (egui otherwise advances 1/60 s per frame).
+        time: f64,
+    }
+
+    #[test]
+    fn measurement_clicks_use_snap_candidates_without_selecting_nodes() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.snap.enable_for_test();
+        fixture.view.precision_measure.begin_capture();
+        let first = fixture.point;
+        let second = fixture.view.test_project([60., 0., 0.]).unwrap();
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        fixture.press(second, ctrl);
+        fixture.release(second, ctrl);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.view.precision_measure.captured_value().is_none());
+        assert!(fixture.picked.is_none());
+        fixture.press(first, egui::Modifiers::NONE);
+        fixture.release(first, egui::Modifiers::NONE);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        fixture.press(second, egui::Modifiers::NONE);
+        fixture.release(second, egui::Modifiers::NONE);
+        assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.0));
+        assert!(!fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        assert!(fixture.view.pending_box_selection.is_none());
+        fixture.press(first, egui::Modifiers::NONE);
+        fixture.release(first, egui::Modifiers::NONE);
+        assert_eq!(fixture.picked, Some(POINT_NODE));
     }
 
     impl BoxGestureFixture {
@@ -3647,6 +3962,8 @@ mod box_select_gesture_tests {
                 },
                 items,
                 point: Pos2::ZERO,
+                picked: None,
+                time: 0.0,
             };
             fixture.frame(egui::Modifiers::NONE, vec![]);
             fixture.point = fixture
@@ -3657,16 +3974,18 @@ mod box_select_gesture_tests {
         }
 
         fn frame(&mut self, modifiers: egui::Modifiers, events: Vec<egui::Event>) {
+            self.time += 1.0 / 60.0;
             let _ = self.ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    time: Some(self.time),
                     modifiers,
                     events,
                     ..Default::default()
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        self.view.show(ui, &self.items);
+                        self.picked = self.view.show(ui, &self.items);
                     });
                 },
             );
@@ -3684,6 +4003,8 @@ mod box_select_gesture_tests {
         }
 
         fn press(&mut self, start: Pos2, modifiers: egui::Modifiers) {
+            // Each gesture is a separate click, well past egui's 0.3 s double-click window.
+            self.time += 1.0;
             self.frame(modifiers, vec![egui::Event::PointerMoved(start)]);
             self.frame(
                 modifiers,
@@ -4121,6 +4442,340 @@ mod box_select_gesture_tests {
 mod rendering_tests {
     use super::*;
 
+    #[test]
+    fn oversized_display_warning_survives_a_narrow_high_dpi_pane() {
+        for (dims, suffix) in [([200., 10., 10.], Some("X")), ([200., 200., 200.], None)] {
+            let b = nodes::kernel_bridge::box_solid(dims[0], dims[1], dims[2], &|| false).unwrap();
+            let mut v = Viewport {
+                printer: Printer::BambuA1Mini,
+                ..Default::default()
+            };
+            v.ensure_scene(&[PreviewItem {
+                node_id: 1,
+                tree: Tree::single(Value::Brep(Arc::new(b))),
+                selected: false,
+            }]);
+            assert!(!v.bed_plan().unwrap().fits);
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 94.));
+            let mut r = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            r.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(2.);
+            let out = ctx.run(r, |c| {
+                let painter = c
+                    .layer_painter(egui::LayerId::background())
+                    .with_clip_rect(rect);
+                v.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY);
+            });
+            let lines: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let Shape::Text(t) = &s.shape {
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert!(
+                lines.iter().any(|s| s.contains("表示メッシュは台外")),
+                "{lines:?}"
+            );
+            assert!(!lines.iter().any(|s| s.contains("は台内")));
+            if let Some(expected) = suffix {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|s| s.contains(&format!("台外: {expected}"))),
+                    "{lines:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn out_of_bed_warning_beats_mass_when_only_one_line_fits() {
+        let solid = nodes::kernel_bridge::box_solid(200., 10., 10., &|| false).unwrap();
+        let mut v = Viewport {
+            printer: Printer::BambuA1Mini,
+            ..Default::default()
+        };
+        v.ensure_scene(&[PreviewItem {
+            node_id: 1,
+            tree: Tree::single(Value::Brep(Arc::new(solid))),
+            selected: false,
+        }]);
+        assert!(!v.bed_plan().unwrap().fits);
+        for (width, height, reduced) in [
+            (160., 70., false),
+            (160., 94., true),
+            (320. / 3., 70., false),
+            (320. / 3., 94., true),
+        ] {
+            v.scene.reduced = reduced;
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
+            let mut input = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(3.);
+            let out = ctx.run(input, |c| {
+                let painter = c
+                    .layer_painter(egui::LayerId::background())
+                    .with_clip_rect(rect);
+                v.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY);
+            });
+            let lines: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let Shape::Text(t) = &s.shape {
+                        assert!(
+                            rect.contains_rect(t.galley.mesh_bounds.translate(t.pos.to_vec2()))
+                        );
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert!(
+                lines.iter().any(|label| label.contains("台外")),
+                "{width}x{height}: {lines:?}"
+            );
+            assert!(
+                !lines
+                    .iter()
+                    .any(|label| label.contains("概算") || label.contains("台内")),
+                "{lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bed_report_does_not_measure_preview_values_outside_export() {
+        let box_mesh = nodes::kernel_bridge::box_solid(10., 10., 10., &|| false).unwrap();
+        let visible_only =
+            nodes::surface_kernel::ClosedSolid::box_bounds([0.; 3], [300., 10., 10.]).unwrap();
+        let input = [
+            PreviewItem {
+                node_id: 1,
+                tree: Tree::single(Value::Brep(Arc::new(box_mesh))),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: 2,
+                tree: Tree::single(Value::Solid(Arc::new(visible_only))),
+                selected: false,
+            },
+        ];
+        let mut view = Viewport {
+            printer: Printer::BambuA1Mini,
+            ..Default::default()
+        };
+        view.ensure_scene(&input);
+        let b = view.scene.bounds.unwrap();
+        assert!(b.max[0] - b.min[0] >= 300.);
+        assert_eq!(view.scene.report.as_ref().unwrap().skipped_values, 1);
+        let ([xmin, _, _], [xmax, _, _]) = view.model_box().unwrap();
+        assert!((xmax - xmin - 10.).abs() < 1e-7);
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 170.));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(2.);
+        let f = ctx.run(raw, |ctx| {
+            let painter = ctx
+                .layer_painter(egui::LayerId::background())
+                .with_clip_rect(rect);
+            view.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY)
+        });
+        let seen: Vec<_> = f
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let Shape::Text(t) = &s.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            seen.iter()
+                .any(|s| s.contains("計測対象外あり") || s.contains("表示中に計測対象外"))
+        );
+        assert!(
+            seen.iter().any(|s| s.contains("表示メッシュ寸法は台内")),
+            "{seen:?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|s| s.contains("全体") || s.contains("印刷可能"))
+        );
+    }
+
+    #[test]
+    fn real_overlapping_boxes_show_mesh_estimate_without_print_approval() {
+        let go = || false;
+        let a = nodes::kernel_bridge::box_solid(10., 10., 10., &go).unwrap();
+        let b = nodes::kernel_bridge::translate(&a, [5., 0., 0.], &go).unwrap();
+        let inputs = [
+            PreviewItem {
+                node_id: 1,
+                tree: Tree::single(Value::Brep(Arc::new(a))),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: 2,
+                tree: Tree::single(Value::Brep(Arc::new(b))),
+                selected: false,
+            },
+        ];
+        let mut view = Viewport {
+            printer: Printer::BambuA1,
+            ..Default::default()
+        };
+        view.ensure_scene(&inputs);
+        let r = view.scene.report.as_ref().unwrap();
+        assert!(r.is_closed());
+        assert!((r.signed_volume_mm3.abs() - 2000.).abs() < 1e-8);
+        // These bodies overlap by 500 mm³. The preview aggregate is not material union.
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 160.));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(2.);
+        let f = ctx.run(raw, |ctx| {
+            let p = ctx
+                .layer_painter(egui::LayerId::background())
+                .with_clip_rect(rect);
+            view.paint_print_info(&p, rect, true, Color32::WHITE, Color32::GRAY);
+        });
+        let texts: Vec<_> = f
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let Shape::Text(t) = &s.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|s| s.contains("メッシュ概算 2.00 cm³")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|s| s.contains("印刷可否は未判定")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|s| s.contains("表示メッシュ寸法は台内")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|s| s.contains("印刷可能") || s.contains("に収まります"))
+        );
+    }
+
+    #[test]
+    fn print_volume_label_fits_clip_and_never_invents_closed_volume() {
+        for dpi in [1.5, 2.0] {
+            for (width, clip_width) in [
+                (400.0, 400.0),
+                (320.0 / dpi, 320.0 / dpi),
+                (400.0, 320.0 / dpi),
+            ] {
+                for (h, open, vol) in [
+                    (48., false, 1000.),
+                    (92., false, 1000.),
+                    (160., false, 1.0e13),
+                    (160., true, 1000.),
+                ] {
+                    let mut view = Viewport::default();
+                    view.scene.report = Some(ExportReport {
+                        bounds: Some([[0.; 3], [10.; 3]]),
+                        triangles: 12,
+                        open_edges: usize::from(open),
+                        signed_volume_mm3: vol,
+                        ..Default::default()
+                    });
+                    let ctx = egui::Context::default();
+                    crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+                    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, h));
+                    let clip = Rect::from_min_size(Pos2::ZERO, Vec2::new(clip_width, h));
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(rect),
+                        ..Default::default()
+                    };
+                    raw.viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(dpi);
+                    let output = ctx.run(raw, |ctx| {
+                        assert_eq!(ctx.pixels_per_point(), dpi);
+                        let painter = ctx
+                            .layer_painter(egui::LayerId::background())
+                            .with_clip_rect(clip);
+                        view.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY)
+                    });
+                    let mut text = Vec::new();
+                    for clipped in &output.shapes {
+                        if let Shape::Text(t) = &clipped.shape {
+                            let ink = t.visual_bounding_rect();
+                            assert!(clip.contains_rect(ink), "{dpi},{clip_width},{h}: {ink:?}");
+                            assert!(ink.max.y <= h - 24.0);
+                            text.push(t.galley.text());
+                        }
+                    }
+                    if h == 48. {
+                        assert!(text.is_empty());
+                    } else if open {
+                        assert!(text.iter().any(|s| s.contains("体積・重量は未判定")));
+                        assert!(!text.iter().any(|s| s.contains("cm³")));
+                    } else {
+                        assert!(
+                            text.iter().any(|s| s.contains("メッシュ")
+                                && s.contains("概算")
+                                && s.contains("cm³")),
+                            "{dpi},{clip_width},{h}: {text:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn render_input(
         view: &mut Viewport,
         frame_modifiers: egui::Modifiers,
@@ -4217,6 +4872,8 @@ mod rendering_tests {
         items: Vec<PreviewItem>,
         project: persistence::Project,
         saved: Vec<u8>,
+        /// The 3D view's area on the last frame, below the controls.
+        view_rect: Rect,
     }
 
     impl BedGridFixture {
@@ -4249,10 +4906,12 @@ mod rendering_tests {
                 items,
                 project,
                 saved,
+                view_rect: Rect::NOTHING,
             }
         }
         fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
-            self.ctx.run(
+            let mut view_rect = Rect::NOTHING;
+            let output = self.ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(730., 560.))),
                     events,
@@ -4261,10 +4920,13 @@ mod rendering_tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         self.viewport.controls(ui);
+                        view_rect = ui.available_rect_before_wrap();
                         self.viewport.show(ui, &self.items);
                     });
                 },
-            )
+            );
+            self.view_rect = view_rect;
+            output
         }
         fn click(&mut self, caption: &str) {
             fn label(s: &Shape, clip: Rect, caption: &str) -> Option<Pos2> {
@@ -4438,6 +5100,149 @@ mod rendering_tests {
         assert_eq!(f.volume_lines(), 0);
         f.click("グリッド");
         assert!(f.floor_lines() > 4);
+    }
+
+    #[test]
+    fn viewport_grid_and_orientation_controls_are_independent() {
+        // Count only labels drawn inside the 3D view: the dimension-guide
+        // controls above it also have "X"/"Y"/"Z" checkbox captions.
+        fn axis_labels(shape: &Shape, view: Rect) -> usize {
+            match shape {
+                Shape::Text(text)
+                    if matches!(text.galley.text(), "X" | "Y" | "Z")
+                        && view.contains(text.visual_bounding_rect().center()) =>
+                {
+                    1
+                }
+                Shape::Vec(shapes) => shapes.iter().map(|s| axis_labels(s, view)).sum(),
+                _ => 0,
+            }
+        }
+
+        let mut f = BedGridFixture::new();
+        for printer in [Printer::Off, Printer::BambuA1] {
+            f.viewport.printer = printer;
+            f.frame(vec![]);
+            let initial = f.frame(vec![]);
+            let labels = |output: &egui::FullOutput, view: Rect| {
+                output
+                    .shapes
+                    .iter()
+                    .map(|s| axis_labels(&s.shape, view))
+                    .sum::<usize>()
+            };
+            assert_eq!(labels(&initial, f.view_rect), 3);
+            let fresh_labels = |f: &mut BedGridFixture| {
+                let output = f.frame(vec![]);
+                labels(&output, f.view_rect)
+            };
+            let floor = f.floor_lines();
+            let volume = f.volume_lines();
+            let generation = f.viewport.generation;
+            let geometry = f.viewport.geometry_hash;
+            let selection = f.viewport.selection_hash;
+            let world = &f.viewport.scene.points[0];
+            let world_point = (world.p, world.node_id, world.selected);
+            let projection = f.viewport.projected.as_ref().unwrap();
+            let hash = projection.hash;
+            let screen_point = projection.points[0].p;
+            let camera = (
+                f.viewport.yaw,
+                f.viewport.pitch,
+                f.viewport.target,
+                f.viewport.span,
+            );
+            assert_eq!(f.viewport.pick(screen_point), Some(world_point.1));
+
+            f.click("XYZ方向軸");
+            assert!(!f.viewport.show_orientation_axes);
+            assert_eq!(fresh_labels(&mut f), 0);
+            assert_eq!(f.floor_lines(), floor);
+            assert_eq!(f.volume_lines(), volume);
+            assert_eq!(f.viewport.projected.as_ref().unwrap().hash, hash);
+
+            f.click("グリッド");
+            assert!(!f.viewport.show_grid);
+            assert_eq!(fresh_labels(&mut f), 0);
+            assert_eq!(f.floor_lines(), if printer == Printer::Off { 0 } else { 4 });
+            assert_eq!(f.volume_lines(), volume);
+
+            f.click("XYZ方向軸");
+            assert!(f.viewport.show_orientation_axes);
+            assert_eq!(fresh_labels(&mut f), 3);
+            assert!(!f.viewport.show_grid);
+            f.click("グリッド");
+            assert!(f.viewport.show_grid);
+            assert_eq!(f.floor_lines(), floor);
+            assert_eq!(f.volume_lines(), volume);
+            assert_eq!(f.viewport.generation, generation);
+            assert_eq!(f.viewport.geometry_hash, geometry);
+            assert_eq!(f.viewport.selection_hash, selection);
+            let world = &f.viewport.scene.points[0];
+            assert_eq!((world.p, world.node_id, world.selected), world_point);
+            assert_eq!(
+                (
+                    f.viewport.yaw,
+                    f.viewport.pitch,
+                    f.viewport.target,
+                    f.viewport.span,
+                ),
+                camera
+            );
+            assert_eq!(
+                f.viewport.projected.as_ref().unwrap().points[0].p,
+                screen_point
+            );
+            assert_eq!(f.viewport.pick(screen_point), Some(world_point.1));
+            assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
+        }
+    }
+
+    #[test]
+    fn floor_axes_toggle_preserves_ruling_and_printer_outline() {
+        let mut f = BedGridFixture::new();
+        f.frame(vec![]);
+        let floor = f.floor_lines();
+        let generation = f.viewport.generation;
+        let geometry = f.viewport.geometry_hash;
+        let selection = f.viewport.selection_hash;
+        let point = f.viewport.projected.as_ref().unwrap().points[0].p;
+        assert!(f.viewport.show_floor_axes);
+        assert!(floor > 2);
+
+        f.click("床XY軸");
+        assert!(!f.viewport.show_floor_axes);
+        assert_eq!(f.floor_lines(), floor - 2);
+        assert!(f.viewport.show_grid);
+        assert!(f.viewport.show_orientation_axes);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), 0);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), floor - 2);
+
+        f.viewport.printer = Printer::BambuA1;
+        f.frame(vec![]);
+        let bed = f.floor_lines();
+        let volume = f.volume_lines();
+        f.click("床XY軸");
+        assert!(
+            !f.viewport.show_floor_axes,
+            "printer has no world XY axis setting"
+        );
+        assert_eq!(f.floor_lines(), bed);
+        assert_eq!(f.volume_lines(), volume);
+
+        f.viewport.printer = Printer::Off;
+        f.frame(vec![]);
+        assert_eq!(f.floor_lines(), floor - 2);
+        f.click("床XY軸");
+        assert!(f.viewport.show_floor_axes);
+        assert_eq!(f.floor_lines(), floor);
+        assert_eq!(f.viewport.generation, generation);
+        assert_eq!(f.viewport.geometry_hash, geometry);
+        assert_eq!(f.viewport.selection_hash, selection);
+        assert_eq!(f.viewport.projected.as_ref().unwrap().points[0].p, point);
+        assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
     }
 
     #[test]
@@ -4905,6 +5710,28 @@ mod rendering_tests {
     }
 
     #[test]
+    fn raster_never_exceeds_the_texture_side_limit() {
+        // A tall side panel at 2× once produced a 648×2313 depth image,
+        // which egui rejects with a panic for sides above 2048.
+        for (w, h, ppp) in [
+            (324.0, 1156.5, 2.0),
+            (1156.5, 324.0, 2.0),
+            (400.0, 6000.0, 1.0),
+            (10_000_000.0, 0.1, 1.0),
+            (3000.0, 20.0, 1.0),
+        ] {
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let [width, height] = raster_dimensions(rect, raster_scale(rect, ppp));
+            assert!(width > 0 && height > 0, "{w}×{h} at {ppp}");
+            assert!(
+                width <= MAX_RASTER_SIDE && height <= MAX_RASTER_SIDE,
+                "{w}×{h} at {ppp}: {width}×{height}"
+            );
+            assert!(width * height <= MAX_RASTER_PIXELS);
+        }
+    }
+
+    #[test]
     fn raster_preserves_normal_dimensions_and_respects_the_pixel_budget() {
         let size = |w, h, ppp| {
             let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
@@ -4968,6 +5795,37 @@ mod rendering_tests {
         assert_eq!(viewport.pick(Pos2::new(20.0, 20.0)), Some(0));
         assert_eq!(viewport.pick(Pos2::new(95.0, 95.0)), None);
         assert_eq!(viewport.pick(Pos2::new(101.0, 20.0)), None);
+    }
+
+    #[test]
+    fn pick_memo_is_discarded_with_the_projection() {
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let at = Pos2::new(50.0, 50.0);
+        let mut viewport = Viewport::default();
+        viewport.scene.points.push(WorldPoint {
+            p: [0.0; 3],
+            node_id: 11,
+            selected: false,
+        });
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 1));
+        assert_eq!(viewport.pick(at), Some(11));
+        assert_eq!(viewport.pick(at), Some(11));
+        assert_eq!(
+            viewport.projected.as_ref().unwrap().last_pick.get(),
+            Some((at, Some((11, ElementKind::Point))))
+        );
+        viewport.scene.points[0].node_id = 22;
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 2));
+        assert_eq!(viewport.projected.as_ref().unwrap().last_pick.get(), None);
+        assert_eq!(viewport.pick(at), Some(22));
+        viewport.scene.points.clear();
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 3));
+        assert_eq!(viewport.pick(at), None);
+        assert_eq!(
+            viewport.projected.as_ref().unwrap().last_pick.get(),
+            Some((at, None))
+        );
     }
 
     #[test]

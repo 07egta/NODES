@@ -37,7 +37,7 @@ pub fn is_kind(kind: NodeKind) -> bool {
             | ProjectPlane
             | ProjectAlongPlane
             | BoxMapAxisAligned
-    )
+    ) || crate::gh_affine::is_kind(kind)
 }
 
 macro_rules! node_spec {
@@ -319,7 +319,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
                 g("to_max", "先の最大点", DataType::Point)
             ]
         ),
-        _ => None,
+        _ => crate::gh_affine::spec(kind),
     }
 }
 
@@ -744,7 +744,7 @@ pub fn run_item(
             };
             Ok(vec![map_affine_shape(shape(a)?, transform, stop)?])
         }
-        _ => Err("このノードは未対応です。".into()),
+        _ => crate::gh_affine::run_item(kind, a, stop),
     }
 }
 

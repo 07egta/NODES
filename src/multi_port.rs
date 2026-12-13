@@ -363,8 +363,22 @@ impl PortProject {
             (None, None) => unreachable!("an absent route to itself was handled above"),
         }
         candidate.validate()?;
+        self.reject_new_node_cycle(&candidate)?;
         *self = candidate;
         Ok(true)
+    }
+
+    /// The lowered evaluation graph tracks Dispatch A/B separately from the
+    /// primary output, so it accepts e.g. `Dispatch.A -> ... -> side` of the
+    /// same Dispatch. The native port graph (#1042) and NativePortEvaluator
+    /// order work per node and reject such a document as a cycle. Refuse an
+    /// edit that closes a node-level loop; a document that already holds one
+    /// (saved before this check) still opens, evaluates and accepts edits.
+    fn reject_new_node_cycle(&self, candidate: &PortProject) -> Result<(), String> {
+        if graph::has_node_cycle(candidate) && !graph::has_node_cycle(self) {
+            return Err("wire would create a node-level dependency cycle".into());
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -928,7 +942,9 @@ mod tests {
             .insert("b".into(), 100.);
         graph.node_mut(box_id).unwrap().baked = Some(crate::model::Baked {
             inputs: Default::default(),
-            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":step}]}]}),
+            data:
+                serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":step}]}]})
+                    .into(),
         });
         let z = PortRef { node: p, port: 3 };
         let mut doc = PortProject::from_legacy(Project::new("preview stop", graph)).unwrap();
@@ -1019,7 +1035,7 @@ mod tests {
         assert_eq!(number(&run, z), 19.);
         p.project.graph.node_mut(point).unwrap().baked = Some(crate::model::Baked {
             inputs: Default::default(),
-            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":"invalid"}]}]}),
+            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":"invalid"}]}]}).into(),
         });
         for trusted in [true, false] {
             let calls = std::sync::atomic::AtomicUsize::new(0);

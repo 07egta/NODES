@@ -618,10 +618,15 @@ pub(crate) fn split_edges_at(body: &Body, points: &[Vec3]) -> Result<Body> {
     guard("split edges", || {
         let mut cuts: Vec<(mt::Edge, (mt::Edge, mt::Edge))> = Vec::new();
         let mut rec = Rebuild::default();
-        // Each current piece and the body edge it is a piece of.
+        // Each current piece and the body edge it is a piece of. `edge_iter`
+        // yields a shared edge once per face using it; keep one entry per edge,
+        // or a stale copy of an already cut edge is cut a second time and its
+        // two cut records collide on one `EdgeID` in `recut`, losing pieces.
+        let mut seen = std::collections::HashSet::new();
         let mut current: Vec<(mt::Edge, mt::Edge)> = body
             .solid
             .edge_iter()
+            .filter(|e| seen.insert(e.id()))
             .map(|e| {
                 let abs = if e.orientation() { e.clone() } else { e.inverse() };
                 (abs.clone(), abs)

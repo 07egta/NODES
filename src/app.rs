@@ -36,8 +36,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod about;
 mod cad_command_ui;
 mod cold_open;
+
+mod gui_ipc;
 mod keyboard_bindings;
 mod node_name_edit;
 
@@ -402,6 +405,8 @@ pub struct NodesApp {
     preview_mode: u8,
     /// Completed evaluation represented by the viewport, including an empty scene.
     preview_revision: Option<u64>,
+    /// Explicit, document-bound external AI connection; disabled by default.
+    gui_ipc: Option<gui_ipc::Session>,
     edits: EditTracker,
     last_autosave: Instant,
     recovery: Vec<PathBuf>,
@@ -417,6 +422,7 @@ pub struct NodesApp {
     part_target: Option<u64>,
     /// Offline node dictionary (F1 / ?).
     help_window: HelpWindow,
+    about_open: bool,
     /// 値を見る window for the selected node.
     values_open: bool,
     /// File import node waiting for the picker.
@@ -451,6 +457,17 @@ impl NodesApp {
         cc: &eframe::CreationContext<'_>,
         open_file: Option<PathBuf>,
         screenshot: Option<PathBuf>,
+    ) -> Self {
+        Self::new_with_recovery_path(cc, open_file, screenshot, recovery_path())
+    }
+
+    /// `recovery_legacy` is injectable so tests can enumerate a temporary
+    /// recovery directory instead of the user's application-data folder.
+    fn new_with_recovery_path(
+        cc: &eframe::CreationContext<'_>,
+        open_file: Option<PathBuf>,
+        screenshot: Option<PathBuf>,
+        recovery_legacy: Option<PathBuf>,
     ) -> Self {
         // One read of the settings file for everything the constructor needs.
         let settings = ui_polish::SettingsSnapshot::load();
@@ -491,8 +508,12 @@ impl NodesApp {
         {
             canvas.select_only(n.id);
         }
-        let recovery = if file_path.is_none() && screenshot.is_none() {
-            match recovery_path()
+        // Offer recovery after every interactive launch, including one that
+        // opened a project file. The dialog is explicit: the opened document
+        // stays in place until the user chooses a snapshot, and the original
+        // file is never modified by recovery.
+        let recovery = if screenshot.is_none() {
+            match recovery_legacy
                 .map(|path| persistence::list_recovery_paths(&path))
                 .transpose()
             {
@@ -597,6 +618,7 @@ impl NodesApp {
             allow_close: false,
             preview_mode: 0,
             preview_revision: None,
+            gui_ipc: None,
             last_autosave: Instant::now() - Duration::from_secs(20),
             recovery,
             recovery_slot: None,
@@ -609,6 +631,7 @@ impl NodesApp {
             replaced_document_this_frame: false,
             part_target: None,
             help_window: HelpWindow::default(),
+            about_open: false,
             values_open: false,
             import_target: None,
             wire_source: None,
@@ -1178,6 +1201,8 @@ impl NodesApp {
                     FileTask::ExportStl
                     | FileTask::ExportObj
                     | FileTask::ExportPly
+                    | FileTask::ExportGltf
+                    | FileTask::ExportGlb
                     | FileTask::ExportThreeMf => {
                         let sources = self.stl_sources();
                         self.stl_export.finish_picker(&sources, &path);
@@ -2455,6 +2480,10 @@ impl NodesApp {
                                 ui.close();
                             }
                             ui.separator();
+                            if ui.button("NODES について").clicked() {
+                                self.about_open = true;
+                                ui.close();
+                            }
                             release_info::show(ui);
                         });
                         ui.separator();
@@ -2510,12 +2539,29 @@ impl NodesApp {
                             - 150.)
                             .clamp(0., 170.);
                         if name_width >= 80. {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.project.name)
-                                    .desired_width(name_width)
-                                    .frame(false),
-                            )
-                            .on_hover_text("作品名を編集");
+                            // Edit a draft and accept it only when the exact
+                            // byte limit enforced by Project::validate holds.
+                            // The sentinel character lets an oversized paste be
+                            // rejected instead of silently truncated.
+                            let mut draft = self.project.name.clone();
+                            let edit = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut draft)
+                                        .desired_width(name_width)
+                                        .frame(false)
+                                        .char_limit(persistence::MAX_PROJECT_NAME_BYTES + 1),
+                                )
+                                .on_hover_text("作品名を編集（1024バイトまで）");
+                            if edit.changed() {
+                                if persistence::valid_project_name(&draft) {
+                                    self.project.name = draft;
+                                } else {
+                                    self.notify(
+                                        "作品名は1024バイトまでです。変更前の名前を保持しました。",
+                                        true,
+                                    );
+                                }
+                            }
                             if self.dirty {
                                 ui.label(theme::small("未保存"));
                             }
@@ -2680,7 +2726,7 @@ impl NodesApp {
                         }
                     }
                 });
-                let mut base = ordered_kinds();
+                let mut base = ordered_kinds().to_vec();
                 if self.library_filter == 1 {
                     base.retain(|k| self.favorites.contains(k));
                 }
@@ -2869,6 +2915,30 @@ impl NodesApp {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ctrl = ui.input(|i| i.modifiers.ctrl && i.pointer.primary_down());
+                        let snap_status = self.canvas.snap_status(ctrl);
+                        ui.menu_button(snap_status, |ui| {
+                            let toggle = if self.canvas.snap {
+                                "吸着をOFF"
+                            } else {
+                                "吸着をON"
+                            };
+                            if ui.button(toggle).clicked() {
+                                self.toggle_snap();
+                            }
+                            ui.label("キャンバス格子間隔（ノード座標）");
+                            let mut step = self.canvas.grid_step();
+                            if ui
+                                .add(egui::DragValue::new(&mut step).range(1..=1024))
+                                .changed()
+                            {
+                                self.canvas.set_grid_step(step);
+                            }
+                            if ui.small_button("既定の24に戻す").clicked() {
+                                self.canvas.set_grid_step(24);
+                            }
+                            ui.label(theme::small("Ctrlを押して離すと一時的に吸着しません"));
+                        });
                         if ui
                             .small_button(if self.timeline.playing() {
                                 "時間 ▶"
@@ -2887,6 +2957,7 @@ impl NodesApp {
                         {
                             self.diagnostics_window.open = true;
                         }
+                        self.gui_ipc_menu(ui, ctx);
                         if !self.partial_3dm_notices.is_empty()
                             && ui
                                 .small_button("3DM 一部省略")
@@ -2916,6 +2987,96 @@ impl NodesApp {
                 });
             });
     }
+    fn gui_ipc_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.screenshot.is_some() {
+            return;
+        }
+        let label = if self.gui_ipc.is_some() {
+            "AI接続 ON"
+        } else {
+            "AI接続"
+        };
+        ui.menu_button(label, |ui| {
+            ui.label(format!("対象作品: {}", self.project.name));
+            ui.label("このウィンドウのグラフを外部AIが参照・編集できます。");
+            if let Some(session) = &self.gui_ipc {
+                if let Some(connection) = session.connection_json() {
+                    ui.label(
+                        "接続情報は秘密です。信頼するローカルクライアントだけに渡してください。",
+                    );
+                    if ui.button("接続情報をコピー（秘密）").clicked() {
+                        ctx.copy_text(connection);
+                        ui.close();
+                    }
+                } else {
+                    ui.label("接続準備中…");
+                }
+                if ui.button("切断・トークン失効").clicked() {
+                    self.gui_ipc = None;
+                    ui.close();
+                }
+            } else if ui.button("この作品へのローカル接続を許可").clicked() {
+                match gui_ipc::Session::start(ctx.clone()) {
+                    Ok(session) => self.gui_ipc = Some(session),
+                    Err(error) => self.notify(format!("IPC 開始失敗: {error}"), true),
+                }
+            }
+        });
+    }
+
+    fn gui_ipc_tick(&mut self, ctx: &egui::Context, changed: bool, saving: bool) {
+        // A connection never follows a newly opened or recovered document.
+        if self.replaced_document_this_frame
+            || self.allow_close
+            || ctx.input(|i| i.viewport().close_requested())
+        {
+            self.gui_ipc = None;
+            return;
+        }
+        let busy = saving
+            || self.suppress_history
+            || self.edits.gesture.is_some()
+            || self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || self.palette_open
+            || self.command_palette.open
+            || self.template_open
+            || self.help_open
+            || self.gcode.is_open()
+            || self.wire_source.is_some()
+            || ctx.wants_keyboard_input()
+            || ctx.input(|i| i.pointer.any_down() || i.pointer.any_pressed());
+        let pending = self.stale();
+        let Some(session) = &mut self.gui_ipc else {
+            return;
+        };
+        match session.tick(&mut self.project.graph, changed, busy, pending) {
+            Ok(true) => {
+                // Use exactly the existing human edit checkpoint and evaluator.
+                // No second history implementation or special AI persistence.
+                self.canvas.restore_graph(&self.project.graph);
+                self.wire_source = None;
+                self.cage_edit = Default::default();
+                let (edited, recalculate) =
+                    self.edits
+                        .finish(&self.project, false, false, &mut self.history);
+                self.dirty |= edited;
+                if recalculate {
+                    self.queue_compute();
+                }
+                self.notify("外部AIの変更を適用しました。", false);
+                ctx.request_repaint();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.gui_ipc = None;
+                self.notify(error, true);
+            }
+        }
+    }
+
     fn timeline_window(&mut self, ctx: &egui::Context) {
         if !self.timeline_open {
             return;
@@ -3037,7 +3198,7 @@ impl NodesApp {
             ),
             _ => (
                 FileTask::ImportMesh,
-                "STL・OBJ・3MF（単純なメッシュのみ）・3DM のメッシュを選びます。ウィンドウへのドラッグでも読み込めます",
+                "STL・OBJ・3MF・3DM・glTF・GLB のメッシュを選びます。glTF は埋込バッファのみ、形状のみ読み込みます。",
             ),
         };
         let file = node.script.as_str();
@@ -3344,7 +3505,9 @@ impl NodesApp {
                         } else if let (Some(default), false) = (input.default, needs_link) {
                             let control = inspector_numeric_spec(&self.project.graph, &node, input);
                             let edit_spec = control.as_ref().unwrap_or(input);
-                            if let Some(n) = self.project.graph.node_mut(id) {
+                            if let Some(n) = self.project.graph.node_mut(id)
+                                && !display_color_parameter(ui, n, edit_spec, default)
+                            {
                                 inspector_numeric_parameter(ui, n, edit_spec, default);
                             }
                         } else if optional {
@@ -3632,6 +3795,9 @@ impl NodesApp {
                 match evaluation.and_then(|e| e.outputs.get(&id)) {
                     Some(Ok(tree)) => {
                         inspector_output_overview(ui, tree);
+                        if nodes::gh_display::is_color_output(node.kind) {
+                            show_display_colors(ui, tree);
+                        }
                         data_view::show_tree(ui, tree, "inspector", 240.);
                     }
                     Some(Err(e)) => {
@@ -3704,6 +3870,7 @@ impl NodesApp {
                             ui.selectable_value(&mut self.preview_mode, 0, "完成形");
                             ui.selectable_value(&mut self.preview_mode, 1, "選択ノード");
                             ui.selectable_value(&mut self.preview_mode, 2, "表示中");
+                            self.viewport.gumball.toggle(ui);
                             if ui
                                 .small_button("全体")
                                 .on_hover_text("形を画面に収める · F")
@@ -3745,17 +3912,47 @@ impl NodesApp {
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
+                self.viewport.cage_overlay = if current {
+                    self.cage_edit
+                        .overlay(&self.project.graph, self.evaluation.as_ref())
+                } else {
+                    None
+                };
+                let gumball_current = current
+                    && self.viewport.gumball.enabled()
+                    && self.viewport.cage_overlay.is_none()
+                    && !self.suppress_history
+                    && !self.replaced_document_this_frame
+                    && self.coordinate_popup_allowed()
+                    && !self.command_palette.open
+                    && same_calculation(&self.edits.previous.graph, &self.project.graph);
+                let candidate = if gumball_current && self.canvas.selected.len() == 1 {
+                    self.canvas.selected.iter().next().and_then(|&id| {
+                        items
+                            .as_ref()?
+                            .iter()
+                            .find(|item| item.node_id == id)
+                            .map(|item| {
+                                (
+                                    crate::viewport::gumball::Key {
+                                        id,
+                                        revision: self.revision,
+                                    },
+                                    &self.project.graph,
+                                    &item.tree,
+                                )
+                            })
+                    })
+                } else {
+                    None
+                };
+                self.viewport.gumball.sync(candidate);
+                self.viewport.gumball.controls(ui);
                 let fraction = if self.show_inspector { 0.48 } else { 0.90 };
                 let h = (ui.available_height() * fraction).max(48.);
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    self.viewport.cage_overlay = if current {
-                        self.cage_edit
-                            .overlay(&self.project.graph, self.evaluation.as_ref())
-                    } else {
-                        None
-                    };
                     self.viewport.box_select_enabled = current;
                     self.viewport.keyboard_orbit_enabled = self.coordinate_popup_allowed()
                         && !self.command_palette.open
@@ -3788,6 +3985,26 @@ impl NodesApp {
                         })
                     {
                         self.canvas.select_only(id);
+                    }
+                    if let Some(commit) = self.viewport.gumball.take_commit()
+                        && gumball_current
+                        && commit.key.revision == self.revision
+                        && self.canvas.selected.len() == 1
+                        && self.canvas.selected.contains(&commit.key.id)
+                        && same_calculation(&self.edits.previous.graph, &self.project.graph)
+                    {
+                        let id = commit.key.id;
+                        match commit.apply(&mut self.project.graph) {
+                            Ok(Some(new_id)) => {
+                                self.canvas.select_only(new_id);
+                                if new_id != id {
+                                    self.preview_mode = 1;
+                                }
+                                self.notify("変換をグラフに追加しました。", false);
+                            }
+                            Ok(None) => {}
+                            Err(error) => self.notify(error, true),
+                        }
                     }
                     if items.is_none() {
                         ui.painter().text(
@@ -3994,7 +4211,6 @@ impl NodesApp {
                                 {
                                     self.canvas.hide_minimap = !minimap;
                                 }
-                                ui.checkbox(&mut self.canvas.snap, "格子に吸着");
                                 if ui.button("メモを追加").clicked() {
                                     let at = self.canvas.center_for_add(&self.project);
                                     self.add_note(at);
@@ -4279,7 +4495,7 @@ impl NodesApp {
                 if wire_type.is_none() {
                     ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
                 }
-                let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
+                let matches = ui_polish::rank(ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
                 if down && !r.changed() {
                     self.palette_cursor = (self.palette_cursor + 1).min(last);
@@ -4809,32 +5025,7 @@ impl NodesApp {
         if self.recovery.is_empty() {
             return;
         }
-        let mut selected = None;
-        let mut skip = false;
-        egui::Modal::new(egui::Id::new("recovery")).show(ctx, |ui| {
-            ui.set_width(480.);
-            ui.heading("前回の作業が残っています");
-            ui.label("復旧ファイルを選んでください（新しい順）。");
-            ui.label("元のファイルは変更せず、別の作品として開きます。");
-            ui.add_space(12.);
-            egui::ScrollArea::vertical()
-                .max_height(260.)
-                .show(ui, |ui| {
-                    for (index, path) in self.recovery.iter().enumerate() {
-                        if ui
-                            .button(format!("復旧ファイル {} を開く", index + 1))
-                            .on_hover_text(path.display().to_string())
-                            .clicked()
-                        {
-                            selected = Some(path.clone());
-                        }
-                        ui.label(theme::small(path.display().to_string()));
-                    }
-                });
-            if ui.button("今回は開かない（復旧ファイルを保持）").clicked() {
-                skip = true;
-            }
-        });
+        let (selected, skip) = recovery_modal_choice(ctx, &self.recovery);
         if skip {
             self.recovery.clear();
         } else if let Some(path) = selected {
@@ -4950,7 +5141,18 @@ impl NodesApp {
         if !self.dirty || self.last_autosave.elapsed() < RECOVERY_INTERVAL {
             return;
         }
-        if let Err(error) = self.write_recovery_snapshot() {
+        let result = (|| {
+            if self.recovery_slot.is_none() {
+                let legacy_path =
+                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+                self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
+            }
+            self.recovery_slot
+                .as_mut()
+                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
+                .save_rotating(&self.project)
+        })();
+        if let Err(error) = result {
             self.notify(
                 format!("自動保存に失敗しました。手動で保存してください: {error}"),
                 true,
@@ -5167,6 +5369,9 @@ impl eframe::App for NodesApp {
             self.right_panel(ctx);
         } else {
             self.sidebar_widths.hidden("workspace");
+            if self.viewport.gumball.enabled() {
+                self.viewport.gumball.suspend();
+            }
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
@@ -5217,6 +5422,12 @@ impl eframe::App for NodesApp {
         }
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
+        match about::show(ctx, &mut self.about_open) {
+            Some(about::Action::Examples) => self.template_open = true,
+            Some(about::Action::Dictionary) => self.help_window.open_index(),
+            Some(about::Action::GettingStarted) => self.help_open = true,
+            None => {}
+        }
         self.help_dialog(ctx);
         crate::operation_manual::show(ctx, &mut self.manual_open);
         if let Some(kind) = self.help_window.show(ctx) {
@@ -5371,6 +5582,11 @@ impl eframe::App for NodesApp {
         if recalculate {
             self.queue_compute();
         }
+        self.gui_ipc_tick(
+            ctx,
+            edited || self.suppress_history,
+            save_shortcut.is_some(),
+        );
         // Text widgets receive this frame's remaining input after keyboard().
         // Save their edits, not the previous frame. If another action opened
         // a modal or replaced the document, leave that action in control.
@@ -5559,6 +5775,82 @@ fn collect_export_trees(
             None => Err(format!("「{}」の計算結果がまだありません。", node.name)),
         })
         .collect()
+}
+
+/// Keep color-picker editing scoped to the explicit ARGB inputs. Separate RGB
+/// and alpha controls preserve hidden RGB even when alpha is zero.
+fn display_color_parameter(
+    ui: &mut egui::Ui,
+    node: &mut Node,
+    input: &InputSpec,
+    default: f64,
+) -> bool {
+    if !nodes::gh_display::is_argb_input(node.kind, input.key) {
+        return false;
+    }
+    let before = node.params.get(input.key).copied().unwrap_or(default);
+    let Ok([mut a, r, g, b]) = nodes::gh_display::decode_argb(before) else {
+        // Retain the normal numeric editor for an invalid legacy/draft value.
+        return false;
+    };
+    let mut rgb = [r, g, b];
+    let color = ui
+        .color_edit_button_srgb(&mut rgb)
+        .on_hover_text("RGB 色を選択");
+    let alpha = ui.add(egui::DragValue::new(&mut a).range(0..=255).prefix("A "));
+    if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
+        node.params.remove(input.key);
+    } else if color.changed() || alpha.changed() {
+        let [r, g, b] = rgb;
+        node.params.insert(
+            input.key.into(),
+            nodes::gh_display::encode_argb([a, r, g, b]),
+        );
+    }
+    true
+}
+
+/// Display a bounded sample of explicit ARGB node output. Ordinary numbers are
+/// never interpreted as colors. A neutral checkerboard reveals transparency.
+fn show_display_colors(ui: &mut egui::Ui, tree: &Tree) {
+    const LIMIT: usize = 16;
+    ui.label(theme::small("色見本（ARGB・形状には未適用）"));
+    ui.horizontal_wrapped(|ui| {
+        for value in tree.branches.values().flatten().take(LIMIT) {
+            let Ok([a, r, g, b]) = value.number().and_then(nodes::gh_display::decode_argb) else {
+                continue;
+            };
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(26., 20.), egui::Sense::hover());
+            let mid = rect.center();
+            for (min, max, gray) in [
+                (rect.min, mid, 220),
+                (
+                    egui::pos2(mid.x, rect.min.y),
+                    egui::pos2(rect.max.x, mid.y),
+                    140,
+                ),
+                (
+                    egui::pos2(rect.min.x, mid.y),
+                    egui::pos2(mid.x, rect.max.y),
+                    140,
+                ),
+                (mid, rect.max, 220),
+            ] {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(min, max),
+                    0.,
+                    egui::Color32::from_gray(gray),
+                );
+            }
+            ui.painter()
+                .rect_filled(rect, 0., egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+            let _ = response.on_hover_text(format!("#{a:02X}{r:02X}{g:02X}{b:02X}  A={a}"));
+        }
+    });
+    if tree.item_count() > LIMIT {
+        ui.label(theme::small("先頭16色のみ表示"));
+    }
 }
 
 fn show_values_window_result(
@@ -5913,21 +6205,10 @@ mod import_path_ui_tests {
             answer
         };
         let _ = frame(vec![], &mut picker);
-        let _ = frame(vec![], &mut picker);
-        let _ = frame(
-            vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: Some(egui::Key::Escape),
-                pressed: false,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            &mut picker,
-        );
         let result = frame(
             vec![egui::Event::Key {
                 key: egui::Key::Escape,
-                physical_key: Some(egui::Key::Escape),
+                physical_key: None,
                 pressed: true,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
@@ -5937,6 +6218,45 @@ mod import_path_ui_tests {
         assert!(matches!(result, Some(PickerEvent::Cancelled)));
         assert_eq!(graph, before);
         assert_eq!(graph.node(id).unwrap().script, old.to_str().unwrap());
+    }
+}
+
+fn recovery_modal_choice(ctx: &egui::Context, recovery: &[PathBuf]) -> (Option<PathBuf>, bool) {
+    let mut selected = None;
+    let mut skip = false;
+    let modal = egui::Modal::new(egui::Id::new("recovery")).show(ctx, |ui| {
+        ui.set_width(480.);
+        ui.heading("前回の作業が残っています");
+        ui.label("復旧ファイルを選んでください（新しい順）。");
+        ui.label("選ぶまで、いま開いている作品はそのまま表示します。");
+        ui.label("元のファイルは変更せず、別の作品として開きます。");
+        ui.add_space(12.);
+        egui::ScrollArea::vertical()
+            .max_height(260.)
+            .show(ui, |ui| {
+                for (index, path) in recovery.iter().enumerate() {
+                    if ui
+                        .button(format!("復旧ファイル {} を開く", index + 1))
+                        .on_hover_text(path.display().to_string())
+                        .clicked()
+                    {
+                        selected = Some(path.clone());
+                    }
+                    ui.label(theme::small(path.display().to_string()));
+                }
+            });
+        if ui.button("今回は開かない（復旧ファイルを保持）").clicked() {
+            skip = true;
+        }
+    });
+    let escape = modal.is_top_modal
+        && !modal.any_popup_open
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if escape {
+        // Match the explicit Skip action, without opening a queued row.
+        (None, true)
+    } else {
+        (selected, skip)
     }
 }
 
@@ -6007,10 +6327,29 @@ fn matches_search(kind: NodeKind, query: &str) -> bool {
     ui_polish::query_score(kind, query).is_some()
 }
 /// Node kinds in library order: by category, then by the order in `NodeKind::all`.
-fn ordered_kinds() -> Vec<NodeKind> {
-    let mut ordered: Vec<_> = NodeKind::library();
-    ordered.sort_by_key(|kind| category_rank(kind.spec().category));
-    ordered
+/// The built-in catalog never changes while the app runs, so it is sorted once
+/// on first use instead of on every frame the palette or library is open.
+fn ordered_kinds() -> &'static [NodeKind] {
+    static ORDERED: std::sync::OnceLock<Vec<NodeKind>> = std::sync::OnceLock::new();
+    ORDERED.get_or_init(|| {
+        let mut ordered: Vec<_> = NodeKind::library();
+        ordered.sort_by_key(|kind| category_rank(kind.spec().category));
+        ordered
+    })
+}
+#[cfg(test)]
+mod ordered_kinds_tests {
+    use super::*;
+
+    #[test]
+    fn library_order_is_sorted_once_and_unchanged() {
+        let mut expected = NodeKind::library();
+        expected.sort_by_key(|kind| category_rank(kind.spec().category));
+        let first = ordered_kinds();
+        assert_eq!(first, expected.as_slice());
+        // Later frames reuse the same sorted list instead of sorting again.
+        assert!(std::ptr::eq(first, ordered_kinds()));
+    }
 }
 /// Explicitly connecting a new node must never pick an arbitrary member of a selection.
 fn single_connection_source<'a>(graph: &'a Graph, selected: &BTreeSet<NodeId>) -> Option<&'a Node> {
@@ -7330,6 +7669,193 @@ mod save_shortcut_ui_tests {
     }
 }
 
+#[cfg(test)]
+mod startup_recovery_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(label: &str) -> Scratch {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        root
+    }
+
+    #[test]
+    fn opening_a_project_file_still_offers_recovery_without_replacing_it() {
+        let root = scratch("startup-recovery");
+        let project_path = root.0.join("開いた作品.morph");
+        let opened = Project::new("開いた作品", Graph::default());
+        persistence::save(&project_path, &opened).unwrap();
+        let original = std::fs::read(&project_path).unwrap();
+
+        let legacy = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let unsaved = Project::new("未保存の作業", Graph::default());
+        slot.save(&unsaved).unwrap();
+        let snapshot = slot.path().to_path_buf();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let app =
+            NodesApp::new_with_recovery_path(&cc, Some(project_path.clone()), None, Some(legacy));
+
+        // The requested file is the open document; recovery is only offered.
+        assert_eq!(app.file_path.as_ref(), Some(&project_path));
+        assert_eq!(app.project, opened);
+        assert_eq!(app.recovery, vec![snapshot.clone()]);
+        assert_eq!(std::fs::read(&project_path).unwrap(), original);
+        assert_eq!(persistence::load(&snapshot).unwrap(), unsaved);
+    }
+
+    #[test]
+    fn screenshot_launch_keeps_recovery_out_of_the_way() {
+        let root = scratch("screenshot-recovery");
+        let project_path = root.0.join("撮影.morph");
+        persistence::save(&project_path, &Project::new("撮影", Graph::default())).unwrap();
+        let legacy = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        slot.save(&Project::new("未保存", Graph::default()))
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let app = NodesApp::new_with_recovery_path(
+            &cc,
+            Some(project_path),
+            Some(root.0.join("unused.png")),
+            Some(legacy),
+        );
+        assert!(app.recovery.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod project_name_limit_ui_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn overlong_japanese_name_is_rejected_and_the_previous_name_can_still_save() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-project-name-{}-{nonce}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("name.morph");
+        const ORIGINAL: &str = "保存できる名前";
+        persistence::save(&path, &Project::new(ORIGINAL, Graph::default())).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        app.last_autosave = std::time::Instant::now();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 850.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut frame),
+            )
+        };
+        fn find_title(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(label) if label.galley.text() == text => {
+                    Some(label.pos + label.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_title(s, text)),
+                _ => None,
+            }
+        }
+        let title = run(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| find_title(&shape.shape, ORIGINAL))
+            .expect("the workspace title TextEdit must be visible");
+        run(&mut app, vec![egui::Event::PointerMoved(title)]);
+        for pressed in [true, false] {
+            run(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: title,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                    pressed,
+                }],
+            );
+        }
+        assert!(ctx.wants_keyboard_input());
+        let select_all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: Some(egui::Key::A),
+            modifiers: egui::Modifiers::COMMAND,
+            pressed: true,
+            repeat: false,
+        };
+
+        let overlong = "あ".repeat(400);
+        assert!(overlong.len() > persistence::MAX_PROJECT_NAME_BYTES);
+        run(
+            &mut app,
+            vec![select_all.clone(), egui::Event::Paste(overlong)],
+        );
+        assert_eq!(app.project.name, ORIGINAL);
+        assert!(!app.dirty);
+        let (message, error, _) = app.toast.as_ref().expect("name rejection notification");
+        assert!(*error);
+        assert!(message.contains("1024"), "{message}");
+
+        // 341 Japanese characters are 1023 bytes and must be accepted.
+        let valid = "あ".repeat(persistence::MAX_PROJECT_NAME_BYTES / 3);
+        run(
+            &mut app,
+            vec![select_all, egui::Event::Paste(valid.clone())],
+        );
+        assert_eq!(app.project.name, valid);
+        assert!(app.dirty);
+
+        run(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::S,
+                physical_key: Some(egui::Key::S),
+                modifiers: egui::Modifiers::COMMAND,
+                pressed: true,
+                repeat: false,
+            }],
+        );
+        assert!(!app.dirty);
+        assert_eq!(persistence::load(&path).unwrap().name, valid);
+    }
+}
+
 fn recovery_path() -> Option<PathBuf> {
     // Use exactly the same profile resolution as preferences and startup logs.
     ui_polish::settings_path().map(|path| path.with_file_name("recovery.morph"))
@@ -8199,6 +8725,88 @@ mod tests {
     }
 
     #[test]
+    fn viewport_display_controls_preserve_canvas_snap_and_project() {
+        fn find_label(shape: &egui::Shape, caption: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == caption => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_label(s, caption)),
+                _ => None,
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-grid-fixture.png")));
+        let project = serde_json::to_vec(&app.project).unwrap();
+        let selection = app.canvas.selected.clone();
+        let revision = app.revision;
+        let dirty = app.dirty;
+        let undo = app.history.can_undo();
+        let frame = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.viewport.controls(ui));
+                },
+            )
+        };
+        let click = |app: &mut NodesApp, caption| {
+            let _ = frame(app, vec![]);
+            let output = frame(app, vec![]);
+            let point = output
+                .shapes
+                .iter()
+                .find_map(|s| find_label(&s.shape, caption))
+                .expect("viewport control must be visible");
+            let _ = frame(app, vec![egui::Event::PointerMoved(point)]);
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        for snap in [false, true] {
+            app.canvas.snap = snap;
+            app.canvas.hide_grid = !snap;
+            assert!(app.viewport.show_grid);
+            app.execute_command(CommandAction::ToggleViewportGrid, &ctx);
+            assert!(!app.viewport.show_grid);
+            assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "グリッド");
+            assert!(app.viewport.show_grid);
+            assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "床XY軸");
+            assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "床XY軸");
+            click(&mut app, "XYZ方向軸");
+            click(&mut app, "XYZ方向軸");
+            assert_eq!(app.canvas.snap, snap);
+            assert_eq!(app.canvas.hide_grid, !snap);
+            assert_eq!(app.canvas.selected, selection);
+            assert_eq!(app.revision, revision);
+            assert_eq!(app.dirty, dirty);
+            assert_eq!(app.history.can_undo(), undo);
+            assert_eq!(serde_json::to_vec(&app.project).unwrap(), project);
+        }
+    }
+
+    #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
         let saved = (true, true);
         assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
@@ -8773,6 +9381,113 @@ mod tests {
     }
 
     #[test]
+    fn group_membership_edits_undo_redo_without_recalculating() {
+        use annotations::MembershipEdit::{Add, Remove};
+
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Add, [240., 0.]).unwrap();
+        let c = graph.add(NodeKind::Number, [0., 200.]).unwrap();
+        graph.connect(a, b, "a").unwrap();
+        annotations::add_group(&mut graph, &[a], "同名").unwrap();
+        annotations::add_group(&mut graph, &[a, b], "同名").unwrap();
+        graph.groups.push(annotations::Group {
+            name: "旧空グループ".into(),
+            color: annotations::GROUP_COLORS[5],
+            nodes: vec![],
+        });
+        let mut project = Project::new("group edit fixture", graph);
+        let mut states = vec![project.clone()];
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+
+        tracker.begin(&project, false);
+        project.graph.groups[0].name = "別の名前".into();
+        project.graph.groups[0].color = annotations::GROUP_COLORS[3];
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        states.push(project.clone());
+
+        tracker.begin(&project, false);
+        assert!(annotations::edit_group_members(
+            &mut project.graph,
+            0,
+            &BTreeSet::from([b]),
+            Add,
+        ));
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        states.push(project.clone());
+
+        tracker.begin(&project, false);
+        assert!(!annotations::edit_group_members(
+            &mut project.graph,
+            0,
+            &BTreeSet::from([b]),
+            Add,
+        ));
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (false, false)
+        );
+
+        tracker.begin(&project, false);
+        assert!(annotations::edit_group_members(
+            &mut project.graph,
+            0,
+            &BTreeSet::from([a, b]),
+            Remove,
+        ));
+        assert_eq!(project.graph.groups, states[0].graph.groups[1..]);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        states.push(project.clone());
+
+        tracker.begin(&project, false);
+        assert!(annotations::edit_group_members(
+            &mut project.graph,
+            1,
+            &BTreeSet::from([c]),
+            Add,
+        ));
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        states.push(project.clone());
+
+        for state in &states {
+            assert_eq!(state.graph.nodes, states[0].graph.nodes);
+            assert_eq!(state.graph.next_id, states[0].graph.next_id);
+            state.validate().unwrap();
+        }
+        for expected in states[..states.len() - 1].iter().rev() {
+            assert!(history.undo(&mut project));
+            assert_eq!(&project, expected);
+            assert_eq!(
+                tracker.finish(&project, false, true, &mut history),
+                (false, false)
+            );
+        }
+        assert!(!history.can_undo(), "no-op must not create a checkpoint");
+        for expected in &states[1..] {
+            assert!(history.redo(&mut project));
+            assert_eq!(&project, expected);
+            assert_eq!(
+                tracker.finish(&project, false, true, &mut history),
+                (false, false)
+            );
+        }
+        assert!(!history.redo(&mut project));
+    }
+
+    #[test]
     fn repaint_and_view_gestures_reuse_the_snapshot_and_drag_keeps_one_undo() {
         let mut project = Project::new("追跡", Graph::default());
         let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
@@ -9013,6 +9728,134 @@ mod tests {
 }
 
 #[cfg(test)]
+mod recovery_prompt_tests {
+    use super::*;
+    use egui::{Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+
+    const OPEN: &str = "復旧ファイル 1 を開く";
+    const SKIP: &str = "今回は開かない（復旧ファイルを保持）";
+
+    struct RecoveryFixture {
+        ctx: egui::Context,
+        paths: Vec<PathBuf>,
+    }
+
+    impl RecoveryFixture {
+        fn new() -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                paths: vec![PathBuf::from("synthetic-recovery.morph")],
+            }
+        }
+
+        fn frame(&self, events: Vec<Event>) -> (FullOutput, Option<PathBuf>, bool) {
+            let mut chosen = (None, false);
+            let output = self.ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 700.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| chosen = recovery_modal_choice(ctx, &self.paths),
+            );
+            (output, chosen.0, chosen.1)
+        }
+
+        fn button_pos(&self, label: &str) -> Pos2 {
+            fn find(s: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+                match s {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let p = text.visual_bounding_rect().center();
+                        clip.contains(p).then_some(p)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, label)),
+                    _ => None,
+                }
+            }
+            self.frame(vec![]);
+            let frame = self.frame(vec![]).0;
+            frame
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, s.clip_rect, label))
+                .expect("actual recovery prompt button")
+        }
+
+        fn press(&self, label: &str) -> Pos2 {
+            let pos = self.button_pos(label);
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![mouse(pos, true)]);
+            pos
+        }
+    }
+
+    fn mouse(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    fn escape() -> Event {
+        Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn recovery_escape_matches_skip_without_selecting_a_file() {
+        let fixture = RecoveryFixture::new();
+        fixture.frame(vec![]);
+        let (_, selected, skip) = fixture.frame(vec![escape()]);
+        assert_eq!(selected, None);
+        assert!(
+            skip,
+            "keyboard Escape should dismiss the prompt without deleting anything"
+        );
+        assert_eq!(fixture.paths, [PathBuf::from("synthetic-recovery.morph")]);
+    }
+
+    #[test]
+    fn escape_takes_precedence_over_a_batched_recovery_row_release() {
+        let fixture = RecoveryFixture::new();
+        let pos = fixture.press(OPEN);
+        let (_, selected, skip) = fixture.frame(vec![mouse(pos, false), escape()]);
+        assert!(skip, "Escape must win over the clicked row {selected:?}");
+        assert_eq!(selected, None, "safe cancel should not dispatch Open");
+    }
+
+    #[test]
+    fn recovery_mouse_actions_still_select_or_skip() {
+        let fixture = RecoveryFixture::new();
+        let pos = fixture.press(OPEN);
+        let (_, selected, skip) = fixture.frame(vec![mouse(pos, false)]);
+        assert_eq!(selected.as_deref(), Some(fixture.paths[0].as_path()));
+        assert!(!skip);
+        let fixture = RecoveryFixture::new();
+        let pos = fixture.press(SKIP);
+        let (_, selected, skip) = fixture.frame(vec![mouse(pos, false)]);
+        assert_eq!(selected, None);
+        assert!(skip);
+    }
+
+    #[test]
+    fn recovery_does_not_take_escape_from_an_open_popup() {
+        let fixture = RecoveryFixture::new();
+        fixture.frame(vec![]);
+        egui::Popup::open_id(&fixture.ctx, egui::Id::new("higher-popup"));
+        assert!(egui::Popup::is_any_open(&fixture.ctx));
+        let (_, selected, skip) = fixture.frame(vec![escape()]);
+        assert_eq!(selected, None);
+        assert!(!skip);
+    }
+}
+
+#[cfg(test)]
 mod checked_canvas_delete_tests {
     use super::*;
 
@@ -9057,6 +9900,9 @@ mod checked_canvas_delete_tests {
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
 
+#[cfg(test)]
+#[path = "evaluation_cancel_recovery_tests.rs"]
+mod evaluation_cancel_recovery_tests;
 #[cfg(test)]
 #[path = "undo_operation_boundary_tests.rs"]
 mod undo_operation_boundary_tests;
