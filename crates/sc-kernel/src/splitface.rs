@@ -720,12 +720,21 @@ fn loop_uv(s: &mt::Surface, w: &mt::Wire) -> Vec<(f64, f64)> {
     out
 }
 
+/// Twice the oriented area, evaluated about a loop vertex rather than the UV origin.
+fn signed_loop_area2(poly: &[(f64, f64)]) -> f64 {
+    let Some(&(u, v)) = poly.first() else { return 0.0 };
+    poly.iter()
+        .zip(poly.iter().cycle().skip(1))
+        .map(|(a, b)| (a.0 - u) * (b.1 - v) - (b.0 - u) * (a.1 - v))
+        .sum()
+}
+
 fn inside(poly: &[(f64, f64)], q: (f64, f64)) -> bool {
     let mut c = false;
     let n = poly.len();
     for i in 0..n {
         let (Some(a), Some(b)) = (poly.get(i), poly.get((i + 1) % n)) else { continue };
-        if (a.1 > q.1) != (b.1 > q.1) && q.0 < a.0 + (b.0 - a.0) * (q.1 - a.1) / (b.1 - a.1) {
+        if (a.1 > q.1) != (b.1 > q.1) && q.0 - a.0 < (b.0 - a.0) * (q.1 - a.1) / (b.1 - a.1) {
             c = !c;
         }
     }
@@ -773,14 +782,11 @@ fn split_one(faces: &mut Vec<mt::Face>, fi: usize, g: &Field, size: f64, new_edg
             let Some(&(p0, uv0)) = ch.pts.first() else { continue };
             let v = mt::Vertex::new(p0);
             let e = mt::Edge::new_unchecked(&v, &v, curve);
-            new_edges.push(e.clone());
             let uv: Vec<(f64, f64)> = ch.pts.iter().map(|x| x.1).collect();
-            let area: f64 = (0..uv.len())
-                .map(|i| {
-                    let (a, b) = (uv[i], uv[(i + 1) % uv.len()]);
-                    a.0 * b.1 - b.0 * a.1
-                })
-                .sum();
+            let area = signed_loop_area2(&uv);
+            if !area.is_finite() || area == 0.0 {
+                return Err(KernelError::Failed("a closed split line has unresolved orientation".into()));
+            }
             let s = face.surface();
             let Some(pi) = pieces.iter().position(|f| {
                 let ws = f.absolute_boundaries();
@@ -807,6 +813,7 @@ fn split_one(faces: &mut Vec<mt::Face>, fi: usize, g: &Field, size: f64, new_edg
             let a = face_like(&host, outer_ws);
             let b = face_like(&host, inner_ws);
             pieces.splice(pi..=pi, [a, b]);
+            new_edges.push(e);
             made += 1;
             continue;
         }
@@ -1395,6 +1402,26 @@ fn components(faces: Vec<mt::Face>) -> Vec<Vec<mt::Face>> {
     out
 }
 
+/// Native vertices on both resolved sides prove a planar split cannot be a miss.
+fn plane_straddles(points: impl Iterator<Item = Vec3>, g: &Field, tolerance: f64) -> bool {
+    let Field::Plane { o, n } = g else { return false };
+    let (mut back, mut front) = (false, false);
+    for p in points {
+        let d = p - *o;
+        let h = d.dot(*n);
+        let roundoff = 32.0 * f64::EPSILON * ((d.x * n.x).abs() + (d.y * n.y).abs() + (d.z * n.z).abs());
+        let tol = tolerance.max(roundoff);
+        if h.is_finite() {
+            back |= h < -tol;
+            front |= h > tol;
+        }
+        if back && front {
+            return true;
+        }
+    }
+    false
+}
+
 /// Split a body into the parts on either side of a tool: a plane, or another face's surface
 /// (extended). Faces are divided where the tool meets them and every part is closed with the
 /// piece of the tool's surface inside the body; parts come in face order, those on the tool's
@@ -1413,9 +1440,18 @@ pub fn split_body(body: &Body, tool: &SplitTool) -> Result<Vec<Body>> {
     // is extended to all of it), with the field's normal.
     let surface = match g {
         Field::Plane { o, n } => {
-            let x = (if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Y }).cross(*n).normalized().unwrap_or(Vec3::X);
+            // A plane's tangential origin is arbitrary. Construct the cap chart near the
+            // actual body, so even very distant equivalent origins cannot collapse its axes.
+            let n = n.normalized().ok_or_else(|| KernelError::Invalid("invalid split plane normal".into()))?;
+            let anchor = body.solid.vertex_iter().next().ok_or_else(|| KernelError::Invalid("empty split body".into()))?;
+            let anchor = from_p3(anchor.point());
+            let local_origin = anchor - n * (anchor - *o).dot(n);
+            if !local_origin.is_finite() {
+                return Err(KernelError::Invalid("non-finite split plane".into()));
+            }
+            let x = (if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Y }).cross(n).normalized().unwrap_or(Vec3::X);
             let y = n.cross(x);
-            let o = p3(*o);
+            let o = p3(local_origin);
             mt::Surface::Plane(mt::Plane::new(o, o + crate::body::v3(x), o + crate::body::v3(y)))
         }
         Field::Cylinder { o, axis, r, out } => {
@@ -1442,6 +1478,9 @@ pub fn split_body(body: &Body, tool: &SplitTool) -> Result<Vec<Body>> {
         let imp = imprint(body, &all, &fields, size)?;
         let new_edges = imp.new_edges;
         if imp.made.values().all(|m| *m == 0) || new_edges.is_empty() {
+            if plane_straddles(body.solid.vertex_iter().map(|v| from_p3(v.point())), g, 0.0) {
+                return Err(KernelError::Failed("split plane crosses the body but no section was constructed".into()));
+            }
             return Ok(vec![crate::boolean_record::operand(body, 0, &crate::record::counts(&[body]))]);
         }
         let mut rec = imp.rec;
@@ -1450,24 +1489,24 @@ pub fn split_body(body: &Body, tool: &SplitTool) -> Result<Vec<Body>> {
         // about its normal and holes inside them.
         let loops = chain_loops(&new_edges)?;
         let polys: Vec<Vec<(f64, f64)>> = loops.iter().map(|l| loop_uv(&surface, &l.clone().into())).collect();
-        let signed = |p: &[(f64, f64)]| {
-            (0..p.len())
-                .map(|i| {
-                    let (a, b) = (p[i], p[(i + 1) % p.len()]);
-                    a.0 * b.1 - b.0 * a.1
-                })
-                .sum::<f64>()
-        };
+        if matches!(g, Field::Plane { .. })
+            && polys.iter().zip(&loops).any(|(p, l)| p.len() != l.len() * 8 || p.iter().any(|&(u, v)| !u.is_finite() || !v.is_finite()))
+        {
+            return Err(KernelError::Failed("incomplete planar section projection".into()));
+        }
         let depth: Vec<usize> = (0..loops.len())
             .map(|i| {
                 let q = polys.get(i).and_then(|p| p.first()).copied().unwrap_or((0.0, 0.0));
                 (0..loops.len()).filter(|&j| j != i && polys.get(j).is_some_and(|p| inside(p, q))).count()
             })
             .collect();
-        let wire = |i: usize, ccw: bool| -> mt::Wire {
+        let wire = |i: usize, ccw: bool| -> Result<mt::Wire> {
             let w: mt::Wire = loops.get(i).cloned().unwrap_or_default().into();
-            let is_ccw = polys.get(i).is_some_and(|p| signed(p) > 0.0);
-            if is_ccw == ccw { w } else { w.inverse() }
+            let area = polys.get(i).map_or(0.0, |p| signed_loop_area2(p));
+            if !area.is_finite() || area == 0.0 {
+                return Err(KernelError::Failed("a section loop has unresolved orientation".into()));
+            }
+            Ok(if (area > 0.0) == ccw { w } else { w.inverse() })
         };
         let mut section = Vec::new();
         // On a surface of revolution, loops that run once round it (a cylinder through a box:
@@ -1527,11 +1566,11 @@ pub fn split_body(body: &Body, tool: &SplitTool) -> Result<Vec<Body>> {
             if d % 2 != 0 || wrapping.get(i).copied().unwrap_or(false) {
                 continue;
             }
-            let mut ws = vec![wire(i, true)];
+            let mut ws = vec![wire(i, true)?];
             for (j, dj) in depth.iter().enumerate() {
                 let q = polys.get(j).and_then(|p| p.first()).copied().unwrap_or((0.0, 0.0));
                 if *dj == d + 1 && polys.get(i).is_some_and(|p| inside(p, q)) {
-                    ws.push(wire(j, false));
+                    ws.push(wire(j, false)?);
                 }
             }
             section.push(mt::Face::new_unchecked(ws, surface.clone()));
@@ -1539,6 +1578,9 @@ pub fn split_body(body: &Body, tool: &SplitTool) -> Result<Vec<Body>> {
         // Each face goes to the side its inside is on.
         let (mut back, mut front) = (Vec::new(), Vec::new());
         for f in faces {
+            if plane_straddles(f.vertex_iter().map(|v| from_p3(v.point())), g, size * 1e-9) {
+                return Err(KernelError::Failed("a split face still crosses the section plane".into()));
+            }
             let x = side_of(&f, g, size)?;
             if x.abs() <= size * 1e-9 {
                 return Err(KernelError::Invalid("not supported yet: the tool lies along a face of the body".into()));
@@ -1581,6 +1623,27 @@ mod tests {
 
     fn top(b: &Body, z: f64) -> usize {
         b.faces(0.01).unwrap().iter().position(|f| (f.centroid.z - z).abs() < 1e-6 && f.plane_normal.is_some()).unwrap()
+    }
+
+    #[test]
+    fn section_area_and_containment_are_translation_invariant() {
+        for shift in [0.0, 1e9, 1e12] {
+            let mut p = [(shift, shift), (shift + 20.0, shift), (shift + 20.0, shift + 30.0), (shift, shift + 30.0)];
+            assert_eq!(signed_loop_area2(&p), 1200.0);
+            assert!(inside(&p, (shift + 10.0, shift + 15.0)));
+            assert!(!inside(&p, (shift + 21.0, shift + 15.0)));
+            p.reverse();
+            assert_eq!(signed_loop_area2(&p), -1200.0);
+        }
+    }
+
+    #[test]
+    fn planar_crossing_witness_keeps_resolved_thin_sides() {
+        let plane = Field::Plane { o: Vec3::new(0.0, 1e16, -1e16), n: Vec3::X };
+        let points = [Vec3::new(-10.0, 0.0, 0.0), Vec3::new(1e-8, 0.0, 0.0)];
+        assert!(plane_straddles(points.into_iter(), &plane, 0.0));
+        assert!(!plane_straddles(points.into_iter(), &plane, 1e-7));
+        assert!(!plane_straddles([points[0], Vec3::ZERO].into_iter(), &plane, 0.0));
     }
 
     #[test]
