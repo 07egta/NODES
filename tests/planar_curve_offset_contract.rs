@@ -168,7 +168,12 @@ fn exact_tilted_circle_rejects_collapse_and_past_collapse() {
 
 // ---- CurveOffset2d (cavalier_contours): round joins, arcs, multiple offsets, self-intersections.
 
-fn offset_2d(points: &[[f64; 3]], closed: bool, distance: f64, count: f64) -> Result<Vec<Value>, String> {
+fn offset_2d(
+    points: &[[f64; 3]],
+    closed: bool,
+    distance: f64,
+    count: f64,
+) -> Result<Vec<Value>, String> {
     let input = Value::Curve(Arc::new(Curve {
         points: points.to_vec(),
         closed,
@@ -176,7 +181,11 @@ fn offset_2d(points: &[[f64; 3]], closed: bool, distance: f64, count: f64) -> Re
     }));
     let distance = Value::Number(distance);
     let count = Value::Number(count);
-    curve_nodes::run_item(NodeKind::CurveOffset2d, &[&input, &distance, &count], &|| false)
+    curve_nodes::run_item(
+        NodeKind::CurveOffset2d,
+        &[&input, &distance, &count],
+        &|| false,
+    )
 }
 
 fn as_curve(value: &Value) -> &Curve {
@@ -202,7 +211,8 @@ fn orient(o: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 fn properly_cross(p1: [f64; 3], p2: [f64; 3], q1: [f64; 3], q2: [f64; 3]) -> bool {
-    orient(q1, q2, p1) * orient(q1, q2, p2) < -1e-12 && orient(p1, p2, q1) * orient(p1, p2, q2) < -1e-12
+    orient(q1, q2, p1) * orient(q1, q2, p2) < -1e-12
+        && orient(p1, p2, q1) * orient(p1, p2, q2) < -1e-12
 }
 
 fn assert_simple_loop(points: &[[f64; 3]]) {
