@@ -1305,7 +1305,8 @@ fn preflight_run(
         | NodeKind::MeshOnBed
         | NodeKind::MeshUnify => (shape(args)?.weight(), 1),
         NodeKind::CurveDivide => {
-            let count = num(args, 1)? as usize + 1;
+            // Saturate: a huge requested count must fail the budget below, not overflow.
+            let count = (num(args, 1)? as usize).saturating_add(1);
             (count, count)
         }
         // Outer and inner copies plus the stitched rim.

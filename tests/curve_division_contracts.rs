@@ -198,3 +198,40 @@ fn native_division_budget_invalid_inputs_and_cancellation() {
         curve_nodes::run_item(K::CurveDivideLength, &[&c, &Value::Number(0.5)], &|| false).is_err()
     );
 }
+
+// Regression: a maximal divide count must fail the generation budget instead of
+// overflowing `count + 1` while the budget is estimated.
+mod huge_divide_count_budget {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Curve, Graph, NodeKind as K, Tree, Value};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    #[test]
+    fn maximal_divide_count_is_rejected_before_evaluation() {
+        let curve = Value::Curve(Arc::new(Curve {
+            points: vec![[0.; 3], [10., 0., 0.]],
+            closed: false,
+            geometry: None,
+        }));
+        let mut graph = Graph::default();
+        let source = graph.add(K::CurveLine, [0.; 2]).unwrap();
+        graph
+            .bake_node(
+                source,
+                &Tree {
+                    branches: BTreeMap::from([(vec![0], vec![curve])]),
+                },
+            )
+            .unwrap();
+        let divide = graph.add(K::CurveDivide, [0.; 2]).unwrap();
+        graph.connect(source, divide, "curve").unwrap();
+        graph
+            .node_mut(divide)
+            .unwrap()
+            .params
+            .insert("count".into(), 1e30);
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        let error = result.outputs[&divide].as_ref().unwrap_err();
+        assert!(error.contains("生成前に停止"), "{error}");
+    }
+}

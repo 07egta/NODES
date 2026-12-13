@@ -162,3 +162,32 @@ fn local_explicit_iteration_is_legal_but_feedback_wiring_is_not() {
     assert!(graph.connect(repeat, repeat, "start").is_err());
     assert_eq!(graph, before);
 }
+
+// Regression: remote sources resolve by name in one pass; duplicate or blank names publish nothing.
+#[test]
+fn remote_sources_ignore_duplicate_and_blank_sender_names() {
+    use nodes::remote_nodes;
+    let mut graph = Graph::default();
+    let value = add(&mut graph, NodeKind::Number);
+    let shared = add(&mut graph, NodeKind::RemoteSend);
+    let twin = add(&mut graph, NodeKind::RemoteSend);
+    let solo = add(&mut graph, NodeKind::RemoteSend);
+    let blank = add(&mut graph, NodeKind::RemoteReceive);
+    let unique = add(&mut graph, NodeKind::RemoteReceive);
+    let duplicated = add(&mut graph, NodeKind::RemoteReceive);
+    graph
+        .connect(value, shared, remote_nodes::VALUE_KEY)
+        .unwrap();
+    graph.connect(value, solo, remote_nodes::VALUE_KEY).unwrap();
+    graph.node_mut(shared).unwrap().script = "a".into();
+    graph.node_mut(twin).unwrap().script = "a".into();
+    graph.node_mut(solo).unwrap().script = "b".into();
+    graph.node_mut(duplicated).unwrap().script = "a".into();
+    graph.node_mut(unique).unwrap().script = "b".into();
+    graph.node_mut(blank).unwrap().script = "  ".into();
+
+    let sources = remote_nodes::sources(&graph);
+    assert_eq!(sources.get(&unique), Some(&value));
+    assert!(!sources.contains_key(&duplicated));
+    assert!(!sources.contains_key(&blank));
+}
