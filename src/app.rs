@@ -50,6 +50,7 @@ mod node_name_edit;
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
 mod multi_selection_properties;
+mod operation_status;
 mod unsaved_presentation;
 mod release_info;
 #[cfg(test)]
@@ -5948,6 +5949,7 @@ impl eframe::App for NodesApp {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
+        self.operation_statusbar(ctx);
         self.timeline_window(ctx);
         self.show_partial_3dm_notice(ctx);
         let (library, workspace) = visible_panels(

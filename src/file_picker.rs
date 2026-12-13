@@ -74,7 +74,7 @@ impl FileTask {
                 | Self::PickSlicer
         )
     }
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Open => "作品を開く",
             Self::Save => "名前を付けて保存（保存先を切り替える）",
