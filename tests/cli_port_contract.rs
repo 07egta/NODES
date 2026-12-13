@@ -248,7 +248,9 @@ fn dispatch_reports_sparse_branches_and_independent_errors_without_mutating_sour
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| { entry["node_id"] == divide.to_string() && entry["port_id"] == 0 })
+            .any(|entry| {
+                entry["node_id"].as_str() == Some(&*divide.to_string()) && entry["port_id"] == 0
+            })
     );
     assert_eq!(fs::read(&tagged).unwrap(), bytes);
 }

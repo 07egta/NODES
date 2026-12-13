@@ -13,8 +13,8 @@
 use crate::engine::cancelled;
 use crate::gcode;
 use crate::gcode_job::{
-    ColorBy, GcodeJob, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preview,
-    Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
+    ColorBy, GcodeJob, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
+    Preview, Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
 };
 use crate::model::{
     DataType as D, InputSpec, Mesh, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n,

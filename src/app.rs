@@ -62,7 +62,6 @@ mod save_filesystem_boundary_tests;
 
 struct ComputeRequest {
     revision: u64,
-    document_epoch: u64,
     graph: Graph,
     performance: laptop_perf::Settings,
     document_epoch: u64,

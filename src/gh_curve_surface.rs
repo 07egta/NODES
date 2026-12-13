@@ -748,25 +748,6 @@ fn extend_curve_line(c: &Curve, start: f64, end: f64, stop: &dyn Fn() -> bool) -
     })))
 }
 
-/// The point intersection node must not simplify a nonzero polyline edge:
-/// even an edge shorter than the sampling cleanup distance may cross the plane.
-/// Keep the legacy near-zero whole-path rejection and smooth-curve sampling.
-fn curve_plane_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
-    if c.geometry
-        .as_ref()
-        .is_some_and(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1))
-    {
-        return dense_path(c, stop);
-    }
-    let mut path = open_path(c)?;
-    path.dedup();
-    let path = check_path(path)?;
-    if !path[1..].iter().any(|p| dist(path[0], *p) > 1e-9) {
-        return Err("曲線の長さがほぼ 0 です。".into());
-    }
-    Ok(path)
-}
-
 fn check_path(path: Vec<P>) -> R<Vec<P>> {
     if path.len() < 2 {
         return Err("曲線の長さがほぼ 0 です。".into());

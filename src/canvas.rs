@@ -762,9 +762,19 @@ fn wire_target_status(
 
 /// The final authority is the existing graph operation, including a target
 /// that became invalid after the input was identified.
-fn commit_wire(graph: &mut Graph, out: &mut CanvasOutcome, from: NodeId, to: NodeId, key: &str) {
-    if let Err(error) = graph.connect(from, to, key) {
-        out.error = Some(error);
+fn commit_wire(
+    graph: &mut Graph,
+    out: &mut CanvasOutcome,
+    from: NodeId,
+    to: NodeId,
+    key: &str,
+) -> bool {
+    match graph.connect(from, to, key) {
+        Ok(()) => true,
+        Err(error) => {
+            out.error = Some(error);
+            false
+        }
     }
 }
 
@@ -3212,7 +3222,7 @@ impl GraphCanvas {
                 Ok(_) => (theme::teal(), "ここに挿入します"),
                 Err(reason) => (theme::error(), *reason),
             };
-            bezier(&painter, hit.a, hit.b, Stroke::new(4.5, color));
+            bezier(&painter, hit.a, hit.b, Stroke::new(4.5_f32, color));
             painter.text(
                 hit.a.lerp(hit.b, 0.5) + egui::vec2(0., -10.),
                 Align2::CENTER_BOTTOM,
@@ -3261,13 +3271,12 @@ impl GraphCanvas {
             }
             self.rewire = None;
         }
-        if let Some((from, to, key)) = to_connect {
-            match p.graph.connect(from, to, key) {
-                // Shift keeps the source armed for the next input.
-                Ok(()) if keep_wire_source => self.connecting = Some(from),
-                Ok(()) => {}
-                Err(error) => out.error = Some(error),
-            }
+        if let Some((from, to, key)) = to_connect
+            && commit_wire(&mut p.graph, &mut out, from, to, key)
+            && keep_wire_source
+        {
+            // Shift keeps the source armed for the next input.
+            self.connecting = Some(from);
         }
         if let Some((to, key)) = to_disconnect {
             p.graph.disconnect(to, key);
@@ -5173,8 +5182,10 @@ mod premium_tests {
         let mut project = Project::new("dense wire probe", graph);
         project.pan = [0., 0.];
         project.zoom = 1.;
-        let mut canvas = GraphCanvas::default();
-        canvas.hide_minimap = true;
+        let mut canvas = GraphCanvas {
+            hide_minimap: true,
+            ..Default::default()
+        };
         let ctx = egui::Context::default();
         let mut times = Vec::new();
         for frame in 0..35 {
