@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" role="img" aria-labelledby="title">
+  <title id="title">NODES データツリーの結合</title>
+  <g id="merge" transform="translate(0 0)">
+    <title>データを結合</title>
+    <polyline points="3.49375,6.24000 6.87375,6.24000 8.35250,6.66250 9.40875,7.71875 9.83125,9.19750 9.83125,16.80250 9.40875,18.28125 8.35250,19.33750 6.87375,19.76000 3.49375,19.76000"/>
+    <polyline points="9.83125,13.00000 21.45000,13.00000"/>
+    <circle cx="15.11250" cy="13.00000" r="1.58438" fill="currentColor" stroke="none"/>
+    <circle cx="21.45000" cy="13.00000" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+  <g id="entwine" transform="translate(30 0)">
+    <title>データを編み合わせる</title>
+    <polyline points="3.49375,13.00000 10.88750,13.00000"/>
+    <polyline points="21.45000,6.24000 13.84500,6.24000 12.36625,6.66250 11.31000,7.71875 10.88750,9.19750 10.88750,16.80250 11.31000,18.28125 12.36625,19.33750 13.84500,19.76000 21.45000,19.76000"/>
+    <circle cx="21.45000" cy="6.24000" r="1.58438" fill="currentColor" stroke="none"/>
+    <circle cx="21.45000" cy="19.76000" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+</svg>

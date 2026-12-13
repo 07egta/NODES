@@ -743,3 +743,44 @@ fn deep_query_navigation_never_resumes_the_previous_results_scroll() {
     h.click("元に戻す", PointerButton::Primary);
     assert_eq!(h.editor.session.encoded(), before);
 }
+
+#[test]
+fn filtered_dispatch_shows_read_only_outputs_without_stealing_the_pending_wire() {
+    let mut graph = Graph::default();
+    let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+    let left = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+    let right = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+    let sum = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+    for id in [left, right] {
+        graph.node_mut(id).unwrap().name = "寸法".into();
+    }
+    let mut doc = PortProject::from_legacy(Project::new("同名の振り分け", graph)).unwrap();
+    let b = PortRef {
+        node: right,
+        port: nodes::multi_port::DISPATCH_B_PORT,
+    };
+    doc.connect(b, sum, "a").unwrap();
+    let mut h = Harness::new(&doc, 360.);
+    h.ppp = 2.;
+    h.height = 600.;
+    h.click(&format!("#{point} 出力 Z"), egui::PointerButton::Primary);
+    h.click("ノード名または #番号", egui::PointerButton::Primary);
+    let output = h.draw(vec![egui::Event::Paste("＃２".into())]);
+    assert!(whole_label(&output, &format!("#{right} 寸法")));
+    assert!(!whole_label(&output, &format!("#{left} 寸法")));
+    assert!(whole_label(&output, "A · データ · 未接続"));
+    assert!(whole_label(&output, "B · データ · 接続済み"));
+    assert!(
+        h.ctx
+            .memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter")))
+    );
+    assert_eq!(
+        h.editor.pending.as_ref().map(|p| p.0),
+        Some(PortRef {
+            node: point,
+            port: Z_PORT
+        })
+    );
+    assert_eq!(h.editor.session.encoded(), doc.encode().unwrap());
+    assert!(!h.editor.session.can_undo());
+}

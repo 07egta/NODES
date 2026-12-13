@@ -2005,6 +2005,48 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.38, 0.73], [0.5, 0.85], [0.62, 0.73]]),
         ],
     ),
+    // Two values at a matching path: Merge appends on one branch;
+    // Entwine prefixes each input, so the dots stay on separate rows.
+    (
+        NodeKind::MergeTree,
+        &[
+            Part::Line(&[
+                [0.05, 0.18],
+                [0.21, 0.18],
+                [0.28, 0.2],
+                [0.33, 0.25],
+                [0.35, 0.32],
+                [0.35, 0.68],
+                [0.33, 0.75],
+                [0.28, 0.8],
+                [0.21, 0.82],
+                [0.05, 0.82],
+            ]),
+            Part::Line(&[[0.35, 0.5], [0.9, 0.5]]),
+            Part::Dot([0.6, 0.5]),
+            Part::Dot([0.9, 0.5]),
+        ],
+    ),
+    (
+        NodeKind::EntwineTree,
+        &[
+            Part::Line(&[[0.05, 0.5], [0.4, 0.5]]),
+            Part::Line(&[
+                [0.9, 0.18],
+                [0.54, 0.18],
+                [0.47, 0.2],
+                [0.42, 0.25],
+                [0.4, 0.32],
+                [0.4, 0.68],
+                [0.42, 0.75],
+                [0.47, 0.8],
+                [0.54, 0.82],
+                [0.9, 0.82],
+            ]),
+            Part::Dot([0.9, 0.18]),
+            Part::Dot([0.9, 0.82]),
+        ],
+    ),
     (
         NodeKind::TreeMergeMany,
         &[
@@ -4192,6 +4234,7 @@ mod tests {
 
     #[test]
     fn shelf_lines_and_dots_match_their_svg() {
+        let trees = include_str!("../assets/ui/tree-combine.svg");
         let sections = include_str!("../assets/ui/shell-cap.svg");
         let intersections = include_str!("../assets/ui/curve-intersections.svg");
         let indices = include_str!("../assets/ui/face-indices.svg");
@@ -4199,6 +4242,8 @@ mod tests {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
         for (sheet, kind, counts) in [
+            (trees, NodeKind::MergeTree, (2, 2)),
+            (trees, NodeKind::EntwineTree, (2, 2)),
             (sections, NodeKind::ExactShell, (1, 0)),
             (sections, NodeKind::ExactCapHoles, (3, 0)),
             (intersections, NodeKind::ExactCurveCurve, (2, 1)),

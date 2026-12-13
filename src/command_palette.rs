@@ -616,12 +616,35 @@ impl CommandPalette {
         let composing = ime_event || self.ime_composing;
         let escape = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        // The query owns the virtual cursor. After Tab, egui must deliver
+        // Enter to the actual focused widget (including the close button).
+        let query_id = egui::Id::new("command_palette_query");
+        let query_focused = ctx.memory(|m| m.has_focus(query_id));
+        let repeat = ctx.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Space,
+                        pressed: true,
+                        repeat: true,
+                        ..
+                    }
+                )
+            })
+        });
         let down = !composing
+            && query_focused
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
         let up = !composing
+            && query_focused
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
-        let enter =
-            !composing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        // A composition commit must not surrender TextEdit focus to a row.
+        // Consume its Return but leave the IME events for the editor.
+        let enter = query_focused
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            && !composing
+            && !repeat;
 
         let mut open = true;
         let mut chosen = None;
@@ -650,7 +673,7 @@ impl CommandPalette {
                 ui.add_space(4.0);
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
-                        .id(egui::Id::new("command_palette_query"))
+                        .id(query_id)
                         .hint_text("例: 保存 / 書き出し / 3dm / 診断")
                         .char_limit(120)
                         .desired_width(f32::INFINITY),
@@ -678,12 +701,6 @@ impl CommandPalette {
                         self.handle_key(PaletteKey::Up, &results);
                         scroll_to_cursor = true;
                     }
-                    if enter
-                        && let PaletteOutcome::Execute(action) =
-                            self.handle_key(PaletteKey::Enter, &results)
-                    {
-                        chosen = Some(action);
-                    }
                 }
                 self.cursor = self.cursor.min(results.len().saturating_sub(1));
                 ui.add_space(3.0);
@@ -701,19 +718,37 @@ impl CommandPalette {
                     .id_salt("command_palette_rows")
                     .max_height(list_height)
                     .show(ui, |ui| {
+                        let query_active = response.has_focus();
                         for (index, item) in results.iter().enumerate() {
                             // Stable command IDs prevent a pointer gesture on one row
                             // from being reused by another row after filtering.
+                            let selected = query_active && index == self.cursor;
                             let row = ui
-                                .push_id(item.id, |ui| command_row(ui, item, index == self.cursor))
+                                .push_id(item.id, |ui| command_row(ui, item, selected))
                                 .inner;
-                            if index == self.cursor && scroll_to_cursor {
+                            if row.has_focus() {
+                                self.cursor = index;
+                            }
+                            if (index == self.cursor && scroll_to_cursor)
+                                || (row.gained_focus() && !ui.clip_rect().contains_rect(row.rect))
+                            {
                                 row.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            // Wheel scrolling can hide the selected command.
+                            // The first Return reveals it; only a fresh one runs it.
+                            if enter && selected && !query_changed {
+                                if !ui.clip_rect().contains_rect(row.rect) {
+                                    row.scroll_to_me(Some(egui::Align::Center));
+                                } else if let PaletteOutcome::Execute(action) =
+                                    self.handle_key(PaletteKey::Enter, &results)
+                                {
+                                    chosen = Some(action);
+                                }
                             }
                             if item.enabled
                                 && !query_changed
                                 && !composing
-                                && command_row_activated(ui, &row)
+                                && command_row_activated(ui, &row, repeat)
                             {
                                 chosen = Some(item.action);
                             }
@@ -747,7 +782,7 @@ pub fn shortcut_allowed(app_focused: bool, wants_keyboard_input: bool, modal_ope
 
 // egui associates clicks with the previous layout. The same command can
 // move away during a wheel gesture or resize, even when its ID is stable.
-fn command_row_activated(ui: &egui::Ui, row: &egui::Response) -> bool {
+fn command_row_activated(ui: &egui::Ui, row: &egui::Response, repeat: bool) -> bool {
     if row.clicked_by(egui::PointerButton::Primary) {
         return ui.input(|i| {
             i.events
@@ -765,7 +800,14 @@ fn command_row_activated(ui: &egui::Ui, row: &egui::Response) -> bool {
                 .unwrap_or(false)
         });
     }
-    row.clicked() && ui.clip_rect().contains_rect(row.rect)
+    if !row.clicked() || repeat {
+        return false;
+    }
+    if !ui.clip_rect().contains_rect(row.rect) {
+        row.scroll_to_me(Some(egui::Align::Center));
+        return false;
+    }
+    true
 }
 
 fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Response {
@@ -773,6 +815,10 @@ fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Respo
     let height = if has_reason { 42.0 } else { 30.0 };
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, item.enabled, item.label_ja)
+    });
+    let selected = selected || response.has_focus();
     if ui.is_rect_visible(rect) {
         let mode = theme::mode();
         let (selection_fill, hover_fill) = if mode == theme::Mode::Light {
@@ -1269,6 +1315,145 @@ mod tests {
                 }
             }
             _ => {}
+        }
+    }
+
+    #[test]
+    fn enter_honors_save_as_and_close_focus_and_ime_confirmation() {
+        use egui::{Event, ImeEvent, Key};
+        for (tabs, expected) in [
+            (2, Some(CommandAction::SaveProjectAs)),
+            (3, None),
+            (0, Some(CommandAction::SaveProject)),
+        ] {
+            let mut fixture = CompactPalette::new();
+            let enter = || palette_key(Key::Enter, true);
+            fixture.frame(vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("ほぞん".into())),
+            ]);
+            let commit = vec![
+                Event::Ime(ImeEvent::Commit("保存".into())),
+                Event::Ime(ImeEvent::Disabled),
+                enter(),
+            ];
+            assert_eq!(fixture.frame(commit).1, None);
+            assert_eq!(
+                fixture.frame(vec![enter()]).1,
+                None,
+                "held IME confirmation"
+            );
+            fixture.frame(vec![palette_key(Key::Enter, false)]);
+            assert_eq!(fixture.palette.query, "保存");
+            for _ in 0..tabs {
+                fixture.frame(vec![
+                    palette_key(Key::Tab, true),
+                    palette_key(Key::Tab, false),
+                ]);
+            }
+            assert_eq!(fixture.frame(vec![enter()]).1, expected);
+            assert!(!fixture.palette.open);
+        }
+    }
+
+    #[test]
+    fn hidden_delete_needs_a_reveal_then_a_fresh_enter() {
+        use egui::{Event, Key};
+        let mut fixture = CompactPalette::new();
+        let index = fixture
+            .palette
+            .results(&sample_context())
+            .iter()
+            .position(|row| row.action == CommandAction::Delete)
+            .unwrap();
+        for _ in 0..index {
+            fixture.frame(vec![
+                palette_key(Key::ArrowDown, true),
+                palette_key(Key::ArrowDown, false),
+            ]);
+        }
+        let visible = |out: &egui::FullOutput| {
+            out.shapes.iter().find_map(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    return None;
+                };
+                let bounds = text.visual_bounding_rect();
+                (text.galley.text() == "選択ノードを削除" && shape.clip_rect.contains_rect(bounds))
+                    .then_some(bounds.center())
+            })
+        };
+        let pos = visible(&fixture.frame(vec![]).0).unwrap();
+        fixture.frame(vec![Event::PointerMoved(pos)]);
+        fixture.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -480.),
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        for _ in 0..18 {
+            fixture.frame(vec![]);
+        }
+        assert!(visible(&fixture.frame(vec![]).0).is_none());
+        let enter = || palette_key(Key::Enter, true);
+        assert_eq!(fixture.frame(vec![enter()]).1, None);
+        let (shown, held) = fixture.frame(vec![enter()]);
+        assert!(visible(&shown).is_some());
+        assert_eq!(held, None);
+        assert!(fixture.palette.open);
+        fixture.frame(vec![palette_key(Key::Enter, false)]);
+        assert_eq!(fixture.frame(vec![enter()]).1, Some(CommandAction::Delete));
+    }
+
+    fn palette_key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    struct CompactPalette {
+        ctx: egui::Context,
+        palette: CommandPalette,
+    }
+
+    impl CompactPalette {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            theme::set_reduce_motion(&ctx, true);
+            ctx.set_zoom_factor(1.35);
+            let mut fixture = Self {
+                ctx,
+                palette: CommandPalette::default(),
+            };
+            fixture.palette.request_open();
+            for _ in 0..4 {
+                fixture.frame(vec![]);
+            }
+            fixture
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Option<CommandAction>) {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 540.) / 1.35,
+                )),
+                events,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(2.);
+            let mut chosen = None;
+            let out = self.ctx.run(input, |ctx| {
+                chosen = self.palette.show(ctx, &sample_context())
+            });
+            (out, chosen)
         }
     }
 

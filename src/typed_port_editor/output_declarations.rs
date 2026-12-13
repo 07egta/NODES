@@ -6,14 +6,19 @@ use nodes::multi_port::{OutputPort, PortProject, PortRef, declared_outputs};
 use std::collections::HashSet;
 
 const MAX_CARDS: usize = 256;
+pub(super) const TITLE: &str = "宣言順の出力一覧（表示のみ）";
 
 pub(super) fn show(ui: &mut egui::Ui, doc: &PortProject, matches_filter: &impl Fn(&Node) -> bool) {
-    egui::CollapsingHeader::new("宣言順の出力一覧（表示のみ）")
+    egui::CollapsingHeader::new(TITLE)
         .default_open(false)
         .show(ui, |ui| show_cards(ui, doc, matches_filter));
 }
 
-fn show_cards(ui: &mut egui::Ui, doc: &PortProject, matches_filter: &impl Fn(&Node) -> bool) {
+pub(super) fn show_cards(
+    ui: &mut egui::Ui,
+    doc: &PortProject,
+    matches_filter: &impl Fn(&Node) -> bool,
+) {
     let mut cards = doc
         .project
         .graph

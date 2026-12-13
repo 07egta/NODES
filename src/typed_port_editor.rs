@@ -929,8 +929,9 @@ impl eframe::App for Editor {
             }
             scroll.show(ui, |ui| {
                 if !query.is_empty() && sources.is_empty() && targets.is_empty() {
-                    ui.label("該当する出力元や接続先がありません。");
-                    output_declarations::show(ui, self.session.document(), &matches_filter);
+                    // A named output can match even when the XYZ editor cannot wire it.
+                    ui.label(output_declarations::TITLE);
+                    output_declarations::show_cards(ui, self.session.document(), &matches_filter);
                     return;
                 }
                 let mut first_output = None;
