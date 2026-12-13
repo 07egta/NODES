@@ -45,11 +45,11 @@ fn panel_preserves_tab_after_viewport_shrinks() {
         let mut open = true;
         let mut tab = 1;
         // A window shown on a large display must remain available after a resize.
-        ctx.run(screen(2400., 1400.), |ctx| {
+        let _ = ctx.run(screen(2400., 1400.), |ctx| {
             fixture_window(ctx, &mut open, &mut tab);
         });
         let mut rect = None;
-        ctx.run(screen(width, height), |ctx| {
+        let _ = ctx.run(screen(width, height), |ctx| {
             rect = fixture_window(ctx, &mut open, &mut tab);
         });
         assert!(rect.is_some(), "window missing at {width}x{height}");
@@ -63,17 +63,17 @@ fn close_reopen_and_tab_switch_are_view_state_only() {
     let ctx = egui::Context::default();
     let mut open = true;
     let mut tab = 0;
-    ctx.run(screen(900., 600.), |ctx| {
+    let _ = ctx.run(screen(900., 600.), |ctx| {
         assert!(fixture_window(ctx, &mut open, &mut tab).is_some());
     });
     tab = 1;
     open = false;
-    ctx.run(screen(900., 600.), |ctx| {
+    let _ = ctx.run(screen(900., 600.), |ctx| {
         assert!(fixture_window(ctx, &mut open, &mut tab).is_none());
     });
     assert_eq!(tab, 1);
     open = true;
-    ctx.run(screen(900., 600.), |ctx| {
+    let _ = ctx.run(screen(900., 600.), |ctx| {
         assert!(fixture_window(ctx, &mut open, &mut tab).is_some());
     });
     assert_eq!(tab, 1);
@@ -88,7 +88,7 @@ fn moved_window_remains_reachable_after_screen_change() {
     // existing egui window must remain live, rather than losing its open state.
     for &(width, height) in CASES {
         let mut rect = None;
-        ctx.run(screen(width, height), |ctx| {
+        let _ = ctx.run(screen(width, height), |ctx| {
             rect = fixture_window(ctx, &mut open, &mut tab);
         });
         assert!(rect.is_some());
