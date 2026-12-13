@@ -189,7 +189,45 @@ fn thin_planar_cells_survive_graph_roundtrip_and_share_boundaries() {
     let result = Evaluator::default().evaluate(&restored, &|| false);
     let ordinary = result.outputs[&voronoi].as_ref().unwrap();
     let weighted = result.outputs[&power].as_ref().unwrap();
-    assert_eq!(ordinary, weighted);
+    // Unweighted Power Diagram and Voronoi must describe the same cells. They are
+    // separate clipping implementations (the ordinary node uses exact distance
+    // signs and canonical crossing endpoints, the power node keeps its shared
+    // midpoint clipping), so identical cells can differ by the last bits of an
+    // interpolation. Compare geometry at the same 1e-9 tolerance the absolute
+    // cell bounds below use; do not require bit-identical f64 results.
+    assert_eq!(
+        ordinary.branches.keys().collect::<Vec<_>>(),
+        weighted.branches.keys().collect::<Vec<_>>()
+    );
+    for (path, ordinary_cell) in &ordinary.branches {
+        let weighted_cell = &weighted.branches[path];
+        assert_eq!(ordinary_cell.len(), weighted_cell.len(), "{path:?}");
+        for (ordinary_value, weighted_value) in ordinary_cell.iter().zip(weighted_cell) {
+            let (Value::Curve(ordinary_curve), Value::Curve(weighted_curve)) =
+                (ordinary_value, weighted_value)
+            else {
+                panic!("expected Voronoi cells at {path:?}");
+            };
+            assert_eq!(ordinary_curve.closed, weighted_curve.closed, "{path:?}");
+            assert_eq!(
+                ordinary_curve.points.len(),
+                weighted_curve.points.len(),
+                "{path:?}"
+            );
+            for (ordinary_point, weighted_point) in
+                ordinary_curve.points.iter().zip(&weighted_curve.points)
+            {
+                for (ordinary_coordinate, weighted_coordinate) in
+                    ordinary_point.iter().zip(weighted_point)
+                {
+                    assert!(
+                        (ordinary_coordinate - weighted_coordinate).abs() < 1e-9,
+                        "{path:?}: {ordinary_point:?} != {weighted_point:?}"
+                    );
+                }
+            }
+        }
+    }
     let values: Vec<_> = ordinary.branches.values().flatten().collect();
     assert_eq!(values.len(), 3);
 

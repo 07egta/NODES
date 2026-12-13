@@ -27,7 +27,8 @@ Audit and improve only the ordinary bounded `Voronoi2d` cell generator in `src/g
 
 - Existing unit fixtures remain for two-site partitioning, duplicate XY seeds with differing Z, collinear sites, thin-cell corners, boundary-vertex deduplication, and cancellation.
 - New unit fixtures cover four seeds at the rectangle corners, expected four-cell adjacency (including point-only diagonal contacts), positive-area cells below the former cutoff, and repeat/permutation determinism while preserving output order.
-- New graph-level fixture in `tests/generative_tests.rs` drives a 2x2 RectGrid into Voronoi2d and checks exact expected cell bounds, CCW closed curves, shared-neighbor edges, no diagonal shared edges, repeated evaluation equality, and total area 100.
+- New graph-level fixture in `tests/generative_tests.rs` drives a 3x1 RectGrid into Voronoi2d and PowerDiagram2d and checks expected cell bounds, CCW closed curves, shared-neighbor edges, repeated evaluation equality, and total area 1000.
+- The same fixture checks that an unweighted Power Diagram describes the same cells as Voronoi2d within `1e-9`, matching the tolerance used for the absolute bounds. The two nodes keep separate clipping arithmetic (Power Diagram retains the shared midpoint-based `clip_half_plane`, as required above), so last-bit-identical coordinates are not an invariant.
 
 ## Independent exact-rational check
 
