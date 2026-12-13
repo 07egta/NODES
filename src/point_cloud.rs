@@ -5,6 +5,7 @@ use std::collections::BinaryHeap;
 use std::io::Write;
 
 pub mod downsample;
+mod local_normals;
 
 pub type Point = [f64; 3];
 pub const MAX_POINTS: usize = 1_000_000;
@@ -619,8 +620,9 @@ pub fn fit_plane(points: &[Point], stop: &dyn Fn() -> bool) -> Result<PlaneFit, 
     })
 }
 
-/// Local PCA normal estimate in the original point order.
-/// Reject any degenerate neighborhood instead of inventing a normal.
+/// Local robust PCA normal estimate in the original point order.
+/// Small neighborhoods use ordinary PCA; larger ones use distance and residual weights.
+/// Sign is canonical, not globally oriented. Reject degenerate neighborhoods.
 pub fn estimate_normals(
     points: &[Point],
     k: usize,
@@ -640,7 +642,7 @@ pub fn estimate_normals(
         local.clear();
         local.push(p);
         local.extend(neighbors.iter().map(|&(index, _)| points[index]));
-        result.push(fit_plane(&local, stop)?.normal);
+        result.push(local_normals::estimate(&local, stop)?);
     }
     Ok(result)
 }
