@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
+pub mod demand;
 pub mod graph;
 mod legacy_copy;
+pub mod list_item;
 pub mod native_file;
 pub mod preview;
 pub mod session;

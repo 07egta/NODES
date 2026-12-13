@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 #[path = "nodes-cli/ports.rs"]
 mod ports;
+mod nodes_cli_quality;
 mod scan_report;
 #[path = "nodes_workflow/mod.rs"]
 mod workflow;
@@ -64,6 +65,7 @@ Usage:
   nodes-cli inspect-package PACKAGE.nodespkg
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
   nodes-cli workflow WORKSPACE PLAN.json [--validate|--evaluate-only]
+  nodes-cli quality PROJECT.morph NODE_ID PATH_JSON INDEX SETTINGS.json|- [--timeout-ms MS]
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
@@ -819,7 +821,12 @@ fn main() -> ExitCode {
     if command == "workflow" {
         return workflow::entry(&arguments[1..]);
     }
-    let (result, status) = match run(command, &arguments[1..]) {
+    let response = if command == "quality" {
+        nodes_cli_quality::run(&arguments[1..])
+    } else {
+        run(command, &arguments[1..])
+    };
+    let (result, status) = match response {
         Ok(value) => (
             json!({
                 "cli_version": CLI_VERSION, "api_version": graph_api::API_VERSION,

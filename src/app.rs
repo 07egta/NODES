@@ -11,7 +11,7 @@ use crate::{
     diagnostics_ui::DiagnosticsWindow,
     gcode_ui::GcodeDialog,
     help::HelpWindow,
-    melt, node_icons,
+    melt, node_icons, node_search_view,
     node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
@@ -52,7 +52,10 @@ use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod laptop_perf;
 mod layers;
 mod palette_type_filter;
+mod multi_selection_properties;
+mod operation_status;
 mod release_info;
+mod unsaved_presentation;
 #[cfg(test)]
 mod visual_regression_tests;
 mod work_plane_ui;
@@ -424,6 +427,7 @@ pub struct NodesApp {
     /// Preview items of the last frame, reused while nothing they depend on changed.
     preview_cache: Option<PreviewCache>,
     layers: layers::Layers,
+    temporary_preview_cache: Option<PreviewCache>,
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
     performance: laptop_perf::Panel,
@@ -445,6 +449,10 @@ pub struct NodesApp {
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
+    // The last successful save (or the untouched initial document). Recovery
+    // has no clean baseline until explicitly saved. Evaluation revisions are
+    // not document revisions: renames and layout edits do not recalculate.
+    saved_document: Option<Project>,
     search: String,
     palette_query: String,
     palette_ime: bool,
@@ -649,6 +657,7 @@ impl NodesApp {
         };
         let mut app = Self {
             edits: EditTracker::new(&project),
+            saved_document: Some(project.clone()),
             project,
             cad_object_list: Default::default(),
             history: History::default(),
@@ -660,6 +669,7 @@ impl NodesApp {
             evaluation_serial: 0,
             preview_cache: None,
             layers: layers::Layers::default(),
+            temporary_preview_cache: None,
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
             performance: laptop_perf::Panel::default(),
@@ -924,6 +934,10 @@ impl NodesApp {
     /// and clears it. None only before any result has been adopted (initial load
     /// or document switch), which keeps the viewport's reset/previous behavior.
     fn previews(&mut self) -> Option<Arc<Vec<PreviewItem>>> {
+        self.previews_for(None)
+    }
+
+    fn previews_for(&mut self, temporary: Option<NodeId>) -> Option<Arc<Vec<PreviewItem>>> {
         let Some(e) = &self.evaluation else {
             return None;
         };
@@ -934,9 +948,10 @@ impl NodesApp {
         } else {
             self.preview_mode
         };
-        let ids: Vec<_> = match preview_mode {
-            1 => self.canvas.selected.iter().copied().collect(),
-            2 => self
+        let ids: Vec<_> = match (temporary, preview_mode) {
+            (Some(id), _) => vec![id],
+            (None, 1) => self.canvas.selected.iter().copied().collect(),
+            (None, 2) => self
                 .project
                 .graph
                 .nodes
@@ -944,7 +959,7 @@ impl NodesApp {
                 .filter(|n| n.preview)
                 .map(|n| n.id)
                 .collect(),
-            _ => {
+            (None, _) => {
                 let outs: Vec<_> = self
                     .project
                     .graph
@@ -967,11 +982,19 @@ impl NodesApp {
                 (
                     id,
                     self.layers.selectable(id)
-                        && (self.canvas.selected.contains(&id) || preview_mode == 0),
+                        && (temporary.is_some()
+                            || self.canvas.selected.contains(&id)
+                            || preview_mode == 0),
                 )
             })
             .collect();
-        if let Some(cache) = &self.preview_cache
+        let cache_slot = if temporary.is_some() {
+            &mut self.temporary_preview_cache
+        } else {
+            self.temporary_preview_cache = None;
+            &mut self.preview_cache
+        };
+        if let Some(cache) = cache_slot.as_ref()
             && cache.serial == self.evaluation_serial
             && cache.key == key
         {
@@ -991,7 +1014,7 @@ impl NodesApp {
                 })
                 .collect(),
         );
-        self.preview_cache = Some(PreviewCache {
+        *cache_slot = Some(PreviewCache {
             serial: self.evaluation_serial,
             key,
             items: Arc::clone(&items),
@@ -1022,8 +1045,34 @@ impl NodesApp {
             self.viewport.fit_previous();
         }
     }
+    fn refresh_dirty(&mut self) {
+        self.dirty = self
+            .saved_document
+            .as_ref()
+            .is_none_or(|saved| document_changed(saved, &self.project));
+    }
+
+    fn finish_document_edits(&mut self, pointer_down: bool) -> bool {
+        let suppress_checkpoint = self.suppress_history
+            && (!self.history_restored_this_frame || self.replaced_document_this_frame);
+        let (edited, recalculate) = self.edits.finish(
+            &self.project,
+            pointer_down,
+            suppress_checkpoint,
+            &mut self.history,
+        );
+        if edited || self.suppress_history {
+            self.refresh_dirty();
+        }
+        if recalculate {
+            self.queue_compute();
+        }
+        edited
+    }
+
     fn save(&mut self, save_as: bool) -> bool {
         if save_as || self.file_path.is_none() {
+            self.refresh_dirty();
             self.file_picker = Some(FilePicker::new(
                 FileTask::Save,
                 self.start_directory(),
@@ -1036,11 +1085,60 @@ impl NodesApp {
         };
         self.save_to(path)
     }
+    fn open_save_copy(&mut self) {
+        // A copy is never the save required by a pending document departure.
+        if self.after_save.is_some() || self.confirm_action.is_some() {
+            return;
+        }
+        self.file_picker = Some(FilePicker::new(
+            FileTask::SaveCopy,
+            self.start_directory(),
+            format!("{}-copy.morph", safe_name(&self.project.name)),
+        ));
+    }
+
+    fn save_copy_to(&mut self, path: PathBuf) -> bool {
+        // Do not let a copy overwrite the currently edited document, even if
+        // it was reached through a different spelling or a directory symlink.
+        if self
+            .file_path
+            .as_ref()
+            .is_some_and(|source| same_project_path(source, &path))
+            || self.recovery_slot.as_ref().is_some_and(|slot| {
+                same_project_path(slot.path(), &path)
+                    || same_project_path(&slot.path().with_file_name("previous.morph"), &path)
+            })
+        {
+            self.notify("コピーは別のファイル名で保存してください。", true);
+            return false;
+        }
+        // Reuse the manual-save codec, atomic replacement and destination
+        // backup, but do not change the active document, dirty flag, autosave
+        // timer, history or recovery slot.
+        match persistence::save_with_backup(&path, &self.project) {
+            Ok(()) => {
+                self.notify(
+                    "作品コピーを保存しました。編集中の作品は変更されません。",
+                    false,
+                );
+                true
+            }
+            Err(error) => {
+                self.notify(error, true);
+                false
+            }
+        }
+    }
+
     fn save_to(&mut self, path: PathBuf) -> bool {
+        // A save can occur before the frame's edit tracker has run. A failed
+        // write must not hide such an edit or advance the clean baseline.
+        self.refresh_dirty();
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
                 let history_error = self.recent_projects.record(&path).err();
                 self.file_path = Some(path);
+                self.saved_document = Some(self.project.clone());
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
                 if let Some(slot) = self.recovery_slot.take()
@@ -1108,6 +1206,8 @@ impl NodesApp {
             return;
         }
         self.apply_departing_gcode_drafts(ctx);
+        // Menus, commands and drops can request departure before finish().
+        self.refresh_dirty();
         if self.dirty {
             self.confirm_action = Some(action);
         } else {
@@ -1171,6 +1271,8 @@ impl NodesApp {
             self.record_recent_project(&path);
         }
         self.dirty = recovered;
+        // A recovered snapshot has no saved baseline until it is saved again.
+        self.saved_document = (!recovered).then(|| self.project.clone());
         self.stl_export.project_changed();
         self.tutorial.project_changed();
         // Keep the private clipboard across document replacement.
@@ -1196,8 +1298,10 @@ impl NodesApp {
         self.in_flight = None;
         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
         self.preview_cache = None;
+        self.temporary_preview_cache = None;
         self.diagnostics = None;
         self.diagnostics_window.project_changed();
+        self.diagnostics_window.reset_debugger();
         self.performance.report = None;
         // The worker clears its evaluator cache on the first request of a
         // new epoch (laptop_perf::Policy::prepare).
@@ -1250,6 +1354,7 @@ impl NodesApp {
         if let Some((task, event)) = response {
             self.file_picker = None;
             match event {
+                PickerEvent::Cancelled if task == FileTask::SaveCopy => {}
                 PickerEvent::Cancelled => {
                     self.after_save = None;
                     self.import_target = None;
@@ -1258,6 +1363,10 @@ impl NodesApp {
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
+                    FileTask::SaveCopy => {
+                        self.apply_departing_gcode_drafts(ctx);
+                        self.save_copy_to(path);
+                    }
                     FileTask::Save => self.finish_save_picker(path, ctx),
                     FileTask::SavePart => {
                         let result = self
@@ -1719,6 +1828,13 @@ impl NodesApp {
                     Err(e) => self.notify(e, true),
                 }
             }
+            PartAction::AddLoop(def_id) => {
+                let at = self.canvas.center_for_add(&self.project);
+                match cluster::instantiate_loop(&mut self.project.graph, def_id, at) {
+                    Ok(id) => self.canvas.select_only(id),
+                    Err(e) => self.notify(e, true),
+                }
+            }
             PartAction::Export(def_id) => {
                 let name = self
                     .project
@@ -2164,7 +2280,7 @@ impl NodesApp {
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
-            self.dirty = true;
+            self.refresh_dirty();
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
@@ -2184,7 +2300,7 @@ impl NodesApp {
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
-            self.dirty = true;
+            self.refresh_dirty();
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
@@ -2502,8 +2618,20 @@ impl NodesApp {
                                 self.save(false);
                                 ui.close();
                             }
-                            if ui.button("名前を付けて保存").clicked() {
+                            if ui
+                                .button("名前を付けて保存")
+                                .on_hover_text("保存後は新しいファイルを編集します。")
+                                .clicked()
+                            {
                                 self.save(true);
+                                ui.close();
+                            }
+                            if ui
+                                .button("作品コピーを保存")
+                                .on_hover_text("現在の編集先と未保存状態は変わりません。")
+                                .clicked()
+                            {
+                                self.open_save_copy();
                                 ui.close();
                             }
                             ui.separator();
@@ -2689,11 +2817,21 @@ impl NodesApp {
                                 self.diagnostics_window.open = true;
                                 ui.close();
                             }
-                            if ui.button("選択にズーム  Shift+F").clicked() {
+                            if ui
+                                .add_enabled(
+                                    !self.canvas.selected.is_empty(),
+                                    egui::Button::new("選択にズーム  Shift+F"),
+                                )
+                                .clicked()
+                            {
                                 self.canvas.fit_selection_requested = true;
                                 ui.close();
                             }
-                            if ui.button("全体表示  F").clicked() {
+                            if ui.button("キャンバス全体を表示  Home").clicked() {
+                                self.canvas.fit_requested = true;
+                                ui.close();
+                            }
+                            if ui.button("形とキャンバスの全体表示  F").clicked() {
                                 self.canvas.fit_requested = true;
                                 self.fit_preview();
                                 ui.close();
@@ -2819,9 +2957,12 @@ impl NodesApp {
                                     );
                                 }
                             }
-                            if self.dirty {
-                                ui.label(theme::small("未保存"));
-                            }
+                            unsaved_presentation::project_indicator(
+                                ui,
+                                &self.project.name,
+                                self.dirty,
+                                self.file_path.as_deref(),
+                            );
                         }
                     },
                 );
@@ -3522,23 +3663,8 @@ impl NodesApp {
             selected.len(),
             selected.len()
         )));
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button("有効 / 無効")
-                .on_hover_text("Ctrl+E")
-                .clicked()
-            {
-                self.toggle_off_selected();
-            }
-            if ui
-                .small_button("表示 / 非表示")
-                .on_hover_text("Ctrl+Q")
-                .clicked()
-            {
-                self.toggle_preview_selected();
-            }
-        });
-        if kind == NodeKind::Cluster
+        let _ = multi_selection_properties::show(ui, &mut self.project.graph, &selected);
+        if nodes::cluster::is_definition_node(kind)
             || self
                 .project
                 .graph
@@ -4107,7 +4233,7 @@ impl NodesApp {
                 ));
             }
         }
-        if node.kind == NodeKind::Cluster
+        if nodes::cluster::is_definition_node(node.kind)
             && let Some(action) = crate::script_ui::cluster_panel(ui, &mut self.project.graph, id)
         {
             self.part_action(action);
@@ -4252,18 +4378,44 @@ impl NodesApp {
                         status_slot
                     })
                     .inner;
+                // Read-only, current geometry only. Never change Node.preview,
+                // selection or the ordinary preview cache for a held key.
+                let hovered = if self.coordinate_popup_allowed()
+                    && !self.command_palette.open
+                    && !self.stale()
+                {
+                    self.canvas.temporary_preview_target(ctx, &self.project)
+                } else {
+                    None
+                };
+                let temporary = hovered.filter(|id| {
+                    same_calculation(&self.edits.previous.graph, &self.project.graph)
+                        && self
+                            .evaluation
+                            .as_ref()
+                            .and_then(|e| e.outputs.get(id))
+                            .and_then(|result| result.as_ref().ok())
+                            .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
+                });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
-                let items = self.previews();
-                let result_label = preview_result_label(
-                    self.stale(),
-                    self.worker_failed,
-                    self.evaluation.as_ref(),
-                    self.preview_cache
-                        .as_ref()
-                        .map(|cache| cache.key.as_slice())
-                        .unwrap_or(&[]),
-                );
+                let items = self.previews_for(temporary);
+                let result_label = if let Some(id) = temporary {
+                    format!("一時表示 #{id} · P を離して戻る")
+                } else if hovered.is_some() {
+                    "一時表示できる形状がないか、表示上限を超えています。".to_owned()
+                } else {
+                    preview_result_label(
+                        self.stale(),
+                        self.worker_failed,
+                        self.evaluation.as_ref(),
+                        self.preview_cache
+                            .as_ref()
+                            .map(|cache| cache.key.as_slice())
+                            .unwrap_or(&[]),
+                    )
+                    .to_string()
+                };
                 // Place the status in the header row reserved above. Laying it
                 // out here would add a row (or, as a bare right-to-left layout,
                 // centre it in the remaining height) and push the viewport down.
@@ -4276,7 +4428,7 @@ impl NodesApp {
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.
-                let current = interactions_are_current(self.stale());
+                let current = temporary.is_none() && interactions_are_current(self.stale());
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -4561,13 +4713,16 @@ impl NodesApp {
                             }
                             if ui
                                 .small_button("全体")
-                                .on_hover_text("すべてのノードを画面に収める · F")
+                                .on_hover_text("すべてのノードを画面に収める · Home")
                                 .clicked()
                             {
                                 self.canvas.fit_requested = true;
                             }
                             if ui
-                                .small_button("選択")
+                                .add_enabled(
+                                    !self.canvas.selected.is_empty(),
+                                    egui::Button::new("選択").small(),
+                                )
                                 .on_hover_text("選んだノードにズーム · Shift+F")
                                 .clicked()
                             {
@@ -4668,7 +4823,13 @@ impl NodesApp {
                                     ui.close();
                                 }
                             });
-                            ui.label(theme::small(format!("{:.0}%", self.project.zoom * 100.)));
+                            let percent = self.project.zoom * 100.;
+                            let zoom_label = if percent < 1. {
+                                format!("{percent:.4}%")
+                            } else {
+                                format!("{percent:.0}%")
+                            };
+                            ui.label(theme::small(zoom_label));
                         });
                     });
                 let stale = self.stale();
@@ -4888,30 +5049,58 @@ impl NodesApp {
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
                 ui.set_width(width);
-                let id = ui.make_persistent_id("node_palette_query");
-                let (r, committed) = ime_input::singleline(
-                    ui, id, &self.palette_query,
-                    |ui, text, id| {
-                        ui.add(egui::TextEdit::singleline(text)
-                            .id(id)
-                            .hint_text(if wire_type.is_some() {
-                                "円 / twist / 出力:曲線"
-                            } else {
-                                "箱 / move / 入力:数値 / > 保存"
-                            })
-                            .desired_width(f32::INFINITY))
-                    },
-                );
-                let query_changed = committed.is_some();
-                if let Some(text) = committed { self.palette_query = text; }
                 let first = self.palette_focus;
-                if first { r.request_focus(); self.palette_focus = false; }
+                let mut query_changed = false;
+                let id = ui.make_persistent_id("node_palette_query");
+                let (r, committed) = ui
+                    .horizontal(|ui| {
+                        let edited =
+                            ime_input::singleline(ui, id, &self.palette_query, |ui, text, id| {
+                                ui.add(
+                                    egui::TextEdit::singleline(text)
+                                        .id(id)
+                                        .hint_text(if wire_type.is_some() {
+                                            "円 / twist / 出力:曲線"
+                                        } else {
+                                            "箱 / move / 入力:数値 / > 保存"
+                                        })
+                                        .desired_width((width - 85.).max(80.)),
+                                )
+                            });
+                        if !composing
+                            && node_search_view::clear_button(
+                                ui,
+                                &mut self.palette_query,
+                                &mut self.palette_cursor,
+                            )
+                        {
+                            query_changed = true;
+                            self.palette_focus = true;
+                        }
+                        edited
+                    })
+                    .inner;
+                // A clear in the same frame wins over the stale committed text.
+                if let Some(text) = committed
+                    && !query_changed
+                {
+                    self.palette_query = text;
+                    query_changed = true;
+                }
+                if first {
+                    r.request_focus();
+                    self.palette_focus = false;
+                }
                 if query_changed {
                     self.palette_cursor = 0;
                     self.palette_wire_port = 0;
                 }
                 if let Some(name) = &wire_name {
-                    ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
+                    ui.label(theme::small(format!(
+                        "{} · {} と接続できる候補のみ",
+                        name,
+                        wire_type.map(DataType::label).unwrap_or("データ")
+                    )));
                 }
                 if wire_type.is_none()
                     && let Some(commands) = ui_polish::rank_commands(&self.palette_query)
@@ -4927,25 +5116,35 @@ impl NodesApp {
                     if enter && !query_changed {
                         command = commands.get(self.palette_cursor).copied();
                     }
-                    ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
-                    egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
-                        for (index, item) in commands.iter().enumerate() {
-                            let response = ui.selectable_label(index == self.palette_cursor, item.label());
-                            if index == self.palette_cursor && (first || up || down || query_changed) {
-                                response.scroll_to_me(None);
+                    ui.label(theme::small(format!(
+                        "操作 {} 件 · ↑↓ / Enter",
+                        commands.len()
+                    )));
+                    egui::ScrollArea::vertical()
+                        .max_height(max_height)
+                        .show(ui, |ui| {
+                            for (index, item) in commands.iter().enumerate() {
+                                let response =
+                                    ui.selectable_label(index == self.palette_cursor, item.label());
+                                if index == self.palette_cursor
+                                    && (first || up || down || query_changed)
+                                {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    command = Some(*item);
+                                }
                             }
-                            if response.clicked() {
-                                command = Some(*item);
+                            if commands.is_empty() {
+                                ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
                             }
-                        }
-                        if commands.is_empty() {
-                            ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
-                        }
-                    });
+                        });
                     return;
                 }
                 if wire_type.is_none() {
-                    ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
+                    ui.label(theme::small(
+                        "「>」から保存・書き出しなどの操作を検索できます。",
+                    ));
                 }
                 let matches = palette_type_filter::rank(ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
@@ -4981,31 +5180,57 @@ impl NodesApp {
                         )));
                     }
                 }
-                if enter && !query_changed { add = matches.get(self.palette_cursor).copied(); }
-                ui.label(theme::small(format!("{} 件 · ↑↓ / Enter", matches.len())));
+                if enter && !query_changed {
+                    add = matches.get(self.palette_cursor).copied();
+                }
+                let state = node_search_view::view(false, matches.len());
+                node_search_view::show_status(ui, state, wire_type.is_some());
                 let cursor = self.palette_cursor;
-                egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                node_search_view::results_scroll(ui, max_height, |ui| {
                     for (index, kind) in matches.iter().enumerate() {
                         let spec = kind.spec();
                         let favorite = self.favorites.contains(kind);
-                        let response = ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
-                            node_icons::paint(ui.painter(), r, *kind, spec.category, theme::category_color(spec.category));
-                            let star = if favorite { "★ " } else { "" };
-                            let row = ui.selectable_label(index == cursor, format!("{star}{}", spec.label))
-                                .on_hover_text(spec.description);
-                            theme::pill(ui, spec.category, theme::category_color(spec.category));
-                            ui.label(theme::small(ui_polish::signature(*kind)));
-                            row
-                        }).inner;
+                        let response = ui
+                            .horizontal(|ui| {
+                                let (r, _) =
+                                    ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
+                                node_icons::paint(
+                                    ui.painter(),
+                                    r,
+                                    *kind,
+                                    spec.category,
+                                    theme::category_color(spec.category),
+                                );
+                                let star = if favorite { "★ " } else { "" };
+                                let row = ui
+                                    .selectable_label(
+                                        index == cursor,
+                                        format!("{star}{}", spec.label),
+                                    )
+                                    .on_hover_text(spec.description);
+                                theme::pill(
+                                    ui,
+                                    spec.category,
+                                    theme::category_color(spec.category),
+                                );
+                                ui.label(theme::small(ui_polish::signature(*kind)));
+                                row
+                            })
+                            .inner;
                         response.context_menu(|ui| {
-                            let text = if favorite { "★ お気に入りから外す" } else { "★ お気に入りに追加" };
+                            let text = if favorite {
+                                "★ お気に入りから外す"
+                            } else {
+                                "★ お気に入りに追加"
+                            };
                             if ui.button(text).clicked() {
                                 star = Some(*kind);
                                 ui.close();
                             }
                         });
-                        if index == cursor && (first || up || down || query_changed) { response.scroll_to_me(None); }
+                        if index == cursor && (first || up || down || query_changed) {
+                            response.scroll_to_me(None);
+                        }
                         if response.clicked() {
                             if self.palette_cursor != index {
                                 self.palette_wire_port = 0;
@@ -5013,10 +5238,6 @@ impl NodesApp {
                             self.palette_cursor = index;
                             add = Some(*kind);
                         }
-                    }
-                    if matches.is_empty() {
-                        ui.label(if wire_type.is_some() { "接続できる候補がありません。検索語を変えるか Esc で中止してください。" }
-                            else { "見つかりません。例: 円を作る、面を作る、花瓶を作る" });
                     }
                 });
             });
@@ -5051,6 +5272,7 @@ impl NodesApp {
             SaveAs => {
                 self.save(true);
             }
+            SaveCopy => self.open_save_copy(),
             Export => self.stl_export.open_dialog(),
             Help => self.open_help(),
             Tutorial => self.tutorial.start(),
@@ -5189,6 +5411,7 @@ impl NodesApp {
             SaveProjectAs => {
                 self.save(true);
             }
+            SaveProjectCopy => self.open_save_copy(),
             ExportStl => self.stl_export.open_dialog(),
             ExportStep => self.open_step_export_from_selection(),
             Export3dm => self.open_3dm_export(),
@@ -5502,7 +5725,13 @@ impl NodesApp {
             ui.set_width(390.);
             ui.heading("作品に未保存の変更があります");
             ui.add_space(9.);
-            ui.label("変更を保存してから進みますか？");
+            unsaved_presentation::departure_message(
+                ui,
+                &self.project.name,
+                self.dirty,
+                self.file_path.as_deref(),
+                &action,
+            );
             ui.add_space(14.);
             ui.horizontal(|ui| {
                 let save = ui.button("保存して進む").clicked();
@@ -5828,6 +6057,7 @@ impl eframe::App for NodesApp {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
+        self.operation_statusbar(ctx);
         self.timeline_window(ctx);
         self.show_partial_3dm_notice(ctx);
         let (library, workspace) = visible_panels(
@@ -5841,6 +6071,7 @@ impl eframe::App for NodesApp {
             if self.viewport.gumball.enabled() {
                 self.viewport.gumball.suspend();
             }
+            self.temporary_preview_cache = None;
             self.cad_panels(ctx);
             None
         } else {
@@ -5853,6 +6084,7 @@ impl eframe::App for NodesApp {
                 self.right_panel(ctx);
             } else {
                 self.sidebar_widths.hidden("workspace");
+                self.temporary_preview_cache = None;
                 if self.viewport.gumball.enabled() {
                     self.viewport.gumball.suspend();
                 }
@@ -5932,9 +6164,23 @@ impl eframe::App for NodesApp {
         // Edits earlier in this frame queue their revision below. Neither
         // result window should act on the previous result during that interval.
         let stale = self.stale()
-            || ((self.values_open || self.diagnostics_window.open || self.performance.open)
+            || ((self.values_open
+                || self.diagnostics_window.open
+                || self.performance.open
+                || self.diagnostics_window.is_recording())
                 && !same_calculation(&self.edits.previous.graph, &self.project.graph));
         self.values_window(ctx, stale);
+        let selection = if self.canvas.selected.len() == 1 {
+            self.canvas.selected.first().copied()
+        } else {
+            None
+        };
+        self.diagnostics_window.observe_selection(
+            selection,
+            self.evaluation.as_ref(),
+            stale,
+            self.evaluation_serial,
+        );
         if let Some(id) = self.diagnostics_window.show(
             ctx,
             self.diagnostics.as_ref(),
@@ -6089,18 +6335,7 @@ impl eframe::App for NodesApp {
             self.canvas.connecting = None;
             self.notify(error, true);
         }
-        let suppress_checkpoint = self.suppress_history
-            && (!self.history_restored_this_frame || self.replaced_document_this_frame);
-        let (edited, recalculate) = self.edits.finish(
-            &self.project,
-            ctx.input(|i| i.pointer.any_down()),
-            suppress_checkpoint,
-            &mut self.history,
-        );
-        self.dirty |= edited;
-        if recalculate {
-            self.queue_compute();
-        }
+        let edited = self.finish_document_edits(ctx.input(|i| i.pointer.any_down()));
         self.gui_ipc_tick(
             ctx,
             edited || self.suppress_history,
@@ -6158,6 +6393,7 @@ impl eframe::App for NodesApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.apply_departing_gcode_drafts(ctx);
+            self.refresh_dirty();
             if self.dirty {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 // Let an existing file picker finish/cancel before presenting
@@ -6759,6 +6995,10 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
 mod sidebar_width;
 
 #[cfg(test)]
+#[path = "project_dirty_state_tests.rs"]
+mod project_dirty_state_tests;
+
+#[cfg(test)]
 #[path = "signed_zero_tests.rs"]
 mod signed_zero_tests;
 
@@ -6894,6 +7134,37 @@ fn category_rank(category: &str) -> usize {
 fn export_3dm_file_name(name: &str) -> String {
     format!("{}.3dm", safe_name(name))
 }
+// Resolve existing paths (including Windows case/short-name aliases and
+// directory symlinks); for a missing file, compare its resolved parent and
+// filename when available. The writer atomically replaces the destination
+// directory entry, so distinct hard-link names do not modify the source.
+fn same_project_path(a: &Path, b: &Path) -> bool {
+    fn resolved(path: &Path) -> Option<PathBuf> {
+        std::fs::canonicalize(path).ok().or_else(|| {
+            let name = path.file_name()?;
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            Some(std::fs::canonicalize(parent).ok()?.join(name))
+        })
+    }
+    fn equal(a: &Path, b: &Path) -> bool {
+        if a == b {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            // Conservative for a case-sensitive Windows directory as well.
+            a.to_string_lossy()
+                .eq_ignore_ascii_case(&b.to_string_lossy())
+        }
+        #[cfg(not(windows))]
+        false
+    }
+    equal(a, b) || matches!((resolved(a), resolved(b)), (Some(a), Some(b)) if equal(&a, &b))
+}
+
 fn safe_name(name: &str) -> String {
     let result: String = name
         .chars()
@@ -8528,7 +8799,7 @@ fn batch_parameter_state(
     kind: NodeKind,
     key: &str,
 ) -> Option<(InputSpec, f64, bool)> {
-    if selected.len() < 2 || kind == NodeKind::Cluster {
+    if selected.len() < 2 || nodes::cluster::is_definition_node(kind) {
         return None;
     }
     let spec = kind.spec().inputs.iter().find(|input| input.key == key)?;
@@ -10652,6 +10923,8 @@ mod coordinates_product_ui_tests;
 #[cfg(test)]
 #[path = "evaluation_cancel_recovery_tests.rs"]
 mod evaluation_cancel_recovery_tests;
+#[cfg(test)]
+mod save_copy_tests;
 #[cfg(test)]
 #[path = "undo_operation_boundary_tests.rs"]
 mod undo_operation_boundary_tests;

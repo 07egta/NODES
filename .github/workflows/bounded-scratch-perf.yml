@@ -1,0 +1,88 @@
+name: Bounded scratch memory comparison
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'examples/bounded_scratch_benchmark.rs'
+      - 'scripts/compare_bounded_scratch.py'
+      - '.github/workflows/bounded-scratch-perf.yml'
+      - 'src/polygon_triangulation.rs'
+      - 'src/data_tree_nodes.rs'
+      - 'tests/bounded_scratch_contracts.rs'
+      - 'tests/compact_branch_experiment.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bounded-scratch-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_TERM_COLOR: never
+  BASE_SHA: 29305e2b9b9015ac1143966cab004438eed03623
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          path: candidate
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev time
+      - name: Verify exact revisions and identical benchmark source
+        run: |
+          test "$(git -C baseline rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$HEAD_SHA"
+          cp candidate/examples/bounded_scratch_benchmark.rs baseline/examples/bounded_scratch_benchmark.rs
+          cmp candidate/examples/bounded_scratch_benchmark.rs baseline/examples/bounded_scratch_benchmark.rs
+      - name: Focused candidate tests
+        working-directory: candidate
+        run: |
+          cargo test --locked --test bounded_scratch_contracts --test compact_branch_experiment
+          cargo test --locked --lib polygon_triangulation::tests
+      - name: Compile identical release workloads
+        run: |
+          (cd baseline && cargo build --release --locked --example bounded_scratch_benchmark)
+          (cd candidate && cargo build --release --locked --example bounded_scratch_benchmark)
+      - name: Alternate base and candidate on this runner
+        run: |
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          python candidate/scripts/compare_bounded_scratch.py --base "baseline/target/release/examples/bounded_scratch_benchmark$suffix" --head "candidate/target/release/examples/bounded_scratch_benchmark$suffix" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --source candidate/examples/bounded_scratch_benchmark.rs --output bounded-scratch.json
+      - name: Upload exact-head receipts
+        if: ${{ always() && hashFiles('bounded-scratch.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bounded-scratch-${{ runner.os }}-${{ env.HEAD_SHA }}
+          path: bounded-scratch.json
+          if-no-files-found: error
+          retention-days: 14

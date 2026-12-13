@@ -952,9 +952,8 @@ pub(crate) fn evaluate_node(
         );
     }
     if crate::data_tree_nodes::is_tree_kind(node.kind) {
-        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
-            crate::data_tree_nodes::run_tree(node, &inputs, cancel)?,
+            crate::data_tree_nodes::run_tree_borrowed(node, &inputs, cancel)?,
             cancel,
         );
     }
@@ -1089,34 +1088,33 @@ pub(crate) fn evaluate_node(
                 paths.extend(tree.branches.keys().cloned());
             }
         }
-        legacy = paths
-            .into_iter()
-            .map(|path| {
-                let lists: Vec<&[Value]> = inputs
-                    .iter()
-                    .map(|t| {
-                        t.branches
-                            .get(&path)
-                            .or_else(|| {
-                                if t.branches.len() == 1 {
-                                    t.branches.values().next()
-                                } else {
-                                    None
-                                }
-                            })
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[])
-                    })
-                    .collect();
-                dt::BranchMatch { path, lists }
-            })
-            .collect::<Vec<_>>()
-            .into_iter();
+        legacy = paths.into_iter().map(|path| {
+            let lists: Vec<&[Value]> = inputs
+                .iter()
+                .map(|t| {
+                    t.branches
+                        .get(&path)
+                        .or_else(|| {
+                            if t.branches.len() == 1 {
+                                t.branches.values().next()
+                            } else {
+                                None
+                            }
+                        })
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[])
+                })
+                .collect();
+            dt::BranchMatch { path, lists }
+        });
         &mut legacy
     };
     // Both matchers yield unique paths in ascending order (master keys then
     // the extension past the last key, or a BTreeSet). Collect the branches
     // and bulk-build the map once instead of searching it twice per branch.
+    // The reference-only `args` scratch is local to this node invocation. Its capacity
+    // is bounded by ItemMatches' 64-port admission limit, and it drops on all exits.
+    let mut args = Vec::new();
     let mut result: Vec<(dt::Path, Vec<Value>)> = Vec::new();
     let mut total_items = 0usize;
     let mut total_weight = 0usize;
@@ -1240,7 +1238,6 @@ pub(crate) fn evaluate_node(
                     values = batch?;
                     total_weight = total_weight.saturating_add(values.len());
                 } else {
-                    let mut args = Vec::with_capacity(lists.len());
                     let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
                     let mut processed = 0usize;
                     while matches.next_into(&mut args) {

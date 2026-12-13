@@ -1252,6 +1252,9 @@ pub fn run_list(
         }
         K::CurveJoin => {
             let tolerance = setting(lists, 1)?;
+            if !tolerance.is_finite() || tolerance < 0. {
+                return Err("結合の許容距離は0以上の有限値にしてください。".into());
+            }
             if list.len() >= 32
                 && let Some(result) = polyline_join::try_join(list, tolerance, stop)?
             {

@@ -22,6 +22,7 @@ mod math_mapper_ui;
 mod melt;
 mod node_icons;
 mod node_icons_pm;
+mod node_search_view;
 mod node_shelf;
 mod operation_manual;
 mod port_inspector;

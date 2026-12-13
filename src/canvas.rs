@@ -17,7 +17,7 @@ use nodes::{
     cad_scene::ObjectId,
     engine::Evaluation,
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind},
-    persistence::Project,
+    persistence::{MIN_CANVAS_ZOOM, Project},
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -84,6 +84,7 @@ pub struct GraphCanvas {
     /// for a size the canvas never kept.
     fitted_view: Option<(Rect, [f32; 2], f32, bool)>,
     pub last_rect: Option<Rect>,
+    preview_layer: Option<egui::LayerId>,
     /// 格子に吸着: nodes snap to the grid when a drag ends.
     pub snap: bool,
     /// Session-local grid spacing; None preserves the legacy 24-unit default.
@@ -113,6 +114,8 @@ pub struct GraphCanvas {
     node_indices: NodeIndices,
     card_layout: CardLayout,
     minimap: Option<MinimapDrawing>,
+    /// World-space grab offset during a primary minimap drag.
+    minimap_drag_offset: Option<Vec2>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
     /// The one wire menu being shown, independent of current pointer hover.
@@ -194,6 +197,53 @@ impl MinimapDrawing {
         self.inner.center() + (point - self.bounds.center()) * self.scale
     }
 
+    fn unproject(&self, point: Pos2) -> Pos2 {
+        self.bounds.center() + (point - self.inner.center()) / self.scale
+    }
+
+    fn viewport(&self, canvas: Rect, pan: [f32; 2], zoom: f32) -> Rect {
+        let a = to_world(canvas.min, canvas, pan, zoom);
+        let b = to_world(canvas.max, canvas, pan, zoom);
+        Rect::from_two_pos(self.project(a.into()), self.project(b.into()))
+    }
+
+    fn clamp_to_inner(&self, point: Pos2) -> Pos2 {
+        egui::pos2(
+            point.x.clamp(self.inner.min.x, self.inner.max.x),
+            point.y.clamp(self.inner.min.y, self.inner.max.y),
+        )
+    }
+
+    fn position_marker(&self, center: Pos2) -> (Pos2, bool) {
+        if self.inner.contains(center) {
+            (center, true)
+        } else {
+            let edge = self.inner.shrink(4.);
+            (
+                egui::pos2(
+                    center.x.clamp(edge.min.x, edge.max.x),
+                    center.y.clamp(edge.min.y, edge.max.y),
+                ),
+                false,
+            )
+        }
+    }
+
+    fn drag_offset(&self, origin: Pos2, canvas: Rect, pan: [f32; 2], zoom: f32) -> Vec2 {
+        let view = self.viewport(canvas, pan, zoom);
+        if view.contains(origin) && self.inner.contains(origin) {
+            (view.center() - origin) / self.scale
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    fn pan_for(&self, point: Pos2, offset: Vec2, canvas: Rect, zoom: f32) -> [f32; 2] {
+        let world = self.unproject(self.clamp_to_inner(point)) + offset;
+        let pan = canvas.size() / 2. - world.to_vec2() * zoom;
+        [pan.x.clamp(-1e7, 1e7), pan.y.clamp(-1e7, 1e7)]
+    }
+
     fn new(
         nodes: &[Node],
         selected: &BTreeSet<NodeId>,
@@ -205,10 +255,15 @@ impl MinimapDrawing {
         let bounds = nodes.iter().fold(Rect::NOTHING, |bounds, node| {
             bounds.union(Rect::from_min_size(node.position.into(), node_size(node)))
         });
-        if !bounds.is_positive() {
+        if !bounds.is_positive() || inner.width() <= 4. || inner.height() <= 4. {
             return None;
         }
-        let scale = (inner.width() / bounds.width()).min(inner.height() / bounds.height());
+        // Leave room for the minimum-sized marker at either graph edge.
+        let fit = inner.shrink(2.);
+        let scale = (fit.width() / bounds.width()).min(fit.height() / bounds.height());
+        if !scale.is_finite() || scale <= 0. {
+            return None;
+        }
         let mut drawing = Self {
             inner,
             dark,
@@ -226,8 +281,8 @@ impl MinimapDrawing {
         tessellator.set_clip_rect(inner);
         let mut mesh = egui::Mesh::default();
         for node in nodes {
-            let start = drawing.project(node.position.into());
             let full = node_size(node);
+            let center = drawing.project(Pos2::from(node.position) + full / 2.);
             let size = egui::vec2((full.x * scale).max(1.), (full.y * scale).max(1.));
             let color = if selected.contains(&node.id) {
                 theme::teal()
@@ -235,7 +290,7 @@ impl MinimapDrawing {
                 theme::category_color(node.kind.spec().category).gamma_multiply(0.65)
             };
             tessellator.tessellate_rect(
-                &RectShape::filled(Rect::from_min_size(start, size), 1, color),
+                &RectShape::filled(Rect::from_center_size(center, size), 1, color),
                 &mut mesh,
             );
         }
@@ -581,6 +636,26 @@ fn to_world(screen: Pos2, rect: Rect, pan: [f32; 2], zoom: f32) -> [f32; 2] {
     let p = (screen - rect.min - egui::vec2(pan[0], pan[1])) / zoom;
     [p.x, p.y]
 }
+/// The last painted card wins when cards overlap; no graph state is changed.
+fn hovered_preview_card(p: &Project, rect: Rect, point: Pos2) -> Option<NodeId> {
+    if !rect.contains(point) {
+        return None;
+    }
+    p.graph
+        .nodes
+        .iter()
+        .rev()
+        .find(|node| {
+            Rect::from_min_size(
+                to_screen(node.position, rect, p.pan, p.zoom),
+                node_size(node) * p.zoom,
+            )
+            .contains(point)
+        })
+        .filter(|node| !node.off)
+        .map(|node| node.id)
+}
+
 /// Check whether a sampled gesture point lies over a node card.
 fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
     let hidden = annotations::collapsed_members(&p.graph);
@@ -955,6 +1030,7 @@ impl GraphCanvas {
         self.note_focus = false;
         self.fit_selection_requested = false;
         self.probe_source = None;
+        self.preview_layer = None;
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
     }
@@ -1058,6 +1134,50 @@ impl GraphCanvas {
         }
         let at = to_world(screen, rect, p.pan, p.zoom);
         at.iter().all(|v| v.is_finite()).then_some(at)
+    }
+
+    /// Resolve the card under a plain held P key using the last canvas area.
+    /// The canvas is laid out after the right panel, so the last rectangle is
+    /// also used by the existing screen-to-world drop routing.
+    pub(crate) fn temporary_preview_target(
+        &self,
+        ctx: &egui::Context,
+        p: &Project,
+    ) -> Option<NodeId> {
+        if self.connecting.is_some()
+            || self.dragging.is_some()
+            || self.box_start.is_some()
+            || ctx.wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+        {
+            return None;
+        }
+        let point = ctx.input(|input| {
+            (input.raw.focused
+                && input.modifiers.is_none()
+                && input.key_down(egui::Key::P)
+                && !input.pointer.any_down())
+            .then(|| input.pointer.hover_pos())
+            .flatten()
+        })?;
+        let rect = self.last_rect?;
+        let layer = self.preview_layer?;
+        if !rect.contains(point) || ctx.layer_id_at(point) != Some(layer) {
+            return None;
+        }
+        if !self.hide_minimap
+            && p.graph.nodes.len() >= 10
+            && rect.width() >= 340.
+            && rect.height() >= 220.
+            && Rect::from_min_size(
+                rect.right_bottom() - egui::vec2(166., 138.),
+                egui::vec2(154., 96.),
+            )
+            .contains(point)
+        {
+            return None;
+        }
+        hovered_preview_card(p, rect, point)
     }
 
     pub fn select_only(&mut self, id: NodeId) {
@@ -1187,11 +1307,14 @@ impl GraphCanvas {
     pub fn fit(&self, project: &mut Project, rect: Rect) {
         self.fit_nodes(project, rect, false);
     }
-    fn fit_nodes(&self, project: &mut Project, rect: Rect, selected_only: bool) {
-        if project.graph.nodes.is_empty() {
+    fn fit_nodes(&self, project: &mut Project, rect: Rect, selected_only: bool) -> bool {
+        if !frame_rect_usable(rect) {
+            return false;
+        }
+        if project.graph.nodes.is_empty() && !selected_only {
             project.pan = [40., 60.];
             project.zoom = 1.;
-            return;
+            return true;
         }
         let mut bounds = Rect::NOTHING;
         for n in &project.graph.nodes {
@@ -1203,9 +1326,16 @@ impl GraphCanvas {
                 node_size(n),
             ));
         }
-        if bounds.is_positive() {
-            (project.pan, project.zoom) = fit_transform(bounds, rect);
+        if !bounds.is_positive() {
+            return false;
         }
+        // Preserve the normal margins, but do not spend most of a narrow panel on padding.
+        let margin = egui::vec2(
+            48_f32.min(rect.width() / 2.),
+            64_f32.min(rect.height() / 2.),
+        );
+        (project.pan, project.zoom) = fit_transform(bounds, rect, margin, MIN_CANVAS_ZOOM);
+        true
     }
     /// Move the canvas only when an inserted coordinate card would be clipped.
     /// Prefer preserving scale and changing each pan axis by the minimum needed.
@@ -1253,7 +1383,7 @@ impl GraphCanvas {
                 project.pan[1].clamp(min.y, max.y).clamp(-1.0e7, 1.0e7),
             ];
         } else {
-            (project.pan, project.zoom) = fit_transform(bounds, rect);
+            (project.pan, project.zoom) = fit_transform(bounds, rect, egui::vec2(48., 64.), 0.1);
         }
     }
 
@@ -1681,15 +1811,19 @@ impl GraphCanvas {
                 self.fit_requested = true;
             }
         }
-        if self.fit_selection_requested {
-            self.fit_nodes(p, rect, true);
-            self.fit_selection_requested = false;
-            self.fit_requested = false;
-            self.fitted_view = Some((rect, p.pan, p.zoom, true));
-        } else if self.fit_requested {
-            self.fit(p, rect);
-            self.fit_requested = false;
-            self.fitted_view = Some((rect, p.pan, p.zoom, false));
+        self.preview_layer = Some(ui.layer_id());
+        if self.fit_selection_requested || self.fit_requested {
+            // Wait for a real canvas after a temporarily collapsed/resized panel.
+            if frame_rect_usable(rect) {
+                let selection = std::mem::take(&mut self.fit_selection_requested);
+                let all = std::mem::take(&mut self.fit_requested);
+                if selection && self.fit_nodes(p, rect, true) {
+                    self.fitted_view = Some((rect, p.pan, p.zoom, true));
+                } else if all {
+                    self.fit(p, rect);
+                    self.fitted_view = Some((rect, p.pan, p.zoom, false));
+                }
+            }
         } else if keyboard_idle
             && keyboard_zoom_focus_free
             && self.keyboard_output_popup.is_none()
@@ -1743,7 +1877,23 @@ impl GraphCanvas {
                 egui::vec2(154., 96.),
             )
         });
-        let over_map = pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
+        if map_rect.is_none() {
+            self.minimap_drag_offset = None;
+            if p.graph.nodes.is_empty() {
+                self.minimap = None;
+            }
+        }
+        // Retain ownership of a minimap drag until its release, even outside
+        // the overlay. Underlying canvas cards must not receive that gesture.
+        let map_press = ui.input(|i| {
+            i.pointer.primary_down()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)))
+        });
+        let over_map = self.minimap_drag_offset.is_some()
+            || map_press
+            || pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
         // Keep the underlying tooltip and its diagnostics intact. Only the
         // optional type prefix is suppressed while moving or making a wire.
         let type_hints = ui_polish::hover_labels_enabled()
@@ -1842,7 +1992,11 @@ impl GraphCanvas {
                 || middle_pan_active
                 || (keyboard_pan && ui.input(|i| i.pointer.primary_down())));
         if !cancel_node_gesture && !node_gesture_active && (middle_down || middle_pan_active) {
-            if self.middle_pan_pointer.is_none() && middle_down {
+            if self.middle_pan_pointer.is_none()
+                && middle_down
+                && self.minimap_drag_offset.is_none()
+                && !map_press
+            {
                 // Start only on a fresh middle press in this canvas, even
                 // above a node card; never recapture a canceled held button.
                 let origin = ui.input(|i| {
@@ -1879,6 +2033,8 @@ impl GraphCanvas {
         } else if !cancel_node_gesture
             && pan_active
             && keyboard_pan
+            && self.minimap_drag_offset.is_none()
+            && !map_press
             && (response.dragged_by(egui::PointerButton::Primary)
                 || (!over_map && response.hovered()))
         {
@@ -3571,14 +3727,50 @@ impl GraphCanvas {
         };
         let response = ui
             .interact(map, Id::new("canvas_minimap"), Sense::click_and_drag())
-            .on_hover_text("ミニマップ：クリック・ドラッグで表示位置を移動");
-        if (response.clicked() || response.dragged_by(egui::PointerButton::Primary))
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let world = drawing.bounds.center() + (pos - inner.center()) / drawing.scale;
-            let pan = canvas.size() / 2. - world.to_vec2() * p.zoom;
-            p.pan = [pan.x.clamp(-1e7, 1e7), pan.y.clamp(-1e7, 1e7)];
-            ui.ctx().request_repaint();
+            .on_hover_text("ミニマップ：クリックで中心を移動・表示枠をドラッグ");
+        let primary = egui::PointerButton::Primary;
+        if !ui.input(|i| i.raw.focused) {
+            self.minimap_drag_offset = None;
+        } else {
+            if response.drag_started_by(primary)
+                && let Some(origin) = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or(response.interact_pointer_pos())
+            {
+                self.minimap_drag_offset = Some(drawing.drag_offset(origin, canvas, p.pan, p.zoom));
+            }
+            let released = response.drag_stopped_by(primary);
+            // Use the actual release event, not a subsequent hover in the same frame.
+            let clicked = response.clicked_by(primary);
+            let position = if released || clicked {
+                ui.input(|i| {
+                    i.events.iter().rev().find_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } => Some(*pos),
+                        _ => None,
+                    })
+                })
+            } else {
+                response.interact_pointer_pos()
+            };
+            let offset = if clicked {
+                Some(Vec2::ZERO)
+            } else if response.dragged_by(primary) || released {
+                self.minimap_drag_offset
+            } else {
+                None
+            };
+            if let (Some(pos), Some(offset)) = (position, offset) {
+                p.pan = drawing.pan_for(pos, offset, canvas, p.zoom);
+                ui.ctx().request_repaint();
+            }
+            if released || !ui.input(|i| i.pointer.primary_down()) {
+                self.minimap_drag_offset = None;
+            }
         }
         painter.rect_filled(map, 8, theme::panel_bg());
         painter.rect_stroke(
@@ -3589,20 +3781,32 @@ impl GraphCanvas {
         );
         let mini = painter.with_clip_rect(inner);
         mini.add(drawing.shape.clone());
-        let a = to_world(canvas.min, canvas, p.pan, p.zoom);
-        let b = to_world(canvas.max, canvas, p.pan, p.zoom);
-        let view = Rect::from_two_pos(drawing.project(a.into()), drawing.project(b.into()));
-        if view.intersects(inner) {
-            mini.rect_filled(view.intersect(inner), 2, theme::teal().gamma_multiply(0.14));
+        let view = drawing.viewport(canvas, p.pan, p.zoom);
+        let visible = view.intersect(inner);
+        if visible.is_positive() {
+            mini.rect_filled(visible, 2, theme::teal().gamma_multiply(0.14));
+            // Clip the real outline, not a replacement outline along the map edge.
             mini.rect_stroke(
-                view.intersect(inner),
+                view,
                 2,
                 Stroke::new(1.5_f32, theme::teal()),
                 egui::StrokeKind::Inside,
             );
         }
+        let (marker, inside) = drawing.position_marker(view.center());
+        if inside {
+            mini.circle_filled(marker, 2., theme::teal());
+        } else {
+            // Keep a hollow position indicator visible even when the entire
+            // viewport is outside the graph. Inset it to avoid clipping.
+            mini.circle_stroke(marker, 3., Stroke::new(1.5_f32, theme::teal()));
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_minimap_tests.rs"]
+mod minimap_tests;
 
 impl GraphCanvas {
     /// Coloured rectangles behind member nodes. The label band selects (click), moves
@@ -4074,10 +4278,16 @@ fn short(text: &str, max: usize) -> String {
     out
 }
 
-fn fit_transform(bounds: Rect, rect: Rect) -> ([f32; 2], f32) {
-    let zoom = ((rect.width() - 48.).max(1.) / bounds.width().max(1.))
-        .min((rect.height() - 64.).max(1.) / bounds.height().max(1.))
-        .clamp(0.1, 1.15);
+fn frame_rect_usable(rect: Rect) -> bool {
+    [rect.width(), rect.height()]
+        .into_iter()
+        .all(|length| length.is_finite() && length >= 4.)
+}
+
+fn fit_transform(bounds: Rect, rect: Rect, margin: Vec2, min_zoom: f32) -> ([f32; 2], f32) {
+    let zoom = ((rect.width() - margin.x).max(1.) / bounds.width().max(1.))
+        .min((rect.height() - margin.y).max(1.) / bounds.height().max(1.))
+        .clamp(min_zoom, 1.15);
     let pan = rect.size() / 2. - bounds.center().to_vec2() * zoom;
     (
         [pan.x.clamp(-1.0e7, 1.0e7), pan.y.clamp(-1.0e7, 1.0e7)],
@@ -4170,7 +4380,10 @@ fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
     {
         return;
     }
-    let next = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(0.1, 2.5);
+    // A fit can start below the ordinary manual zoom floor. Recover smoothly
+    // from that overview instead of jumping to 10% on the first wheel/key step.
+    let min_zoom = 0.1_f32.min(p.zoom).max(MIN_CANVAS_ZOOM);
+    let next = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(min_zoom, 2.5);
     if next == p.zoom {
         // Saturation or sub-ULP motion must not repeatedly round the pan.
         return;
@@ -5868,12 +6081,178 @@ mod premium_tests {
 
     #[test]
     fn fit_is_finite_for_narrow_and_large_graphs() {
-        let bounds = Rect::from_min_size(egui::pos2(-200., -400.), egui::vec2(8000., 6000.));
-        for size in [[640., 360.], [1280., 720.], [1920., 1080.], [2560., 1600.]] {
-            let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(size[0], size[1]));
-            let (pan, zoom) = fit_transform(bounds, rect);
-            assert!((0.1..=1.15).contains(&zoom));
-            assert!(pan.iter().all(|v| v.is_finite()));
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Number, [-1e6, -1e6]).unwrap();
+        graph.add(NodeKind::Add, [1e6, 1e6]).unwrap();
+        let mut project = Project::new("fit bounds", graph);
+        let canvas = GraphCanvas::default();
+        for size in [[4., 4.], [160., 90.], [640., 360.], [1920., 1080.]] {
+            let rect = Rect::from_min_size(egui::pos2(36., 51.), egui::vec2(size[0], size[1]));
+            canvas.fit(&mut project, rect);
+            assert!((MIN_CANVAS_ZOOM..=1.15).contains(&project.zoom));
+            assert!(project.pan.iter().all(|v| v.is_finite()));
+            assert_framed(&project, rect, false, &canvas);
+        }
+    }
+
+    fn assert_framed(project: &Project, rect: Rect, selected_only: bool, canvas: &GraphCanvas) {
+        let mut bounds = Rect::NOTHING;
+        for n in &project.graph.nodes {
+            if !selected_only || canvas.selected.contains(&n.id) {
+                let card = Rect::from_min_size(
+                    to_screen(n.position, rect, project.pan, project.zoom),
+                    node_size(n) * project.zoom,
+                );
+                assert!(
+                    rect.expand(0.25).contains_rect(card),
+                    "{card:?} outside {rect:?}"
+                );
+                bounds = bounds.union(card);
+            }
+        }
+        assert!(bounds.is_positive());
+        assert!((bounds.center() - rect.center()).length() < 0.5);
+    }
+
+    fn frame_fit(ctx: &egui::Context, canvas: &mut GraphCanvas, project: &mut Project) -> Rect {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(960., 640.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    canvas.show(ui, project, None, false);
+                });
+            },
+        );
+        canvas.last_rect.unwrap()
+    }
+
+    #[test]
+    fn fit_requests_frame_far_nodes_and_preserve_graph_and_selection() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [-950_000., -900_000.]).unwrap();
+        let b = graph.add(NodeKind::Add, [950_000., 900_000.]).unwrap();
+        let c = graph.add(NodeKind::Reroute, [300_000., -400_000.]).unwrap();
+        graph.connect(a, b, "a").unwrap();
+        let mut project = Project::new("far graph", graph.clone());
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas {
+            selected: BTreeSet::from([b, c]),
+            fit_requested: true,
+            ..Default::default()
+        };
+        let rect = frame_fit(&ctx, &mut canvas, &mut project);
+        assert_framed(&project, rect, false, &canvas);
+        assert!(project.zoom < 0.1);
+        assert!(!canvas.fit_requested);
+        let bytes = nodes::persistence::encode_normal_copy(&project).unwrap();
+        let reopened = nodes::persistence::decode_project(&bytes).unwrap();
+        assert_eq!(reopened, project);
+
+        canvas.fit_selection_requested = true;
+        let rect = frame_fit(&ctx, &mut canvas, &mut project);
+        assert_framed(&project, rect, true, &canvas);
+        assert_eq!(canvas.selected, BTreeSet::from([b, c]));
+        canvas.select_only(b);
+        canvas.fit_selection_requested = true;
+        let rect = frame_fit(&ctx, &mut canvas, &mut project);
+        assert_framed(&project, rect, true, &canvas);
+        assert!(project.zoom > 0.62);
+        assert_eq!(canvas.selected, BTreeSet::from([b]));
+        assert_eq!(project.graph, graph);
+        assert!(!canvas.fit_selection_requested);
+    }
+
+    #[test]
+    fn empty_or_missing_selection_is_noop_but_empty_all_resets() {
+        let ctx = egui::Context::default();
+        let mut project = Project::new("empty fit", Graph::default());
+        project.pan = [80., -25.];
+        project.zoom = 0.75;
+        let mut canvas = GraphCanvas {
+            fit_selection_requested: true,
+            ..Default::default()
+        };
+        let before = project.clone();
+        frame_fit(&ctx, &mut canvas, &mut project);
+        assert_eq!(project, before);
+        assert!(!canvas.fit_selection_requested);
+
+        let removed = project.graph.add(NodeKind::Number, [10., 20.]).unwrap();
+        project.graph.remove(removed);
+        project.graph.add(NodeKind::Number, [600., 400.]).unwrap();
+        canvas.selected.insert(removed);
+        canvas.fit_selection_requested = true;
+        let before = project.clone();
+        frame_fit(&ctx, &mut canvas, &mut project);
+        assert_eq!(project, before);
+        assert!(!canvas.fit_selection_requested);
+
+        project.graph = Graph::default();
+        canvas.selected.clear();
+        canvas.fit_requested = true;
+        frame_fit(&ctx, &mut canvas, &mut project);
+        assert_eq!(project.pan, [40., 60.]);
+        assert_eq!(project.zoom, 1.);
+        assert!(!canvas.fit_requested);
+    }
+
+    #[test]
+    fn fit_ten_thousand_nodes_and_leave_overview_smoothly() {
+        let mut graph = Graph::default();
+        for y in 0..100 {
+            for x in 0..100 {
+                graph
+                    .add(
+                        NodeKind::Number,
+                        [x as f32 * 19_000. - 940_500., y as f32 * 19_000. - 940_500.],
+                    )
+                    .unwrap();
+            }
+        }
+        let mut project = Project::new("10k fit", graph.clone());
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas {
+            fit_requested: true,
+            ..Default::default()
+        };
+        let rect = frame_fit(&ctx, &mut canvas, &mut project);
+        assert_framed(&project, rect, false, &canvas);
+        assert_eq!(project.graph, graph);
+        let fitted = project.zoom;
+        assert!(fitted < 0.1);
+        let anchor = rect.center();
+        let old = to_world(anchor, rect, project.pan, fitted);
+        zoom_about(&mut project, rect, anchor, -50.);
+        assert_eq!(project.zoom, fitted);
+        zoom_about(&mut project, rect, anchor, 50.);
+        assert!(project.zoom > fitted && project.zoom < fitted * 1.2);
+        let projected = to_screen(old, rect, project.pan, project.zoom);
+        assert!((projected - anchor).length() < 0.5);
+        let target = graph.nodes[9999].id;
+        canvas.select_only(target);
+        canvas.fit_selection_requested = true;
+        let rect = frame_fit(&ctx, &mut canvas, &mut project);
+        assert_framed(&project, rect, true, &canvas);
+        assert_eq!(project.graph, graph);
+        assert_eq!(canvas.selected, BTreeSet::from([target]));
+    }
+
+    #[test]
+    fn invalid_canvas_does_not_reset_the_view() {
+        let mut project = Project::new("collapsed canvas", Graph::default());
+        project.pan = [80., 90.];
+        project.zoom = 0.5;
+        let before = project.clone();
+        let canvas = GraphCanvas::default();
+        for rect in [
+            Rect::NOTHING,
+            Rect::from_min_size(Pos2::ZERO, egui::vec2(2., 0.)),
+        ] {
+            canvas.fit(&mut project, rect);
+            assert_eq!(project, before);
         }
     }
 
@@ -9013,5 +9392,78 @@ mod shelf_drop_coordinate_fixture {
             canvas.empty_drop_world_at(&project, egui::pos2(400., 400.)),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod temporary_preview_tests {
+    use super::*;
+
+    #[test]
+    fn hover_chooses_topmost_card_and_respects_canvas_bounds() {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let top = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let mut project = Project::new("temporary preview", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(600., 400.));
+        let point = Pos2::new(10., 10.);
+        assert_eq!(hovered_preview_card(&project, rect, point), Some(top));
+        project.graph.node_mut(top).unwrap().off = true;
+        assert_eq!(hovered_preview_card(&project, rect, point), None);
+        project.graph.remove(top);
+        assert_eq!(hovered_preview_card(&project, rect, point), Some(first));
+        assert_eq!(
+            hovered_preview_card(&project, rect, Pos2::new(-1., 10.)),
+            None
+        );
+    }
+
+    #[test]
+    fn held_key_and_release_do_not_mutate_preview_flags() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let mut project = Project::new("temporary preview key", graph);
+        project.pan = [40., 40.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.));
+        let input = |events| egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input(vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = canvas.show(ui, &mut project, None, false);
+            });
+        });
+        let pointer = to_screen(
+            project.graph.node(id).unwrap().position,
+            canvas.last_rect.unwrap(),
+            project.pan,
+            project.zoom,
+        ) + egui::vec2(10., 10.);
+        let before = project.graph.clone();
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::P,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = ctx.run(
+            input(vec![egui::Event::PointerMoved(pointer), key(true)]),
+            |ctx| {
+                assert_eq!(canvas.temporary_preview_target(ctx, &project), Some(id));
+            },
+        );
+        let _ = ctx.run(input(vec![key(false)]), |ctx| {
+            assert_eq!(canvas.temporary_preview_target(ctx, &project), None);
+        });
+        assert_eq!(project.graph, before);
+        assert!(canvas.selected.is_empty());
     }
 }
