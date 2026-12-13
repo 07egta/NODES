@@ -16,13 +16,16 @@ use std::sync::{Arc, Mutex, Weak};
 
 /// Faces per leaf.
 const LEAF: usize = 4;
-/// A face whose corner angle at its first vertex has a sine below this has a
-/// poorly conditioned normal, so its projected candidate may sit off its box.
-/// Such faces skip the tree and are checked by every query.
+/// A face with a corner whose angle has a squared sine below this is a sliver:
+/// a small angle at the first corner makes its normal poorly conditioned, and a
+/// small angle at any corner lets the rounded inside test accept a projected
+/// candidate far beyond that corner, off the face's box. Slivers skip the tree
+/// and are checked by every query. Elsewhere the sine is at least 1e-4, so a
+/// candidate stays within about 1e4 ulps of the coordinate scale of its face.
 const SLIVER_SINE_SQUARED: f64 = 1e-8;
-/// Pruning slack relative to the coordinate scale. Candidate points are within
-/// a few ulps (relative error well under 1e-12 of the scale) of their face for
-/// non-sliver faces; 1e-9 leaves a wide safety factor and costs nothing.
+/// Pruning slack relative to the coordinate scale. For non-sliver faces the
+/// candidate points are within about 1e4 ulps (a relative error near 2e-12 of
+/// the scale) of their face; 1e-9 leaves a wide safety factor and costs nothing.
 const SLACK: f64 = 1e-9;
 /// Above this coordinate magnitude the per-face products (up to four factors)
 /// could overflow, so pruning bounds are not trusted and queries use the scan.
@@ -65,11 +68,15 @@ impl ClosestIndex {
         for face in 0..m.triangles.len() as u32 {
             tick(face as usize, stop)?;
             let [a, b, c] = corners(m, face);
-            let (e1, e2) = (sub(b, a), sub(c, a));
+            let (e1, e2, e3) = (sub(b, a), sub(c, a), sub(c, b));
             let n = cross(e1, e2);
             let nn = dot(n, n);
+            let [l1, l2, l3] = [e1, e2, e3].map(|e| dot(e, e));
+            // sin² of a corner is nn over the product of its two squared edge
+            // lengths, so the smallest sine pairs with the largest product.
+            let widest = (l1 * l2).max(l1 * l3).max(l2 * l3);
             // Zero-area and underflowing faces count as slivers too.
-            if !nn.is_normal() || nn < SLIVER_SINE_SQUARED * dot(e1, e1) * dot(e2, e2) {
+            if !nn.is_normal() || nn < SLIVER_SINE_SQUARED * widest {
                 slivers.push(face);
             } else {
                 faces.push(face);
@@ -404,6 +411,9 @@ mod tests {
                 // Nearly collinear: a sliver with a tiny first-corner angle.
                 m.vertices.push(super::super::add(base, mul(b, 2.)));
                 m.vertices[v as usize + 2][0] += 1e-5;
+            } else if k % 29 == 0 {
+                // A right angle at the first corner but a tiny one at the second.
+                m.vertices.push(super::super::add(base, mul(c, 1e-6)));
             } else {
                 m.vertices.push(super::super::add(base, c));
             }
@@ -453,6 +463,21 @@ mod tests {
         assert_matches_scan(&mess, &queries);
         let index = ClosestIndex::build(&mess, &no).unwrap();
         assert!(!index.slivers.is_empty());
+
+        // A tiny angle at any corner, not just the first, makes a sliver.
+        let thin = |c: P| Mesh {
+            vertices: vec![[0.; 3], [1., 0., 0.], c],
+            triangles: vec![[0, 1, 2]],
+        };
+        for (c, sliver) in [
+            ([0., 1e-6, 0.], true),
+            ([1., 1e-6, 0.], true),
+            ([0.5, 1e-6, 0.], true),
+            ([0., 1e-3, 0.], false),
+        ] {
+            let index = ClosestIndex::build(&thin(c), &no).unwrap();
+            assert_eq!(index.slivers.len(), usize::from(sliver), "{c:?}");
+        }
     }
 
     /// Two parallel lattice sheets (z = 0 and z = 2) with every vertex stored
@@ -575,21 +600,74 @@ mod tests {
         let m = Arc::new(sphere(201, 500));
         eprintln!("W08 tris {}", m.triangles.len());
         let mut rng = Rng(12345);
-        let qs: Vec<P> = (0..1000).map(|_| [0; 3].map(|_| rng.range(-2., 2.))).collect();
-        let near: Vec<P> = qs.iter().map(|q| { let l = dot(*q, *q).sqrt(); mul(*q, 1.001 / l) }).collect();
+        let qs: Vec<P> = (0..1000)
+            .map(|_| [0; 3].map(|_| rng.range(-2., 2.)))
+            .collect();
+        let near: Vec<P> = qs
+            .iter()
+            .map(|q| {
+                let l = dot(*q, *q).sqrt();
+                mul(*q, 1.001 / l)
+            })
+            .collect();
         let t = Instant::now();
-        let scans: Vec<P> = qs[..20].iter().map(|q| super::super::closest_point(&m, *q, &no).unwrap()).collect();
-        eprintln!("W08 scan per query: {:.3} ms", t.elapsed().as_secs_f64() * 1e3 / 20.);
+        let scans: Vec<P> = qs[..20]
+            .iter()
+            .map(|q| super::super::closest_point(&m, *q, &no).unwrap())
+            .collect();
+        eprintln!(
+            "W08 scan per query: {:.3} ms",
+            t.elapsed().as_secs_f64() * 1e3 / 20.
+        );
         let t = Instant::now();
-        for q in &near[..20] { super::super::closest_point(&m, *q, &no).unwrap(); }
-        eprintln!("W08 scan near per query: {:.3} ms", t.elapsed().as_secs_f64() * 1e3 / 20.);
+        for q in &near[..20] {
+            super::super::closest_point(&m, *q, &no).unwrap();
+        }
+        eprintln!(
+            "W08 scan near per query: {:.3} ms",
+            t.elapsed().as_secs_f64() * 1e3 / 20.
+        );
         let mv = Value::Mesh(Arc::clone(&m));
-        let call = |q: P| { let pv = Value::Point(q); match run(&[&mv, &pv], &no).unwrap().as_slice() { [Value::Point(x)] => *x, _ => panic!() } };
-        let t = Instant::now(); call(qs[0]); eprintln!("W08 node 1st call: {:.3} ms", t.elapsed().as_secs_f64() * 1e3);
-        let t = Instant::now(); call(qs[1]); eprintln!("W08 node 2nd call build+query: {:.3} ms", t.elapsed().as_secs_f64() * 1e3);
-        let t = Instant::now(); for q in &qs { call(*q); } eprintln!("W08 node later random: {:.4} ms/query", t.elapsed().as_secs_f64() * 1e3 / 1000.);
-        let t = Instant::now(); for q in &near { call(*q); } eprintln!("W08 node later near: {:.4} ms/query", t.elapsed().as_secs_f64() * 1e3 / 1000.);
-        let t = Instant::now(); call([0.; 3]); eprintln!("W08 node centre: {:.3} ms", t.elapsed().as_secs_f64() * 1e3);
-        for (q, s) in qs[..20].iter().zip(&scans) { assert_eq!(call(*q), *s); }
+        let call = |q: P| {
+            let pv = Value::Point(q);
+            match run(&[&mv, &pv], &no).unwrap().as_slice() {
+                [Value::Point(x)] => *x,
+                _ => panic!(),
+            }
+        };
+        let t = Instant::now();
+        call(qs[0]);
+        eprintln!(
+            "W08 node 1st call: {:.3} ms",
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        let t = Instant::now();
+        call(qs[1]);
+        eprintln!(
+            "W08 node 2nd call build+query: {:.3} ms",
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        let t = Instant::now();
+        for q in &qs {
+            call(*q);
+        }
+        eprintln!(
+            "W08 node later random: {:.4} ms/query",
+            t.elapsed().as_secs_f64() * 1e3 / 1000.
+        );
+        let t = Instant::now();
+        for q in &near {
+            call(*q);
+        }
+        eprintln!(
+            "W08 node later near: {:.4} ms/query",
+            t.elapsed().as_secs_f64() * 1e3 / 1000.
+        );
+        let t = Instant::now();
+        call([0.; 3]);
+        eprintln!("W08 node centre: {:.3} ms", t.elapsed().as_secs_f64() * 1e3);
+        for (q, s) in qs[..20].iter().zip(&scans) {
+            assert_eq!(call(*q), *s);
+        }
     }
 }
