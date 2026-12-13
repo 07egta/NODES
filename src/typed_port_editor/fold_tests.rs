@@ -71,7 +71,7 @@ impl Harness {
         let output = self
             .ctx
             .run(raw, |ctx| eframe::App::update(editor, ctx, frame));
-        assert_eq!(output.pixels_per_point, self.ppp);
+        assert!((output.pixels_per_point - self.ppp * self.ctx.zoom_factor()).abs() < 1e-4);
         output
     }
 
@@ -381,5 +381,129 @@ fn long_ids_wrap_whole_xyz_buttons_without_retargeting() {
                 assert_eq!(h.editor.session.encoded(), bytes);
             }
         }
+    }
+}
+
+#[test]
+fn zoomed_tab_reveals_the_exact_output_without_pinning_manual_scroll() {
+    use egui::{Event, Key, Modifiers};
+    for [width, height] in [[360., 560.], [360., 540.], [486., 675.]] {
+        let mut graph = Graph::default();
+        let receiver = graph.add(NodeKind::Add, [240., 0.]).unwrap();
+        graph.next_id = 1_042_000_000_000_000_042;
+        let first = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let next = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        for node in [first, next] {
+            graph.node_mut(node).unwrap().name = "寸法".into();
+        }
+        let z = |node| PortRef { node, port: Z_PORT };
+        let mut doc = PortProject::from_legacy(Project::new("同名の出力", graph)).unwrap();
+        doc.connect(z(first), receiver, "a").unwrap();
+        doc.connect(z(next), receiver, "b").unwrap();
+        let mut h = Harness::new(&doc, width);
+        h.height = height;
+        h.ppp = 2.;
+        h.ctx.style_mut(|s| s.animation_time = 0.);
+        let before = h.editor.session.encoded().to_vec();
+        let _ = h.draw(vec![]);
+        h.ctx.set_zoom_factor(1.35);
+        h.width /= 1.35;
+        h.height /= 1.35;
+        let _ = h.draw(vec![]);
+        let start = h.draw(vec![]);
+        assert!((start.pixels_per_point - 2.7).abs() < 0.001);
+        let label = format!("#{next} 出力 Z");
+        if width == 360. {
+            assert!(!whole_label(&start, &label));
+        }
+        let key = |h: &mut Harness, key, modifiers| {
+            for pressed in [true, false] {
+                let _ = h.draw(vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }]);
+            }
+        };
+        // Filter, filename, scroll area, then two XYZ triples.
+        for _ in 0..9 {
+            key(&mut h, Key::Tab, Modifiers::NONE);
+        }
+        for _ in 0..4 {
+            let _ = h.draw(vec![]);
+        }
+        let focused = h.draw(vec![]);
+        let button = h
+            .ctx
+            .memory(|m| m.focused())
+            .and_then(|id| h.ctx.read_response(id))
+            .unwrap();
+        let shown = whole_label(&focused, &label);
+        key(&mut h, Key::Enter, Modifiers::NONE);
+        assert_eq!(h.editor.pending.as_ref().map(|p| p.0), Some(z(next)));
+        assert!(
+            shown,
+            "Enter selected invisible {label}: {:?} at {width}x{height}",
+            button.rect
+        );
+        assert!(
+            button.rect.contains(visible(&focused, &label)),
+            "focused {:?} at {:?} for {width}x{height}",
+            button.rect,
+            visible(&focused, &label)
+        );
+        assert!(whole_label(&h.draw(vec![]), &format!("選択中: {label}")));
+        key(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(h.editor.pending.is_none());
+        for _ in 0..9 {
+            key(&mut h, Key::Tab, Modifiers::NONE);
+        }
+        for _ in 0..3 {
+            key(&mut h, Key::Tab, Modifiers::SHIFT);
+        }
+        for _ in 0..4 {
+            let _ = h.draw(vec![]);
+        }
+        let previous = h.draw(vec![]);
+        let name = format!("#{first} 出力 Z");
+        assert!(whole_label(&previous, &name), "reverse Tab missed {name}");
+        let active = h
+            .ctx
+            .memory(|m| m.focused())
+            .and_then(|id| h.ctx.read_response(id))
+            .unwrap();
+        assert!(
+            active.rect.contains(visible(&previous, &name)),
+            "back {:?} at {:?} for {width}x{height}",
+            active.rect,
+            visible(&previous, &name)
+        );
+        let bottom = |h: &mut Harness| {
+            let at = egui::pos2(h.width * 0.5, h.height - 22.);
+            let _ = h.draw(vec![
+                Event::PointerMoved(at),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -1200.),
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            for _ in 0..20 {
+                let _ = h.draw(vec![]);
+            }
+            h.draw(vec![])
+        };
+        let disclosure = "宣言順の出力一覧（表示のみ）";
+        assert!(whole_label(&bottom(&mut h), disclosure));
+        h.click(disclosure, egui::PointerButton::Primary);
+        let cards = bottom(&mut h);
+        assert!(whole_label(&cards, "Z · 数値 · 接続済み"));
+        if height >= 560. {
+            assert!(whole_label(&cards, &format!("#{next} 寸法")));
+        }
+        assert_eq!(h.editor.session.encoded(), before);
+        assert!(!h.editor.session.can_undo() && h.editor.pending.is_none());
     }
 }

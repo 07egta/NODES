@@ -910,6 +910,12 @@ impl eframe::App for Editor {
                             let endpoint = PortRef { node: id, port };
                             let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
                             let output = source_button(ui, id, port, axis, selected);
+                            // A wrapped output may be entirely below the scroll clip.
+                            // Shift+Tab grants focus a frame after the key event.
+                            // Reveal focus once, never on pointer press or release.
+                            if output.gained_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+                                output.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+                            }
                             if output.clicked() {
                                 output.request_focus();
                                 match self.session.begin_wire(endpoint) {
