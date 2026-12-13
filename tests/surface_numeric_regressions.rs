@@ -429,6 +429,76 @@ mod offset_parameter_scale {
         }
     }
 
+    fn bowl(u_span: f64) -> Body {
+        // S(u,v) = (x,y,x² + y²/2), x=-11/4+6u/u_span, y=-11/4+6v.
+        // Bernstein elevation to bicubic, unit weights. At normalized u=v=11/24,
+        // both first height derivatives vanish. k=(2,1), i.e. R=(.5,1) mm.
+        let lo = -2.75;
+        let square = |i: f64| lo * lo + 4. * lo * i + 6. * i * (i - 1.);
+        let mut pts = Vec::new();
+        for j in 0..4 {
+            let j = f64::from(j);
+            for i in 0..4 {
+                let i = f64::from(i);
+                pts.push(Vec3::new(
+                    lo + 2. * i,
+                    lo + 2. * j,
+                    square(i) + 0.5 * square(j),
+                ));
+            }
+        }
+        let knots = |s| vec![0., 0., 0., 0., s, s, s, s];
+        let s = NurbsSurface::new([3, 3], [knots(u_span), knots(1.)], &pts, &[1.; 16]).unwrap();
+        let jet = s.eval_partials(u_span * 11. / 24., 11. / 24., 2).unwrap();
+        assert!(jet[0][0].dist(Vec3::ZERO) < 1e-12);
+        assert!((jet[2][0].z / jet[1][0].x.powi(2) - 2.).abs() < 1e-12);
+        assert!((jet[0][2].z / jet[0][1].y.powi(2) - 1.).abs() < 1e-12);
+        tspline_sheet(&TSpline::from_nurbs(&s).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_bowl_can_fold_away_from_all_four_trims() {
+        // The closest of the 13 x 13 grid points has R=.69634 mm and
+        // all trims R>=1.46 mm. Only the interior has a .5 mm focal radius.
+        for span in [1., 1e10] {
+            let sheet = bowl(span);
+            let reversed = solidcraft_kernel::reverse_faces(&sheet, &[]).unwrap();
+            for (body, sign) in [(&sheet, 1.), (&reversed, -1.)] {
+                for distance in [0.52, 0.60] {
+                    assert!(matches!(
+                        offset_surface(body, &[0], sign * distance, 0.01),
+                        Err(KernelError::Invalid(msg)) if msg.contains("0.5000 mm") && msg.contains("fold")
+                    ));
+                }
+            }
+            if span == 1. {
+                for distance in [0.47, -0.60] {
+                    let out = offset_surface(&sheet, &[0], distance, 0.01).unwrap();
+                    assert!(out.is_surface() && out.face_count() == 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_excluded_bowl_center_is_not_an_interior_fold_witness() {
+        use solidcraft_geom::Plane;
+        use solidcraft_kernel::{SplitTool, trim};
+        let sheet = bowl(1.);
+        // Keep z=x²+y²/2 >= 1, so 4x²+y² >= 2, k_max <= 2/sqrt(3).
+        // The old bounding box still includes the excluded .5 mm focus.
+        let tool = SplitTool::Plane(Plane {
+            origin: Vec3::Z,
+            ..Plane::XY
+        });
+        let outer = trim(&sheet, &tool, Vec3::new(2., 0., 4.)).unwrap();
+        for body in [&outer, &offset_surface(&outer, &[0], 0.60, 0.01).unwrap()] {
+            assert!(body.is_surface() && body.face_count() == 1);
+            let (topo, _) = body.inspection_topology().unwrap();
+            assert_eq!(topo.shells[0].faces[0].loops.len(), 2);
+        }
+    }
+
     #[test]
     fn a_slow_u_parameter_does_not_hide_a_real_fold() {
         for span in [1.0, 1e10] {
