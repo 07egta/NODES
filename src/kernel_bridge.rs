@@ -3217,9 +3217,11 @@ impl Map2 for P3 {
 /// The segment where two triangles cross, if they do.
 ///
 /// Every side decision uses the certified [`orient3d`](crate::robust_geometry::orient3d)
-/// sign of the represented corners (binary64 error-bound and interval filters, exact
-/// integer fallback),
-/// never a rounded plane distance. Exact ties are handled one way only:
+/// sign of the represented corners (binary64 error-bound filter, then exact
+/// expansions, interval filter and exact integer fallback),
+/// never a rounded plane distance. Pairs whose boxes are strictly apart, or
+/// whose pieces on the planes' common line are exactly disjoint, are rejected
+/// before any crossing point is built. Exact ties are handled one way only:
 /// coplanar or degenerate pairs and single-point contacts give `None`; a corner
 /// exactly on the other plane is returned as itself, so a shared edge comes back
 /// with its own endpoints. Only the crossing points inside an edge are rounded:
@@ -3264,6 +3266,16 @@ fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
         }
         (count == 2).then_some((pts[0], pts[1]))
     };
+    // Boxes strictly apart on one axis: the triangles cannot even touch.
+    // Exact comparisons of represented coordinates; NaN compares false and
+    // is refused below like every non-finite corner.
+    for i in 0..3 {
+        let lo = |t: [P3; 3]| t[0][i].min(t[1][i]).min(t[2][i]);
+        let hi = |t: [P3; 3]| t[0][i].max(t[1][i]).max(t[2][i]);
+        if hi(t1) < lo(t2) || hi(t2) < lo(t1) {
+            return None;
+        }
+    }
     let s1 = sides(t2, t1)?;
     if separated(s1) {
         return None;
@@ -3271,6 +3283,9 @@ fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
     let s2 = sides(t1, t2)?;
     // All corners on the other plane: coplanar faces or a degenerate triangle.
     if separated(s2) || s1.iter().all(|&x| x == Equal) || s2.iter().all(|&x| x == Equal) {
+        return None;
+    }
+    if !closed_crossing_overlaps(t1, s1, t2, s2) {
         return None;
     }
     let (a0, a1) = crossing(t1, s1, t2)?;
@@ -3298,6 +3313,57 @@ fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
     let lo = if alo >= blo { pa_lo } else { pb_lo };
     let hi = if ahi <= bhi { pa_hi } else { pb_hi };
     (alo.max(blo) < ahi.min(bhi)).then_some((lo, hi))
+}
+
+/// Guigue and Devillers' exact overlap test (2003) for two triangles that
+/// each straddle or touch the other's plane, neither lying in it: whether the
+/// closed pieces of the two triangles on the planes' common line meet.
+///
+/// `s1` are the sides of `t1`'s corners against `t2`'s plane and `s2` the
+/// reverse. Both triangles are relabelled so that the first corner is alone
+/// on its side; the pieces then overlap exactly when two further certified
+/// orientations are not positive.
+fn closed_crossing_overlaps(
+    t1: [P3; 3],
+    s1: [std::cmp::Ordering; 3],
+    t2: [P3; 3],
+    s2: [std::cmp::Ordering; 3],
+) -> bool {
+    use crate::robust_geometry::orient3d_side;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    // Rotation (first corner index) and whether the other triangle's last two
+    // corners swap, from the sides of one triangle's corners.
+    let canonical = |s: [std::cmp::Ordering; 3]| -> (usize, bool) {
+        match (s[0], s[1], s[2]) {
+            (Greater, Greater, _) => (2, true),
+            (Greater, _, Greater) => (1, true),
+            (Greater, _, _) => (0, false),
+            (Less, Less, _) => (2, false),
+            (Less, _, Less) => (1, false),
+            (Less, _, _) => (0, true),
+            (Equal, Less, Equal | Greater) => (1, true),
+            (Equal, Less, Less) => (0, false),
+            (Equal, Greater, Greater) => (0, true),
+            (Equal, Greater, _) => (1, false),
+            (Equal, Equal, Greater) => (2, false),
+            (Equal, Equal, _) => (2, true),
+        }
+    };
+    let rotate = |t: [P3; 3], r: usize| [t[r], t[(r + 1) % 3], t[(r + 2) % 3]];
+    let (r1, flip2) = canonical(s1);
+    let [a, b, c] = rotate(t1, r1);
+    let (x, y, z, d2) = if flip2 {
+        (t2[0], t2[2], t2[1], [s2[0], s2[2], s2[1]])
+    } else {
+        (t2[0], t2[1], t2[2], s2)
+    };
+    // The same relabelling for the second triangle, swapping the first's
+    // last two corners instead.
+    let (r2, flip1) = canonical(d2);
+    let [p2, q2, rr2] = rotate([x, y, z], r2);
+    let (p1, q1, rr1) = if flip1 { (a, c, b) } else { (a, b, c) };
+    let positive = |p: P3, q: P3, r: P3, s: P3| orient3d_side(p, q, r, s) == Some(Greater);
+    !(positive(q1, p2, p1, q2) || positive(p1, p2, rr1, rr2))
 }
 
 #[cfg(test)]
