@@ -11,6 +11,9 @@
 //! which is the official path. Check the start and end sequence against the
 //! printer manual, and watch the first print.
 
+use crate::gcode_job::{
+    BAMBU_WARNING_LINE, Firmware, Origin, Printer, purge_span, shutdown_commands, start_commands,
+};
 use crate::model::{Mesh, Tree, Value};
 use crate::persistence;
 use std::collections::HashMap;
@@ -28,8 +31,6 @@ const SAMPLE_SPACING_MM: f64 = 1.0;
 const MIN_RING_POINTS: usize = 8;
 const MIN_LOOP_AREA_MM2: f64 = 1.0;
 pub(crate) const MAX_VASE_NESTING_CHECKS: usize = 8_000_000;
-const PURGE_Y_MM: f64 = 4.0;
-const PURGE_LENGTH_MM: f64 = 120.0;
 const RETRACT_MM: f64 = 0.8;
 const PLA_DENSITY_G_PER_CM3: f64 = 1.24;
 
@@ -959,47 +960,49 @@ fn emit_ring(w: &mut Writer, ring: &[[f64; 2]], z0: f64, z1: f64) -> Result<[f64
     Ok(start)
 }
 
+/// The machine the vase writer drives. Its coordinates are design coordinates from the bed
+/// corner, so the origin is always the corner.
+pub(crate) fn vase_printer(s: &GcodeSettings) -> Printer {
+    let mut printer = Printer::from_spec(s.printer);
+    printer.bed = s.bed_mm;
+    printer.origin = Origin::Corner;
+    printer.heated = true;
+    printer.filament_d = s.filament_mm;
+    printer
+}
+
 fn write_start(w: &mut Writer, s: &GcodeSettings) -> Result<(), String> {
     let h = s.layer_height_mm;
+    let printer = vase_printer(s);
     w.line("; NODES 花瓶モード G-code（未検証）")?;
     w.line(&format!("; 機種: {}", s.printer.name_ja))?;
     w.line("; 開始・終了の G-code は一般的な例です。機種の説明書と照らして確認してください。")?;
-    if s.preset.is_bambu() {
-        w.line("; Bambu Lab 機種は Bambu Studio の .gcode.3mf 書き出しが公式の方法です。この生の G-code は動作未確認です。")?;
+    if printer.spec.firmware == Firmware::Bambu {
+        w.line(BAMBU_WARNING_LINE)?;
     }
-    w.line(&format!("M140 S{:.0} ; ベッドを加熱", s.bed_c))?;
-    w.line(&format!("M104 S{:.0} ; ノズルを加熱", s.nozzle_c))?;
-    w.line("G21 ; 単位は mm")?;
-    w.line("G90 ; 座標は絶対値")?;
+    // Same heating, homing and levelling as the G-code node writer.
+    for line in start_commands(&printer, s.bed_c, s.nozzle_c) {
+        w.line(&line)?;
+    }
     w.line("M82 ; 押し出し量は絶対値")?;
-    w.line("M107 ; ファン停止")?;
-    w.line("G28 ; 全軸をホーム")?;
-    w.line(&format!("M190 S{:.0} ; ベッドの温度を待つ", s.bed_c))?;
-    w.line(&format!("M109 S{:.0} ; ノズルの温度を待つ", s.nozzle_c))?;
     w.line("G92 E0 ; 押し出し量を 0 に")?;
     // Purge line on the front edge, outside the model's margin.
-    let x_end = (EDGE_MARGIN_MM + PURGE_LENGTH_MM).min(s.bed_mm[0] - EDGE_MARGIN_MM);
+    let (x0, x1, y) = purge_span(&printer);
     w.line("; 捨て打ち線（造形物の外、手前側）")?;
-    w.travel([EDGE_MARGIN_MM, PURGE_Y_MM, h])?;
-    w.print([x_end, PURGE_Y_MM, h])?;
+    w.travel([x0, y, h])?;
+    w.print([x1, y, h])?;
     w.line(";BODY-START")
 }
 
 fn write_end(w: &mut Writer, s: &GcodeSettings, top_mm: f64) -> Result<(), String> {
     w.line(";BODY-END")?;
     let retract_to = w.e_total - RETRACT_MM;
-    let lift = (top_mm + 10.0).min(s.bed_mm[2]);
-    let travel_feed = s.travel_mm_s * 60.0;
     w.line(&format!("G1 E{retract_to:.5} F2400 ; 引き戻し"))?;
-    w.line(&format!("G0 Z{lift:.3} F{travel_feed:.0} ; 上へ逃がす"))?;
-    w.line(&format!(
-        "G0 X0.000 Y{:.3} F{travel_feed:.0} ; 奥へ移動",
-        s.bed_mm[1]
-    ))?;
-    w.line("M104 S0 ; ノズル加熱を停止")?;
-    w.line("M140 S0 ; ベッド加熱を停止")?;
-    w.line("M107 ; ファン停止")?;
-    w.line("M84 ; モーター停止")
+    let lift = (top_mm + 10.0).min(s.bed_mm[2]);
+    for line in shutdown_commands(&vase_printer(s), lift, s.travel_mm_s * 60.0) {
+        w.line(&line)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

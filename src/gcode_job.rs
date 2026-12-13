@@ -1182,35 +1182,60 @@ pub(crate) fn leveling_command(spec: &PrinterSpec) -> Option<&'static str> {
     table::is_safe_command(cmd).then_some(cmd)
 }
 
-/// Start sequence: heat (bed and nozzle start together, then wait), home, level, and leave
-/// the heaters running for the purge that follows. Klipper with macros uses PRINT_START.
-fn write_start_sequence(
-    t: &mut Text,
-    pr: &Printer,
-    pf: &Profile,
-    macros: bool,
-) -> Result<(), String> {
-    t.line("G21 ; 単位は mm")?;
-    t.line("G90 ; 座標は絶対値")?;
-    if macros {
-        t.line(PRINT_START_LINE)?;
-        return Ok(());
+/// Warning line for Bambu machines (the raw G-code is not the official route).
+pub(crate) const BAMBU_WARNING_LINE: &str = "; 警告: Bambu Lab 機種は Bambu Studio の .gcode.3mf が公式の方法です。この生の G-code は動作未確認です。";
+
+/// True when the Klipper macros replace the explicit start and end commands.
+pub(crate) fn uses_klipper_macros(pr: &Printer) -> bool {
+    pr.use_klipper_macros && pr.spec.firmware == Firmware::Klipper
+}
+
+/// Start commands for the G-code writers: heat (bed and nozzle start together, then both
+/// wait), home, level. The heaters keep running for the purge that follows.
+/// Shared by the node writer here and the vase dialog writer in `gcode.rs`.
+pub fn start_commands(pr: &Printer, bed_c: f64, nozzle_c: f64) -> Vec<String> {
+    let mut v = vec![
+        "G21 ; 単位は mm".to_string(),
+        "G90 ; 座標は絶対値".to_string(),
+    ];
+    if uses_klipper_macros(pr) {
+        v.push(PRINT_START_LINE.to_string());
+        return v;
     }
     if pr.heated {
-        t.line(&format!("M140 S{:.0} ; ベッドを加熱（待たない）", pf.bed_c))?;
-        t.line(&format!(
-            "M104 S{:.0} ; ノズルを加熱（待たない）",
-            pf.nozzle_c
-        ))?;
-        t.line("M107 ; ファン停止")?;
-        t.line(&format!("M190 S{:.0} ; ベッドの温度を待つ", pf.bed_c))?;
-        t.line(&format!("M109 S{:.0} ; ノズルの温度を待つ", pf.nozzle_c))?;
+        v.push(format!("M140 S{bed_c:.0} ; ベッドを加熱（待たない）"));
+        v.push(format!("M104 S{nozzle_c:.0} ; ノズルを加熱（待たない）"));
+        v.push("M107 ; ファン停止".to_string());
+        v.push(format!("M190 S{bed_c:.0} ; ベッドの温度を待つ"));
+        v.push(format!("M109 S{nozzle_c:.0} ; ノズルの温度を待つ"));
     }
-    t.line("G28 ; 全軸をホーム")?;
+    v.push("G28 ; 全軸をホーム".to_string());
     if let Some(cmd) = leveling_command(pr.spec) {
-        t.line(&format!("{cmd} ; ベッドのレベリング"))?;
+        v.push(format!("{cmd} ; ベッドのレベリング"));
     }
-    Ok(())
+    v
+}
+
+/// Shutdown commands after the retract: lift to `lift_z`, park at the back, heaters and fan
+/// off, motors off. Klipper with macros gets PRINT_END instead.
+pub fn shutdown_commands(pr: &Printer, lift_z: f64, travel_feed_mm_min: f64) -> Vec<String> {
+    if uses_klipper_macros(pr) {
+        return vec![PRINT_END_LINE.to_string()];
+    }
+    let mut v = vec![
+        format!("G0 Z{lift_z:.3} F{travel_feed_mm_min:.0} ; 上へ逃がす"),
+        format!(
+            "G0 X0.000 Y{:.3} F{travel_feed_mm_min:.0} ; 奥へ移動",
+            pr.bed[1]
+        ),
+    ];
+    if pr.heated {
+        v.push("M104 S0 ; ノズル加熱を停止".to_string());
+        v.push("M140 S0 ; ベッド加熱を停止".to_string());
+        v.push("M107 ; ファン停止".to_string());
+    }
+    v.push("M84 ; モーター停止".to_string());
+    v
 }
 
 /// Reject user script text that could break the file. Only printable text, bounded.
@@ -1271,9 +1296,11 @@ impl GcodeJob {
         if pr.spec.firmware == Firmware::Bambu {
             t.line("; 警告: Bambu Lab 機種は Bambu Studio の .gcode.3mf が公式の方法です。この生の G-code は動作未確認です。")?;
         }
-        let macros = pr.use_klipper_macros && pr.spec.firmware == Firmware::Klipper;
+        let macros = uses_klipper_macros(pr);
         if self.start.mode != ScriptMode::Custom {
-            write_start_sequence(&mut t, pr, pf, macros)?;
+            for line in start_commands(pr, pf.bed_c, pf.nozzle_c) {
+                t.line(&line)?;
+            }
         }
         if self.start.mode != ScriptMode::Auto {
             t.line(
@@ -1391,7 +1418,6 @@ impl GcodeJob {
         // End.
         t.line(";BODY-END")?;
         if self.end.mode != ScriptMode::Custom {
-            let macros = pr.use_klipper_macros && pr.spec.firmware == Firmware::Klipper;
             if pf.retract_mm > 0.0 {
                 let e = if relative {
                     -pf.retract_mm
@@ -1403,26 +1429,10 @@ impl GcodeJob {
                     pf.retract_speed * 60.0
                 ))?;
             }
-            if macros {
-                t.line(PRINT_END_LINE)?;
-            } else {
-                // Lift within the build height, then park at the back of the bed.
-                let lift = (top_z + 10.0).min(pr.bed[2]).max(last[2]);
-                t.line(&format!(
-                    "G0 Z{lift:.3} F{:.0} ; 上へ逃がす",
-                    pf.speed_travel * 60.0
-                ))?;
-                t.line(&format!(
-                    "G0 X0.000 Y{:.3} F{:.0} ; 奥へ移動",
-                    pr.bed[1],
-                    pf.speed_travel * 60.0
-                ))?;
-                if pr.heated {
-                    t.line("M104 S0 ; ノズル加熱を停止")?;
-                    t.line("M140 S0 ; ベッド加熱を停止")?;
-                    t.line("M107 ; ファン停止")?;
-                }
-                t.line("M84 ; モーター停止")?;
+            // Lift within the build height; the shutdown commands are shared with gcode.rs.
+            let lift = (top_z + 10.0).min(pr.bed[2]).max(last[2]);
+            for line in shutdown_commands(pr, lift, pf.speed_travel * 60.0) {
+                t.line(&line)?;
             }
         }
         if self.end.mode != ScriptMode::Auto {

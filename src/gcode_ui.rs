@@ -42,7 +42,12 @@ fn printer_picker(ui: &mut egui::Ui, settings: &mut GcodeSettings, query: &mut S
     );
     let hits: Vec<usize> = table::search(query)
         .into_iter()
-        .filter(|&i| !table::PRINTERS[i].clay)
+        // The vase writer works in corner-origin design coordinates, so centre-origin machines
+        // and clay extruders are not offered here.
+        .filter(|&i| {
+            let p = &table::PRINTERS[i];
+            !p.clay && p.origin == table::Origin::Corner
+        })
         .take(PICKER_LIMIT)
         .collect();
     egui::ScrollArea::vertical()
