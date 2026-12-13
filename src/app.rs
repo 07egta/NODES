@@ -10,7 +10,7 @@ use crate::{
     diagnostics_ui::DiagnosticsWindow,
     gcode_ui::GcodeDialog,
     help::HelpWindow,
-    melt, node_icons,
+    melt, node_icons, node_search_view,
     node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
@@ -46,6 +46,8 @@ mod node_name_edit;
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
 mod release_info;
+#[path = "statusbar_metrics.rs"]
+mod statusbar_metrics;
 #[cfg(test)]
 mod visual_regression_tests;
 mod work_plane_ui;
@@ -356,6 +358,14 @@ pub struct NodesApp {
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
+    /// Cached once per completed graph edit; status painting must never scan every node.
+    status_edges: usize,
+    /// Number of diagnosed output errors from the last adopted evaluation.
+    status_errors: usize,
+    // The last successful save (or the untouched initial document). Recovery
+    // has no clean baseline until explicitly saved. Evaluation revisions are
+    // not document revisions: renames and layout edits do not recalculate.
+    saved_document: Option<Project>,
     search: String,
     palette_query: String,
     palette_ime: bool,
@@ -545,8 +555,12 @@ impl NodesApp {
         } else {
             Self::workspace_layout_from(&settings, workspace_mode)
         };
+        let status_edges = statusbar_metrics::count_connections(&project.graph);
         let mut app = Self {
             edits: EditTracker::new(&project),
+            status_edges,
+            status_errors: 0,
+            saved_document: Some(project.clone()),
             project,
             history: History::default(),
             canvas,
@@ -713,6 +727,12 @@ impl NodesApp {
                             &result.evaluation,
                             primary_busy,
                         );
+                        self.status_errors = result
+                            .evaluation
+                            .outputs
+                            .values()
+                            .filter(|r| r.is_err())
+                            .count();
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
@@ -909,11 +929,38 @@ impl NodesApp {
         };
         self.save_to(path)
     }
+    fn refresh_dirty(&mut self) {
+        self.dirty = self
+            .saved_document
+            .as_ref()
+            .is_none_or(|saved| document_changed(saved, &self.project));
+    }
+
+    fn finish_document_edits(&mut self, pointer_down: bool, suppress_checkpoint: bool) -> bool {
+        let (edited, recalculate) = self.edits.finish(
+            &self.project,
+            pointer_down,
+            suppress_checkpoint,
+            &mut self.history,
+        );
+        if edited || self.suppress_history {
+            self.refresh_dirty();
+        }
+        if recalculate {
+            self.queue_compute();
+        }
+        edited
+    }
+
     fn save_to(&mut self, path: PathBuf) -> bool {
+        // A save can occur before the frame's edit tracker has run. A failed
+        // write must not hide such an edit or advance the clean baseline.
+        self.refresh_dirty();
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
                 let history_error = self.recent_projects.record(&path).err();
                 self.file_path = Some(path);
+                self.saved_document = Some(self.project.clone());
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
                 if let Some(slot) = self.recovery_slot.take()
@@ -966,6 +1013,8 @@ impl NodesApp {
 
     fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
         self.apply_departing_gcode_drafts(ctx);
+        // Menus, commands and drops can request departure before finish().
+        self.refresh_dirty();
         if self.dirty {
             self.confirm_action = Some(action);
         } else {
@@ -995,6 +1044,7 @@ impl NodesApp {
             self.close_unaccepted_3dm_picker();
             self.close_unaccepted_import_picker();
             self.project = project;
+            self.status_edges = statusbar_metrics::count_connections(&self.project.graph);
             self.layers = layers::Layers::default();
             self.timeline = Timeline::default();
             self.timeline_open = false;
@@ -1008,6 +1058,7 @@ impl NodesApp {
             if let Some(path) = self.file_path.clone() {
                 self.record_recent_project(&path);
             }
+            self.saved_document = Some(self.project.clone());
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
             // not reuse its path for the next document.
@@ -1023,6 +1074,7 @@ impl NodesApp {
             self.work_plane = work_plane_ui::Panel::default();
             self.preview_revision = None;
             self.evaluation = None;
+            self.status_errors = 0;
             // The next queue_compute must publish the new revision even though
             // the old document may still have a snapshot in flight.
             self.in_flight = None;
@@ -1957,6 +2009,7 @@ impl NodesApp {
         // The restored graph itself is not a new edit. Later actions in this
         // frame (for example, dropping a mesh) are edits to the restored graph.
         self.edits = EditTracker::new(&self.project);
+        self.status_edges = statusbar_metrics::count_connections(&self.project.graph);
         self.history_restored_this_frame = true;
         self.suppress_history = true;
     }
@@ -1966,7 +2019,7 @@ impl NodesApp {
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
-            self.dirty = true;
+            self.refresh_dirty();
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
@@ -1979,7 +2032,7 @@ impl NodesApp {
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
-            self.dirty = true;
+            self.refresh_dirty();
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
@@ -2869,6 +2922,21 @@ impl NodesApp {
         self.partial_3dm_notice_open = open && !self.partial_3dm_notices.is_empty();
     }
     fn statusbar(&mut self, ctx: &egui::Context) {
+        let metrics = statusbar_metrics::StatusMetrics {
+            selected: self.canvas.selected.len(),
+            nodes: self.project.graph.nodes.len(),
+            connections: self.status_edges,
+            evaluation: statusbar_metrics::evaluation_status(
+                self.worker_failed,
+                self.pending_compute,
+                self.in_flight.is_some(),
+                self.stale(),
+                self.evaluation.as_ref().map(|report| report.cancelled),
+                self.status_errors,
+            ),
+            dirty: self.dirty,
+            has_path: self.file_path.is_some(),
+        };
         egui::TopBottomPanel::bottom("status")
             .exact_height(30.)
             .frame(
@@ -2878,18 +2946,23 @@ impl NodesApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if self.worker_failed {
-                        ui.colored_label(theme::error(), "計算停止 · 保存して再起動してください");
-                    } else if self.stale() {
+                    use statusbar_metrics::EvaluationStatus as Status;
+                    if metrics.evaluation == Status::Stopped {
+                        ui.colored_label(theme::error(), metrics.evaluation_label());
+                    } else if metrics.evaluation.is_running() {
                         // A static busy indicator does not drive the render loop.
-                        ui.label(theme::small("計算中…"))
-                            .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
-                    } else if let Some(e) = &self.evaluation {
-                        let errors = e.outputs.values().filter(|r| r.is_err()).count();
+                        ui.spinner();
+                        ui.label(theme::small(metrics.evaluation_label()))
+                            .on_hover_text("グラフを評価中です。進捗率は取得できません。");
+                    } else if metrics.evaluation.has_final_report()
+                        && let Some(e) = &self.evaluation
+                    {
+                        let errors = self.status_errors;
                         if errors == 0 {
                             ui.label(RichText::new("●").size(9.).color(theme::teal()));
-                            ui.label(theme::small("更新済み"));
+                            ui.label(theme::small(metrics.evaluation_label()));
                         } else {
+                            ui.colored_label(theme::error(), metrics.evaluation_label());
                             ui.label(
                                 RichText::new(format!("!  {} 個の入力を確認", errors))
                                     .size(11.)
@@ -2912,6 +2985,8 @@ impl NodesApp {
                         } else {
                             ui.label(theme::small(format!("{:.1} ms", e.elapsed_ms)));
                         }
+                    } else {
+                        ui.label(theme::small(metrics.evaluation_label()));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let ctrl = ui.input(|i| i.modifiers.ctrl && i.pointer.primary_down());
@@ -2974,10 +3049,11 @@ impl NodesApp {
                             ui.label(theme::small("オフライン"));
                             ui.separator();
                         }
-                        ui.label(theme::small(format!(
-                            "{} ノード",
-                            self.project.graph.nodes.len()
-                        )));
+                        ui.label(theme::small(metrics.save_label()))
+                            .on_hover_text("保存状態は手動保存を基準に表示します");
+                        ui.separator();
+                        ui.label(theme::small(metrics.counts_label()))
+                            .on_hover_text("選択中 / 全ノード / 接続数");
                         if self.focus_mode && ui.small_button("集中モードを終了").clicked()
                         {
                             self.focus_mode = false;
@@ -4224,6 +4300,11 @@ impl NodesApp {
                         });
                     });
                 let stale = self.stale();
+                self.canvas.set_evaluation_activity(
+                    self.pending_compute,
+                    self.in_flight.is_some(),
+                    self.worker_failed,
+                );
                 let outcome = if self.coordinate_popup_allowed() {
                     self.canvas.show_with_coordinate_keys(
                         ui,
@@ -4444,63 +4525,100 @@ impl NodesApp {
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
                 ui.set_width(width);
-                let r = ui.add(egui::TextEdit::singleline(&mut self.palette_query)
-                    .hint_text(if wire_type.is_some() {
-                        "円 / twist / 点を並べたい"
-                    } else {
-                        "箱 / move / 操作: > 保存"
-                    })
-                    .desired_width(f32::INFINITY));
                 let first = self.palette_focus;
-                if first { r.request_focus(); self.palette_focus = false; }
-                if r.changed() {
+                let mut clear_requested = false;
+                let r = ui
+                    .horizontal(|ui| {
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut self.palette_query)
+                                .hint_text(if wire_type.is_some() {
+                                    "円 / twist / 点を並べたい"
+                                } else {
+                                    "箱 / move / 操作: > 保存"
+                                })
+                                .desired_width((width - 90.).max(80.)),
+                        );
+                        // Visible reset for keyboard and pointer users alike.
+                        clear_requested = node_search_view::clear_button(
+                            ui,
+                            &mut self.palette_query,
+                            &mut self.palette_cursor,
+                        );
+                        response
+                    })
+                    .inner;
+                if first {
+                    r.request_focus();
+                    self.palette_focus = false;
+                }
+                if clear_requested {
+                    // Restore focus to the query field on the next frame.
+                    self.palette_focus = true;
+                }
+                if r.changed() || clear_requested {
                     self.palette_cursor = 0;
                     self.palette_wire_port = 0;
                 }
+                let query_changed = r.changed() || clear_requested;
                 if let Some(name) = &wire_name {
-                    ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
+                    ui.label(theme::small(format!(
+                        "{} · {} と接続できる候補のみ",
+                        name,
+                        wire_type.map(DataType::label).unwrap_or("データ")
+                    )));
                 }
                 if wire_type.is_none()
                     && let Some(commands) = ui_polish::rank_commands(&self.palette_query)
                 {
                     let last = commands.len().saturating_sub(1);
-                    if down && !r.changed() {
+                    if down && !query_changed {
                         self.palette_cursor = (self.palette_cursor + 1).min(last);
                     }
-                    if up && !r.changed() {
+                    if up && !query_changed {
                         self.palette_cursor = self.palette_cursor.saturating_sub(1);
                     }
                     self.palette_cursor = self.palette_cursor.min(last);
-                    if enter && !r.changed() {
+                    if enter && !query_changed {
                         command = commands.get(self.palette_cursor).copied();
                     }
-                    ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
-                    egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
-                        for (index, item) in commands.iter().enumerate() {
-                            let response = ui.selectable_label(index == self.palette_cursor, item.label());
-                            if index == self.palette_cursor && (first || up || down || r.changed()) {
-                                response.scroll_to_me(None);
+                    ui.label(theme::small(format!(
+                        "操作 {} 件 · ↑↓ / Enter",
+                        commands.len()
+                    )));
+                    egui::ScrollArea::vertical()
+                        .max_height(max_height)
+                        .show(ui, |ui| {
+                            for (index, item) in commands.iter().enumerate() {
+                                let response =
+                                    ui.selectable_label(index == self.palette_cursor, item.label());
+                                if index == self.palette_cursor
+                                    && (first || up || down || query_changed)
+                                {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    command = Some(*item);
+                                }
                             }
-                            if response.clicked() {
-                                command = Some(*item);
+                            if commands.is_empty() {
+                                ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
                             }
-                        }
-                        if commands.is_empty() {
-                            ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
-                        }
-                    });
+                        });
                     return;
                 }
                 if wire_type.is_none() {
-                    ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
+                    ui.label(theme::small(
+                        "「>」から保存・書き出しなどの操作を検索できます。",
+                    ));
                 }
-                let matches = ui_polish::rank(ordered, &self.palette_query, &self.recent, wire_type);
+                let matches =
+                    ui_polish::rank(ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
-                if down && !r.changed() {
+                if down && !query_changed {
                     self.palette_cursor = (self.palette_cursor + 1).min(last);
                     self.palette_wire_port = 0;
                 }
-                if up && !r.changed() {
+                if up && !query_changed {
                     self.palette_cursor = self.palette_cursor.saturating_sub(1);
                     self.palette_wire_port = 0;
                 }
@@ -4528,31 +4646,57 @@ impl NodesApp {
                         )));
                     }
                 }
-                if enter && !r.changed() { add = matches.get(self.palette_cursor).copied(); }
-                ui.label(theme::small(format!("{} 件 · ↑↓ / Enter", matches.len())));
+                if enter && !query_changed {
+                    add = matches.get(self.palette_cursor).copied();
+                }
+                let state = node_search_view::view(false, matches.len());
+                node_search_view::show_status(ui, state, wire_type.is_some());
                 let cursor = self.palette_cursor;
-                egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                node_search_view::results_scroll(ui, max_height, |ui| {
                     for (index, kind) in matches.iter().enumerate() {
                         let spec = kind.spec();
                         let favorite = self.favorites.contains(kind);
-                        let response = ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
-                            node_icons::paint(ui.painter(), r, *kind, spec.category, theme::category_color(spec.category));
-                            let star = if favorite { "★ " } else { "" };
-                            let row = ui.selectable_label(index == cursor, format!("{star}{}", spec.label))
-                                .on_hover_text(spec.description);
-                            theme::pill(ui, spec.category, theme::category_color(spec.category));
-                            ui.label(theme::small(ui_polish::signature(*kind)));
-                            row
-                        }).inner;
+                        let response = ui
+                            .horizontal(|ui| {
+                                let (r, _) =
+                                    ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
+                                node_icons::paint(
+                                    ui.painter(),
+                                    r,
+                                    *kind,
+                                    spec.category,
+                                    theme::category_color(spec.category),
+                                );
+                                let star = if favorite { "★ " } else { "" };
+                                let row = ui
+                                    .selectable_label(
+                                        index == cursor,
+                                        format!("{star}{}", spec.label),
+                                    )
+                                    .on_hover_text(spec.description);
+                                theme::pill(
+                                    ui,
+                                    spec.category,
+                                    theme::category_color(spec.category),
+                                );
+                                ui.label(theme::small(ui_polish::signature(*kind)));
+                                row
+                            })
+                            .inner;
                         response.context_menu(|ui| {
-                            let text = if favorite { "★ お気に入りから外す" } else { "★ お気に入りに追加" };
+                            let text = if favorite {
+                                "★ お気に入りから外す"
+                            } else {
+                                "★ お気に入りに追加"
+                            };
                             if ui.button(text).clicked() {
                                 star = Some(*kind);
                                 ui.close();
                             }
                         });
-                        if index == cursor && (first || up || down || r.changed()) { response.scroll_to_me(None); }
+                        if index == cursor && (first || up || down || query_changed) {
+                            response.scroll_to_me(None);
+                        }
                         if response.clicked() {
                             if self.palette_cursor != index {
                                 self.palette_wire_port = 0;
@@ -4560,10 +4704,6 @@ impl NodesApp {
                             self.palette_cursor = index;
                             add = Some(*kind);
                         }
-                    }
-                    if matches.is_empty() {
-                        ui.label(if wire_type.is_some() { "接続できる候補がありません。検索語を変えるか Esc で中止してください。" }
-                            else { "見つかりません。例: 円を作る、面を作る、花瓶を作る" });
                     }
                 });
             });
@@ -5060,6 +5200,7 @@ impl NodesApp {
                     self.recovery.clear();
                     self.recovery_slot = None;
                     self.last_autosave = Instant::now() - Duration::from_secs(20);
+                    self.saved_document = None;
                     self.dirty = true;
                     self.suppress_history = true;
                     self.canvas.fit_requested = false;
@@ -5571,15 +5712,11 @@ impl eframe::App for NodesApp {
         }
         let suppress_checkpoint = self.suppress_history
             && (!self.history_restored_this_frame || self.replaced_document_this_frame);
-        let (edited, recalculate) = self.edits.finish(
-            &self.project,
-            ctx.input(|i| i.pointer.any_down()),
-            suppress_checkpoint,
-            &mut self.history,
-        );
-        self.dirty |= edited;
-        if recalculate {
-            self.queue_compute();
+        let edited =
+            self.finish_document_edits(ctx.input(|i| i.pointer.any_down()), suppress_checkpoint);
+        if edited {
+            // Reuse the existing edit signal; never traverse the graph on an idle frame.
+            self.status_edges = statusbar_metrics::count_connections(&self.project.graph);
         }
         self.gui_ipc_tick(
             ctx,
@@ -5595,6 +5732,7 @@ impl eframe::App for NodesApp {
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.apply_departing_gcode_drafts(ctx);
+            self.refresh_dirty();
             if self.dirty {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.confirm_action = Some(PendingAction::Exit);
@@ -6910,6 +7048,26 @@ mod import_relink_target_tests {
 #[cfg(test)]
 mod save_shortcut_ui_tests {
     use super::*;
+
+    #[test]
+    fn undo_back_to_saved_document_is_clean_and_evaluation_revision_is_not_a_save() {
+        let root = std::env::temp_dir().join(format!("nodes-savepoint-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.morph");
+        persistence::save(&source, &Project::new("savepoint", Graph::default())).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(source), Some(root.join("unused.png")));
+        assert!(!app.dirty);
+        let original = app.project.graph.clone();
+        app.project.graph.add(NodeKind::Add, [90., 120.]).unwrap();
+        app.refresh_dirty();
+        assert!(app.dirty);
+        app.project.graph = original;
+        app.refresh_dirty();
+        assert!(!app.dirty, "returning to the saved document must be clean");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn undo_and_save_in_one_frame_persists_restored_graph_and_backups() {

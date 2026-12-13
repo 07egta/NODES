@@ -3,6 +3,7 @@ mod midpoint_insert;
 
 use crate::canvas_touch::TouchGate;
 use crate::data_view;
+use crate::lock_visual;
 use crate::melt;
 use crate::theme;
 use crate::ui_polish;
@@ -15,6 +16,10 @@ use nodes::{
     persistence::Project,
 };
 use std::collections::{BTreeSet, HashMap};
+
+#[path = "canvas_evaluation_status.rs"]
+mod evaluation_status;
+use evaluation_status::{EvaluationActivity, NodeEvaluationStatus};
 
 #[path = "canvas_card_layout.rs"]
 mod card_layout;
@@ -89,6 +94,8 @@ pub struct GraphCanvas {
     node_indices: NodeIndices,
     card_layout: CardLayout,
     minimap: Option<MinimapDrawing>,
+    /// World-space grab offset during a primary minimap drag.
+    minimap_drag_offset: Option<Vec2>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
     /// The one wire menu being shown, independent of current pointer hover.
@@ -100,6 +107,8 @@ pub struct GraphCanvas {
     space_pan_blocked_until_release: bool,
     touch_gate: TouchGate,
     keyboard_coordinate_focus: Option<Id>,
+    // One-frame view of the existing application evaluation lifecycle.
+    evaluation_activity: EvaluationActivity,
 }
 
 #[derive(Default)]
@@ -168,6 +177,55 @@ impl MinimapDrawing {
         self.inner.center() + (point - self.bounds.center()) * self.scale
     }
 
+    fn unproject(&self, point: Pos2) -> Pos2 {
+        self.bounds.center() + (point - self.inner.center()) / self.scale
+    }
+
+    fn viewport(&self, canvas: Rect, pan: [f32; 2], zoom: f32) -> Rect {
+        let a = to_world(canvas.min, canvas, pan, zoom);
+        let b = to_world(canvas.max, canvas, pan, zoom);
+        Rect::from_two_pos(self.project(a.into()), self.project(b.into()))
+    }
+
+    fn clamp_to_inner(&self, point: Pos2) -> Pos2 {
+        egui::pos2(
+            point.x.clamp(self.inner.min.x, self.inner.max.x),
+            point.y.clamp(self.inner.min.y, self.inner.max.y),
+        )
+    }
+
+    /// Marker position for the viewport centre, and whether it lies on the map.
+    fn position_marker(&self, center: Pos2) -> (Pos2, bool) {
+        if self.inner.contains(center) {
+            (center, true)
+        } else {
+            let edge = self.inner.shrink(4.);
+            (
+                egui::pos2(
+                    center.x.clamp(edge.min.x, edge.max.x),
+                    center.y.clamp(edge.min.y, edge.max.y),
+                ),
+                false,
+            )
+        }
+    }
+
+    /// Grab offset when a drag starts inside the viewport; zero otherwise (centre on pointer).
+    fn drag_offset(&self, origin: Pos2, canvas: Rect, pan: [f32; 2], zoom: f32) -> Vec2 {
+        let view = self.viewport(canvas, pan, zoom);
+        if view.contains(origin) && self.inner.contains(origin) {
+            (view.center() - origin) / self.scale
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    fn pan_for(&self, point: Pos2, offset: Vec2, canvas: Rect, zoom: f32) -> [f32; 2] {
+        let world = self.unproject(self.clamp_to_inner(point)) + offset;
+        let pan = canvas.size() / 2. - world.to_vec2() * zoom;
+        [pan.x.clamp(-1e7, 1e7), pan.y.clamp(-1e7, 1e7)]
+    }
+
     fn new(
         nodes: &[Node],
         selected: &BTreeSet<NodeId>,
@@ -179,10 +237,15 @@ impl MinimapDrawing {
         let bounds = nodes.iter().fold(Rect::NOTHING, |bounds, node| {
             bounds.union(Rect::from_min_size(node.position.into(), node_size(node)))
         });
-        if !bounds.is_positive() {
+        if !bounds.is_positive() || inner.width() <= 4. || inner.height() <= 4. {
             return None;
         }
-        let scale = (inner.width() / bounds.width()).min(inner.height() / bounds.height());
+        // Leave room for the minimum-sized marker at either graph edge.
+        let fit = inner.shrink(2.);
+        let scale = (fit.width() / bounds.width()).min(fit.height() / bounds.height());
+        if !scale.is_finite() || scale <= 0. {
+            return None;
+        }
         let mut drawing = Self {
             inner,
             dark,
@@ -200,8 +263,8 @@ impl MinimapDrawing {
         tessellator.set_clip_rect(inner);
         let mut mesh = egui::Mesh::default();
         for node in nodes {
-            let start = drawing.project(node.position.into());
             let full = node_size(node);
+            let center = drawing.project(Pos2::from(node.position) + full / 2.);
             let size = egui::vec2((full.x * scale).max(1.), (full.y * scale).max(1.));
             let color = if selected.contains(&node.id) {
                 theme::teal()
@@ -209,7 +272,7 @@ impl MinimapDrawing {
                 theme::category_color(node.kind.spec().category).gamma_multiply(0.65)
             };
             tessellator.tessellate_rect(
-                &RectShape::filled(Rect::from_min_size(start, size), 1, color),
+                &RectShape::filled(Rect::from_center_size(center, size), 1, color),
                 &mut mesh,
             );
         }
@@ -416,6 +479,43 @@ fn clipped_card_painter(painter: &egui::Painter, bounds: Rect) -> Option<egui::P
         .clip_rect()
         .intersects(bounds)
         .then(|| painter.with_clip_rect(bounds))
+}
+
+/// Title-only bounds in screen points. The category dot stays on the left and
+/// the help and preview buttons keep their room, so selecting a node does not
+/// change its visible title.
+fn node_title_rect(pos: Pos2, zoom: f32, fixed: bool) -> Rect {
+    // A fixed value's padlock sits at the right edge of the title band.
+    let lock = if fixed { 16. } else { 0. };
+    Rect::from_min_size(
+        pos + egui::vec2(31., 2.) * zoom,
+        egui::vec2(WIDTH - 31. - 49. - lock, 34.) * zoom,
+    )
+}
+
+/// Paints one measured line of the title, with an ellipsis only when it is cut.
+fn paint_node_title(
+    painter: &egui::Painter,
+    pos: Pos2,
+    zoom: f32,
+    name: &str,
+    color: Color32,
+    fixed: bool,
+) {
+    let title = node_title_rect(pos, zoom, fixed);
+    let mut job = egui::text::LayoutJob::simple(
+        name.replace(['\r', '\n'], " "),
+        FontId::proportional(13.5 * zoom),
+        color,
+        title.width(),
+    );
+    // Measure the real proportional and CJK glyphs, not the character count.
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = painter.layout_job(job);
+    let origin = egui::pos2(title.left(), title.center().y - galley.size().y / 2.);
+    painter.with_clip_rect(title).galley(origin, galley, color);
 }
 
 fn parameter_number(
@@ -1224,6 +1324,16 @@ impl GraphCanvas {
         self.show_with_coordinate_keys(ui, p, evaluation, stale, false)
     }
 
+    pub(crate) fn set_evaluation_activity(
+        &mut self,
+        pending: bool,
+        in_flight: bool,
+        worker_failed: bool,
+    ) {
+        self.evaluation_activity =
+            EvaluationActivity::from_flags(pending, in_flight, worker_failed);
+    }
+
     pub(crate) fn allow_keyboard_zoom_once(&mut self, focus_free: bool) {
         self.keyboard_zoom_start_focus_free = focus_free;
     }
@@ -1262,6 +1372,10 @@ impl GraphCanvas {
         stale: bool,
         keyboard_allowed: bool,
     ) -> CanvasOutcome {
+        let activity = std::mem::take(&mut self.evaluation_activity);
+        let status_report = evaluation;
+        // A cancelled report can contain partial outputs, never a completed value.
+        let evaluation = evaluation.filter(|report| !report.cancelled);
         let mut out = CanvasOutcome::default();
         let mut seen_keyboard_popup = false;
         let keyboard_zoom_focus_free = std::mem::take(&mut self.keyboard_zoom_start_focus_free);
@@ -1377,7 +1491,11 @@ impl GraphCanvas {
                 egui::vec2(154., 96.),
             )
         });
-        let over_map = pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
+        if map_rect.is_none() {
+            self.minimap_drag_offset = None;
+        }
+        let over_map = self.minimap_drag_offset.is_some()
+            || pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
         // Keep the underlying tooltip and its diagnostics intact. Only the
         // optional type prefix is suppressed while moving or making a wire.
         let type_hints = ui_polish::hover_labels_enabled()
@@ -1936,6 +2054,7 @@ impl GraphCanvas {
                 melt::failed_input(&p.graph, n, &is_failed, remote).is_some()
             });
             let root_error = error.is_some() && !blocked_by_failure;
+            let status = activity.node_status(status_report, stale, n.id, n.off);
             if n.kind == NodeKind::Reroute {
                 // A reroute dot: a small pill with an input on the left and an output on the right.
                 let centre = nr.center();
@@ -2002,9 +2121,13 @@ impl GraphCanvas {
                             80,
                         ));
                         ui.label(theme::small("リルート点 · ドラッグで移動 · Delete で削除"));
+                        ui.label(theme::small(status.tooltip(status_report, n.id)));
                     });
                 } else {
-                    body.on_hover_text("リルート点 · ドラッグで移動 · Delete で削除");
+                    body.on_hover_ui(|ui| {
+                        ui.label("リルート点 · ドラッグで移動 · Delete で削除");
+                        ui.label(theme::small(status.tooltip(status_report, n.id)));
+                    });
                 }
                 let linked = n.inputs.contains_key("value");
                 let ip = input_pos(n, 0, rect, p.pan, p.zoom);
@@ -2144,13 +2267,17 @@ impl GraphCanvas {
             }
             let col = if n.off { Color32::from_gray(170) } else { col };
             painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
+            if n.baked.is_some() {
+                lock_visual::paint_value_lock(&painter, pos, p.zoom, theme::ink());
+            }
             if !overview && let Some(text_painter) = clipped_card_painter(&painter, nr) {
-                text_painter.text(
-                    pos + egui::vec2(31., 19.) * p.zoom,
-                    Align2::LEFT_CENTER,
-                    ui_polish::one_line(&n.name, 10),
-                    FontId::proportional(13.5 * p.zoom),
+                paint_node_title(
+                    &text_painter,
+                    pos,
+                    p.zoom,
+                    &n.name,
                     if n.off { theme::muted() } else { theme::ink() },
+                    n.baked.is_some(),
                 );
             }
             let header = if overview {
@@ -2180,18 +2307,15 @@ impl GraphCanvas {
             {
                 self.start_node_drag(ui, p, n.id);
             }
-            let fixed_note = if n.baked.is_some() {
-                " · 固定中"
-            } else {
-                ""
-            };
+            let fixed_note = lock_visual::value_lock_label(n.baked.is_some());
             hr.clone().on_hover_ui(|ui| {
-                ui.label(format!(
-                    "{}{} · {}{fixed_note}",
-                    if type_hints { "ノード · " } else { "" },
-                    n.name,
-                    n.kind.spec().description
-                ));
+                if type_hints {
+                    ui.label("ノード");
+                }
+                // The stored full name is shown in full, wrapped, whatever the card paints.
+                ui.add(egui::Label::new(n.name.as_str()).wrap());
+                ui.label(format!("{}\n{fixed_note}", n.kind.spec().description));
+                ui.label(theme::small(status.tooltip(status_report, n.id)));
             });
             hr.context_menu(|ui| {
                 if ui.button("このノードを選択").clicked() {
@@ -2673,18 +2797,12 @@ impl GraphCanvas {
             if let Some(text_painter) = clipped_card_painter(&painter, status_rect) {
                 // item_count traverses all branches. Do not format a status that
                 // is guaranteed to be clipped, even for large evaluated trees.
-                let text = if stale {
-                    "更新中".to_owned()
-                } else if n.off {
-                    "無効 · 出力なし".into()
-                } else if blocked_by_failure {
+                let text = if blocked_by_failure {
                     "上流のエラー".into()
                 } else if let Some(message) = error {
                     format!("! {}", short(message, 15))
-                } else if let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id)) {
-                    format!("{} 枝 / {} 個", tree.branches.len(), tree.item_count())
                 } else {
-                    "入力待ち".into()
+                    status.footer(status_report, n.id)
                 };
                 text_painter.text(
                     nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
@@ -2693,6 +2811,11 @@ impl GraphCanvas {
                     FontId::proportional(10. * p.zoom),
                     if root_error {
                         theme::error()
+                    } else if matches!(
+                        status,
+                        NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
+                    ) {
+                        theme::teal()
                     } else {
                         theme::muted()
                     },
@@ -2886,6 +3009,7 @@ impl GraphCanvas {
         } else {
             "ドラッグで移動  ·  ホイールで拡大  ·  中ボタンでパン  ·  線: 細=1個  二重=リスト  点線=ツリー  ·  ? でノード検索"
         };
+        let selection_lock = lock_visual::selection_summary(&p.graph, &self.selected);
         painter.rect_filled(
             Rect::from_min_max(
                 rect.left_bottom() - egui::vec2(0., 29.),
@@ -2903,8 +3027,10 @@ impl GraphCanvas {
                 } else {
                     "Tab: 追加 · ?: 操作一覧"
                 }
-            } else {
+            } else if self.connecting.is_some() {
                 hint
+            } else {
+                selection_lock.unwrap_or(hint)
             },
             FontId::proportional(10.5),
             theme::muted(),
@@ -2987,14 +3113,31 @@ impl GraphCanvas {
         };
         let response = ui
             .interact(map, Id::new("canvas_minimap"), Sense::click_and_drag())
-            .on_hover_text("ミニマップ：クリック・ドラッグで表示位置を移動");
-        if (response.clicked() || response.dragged_by(egui::PointerButton::Primary))
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let world = drawing.bounds.center() + (pos - inner.center()) / drawing.scale;
-            let pan = canvas.size() / 2. - world.to_vec2() * p.zoom;
-            p.pan = [pan.x.clamp(-1e7, 1e7), pan.y.clamp(-1e7, 1e7)];
-            ui.ctx().request_repaint();
+            .on_hover_text("ミニマップ：クリックで中心を移動・表示枠をドラッグ");
+        let primary = egui::PointerButton::Primary;
+        if response.drag_started_by(primary) {
+            let origin = ui
+                .input(|i| i.pointer.press_origin())
+                .or(response.interact_pointer_pos());
+            if let Some(origin) = origin {
+                self.minimap_drag_offset = Some(drawing.drag_offset(origin, canvas, p.pan, p.zoom));
+            }
+        }
+        if let Some(pos) = response.interact_pointer_pos() {
+            let offset = if response.clicked_by(primary) {
+                Some(Vec2::ZERO)
+            } else if response.dragged_by(primary) {
+                Some(self.minimap_drag_offset.unwrap_or(Vec2::ZERO))
+            } else {
+                None
+            };
+            if let Some(offset) = offset {
+                p.pan = drawing.pan_for(pos, offset, canvas, p.zoom);
+                ui.ctx().request_repaint();
+            }
+        }
+        if response.drag_stopped_by(primary) || !ui.input(|i| i.pointer.primary_down()) {
+            self.minimap_drag_offset = None;
         }
         painter.rect_filled(map, 8, theme::panel_bg());
         painter.rect_stroke(
@@ -3005,17 +3148,24 @@ impl GraphCanvas {
         );
         let mini = painter.with_clip_rect(inner);
         mini.add(drawing.shape.clone());
-        let a = to_world(canvas.min, canvas, p.pan, p.zoom);
-        let b = to_world(canvas.max, canvas, p.pan, p.zoom);
-        let view = Rect::from_two_pos(drawing.project(a.into()), drawing.project(b.into()));
-        if view.intersects(inner) {
-            mini.rect_filled(view.intersect(inner), 2, theme::teal().gamma_multiply(0.14));
+        let view = drawing.viewport(canvas, p.pan, p.zoom);
+        let visible = view.intersect(inner);
+        if visible.is_positive() {
+            mini.rect_filled(visible, 2, theme::teal().gamma_multiply(0.14));
+            // Stroke the real viewport; the map clip trims it at the edges.
             mini.rect_stroke(
-                view.intersect(inner),
+                view,
                 2,
                 Stroke::new(1.5_f32, theme::teal()),
                 egui::StrokeKind::Inside,
             );
+        }
+        let (marker, inside) = drawing.position_marker(view.center());
+        if inside {
+            mini.circle_filled(marker, 2., theme::teal());
+        } else {
+            // Hollow indicator keeps the position visible when the view is off-map.
+            mini.circle_stroke(marker, 3., Stroke::new(1.5_f32, theme::teal()));
         }
     }
 }
