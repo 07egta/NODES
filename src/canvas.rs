@@ -1544,7 +1544,13 @@ impl GraphCanvas {
         if !self.hide_grid {
             // The lattice scales with the user's grid step (GRID by default).
             let grid_zoom = zoom * f32::from(self.grid_step()) / GRID;
-            background_grid::paint(&painter, rect, p.pan, grid_zoom, ui.ctx().pixels_per_point());
+            background_grid::paint(
+                &painter,
+                rect,
+                p.pan,
+                grid_zoom,
+                ui.ctx().pixels_per_point(),
+            );
         }
         // A queued pointer move after mouse-up is not part of the wire drag.
         let wire_release = if self.wire_drag && ui.input(|i| i.pointer.primary_released()) {

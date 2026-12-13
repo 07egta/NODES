@@ -19,9 +19,9 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+mod scan_report;
 #[path = "nodes_workflow/mod.rs"]
 mod workflow;
-mod scan_report;
 
 const CLI_VERSION: u32 = 1;
 // The graph API independently enforces the same request limit.
@@ -534,7 +534,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "unpack-part" | "vector-add" | "recognize-scan" => 2,
-        | "migration-ghx" | "unpack-part" | "vector-add" => 2,
+        "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };

@@ -40,15 +40,15 @@ mod about;
 mod cad_command_ui;
 mod cold_open;
 mod gui_ipc;
-mod node_name_edit;
 mod keyboard_bindings;
+mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
-mod work_plane_ui;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
+mod work_plane_ui;
 
 #[cfg(test)]
 mod save_filesystem_boundary_tests;
@@ -9899,11 +9899,11 @@ mod checked_canvas_delete_tests {
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
 
+#[path = "evaluation_cancel_recovery_tests.rs"]
+mod evaluation_cancel_recovery_tests;
 #[cfg(test)]
 #[path = "undo_operation_boundary_tests.rs"]
 mod undo_operation_boundary_tests;
-#[path = "evaluation_cancel_recovery_tests.rs"]
-mod evaluation_cancel_recovery_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;

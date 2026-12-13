@@ -1065,15 +1065,6 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Sets: majority membership across three input sets (append-only serialized ID).
     SetMajority,
-    // Display-only ARGB numbers and curve annotations, appended.
-    DisplayColorSwatch,
-    DisplayColorRgb,
-    DisplayColorHsv,
-    DisplayColorGradient,
-    DisplayColorMix,
-    DisplayColorChannel,
-    DisplayNumericTag,
-    DisplayPointIndices,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
     // Three-point orientation and affine matrix application, appended.
@@ -2018,14 +2009,6 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::SetMajority,
-            Self::DisplayColorSwatch,
-            Self::DisplayColorRgb,
-            Self::DisplayColorHsv,
-            Self::DisplayColorGradient,
-            Self::DisplayColorMix,
-            Self::DisplayColorChannel,
-            Self::DisplayNumericTag,
-            Self::DisplayPointIndices,
             Self::ExactTrimByCurve,
             Self::OrientThreePoints,
             Self::ApplyAffineMatrix,

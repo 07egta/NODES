@@ -26,12 +26,12 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
-mod lighting_controls;
-pub(crate) mod gumball;
-mod pick_index;
 mod camera_navigation;
 #[path = "viewport_dimensions.rs"]
 mod dimensions;
+pub(crate) mod gumball;
+mod lighting_controls;
+mod pick_index;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];

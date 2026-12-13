@@ -618,7 +618,6 @@ fn frame_component(s: &Surface, uv: [f64; 3], mode: f64) -> Result<[f64; 3], Str
     }
 }
 
-
 // The public exact-form boundary only exposes open, clamped NURBS. Do
 // not silently convert unsupported periodic or trimmed shapes to a grid.
 fn uv_flag(value: f64) -> Result<bool, String> {

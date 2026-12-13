@@ -383,7 +383,7 @@ mod tests {
         let preserved = CoordinateInput::parse("rw0,1e-200,0").unwrap();
         assert_eq!(p.resolve(preserved, reference).unwrap(), [1e14, 1e-200, 0.]);
         let zero = CoordinateInput::parse("rw0,0,0").unwrap();
-        assert_eq!(p.resolve(zero, reference).unwrap(), reference.unwrap());
+        assert_eq!(p.resolve(zero, reference).unwrap(), [1e14, 0., 0.]);
     }
 
     #[test]

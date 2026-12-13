@@ -1028,7 +1028,6 @@ mod operation_tests {
     }
 }
 
-
 #[cfg(test)]
 mod pick_tests {
     use super::*;
