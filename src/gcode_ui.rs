@@ -153,10 +153,14 @@ impl GcodeDialog {
                         });
                         ui.end_row();
 
+                        let max_nozzle_c = self.settings.max_nozzle_c();
+                        let max_bed_c = self.settings.max_bed_c();
+                        let max_print = self.settings.max_print_mm_s();
+                        let max_travel = self.settings.max_travel_mm_s();
                         ui.label("ノズル温度");
                         ui.add(
                             egui::DragValue::new(&mut self.settings.nozzle_c)
-                                .range(150.0..=300.0)
+                                .range(150.0..=max_nozzle_c)
                                 .speed(1.0)
                                 .suffix(" ℃"),
                         );
@@ -165,7 +169,7 @@ impl GcodeDialog {
                         ui.label("ベッド温度");
                         ui.add(
                             egui::DragValue::new(&mut self.settings.bed_c)
-                                .range(0.0..=120.0)
+                                .range(0.0..=max_bed_c)
                                 .speed(1.0)
                                 .suffix(" ℃"),
                         );
@@ -194,7 +198,7 @@ impl GcodeDialog {
                         ui.label("押し出し速度");
                         ui.add(
                             egui::DragValue::new(&mut self.settings.speed_mm_s)
-                                .range(5.0..=300.0)
+                                .range(5.0..=max_print)
                                 .speed(1.0)
                                 .suffix(" mm/s"),
                         );
@@ -203,7 +207,7 @@ impl GcodeDialog {
                         ui.label("移動速度");
                         ui.add(
                             egui::DragValue::new(&mut self.settings.travel_mm_s)
-                                .range(10.0..=500.0)
+                                .range(10.0..=max_travel)
                                 .speed(1.0)
                                 .suffix(" mm/s"),
                         );

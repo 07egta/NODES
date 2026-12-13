@@ -545,6 +545,45 @@ fn run_def_all(
     Ok(local)
 }
 
+/// Evaluate a validated root with already-bound input trees and take several
+/// inner primary results from the same execution. Legacy Cluster callers keep
+/// their single-output path and the same nested evaluator and shared budget.
+pub(crate) fn evaluate_function_outputs(
+    defs: &[ClusterDef],
+    def: &ClusterDef,
+    slots: Vec<Tree>,
+    requested: &[NodeId],
+    cancel: &dyn Fn() -> bool,
+) -> Result<BTreeMap<NodeId, Tree>, String> {
+    if slots.len() != def.inputs.len() {
+        return Err("関数入力スロットの数が一致しません。".into());
+    }
+    let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
+    let mut stack = vec![def.id];
+    let mut local = run_def_all(
+        defs,
+        def,
+        slots,
+        RunMode {
+            depth: 1,
+            fatal: None,
+        },
+        &mut stack,
+        &budget,
+        cancel,
+    )?;
+    let mut outputs = BTreeMap::new();
+    for &id in requested {
+        let value = local
+            .remove(&id)
+            .ok_or("指定された関数出力ノードが見つかりません。")?
+            .map_err(|e| format!("部品「{}」の出力 (ID {id}): {e}", def.name))?;
+        outputs.insert(id, value);
+    }
+    engine::cancelled(cancel)?;
+    Ok(outputs)
+}
+
 // ---------------------------------------------------------------- UI helpers
 
 /// Inputs of `node` that are real: a cluster node only has as many as its definition.
