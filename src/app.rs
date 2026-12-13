@@ -56,6 +56,7 @@ mod work_plane_ui;
 
 #[cfg(test)]
 mod save_filesystem_boundary_tests;
+mod design_study;
 
 struct ComputeRequest {
     revision: u64,
@@ -403,6 +404,7 @@ pub struct NodesApp {
     diagnostics_window: DiagnosticsWindow,
     control_panel: ControlPanelWindow,
     evolution_panel: evolution_ui::Panel,
+    study_window: design_study::StudyWindow,
     revision: u64,
     result_revision: u64,
     in_flight: Option<u64>,
@@ -634,6 +636,7 @@ impl NodesApp {
             diagnostics_window: DiagnosticsWindow::default(),
             control_panel: ControlPanelWindow::default(),
             evolution_panel: evolution_ui::Panel::default(),
+            study_window: design_study::StudyWindow::default(),
             revision: 0,
             result_revision: u64::MAX,
             in_flight: None,
@@ -1098,6 +1101,7 @@ impl NodesApp {
         if let Some((project, path)) = new {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
+            self.study_window = Default::default();
             self.close_unaccepted_3dm_picker();
             self.close_unaccepted_import_picker();
             self.project = project;
@@ -2629,6 +2633,10 @@ impl NodesApp {
                             }
                             if ui.button("レイヤー管理").clicked() {
                                 self.layers.open = true;
+                                ui.close();
+                            }
+                            if ui.button("設計比較・時間軸").clicked() {
+                                self.study_window.open = true;
                                 ui.close();
                             }
                             if ui.button("操作盤").clicked() {
@@ -5411,6 +5419,7 @@ impl NodesApp {
                 Ok(recovery) => {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
+                    self.study_window = Default::default();
                     self.close_unaccepted_3dm_picker();
                     self.close_unaccepted_import_picker();
                     self.project = recovery;
@@ -5850,6 +5859,27 @@ impl eframe::App for NodesApp {
             self.show_workspace = true;
         }
         self.control_panel.show(ctx, &mut self.project);
+        if self.study_window.open
+            && self.confirm_action.is_none()
+            && self.recovery.is_empty()
+            && self.external_open_failure.is_none()
+            && self.file_picker.is_none()
+            && !self.replaced_document_this_frame
+            && !self.suppress_history
+            && !ctx.input(|i| i.viewport().close_requested())
+        {
+            let current = !self.stale()
+                && self.in_flight.is_none()
+                && same_calculation(&self.edits.previous.graph, &self.project.graph);
+            let evaluation = self.evaluation.as_ref().filter(|_| current);
+            self.study_window.show(
+                ctx,
+                &mut self.project,
+                evaluation,
+                self.file_path.as_deref(),
+                self.canvas.selected.iter().next().copied(),
+            );
+        }
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);

@@ -24,6 +24,7 @@ pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;
 pub mod dependency_lock;
+pub mod design_study;
 pub mod diagnostics;
 pub mod direct_creation;
 pub mod direct_edit;
