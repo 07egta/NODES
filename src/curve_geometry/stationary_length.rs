@@ -90,9 +90,16 @@ fn probe(curve: &CurveGeometry, u: f64) -> Option<(f64, f64, f64)> {
     Some((dot(d[1], d[2]), norm(d[1]), norm(d[2])))
 }
 
+/// Extra sampling levels for a cell where a zero of the speed is still
+/// plausible, and the number of sub-cells per level.
+const REFINE_DEPTH: usize = 2;
+const REFINE_SPLIT: usize = 8;
+
+type Sample = (f64, (f64, f64, f64));
+
 fn span_minima(curve: &CurveGeometry, a: f64, b: f64, cancel: &dyn Fn() -> bool) -> R<Vec<f64>> {
     let samples = 8 * (curve.as_nurbs().map_or(3, |n| n.degree) + 1);
-    let mut grid = Vec::with_capacity(samples + 1);
+    let mut grid: Vec<Sample> = Vec::with_capacity(samples + 1);
     for i in 0..=samples {
         let u = if i == samples {
             b
@@ -107,9 +114,34 @@ fn span_minima(curve: &CurveGeometry, a: f64, b: f64, cancel: &dyn Fn() -> bool)
     let max_speed = grid.iter().fold(0_f64, |m, (_, (_, s, _))| m.max(*s));
     let width = b - a;
     let mut found = Vec::new();
-    for pair in grid.windows(2) {
-        let (lo, (g_lo, _, _)) = pair[0];
-        let (hi, (g_hi, _, _)) = pair[1];
+    let mut cells: Vec<(Sample, Sample, usize)> =
+        grid.windows(2).map(|w| (w[0], w[1], 0)).collect();
+    while let Some((lo_sample, hi_sample, depth)) = cells.pop() {
+        let (lo, (g_lo, s_lo, k_lo)) = lo_sample;
+        let (hi, (g_hi, s_hi, k_hi)) = hi_sample;
+        // A minimum and a maximum of the speed sharing one cell leave no sign
+        // change of g at its ends (two close cusps, or a cusp next to a loop).
+        // A speed minimum m at c in the cell needs s_lo <= m + L (c - lo) and
+        // s_hi <= m + L (hi - c), L = max |C''| on the cell. With L taken as
+        // twice the larger end value, cells that could hide a minimum below
+        // L h / 2 are sampled more finely; a shallower minimum is no narrower
+        // than the cell, which the adaptive rule resolves by bisection.
+        let reach = 2. * k_lo.max(k_hi) * (hi - lo);
+        if depth < REFINE_DEPTH && s_lo + s_hi <= reach {
+            stopped(cancel)?;
+            let mut sub = Vec::with_capacity(REFINE_SPLIT + 1);
+            sub.push(lo_sample);
+            for k in 1..REFINE_SPLIT {
+                let u = lo + (hi - lo) * (k as f64 / REFINE_SPLIT as f64);
+                let Some(sample) = probe(curve, u) else {
+                    return Ok(Vec::new());
+                };
+                sub.push((u, sample));
+            }
+            sub.push(hi_sample);
+            cells.extend(sub.windows(2).map(|w| (w[0], w[1], depth + 1)));
+            continue;
+        }
         // Speed decreases then increases: a local minimum of |C'| in (lo, hi].
         if !(g_lo < 0. && g_hi >= 0.) {
             continue;
@@ -190,6 +222,9 @@ fn root(
     let (_, s_hi, _) = probe(curve, hi)?;
     Some(if s_lo <= s_hi { lo } else { hi })
 }
+
+#[cfg(test)]
+mod adversarial_tests;
 
 #[cfg(test)]
 mod tests {
