@@ -9,8 +9,10 @@
 //! No external fuzz dependency: a fixed-seed xorshift generator keeps every
 //! run identical, so a failure prints the seed, case number and mutation.
 
+use nodes::engine::Evaluator;
+use nodes::model::{Graph, NodeKind};
 use nodes::multi_port::PortProject;
-use nodes::persistence::{self, MAX_PROJECT_BYTES, ports::PortFile};
+use nodes::persistence::{self, MAX_PROJECT_BYTES, Project, ports::PortFile};
 use serde_json::{Map, Value};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs;
@@ -96,6 +98,49 @@ const SEEDS: &[(&str, &[u8])] = &[
         include_bytes!("fixtures/morph_1045_v2.json"),
     ),
 ];
+
+/// The file seeds carry few fixed values, so build one whose baked payloads
+/// cover every stored geometry kind: the exact-geometry decoders (NURBS
+/// curves and surfaces, STEP B-rep text, SubD cages, meshes) are the parts of
+/// the loader that do real work on untrusted numbers.
+fn geometry_seed() -> Vec<u8> {
+    let kinds = [
+        NodeKind::Box,
+        NodeKind::ExactBox,
+        NodeKind::Circle,
+        NodeKind::PlaneSurface,
+        NodeKind::NurbsPanel,
+        NodeKind::SphereSurface,
+        NodeKind::TorusSurface,
+        NodeKind::SubdBoxCage,
+    ];
+    let mut graph = Graph::default();
+    let ids: Vec<_> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| graph.add(*kind, [0.0, 120.0 * i as f32]).unwrap())
+        .collect();
+    let mut outputs = Evaluator::default().evaluate(&graph, &|| false).outputs;
+    for (kind, id) in kinds.iter().zip(ids) {
+        let tree = outputs
+            .remove(&id)
+            .and_then(Result::ok)
+            .unwrap_or_else(|| panic!("{kind:?} did not evaluate"));
+        graph
+            .bake_node(id, &tree)
+            .unwrap_or_else(|error| panic!("{kind:?} could not be fixed: {error}"));
+    }
+    let project = Project::new("load fuzz geometry seed", graph);
+    let bytes = serde_json::to_vec_pretty(&project).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    for stored in ["mesh", "curve", "surface", "brep", "cage"] {
+        assert!(
+            text.contains(&format!("\"type\": \"{stored}\"")),
+            "geometry seed lost its {stored} payload"
+        );
+    }
+    bytes
+}
 
 struct XorShift(u64);
 
@@ -494,7 +539,12 @@ fn run_campaign(seed_value: u64, cases_per_seed: usize) {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(cases_per_seed);
-    for (name, seed) in SEEDS {
+    let geometry = geometry_seed();
+    let seeds = SEEDS
+        .iter()
+        .copied()
+        .chain([("generated/all-fixed-geometry", geometry.as_slice())]);
+    for (name, seed) in seeds {
         // The seeds themselves must still load: the fuzz baseline is valid.
         assert!(
             PortProject::decode(seed).is_ok(),
