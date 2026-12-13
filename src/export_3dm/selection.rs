@@ -28,6 +28,7 @@ impl SceneSelection {
                 | Value::Solid(_)
                 | Value::Cage(_) => scene.unsupported_geometry += 1,
                 Value::Number(_)
+                | Value::Text(_)
                 | Value::Gcode(_)
                 | Value::Plane(_)
                 | Value::Path(_)

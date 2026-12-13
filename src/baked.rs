@@ -56,6 +56,9 @@ enum ItemJson {
         path: Vec<u32>,
     },
     Null,
+    Text {
+        text: String,
+    },
     /// A NURBS curve (or point list) with the display points it had when fixed.
     Curve {
         curve: CurveJson,
@@ -129,6 +132,9 @@ enum ItemRef<'a> {
         path: &'a [u32],
     },
     Null,
+    Text {
+        text: &'a str,
+    },
     Curve {
         curve: CurveRef<'a>,
     },
@@ -235,8 +241,14 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
             Ok(ItemRef::Brep { step })
         }
         Value::Cage(c) => encode_cage(c).map(|cage| ItemRef::Cage { cage }),
+        Value::Text(t) => {
+            if t.len() > crate::text_nodes::MAX_TEXT_BYTES {
+                return Err(crate::text_nodes::too_long_message());
+            }
+            Ok(ItemRef::Text { text: t })
+        }
         other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・パス・Null・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
+            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・文字列・パス・Null・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
             other.kind().label()
         )),
     }
@@ -312,6 +324,7 @@ fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, Strin
             Value::Path(path)
         }
         ItemJson::Null => Value::Null,
+        ItemJson::Text { text } => Value::Text(Arc::from(text)),
         ItemJson::Curve { curve } => Value::Curve(Arc::new(decode_curve(curve)?)),
         ItemJson::Surface { surface } => {
             let geometry = Surface::from_exact_form(surface)?;

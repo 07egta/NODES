@@ -340,6 +340,7 @@ fn type_hint(kind: DataType) -> &'static str {
         DataType::Plane => "平面（原点と X・Y 軸）",
         DataType::Path => "データツリーの枝のパス（番号の並び）",
         DataType::Null => "値がないこと（空の枝とは別）",
+        DataType::Text => "文字列（テキストパネル・文字列の節）",
     }
 }
 
@@ -731,12 +732,9 @@ impl HelpWindow {
         }
         let mut open = true;
         let mut add = None;
-        egui::Window::new("ヘルプ · ノード辞典")
+        crate::panel_layout::FloatingPanel::Help
+            .window(ctx)
             .open(&mut open)
-            .constrain_to(ctx.content_rect())
-            .collapsible(false)
-            .resizable(true)
-            .default_size([760., 540.])
             .show(ctx, |ui| {
                 let search_changed = ui
                     .horizontal(|ui| {

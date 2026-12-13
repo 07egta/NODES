@@ -2,7 +2,7 @@
 use nodes::model::{DataType, Tree, Value};
 use std::fmt::Write;
 
-const KINDS: [DataType; 12] = [
+const KINDS: [DataType; 13] = [
     DataType::Number,
     DataType::Point,
     DataType::Curve,
@@ -15,6 +15,7 @@ const KINDS: [DataType; 12] = [
     DataType::Plane,
     DataType::Path,
     DataType::Null,
+    DataType::Text,
 ];
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -52,6 +53,7 @@ impl Summary {
                     Value::Plane(_) => 9,
                     Value::Path(_) => 10,
                     Value::Null => 11,
+                    Value::Text(_) => 12,
                 };
                 summary.counts[index] += 1;
             }

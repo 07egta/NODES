@@ -61,8 +61,11 @@ mod manual_backup;
 #[path = "panel_layout_tests.rs"]
 mod panel_layout_tests;
 mod project_properties;
+mod project_open_error;
 mod release_info;
 mod unsaved_presentation;
+mod toast;
+mod undo_redo_display;
 #[cfg(test)]
 mod visual_regression_tests;
 mod work_plane_ui;
@@ -593,7 +596,9 @@ pub struct NodesApp {
     timeline_open: bool,
     file_path: Option<PathBuf>,
     recent_projects: crate::recent_projects_ui::RecentProjects,
+    file_source_bytes: Option<Vec<u8>>,
     external_open_failure: Option<cold_open::Failure>,
+    project_open_failure: Option<project_open_error::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
@@ -611,7 +616,6 @@ pub struct NodesApp {
     palette_ime: bool,
     library_purpose: Option<LibraryPurpose>,
     library_filter: u8,
-    favorites: BTreeSet<NodeKind>,
     show_library: bool,
     workspace_mode: WorkspaceMode,
     cad_workspace: cad_workspace::CadWorkspace,
@@ -654,7 +658,7 @@ pub struct NodesApp {
     partial_3dm_notices: Vec<(PathBuf, String)>,
     partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
-    toast: Option<(String, bool, Instant)>,
+    toast: toast::ToastQueue,
     confirm_action: Option<PendingAction>,
     allow_close: bool,
     preview_mode: u8,
@@ -707,7 +711,7 @@ pub struct NodesApp {
     /// Ctrl+Shift+P operation search. Separate from the Ctrl+K node search.
     command_palette: CommandPalette,
     /// Favourites and recent nodes as last written to the settings file.
-    saved_lists: (Vec<NodeKind>, Vec<NodeKind>),
+    saved_lists: node_shelf::ListPersistence,
     /// First-run guide (3 steps).
     tutorial: crate::tutorial::Tutorial,
 }
@@ -745,14 +749,16 @@ impl NodesApp {
         // The demo project is only built when no project was opened successfully.
         let mut opened = None;
         let mut file_path = None;
+        let mut file_source_bytes = None;
         let mut external_open_failure = None;
         let (keyboard_bindings, mut initial_error) = Bindings::load(&settings);
         let normal_launch = open_file.is_none() && screenshot.is_none();
         if let Some(path) = open_file {
             match cold_open::load(path) {
-                Ok((project, path)) => {
+                Ok((project, path, bytes)) => {
                     opened = Some(project);
                     file_path = Some(path);
+                    file_source_bytes = Some(bytes);
                 }
                 Err(failure) => external_open_failure = Some(failure),
             }
@@ -798,15 +804,8 @@ impl NodesApp {
         } else {
             Vec::new()
         };
-        let (mut favorites, saved_recent) = node_shelf::load_lists_from(&settings);
-        let loaded_favorites = ui_polish::load_favorites();
-        for kind in &loaded_favorites {
-            if !favorites.contains(kind) {
-                favorites.push(*kind);
-            }
-        }
-        let mut recent = node_shelf::recent_from_saved(&saved_recent);
-        recent.load_frequency(&settings);
+        let (favorites, recent, saved_lists) =
+            node_shelf::restore_lists(&settings, ui_polish::load_favorites);
         let show_tutorial = normal_launch && !workspace_mode.is_cad();
         let layout = if screenshot.is_some() {
             (true, true, true)
@@ -850,7 +849,9 @@ impl NodesApp {
                 &settings,
                 screenshot.is_none(),
             ),
+            file_source_bytes,
             external_open_failure,
+            project_open_failure: None,
             file_picker: None,
             after_save: None,
             dirty: false,
@@ -861,7 +862,6 @@ impl NodesApp {
             palette_query: String::new(),
             palette_ime: false,
             library_filter: 0,
-            favorites: favorites.iter().copied().collect(),
             show_library: layout.0,
             workspace_mode,
             cad_workspace: cad_workspace::CadWorkspace::default(),
@@ -896,7 +896,7 @@ impl NodesApp {
             partial_3dm_notices: Vec::new(),
             partial_3dm_notice_open: false,
             stl_export: StlExportUi::new(),
-            toast: None,
+            toast: toast::ToastQueue::default(),
             confirm_action: None,
             allow_close: false,
             preview_mode: 0,
@@ -928,8 +928,8 @@ impl NodesApp {
             keyboard_bindings,
             shortcuts_search: String::new(),
             theme_mode,
-            shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
-            saved_lists: (favorites, saved_recent),
+            shelf: node_shelf::Shelf::new(favorites, &settings),
+            saved_lists,
             command_palette: CommandPalette::default(),
             tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
@@ -958,7 +958,7 @@ impl NodesApp {
         }
     }
     fn notify(&mut self, message: impl Into<String>, error: bool) {
-        self.toast = Some((message.into(), error, Instant::now()));
+        self.toast.notify(message, error, Instant::now());
     }
     fn stale(&self) -> bool {
         stale_state(
@@ -1315,17 +1315,51 @@ impl NodesApp {
         // A save can occur before the frame's edit tracker has run. A failed
         // write must not hide such an edit or advance the clean baseline.
         self.refresh_dirty();
+        let current = self.file_path.as_ref().is_some_and(|open| {
+            open == &path
+                || open
+                    .canonicalize()
+                    .ok()
+                    .zip(path.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+        });
         let result = if self.recovered_copy {
+            // A recovered snapshot publishes only to an unused path; the
+            // published bytes become the new source baseline.
             persistence::save_recovered_copy(&path, &self.project)
+                .and_then(|()| persistence::encode_normal_copy(&self.project))
+        } else if current {
+            match self.file_source_bytes.as_deref() {
+                Some(bytes) => {
+                    persistence::save_with_backup_checked(&path, &self.project, Some(bytes))
+                }
+                // A document that never had a file may still create one; an
+                // existing file whose source bytes were never read is refused.
+                None => match std::fs::symlink_metadata(&path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        persistence::save_with_backup_checked(&path, &self.project, None)
+                    }
+                    _ => Err("保存元を確認できません。別名で保存してください。".into()),
+                },
+            }
         } else {
-            persistence::save_with_backup(&path, &self.project)
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => persistence::load_with_bytes(&path).and_then(|(_, bytes)| {
+                    persistence::save_with_backup_checked(&path, &self.project, Some(&bytes))
+                }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    persistence::save_with_backup_checked(&path, &self.project, None)
+                }
+                Err(e) => Err(format!("保存先を確認できませんでした: {e}")),
+            }
         };
         match result {
-            Ok(()) => {
+            Ok(bytes) => {
                 let history_error = self.recent_projects.record(&path).err();
                 self.recovered_copy = false;
                 self.file_path = Some(path);
                 self.saved_document = Some(self.project.clone());
+                self.file_source_bytes = Some(bytes);
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
                 if let Some(slot) = self.recovery_slot.take()
@@ -1409,13 +1443,13 @@ impl NodesApp {
         };
         let new = match action {
             PendingAction::New | PendingAction::NewInWorkspace(_) => {
-                Some((Project::new("新しい作品", Graph::default()), None))
+                Some((Project::new("新しい作品", Graph::default()), None, None))
             }
-            PendingAction::Template(index) => Some((templates::create(index), None)),
-            PendingAction::Open(path) => match persistence::load(&path) {
-                Ok(p) => Some((p, Some(path))),
+            PendingAction::Template(index) => Some((templates::create(index), None, None)),
+            PendingAction::Open(path) => match persistence::load_with_bytes(&path) {
+                Ok((p, bytes)) => Some((p, Some(path), Some(bytes))),
                 Err(e) => {
-                    self.notify(e, true);
+                    self.project_open_failure = Some(project_open_error::Failure::new(&path, &e));
                     None
                 }
             },
@@ -1425,8 +1459,9 @@ impl NodesApp {
                 None
             }
         };
-        if let Some((project, path)) = new {
+        if let Some((project, path, source)) = new {
             self.install_document(project, path, false, ctx);
+            self.file_source_bytes = source;
         }
     }
 
@@ -1468,6 +1503,9 @@ impl NodesApp {
         self.cad_object_list = Default::default();
         self.cad_object_selection.clear();
         self.file_path = path;
+        // Callers that opened a file record its source bytes afterwards.
+        self.file_source_bytes = None;
+        self.project_open_failure = None;
         if !recovered && let Some(path) = self.file_path.clone() {
             self.record_recent_project(&path);
         }
@@ -1750,13 +1788,8 @@ impl NodesApp {
                 if partial {
                     self.partial_3dm_notices.push((path, message));
                     self.partial_3dm_notice_open = true;
-                    if self
-                        .toast
-                        .as_ref()
-                        .is_some_and(|(text, _, _)| text == "3DM を書き出しています…")
-                    {
-                        self.toast = None;
-                    }
+                    self.toast
+                        .remove_message("3DM を書き出しています…", Instant::now());
                 } else {
                     if self.partial_3dm_notices.is_empty() {
                         self.partial_3dm_notice_open = false;
@@ -2005,29 +2038,20 @@ impl NodesApp {
             .unwrap_or_else(|| self.canvas.center_for_add(&self.project))
     }
     /// Writes favourites and recent nodes to the settings file when they change.
-    fn persist_shelf_lists(&mut self) {
-        if self.shelf.favorites() == self.saved_lists.0.as_slice()
-            && self.recent.kinds() == self.saved_lists.1.as_slice()
-        {
-            return;
+    fn persist_shelf_lists(&mut self, ctx: &egui::Context) {
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if let Some(error) = self.saved_lists.flush(
+            self.shelf.favorites(),
+            self.recent.kinds(),
+            Instant::now(),
+            close_requested,
+            node_shelf::save_lists,
+        ) {
+            self.notify(error, true);
         }
-        let now = (
-            self.shelf.favorites().to_vec(),
-            self.recent.kinds().to_vec(),
-        );
-        if now.0 != self.saved_lists.0 {
-            let set: BTreeSet<NodeKind> = now.0.iter().copied().collect();
-            if set != self.favorites {
-                self.favorites = set;
-                if let Err(e) = ui_polish::save_favorites(&self.favorites) {
-                    self.notify(e, true);
-                }
-            }
+        if let Some(delay) = self.saved_lists.retry_delay(Instant::now()) {
+            ctx.request_repaint_after(delay);
         }
-        if let Err(e) = node_shelf::save_lists(&now.0, &now.1) {
-            self.notify(e, true);
-        }
-        self.saved_lists = now;
     }
     fn group_selected(&mut self) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
@@ -2256,15 +2280,7 @@ impl NodesApp {
         self.palette_wire_port = 0;
     }
     fn toggle_favorite(&mut self, kind: NodeKind) {
-        if !self.favorites.remove(&kind) {
-            self.favorites.insert(kind);
-        }
-        if let Err(e) = ui_polish::save_favorites(&self.favorites) {
-            self.notify(e, true);
-        }
-        if self.shelf.is_favorite(kind) != self.favorites.contains(&kind) {
-            self.shelf.toggle(kind);
-        }
+        self.shelf.toggle(kind);
     }
     /// 「値として固定」 / 「固定を解除」 on the selection. Fixing uses each node's output from
     /// the last finished calculation and is all-or-nothing.
@@ -2765,6 +2781,17 @@ impl NodesApp {
         }
     }
 
+    /// Restore only the current workspace's panel choices and remembered geometry.
+    fn reset_panel_layout(&mut self, ctx: &egui::Context) {
+        self.focus_mode = false;
+        (self.show_library, self.show_workspace) = self.workspace_mode.panels();
+        self.show_inspector = self.workspace_mode != WorkspaceMode::Presentation;
+        crate::panel_layout::reset_geometry(ctx);
+        // The ordinary persist_workspace path saves only this mode's visibility.
+        // A palette command runs after the side panels, so request another frame.
+        ctx.request_repaint();
+    }
+
     fn switch_workspace(&mut self, mode: WorkspaceMode) {
         if self.workspace_mode == mode {
             return;
@@ -2914,26 +2941,27 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("編集", |ui| {
+                            use undo_redo_display::{Direction, HistoryActionDisplay};
+                            let undo = HistoryActionDisplay::from_availability(self.can_undo_edit(), Direction::Undo);
+                            let redo = HistoryActionDisplay::from_availability(self.can_redo_edit(), Direction::Redo);
                             if ui.button("直接モデリング…").clicked() {
                                 self.execute_command(CommandAction::DirectCad, ctx);
                                 ui.close();
                             }
                             ui.separator();
                             if ui
-                                .add_enabled(
-                                    self.can_undo_edit(),
-                                    egui::Button::new("元に戻す  Ctrl+Z"),
-                                )
+                                .add_enabled(undo.enabled, egui::Button::new(&undo.menu_label))
+                                .on_disabled_hover_text(&undo.tooltip)
+                                .on_hover_text(&undo.tooltip)
                                 .clicked()
                             {
                                 self.undo(ctx);
                                 ui.close();
                             }
                             if ui
-                                .add_enabled(
-                                    self.can_redo_edit(),
-                                    egui::Button::new("やり直す  Ctrl+Y"),
-                                )
+                                .add_enabled(redo.enabled, egui::Button::new(&redo.menu_label))
+                                .on_disabled_hover_text(&redo.tooltip)
+                                .on_hover_text(&redo.tooltip)
                                 .clicked()
                             {
                                 self.redo(ctx);
@@ -3077,12 +3105,12 @@ impl NodesApp {
                                 self.shelf.clear_usage();
                                 ui.close();
                             }
-                            if ui.button("配置を初期化").clicked() {
-                                self.focus_mode = false;
-                                (self.show_library, self.show_workspace) =
-                                    self.workspace_mode.panels();
-                                self.show_inspector =
-                                    self.workspace_mode != WorkspaceMode::Presentation;
+                            if ui
+                                .button("配置を初期化")
+                                .on_hover_text("パネルの表示・幅・位置だけを標準に戻します")
+                                .clicked()
+                            {
+                                self.reset_panel_layout(ctx);
                                 ui.close();
                             }
                             if ui.button("レイヤー管理").clicked() {
@@ -3429,11 +3457,17 @@ impl NodesApp {
                         }
                     }
                 });
-                let mut base = ordered_kinds().to_vec();
-                if self.library_filter == 1 {
-                    base.retain(|k| self.favorites.contains(k));
+                let saved_order =
+                    self.search.trim().is_empty() && matches!(self.library_filter, 1 | 2);
+                let mut base = match (saved_order, self.library_filter) {
+                    (true, 1) => self.shelf.favorites().to_vec(),
+                    (true, 2) => self.recent.kinds().to_vec(),
+                    _ => ordered_kinds().to_vec(),
+                };
+                if !saved_order && self.library_filter == 1 {
+                    base.retain(|k| self.shelf.is_favorite(*k));
                 }
-                if self.library_filter == 2 {
+                if !saved_order && self.library_filter == 2 {
                     base.retain(|k| self.recent.kinds().contains(k));
                 }
                 if let Some(purpose) = self.library_purpose {
@@ -3446,11 +3480,13 @@ impl NodesApp {
                         LibraryPurpose::Pattern => "配列",
                         LibraryPurpose::Data => "数値",
                     };
-                    base.sort_by_key(|kind| kind.spec().category != primary_category);
+                    if !saved_order {
+                        base.sort_by_key(|kind| kind.spec().category != primary_category);
+                    }
                 }
                 let ordered = if self.library_filter == 3 {
                     ui_polish::rank_frequent(&base, &self.search, &self.recent)
-                } else if self.search.trim().is_empty() && self.library_filter != 2 {
+                } else if self.search.trim().is_empty() {
                     base
                 } else {
                     ui_polish::rank(&base, &self.search, &self.recent, None)
@@ -3477,8 +3513,7 @@ impl NodesApp {
                     for kind in ordered {
                         let spec = kind.spec();
                         if self.search.trim().is_empty()
-                            && self.library_filter != 2
-                            && self.library_filter != 3
+                            && self.library_filter == 0
                             && last != spec.category
                         {
                             ui.add_space(5.);
@@ -3486,7 +3521,7 @@ impl NodesApp {
                             last = spec.category;
                         }
                         ui.horizontal(|ui| {
-                            let starred = self.favorites.contains(&kind);
+                            let starred = self.shelf.is_favorite(kind);
                             if ui
                                 .small_button(if starred { "★" } else { "☆" })
                                 .on_hover_text(if starred {
@@ -3767,6 +3802,7 @@ impl NodesApp {
             || self.confirm_action.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
+            || self.project_open_failure.is_some()
             || self.file_picker.is_some()
             || self.palette_open
             || self.command_palette.open
@@ -3780,8 +3816,24 @@ impl NodesApp {
         let Some(session) = &mut self.gui_ipc else {
             return;
         };
-        match session.tick(&mut self.project.graph, changed, busy, pending) {
-            Ok(true) => {
+        let document = gui_ipc::DocumentState {
+            name: self.project.name.clone(),
+            dirty: self.dirty,
+            evaluation_revision: self.revision,
+            result_revision: self.evaluation.as_ref().map(|_| self.result_revision),
+            in_flight_revision: self.in_flight,
+            queued: self.pending_compute,
+            worker_failed: self.worker_failed,
+        };
+        match session.tick_live(
+            &mut self.project.graph,
+            &mut self.canvas.selected,
+            changed,
+            busy,
+            pending,
+            document,
+        ) {
+            Ok(gui_ipc::Change::Graph) => {
                 // Use exactly the existing human edit checkpoint and evaluator.
                 // No second history implementation or special AI persistence.
                 self.canvas.restore_graph(&self.project.graph);
@@ -3797,7 +3849,11 @@ impl NodesApp {
                 self.notify("外部AIの変更を適用しました。", false);
                 ctx.request_repaint();
             }
-            Ok(false) => {}
+            Ok(gui_ipc::Change::Selection) => {
+                self.cage_edit = Default::default();
+                ctx.request_repaint();
+            }
+            Ok(gui_ipc::Change::None) => {}
             Err(error) => {
                 self.gui_ipc = None;
                 self.notify(error, true);
@@ -4555,6 +4611,9 @@ impl NodesApp {
         if nodes::gcode_nodes::uses_script(node.kind) {
             crate::gcode_ui::script_editor(ui, &mut self.project.graph, id);
         }
+        if node.kind == NodeKind::TextPanel {
+            crate::text_ui::panel_editor(ui, &mut self.project.graph, id, self.revision);
+        }
         if node.kind == NodeKind::GcodeWrite {
             let job = self.gcode_node_job(id).ok();
             if crate::gcode_ui::write_panel(ui, job.as_deref()) {
@@ -4998,6 +5057,7 @@ impl NodesApp {
             && self.project_properties_name.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
+            && self.project_open_failure.is_none()
             && self.file_picker.is_none()
             && !self.find_open
             && !self.palette_open
@@ -5085,16 +5145,27 @@ impl NodesApp {
                             {
                                 self.repeat_last_add();
                             }
+                            use undo_redo_display::{Direction, HistoryActionDisplay};
+                            let undo = HistoryActionDisplay::from_availability(
+                                self.can_undo_edit(),
+                                Direction::Undo,
+                            );
+                            let redo = HistoryActionDisplay::from_availability(
+                                self.can_redo_edit(),
+                                Direction::Redo,
+                            );
                             if ui
-                                .add_enabled(self.can_undo_edit(), egui::Button::new("↩"))
-                                .on_hover_text("元に戻す · Ctrl+Z")
+                                .add_enabled(undo.enabled, egui::Button::new("↩"))
+                                .on_disabled_hover_text(&undo.tooltip)
+                                .on_hover_text(&undo.tooltip)
                                 .clicked()
                             {
                                 self.undo(ctx);
                             }
                             if ui
-                                .add_enabled(self.can_redo_edit(), egui::Button::new("↪"))
-                                .on_hover_text("やり直す · Ctrl+Y")
+                                .add_enabled(redo.enabled, egui::Button::new("↪"))
+                                .on_disabled_hover_text(&redo.tooltip)
+                                .on_hover_text(&redo.tooltip)
                                 .clicked()
                             {
                                 self.redo(ctx);
@@ -5577,7 +5648,7 @@ impl NodesApp {
                 node_search_view::results_scroll(ui, max_height, |ui| {
                     for (index, kind) in matches.iter().enumerate() {
                         let spec = kind.spec();
-                        let favorite = self.favorites.contains(kind);
+                        let favorite = self.shelf.is_favorite(*kind);
                         let response = ui
                             .horizontal(|ui| {
                                 let (r, _) =
@@ -5841,6 +5912,7 @@ impl NodesApp {
             }
             ToggleInspector => self.show_inspector = !self.show_inspector,
             ToggleFocusMode => self.focus_mode = !self.focus_mode,
+            ResetPanelLayout => self.reset_panel_layout(ctx),
             PresentationMode => self.switch_workspace(WorkspaceMode::Presentation),
             CycleTheme => self.cycle_theme(ctx),
             Diagnostics => self.diagnostics_window.open = true,
@@ -6208,12 +6280,9 @@ impl NodesApp {
             .and_then(|id| self.project.graph.node(id))
             .map(|n| format!("値を見る · {}", n.name))
             .unwrap_or_else(|| "値を見る".into());
-        egui::Window::new("値を見る")
-            .id(egui::Id::new("values_window"))
+        crate::panel_layout::FloatingPanel::Values
+            .window(ctx)
             .open(&mut open)
-            .constrain_to(ctx.content_rect())
-            .resizable(true)
-            .default_size([420., 460.])
             .show(ctx, |ui| {
                 ui.label(RichText::new(title).strong());
                 let Some(id) = id else {
@@ -6429,6 +6498,7 @@ impl eframe::App for NodesApp {
             && self.project_properties_name.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
+            && self.project_open_failure.is_none()
             && !self.palette_open
             && !self.command_palette.open
             && !self.cad_commands.is_open()
@@ -6473,6 +6543,7 @@ impl eframe::App for NodesApp {
                 && self.recovery.is_empty()
                 && self.file_picker.is_none()
                 && self.external_open_failure.is_none()
+                && self.project_open_failure.is_none()
                 && self
                     .layers
                     .show(ctx, &self.project.graph, &mut self.canvas.selected)
@@ -6539,6 +6610,7 @@ impl eframe::App for NodesApp {
             || self.project_properties_name.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
+            || self.project_open_failure.is_some()
             || self.file_picker.is_some()
             || self.cad_commands.is_open()
             || ctx.input(|input| input.viewport().close_requested())
@@ -6556,7 +6628,6 @@ impl eframe::App for NodesApp {
         if !self.new_project_open && self.project_properties_name.is_none() {
             self.find_window(ctx);
         }
-        self.persist_shelf_lists();
         if self.screenshot.is_none()
             && let Err(e) = self.shelf.persist_usage()
         {
@@ -6722,6 +6793,7 @@ impl eframe::App for NodesApp {
         if self.confirm_action.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
+            || self.project_open_failure.is_some()
             || self.file_picker.is_some()
             || self.replaced_document_this_frame
             || self.suppress_history
@@ -6760,6 +6832,15 @@ impl eframe::App for NodesApp {
                 }
             }
         }
+        if self.external_open_failure.is_none()
+            && self.recovery.is_empty()
+            && self.confirm_action.is_none()
+            && self.file_picker.is_none()
+            && let Some(failure) = &mut self.project_open_failure
+            && failure.show(ctx)
+        {
+            self.project_open_failure = None;
+        }
         let allowed = !self.cluster_editor.is_open()
             && self.coordinate_popup_allowed()
             && !self.cad_commands.is_open()
@@ -6794,6 +6875,7 @@ impl eframe::App for NodesApp {
             !self.replaced_document_this_frame
                 && !self.new_project_open
                 && self.confirm_action.is_none()
+                && self.project_open_failure.is_none()
                 && self.file_picker.is_none()
         });
         if save_shortcut.is_some() {
@@ -6828,6 +6910,10 @@ impl eframe::App for NodesApp {
             self.save(save_as);
             ctx.request_repaint();
         }
+        // Include additions from help and other late-frame UI actions before saving.
+        if self.screenshot.is_none() {
+            self.persist_shelf_lists(ctx);
+        }
         // Schedule after all edit, undo, document replacement and close paths.
         // An edit in this frame must not wait for another input event.
         if let Some(remaining) = compute_wake_delay(
@@ -6838,15 +6924,19 @@ impl eframe::App for NodesApp {
             ctx.request_repaint_after(remaining);
         }
         // Render notifications generated by recovery in this same update.
-        if let Some((text, error, start)) = &self.toast
-            && let Some(remaining) = toast_wake_delay(*error, start.elapsed())
-        {
+        let toast_now = Instant::now();
+        self.toast.tick(toast_now);
+        if let Some(toast) = self.toast.active() {
+            let mut close = false;
+            let error = toast.error;
+            let text = toast.message.clone();
+            let remaining = toast.remaining(toast_now);
             egui::Area::new(egui::Id::new("toast"))
                 .anchor(egui::Align2::CENTER_BOTTOM, [0., -45.])
                 .order(egui::Order::Tooltip)
                 .show(ctx, |ui| {
                     egui::Frame::new()
-                        .fill(if *error {
+                        .fill(if error {
                             theme::error_fill()
                         } else {
                             theme::success_fill()
@@ -6855,14 +6945,34 @@ impl eframe::App for NodesApp {
                         .inner_margin(egui::Margin::symmetric(18, 12))
                         .show(ui, |ui| {
                             ui.set_max_width(650.);
-                            ui.label(RichText::new(text).size(12.).color(if *error {
-                                theme::error()
-                            } else {
-                                theme::on_success()
-                            }));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(if error { "エラー" } else { "通知" })
+                                        .strong()
+                                        .size(12.)
+                                        .color(if error {
+                                            theme::error()
+                                        } else {
+                                            theme::on_success()
+                                        }),
+                                );
+                                ui.label(RichText::new(&text).size(12.).color(if error {
+                                    theme::error()
+                                } else {
+                                    theme::on_success()
+                                }));
+                                if ui.button("×").on_hover_text("通知を閉じる").clicked() {
+                                    close = true;
+                                }
+                            });
                         });
                 });
-            ctx.request_repaint_after(remaining);
+            if close {
+                self.toast.dismiss(Instant::now());
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
         }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.allow_close
@@ -7776,7 +7886,7 @@ mod export_3dm_ui_tests {
         assert_eq!(path, &partial);
         assert!(info.contains("未対応の形状 1 件"), "{info}");
         assert!(app.partial_3dm_notice_open);
-        assert!(app.toast.is_none());
+        assert!(app.toast.active().is_none());
         app.notify("別の操作", false);
         assert!(app.partial_3dm_notice_open);
         assert_eq!(app.partial_3dm_notices.len(), 1);
@@ -9385,7 +9495,11 @@ mod project_name_limit_ui_tests {
         );
         assert_eq!(app.project.name, ORIGINAL);
         assert!(!app.dirty);
-        let (message, error, _) = app.toast.as_ref().expect("name rejection notification");
+        let (message, error) = app
+            .toast
+            .active()
+            .map(|t| (&t.message, &t.error))
+            .expect("name rejection notification");
         assert!(*error);
         assert!(message.contains("1024"), "{message}");
 
@@ -9635,7 +9749,7 @@ fn inspector_input_transform(ui: &mut egui::Ui, node: &mut Node, input: &str) {
 }
 
 /// A display name must fit the UTF-8 byte limit enforced by Graph::validate.
-fn inspector_node_name(ui: &mut egui::Ui, id: NodeId, name: &mut String) {
+pub(crate) fn inspector_node_name(ui: &mut egui::Ui, id: NodeId, name: &mut String) {
     const MAX_NODE_NAME_BYTES: usize = 512;
     let (edit, committed) = ui
         .horizontal(|ui| {
@@ -10290,7 +10404,7 @@ mod tests {
         assert_eq!(app.canvas.selected, selected);
         assert_eq!(app.file_path.as_ref(), Some(&current));
         assert!(app.dirty);
-        let (message, is_error, _) = app.toast.as_ref().unwrap();
+        let (message, is_error) = app.toast.active().map(|t| (&t.message, &t.error)).unwrap();
         assert!(*is_error);
         assert!(message.contains("上限は 8 MB"), "{message}");
         assert_eq!(fs::read(&current).unwrap(), saved_bytes);
@@ -10498,6 +10612,72 @@ mod tests {
                 expected == "評価エラーあり"
             );
         }
+    }
+
+    #[test]
+    fn panel_reset_restores_mode_visibility_without_editing_project_or_preferences() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-layout-reset-unused.png")),
+        );
+        app.file_path = Some(std::env::temp_dir().join("編集中.morph"));
+        app.dirty = true;
+        app.canvas.hide_grid = true;
+        app.preview_mode = 2;
+        app.search = "保持する検索".into();
+        app.values_open = true;
+        app.help_window.open = true;
+        let project = app.project.clone();
+        let path = app.file_path.clone();
+        let theme = app.theme_mode;
+        let scale = app.ui_scale;
+        let selected = app.canvas.selected.clone();
+        let favorites = app.shelf.favorites().to_vec();
+        let revision = app.revision;
+        let undo = app.history.can_undo();
+        let redo = app.history.can_redo();
+
+        for mode in WorkspaceMode::ALL {
+            app.workspace_mode = mode;
+            app.show_library = false;
+            app.show_workspace = false;
+            app.show_inspector = false;
+            app.focus_mode = true;
+            app.execute_command(CommandAction::ResetPanelLayout, &ctx);
+            let (library, workspace) = mode.panels();
+            assert_eq!(app.workspace_mode, mode);
+            assert!(!app.focus_mode);
+            assert_eq!(app.show_library, library);
+            assert_eq!(app.show_workspace, workspace);
+            assert_eq!(app.show_inspector, mode != WorkspaceMode::Presentation);
+            // A small screen may temporarily hide the library, not change its choice.
+            // (Modes without the 3D panel, such as CAD, keep the library.)
+            assert_eq!(
+                visible_panels(false, library, workspace, 640.),
+                (library && !workspace, workspace)
+            );
+            assert_eq!(
+                visible_panels(false, library, workspace, 1600.),
+                (library, workspace)
+            );
+        }
+        assert_eq!(app.project, project);
+        assert_eq!(app.file_path, path);
+        assert!(app.dirty && app.canvas.hide_grid);
+        assert_eq!(app.theme_mode, theme);
+        assert_eq!(app.ui_scale, scale);
+        assert_eq!(app.preview_mode, 2);
+        assert_eq!(app.search, "保持する検索");
+        assert_eq!(app.canvas.selected, selected);
+        assert_eq!(app.shelf.favorites(), favorites.as_slice());
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.history.can_undo(), undo);
+        assert_eq!(app.history.can_redo(), redo);
+        assert!(app.values_open && app.help_window.open);
+        assert!(!app.diagnostics_window.open && !app.control_panel.open);
     }
 
     #[test]

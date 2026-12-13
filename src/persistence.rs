@@ -203,6 +203,13 @@ pub fn load(path: &Path) -> Result<Project, String> {
     decode_project(&read_project_bytes(path)?)
 }
 
+/// Open and retain the exact bounded bytes that produced this document.
+pub fn load_with_bytes(path: &Path) -> Result<(Project, Vec<u8>), String> {
+    let bytes = read_project_bytes(path)?;
+    let project = decode_project(&bytes)?;
+    Ok((project, bytes))
+}
+
 /// Decode a bounded v1 project without silently discarding unknown fields.
 /// Future versions are reported before interpreting their graph; callers must
 /// leave the original file untouched on error.
@@ -348,17 +355,13 @@ fn save_with_backup_before_publish(
     save_after_staging(path, project, || {
         if writable_target(path)? {
             let previous = read_project_bytes(path)?;
-            decode_project(&previous).map_err(|e| {
-                format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
-            })?;
-            backup_project_bytes(path, &previous)?;
+            backup_previous(path, &previous)?;
         }
         before_publish()
     })
 }
 
-/// Retain already-validated source bytes, without re-encoding or normalizing.
-fn backup_project_bytes(path: &Path, previous: &[u8]) -> Result<(), String> {
+fn backup_directory(path: &Path) -> Result<PathBuf, String> {
     let name = path
         .file_name()
         .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
@@ -366,15 +369,97 @@ fn backup_project_bytes(path: &Path, previous: &[u8]) -> Result<(), String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let backup_root = parent.join(".nodes-backups");
-    ensure_backup_directory(&backup_root)?;
-    let directory = backup_root.join(name);
+    let root = parent.join(".nodes-backups");
+    ensure_backup_directory(&root)?;
+    let directory = root.join(name);
     ensure_backup_directory(&directory)?;
-    let backup = directory.join("previous.morph");
+    Ok(directory)
+}
+
+fn backup_previous(path: &Path, previous: &[u8]) -> Result<(), String> {
+    decode_project(previous).map_err(|e| {
+        format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
+    })?;
+    backup_project_bytes(path, previous)
+}
+
+/// Retain already-validated source bytes, without re-encoding or normalizing.
+fn backup_project_bytes(path: &Path, previous: &[u8]) -> Result<(), String> {
+    let backup = backup_directory(path)?.join("previous.morph");
     atomic_write(&backup, |file| file.write_all(previous))
         .map_err(|e| format!("バックアップに失敗しました: {e}"))
 }
 
+/// One cooperating GUI writer per destination. Never remove another writer's
+/// lease, including a stale lease left after an unclean process exit.
+struct SaveLease(PathBuf);
+
+impl SaveLease {
+    fn acquire(path: &Path) -> Result<Self, String> {
+        let lock = backup_directory(path)?.join("save.lock");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+            .map_err(|e| format!("保存ロックを取得できません。別名で保存してください: {e}"))?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for SaveLease {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn require_source(path: &Path, expected: Option<&[u8]>) -> Result<(), String> {
+    let matches = match (writable_target(path)?, expected) {
+        (false, None) => true,
+        (true, Some(bytes)) => read_project_bytes(path)?.as_slice() == bytes,
+        _ => false,
+    };
+    if matches {
+        Ok(())
+    } else {
+        Err(
+            "保存競合: 作品が別のプロセスで変更されました。再読込または別名保存してください。"
+                .into(),
+        )
+    }
+}
+
+/// Manual GUI save with exact source comparison and a cooperating writer lease.
+/// None means the destination must not exist. Returns the actual written bytes.
+/// Uncooperative writers can still race the final OS rename; this is not a
+/// filesystem-wide compare-and-swap and makes no such guarantee.
+pub fn save_with_backup_checked(
+    path: &Path,
+    project: &Project,
+    expected: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    require_source(path, expected)?;
+    let _lease = SaveLease::acquire(path)?;
+    require_source(path, expected)?;
+    let bytes = encode_normal_copy(project)?;
+    if expected.is_none() {
+        // An absent destination uses main's durable no-replace publication,
+        // so a file created meanwhile is never backed up or replaced.
+        ports::publish_new_after_staging(path, &bytes, || require_source(path, None))?;
+        return Ok(bytes);
+    }
+    atomic_write_after_staging(
+        path,
+        |file| file.write_all(&bytes),
+        || {
+            require_source(path, expected)?;
+            if let Some(previous) = expected {
+                backup_previous(path, previous)?;
+            }
+            require_source(path, expected)
+        },
+    )?;
+    Ok(bytes)
+}
 /// Do not follow a symlink into an unrelated backup directory.
 fn ensure_backup_directory(path: &Path) -> Result<(), String> {
     match fs::create_dir(path) {
@@ -2152,5 +2237,75 @@ mod atomic_save_regression {
         assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod checked_save_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nodes-save-conflict-{}-{}",
+                std::process::id(),
+                TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stale_external_save_preserves_file_and_previous_backup() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("日本語 作品.morph");
+        let project = Project::new("first", Graph::default());
+        let first = save_with_backup_checked(&path, &project, None).unwrap();
+        let (mut left, source) = load_with_bytes(&path).unwrap();
+        let (mut right, same_source) = load_with_bytes(&path).unwrap();
+        assert_eq!(source, first);
+        assert_eq!(same_source, first);
+        left.name = "left".into();
+        let saved = save_with_backup_checked(&path, &left, Some(&source)).unwrap();
+        let backup = backup_directory(&path).unwrap().join("previous.morph");
+        assert_eq!(fs::read(&backup).unwrap(), first);
+        right.name = "right".into();
+        assert!(
+            save_with_backup_checked(&path, &right, Some(&same_source))
+                .unwrap_err()
+                .contains("保存競合")
+        );
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(fs::read(&backup).unwrap(), first);
+        let (reopened, source) = load_with_bytes(&path).unwrap();
+        assert_eq!(reopened.name, "left");
+        assert_eq!(source, saved);
+        assert!(save_with_backup_checked(&path, &right, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn cooperating_writer_lease_cannot_be_stolen() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("shared.morph");
+        let project = Project::new("first", Graph::default());
+        let source = save_with_backup_checked(&path, &project, None).unwrap();
+        let lease = SaveLease::acquire(&path).unwrap();
+        let lock = lease.0.clone();
+        assert!(save_with_backup_checked(&path, &project, Some(&source)).is_err());
+        assert!(lock.is_file());
+        assert_eq!(fs::read(&path).unwrap(), source);
+        drop(lease);
+        assert!(!lock.exists());
+        assert!(save_with_backup_checked(&path, &project, Some(&source)).is_ok());
     }
 }

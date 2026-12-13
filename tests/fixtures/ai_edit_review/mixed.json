@@ -1,0 +1,14 @@
+{
+  "api_version": 1,
+  "edits": [
+    {"op":"add","alias":"replacement","kind":"number","position":[0,300]},
+    {"op":"set","node":"replacement","input":"value","value":7},
+    {"op":"add","alias":"extra","kind":"add","position":[200,300]},
+    {"op":"connect","from":"replacement","to":"extra","input":"a"},
+    {"op":"connect","from":"0","to":"extra","input":"b"},
+    {"op":"connect","from":"replacement","to":"2","input":"a"},
+    {"op":"set","node":"1","input":"value","value":5},
+    {"op":"remove","node":"3"},
+    {"op":"remove","node":"5"}
+  ]
+}

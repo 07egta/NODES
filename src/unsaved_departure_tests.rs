@@ -279,7 +279,7 @@ fn named_save_failure_cannot_execute_any_deferred_destination() {
         });
         assert!(f.app.after_save.is_none());
         assert!(!has_command(&output, false));
-        assert!(f.app.toast.as_ref().is_some_and(|(_, error, _)| *error));
+        assert!(f.app.toast.active().is_some_and(|t| t.error));
         assert_eq!(std::fs::read(moved.join("work.morph")).unwrap(), f.original);
 
         std::fs::rename(&moved, &parent).unwrap();

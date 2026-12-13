@@ -44,7 +44,8 @@ fn check_tree(t: &Tree, what: &str) {
             | Value::Solid(_)
             | Value::Gcode(_)
             | Value::Path(_)
-            | Value::Null => {}
+            | Value::Null
+            | Value::Text(_) => {}
             Value::Brep(b) => check_mesh(b.preview(), what),
             Value::Cage(c) => check_mesh(c.preview(), what),
         }

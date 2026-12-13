@@ -30,9 +30,15 @@ mod touch_navigation;
 use touch_navigation::{TouchFrame, TouchNavigation, TouchSample};
 mod context_menu;
 pub(crate) use context_menu::ViewportContextAction;
+#[path = "viewport/frame_budget.rs"]
+mod frame_budget;
+
 mod camera_navigation;
 #[path = "viewport_dimensions.rs"]
 mod dimensions;
+#[cfg(test)]
+#[path = "viewport/frame_budget_tests.rs"]
+mod frame_budget_tests;
 pub(crate) mod gumball;
 mod lighting_controls;
 #[path = "viewport_orientation.rs"]
@@ -523,6 +529,7 @@ pub struct Viewport {
     pub box_select_enabled: bool,
     precision_measure: precision_measure::PrecisionMeasure,
     touch_navigation: TouchNavigation,
+    frame_budget: frame_budget::FrameBudget,
     /// Set by the app before painting; search and modal controls take priority.
     pub keyboard_orbit_enabled: bool,
     #[cfg(test)]
@@ -580,6 +587,7 @@ impl Default for Viewport {
             box_select_enabled: true,
             precision_measure: precision_measure::PrecisionMeasure::default(),
             touch_navigation: TouchNavigation::default(),
+            frame_budget: frame_budget::FrameBudget::default(),
             keyboard_orbit_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
@@ -848,6 +856,7 @@ type PickResult = Option<(u64, ElementKind)>;
 
 struct Projection {
     hash: u64,
+    reduced_shading: bool,
     /// `true` when the solid surfaces are in `image`, not in `under`.
     raster: bool,
     rect: Rect,
@@ -1511,10 +1520,33 @@ impl Viewport {
         let painter = ui.painter_at(rect);
         painter.add(background(rect, dark));
 
+        let (now, editing) = ui.input(|i| {
+            (
+                i.time,
+                (i.pointer.any_down() && i.pointer.delta() != Vec2::ZERO)
+                    || (response.hovered()
+                        && (i.smooth_scroll_delta != Vec2::ZERO
+                            || (i.zoom_delta() - 1.0).abs() > 1e-4)),
+            )
+        });
+        let active = !self.scene.triangles.is_empty()
+            && (editing || response.dragged() || self.auto_rotate || items.is_none());
+        self.frame_budget.update(now, active);
+        if let Some(delay) = self.frame_budget.recovery_delay(now, active) {
+            ui.ctx().request_repaint_after(delay);
+        }
+
         let camera = self.camera(rect);
         let scale = raster_scale(rect, ui.ctx().pixels_per_point());
         let projection_hash = self.projection_hash(rect, dark, scale);
-        if self.projected.as_ref().map(|p| p.hash) != Some(projection_hash) {
+        // Do not throw away an already complete full-quality projection just
+        // to downgrade its shading. Apply reduced shading to the next rebuild.
+        // Once idle, a reduced cached projection is rebuilt once at full quality.
+        // The geometry hash used by press/box selection never depends on shading.
+        if self.projected.as_ref().is_none_or(|p| {
+            p.hash != projection_hash || (p.reduced_shading && !self.frame_budget.reduced())
+        }) {
+            let started = std::time::Instant::now();
             #[cfg(test)]
             let start = PreviewPhases::mark();
             let mut projection = self.project(camera, rect, scale, dark, projection_hash);
@@ -1528,6 +1560,9 @@ impl Viewport {
                 PreviewPhases::record(start, |phase| &mut phase.upload_ms);
             }
             self.projected = Some(projection);
+            if self.frame_budget.observe_full(started.elapsed()) && active {
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(projection) = &self.projected {
             painter.extend(projection.under.iter().cloned());
@@ -1679,6 +1714,20 @@ impl Viewport {
             dimensions::paint(&painter, rect, bounds, self.dimension_axes, dark, |p| {
                 camera.project(p)
             });
+        }
+        if self
+            .projected
+            .as_ref()
+            .is_some_and(|projection| projection.reduced_shading)
+            && !self.scene.triangles.is_empty()
+        {
+            painter.text(
+                rect.right_top() + Vec2::new(-14.0, 12.0),
+                Align2::RIGHT_TOP,
+                "操作中：陰影を簡略化",
+                FontId::proportional(10.0),
+                muted,
+            );
         }
 
         if self.scene.bounds.is_none() {
@@ -2639,6 +2688,10 @@ impl Viewport {
                             p.hash(&mut hasher);
                         }
                         Value::Null => 11u8.hash(&mut hasher),
+                        Value::Text(t) => {
+                            12u8.hash(&mut hasher);
+                            t.hash(&mut hasher);
+                        }
                     }
                 }
             }
@@ -2724,7 +2777,8 @@ impl Viewport {
                         Value::Gcode(job) => {
                             add_gcode(&mut scene, job, item.node_id, item.selected);
                         }
-                        Value::Path(_) | Value::Null => {}
+                        // Text has no shape to draw; it is shown in the value view.
+                        Value::Path(_) | Value::Null | Value::Text(_) => {}
                     }
                 }
             }
@@ -2950,6 +3004,7 @@ impl Viewport {
             triangles.reserve(projected.len());
         }
         let mut wires = Vec::new();
+        let reduced_shading = self.frame_budget.reduced();
         for (triangle, p, _) in projected {
             // Camera distance/zoom enter through projection, and DPI through the
             // actual rounded texture size. Use the SAME vertices for the coverage
@@ -2982,9 +3037,7 @@ impl Viewport {
             } else {
                 SurfaceKind::Normal
             };
-            let mut colors = [Color32::BLACK; 3];
-            for (i, color) in colors.iter_mut().enumerate() {
-                let mut normal = triangle.normals[i];
+            let shade = |mut normal: V3, at: V3| -> Color32 {
                 if dot(normal, camera.eye) < 0.0 {
                     normal = mul(normal, -1.0);
                 }
@@ -2992,22 +3045,34 @@ impl Viewport {
                     && matches!(kind, SurfaceKind::Normal)
                     && let Some(lighting) = &lighting
                 {
-                    let brightness = lighting.brightness(normal, triangle.p[i]);
+                    let brightness = lighting.brightness(normal, at);
                     let base = surface_color(kind, dark, 1.0, false);
                     let rgb = [base.r(), base.g(), base.b()];
                     let rgb: [u8; 3] = std::array::from_fn(|j| {
                         (f64::from(rgb[j]) * brightness[j]).clamp(0.0, 255.0) as u8
                     });
-                    *color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                    continue;
+                    return Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                 }
                 let diffuse = dot(normal, light).max(0.0);
                 let facing = dot(normal, camera.eye).abs().clamp(0.0, 1.0);
-                let soft_specular = dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12;
+                let soft_specular = if reduced_shading {
+                    0.0
+                } else {
+                    dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12
+                };
                 let brightness = (0.42 + diffuse * 0.62 + soft_specular + (1.0 - facing) * 0.08)
                     .clamp(0.28, 1.15);
-                *color = surface_color(kind, dark, brightness, self.wireframe);
-            }
+                surface_color(kind, dark, brightness, self.wireframe)
+            };
+            // Reduced shading still submits every retained triangle at exactly
+            // the same screen positions, depth keys and source ownership.
+            let colors = if reduced_shading {
+                // One sample at the centroid keeps viewport lighting consistent.
+                let [a, b, c] = triangle.p;
+                [shade(triangle.face, mul(add(add(a, b), c), 1.0 / 3.0)); 3]
+            } else {
+                std::array::from_fn(|i| shade(triangle.normals[i], triangle.p[i]))
+            };
             match (frame.as_mut(), raster_vertices) {
                 (Some(frame), Some(mut vertices)) => {
                     for (vertex, color) in vertices.iter_mut().zip(colors) {
@@ -3156,6 +3221,7 @@ impl Viewport {
         }
         Projection {
             hash,
+            reduced_shading,
             raster: raster_on,
             rect,
             raster_size,

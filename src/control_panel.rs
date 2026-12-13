@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 pub(crate) const EMPTY_MESSAGE: &str =
     "操作盤に登録された数値はありません。数値ノードを選び「操作盤に出す」を押してください。";
 
-const PANEL_TITLE: &str = "操作盤（Control Panel）";
+pub(crate) const PANEL_TITLE: &str = "操作盤（Control Panel）";
 const RANGE_KIND_LABELS: [(&str, &str); 2] = [("実数", "Real"), ("整数", "Integer")];
 
 fn range_kind_label(integer: bool) -> (&'static str, &'static str) {
@@ -142,14 +142,9 @@ impl ControlPanelWindow {
         let rows = control_rows(project);
         let mut open = self.open;
         let mut pending = None;
-        egui::Window::new(PANEL_TITLE)
-            .id(egui::Id::new("operation_control_panel"))
+        crate::panel_layout::FloatingPanel::Control
+            .window(ctx)
             .open(&mut open)
-            .constrain_to(ctx.content_rect())
-            .default_width(430.)
-            .default_height(360.)
-            .min_width(300.)
-            .resizable(true)
             .show(ctx, |ui| {
                 if rows.is_empty() {
                     ui.add_space(6.);

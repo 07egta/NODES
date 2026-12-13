@@ -21,7 +21,7 @@ The current model does not have a distinct runtime Path value. The existing nume
 - Path components must be finite, whole, nonnegative signed-32-bit integers; path depth remains 1–32.
 - The selected source path is preserved in the output. No renumbering or path creation occurs.
 
-Tree Branch extracts each requested branch. A source branch that exists but is empty remains present and empty. A missing requested path is an error, not an empty branch. Repeated requests for the same path append that branch's items again to the unique output path in selector order.
+Tree Branch extracts each requested branch. A source branch that exists but is empty remains present and empty. A missing requested path is an atomic error that identifies the requested path, not an empty branch or a partial success. Repeated requests for the same path append that branch's items again to the unique output path in selector order. An empty branch of the numeric selector contains no requested Path and is skipped by Tree Branch, preserving the former single-path adapter's behavior when empty neighbors were present. A selector with no populated branches is still an error. Tree Item's existing selector behavior is unchanged by this follow-up.
 
 Tree Item supports multiple Index values as well as multiple Path values. Path and Index selectors use node-local Longest matching: the shorter selector list repeats its last value. A single Index therefore broadcasts over multiple paths; multiple indices against one path produce multiple items in that output branch. Output branches retain the selected source paths. Duplicate selected paths append items in selector order.
 
@@ -50,3 +50,9 @@ tests/tree_extraction_nodes.rs covers:
 ## Compatibility limitations
 
 The public component catalog documents the four Tree Item inputs, but does not publish all matching defaults or every error edge. The multiple-path walkthrough is community documentation. No licensed Grasshopper runtime was available for differential execution in this task; the fixtures are independent expected-value contracts, not a claim of native GH runtime equivalence. In particular, exact GH behavior for duplicate paths and mixed-depth Path input should still be checked in a native GH1 session.
+
+## Tree Branch follow-up: independent saved-graph and boundary fixture
+
+`tests/tree_branch_local_contract.rs` exercises the actual legacy graph/evaluator and native project decode using literal expected trees with mixed-depth source paths, prefix neighbors, sparse/reordered selectors, explicit empty source and selector branches, and duplicate requests. Direct adapter cases check missing-path atomicity, all-empty/branchless selectors, numeric path boundaries and expansion limits. These expectations are NODES contracts: no native Grasshopper execution was performed.
+
+The [McNeel Branch(GH_Path) API](https://developer.rhino3d.com/api/grasshopper/html/M_Grasshopper_DataTree_1_Branch.htm) and [PathExists API](https://developer.rhino3d.com/api/grasshopper/html/M_Grasshopper_DataTree_1_PathExists.htm) distinguish lookup by exact path from existence. [McNeel forum examples](https://discourse.mcneel.com/t/exclude-one-branch-at-a-time/124258/5) illustrate Maintain Paths and repeated selection versus Renumber Paths. This is community evidence, not a formal guarantee for missing/empty paths. Renumber is out of scope; native GH Path values are not provided by the numeric NODES adapter. This follow-up stacks on #1558 and does not reimplement its extraction or alter Item Index, Tree Item behavior, common evaluation, matching or persistence.

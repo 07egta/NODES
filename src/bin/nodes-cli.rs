@@ -53,6 +53,8 @@ Usage:
   nodes-cli diagnose PROJECT.morph
   nodes-cli diff BEFORE.morph AFTER.morph
   nodes-cli diff-content BEFORE.morph AFTER.morph
+  nodes-cli collab-review BASE.morph OURS.morph THEIRS.morph
+  nodes-cli collab-merge BASE.morph OURS.morph THEIRS.morph RESOLUTIONS.json NEW_DIRECTORY
   nodes-cli build REQUEST.json OUTPUT.morph
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli cad-preview PROJECT.morph REQUEST.json|REQUEST.cadcmd
@@ -92,6 +94,8 @@ diff compares native files without evaluating them; diff-content ignores present
 Legacy evaluation failures also include error.diagnostics; exit code remains 1.
 Port commands use the experimental tagged format; port-evaluate reports each declared
 output, including unconnected ports, with bounded tree previews and endpoint errors.
+collab-review reports three-way changes and conflicts; collab-merge requires revision-bound decisions.
+collab-merge writes merged.morph only to a newly created directory; originals stay untouched.
 build and apply evaluate every node before an atomic project save.
 apply preserves project metadata and supports saving back to the input project.
 cad-preview is read-only; cad-apply requires a different explicit .morph output.
@@ -341,6 +345,7 @@ fn value_kind(value: &Value) -> &'static str {
         Value::Plane(_) => "plane",
         Value::Path(_) => "path",
         Value::Null => "null",
+        Value::Text(_) => "text",
     }
 }
 
@@ -372,6 +377,7 @@ fn preview(value: &Value) -> Json {
         }),
         Value::Path(path) => json!({"kind": "path", "indices": path}),
         Value::Null => json!({"kind": "null"}),
+        Value::Text(text) => json!({"kind": "text", "chars": text.chars().count()}),
     }
 }
 
@@ -751,6 +757,51 @@ fn cad_command(
     Ok(result)
 }
 
+fn collaboration_command(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    use nodes::collaboration::{self, Resolutions};
+    let load = |index: usize| {
+        persistence::load(Path::new(&arguments[index]))
+            .map_err(|message| problem("invalid_project", message))
+    };
+    let (base, ours, theirs) = (load(0)?, load(1)?, load(2)?);
+    let resolutions = if command == "collab-merge" {
+        let bytes = read_request_bytes(Path::new(&arguments[3]))?;
+        Some(
+            serde_json::from_slice::<Resolutions>(&bytes)
+                .map_err(|error| problem("invalid_resolution", error.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let prepared = collaboration::prepare(&base, &ours, &theirs, resolutions.as_ref(), &|| false)
+        .map_err(|message| problem("collaboration_failed", message))?;
+    if command == "collab-review" || !prepared.review.applicable {
+        return Ok(json!({"review": prepared.review, "saved": false}));
+    }
+    // Reread all snapshots before publication. Do not replace any input,
+    // existing directory, symlink or previous merge output.
+    for (index, expected) in [&base, &ours, &theirs].into_iter().enumerate() {
+        let current = load(index)?;
+        let exact = |project: &Project| {
+            persistence::encode_normal_copy(project)
+                .map_err(|message| problem("collaboration_failed", message))
+        };
+        if exact(expected)? != exact(&current)? {
+            return Err(problem("stale_revision", "Input changed; review again."));
+        }
+    }
+    let candidate = prepared
+        .candidate()
+        .ok_or_else(|| problem("collaboration_failed", "No validated candidate."))?;
+    let directory = Path::new(&arguments[4]);
+    fs::create_dir(directory).map_err(|error| problem("new_directory", error.to_string()))?;
+    if let Err(message) = persistence::save(&directory.join("merged.morph"), candidate) {
+        let _ = fs::remove_dir(directory);
+        return Err(problem("save_failed", message));
+    }
+    Ok(json!({"review": prepared.review, "saved": true}))
+}
+
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     if command == "files" {
         return ai_files::run(arguments);
@@ -764,8 +815,10 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         | "cad-preview" => 2,
         "migration-ghx" => 2,
         "table-convert" | "table-import" | "table-import-skip-text" | "tree-import" => 2,
-        "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" | "cad-apply" => 3,
+        "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" | "cad-apply"
+        | "collab-review" => 3,
         "table-export" | "tree-export" => 3,
+        "collab-merge" => 5,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
@@ -919,6 +972,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
                 .map_err(|message| problem("diff_failed", message))?;
             Ok(json!(report))
         }
+        "collab-review" | "collab-merge" => collaboration_command(command, arguments),
         "build" => {
             protect_request(Path::new(&arguments[0]), Path::new(&arguments[1]))?;
             let request = read_request(Path::new(&arguments[0]))?;
@@ -1051,6 +1105,16 @@ fn main() -> ExitCode {
         run(command, &arguments[1..])
     };
     let (result, status) = match response {
+        Ok(value) if command == "collab-merge" && value["saved"] == json!(false) => (
+            json!({
+                "cli_version": CLI_VERSION, "api_version": graph_api::API_VERSION,
+                "command": command, "ok": false, "error": {
+                    "code": "merge_blocked", "message": "Resolve conflicts or validation errors first.",
+                    "nodes": []
+                }, "result": value
+            }),
+            ExitCode::FAILURE,
+        ),
         Ok(value) => (
             json!({
                 "cli_version": CLI_VERSION, "api_version": graph_api::API_VERSION,
@@ -1102,7 +1166,7 @@ mod tests {
             device_type: wgpu::DeviceType::Cpu,
             driver: String::new(),
             driver_info: "fixture OpenGL 4.5".into(),
-            backend: wgpu::Backend::Gl,
+            ..wgpu::AdapterInfo::new(wgpu::DeviceType::Cpu, wgpu::Backend::Gl)
         };
         assert_eq!(
             vector_adapter_report(&info),

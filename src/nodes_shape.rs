@@ -771,7 +771,7 @@ fn value_points(v: &Value) -> Result<&[[f64; 3]], String> {
         Value::Point(p) => Ok(std::slice::from_ref(p)),
         Value::Curve(c) => Ok(c.points.as_slice()),
         Value::Mesh(m) => Ok(m.vertices.as_slice()),
-        Value::Number(_) | Value::Plane(_) | Value::Path(_) | Value::Null => {
+        Value::Number(_) | Value::Plane(_) | Value::Path(_) | Value::Null | Value::Text(_) => {
             Err("形状を接続してください。".into())
         }
         Value::Surface(_) | Value::Solid(_) | Value::Brep(_) | Value::Cage(_) | Value::Gcode(_) => {

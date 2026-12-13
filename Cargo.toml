@@ -12,7 +12,7 @@ manifold-rust = "=0.19.6"
 # Already locked through manifold-rust; independent 2D polygon clipping.
 clipper2-rust = "=1.3.0"
 bytemuck = "1"
-wgpu = { version = "=27.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
 cadmpeg-codec-rhino = "=0.6.12"
 cadmpeg-core = "=0.6.12"
 cadmpeg-ir = "=0.6.12"
@@ -29,6 +29,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 getrandom = "=0.2.17"
 # Already locked via build dependencies; parse only, for lossless Codex settings checks.
 toml_edit = { version = "=0.25.21", default-features = false, features = ["parse"] }
+# Non-backtracking Unicode text matching; bounded by src/text_ops.rs.
+regex = "=1.12.4"
 # Already locked via the geometry kernel; large planar Delaunay backend.
 spade = "=2.15.1"
 # Existing locked MIT/Apache font parser; outlines only, no shaping engine.

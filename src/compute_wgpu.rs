@@ -138,7 +138,7 @@ impl WgpuVectorAccelerator {
         let max_binding_bytes = limits.as_ref().map_or(0, |limits| {
             limits
                 .max_buffer_size
-                .min(u64::from(limits.max_storage_buffer_binding_size))
+                .min(limits.max_storage_buffer_binding_size)
                 .min(MAX_BUFFER_BYTES)
         });
         let capacity = self
@@ -490,9 +490,9 @@ impl Session {
         let deadline = started + WAIT_LIMIT;
         check_wait(cancel, deadline, Failure::Unavailable)?;
         let stage = Instant::now();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::GL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let instance_time = stage.elapsed();
         check_wait(cancel, deadline, Failure::Unavailable)?;
@@ -531,7 +531,7 @@ impl Session {
         device.on_uncaptured_error(Arc::new(move |_| failed.store(true, Ordering::Relaxed)));
 
         check_wait(cancel, deadline, Failure::Dispatch)?;
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let stage = Instant::now();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("NODES vector addition"),
@@ -550,12 +550,7 @@ impl Session {
         });
         let pipeline_time = stage.elapsed();
         let stage = Instant::now();
-        let compilation_error = wait_for(
-            device.pop_error_scope(),
-            cancel,
-            deadline,
-            Failure::Dispatch,
-        )?;
+        let compilation_error = wait_for(error_scope.pop(), cancel, deadline, Failure::Dispatch)?;
         if compilation_error.is_some() || dispatch_failed.load(Ordering::Relaxed) {
             return Err(Failure::Dispatch);
         }
@@ -602,7 +597,7 @@ impl Session {
         let workgroups = (lhs.len() as u32).div_ceil(WORKGROUP);
         let limits = self.device.limits();
         if bytes > limits.max_buffer_size
-            || bytes > u64::from(limits.max_storage_buffer_binding_size)
+            || bytes > limits.max_storage_buffer_binding_size
             || workgroups > limits.max_compute_workgroups_per_dimension
         {
             return Err(Failure::ResourceLimit);
@@ -610,7 +605,7 @@ impl Session {
 
         let max_bytes = limits
             .max_buffer_size
-            .min(u64::from(limits.max_storage_buffer_binding_size));
+            .min(limits.max_storage_buffer_binding_size);
         let capacity = buffer_capacity(bytes, max_bytes).ok_or(Failure::ResourceLimit)?;
         if self.buffers.as_ref().is_none_or(|b| b.capacity < bytes) {
             // The previous successful dispatch has been read back and unmapped.
@@ -702,9 +697,9 @@ impl Session {
 
         let map_wait = stage.elapsed();
         let stage = Instant::now();
-        let mapped = slice.get_mapped_range();
+        let mapped = slice.get_mapped_range().map_err(|_| Failure::Readback)?;
         let packed: &[[f32; 4]] =
-            bytemuck::try_cast_slice(&mapped).map_err(|_| Failure::Readback)?;
+            bytemuck::try_cast_slice(&mapped[..]).map_err(|_| Failure::Readback)?;
         let mut values = Vec::with_capacity(packed.len());
         for chunk in packed.chunks(256) {
             check_wait(cancel, deadline, Failure::Readback)?;

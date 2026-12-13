@@ -74,7 +74,12 @@ impl Fixture {
         // A previous success must not survive a failed attempt as the current toast.
         self.app.notify("作品を保存しました", false);
         assert!(!self.attempt(destination));
-        let (message, error, _) = self.app.toast.as_ref().expect("save failure notification");
+        let (message, error) = self
+            .app
+            .toast
+            .active()
+            .map(|t| (&t.message, &t.error))
+            .expect("save failure notification");
         assert!(*error, "save failure reported as success: {message}");
         assert!(!message.is_empty());
         assert_ne!(message, "作品を保存しました");
@@ -93,10 +98,18 @@ impl Fixture {
 
     fn retry(&mut self, destination: &Path) {
         let edited = self.app.project.clone();
+        // The toast queue keeps an earlier failure on screen until it expires;
+        // check the notification produced by this attempt alone.
+        self.app.toast = Default::default();
         assert!(self.attempt(destination));
         assert_eq!(self.app.file_path.as_deref(), Some(destination));
         assert!(!self.app.dirty);
-        let (message, error, _) = self.app.toast.as_ref().expect("save success notification");
+        let (message, error) = self
+            .app
+            .toast
+            .active()
+            .map(|t| (&t.message, &t.error))
+            .expect("save success notification");
         assert!(!*error, "successful retry reported as error: {message}");
         assert_eq!(persistence::load(destination).unwrap(), edited);
         assert_no_staging(&self.root.0);
@@ -321,7 +334,12 @@ mod windows {
         f.assert_failed(&target);
         // Check specifically that this reached replacement, not a codec or
         // backup validation failure. The current destination remains readable.
-        let (message, _, _) = f.app.toast.as_ref().unwrap();
+        let (message, _) = f
+            .app
+            .toast
+            .active()
+            .map(|t| (&t.message, &t.error))
+            .unwrap();
         assert!(
             message.contains("保存先を更新できませんでした"),
             "{message}"

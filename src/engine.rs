@@ -1,6 +1,7 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
 mod outputs;
+mod order_cache;
 pub mod port_eval;
 pub use outputs::{NodeResult, Outputs};
 
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod expression_cache;
 mod scheduler;
 
 /// Wall-clock time spent processing one top-level node during this evaluation.
@@ -243,6 +245,7 @@ fn same_value(a: &Value, b: &Value) -> bool {
         (Value::Plane(a), Value::Plane(b)) => a == b,
         (Value::Path(a), Value::Path(b)) => a == b,
         (Value::Null, Value::Null) => true,
+        (Value::Text(a), Value::Text(b)) => a == b,
         _ => false,
     }
 }
@@ -392,6 +395,7 @@ pub struct RecorderCheckpoint(BTreeMap<NodeId, crate::data_session::GraphRecorde
 #[derive(Default)]
 pub struct Evaluator {
     recorders: BTreeMap<NodeId, crate::data_session::GraphRecorder>,
+    order_cache: order_cache::OrderCache,
     cache: BTreeMap<NodeId, Cache>,
     // Recency is independent of the semantic revision used by downstream keys.
     cache_order: BTreeSet<(u128, NodeId)>,
@@ -557,6 +561,24 @@ impl Evaluator {
     }
 
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
+        self.evaluate_impl(graph, None, cancel)
+    }
+
+    /// Opt-in scalar IR; ordinary cache, scheduling and publication stay authoritative.
+    pub fn evaluate_compiled(
+        &mut self,
+        plan: &crate::graph_compiler::ScalarPlan<'_>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
+        self.evaluate_impl(plan.graph(), Some(plan), cancel)
+    }
+
+    fn evaluate_impl(
+        &mut self,
+        graph: &Graph,
+        plan: Option<&crate::graph_compiler::ScalarPlan<'_>>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
         let start = Instant::now();
         let mut out = Evaluation::default();
         // Latch cancellation: a one-shot callback must not become a cached node error.
@@ -572,7 +594,7 @@ impl Evaluator {
             out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
             return out;
         }
-        let order = match graph.topological_nodes() {
+        let order = match self.order_cache.order(graph) {
             Ok(o) => o,
             Err(e) => {
                 for n in &graph.nodes {
@@ -589,7 +611,9 @@ impl Evaluator {
         let remote_index = crate::remote_nodes::RemoteIndex::new(graph);
         let hidden = remote_index.sources();
         let compute_node = |node: &Node, outputs: &Outputs| {
-            if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
+            if let Some(result) = plan.and_then(|plan| plan.try_evaluate(node.id, outputs, &stop)) {
+                result
+            } else if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
                 remote_index.evaluate(node, outputs)
             } else {
                 crate::cluster::evaluate_any(graph, node, outputs, &stop)
@@ -1219,6 +1243,11 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
+    // テキストパネル: the text is in `script` and it has no inputs (see `text_nodes`).
+    if node.kind == NodeKind::TextPanel {
+        let text = crate::text_nodes::panel_value(&node.script)?;
+        return checked_tree(Tree::single(text), cancel);
+    }
     if node.kind == NodeKind::ExactStepImport {
         return checked_tree(crate::nurbs_nodes::read_step(&node.script, cancel)?, cancel);
     }
@@ -1284,7 +1313,7 @@ pub(crate) fn evaluate_node(
         return checked_tree(Tree::default(), cancel);
     }
     let formula = if node.kind == NodeKind::Expression {
-        Some(crate::expr::CompiledExpr::compile(&node.script)?)
+        Some(expression_cache::compile_cached(&node.script)?)
     } else {
         None
     };
@@ -1452,6 +1481,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_maths::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_vector::is_list_kind(node.kind) {
                 crate::gh_vector::run_list(node.kind, &lists, cancel)?
+            } else if crate::text_nodes::is_list_kind(node.kind) {
+                crate::text_nodes::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
                 crate::curve_nodes::run_list(node.kind, &lists, cancel)?
             } else if list_kind {
@@ -1778,7 +1809,11 @@ pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>
     }))])
 }
 
-fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+pub(crate) fn run(
+    kind: NodeKind,
+    a: &[&Value],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     use NodeKind::*;
     match kind {
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::run(k, a, cancel),
@@ -1805,6 +1840,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_extra::is_item_kind(k) => crate::gh_extra::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::gh_vector::is_item_kind(k) => crate::gh_vector::run_item(k, a, cancel),
+        k if crate::text_nodes::is_kind(k) => crate::text_nodes::run_item(k, a, cancel),
         k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
@@ -2443,7 +2479,7 @@ fn map_shape_impl(
             "精密曲面・B-rep・ケージは専用ノードで変換するか、明示的にメッシュ化してください。"
                 .into(),
         ),
-        Value::Gcode(_) | Value::Plane(_) | Value::Path(_) | Value::Null => {
+        Value::Gcode(_) | Value::Plane(_) | Value::Path(_) | Value::Null | Value::Text(_) => {
             Err("点・曲線・メッシュのいずれかを接続してください。".into())
         }
     }
