@@ -3234,7 +3234,7 @@ impl NodesApp {
     fn multi_selection_tools(&mut self, ui: &mut egui::Ui, kind: NodeKind) {
         let selected = self.canvas.selected.clone();
         ui.label(RichText::new(format!("{} ノードを一括編集", selected.len())).strong());
-mod multi_selection_properties;
+        mod multi_selection_properties;
         if kind == NodeKind::Cluster
             || self
                 .project
