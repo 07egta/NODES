@@ -649,8 +649,12 @@ pub fn sample_curve(c: &Curve, per_piece: usize, stop: Stop) -> R<Vec<P3>> {
 /// The plane of a set of points (Newell normal of the polygon, centroid origin), oriented along
 /// `hint` when given. Fails when the points are not planar within [`tol::PLANAR`].
 pub fn fit_plane(points: &[P3], hint: Option<P3>) -> R<Plane> {
-    if points.len() < 3 {
-        return Err("平面を決めるには 3 点以上が必要です。".into());
+    // Two points define a line, not a unique plane. With a hint normal they
+    // still define the plane containing the line whose normal is the hint
+    // projected perpendicular to it; without one, the collinear fallback below
+    // still reports that no plane can be chosen.
+    if points.len() < 2 {
+        return Err("平面を決めるには 2 点以上が必要です。".into());
     }
     if points.iter().flatten().any(|v| !v.is_finite())
         || hint.is_some_and(|h| h.iter().any(|v| !v.is_finite()))
