@@ -390,7 +390,15 @@ mod tests {
         ]);
         assert_eq!(field.value, "A");
         assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
-        field.run(vec![]);
+        // Release the cancellation key first: egui reports a second press of a
+        // key that is still held as a repeat, which the guard deliberately ignores.
+        field.run(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
         field.run(vec![key(Key::Escape, false)]);
         assert!(!field.ctx.memory(|memory| memory.has_focus(field.id)));
     }

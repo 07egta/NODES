@@ -168,6 +168,35 @@ impl FileTask {
     }
 }
 
+/// Re-requests a closed picker's launcher focus at the end of the frame after
+/// the close, once egui no longer blocks widgets under the old modal layer.
+#[derive(Default)]
+struct ReturnFocus {
+    pending: Option<(egui::Id, u64)>,
+}
+
+impl egui::Plugin for ReturnFocus {
+    fn debug_name(&self) -> &'static str {
+        "file_picker_return_focus"
+    }
+
+    fn on_end_pass(&mut self, ctx: &egui::Context) {
+        let Some((id, frame)) = self.pending else {
+            return;
+        };
+        if ctx.cumulative_frame_nr() <= frame {
+            return;
+        }
+        self.pending = None;
+        // Respect any focus the user or another widget has taken meanwhile.
+        ctx.memory_mut(|memory| {
+            if memory.focused().is_none() {
+                memory.request_focus(id);
+            }
+        });
+    }
+}
+
 #[derive(Debug)]
 pub enum PickerEvent {
     Cancelled,
@@ -583,6 +612,12 @@ impl FilePicker {
         // egui will drop its stale ID rather than focusing an arbitrary widget.
         if is_top_modal && let Some(id) = self.return_focus {
             ctx.memory_mut(|memory| memory.request_focus(id));
+            // egui keeps treating this modal as the top layer during the next
+            // frame and drops focus from the launcher beneath it; ask once more
+            // when that frame ends.
+            ctx.add_plugin(ReturnFocus::default());
+            let frame = ctx.cumulative_frame_nr();
+            ctx.with_plugin(|plugin: &mut ReturnFocus| plugin.pending = Some((id, frame)));
             ctx.request_repaint();
         }
     }
@@ -2034,6 +2069,8 @@ mod directory_listing_tests {
         let path = directory.0.join("z.morph");
         fs::write(&path, b"fixture").unwrap();
         let ctx = egui::Context::default();
+        // Compare the ring at full opacity, not part-way through the modal fade-in.
+        ctx.style_mut(|style| style.animation_time = 0.0);
         let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), String::new());
         focus_previous_file_row(&ctx, &mut picker);
         let focused = ctx.memory(|memory| memory.focused()).unwrap();

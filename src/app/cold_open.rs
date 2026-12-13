@@ -298,7 +298,9 @@ mod tests {
                 },
             )
         };
-        let compact = paint(0.);
+        // A newly opened egui Modal is laid out invisibly on its first frame.
+        let _ = paint(0.);
+        let compact = paint(0.5);
         assert!(
             compact
                 .shapes
