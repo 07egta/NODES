@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "name": "製造解析：正常箱・薄肉・造形方向",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "box",
+        "name": "正常箱",
+        "position": [
+          20,
+          20
+        ],
+        "params": {
+          "width": 10,
+          "depth": 10,
+          "height": 10
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "print_preflight",
+        "name": "正常箱の診断",
+        "position": [
+          290,
+          20
+        ],
+        "params": {
+          "nozzle": 0.4,
+          "layer": 0.2,
+          "wall": 0,
+          "bed_x": 180,
+          "bed_y": 180,
+          "bed_z": 180,
+          "tilt": 0,
+          "azimuth": 0,
+          "overhang": 45,
+          "samples": 64
+        },
+        "inputs": {
+          "shape": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "box",
+        "name": "薄肉試験片",
+        "position": [
+          20,
+          340
+        ],
+        "params": {
+          "width": 20,
+          "depth": 20,
+          "height": 0.3
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "print_preflight",
+        "name": "薄肉・傾斜の診断",
+        "position": [
+          290,
+          340
+        ],
+        "params": {
+          "nozzle": 0.4,
+          "layer": 0.2,
+          "wall": 0,
+          "bed_x": 180,
+          "bed_y": 180,
+          "bed_z": 180,
+          "tilt": 45,
+          "azimuth": 0,
+          "overhang": 30,
+          "samples": 64
+        },
+        "inputs": {
+          "shape": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "print_risk_faces",
+        "name": "張り出し面番号",
+        "position": [
+          550,
+          340
+        ],
+        "params": {
+          "tilt": 45,
+          "azimuth": 0,
+          "overhang": 30
+        },
+        "inputs": {
+          "shape": 2
+        },
+        "preview": false
+      }
+    ],
+    "next_id": 5
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.75
+}
