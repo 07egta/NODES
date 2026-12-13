@@ -112,7 +112,9 @@ fn large_source_is_borrowed_and_summary_allocation_is_constant() {
     assert_eq!(Arc::strong_count(&mesh), refs);
     assert_eq!(
         std::mem::size_of_val(&summary),
-        12 * std::mem::size_of::<usize>()
+        // branches, items, empty_branches and one count per kind (10 since
+        // the native Plane value type was added).
+        13 * std::mem::size_of::<usize>()
     );
     let (text, text_bytes) = measure(|| summary.kind_text());
     assert!(text.contains("250000"));
