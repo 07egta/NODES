@@ -1179,6 +1179,14 @@ pub enum NodeKind {
     SurfaceSoftMove,
     // Cluster loop: repeats a definition N times, appended (see `cluster.rs`).
     ClusterLoop,
+    // Curve/surface compatibility adapters, appended for saved ID stability.
+    CurveProjectToPlane,
+    CurveSplitAtCurve,
+    CurveTweenThrough,
+    BoundarySurfaces,
+    CurveExtremeInDirection,
+    CurveSideInPlane,
+    CurveFilletAtParameter,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2155,6 +2163,13 @@ impl NodeKind {
             Self::BoxMapOriented,
             Self::CurveSoftMove,
             Self::SurfaceSoftMove,
+            Self::CurveProjectToPlane,
+            Self::CurveSplitAtCurve,
+            Self::CurveTweenThrough,
+            Self::BoundarySurfaces,
+            Self::CurveExtremeInDirection,
+            Self::CurveSideInPlane,
+            Self::CurveFilletAtParameter,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
