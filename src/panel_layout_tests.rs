@@ -61,6 +61,9 @@ fn panel_preserves_tab_after_viewport_shrinks() {
 #[test]
 fn close_reopen_and_tab_switch_are_view_state_only() {
     let ctx = egui::Context::default();
+    // Closing fades the window out over several frames; skip the animation so
+    // one frame shows the closed state.
+    ctx.style_mut(|style| style.animation_time = 0.0);
     let mut open = true;
     let mut tab = 0;
     let _ = ctx.run(screen(900., 600.), |ctx| {

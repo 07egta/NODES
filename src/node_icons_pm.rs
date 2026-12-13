@@ -470,6 +470,40 @@ pub(crate) const GLYPHS: &[(K, Glyph)] = &[
             Part::Dot([0.5, 0.5]),
         ],
     ),
+    // Ray stopping at the first plate it meets.
+    (
+        K::MeshRayFirst,
+        &[
+            Part::Line(&[[0.05, 0.9], [0.3, 0.65]]),
+            Part::Line(&[[0.3, 0.45], [0.3, 0.85]]),
+            Part::Line(&[[0.7, 0.15], [0.7, 0.55]]),
+            Part::Dot([0.3, 0.65]),
+        ],
+    ),
+    // Ray towards a plate, with a yes mark.
+    (
+        K::MeshRayHit,
+        &[
+            Part::Line(&[[0.05, 0.75], [0.55, 0.75]]),
+            Part::Line(&[[0.55, 0.5], [0.55, 0.95]]),
+            Part::Line(&[[0.55, 0.25], [0.7, 0.4], [0.95, 0.1]]),
+        ],
+    ),
+    // Solid cut by a tilted plane, rough outline of the cut.
+    (
+        K::BrepPlaneSectionApprox,
+        &[
+            Part::Line(&[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8], [0.2, 0.2]]),
+            Part::Line(&[[0.05, 0.7], [0.95, 0.3]]),
+            Part::Line(&[
+                [0.2, 0.63],
+                [0.35, 0.58],
+                [0.5, 0.5],
+                [0.65, 0.44],
+                [0.8, 0.37],
+            ]),
+        ],
+    ),
     // Point inside a box.
     (
         K::MeshInclusion,

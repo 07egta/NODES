@@ -171,10 +171,12 @@ fn every_input_matches_registered_metadata() {
             }
         }
     }
-    let cluster = by_kind(&actual, "cluster");
-    assert_eq!(cluster["input_declaration"], "definition_dependent_slots");
-    assert_eq!(cluster["native_v1_addable"], false);
-    assert_eq!(cluster["untrusted_graph_allowed"], false);
+    // Cluster is created from a definition and is not listed in `NodeKind::all()`,
+    // so every listed kind declares its inputs by node kind.
+    for node in nodes {
+        assert_ne!(node["kind"], "cluster");
+        assert_eq!(node["input_declaration"], "fixed_by_node_kind");
+    }
 }
 
 fn input<'a>(node: &'a Json, key: &str) -> &'a Json {

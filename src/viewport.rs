@@ -7321,7 +7321,10 @@ mod lod_motion_oracle_tests {
             let _ = frame(&mut view, time, events, pending);
             let projection = view.projected.as_ref().expect("painted projection");
             assert_eq!(projection.rect, rect);
-            assert!(projection.raster && view.texture.is_some());
+            assert!(projection.raster);
+            // Main skips the texture upload while no face survives the
+            // projection, so a texture is only required once one does.
+            assert!(projection.raster_nodes.is_empty() || view.texture.is_some());
             let camera = view.camera(rect);
             let bbox = Rect::from_points(&face([0.0; 3], SUBJECT).p.map(|p| camera.project(p)));
             widths.push(bbox.width());

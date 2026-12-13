@@ -60,6 +60,10 @@ fn catalog_has_unique_scoped_ids_and_literal_builtin_contracts() {
         if kind == NodeKind::SetDispatch {
             expected.extend([(1, DataType::Any), (2, DataType::Any)]);
         }
+        // Main added a stable V output to SurfaceDomain (its primary is U).
+        if kind == NodeKind::SurfaceDomain {
+            expected.insert(1, DataType::Number);
+        }
         assert_eq!(actual, expected, "{kind:?}");
     }
 

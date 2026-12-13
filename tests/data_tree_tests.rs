@@ -649,6 +649,13 @@ fn eval_result(graph: &Graph, id: u64) -> Result<Tree, String> {
         .unwrap()
 }
 
+/// Baked source whose declared output is a Path, so it may feed Path inputs.
+fn baked_path(graph: &mut Graph, tree: &Tree) -> NodeId {
+    let id = graph.add(NodeKind::ConstructPath, [0., 0.]).unwrap();
+    graph.bake_node(id, tree).unwrap();
+    id
+}
+
 fn wire_one(graph: &mut Graph, kind: NodeKind, source: NodeId, key: &str) -> NodeId {
     let id = graph.add(kind, [0., 0.]).unwrap();
     graph.connect(source, id, key).unwrap();
@@ -720,14 +727,14 @@ fn path_and_null_nodes_match_ordinal_branches_and_round_trip() {
         .unwrap();
     assert!(eval_result(&graph, replace_null).is_err());
 
-    let left = baked_number(
+    let left = baked_path(
         &mut graph,
         &items(&[
             (&[0], vec![Value::Path(vec![1, 2])]),
             (&[1], vec![Value::Path(vec![3])]),
         ]),
     );
-    let right = baked_number(
+    let right = baked_path(
         &mut graph,
         &items(&[
             (&[0], vec![Value::Path(vec![1, 2])]),
@@ -741,7 +748,7 @@ fn path_and_null_nodes_match_ordinal_branches_and_round_trip() {
         eval_result(&graph, compare),
         Ok(numbers(&[(&[0], &[1.]), (&[1], &[0.])]))
     );
-    let with_null = baked_number(&mut graph, &items(&[(&[0], vec![Value::Null])]));
+    let with_null = baked_path(&mut graph, &items(&[(&[0], vec![Value::Null])]));
     let compare_null = graph.add(NodeKind::PathCompare, [0., 0.]).unwrap();
     graph.connect(with_null, compare_null, "a").unwrap();
     graph.connect(right, compare_null, "b").unwrap();
@@ -749,7 +756,7 @@ fn path_and_null_nodes_match_ordinal_branches_and_round_trip() {
 
     let data = numbers(&[(&[0], &[1.]), (&[1], &[2.]), (&[2], &[3.])]);
     let data_source = baked_number(&mut graph, &data);
-    let new_paths = baked_number(
+    let new_paths = baked_path(
         &mut graph,
         &items(&[
             (&[0], vec![Value::Path(vec![7])]),

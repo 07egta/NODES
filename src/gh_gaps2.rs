@@ -648,9 +648,9 @@ fn join_curves(
         let Value::Curve(c) = v else {
             return Err(format!("入力 {} に曲線を接続してください。", index + 1));
         };
+        // Zero-length pieces stay joinable, as on the indexed polyline path.
         if c.points.len() < if c.closed { 3 } else { 2 }
             || c.points.iter().any(|&p| !finite_point(p))
-            || c.points.iter().all(|p| p == &c.points[0])
         {
             return Err(format!(
                 "入力 {} の曲線が退化しているか座標が無効です。",

@@ -78,19 +78,15 @@ fn quadratic_tangency_returns_a_point_but_no_contact_classification() {
 #[test]
 fn partial_collinear_overlap_is_not_returned_as_an_interval() {
     // Analytic overlap: A native t=[1/3, 2/3], B native t=[0, 1].
-    // The current point-only kernel seeds the parallel pair at one endpoint.
+    // #950: a detectable linear overlap is refused instead of being seeded
+    // as one endpoint, so no interval and no arbitrary point is returned.
     let a = polyline(vec![[0.0, 0.0, 0.0], [3.0, 0.0, 0.0]]);
     let b = polyline(vec![[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]);
-
-    let hits = intersect(&a, &b);
-    assert_eq!(hits.len(), 1);
-    near(hits[0], [1.0, 0.0, 0.0], 1e-8);
-
-    // Reversing the overlapping segment still does not create an interval.
     let reversed_b = polyline(vec![[2.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-    let reversed_hits = intersect(&a, &reversed_b);
-    assert_eq!(reversed_hits.len(), 1);
-    near(reversed_hits[0], [1.0, 0.0, 0.0], 1e-8);
+    for b in [&b, &reversed_b] {
+        let error = nurbs_nodes::run(NodeKind::ExactCurveCurve, &[&a, b], &|| false).unwrap_err();
+        assert!(error.contains("重複"), "{error}");
+    }
 }
 
 #[test]

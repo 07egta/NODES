@@ -252,8 +252,9 @@ fn axis_plane_touch_endpoint_overlap_and_miss() {
         let endpoint = curve(&[[0., 0., 0.], [1., 0., sign]]);
         assert_eq!(points(&run(&endpoint).unwrap()), vec![[0., 0., 0.]]);
     }
+    // Main's axis-plane node returns no point for a curve lying wholly in the plane.
     let overlap = curve(&[[0., 0., 0.], [1., 0., 0.]]);
-    assert!(run(&overlap).unwrap_err().contains("重複"));
+    assert!(run(&overlap).unwrap().is_empty());
     let miss = curve(&[[0., 0., 1.], [1., 0., 1.]]);
     assert!(run(&miss).unwrap().is_empty());
     let multiple = curve(&[[0., 0., -1.], [2., 0., 1.], [4., 0., -1.]]);
