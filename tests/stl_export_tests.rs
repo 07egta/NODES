@@ -771,7 +771,7 @@ mod print_export_face_bounds {
     fn binary_stl_bed_placement_uses_the_triangles_actually_written() {
         let source = mesh_with_unused_vertex();
         let options = ExportOptions::default();
-        let prepared = prepare_bodies(&[source.clone()], &options).unwrap();
+        let prepared = prepare_bodies(std::slice::from_ref(&source), &options).unwrap();
         let tmp = Temporary::new();
         let path = tmp.0.join("part.stl");
         write_bodies(OutputFormat::StlBinary, &path, &prepared, false).unwrap();

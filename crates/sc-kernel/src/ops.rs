@@ -264,6 +264,20 @@ impl<'a> MismatchSamples<'a> {
     }
 }
 
+/// Fraction of sample points where `result` disagrees with `op` applied to `a`
+/// and `b`, kept for diagnostic tests that print the full fraction.
+#[cfg(test)]
+fn mismatch(a: &solidcraft_geom::Mesh, b: &solidcraft_geom::Mesh, result: &solidcraft_geom::Mesh, op: BoolOp) -> Option<f64> {
+    if a.triangles.len() + b.triangles.len() + result.triangles.len() > 60_000 {
+        return None;
+    }
+    let samples = MismatchSamples::new(a, b, op);
+    let expected = samples.operand_membership();
+    let index = result.inside_index();
+    let bad = expected.iter().filter(|&&(p, want)| index.contains(p) != want).count();
+    Some(bad as f64 / expected.len().max(1) as f64)
+}
+
 /// How one body sits relative to another, from sample points: (fraction of `b`'s samples
 /// inside `a`, fraction of `a`'s samples inside `b`).
 fn overlap(
