@@ -149,6 +149,15 @@ fn obj_accepts_negative_indices() {
 }
 
 #[test]
+fn obj_negative_index_at_integer_minimum_is_a_clean_error() {
+    // `len + i64::MIN` used to overflow before the bounds check. The exact
+    // token is still syntactically a valid i64, so only checked arithmetic
+    // keeps hostile input from panicking.
+    let text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -9223372036854775808 -2 -1\n";
+    assert!(parse_obj(text.as_bytes(), &no_cancel).is_err());
+}
+
+#[test]
 fn obj_cube_with_unshared_corners_is_welded_closed() {
     let mesh = parse_obj(obj_text(&cube()).as_bytes(), &no_cancel).unwrap();
     assert_eq!(mesh.triangles.len(), 12);

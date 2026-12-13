@@ -905,3 +905,65 @@ fn offset_never_imports_its_unsupported_reference_as_a_natural_surface() {
     let offset = (140, 0, "0.0,0.0,1.0,2.0,1".into());
     assert!(iges_import(&iges_file(&[carrier, offset])).is_err());
 }
+
+fn translator<'a>(f: &'a Iges) -> Tr<'a> {
+    Tr {
+        f,
+        o: Out { lines: Vec::new() },
+        warnings: Vec::new(),
+        tol: 1e-5,
+        surf_cache: std::collections::HashMap::new(),
+        curve_work: 0,
+        composites: Vec::new(),
+        snapped: 0.0,
+    }
+}
+
+/// Hostile edge-list indices must fail without an integer-overflow panic. The
+/// exact i64 values are accepted by the directory/parameter parser; only
+/// checked arithmetic can keep them from wrapping a usize index.
+#[test]
+fn hostile_iges_edge_list_index_does_not_overflow() {
+    let file = iges_file(&[
+        (108, 0, "0.,0.,1.,0.".into()),
+        (504, 0, "9223372036854775807".into()),
+        (508, 0, "1,0,3,9223372036854775807,1,0".into()),
+        (510, 0, "1,1,1,5".into()),
+        (514, 0, "1,7,1".into()),
+        (186, 0, "9,1,0".into()),
+    ]);
+    let outcome = std::panic::catch_unwind(|| translate(&file));
+    assert!(outcome.is_ok(), "an edge-list index overflow must be a clean error");
+}
+
+#[test]
+fn hostile_iges_vertex_list_index_does_not_overflow() {
+    let file = iges_file(&[
+        (108, 0, "0.,0.,1.,0.".into()),
+        (502, 0, "9223372036854775807".into()),
+        (504, 0, "1,1,3,9223372036854775807,3,1".into()),
+        (508, 0, "1,0,5,1,1,0".into()),
+        (510, 0, "1,1,1,7".into()),
+        (514, 0, "1,9,1".into()),
+        (186, 0, "11,1,0".into()),
+    ]);
+    let outcome = std::panic::catch_unwind(|| translate(&file));
+    assert!(outcome.is_ok(), "a vertex-list index overflow must be a clean error");
+}
+
+#[test]
+fn natural_boundary_rejects_negative_surface_size_fields() {
+    let file = iges_file(&[(128, 0, "-1,4096,1,1,0,0,0".into())]);
+    let input = parse(&file).unwrap();
+    let mut t = translator(&input);
+    assert!(t.natural_boundary(1, &Xf::ID).is_err());
+}
+
+#[test]
+fn surface_point_rejects_oversized_control_net() {
+    let file = iges_file(&[(128, 0, "4096,4096,1,1,0,0,0".into())]);
+    let input = parse(&file).unwrap();
+    let t = translator(&input);
+    let error = t.surface_point(1, &Xf::ID, 0.0, 0.0).unwrap_err();
+    assert!(error.contains("too large"), "{error}");
+}

@@ -510,7 +510,9 @@ fn parse_obj_with_budget(
                             );
                         }
                         n if n > 0 => n - 1,
-                        n => len + n,
+                        n => len
+                            .checked_add(n)
+                            .ok_or_else(|| "面の頂点番号が正しくありません。".to_string())?,
                     };
                     let source = usize::try_from(position)
                         .ok()

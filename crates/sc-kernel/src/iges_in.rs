@@ -1151,11 +1151,13 @@ impl<'a> Tr<'a> {
             return Err(format!("entity {seq}: bad B-spline surface size"));
         }
         let (k1, k2, m1, m2) = (k1 as usize, k2 as usize, m1 as usize, m2 as usize);
+        let count =
+            (k1 + 1).checked_mul(k2 + 1).filter(|&count| count <= MAX_LIST).ok_or_else(|| format!("entity {seq}: B-spline surface too large"))?;
         let (n1, n2) = (k1 + m1 + 2, k2 + m2 + 2);
         let s_knots: Vec<f64> = (0..n1).map(|j| self.n(seq, 10 + j)).collect::<R<_>>()?;
         let t_knots: Vec<f64> = (0..n2).map(|j| self.n(seq, 10 + n1 + j)).collect::<R<_>>()?;
         let base_w = 10 + n1 + n2;
-        let base_p = base_w + (k1 + 1) * (k2 + 1);
+        let base_p = base_w + count;
         // Each row of the net at u, then the column of those points at v (homogeneous, so the
         // weights combine as the rational tensor product does).
         let mut column = Vec::with_capacity(k2 + 1);
@@ -1181,12 +1183,17 @@ impl<'a> Tr<'a> {
             return Err(format!("entity {seq}: an untrimmed {} surface has no boundary", de.typ));
         }
         let x = xf.then(&self.own_xf(seq, 0)?);
-        let (k1, k2, m1, m2) = (self.i(seq, 1)? as usize, self.i(seq, 2)? as usize, self.i(seq, 3)? as usize, self.i(seq, 4)? as usize);
+        let (k1, k2, m1, m2) = (self.i(seq, 1)?, self.i(seq, 2)?, self.i(seq, 3)?, self.i(seq, 4)?);
+        if !(0..=4096).contains(&k1) || !(0..=4096).contains(&k2) || !(1..=32).contains(&m1) || !(1..=32).contains(&m2) {
+            return Err(format!("entity {seq}: bad B-spline surface size"));
+        }
+        let (k1, k2, m1, m2) = (k1 as usize, k2 as usize, m1 as usize, m2 as usize);
+        let count =
+            (k1 + 1).checked_mul(k2 + 1).filter(|&count| count <= MAX_LIST).ok_or_else(|| format!("entity {seq}: B-spline surface too large"))?;
         let (n1, n2) = (k1 + m1 + 2, k2 + m2 + 2);
         let s_knots: Vec<f64> = (0..n1).map(|j| self.n(seq, 10 + j)).collect::<R<_>>()?;
         let t_knots: Vec<f64> = (0..n2).map(|j| self.n(seq, 10 + n1 + j)).collect::<R<_>>()?;
         let base_w = 10 + n1 + n2;
-        let count = (k1 + 1) * (k2 + 1);
         let base_p = base_w + count;
         let bounds = base_p + 3 * count;
         let (u0, u1, v0, v1) = (self.n(seq, bounds)?, self.n(seq, bounds + 1)?, self.n(seq, bounds + 2)?, self.n(seq, bounds + 3)?);
@@ -1988,7 +1995,12 @@ fn brep_edge(t: &mut Tr, sw: &mut Sewer, list: i64, ndx: i64, xf: &Xf) -> R<(usi
     if ndx < 1 || ndx > n {
         return Err(format!("edge {ndx} of a list of {n}"));
     }
-    let base = 2 + 5 * (ndx as usize - 1);
+    let base = usize::try_from(ndx)
+        .ok()
+        .and_then(|ndx| ndx.checked_sub(1))
+        .and_then(|offset| offset.checked_mul(5))
+        .and_then(|offset| offset.checked_add(2))
+        .ok_or_else(|| format!("edge {ndx} of a list of {n}"))?;
     let curve = t.i(list, base)?;
     let vertex = |t: &Tr, vl: i64, vi: i64| -> R<V3> {
         if t.de(vl)?.typ != 502 {
@@ -1998,8 +2010,14 @@ fn brep_edge(t: &mut Tr, sw: &mut Sewer, list: i64, ndx: i64, xf: &Xf) -> R<(usi
         if vi < 1 || vi > nv {
             return Err(format!("vertex {vi} of a list of {nv}"));
         }
+        let index = usize::try_from(vi)
+            .ok()
+            .and_then(|vi| vi.checked_sub(1))
+            .and_then(|offset| offset.checked_mul(3))
+            .and_then(|offset| offset.checked_add(2))
+            .ok_or_else(|| format!("vertex {vi} of a list of {nv}"))?;
         let x = xf.then(&t.own_xf(vl, 0)?);
-        Ok(x.point(t.pt(vl, 2 + 3 * (vi as usize - 1))?))
+        Ok(x.point(t.pt(vl, index)?))
     };
     let a = vertex(t, t.i(list, base + 1)?, t.i(list, base + 2)?)?;
     let b = vertex(t, t.i(list, base + 3)?, t.i(list, base + 4)?)?;
