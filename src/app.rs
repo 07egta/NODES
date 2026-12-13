@@ -46,6 +46,7 @@ mod node_name_edit;
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
 mod project_open_error;
+mod operation_status;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -5369,6 +5370,7 @@ impl eframe::App for NodesApp {
         }
         self.statusbar(ctx);
         self.timeline_window(ctx);
+        self.operation_statusbar(ctx);
         self.show_partial_3dm_notice(ctx);
         let (library, workspace) = visible_panels(
             self.focus_mode,
