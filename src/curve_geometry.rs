@@ -1855,6 +1855,29 @@ impl CurveGeometry {
             ts.extend(extra);
         }
         ts.extend((0..=128).map(|i| i as f64 / 128.));
+        let mut clustered = false;
+        if let Some(curve) = self.clamped_quadratic_basis() {
+            let [lo, hi] = curve.domain();
+            let [start, end] = self.interval;
+            if start.min(end) == lo && start.max(end) == hi {
+                // Small end weights can compress millimetres of geometry
+                // into a fraction of the first or last uniform sample.
+                let ends = if start < end {
+                    [curve.h[0][3], curve.h[2][3]]
+                } else {
+                    [curve.h[2][3], curve.h[0][3]]
+                };
+                for (side, weight) in ends.into_iter().enumerate() {
+                    if weight < 1. / 128. {
+                        clustered = true;
+                        ts.extend((8..=52).map(|power| {
+                            let offset = 2.0_f64.powi(-power);
+                            if side == 0 { offset } else { 1. - offset }
+                        }));
+                    }
+                }
+            }
+        }
         ts.sort_by(f64::total_cmp);
         ts.dedup();
         let dist = |t| -> R<f64> {
@@ -1888,8 +1911,11 @@ impl CurveGeometry {
             if a < x && x < y && y < b {
                 let (mut dx, mut dy) = (probe(x)?, probe(y)?);
                 // Golden-section search reuses one distance per iteration.
-                // 34 steps contract more than the old 36 ternary steps.
-                for _ in 0..34 {
+                // 34 steps contract more than the old 36 ternary steps; a
+                // small-weight quadratic endpoint layer needs the deeper
+                // search until the bracket reaches adjacent floats.
+                let iterations = if clustered { 80 } else { 34 };
+                for _ in 0..iterations {
                     if dx < dy {
                         b = y;
                         y = x;
@@ -1913,7 +1939,16 @@ impl CurveGeometry {
             }
             // Retain the best evaluated point even if the remaining bracket
             // collapses to adjacent representable floating-point parameters.
-            probe(a + (b - a) * 0.5)?;
+            let (lo, hi) = (ts[left], ts[right]);
+            let t = a + (b - a) * 0.5;
+            probe(t)?;
+            if clustered {
+                for t in [t.next_down(), t.next_up()] {
+                    if (lo..=hi).contains(&t) {
+                        probe(t)?;
+                    }
+                }
+            }
         }
         if best.1.is_finite() {
             Ok(best.0)
@@ -2212,6 +2247,40 @@ fn try_arc_inverse(
         };
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod closest_parameter_tests {
+    use super::*;
+
+    #[test]
+    fn closest_parameter_resolves_the_endpoint_layer_of_a_weighted_quadratic() {
+        for (weight, reverse_tolerance) in [(1.0, 1.0e-7), (1.0e-9, 1.0e-5), (1.0e-12, 1.0e-3)] {
+            let t = weight / 4.0_f64;
+            let a = weight * (1.0 - t).powi(2);
+            let b = 2.0 * (1.0 - t) * t;
+            let c = t * t;
+            let target = [
+                (12.0 * b + 24.0 * c) / (a + b + c),
+                5.0 * b / (a + b + c),
+                0.0,
+            ];
+            let basis = NurbsCurve::new(
+                2,
+                vec![[0.0, 0.0, 0.0], [12.0, 5.0, 0.0], [24.0, 0.0, 0.0]],
+                vec![weight, 1.0, 1.0],
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            )
+            .unwrap();
+            let forward = CurveGeometry::nurbs(basis);
+            let reversed = forward.reversed();
+            for (curve, tolerance) in [(forward, 1.0e-7), (reversed, reverse_tolerance)] {
+                let t = curve.closest_parameter(target, &|| false).unwrap();
+                let error = norm(sub(curve.point(t).unwrap(), target));
+                assert!(error < tolerance, "weight={weight}, t={t}, error={error}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
