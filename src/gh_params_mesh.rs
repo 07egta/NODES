@@ -14,6 +14,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 mod decimation;
+mod inclusion;
 
 const BIG: f64 = 1e12;
 const EPS: f64 = 1e-12;
@@ -524,7 +525,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MeshInclusion => node_spec!(
             "点がメッシュの内側か",
             "立体",
-            "点が閉じたメッシュの内側なら 1、外側なら 0。3 方向に光線を飛ばして交わる回数の偶奇で、多数決します。閉じたメッシュ向けです。",
+            "点が閉じたメッシュの内側なら 1、外側なら 0。辺や頂点に触れない 3 方向の光線で交わる回数の偶奇を正確に数え、多数決します。面・辺・頂点の上の点は内側です。閉じたメッシュ向けです。",
             "point in mesh inclusion inside outside containment 内側 外側 包含 メッシュ",
             DataType::Number,
             [
@@ -1969,13 +1970,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         K::MeshInclusion => {
             let mesh = mesh_ref(a)?;
             let origin = pt(a, 1)?;
-            let mut inside = 0;
-            for direction in INSIDE_RAYS {
-                if ray_hits(mesh, origin, direction, false, stop)?.len() % 2 == 1 {
-                    inside += 1;
-                }
-            }
-            number(if inside >= 2 { 1. } else { 0. })
+            number(if inclusion::inside(mesh, origin, stop)? {
+                1.
+            } else {
+                0.
+            })
         }
         K::MeshPlaneSection => {
             let mesh = mesh_ref(a)?;
