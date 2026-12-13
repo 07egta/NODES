@@ -1701,8 +1701,12 @@ mod tests {
     }
 
     #[test]
-    fn hull_handles_opposite_extreme_finite_coordinates() {
-        let m = f64::MAX;
+    fn hull_handles_opposite_extreme_supported_coordinates() {
+        // `engine::finite_point` (and the import/persistence coordinate
+        // contract) bounds geometry to |coordinate| <= 1e9, so exercise the
+        // largest representable opposite corners inside that contract rather
+        // than f64::MAX, which this node must reject like every other one.
+        let m = 1e9_f64;
         let points = [
             [-m, -m, 0.],
             [m, -m, 0.],
@@ -1717,8 +1721,10 @@ mod tests {
 
     #[test]
     fn hull_handles_large_offsets_with_ulp_sized_edges() {
-        let base = 2_f64.powi(500);
-        let step = 2_f64.powi(448);
+        // One ULP at the largest supported coordinate, so the four corners
+        // differ by only a few representable steps.
+        let base = 1e9_f64;
+        let step = f64::from_bits(base.to_bits() + 1) - base;
         let far = base + 4. * step;
         let middle = base + 2. * step;
         let points = [

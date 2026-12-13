@@ -17,7 +17,7 @@ This increment is limited to the `ConvexHull2d` node in `src/generative.rs`. It 
 
 ## Regression coverage
 
-The unit tests cover duplicate and edge-collinear points, concave input distributions, shallow turns already protected by the certified orientation predicate, tilted and vertical planes, cyclic projection selection, non-coplanar and non-finite rejection, opposite extreme finite coordinates, closure, winding, vertex order, original-coordinate preservation, and containment of all input points.
+The unit tests cover duplicate and edge-collinear points, concave input distributions, shallow turns already protected by the certified orientation predicate, tilted and vertical planes, cyclic projection selection, non-coplanar and non-finite rejection, the opposite extreme coordinates allowed by the shared `|coordinate| <= 1e9` geometry contract, one-ULP-sized edges at that limit, closure, winding, vertex order, original-coordinate preservation, and containment of all input points. The shared `engine::finite_point` output check still rejects coordinates outside that contract, as every other geometry node does.
 
 A deterministic integer fixture generator compares the production monotone chain with an independent gift-wrapping oracle. The oracle uses exhaustive candidate scans and i128 determinants; it does not call the production orientation predicate.
 
