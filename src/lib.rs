@@ -97,6 +97,7 @@ pub mod object_metadata;
 pub mod object_snap;
 pub mod optimization_nodes;
 mod origami;
+pub mod paper_patterns;
 pub mod parameters;
 pub mod path_null;
 pub mod persistence;
