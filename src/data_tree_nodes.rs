@@ -117,8 +117,8 @@ node!(
 node!(
     PATH_MAP,
     "パスマッパー",
-    "文字 A〜Z と整数だけでパスを置換します。複数の規則は | で区切り、最初に一致した規則を使います。任意コードは実行しません。",
-    "path mapper replace paths パス 置換",
+    "A〜Z のパス変数、(i) の要素index、item_count/path_count/path_index と安全な算術・条件式でパスを再配置します。複数規則は | で区切ります。任意コードは実行しません。",
+    "path mapper replace paths item_count path_count path_index index 式 パス 置換",
     &[TREE],
     DataType::Any
 );
