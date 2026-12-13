@@ -594,79 +594,104 @@ mod tests {
         assert!(ClosestIndex::build(&sphere(40, 64), &cancel).is_err());
     }
 
+    /// Welded random meshes at several coordinate scales: faces share vertices
+    /// from a small pool, every face is stored with its reverse winding and
+    /// rotations, and queries sit on vertices, edge midpoints, centroids and
+    /// mirror points that are equidistant from several faces.
     #[test]
-    fn w08_tmp_perf_measure() {
+    fn indexed_closest_point_equals_full_scan_on_welded_random_meshes() {
+        for seed in 1..=24u64 {
+            let mut rng = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+            let scale = [1e-3, 1., 1e4][seed as usize % 3];
+            let pool = 6 + (seed as usize % 5) * 7;
+            let mut m = Mesh {
+                vertices: (0..pool)
+                    .map(|_| [0; 3].map(|_| scale * rng.range(-1., 1.)))
+                    .collect(),
+                triangles: Vec::new(),
+            };
+            // A mirrored copy of a few vertices makes equidistant queries.
+            for v in 0..3 {
+                let [x, y, z] = m.vertices[v];
+                m.vertices.push([-x, y, z]);
+            }
+            let n = m.vertices.len();
+            let pick = |rng: &mut Rng| ((rng.next() * n as f64) as u32).min(n as u32 - 1);
+            while m.triangles.len() < 40 + 30 * (seed as usize % 4) {
+                let t = [pick(&mut rng), pick(&mut rng), pick(&mut rng)];
+                let [a, b, c] = t.map(|v| m.vertices[v as usize]);
+                if crate::engine::length(cross(sub(b, a), sub(c, a))) < 1e-12 {
+                    continue;
+                }
+                m.triangles.push(t);
+                match rng.next() {
+                    r if r < 0.2 => m.triangles.push([t[2], t[1], t[0]]),
+                    r if r < 0.3 => m.triangles.push([t[1], t[2], t[0]]),
+                    r if r < 0.35 => m.triangles.push(t),
+                    _ => {}
+                }
+            }
+            let mut queries: Vec<P> = m.vertices.clone();
+            for t in &m.triangles {
+                let [a, b, c] = t.map(|v| m.vertices[v as usize]);
+                queries.push(mul(super::super::add(a, b), 0.5));
+                queries.push([0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.));
+            }
+            queries.push([0.; 3]);
+            queries.extend((0..60).map(|_| [0; 3].map(|_| scale * rng.range(-2., 2.))));
+            queries.extend((0..20).map(|_| [0., scale * rng.range(-1., 1.), 0.]));
+            assert_matches_scan(&m, &queries);
+        }
+    }
+
+    /// Timing report, not a check: run with
+    /// `cargo test --release --lib bench_indexed_closest_point -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_indexed_closest_point() {
         use std::time::Instant;
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
         let m = Arc::new(sphere(201, 500));
-        eprintln!("W08 tris {}", m.triangles.len());
         let mut rng = Rng(12345);
-        let qs: Vec<P> = (0..1000)
+        let random: Vec<P> = (0..1000)
             .map(|_| [0; 3].map(|_| rng.range(-2., 2.)))
             .collect();
-        let near: Vec<P> = qs
+        let near: Vec<P> = random
             .iter()
-            .map(|q| {
-                let l = dot(*q, *q).sqrt();
-                mul(*q, 1.001 / l)
-            })
+            .map(|q| mul(*q, 1.001 / dot(*q, *q).sqrt()))
             .collect();
+        let mv = Value::Mesh(Arc::clone(&m));
+        let call = |q: P| match run(&[&mv, &Value::Point(q)], &no).unwrap().as_slice() {
+            [Value::Point(x)] => *x,
+            other => panic!("unexpected output {other:?}"),
+        };
         let t = Instant::now();
-        let scans: Vec<P> = qs[..20]
+        let scans: Vec<P> = random[..20]
             .iter()
             .map(|q| super::super::closest_point(&m, *q, &no).unwrap())
             .collect();
-        eprintln!(
-            "W08 scan per query: {:.3} ms",
-            t.elapsed().as_secs_f64() * 1e3 / 20.
-        );
+        eprintln!("triangles {}", m.triangles.len());
+        eprintln!("full scan: {:.3} ms/query", ms(t) / 20.);
         let t = Instant::now();
-        for q in &near[..20] {
-            super::super::closest_point(&m, *q, &no).unwrap();
+        call(random[0]);
+        eprintln!("node, 1st query (scan): {:.3} ms", ms(t));
+        let t = Instant::now();
+        call(random[1]);
+        eprintln!("node, 2nd query (build + query): {:.3} ms", ms(t));
+        let t = Instant::now();
+        let index = ClosestIndex::build(&m, &no).unwrap();
+        eprintln!("index build alone: {:.3} ms", ms(t));
+        for (label, qs) in [("random in box", &random), ("near surface", &near)] {
+            let t = Instant::now();
+            qs.iter().for_each(|q| {
+                call(*q);
+            });
+            eprintln!("node, later queries {label}: {:.4} ms/query", ms(t) / 1000.);
         }
-        eprintln!(
-            "W08 scan near per query: {:.3} ms",
-            t.elapsed().as_secs_f64() * 1e3 / 20.
-        );
-        let mv = Value::Mesh(Arc::clone(&m));
-        let call = |q: P| {
-            let pv = Value::Point(q);
-            match run(&[&mv, &pv], &no).unwrap().as_slice() {
-                [Value::Point(x)] => *x,
-                _ => panic!(),
-            }
-        };
         let t = Instant::now();
-        call(qs[0]);
-        eprintln!(
-            "W08 node 1st call: {:.3} ms",
-            t.elapsed().as_secs_f64() * 1e3
-        );
-        let t = Instant::now();
-        call(qs[1]);
-        eprintln!(
-            "W08 node 2nd call build+query: {:.3} ms",
-            t.elapsed().as_secs_f64() * 1e3
-        );
-        let t = Instant::now();
-        for q in &qs {
-            call(*q);
-        }
-        eprintln!(
-            "W08 node later random: {:.4} ms/query",
-            t.elapsed().as_secs_f64() * 1e3 / 1000.
-        );
-        let t = Instant::now();
-        for q in &near {
-            call(*q);
-        }
-        eprintln!(
-            "W08 node later near: {:.4} ms/query",
-            t.elapsed().as_secs_f64() * 1e3 / 1000.
-        );
-        let t = Instant::now();
-        call([0.; 3]);
-        eprintln!("W08 node centre: {:.3} ms", t.elapsed().as_secs_f64() * 1e3);
-        for (q, s) in qs[..20].iter().zip(&scans) {
+        index.closest(&m, [0.; 3], &no).unwrap();
+        eprintln!("centre (equidistant to all faces): {:.3} ms", ms(t));
+        for (q, s) in random[..20].iter().zip(&scans) {
             assert_eq!(call(*q), *s);
         }
     }
