@@ -669,30 +669,30 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBlendSurface => spec!(
             "ブレンド曲面",
-            "2 つの B-rep の縁（稜線番号で指定）を、なめらかな面でつなぎます。0=位置だけ（G0）、1=接線まで（G1）、2=曲率まで（G2）。稜線番号は 0 から数えた番号です。",
-            "blend surface blendsrf ブレンド 曲面 つなぐ g1 g2",
+            "2 つの B-rep の縁（稜線番号で指定）を、なめらかな面でつなぎます。0=位置だけ（G0）、1=接線まで（G1）、2=曲率（G2）、3=曲率変化（G3）。稜線を標本化する近似です。",
+            "blend surface blendsrf ブレンド 曲面 つなぐ g0 g1 g2 g3",
             Brep,
             [
                 g("a", "B-rep A", D::Brep),
                 i("edge_a", "A の稜線番号", 0., 0., 100000.),
                 g("b", "B-rep B", D::Brep),
                 i("edge_b", "B の稜線番号", 0., 0., 100000.),
-                i("grade_a", "A 側の連続性 (0〜2)", 1., 0., 2.),
-                i("grade_b", "B 側の連続性 (0〜2)", 1., 0., 2.),
+                i("grade_a", "A 側の連続性 (0〜3)", 1., 0., 3.),
+                i("grade_b", "B 側の連続性 (0〜3)", 1., 0., 3.),
                 n("crown", "ふくらみ", 0., -0.9, 3., 0.1)
             ]
         ),
         K::ExactMatchSurface => spec!(
             "曲面のマッチ",
-            "開いた面（シート）の縁を動かして、相手の B-rep の稜線に位置・接線・曲率を合わせます。0=G0、1=G1、2=G2。",
-            "match surface matchsrf マッチ 曲面 合わせる 連続",
+            "開いた面（シート）の縁を動かして、相手の B-rep の稜線に位置・接線・曲率・曲率変化を合わせます。0〜3でG0〜G3を指定。稜線上の標本による近似です。",
+            "match surface matchsrf マッチ 曲面 合わせる 連続 g0 g1 g2 g3",
             Brep,
             [
                 g("sheet", "合わせる面（シート）", D::Brep),
                 i("face", "面番号", 0., 0., 100000.),
                 g("target", "相手の B-rep", D::Brep),
                 i("edge", "相手の稜線番号", 0., 0., 100000.),
-                i("grade", "連続性 (0〜2)", 1., 0., 2.)
+                i("grade", "連続性 (0〜3)", 1., 0., 3.)
             ]
         ),
         K::ExactTrimByPlane => spec!(

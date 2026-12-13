@@ -1668,14 +1668,13 @@ fn whole(name: &str, v: f64) -> R<usize> {
     }
 }
 
-/// 0 → G0 (position), 1 → G1 (tangent plane), 2 or more → G2 (curvature).
-fn grade(v: f64) -> sk::Continuity {
-    if v < 0.5 {
-        sk::Continuity::G0
-    } else if v < 1.5 {
-        sk::Continuity::G1
-    } else {
-        sk::Continuity::G2
+fn grade(v: f64) -> R<sk::Continuity> {
+    match v {
+        0. => Ok(sk::Continuity::G0),
+        1. => Ok(sk::Continuity::G1),
+        2. => Ok(sk::Continuity::G2),
+        3. => Ok(sk::Continuity::G3),
+        _ => Err("連続性は整数の 0〜3 で指定してください。".into()),
     }
 }
 
@@ -1694,7 +1693,7 @@ fn edge_point(b: &BrepValue, edge: f64, stop: Stop) -> R<Vec3> {
 }
 
 /// A blend surface between edge `edge_a` of `a` and edge `edge_b` of `b`. `grades` are 0 (G0),
-/// 1 (G1) or 2 (G2) for each side; `crown` is how full the middle is.
+/// 1 (G1), 2 (G2) or 3 (G3) for each side; `crown` is how full the middle is.
 pub fn blend_surface(
     a: &BrepValue,
     edge_a: f64,
@@ -1707,6 +1706,7 @@ pub fn blend_surface(
     if !crown.is_finite() || crown.abs() > 10. {
         return Err("ふくらみは -10〜10 の範囲にしてください。".into());
     }
+    let orders = [grade(grades.0)?, grade(grades.1)?];
     let pa = edge_point(a, edge_a, stop)?;
     let pb = edge_point(b, edge_b, stop)?;
     let (body, _gap) = kernel("ブレンド曲面", stop, || {
@@ -1715,7 +1715,7 @@ pub fn blend_surface(
             &[pa],
             b.body(),
             &[pb],
-            [grade(grades.0), grade(grades.1)],
+            orders,
             [crown, crown],
             None,
             None,
@@ -1727,7 +1727,7 @@ pub fn blend_surface(
 }
 
 /// Rebuild face `face` of the sheet so that its edge nearest `edge` of `target` takes that edge's
-/// place and continues the target's surface up to `order` (0 = G0, 1 = G1, 2 = G2).
+/// place and continues the target's surface up to `order` (G0 through G3).
 pub fn match_sheet(
     sheet: &BrepValue,
     face: f64,
@@ -1752,6 +1752,7 @@ pub fn match_sheet(
             faces.len().saturating_sub(1)
         )
     })?;
+    let order = grade(order)?;
     let on_target = edge_point(target, edge, stop)?;
     let body = kernel("曲面のマッチ", stop, || {
         sk::match_surface(
@@ -1759,7 +1760,7 @@ pub fn match_sheet(
             &[at],
             target.body(),
             &[on_target],
-            grade(order),
+            order,
         )
     })?;
     brep(body, stop)
