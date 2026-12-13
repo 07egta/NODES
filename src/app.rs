@@ -10,7 +10,7 @@ use crate::{
     diagnostics_ui::DiagnosticsWindow,
     gcode_ui::GcodeDialog,
     help::HelpWindow,
-    melt, node_icons,
+    melt, node_icons, node_search_view,
     node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
@@ -4834,30 +4834,62 @@ impl NodesApp {
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
                 ui.set_width(width);
-                let id = ui.make_persistent_id("node_palette_query");
-                let (r, committed) = ime_input::singleline(
-                    ui, id, &self.palette_query,
-                    |ui, text, id| {
-                        ui.add(egui::TextEdit::singleline(text)
-                            .id(id)
-                            .hint_text(if wire_type.is_some() {
-                                "円 / twist / 点を並べたい"
-                            } else {
-                                "箱 / move / 操作: > 保存"
-                            })
-                            .desired_width(f32::INFINITY))
-                    },
-                );
-                let query_changed = committed.is_some();
-                if let Some(text) = committed { self.palette_query = text; }
                 let first = self.palette_focus;
-                if first { r.request_focus(); self.palette_focus = false; }
+                let mut query_changed = false;
+                let id = ui.make_persistent_id("node_palette_query");
+                let (r, committed) = ui
+                    .horizontal(|ui| {
+                        let edited = ime_input::singleline(
+                            ui,
+                            id,
+                            &self.palette_query,
+                            |ui, text, id| {
+                                ui.add(
+                                    egui::TextEdit::singleline(text)
+                                        .id(id)
+                                        .hint_text(if wire_type.is_some() {
+                                            "円 / twist / 点を並べたい"
+                                        } else {
+                                            "箱 / move / 操作: > 保存"
+                                        })
+                                        .desired_width((width - 85.).max(80.)),
+                                )
+                            },
+                        );
+                        if !composing
+                            && node_search_view::clear_button(
+                                ui,
+                                &mut self.palette_query,
+                                &mut self.palette_cursor,
+                            )
+                        {
+                            query_changed = true;
+                            self.palette_focus = true;
+                        }
+                        edited
+                    })
+                    .inner;
+                // A clear in the same frame wins over the stale committed text.
+                if let Some(text) = committed
+                    && !query_changed
+                {
+                    self.palette_query = text;
+                    query_changed = true;
+                }
+                if first {
+                    r.request_focus();
+                    self.palette_focus = false;
+                }
                 if query_changed {
                     self.palette_cursor = 0;
                     self.palette_wire_port = 0;
                 }
                 if let Some(name) = &wire_name {
-                    ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
+                    ui.label(theme::small(format!(
+                        "{} · {} と接続できる候補のみ",
+                        name,
+                        wire_type.map(DataType::label).unwrap_or("データ")
+                    )));
                 }
                 if wire_type.is_none()
                     && let Some(commands) = ui_polish::rank_commands(&self.palette_query)
@@ -4891,7 +4923,9 @@ impl NodesApp {
                     return;
                 }
                 if wire_type.is_none() {
-                    ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
+                    ui.label(theme::small(
+                        "「>」から保存・書き出しなどの操作を検索できます。",
+                    ));
                 }
                 let matches = ui_polish::rank(ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
@@ -4928,24 +4962,46 @@ impl NodesApp {
                     }
                 }
                 if enter && !query_changed { add = matches.get(self.palette_cursor).copied(); }
-                ui.label(theme::small(format!("{} 件 · ↑↓ / Enter", matches.len())));
+                let state = node_search_view::view(false, matches.len());
+                node_search_view::show_status(ui, state, wire_type.is_some());
                 let cursor = self.palette_cursor;
-                egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                node_search_view::results_scroll(ui, max_height, |ui| {
                     for (index, kind) in matches.iter().enumerate() {
                         let spec = kind.spec();
                         let favorite = self.favorites.contains(kind);
-                        let response = ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
-                            node_icons::paint(ui.painter(), r, *kind, spec.category, theme::category_color(spec.category));
-                            let star = if favorite { "★ " } else { "" };
-                            let row = ui.selectable_label(index == cursor, format!("{star}{}", spec.label))
-                                .on_hover_text(spec.description);
-                            theme::pill(ui, spec.category, theme::category_color(spec.category));
-                            ui.label(theme::small(ui_polish::signature(*kind)));
-                            row
-                        }).inner;
+                        let response = ui
+                            .horizontal(|ui| {
+                                let (r, _) =
+                                    ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
+                                node_icons::paint(
+                                    ui.painter(),
+                                    r,
+                                    *kind,
+                                    spec.category,
+                                    theme::category_color(spec.category),
+                                );
+                                let star = if favorite { "★ " } else { "" };
+                                let row = ui
+                                    .selectable_label(
+                                        index == cursor,
+                                        format!("{star}{}", spec.label),
+                                    )
+                                    .on_hover_text(spec.description);
+                                theme::pill(
+                                    ui,
+                                    spec.category,
+                                    theme::category_color(spec.category),
+                                );
+                                ui.label(theme::small(ui_polish::signature(*kind)));
+                                row
+                            })
+                            .inner;
                         response.context_menu(|ui| {
-                            let text = if favorite { "★ お気に入りから外す" } else { "★ お気に入りに追加" };
+                            let text = if favorite {
+                                "★ お気に入りから外す"
+                            } else {
+                                "★ お気に入りに追加"
+                            };
                             if ui.button(text).clicked() {
                                 star = Some(*kind);
                                 ui.close();
@@ -4959,10 +5015,6 @@ impl NodesApp {
                             self.palette_cursor = index;
                             add = Some(*kind);
                         }
-                    }
-                    if matches.is_empty() {
-                        ui.label(if wire_type.is_some() { "接続できる候補がありません。検索語を変えるか Esc で中止してください。" }
-                            else { "見つかりません。例: 円を作る、面を作る、花瓶を作る" });
                     }
                 });
             });
