@@ -6218,6 +6218,9 @@ mod import_path_ui_tests {
         assert!(matches!(result, Some(PickerEvent::Cancelled)));
         assert_eq!(graph, before);
         assert_eq!(graph.node(id).unwrap().script, old.to_str().unwrap());
+    }
+}
+
 // The closed palette still receives its ordinary show() call to clear IME
 // state, but does not need selection-dependent command availability. In
 // particular Graph::node is a linear lookup when exactly one node is selected.
