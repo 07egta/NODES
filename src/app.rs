@@ -14,7 +14,7 @@ use crate::{
     node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
-    viewport::{PreviewItem, Viewport},
+    viewport::{PreviewItem, Viewport, ViewportContextAction},
 };
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
 use nodes::{
@@ -589,7 +589,7 @@ impl NodesApp {
             project,
             history: History::default(),
             canvas,
-            viewport: Viewport::default(),
+            viewport: Viewport::default().with_view_cube(ui_polish::load_view_cube(&settings)),
             work_plane: work_plane_ui::Panel::default(),
             worker: Worker::new(cc.egui_ctx.clone()),
             evaluation: None,
@@ -1075,7 +1075,7 @@ impl NodesApp {
             self.canvas.restore_graph(&self.project.graph);
             self.cage_edit = Default::default();
             self.canvas.fit_requested = self.file_path.is_none();
-            self.viewport = Viewport::default();
+            self.viewport = Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
             self.work_plane = work_plane_ui::Panel::default();
             self.preview_revision = None;
             self.evaluation = None;
@@ -4092,6 +4092,8 @@ impl NodesApp {
                         self.viewport.show_previous(ui)
                     };
                     let box_selection = self.viewport.take_box_selection();
+                    let context_selection = self.viewport.take_context_selection();
+                    let context_action = self.viewport.take_context_action();
                     if current && let Some(selection) = box_selection {
                         self.apply_box_selection(selection);
                     }
@@ -4133,6 +4135,48 @@ impl NodesApp {
                             Err(error) => self.notify(error, true),
                         }
                     }
+                    // Right-click selects the rendered source without conflating its
+                    // node ID with an independent CAD object ID. Preserve an existing
+                    // multi-selection when the clicked source already belongs to it.
+                    let context_live = |id: u64| {
+                        current
+                            && self.layers.selectable(id)
+                            && self.project.graph.node(id).is_some()
+                            && items.as_ref().is_some_and(|items| {
+                                items.iter().any(|item| item.node_id == id)
+                            })
+                    };
+                    if let Some(id) = context_selection.filter(|id| context_live(*id))
+                        && !self.canvas.selected.contains(&id)
+                    {
+                        self.canvas.select_only(id);
+                    }
+                    if let Some((_id, action)) = context_action.filter(|(id, _)| {
+                        context_live(*id) && self.canvas.selected.contains(id)
+                    }) {
+                        match action {
+                            ViewportContextAction::LocateSourceNode => {
+                                self.canvas.fit_selection_requested = true;
+                                self.notify(
+                                    "元ノードをキャンバスに表示します。ノードの移動は形状の移動ではありません。",
+                                    false,
+                                );
+                            }
+                            ViewportContextAction::DuplicateSourceNode => {
+                                self.duplicate_selected();
+                            }
+                            ViewportContextAction::DeleteSourceNode => {
+                                self.delete_selected();
+                            }
+                            ViewportContextAction::ToggleSourcePreview => {
+                                self.toggle_preview_selected();
+                            }
+                            ViewportContextAction::OpenSourceProperties => {
+                                self.show_inspector = true;
+                                self.show_workspace = true;
+                            }
+                        }
+                    }
                     if items.is_none() {
                         ui.painter().text(
                             rect.center(),
@@ -4154,9 +4198,17 @@ impl NodesApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             egui::Frame::new().inner_margin(8).show(ui, |ui| {
+                                let before = self.viewport.view_cube_enabled();
                                 egui::CollapsingHeader::new("ビュー設定")
                                     .default_open(self.workspace_mode != WorkspaceMode::Easy)
                                     .show(ui, |ui| self.viewport.controls(ui));
+                                let shown = self.viewport.view_cube_enabled();
+                                if shown != before
+                                    && self.screenshot.is_none()
+                                    && let Err(error) = ui_polish::save_view_cube(shown)
+                                {
+                                    self.notify(error, true);
+                                }
                                 egui::CollapsingHeader::new("作業平面")
                                     .show(ui, |ui| self.work_plane_panel(ui));
                                 ui.separator();
@@ -5176,7 +5228,8 @@ impl NodesApp {
                     self.palette_open = false;
                     self.cage_edit = Default::default();
                     self.history = History::default();
-                    self.viewport = Viewport::default();
+                    self.viewport =
+                        Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
                     self.work_plane = work_plane_ui::Panel::default();
                     self.preview_revision = None;
                     self.evaluation = None;
