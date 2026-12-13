@@ -2396,6 +2396,43 @@ impl NodesApp {
     }
 
     fn topbar(&mut self, ctx: &egui::Context) {
+        let frame = ctx.cumulative_frame_nr();
+        let focus_key = egui::Id::new("nodes.file_toolbar_focus_once");
+        let request = ctx.data_mut(|data| {
+            let previous = data.get_temp::<u64>(focus_key);
+            data.remove::<u64>(focus_key);
+            previous
+        });
+        // Focus only after a deliberate palette command, and never take it
+        // away from a dialog, the canvas's text editor, or a pointer action
+        // that arrived after the command. Consume the request even if blocked.
+        let focus_file_tools = request.is_some_and(|queued| frame.saturating_sub(queued) <= 1)
+            && !self.departure_modal_active()
+            && self.recovery.is_empty()
+            && self.file_picker.is_none()
+            && self.external_open_failure.is_none()
+            && !self.cad_commands.is_open()
+            && !self.palette_open
+            && !self.command_palette.open
+            && !self.template_open
+            && !self.help_open
+            && !self.gcode.is_open()
+            && !self.stl_export.is_open()
+            && !self.shortcuts_open
+            && !self.find_open
+            && !self.keyboard_bindings.ime_blocked
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| {
+                m.top_modal_layer().is_none()
+                    && m.focused()
+                        .is_none_or(|id| id == egui::Id::new("command_palette_query"))
+            })
+            && ctx.input(|i| {
+                i.focused
+                    && !i.viewport().close_requested()
+                    && !i.pointer.any_down()
+                    && i.raw.dropped_files.is_empty()
+            });
         egui::TopBottomPanel::top("topbar")
             .exact_height(44.)
             .frame(
@@ -2696,15 +2733,29 @@ impl NodesApp {
                         {
                             self.open_palette(self.canvas.center_for_add(&self.project), None);
                         }
-                        if melt::tool_button(
+                        let open_tool = melt::tool_button_focused(
                             ui,
                             melt::Tool::Open,
                             "開く",
                             "開く  Ctrl+O",
                             false,
                             labels,
-                        )
-                        .clicked()
+                            focus_file_tools,
+                        );
+                        let repeat_activation = open_tool.has_focus()
+                            && ctx.input(|i| {
+                                i.events.iter().any(|event| matches!(event,
+                                    egui::Event::Key {
+                                        key: egui::Key::Enter | egui::Key::Space,
+                                        pressed: true,
+                                        repeat: true,
+                                        ..
+                                    }))
+                            });
+                        if open_tool.clicked()
+                            && !focus_file_tools
+                            && (open_tool.clicked_by(egui::PointerButton::Primary)
+                                || (!repeat_activation && !self.keyboard_bindings.ime_blocked))
                         {
                             self.open_dialog(ctx);
                         }
@@ -5047,6 +5098,13 @@ impl NodesApp {
         match action {
             NewProject => self.request(PendingAction::New, ctx),
             OpenProject => self.open_dialog(ctx),
+            FocusFileToolbar => {
+                let frame = ctx.cumulative_frame_nr();
+                ctx.data_mut(|data| {
+                    data.insert_temp(egui::Id::new("nodes.file_toolbar_focus_once"), frame);
+                });
+                ctx.request_repaint();
+            }
             SaveProject => {
                 self.save(false);
             }

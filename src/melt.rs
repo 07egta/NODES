@@ -452,10 +452,53 @@ fn tool_art(slot: Rect) -> Rect {
     Rect::from_center_size(slot.center(), egui::vec2(20.0, 20.0))
 }
 
+/// Make the action name available even when the compact toolbar hides labels.
+/// Keyboard hints yield to the normal hover help as soon as the pointer moves.
+fn tool_help(
+    response: Response,
+    label: &str,
+    tip: &str,
+    icon_only: bool,
+    explicitly_focused: bool,
+) -> Response {
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+    });
+    if icon_only && response.has_focus() && response.enabled() {
+        let key = response.id.with("tool_focus_hint");
+        let gained = explicitly_focused || response.gained_focus();
+        let dismiss = response.clicked()
+            || response.ctx.input(|i| {
+                i.key_pressed(egui::Key::Escape)
+                    || i.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }
+                        )
+                    })
+            });
+        let show = response.ctx.data_mut(|data| {
+            if dismiss && !explicitly_focused {
+                data.remove::<bool>(key);
+            } else if gained {
+                data.insert_temp(key, true);
+            }
+            data.get_temp::<bool>(key).unwrap_or(false)
+        });
+        if show && !response.hovered() {
+            egui::Tooltip::for_widget(&response).show(|ui| {
+                ui.label(label);
+            });
+            return response;
+        }
+    }
+    response.on_hover_text(tip)
+}
+
 /// Icon with optional label. Hover strengthens the edge, selection adds a
 /// short rail and keyboard focus has an independent continuous inner ring.
 /// `on` marks a toggle that is switched on. With `show_label` false only the icon is drawn.
-/// Other themes get a standard egui button.
+/// Other themes use the current egui selectable button visuals.
 pub fn tool_button(
     ui: &mut Ui,
     tool: Tool,
@@ -464,11 +507,48 @@ pub fn tool_button(
     on: bool,
     show_label: bool,
 ) -> Response {
+    tool_button_focused(ui, tool, label, tip, on, show_label, false)
+}
+
+pub(super) fn tool_button_focused(
+    ui: &mut Ui,
+    tool: Tool,
+    label: &str,
+    tip: &str,
+    on: bool,
+    show_label: bool,
+    request_focus: bool,
+) -> Response {
     if !theme::is_melt() {
         if show_label {
-            return ui.selectable_label(on, label).on_hover_text(tip);
+            let response = ui.selectable_label(on, label);
+            if request_focus && response.enabled() {
+                response.request_focus();
+            }
+            return response.on_hover_text(tip);
         }
-        let response = ui.add_sized([28.0, 28.0], egui::Button::new("").selected(on));
+        // Draw the same selected button frame, but emit a single named
+        // accessibility event instead of the empty button's anonymous one.
+        let response = ui.add_sized([28.0, 28.0], |ui: &mut Ui| {
+            let response = ui.allocate_response(
+                egui::vec2(28., ui.spacing().interact_size.y.max(28.)),
+                Sense::click(),
+            );
+            if request_focus && response.enabled() {
+                response.request_focus();
+            }
+            let v = ui.style().interact_selectable(&response, on);
+            if ui.visuals().button_frame {
+                ui.painter().rect(
+                    response.rect.expand(v.expansion),
+                    v.corner_radius,
+                    v.weak_bg_fill,
+                    v.bg_stroke,
+                    StrokeKind::Inside,
+                );
+            }
+            response
+        });
         let icon_rect = Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0));
         node_icons::draw(
             ui.painter(),
@@ -476,7 +556,7 @@ pub fn tool_button(
             tool.glyph(),
             ui.style().interact(&response).fg_stroke.color,
         );
-        return response.on_hover_text(tip);
+        return tool_help(response, label, tip, true, request_focus);
     }
     let enabled = ui.is_enabled();
     let galley = show_label.then(|| {
@@ -499,6 +579,10 @@ pub fn tool_button(
             Sense::hover()
         },
     );
+    // Focus must be requested before painting and emitting the widget info.
+    if request_focus && enabled {
+        resp.request_focus();
+    }
     let ctx = ui.ctx();
     let hot = ctx.animate_value_with_time(
         resp.id.with("hot"),
@@ -564,7 +648,7 @@ pub fn tool_button(
         let pos = egui::pos2(icon_rect.right() + 6.0, rect.center().y - g.size().y / 2.0);
         ui.painter().galley(pos, g, ink);
     }
-    resp.on_hover_text(tip)
+    tool_help(resp, label, tip, !show_label, request_focus)
 }
 
 #[cfg(test)]
@@ -657,6 +741,33 @@ mod tests {
 
         let ([open, save], _) = paint_tools(&ctx, 2.0, vec![key_press(egui::Key::Enter)], true);
         assert!(!open.clicked() && save.clicked());
+    }
+
+    #[test]
+    fn compact_keyboard_focus_names_the_action_without_mouse_hover() {
+        for mode in theme::Mode::ALL {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, mode);
+            theme::set_reduce_motion(&ctx, true);
+            paint_tools(&ctx, 0., vec![], true);
+            let ([open, _], first) = paint_tools(&ctx, 0.1, vec![key_press(egui::Key::Tab)], true);
+            assert!(open.has_focus() && !open.hovered());
+            assert_eq!(first.platform_output.events.len(), 1);
+            assert!(
+                first.platform_output.events_description().contains("開く"),
+                "{mode:?}"
+            );
+            let shows_name = |out: &egui::FullOutput| {
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="開く"))
+            };
+            let (_, focused) = paint_tools(&ctx, 0.2, vec![], true);
+            assert!(shows_name(&focused), "{mode:?}");
+            paint_tools(&ctx, 0.3, vec![key_press(egui::Key::Escape)], true);
+            let (_, dismissed) = paint_tools(&ctx, 0.4, vec![], true);
+            assert!(!shows_name(&dismissed), "{mode:?}");
+        }
     }
 
     #[test]

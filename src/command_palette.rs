@@ -29,6 +29,7 @@ pub struct AppCommandContext {
 pub enum CommandAction {
     NewProject,
     OpenProject,
+    FocusFileToolbar,
     SaveProject,
     SaveProjectAs,
     ExportStl,
@@ -363,6 +364,13 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
             "shortcuts keyboard ショートカット キー",
             Some("?"),
             CommandAction::Shortcuts,
+        ),
+        command(
+            "focus.file_toolbar",
+            "ファイルツールに移動",
+            "keyboard toolbar focus file ツールバー フォーカス ふぁいるつーる",
+            None,
+            CommandAction::FocusFileToolbar,
         ),
         command(
             "help.tutorial",
