@@ -690,7 +690,8 @@ pub(crate) fn mesh_stats_bodies(bodies: &[Mesh]) -> Result<ExportReport, String>
 }
 
 /// Refuses faces that are valid in binary64 but collapse at float32, the
-/// precision STL and 3MF readers parse coordinates into.
+/// precision binary STL stores and 3MF slicers (lib3mf, PrusaSlicer, Bambu
+/// Studio) parse coordinates into. ASCII STL deliberately keeps binary64 text.
 pub(crate) fn ensure_float32_precision(bodies: &[Mesh]) -> Result<(), String> {
     mesh_stats_of(&body_refs(bodies)?, 0, TopologyCoordinates::BinaryStl).map(|_| ())
 }

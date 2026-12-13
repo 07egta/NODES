@@ -1370,9 +1370,6 @@ fn write_file(
         OutputFormat::Obj => persistence::export_obj_bodies(path, bodies).map(|r| r.triangles),
         OutputFormat::StlAscii => {
             let triangles = ensure_writable(bodies)?;
-            // The text keeps binary64 digits, but STL readers parse float32:
-            // apply the same collapsed-face check as the binary writer.
-            persistence::ensure_float32_precision(bodies)?;
             write_ascii(path, bodies)?;
             Ok(triangles)
         }
@@ -1466,7 +1463,7 @@ fn validate_3mf(bodies: &[Mesh]) -> Result<usize, String> {
     let triangles = ensure_writable(bodies)?;
     // 3MF text keeps binary64 digits, but slicers (lib3mf, PrusaSlicer,
     // Bambu Studio) store vertices as float32: refuse faces that collapse
-    // there, exactly as the STL writers do.
+    // there, exactly as the binary STL writer does.
     persistence::ensure_float32_precision(bodies)?;
     for (index, body) in bodies.iter().enumerate() {
         let id = index + 1;

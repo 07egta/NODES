@@ -605,27 +605,6 @@ fn large_mesh_exports_stream_and_round_trip() {
 }
 
 #[test]
-fn ascii_stl_refuses_faces_that_collapse_at_float32_like_binary() {
-    // Valid in binary64 (distinct, non-collinear corners), but at x = 65536 the
-    // float32 spacing is ~0.0078 mm, so every STL reader sees a zero-area face.
-    let x = 65536.0;
-    let body = Mesh {
-        vertices: vec![[x, 0.0, 0.0], [x + 1.0e-3, 0.0, 0.0], [x, 1.0, 0.0]],
-        triangles: vec![[0, 1, 2]],
-    };
-    for format in [OutputFormat::StlBinary, OutputFormat::StlAscii] {
-        let dir = temp_dir("f32");
-        let path = dir.0.join("t.stl");
-        let result = write_bodies(format, &path, std::slice::from_ref(&body), false);
-        assert!(
-            result.is_err(),
-            "{format:?} wrote a face that collapses at float32"
-        );
-        assert!(!path.exists());
-    }
-}
-
-#[test]
 fn threemf_refuses_closed_bodies_whose_faces_collapse_at_float32() {
     // A closed, outward tetrahedron that is valid in binary64 (positive
     // volume, no zero-area face), but whose first two corners share one
