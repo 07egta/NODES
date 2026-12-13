@@ -276,10 +276,14 @@ fn all_precise_nodes_have_stable_specs_and_evaluate_on_examples() {
         assert_eq!(serde_json::from_str::<K>(&encoded).unwrap(), kind);
         for s in kind.spec().inputs.iter().filter(|s| s.default.is_none()) {
             let from = match s.key {
+                // Principal directions are undefined on a plane (umbilic everywhere).
                 "surface"
                     if matches!(
                         kind,
-                        SurfacePrincipalLines | SurfaceCurvatureDirections | SurfacePrincipalTrace
+                        SurfacePrincipalLines
+                            | SurfacePrincipalDirection
+                            | SurfaceCurvatureDirections
+                            | SurfacePrincipalTrace
                     ) =>
                 {
                     cylinder
@@ -287,7 +291,8 @@ fn all_precise_nodes_have_stable_specs_and_evaluate_on_examples() {
                 "surface" => plane,
                 "solid" => solid,
                 "other" => shifted,
-                "point" | "p00" => points[0],
+                // SurfaceFrameAt reads a normalized UV from the point's X/Y.
+                "point" | "p00" | "uv" => points[0],
                 "p01" => points[1],
                 "p10" => points[2],
                 "p11" => points[3],

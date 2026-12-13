@@ -18,6 +18,8 @@ pub enum FileTask {
     ExportStl,
     ExportObj,
     ExportPly,
+    ExportGltf,
+    ExportGlb,
     ExportGcode,
     ExportThreeMf,
     ExportStep,
@@ -78,6 +80,8 @@ impl FileTask {
             Self::ExportStl => "STL に書き出す",
             Self::ExportObj => "OBJ に書き出す",
             Self::ExportPly => "PLY に書き出す",
+            Self::ExportGltf => "glTF に書き出す",
+            Self::ExportGlb => "GLB に書き出す",
             Self::ExportGcode => "G-code に書き出す",
             Self::ExportThreeMf => "3MF に書き出す",
             Self::ExportStep => "STEP を保存",
@@ -97,6 +101,8 @@ impl FileTask {
             Self::ExportStl | Self::ImportMesh => "stl",
             Self::ExportObj => "obj",
             Self::ExportPly => "ply",
+            Self::ExportGltf => "gltf",
+            Self::ExportGlb => "glb",
             Self::ExportGcode => "gcode",
             Self::ExportThreeMf => "3mf",
             Self::ExportStep | Self::ImportStep => "step",
@@ -128,8 +134,10 @@ impl FileTask {
             Self::ExportStl => ".stl",
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
+            Self::ExportGltf => ".gltf",
+            Self::ExportGlb => ".glb",
             Self::SavePart | Self::LoadPart => ".morphpart",
-            Self::ImportMesh => ".stl / .obj / .3dm / .3mf",
+            Self::ImportMesh => ".stl / .obj / .3dm / .3mf / .gltf / .glb",
             Self::ExportStep | Self::ImportStep => ".step / .stp / .iges / .igs",
             Self::ExportGcode => ".gcode",
             Self::ExportThreeMf => ".3mf",
@@ -149,6 +157,8 @@ impl FileTask {
             Self::ExportStl
             | Self::ExportObj
             | Self::ExportPly
+            | Self::ExportGltf
+            | Self::ExportGlb
             | Self::ExportGcode
             | Self::ExportThreeMf
             | Self::ExportStep
@@ -1359,7 +1369,14 @@ mod directory_listing_tests {
                 Some(NodeKind::ExactStepImport)
             );
         }
-        for name in ["model.STL", "model.OBJ", "model.3mf", "model.3dm"] {
+        for name in [
+            "model.STL",
+            "model.OBJ",
+            "model.3mf",
+            "model.3dm",
+            "model.GLTF",
+            "model.glb",
+        ] {
             let p = Path::new(name);
             assert!(FileTask::ImportMesh.accepts(p));
             assert_eq!(FileTask::dropped_import_kind(p), Some(NodeKind::ImportMesh));
@@ -1408,6 +1425,69 @@ mod directory_listing_tests {
         assert!(
             matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join("new.step"))
         );
+    }
+
+    #[test]
+    fn project_save_as_path_and_overwrite_fixture() {
+        let directory = temp_directory("project-save-as");
+        let existing = directory.0.join("既存作品.morph");
+        fs::write(&existing, b"do not change before confirmation").unwrap();
+
+        for (name, expected) in [
+            ("新規作品", "新規作品.morph"),
+            ("mixed.MORPH", "mixed.MORPH"),
+            ("my work 2026", "my work 2026.morph"),
+        ] {
+            let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
+            assert!(
+                matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join(expected))
+            );
+            assert!(picker.overwrite.is_none());
+        }
+
+        for name in ["既存作品", "既存作品.morph"] {
+            let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
+            assert!(picker.choose().is_none());
+            assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
+            assert_eq!(
+                fs::read(&existing).unwrap(),
+                b"do not change before confirmation"
+            );
+        }
+
+        for name in ["other.stl", "trailing.morph.bak", "invalid.txt"] {
+            let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
+            assert!(picker.choose().is_none());
+            assert!(picker.error.is_some());
+            assert!(picker.overwrite.is_none());
+        }
+
+        // "bad\0name" holds a real NUL, which every platform rejects.
+        for name in ["", "  ", "bad\0name"] {
+            let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
+            assert!(picker.choose().is_none());
+            assert!(picker.overwrite.is_none());
+        }
+    }
+
+    #[test]
+    fn save_as_overwrite_escape_retains_existing_bytes() {
+        let directory = temp_directory("save-as-cancel");
+        let existing = directory.0.join("作品.morph");
+        fs::write(&existing, b"unchanged").unwrap();
+        let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), "作品".into());
+        assert!(picker.choose().is_none());
+        assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
+        let ctx = egui::Context::default();
+        assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
+        let cancelled = keyboard_picker_frame(
+            &ctx,
+            &mut picker,
+            egui::Modifiers::NONE,
+            vec![picker_key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(matches!(cancelled, Some(PickerEvent::Cancelled)));
+        assert_eq!(fs::read(existing).unwrap(), b"unchanged");
     }
 
     #[test]

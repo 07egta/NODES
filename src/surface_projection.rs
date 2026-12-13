@@ -635,6 +635,212 @@ mod tests {
     use super::*;
     use crate::surface_kernel::PlaneSurface;
 
+    fn check_projection(
+        surface: &Surface,
+        query: Point3,
+        expected: Point3,
+        expected_uv: [f64; 2],
+        expected_distance: f64,
+        tolerance: f64,
+    ) {
+        let point = surface.closest_point_cancellable(query, &|| false).unwrap();
+        let uv = surface
+            .closest_nurbs_uv_cancellable(query, &|| false)
+            .unwrap()
+            .unwrap();
+        near(point, expected, tolerance);
+        for (actual, expected) in uv.into_iter().zip(expected_uv) {
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "UV {actual} != {expected}"
+            );
+        }
+        near(
+            surface.evaluate(uv[0], uv[1]).unwrap().point,
+            expected,
+            tolerance,
+        );
+        let distance = length(sub(point, query));
+        let distance_tolerance = tolerance.max(expected_distance * (4. * f64::EPSILON));
+        assert!(
+            (distance - expected_distance).abs() <= distance_tolerance,
+            "distance {distance} != {expected_distance}"
+        );
+    }
+
+    #[test]
+    fn distant_queries_preserve_the_correct_knot_cell() {
+        // S(u,v)=(20u,v,0) with 20 native knot cells. Ported from #2114,
+        // whose shortlist lost cells when all hypot distances rounded to the
+        // same value. Main's projection rejects coordinates beyond 1e9 mm
+        // (`finite`), so probe at that limit, where the in-plane offsets are
+        // within a few ulps of the distance, instead of #2114's 1e12/1e308.
+        let mut knots = vec![0.];
+        knots.extend((0..=20).map(f64::from));
+        knots.push(20.);
+        let points = (0..=20)
+            .flat_map(|i| [[f64::from(i), 0., 0.], [f64::from(i), 1., 0.]])
+            .collect();
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                21,
+                2,
+                1,
+                1,
+                knots,
+                vec![0., 0., 1., 1.],
+                points,
+                vec![1.; 42],
+            )
+            .unwrap(),
+        );
+        for height in [1e9, -1e9] {
+            check_projection(
+                &surface,
+                [18.37, 0.37, height],
+                [18.37, 0.37, 0.],
+                [18.37 / 20., 0.37],
+                height.abs(),
+                1e-7,
+            );
+            check_projection(
+                &surface,
+                [23., 0.37, height],
+                [20., 0.37, 0.],
+                [1., 0.37],
+                height.abs(),
+                1e-7,
+            );
+            check_projection(
+                &surface,
+                [23., -2., height],
+                [20., 0., 0.],
+                [1., 0.],
+                height.abs(),
+                1e-7,
+            );
+        }
+    }
+
+    #[test]
+    fn parabola_strip_with_two_local_minima() {
+        // S=(x,v,x^2), x=4u-2. For query (5/32,0.37,2), the
+        // stationary cubic is 2x^3-3x-5/32=0. Its unique positive
+        // root x=5/4 is globally best: reflecting a negative x lowers
+        // the distance, and the derivative has only one positive root.
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 1., 1.],
+                vec![
+                    [-2., 0., 4.],
+                    [-2., 1., 4.],
+                    [0., 0., -4.],
+                    [0., 1., -4.],
+                    [2., 0., 4.],
+                    [2., 1., 4.],
+                ],
+                vec![1.; 6],
+            )
+            .unwrap(),
+        );
+        check_projection(
+            &surface,
+            [5. / 32., 0.37, 2.],
+            [1.25, 0.37, 1.5625],
+            [0.8125, 0.37],
+            (35_f64 / 32.).hypot(7. / 16.),
+            2e-6,
+        );
+    }
+
+    #[test]
+    fn rational_quarter_cylinder_interior_and_rim() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 1., 1.],
+                vec![
+                    [2., 0., 0.],
+                    [2., 0., 4.],
+                    [2., 2., 0.],
+                    [2., 2., 4.],
+                    [0., 2., 0.],
+                    [0., 2., 4.],
+                ],
+                vec![1., 1., w, w, 1., 1.],
+            )
+            .unwrap(),
+        );
+        // Exact rational quadratic circle at t=1/4, radius two.
+        let (a, b, c) = (9. / 16., 6. * w / 16., 1. / 16.);
+        let den = a + b + c;
+        let x = 2. * (a + b) / den;
+        let y = 2. * (b + c) / den;
+        check_projection(
+            &surface,
+            [3. * x, 3. * y, 1.48],
+            [x, y, 1.48],
+            [0.25, 0.37],
+            4.,
+            2e-6,
+        );
+        check_projection(
+            &surface,
+            [3. * x, 3. * y, 7.],
+            [x, y, 4.],
+            [0.25, 1.],
+            5.,
+            2e-6,
+        );
+    }
+
+    #[test]
+    fn rational_sphere_octant_radial_projection() {
+        // Tensor product of exact rational circular quadrants; the
+        // midpoint of each parameter is a 45-degree angle.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (x, y, wu) in [(1., 0., 1.), (1., 1., w), (0., 1., 1.)] {
+            for (rho, z, wv) in [(2., 0., 1.), (2., 2., w), (0., 2., 1.)] {
+                points.push([rho * x, rho * y, z]);
+                weights.push(wu * wv);
+            }
+        }
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                3,
+                2,
+                2,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 0., 1., 1., 1.],
+                points,
+                weights,
+            )
+            .unwrap(),
+        );
+        let z = std::f64::consts::SQRT_2;
+        check_projection(
+            &surface,
+            [3., 3., 3. * z],
+            [1., 1., z],
+            [0.5, 0.5],
+            4.,
+            2e-6,
+        );
+    }
+
     fn near(actual: Point3, expected: Point3, tolerance: f64) {
         assert!(
             length(sub(actual, expected)) <= tolerance,
