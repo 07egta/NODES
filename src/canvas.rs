@@ -42,6 +42,8 @@ const ROW: f32 = 28.0;
 /// Size of a reroute dot, which is drawn small instead of as a full card.
 const DOT_W: f32 = 34.0;
 const DOT_H: f32 = 26.0;
+/// Pointer rest before a port tooltip adds its declared output metadata.
+const PORT_METADATA_REST_SECONDS: f32 = 0.1;
 /// Snap grid in world units (the display lattice may show a coarser subset).
 pub const GRID: f32 = 24.0;
 /// How many numeric inputs of a card are drawn as sliders.
@@ -2101,6 +2103,16 @@ impl GraphCanvas {
                     && !input.pointer.any_down()
                     && !input.pointer.any_pressed()
             });
+        // Declared output metadata makes a port tooltip much taller. Show it
+        // only once the pointer has actually rested: the first pointer event
+        // also reports a zero delta, and a tall tooltip painted on that frame
+        // would cover the port and swallow the following press.
+        let resting_for = ui.input(|input| input.pointer.time_since_last_movement());
+        let metadata_hints = type_hints && resting_for >= PORT_METADATA_REST_SECONDS;
+        if type_hints && !metadata_hints {
+            ui.ctx()
+                .request_repaint_after_secs((PORT_METADATA_REST_SECONDS - resting_for).max(0.));
+        }
         if !over_map
             && !node_gesture_active
             && !middle_pan_active
@@ -2856,10 +2868,12 @@ impl GraphCanvas {
                 if type_hints {
                     or.clone().on_hover_ui(|ui| {
                         ui.label("出力ポート · 中継点");
-                        ui.label(crate::output_port_metadata::tooltip(
-                            n.kind,
-                            nodes::multi_port::PRIMARY_PORT,
-                        ));
+                        if metadata_hints {
+                            ui.label(crate::output_port_metadata::tooltip(
+                                n.kind,
+                                nodes::multi_port::PRIMARY_PORT,
+                            ));
+                        }
                     });
                 }
                 if !over_map && !pan_active && active_source.is_none() && or.hovered() {
@@ -3539,7 +3553,7 @@ impl GraphCanvas {
                 // the pointer rests, like the prefix above. While the pointer
                 // moves or presses, the taller sticky tooltip would cover the
                 // port in compact viewports and swallow the right-click.
-                if type_hints {
+                if metadata_hints {
                     ui.label(crate::output_port_metadata::tooltip(
                         n.kind,
                         nodes::multi_port::PRIMARY_PORT,
