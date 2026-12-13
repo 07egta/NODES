@@ -62,6 +62,7 @@ mod save_filesystem_boundary_tests;
 
 struct ComputeRequest {
     revision: u64,
+    document_epoch: u64,
     graph: Graph,
     performance: laptop_perf::Settings,
     document_epoch: u64,
@@ -1129,80 +1130,86 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
-            crate::gcode_ui::script_project_changed(ctx);
-            self.replaced_document_this_frame = true;
-            self.close_unaccepted_3dm_picker();
-            self.close_unaccepted_import_picker();
-            self.project = project;
-            self.layers = layers::Layers::default();
-            self.timeline = Timeline::default();
-            self.timeline_open = false;
-            self.cad_object_list = Default::default();
-            self.stl_export.project_changed();
-            self.tutorial.project_changed();
-            // Keep the private clipboard across document replacement.
-            self.wire_source = None;
-            self.palette_open = false;
-            self.file_path = path;
-            if let Some(path) = self.file_path.clone() {
-                self.record_recent_project(&path);
-            }
-            self.dirty = false;
-            // Preserve the previous document's unsaved snapshot, if any. Do
-            // not reuse its path for the next document.
-            self.recovery_slot = None;
-            self.last_autosave = Instant::now() - Duration::from_secs(20);
-            self.history = History::default();
-            self.suppress_history = true;
-            self.canvas.selected.clear();
-            self.canvas.restore_graph(&self.project.graph);
-            self.cage_edit = Default::default();
-            self.canvas.fit_requested = self.file_path.is_none();
-            self.viewport = Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
-            self.work_plane = work_plane_ui::Panel::default();
-            self.cad_workspace.reset_views();
-            self.preview_revision = None;
-            self.evaluation = None;
-            // The next queue_compute must publish the new revision even though
-            // the old document may still have a snapshot in flight.
-            self.in_flight = None;
-            self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
-            self.preview_cache = None;
-            self.diagnostics = None;
-            self.performance.report = None;
-            self.document_epoch = self.document_epoch.wrapping_add(1);
-            self.queue_compute();
+            self.install_document(project, path, false, ctx);
+        }
+    }
+
+    /// Install a successfully opened, created or recovered document. Only
+    /// called after a successful replacement, not on undo/redo, failed opens,
+    /// or ordinary evaluation revisions. Every document-owned CPU cache and
+    /// pending target is retired here, even when its window is hidden.
+    fn install_document(
+        &mut self,
+        project: Project,
+        path: Option<PathBuf>,
+        recovered: bool,
+        ctx: &egui::Context,
+    ) {
+        crate::gcode_ui::script_project_changed(ctx);
+        self.replaced_document_this_frame = true;
+        // An unaccepted picker or pending target still references the
+        // outgoing document. An accepted 3DM export owns its snapshot and may
+        // finish independently.
+        self.file_picker = None;
+        self.after_save = None;
+        self.confirm_action = None;
+        self.gcode_node = None;
+        self.step_export = None;
+        self.part_target = None;
+        self.import_target = None;
+        self.gcode.project_changed();
+        self.project = project;
+        self.layers = layers::Layers::default();
+        self.timeline = Timeline::default();
+        self.timeline_open = false;
+        self.cad_object_list = Default::default();
+        self.file_path = path;
+        if !recovered && let Some(path) = self.file_path.clone() {
+            self.record_recent_project(&path);
+        }
+        self.dirty = recovered;
+        self.stl_export.project_changed();
+        self.tutorial.project_changed();
+        // Keep the private clipboard across document replacement.
+        self.wire_source = None;
+        self.palette_open = false;
+        self.command_palette.close();
+        // Preserve the departing document's recovery file, but not its slot.
+        self.recovery_slot = None;
+        self.last_autosave = Instant::now() - Duration::from_secs(20);
+        self.history = History::default();
+        self.edits = EditTracker::new(&self.project);
+        self.suppress_history = true;
+        self.canvas.project_changed(&self.project.graph, ctx);
+        self.cage_edit = Default::default();
+        self.canvas.fit_requested = !recovered && self.file_path.is_none();
+        self.viewport = Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
+        self.work_plane = work_plane_ui::Panel::default();
+        self.cad_workspace.reset_views();
+        self.preview_revision = None;
+        self.evaluation = None;
+        // The next queue_compute must publish the new revision even though
+        // the old document may still have a snapshot in flight.
+        self.in_flight = None;
+        self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+        self.preview_cache = None;
+        self.diagnostics = None;
+        self.diagnostics_window.project_changed();
+        self.performance.report = None;
+        // The worker clears its evaluator cache on the first request of a
+        // new epoch (laptop_perf::Policy::prepare).
+        self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.queue_compute();
+        if recovered {
+            self.recovery.clear();
+        } else {
             self.preview_mode = 0;
             if let Some(n) = self.project.graph.nodes.first() {
                 self.canvas.select_only(n.id);
             }
         }
     }
-    /// The suggested destination belongs to the previously visible document.
-    /// Only close an unaccepted picker; an accepted export owns its geometry snapshot.
-    fn close_unaccepted_3dm_picker(&mut self) {
-        if self
-            .file_picker
-            .as_ref()
-            .is_some_and(|picker| picker.task == FileTask::Export3dm)
-        {
-            self.file_picker = None;
-        }
-    }
-    /// An import picker belongs to the document that opened it. A different
-    /// project can contain the same node ID, so discard the pending relink
-    /// only after a successful document replacement.
-    fn close_unaccepted_import_picker(&mut self) {
-        if self.file_picker.as_ref().is_some_and(|picker| {
-            matches!(
-                picker.task,
-                FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep
-            )
-        }) {
-            self.file_picker = None;
-        }
-        self.import_target = None;
-    }
+
     fn open_dialog(&mut self, _ctx: &egui::Context) {
         if self.departure_modal_active() {
             return;
@@ -5476,46 +5483,7 @@ impl NodesApp {
             self.recovery.clear();
         } else if let Some(path) = selected {
             match persistence::load(&path) {
-                Ok(recovery) => {
-                    crate::gcode_ui::script_project_changed(ctx);
-                    self.replaced_document_this_frame = true;
-                    self.close_unaccepted_3dm_picker();
-                    self.close_unaccepted_import_picker();
-                    self.project = recovery;
-                    self.layers = layers::Layers::default();
-                    self.timeline = Timeline::default();
-                    self.timeline_open = false;
-                    self.cad_object_list = Default::default();
-                    self.file_path = None;
-                    self.stl_export.project_changed();
-                    self.tutorial.project_changed();
-                    // Keep the private clipboard across recovery document replacement.
-                    self.canvas.selected.clear();
-                    self.canvas.restore_graph(&self.project.graph);
-                    self.wire_source = None;
-                    self.palette_open = false;
-                    self.cage_edit = Default::default();
-                    self.history = History::default();
-                    self.viewport =
-                        Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
-                    self.work_plane = work_plane_ui::Panel::default();
-                    self.cad_workspace.reset_views();
-                    self.preview_revision = None;
-                    self.evaluation = None;
-                    // Do not let the previous document's in-flight revision
-                    // block (or be mistaken for) the recovery document's work.
-                    self.in_flight = None;
-                    self.diagnostics = None;
-                    self.performance.report = None;
-                    self.document_epoch = self.document_epoch.wrapping_add(1);
-                    self.recovery.clear();
-                    self.recovery_slot = None;
-                    self.last_autosave = Instant::now() - Duration::from_secs(20);
-                    self.dirty = true;
-                    self.suppress_history = true;
-                    self.canvas.fit_requested = false;
-                    self.queue_compute();
-                }
+                Ok(recovery) => self.install_document(recovery, None, true, ctx),
                 Err(error) => self.notify(format!("復旧できませんでした: {error}"), true),
             }
         }
@@ -9126,6 +9094,9 @@ mod inspector_name_tests {
 #[cfg(test)]
 #[path = "graph_find_tests.rs"]
 mod graph_find_tests;
+#[cfg(test)]
+#[path = "document_lifecycle_tests.rs"]
+mod document_lifecycle_tests;
 
 #[cfg(test)]
 #[path = "live_preview_tests.rs"]
