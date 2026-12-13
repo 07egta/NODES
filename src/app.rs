@@ -412,6 +412,7 @@ fn preview_result_label(
 
 pub struct NodesApp {
     project: Project,
+    cad_object_list: cad_layer_menu::ObjectListState,
     history: History,
     canvas: GraphCanvas,
     viewport: Viewport,
@@ -647,6 +648,7 @@ impl NodesApp {
         let mut app = Self {
             edits: EditTracker::new(&project),
             project,
+            cad_object_list: Default::default(),
             history: History::default(),
             canvas,
             viewport: Viewport::default().with_view_cube(ui_polish::load_view_cube(&settings)),
@@ -1135,6 +1137,7 @@ impl NodesApp {
             self.layers = layers::Layers::default();
             self.timeline = Timeline::default();
             self.timeline_open = false;
+            self.cad_object_list = Default::default();
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             // Keep the private clipboard across document replacement.
@@ -2580,7 +2583,11 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
-                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project) {
+                            if let Some(error) = cad_layer_menu::show(
+                                ui,
+                                &mut self.project,
+                                &mut self.cad_object_list,
+                            ) {
                                 self.notify(error, true);
                             }
                             ui.separator();
@@ -5478,6 +5485,7 @@ impl NodesApp {
                     self.layers = layers::Layers::default();
                     self.timeline = Timeline::default();
                     self.timeline_open = false;
+                    self.cad_object_list = Default::default();
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();

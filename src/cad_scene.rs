@@ -5,7 +5,7 @@
 //! scene. No operation silently converts exact geometry into a mesh.
 use crate::baked;
 use crate::engine::{self, Evaluator};
-use crate::model::{Graph, NodeId, NodeKind, Tree, Value};
+use crate::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 use crate::persistence::{self, Project};
 use crate::surface_kernel::{ExactSurface, Surface, SurfaceValue};
 use serde::{Deserialize, Serialize};
@@ -127,6 +127,28 @@ impl CadObject {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Read the existing validated Bake item discriminant without decoding or
+    /// tessellating geometry. Unknown tags are not misidentified as a type.
+    pub fn geometry_type(&self) -> Option<DataType> {
+        match self
+            .geometry
+            .get("branches")?
+            .get(0)?
+            .get("items")?
+            .get(0)?
+            .get("type")?
+            .as_str()?
+        {
+            "point" => Some(DataType::Point),
+            "curve" => Some(DataType::Curve),
+            "surface" => Some(DataType::Surface),
+            "brep" => Some(DataType::Brep),
+            "mesh" => Some(DataType::Mesh),
+            "cage" => Some(DataType::Cage),
+            _ => None,
+        }
     }
 
     pub fn local_value(&self, cancel: &dyn Fn() -> bool) -> Result<Value, String> {
