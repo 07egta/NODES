@@ -2,7 +2,7 @@
 //! rational NURBS, polynomial curves with up to six cusps (one span and many),
 //! clustered cusps, a cusp beside a loop, and scales from 1e-9 to 1e9.
 use super::super::{CurveGeometry, NurbsCurve, Point3};
-use super::with_zero_speed_breaks;
+use super::{speed_bound::speed_stays_above, with_zero_speed_breaks, zero_speed_breaks};
 use std::time::Instant;
 
 struct Rng(u64);
@@ -324,6 +324,117 @@ fn cancellation_is_honoured_at_every_stage() {
             "stop after {stop_after} of {total}"
         );
     }
+}
+
+/// Ordinary, rational, cusped and clustered curves of every degree, both
+/// directions, some trimmed to an interval inside one span.
+fn mixed_curves() -> Vec<CurveGeometry> {
+    let mut rng = Rng(0x5eed_0f_c0de_2026);
+    let mut out = Vec::new();
+    for i in 0..150 {
+        let degree = 2 + i % 6;
+        out.push(random_nurbs(&mut rng, degree, 10., i % 3 == 2));
+    }
+    for i in 0..60 {
+        let k = 1 + i % 5;
+        let mut roots: Vec<f64> = (0..k).map(|_| rng.range(-0.95, 0.95)).collect();
+        roots.sort_by(f64::total_cmp);
+        let (g, _) = polynomial_curve(&with_roots(&roots, &[1.]), &roots, 1.);
+        let n = g
+            .as_nurbs()
+            .unwrap()
+            .insert_knot(rng.range(0.1, 0.9))
+            .unwrap();
+        out.extend([g, CurveGeometry::nurbs(n)]);
+    }
+    for gap in [1e-1, 1e-2, 1e-3, 1e-5] {
+        let b = 0.2 + gap;
+        let q = with_roots(&[0.2], &[b * b + 1e-6, -2. * b, 1.]);
+        out.push(polynomial_curve(&q, &[0.2, b], 1.).0);
+        let roots = [0.2, b];
+        out.push(polynomial_curve(&with_roots(&roots, &[1.]), &roots, 1.).0);
+    }
+    // A double interior knot (C' continuous) and a full-multiplicity one.
+    let pts: Vec<Point3> = (0..7).map(|i| [i as f64, (i % 2) as f64, 0.]).collect();
+    for knots in [
+        vec![0., 0., 0., 0., 0.5, 0.5, 0.7, 1., 1., 1., 1.],
+        vec![0., 0., 0., 0., 0.5, 0.5, 0.5, 1., 1., 1., 1.],
+    ] {
+        out.push(CurveGeometry::nurbs(
+            NurbsCurve::new(3, pts.clone(), vec![1.; 7], knots).unwrap(),
+        ));
+    }
+    let trimmed: Vec<_> = out
+        .iter()
+        .step_by(7)
+        .filter_map(|g| CurveGeometry::nurbs_on_interval(g.as_nurbs()?.clone(), [0.31, 0.64]).ok())
+        .collect();
+    out.extend(trimmed);
+    let reversed: Vec<_> = out.iter().map(CurveGeometry::reversed).collect();
+    out.extend(reversed);
+    out
+}
+
+/// The certified skip only drops spans on which the sampling search provably
+/// accepts nothing, so the breakpoints must be exactly the same.
+#[test]
+fn certified_skip_reproduces_sampling_search() {
+    let (mut skipped, mut spans) = (0, 0);
+    for (i, g) in mixed_curves().iter().enumerate() {
+        let fast = zero_speed_breaks(g, g.breaks(), &|| false, true).unwrap();
+        let slow = zero_speed_breaks(g, g.breaks(), &|| false, false).unwrap();
+        assert_eq!(fast, slow, "curve {i}");
+        let n = g.as_nurbs().unwrap();
+        let [ia, ib] = g.interval;
+        for w in g.breaks().windows(2) {
+            let (t0, t1) = (g.native(w[0]).unwrap(), g.native(w[1]).unwrap());
+            let (lo, hi) = (t0.min(t1), t0.max(t1));
+            let speed = |u: f64| super::probe(g, u).unwrap().1;
+            let ends = [speed(w[0]), speed(w[1])];
+            spans += 1;
+            if speed_stays_above(n, lo, hi, (ib - ia).abs() / (hi - lo), ends, 1. / 16.) {
+                skipped += 1;
+            }
+        }
+    }
+    eprintln!("certified {skipped} of {spans} spans");
+    assert!(4 * skipped >= spans, "{skipped} of {spans}");
+}
+
+/// Whenever the bound certifies min speed > ratio * max speed on a window,
+/// dense sampling must agree, for loose and tight ratios.
+#[test]
+fn speed_bound_is_sound_against_dense_sampling() {
+    let mut checked = 0;
+    for (i, g) in mixed_curves().iter().enumerate() {
+        let n = g.as_nurbs().unwrap();
+        let [ia, ib] = g.interval;
+        for w in g.breaks().windows(2) {
+            let (t0, t1) = (g.native(w[0]).unwrap(), g.native(w[1]).unwrap());
+            let (lo, hi) = (t0.min(t1), t0.max(t1));
+            let speeds: Vec<f64> = (0..=2000)
+                .map(|k| {
+                    let u = w[0] + (w[1] - w[0]) * (k as f64 / 2000.);
+                    super::probe(g, u.min(w[1])).unwrap().1
+                })
+                .collect();
+            let (min, max) = speeds
+                .iter()
+                .fold((f64::INFINITY, 0_f64), |(a, b), &s| (a.min(s), b.max(s)));
+            let ends = [speeds[0], speeds[2000]];
+            for ratio in [1. / 16., 0.3, 0.6, 0.9] {
+                let scale = (ib - ia).abs() / (hi - lo);
+                if speed_stays_above(n, lo, hi, scale, ends, ratio) {
+                    checked += 1;
+                    assert!(
+                        min > ratio * max,
+                        "curve {i} {w:?} ratio {ratio}: {min} {max}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(checked > 100, "{checked}");
 }
 
 /// Timing of ordinary (cusp-free) curves; run with --ignored --nocapture.
