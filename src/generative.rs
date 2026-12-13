@@ -1722,9 +1722,12 @@ mod tests {
     #[test]
     fn hull_handles_large_offsets_with_ulp_sized_edges() {
         // One ULP at the largest supported coordinate, so the four corners
-        // differ by only a few representable steps.
-        let base = 1e9_f64;
-        let step = f64::from_bits(base.to_bits() + 1) - base;
+        // differ by only a few representable steps. Keep the whole square at
+        // or below 1e9: a corner one ULP above the limit is rejected by
+        // `finite_point` like any other out-of-contract coordinate.
+        let limit = 1e9_f64;
+        let step = f64::from_bits(limit.to_bits() + 1) - limit;
+        let base = limit - 8. * step;
         let far = base + 4. * step;
         let middle = base + 2. * step;
         let points = [
