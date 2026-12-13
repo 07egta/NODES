@@ -1174,6 +1174,9 @@ pub enum NodeKind {
     MirrorInPlane,
     ShearInFrame,
     BoxMapOriented,
+    // Soft control-point moves for NURBS curves and surfaces, appended.
+    CurveSoftMove,
+    SurfaceSoftMove,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2148,6 +2151,8 @@ impl NodeKind {
             Self::MirrorInPlane,
             Self::ShearInFrame,
             Self::BoxMapOriented,
+            Self::CurveSoftMove,
+            Self::SurfaceSoftMove,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
