@@ -1164,6 +1164,20 @@ impl Viewport {
         });
     }
 
+    // Keep the button, its keyboard focus and the popup bound to the same
+    // role when another overlay appears or disappears after recomputing.
+    fn compact_button(ui: &mut egui::Ui, id: egui::Id, rect: Rect, label: &str) -> egui::Response {
+        let mut button_ui = ui.new_child(egui::UiBuilder::new().id(id).max_rect(rect).layout(
+            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+        ));
+        button_ui.spacing_mut().button_padding.x = 5.;
+        button_ui.add(
+            egui::Button::new(label)
+                .small()
+                .wrap_mode(egui::TextWrapMode::Extend),
+        )
+    }
+
     fn show_snapshot(
         &mut self,
         ui: &mut egui::Ui,
@@ -1610,10 +1624,10 @@ impl Viewport {
         } else {
             Color32::from_rgb(47, 68, 78)
         };
-        let compact_readout = self.section.plane().is_none()
+        let compact_space = rect.width() >= 145. && rect.height() >= 48.;
+        let compact_readout = compact_space
+            && self.section.plane().is_none()
             && rect.height() < 176.
-            && rect.width() >= 145.
-            && rect.height() >= 62.
             && self
                 .scene
                 .report
@@ -1624,7 +1638,26 @@ impl Viewport {
         } else {
             "透視"
         };
-        let compact_navigation = rect.height() < 112.;
+        let compact_navigation =
+            rect.height() < 112. || (rect.height() < 176. && rect.width() < 330.);
+        let show_guide = compact_space && compact_navigation;
+        // Reserve the cube's actual hit rectangle, not only its visible faces.
+        let right = cube_rect.map_or(rect.right() - 8., |cube| cube.left() - 6.);
+        let top = rect.top() + (0.5 * rect.height() - 24.).clamp(0., 5.);
+        let slot = Rect::from_min_size(Pos2::new(right - 54., top), egui::vec2(54., 23.));
+        let guide_rect = if !compact_readout {
+            slot
+        } else if slot.left() - rect.left() < 68. {
+            // Only the narrowest panels with an enabled cube need a second row.
+            slot.translate(egui::vec2(0., 27.))
+        } else {
+            let x = if cube_rect.is_none() && rect.width() < 205. {
+                rect.left() + 8.
+            } else {
+                slot.left() - 60.
+            };
+            Rect::from_min_size(Pos2::new(x, top), slot.size())
+        };
         let camera_hint = if (compact_readout || compact_navigation) && rect.width() < 310. {
             format!("{projection} · mm")
         } else {
@@ -1634,13 +1667,12 @@ impl Viewport {
             || camera_hint.clone(),
             |plane| format!("{camera_hint}  ·  {}", plane.caption()),
         );
-        painter.text(
-            rect.min + Vec2::new(14.0, 12.0),
-            Align2::LEFT_TOP,
-            camera_hint,
-            FontId::proportional(10.0),
-            muted,
-        );
+        let hint = painter.layout_no_wrap(camera_hint, FontId::proportional(10.), muted);
+        let hint_pos = rect.min + Vec2::new(14., 12.);
+        let folded_hint = show_guide && hint_pos.x + hint.size().x + 4. > guide_rect.left();
+        if !folded_hint {
+            painter.galley(hint_pos, hint.clone(), muted);
+        }
         if compact_readout {
             // The model is the hero in a short preview. Keep the full
             // geometry inspection reachable instead of painting rows over it.
@@ -1651,14 +1683,7 @@ impl Viewport {
                 .is_some_and(|report| !report.is_closed())
                 || self.bed_plan().is_some_and(|plan| !plan.fits);
             let text = if warning { "計測 !" } else { "計測" };
-            let readout = ui
-                .put(
-                    Rect::from_min_size(
-                        Pos2::new(rect.right() - 62., rect.top() + 5.),
-                        egui::vec2(54., 23.),
-                    ),
-                    egui::Button::new(text).small(),
-                )
+            let readout = Self::compact_button(ui, response.id.with("preview-metrics"), slot, text)
                 .on_hover_text("表示中の形状の寸法、概算体積、造形台の確認");
             egui::Popup::menu(&readout).show(|ui| {
                 ui.set_max_width(360.);
@@ -1689,7 +1714,26 @@ impl Viewport {
             });
         }
 
-        if self.scene.bounds.is_none() {
+        const EMPTY_GUIDE: &str = "形状ノードを追加し、出力をつないでみましょう";
+        let empty = self.scene.bounds.is_none();
+        if empty
+            && let Some(slot) = self.compact_empty_slot(rect, compact_navigation, cube_rect, camera)
+        {
+            // In a shallow split, keep an actionable line instead of half a
+            // plus sign and a clipped sentence. Never shrink the type to fit.
+            for text in [
+                EMPTY_GUIDE,
+                "形状ノードを追加して出力を接続",
+                "形状ノードを追加",
+            ] {
+                let galley = painter.layout_no_wrap(text.into(), FontId::proportional(11.5), ink);
+                let at = slot.center() - galley.size() * 0.5;
+                if slot.contains_rect(galley.mesh_bounds.translate(at.to_vec2())) {
+                    painter.galley(at, galley, ink);
+                    break;
+                }
+            }
+        } else if empty {
             let center = rect.center();
             painter.circle_stroke(
                 center - Vec2::new(0.0, 28.0),
@@ -1720,7 +1764,7 @@ impl Viewport {
             painter.text(
                 center + Vec2::new(0.0, 39.0),
                 Align2::CENTER_CENTER,
-                "形状ノードを追加し、出力をつないでみましょう",
+                EMPTY_GUIDE,
                 FontId::proportional(11.5),
                 muted,
             );
@@ -1760,24 +1804,16 @@ impl Viewport {
                 FontId::proportional(10.0),
                 muted,
             );
-        } else if rect.width() >= 205. && rect.height() >= 62. {
-            // One discoverable control in the top-right avoids painting
-            // navigation copy across the model in shallow viewports.
-            let right_inset = if compact_readout { 122. } else { 62. };
-            let guide = ui
-                .put(
-                    Rect::from_min_size(
-                        Pos2::new(rect.right() - right_inset, rect.top() + 5.),
-                        egui::vec2(54., 23.),
-                    ),
-                    egui::Button::new("操作")
-                        .small()
-                        .wrap_mode(egui::TextWrapMode::Extend),
-                )
-                .on_hover_text("3Dビューのマウス・キーボード操作");
+        } else if show_guide {
+            let guide =
+                Self::compact_button(ui, response.id.with("preview-guide"), guide_rect, "操作")
+                    .on_hover_text("3Dビューのマウス・キーボード操作");
             egui::Popup::menu(&guide).show(|ui| {
                 ui.set_max_width(285.);
                 ui.label(RichText::new("3Dビューの操作").strong());
+                if folded_hint {
+                    ui.label(hint.text());
+                }
                 ui.label("回転：ドラッグ　移動：Shift＋ドラッグ");
                 ui.label("拡大・縮小：ホイール");
                 if self.box_select_enabled {
@@ -2295,6 +2331,38 @@ impl Viewport {
                 exceeding: [false; 3],
             }),
         }
+    }
+
+    /// None keeps the full illustration, title and caption centered as before.
+    fn compact_empty_slot(
+        &self,
+        rect: Rect,
+        compact_navigation: bool,
+        cube: Option<Rect>,
+        camera: Camera,
+    ) -> Option<Rect> {
+        // Leave the top controls and (if present) the bottom help line clear.
+        let mut slot = rect.shrink2(Vec2::new(8., 32.));
+        if compact_navigation {
+            slot.max.y = rect.bottom() - 4.;
+        }
+        // The 22-point ring starts 50 points above center. The Japanese
+        // caption spans about 252 points and ends 46 points below center.
+        let full = Rect::from_center_size(rect.center(), Vec2::new(260., 104.));
+        let mut compact = !slot.contains_rect(full);
+        let axes = if self.show_orientation_axes {
+            axis_overlay_layout(rect, camera)
+                .map(|a| Rect::from_center_size(a.origin, Vec2::splat(2. * AXIS_OVERLAY_RADIUS)))
+        } else {
+            None
+        };
+        for overlay in [cube, axes].into_iter().flatten() {
+            compact |= overlay.intersects(full);
+            if overlay.expand(10.).y_range().contains(slot.center().y) {
+                slot.max.x = slot.right().min(overlay.left() - 6.);
+            }
+        }
+        compact.then_some(slot)
     }
 
     /// Shared analysis rows for both the compact flyout and the wide overlay.
@@ -5142,6 +5210,68 @@ mod rendering_tests {
     }
 
     #[test]
+    fn compact_empty_view_keeps_the_japanese_hint_inside_the_pane() {
+        for dpi in [1.5, 2.] {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Light);
+            let items = Arc::new(Vec::new());
+            for (width, height, cube, full) in [
+                (336., 70., false, false),
+                (180., 70., false, false),
+                (240., 94., false, false),
+                (336., 110., true, false),
+                (300., 170., false, false),
+                (550., 300., false, true),
+            ] {
+                let pane = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
+                let mut input = egui::RawInput {
+                    screen_rect: Some(pane),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                let mut view = Viewport::default().with_view_cube(cube);
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            view.show_shared(ui, &items);
+                        });
+                });
+                let mut hints = 0;
+                let mut title = false;
+                for shape in &out.shapes {
+                    let Shape::Text(t) = &shape.shape else {
+                        continue;
+                    };
+                    let text = t.galley.text();
+                    title |= text == "ここに形が現れます";
+                    if text.starts_with("形状ノードを追加") {
+                        hints += 1;
+                        let ink = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                        assert!(
+                            pane.intersect(shape.clip_rect).contains_rect(ink),
+                            "{pane:?}: {ink:?}"
+                        );
+                        assert!(ink.top() >= 32.);
+                        if cube {
+                            assert!(!orientation::region(pane).unwrap().intersects(ink));
+                        }
+                        if let Some(axis) = axis_overlay_layout(pane, view.camera(pane)) {
+                            assert!(ink.distance_to_pos(axis.origin) > AXIS_OVERLAY_RADIUS);
+                        }
+                    }
+                }
+                assert_eq!(hints, 1, "{pane:?}");
+                assert_eq!(title, full, "{pane:?}");
+            }
+        }
+    }
+
+    #[test]
     fn out_of_bed_warning_beats_mass_when_only_one_line_fits() {
         let solid = nodes::kernel_bridge::box_solid(200., 10., 10., &|| false).unwrap();
         let mut v = Viewport {
@@ -5274,6 +5404,90 @@ mod rendering_tests {
                 .iter()
                 .any(|s| s.contains("全体") || s.contains("印刷可能"))
         );
+    }
+
+    #[test]
+    fn compact_metrics_keep_their_own_focus_and_clear_the_view_cube() {
+        for scale in [1.5, 2.] {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::HighContrast);
+            let mut view = Viewport::default().with_view_cube(true);
+            view.set_view("front");
+            let rect = Rect::from_min_size(Pos2::new(320., 80.), Vec2::new(150., 100.));
+            let cube = orientation::region(rect).unwrap();
+            let item = |value| {
+                Arc::new(vec![PreviewItem {
+                    node_id: 1,
+                    tree: Tree::single(value),
+                    selected: true,
+                }])
+            };
+            let mesh = item(Value::Mesh(Arc::new(Mesh {
+                vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+                triangles: vec![[0, 1, 2]],
+            })));
+            let point = item(Value::Point([0.; 3]));
+            let mut frame = |items: &Arc<Vec<PreviewItem>>, events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 500.))),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            assert!(view.show_shared(ui, items).is_none());
+                        });
+                    });
+                })
+            };
+            let label = |out: &egui::FullOutput, name: &str| {
+                out.shapes.iter().find_map(|shape| {
+                    if let Shape::Text(text) = &shape.shape
+                        && text.galley.text() == name
+                    {
+                        assert_eq!(text.galley.rows.len(), 1);
+                        Some(text.visual_bounding_rect())
+                    } else {
+                        None
+                    }
+                })
+            };
+            frame(&mesh, vec![]);
+            let out = frame(&mesh, vec![]);
+            let button = label(&out, "計測 !").unwrap();
+            let guide = label(&out, "操作").unwrap();
+            assert!(!button.intersects(guide));
+            for target in [button, guide] {
+                assert!(rect.contains_rect(target) && !target.intersects(cube));
+            }
+            let pos = button.center();
+            frame(&mesh, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    &mesh,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            assert!(label(&frame(&mesh, vec![]), "3D表示の計測").is_some());
+            // The former first automatic widget id now belongs to 操作.
+            // Changing the preview must not transfer the open measurement popup to it.
+            let changed = frame(&point, vec![]);
+            assert!(label(&changed, "計測 !").is_none());
+            assert!(label(&changed, "操作").is_some());
+            assert!(label(&changed, "3Dビューの操作").is_none());
+            assert!(label(&frame(&point, vec![]), "3Dビューの操作").is_none());
+        }
     }
 
     #[test]
