@@ -764,6 +764,18 @@ fn malformed_step_never_panics_hangs_or_explodes() {
         }
     }
 
+    // Reproduction aids: run only cases whose name contains a filter, and write them out.
+    if let Ok(only) = std::env::var("NODES_STEP_FUZZ_ONLY") {
+        cases.retain(|(name, _)| name.contains(&only));
+    }
+    if let Ok(dir) = std::env::var("NODES_STEP_FUZZ_DUMP") {
+        for (i, (_, bytes)) in cases.iter().enumerate() {
+            std::fs::write(Path::new(&dir).join(format!("case{i}.step")), bytes)
+                .expect("dump case");
+        }
+    }
+
+    let verbose = std::env::var_os("NODES_STEP_FUZZ_VERBOSE").is_some();
     let started = Instant::now();
     let mut failures = Vec::new();
     let (mut slowest, mut slowest_name, mut heaviest) = (Duration::ZERO, String::new(), 0usize);
@@ -778,6 +790,9 @@ fn malformed_step_never_panics_hangs_or_explodes() {
                 break;
             }
             Some((outcome, took, heap)) => {
+                if verbose {
+                    eprintln!("{name}: {took:.1?}, {} KiB", heap >> 10);
+                }
                 if let Outcome::Panicked(msg) = outcome {
                     failures.push(format!("{name}: panic: {msg}"));
                 }

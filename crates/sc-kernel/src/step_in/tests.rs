@@ -2535,3 +2535,35 @@ fn exactly_parallel_placement_reports_an_error_instead_of_silently_choosing_an_a
     let doc = step_import(&install_reference(&text, "0.,0.,1.")).unwrap();
     assert!(doc.warnings.iter().any(|w| w.contains("parallel placement axis")), "{:?}", doc.warnings);
 }
+
+/// A loop that runs along the same edge twice in the same direction bounds nothing valid; a
+/// malformed file repeating one closed edge 20 000 times once took minutes to tessellate.
+#[test]
+fn edge_loop_repeating_an_oriented_edge_is_refused() {
+    let disc = |uses: usize, closed: bool| {
+        let mut t = String::from(HEAD);
+        t += "#1=CARTESIAN_POINT('',(0.,0.,0.));\n#2=DIRECTION('',(0.,0.,1.));\n#3=DIRECTION('',(1.,0.,0.));\n#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);\n";
+        t += "#5=PLANE('',#4);\n#6=CIRCLE('',#4,10.);\n#7=CARTESIAN_POINT('',(10.,0.,0.));\n#8=VERTEX_POINT('',#7);\n";
+        t += "#9=EDGE_CURVE('',#8,#8,#6,.T.);\n#10=ORIENTED_EDGE('',*,*,#9,.T.);\n";
+        t += &format!("#11=EDGE_LOOP('',({}));\n", vec!["#10"; uses].join(","));
+        t += "#12=FACE_OUTER_BOUND('',#11,.T.);\n#13=ADVANCED_FACE('',(#12),#5,.T.);\n";
+        t += if closed {
+            "#14=CLOSED_SHELL('',(#13));\n#15=MANIFOLD_SOLID_BREP('Disc',#14);\n"
+        } else {
+            "#14=OPEN_SHELL('',(#13));\n#15=SHELL_BASED_SURFACE_MODEL('Disc',(#14));\n"
+        };
+        t + "#16=SHAPE_REPRESENTATION('',(#15),$);\n" + TAIL
+    };
+    assert_eq!(step_import(&disc(1, false)).expect("a disc bounded once").bodies.len(), 1);
+    for closed in [false, true] {
+        for uses in [2, 3, 20_000] {
+            let t0 = std::time::Instant::now();
+            let err = step_import(&disc(uses, closed)).err().map(|e| e.to_string()).unwrap_or_default();
+            // Open shells already refuse a repeated reference; a closed shell skips the face whose
+            // loop repeats a run, which leaves this one-face solid with nothing to import.
+            let refused = if closed { err.contains("no face could be imported") } else { err.contains("edge loop: duplicate reference") };
+            assert!(refused, "closed {closed}, {uses} uses: {err:?}");
+            assert!(t0.elapsed().as_secs_f64() < 5.0, "closed {closed}, {uses} uses took {:?}", t0.elapsed());
+        }
+    }
+}

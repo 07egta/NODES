@@ -609,9 +609,15 @@ impl Builder {
                 if ids.is_empty() || ids.len() > MAX_LOOP {
                     return Err(format!("edge loop with {} edges", ids.len()));
                 }
-                let mut v = Vec::new();
+                let mut v: Vec<mt::Edge> = Vec::new();
                 for oe in ids {
                     v.extend(self.oriented_edge(cx, oe, 0)?);
+                }
+                // A seam is used once each way; the same edge twice in one direction bounds
+                // nothing (and a loop repeating it thousands of times stalls tessellation).
+                let mut runs = std::collections::HashSet::new();
+                if v.iter().any(|e| !runs.insert((e.id(), e.orientation()))) {
+                    return Err(format!("edge loop #{lp_id} runs along the same edge twice in the same direction"));
                 }
                 v
             }
