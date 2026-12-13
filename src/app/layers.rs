@@ -287,6 +287,21 @@ impl Default for Layers {
     }
 }
 
+// Keep keyboard navigation visible in each scroll area without stealing
+// wheel scrolling or transferring focus between the list and edit controls.
+fn reveal_focus(ui: &eframe::egui::Ui) {
+    if let Some(response) = ui
+        .memory(|m| m.focused())
+        .and_then(|id| ui.ctx().read_response(id))
+        && response.layer_id == ui.layer_id()
+        && response.gained_focus()
+        && ui.min_rect().contains_rect(response.rect)
+        && !ui.clip_rect().contains_rect(response.rect)
+    {
+        ui.scroll_to_rect(response.rect, None);
+    }
+}
+
 impl Layers {
     pub(super) fn visible(&self, id: NodeId) -> bool {
         self.book.flags(self.book.layer_of(id)).visible
@@ -334,6 +349,13 @@ impl Layers {
             .id(egui::Id::new("scene_layers_session"))
             .open(&mut open)
             .default_width(460.)
+            .default_height(640.)
+            .min_width(390.)
+            // The native window cap excludes the outer frame and title bar.
+            .max_size(
+                (ctx.content_rect().size() - egui::vec2(24., 64.)).max(egui::vec2(390., 100.)),
+            )
+            .vscroll(true)
             .show(ctx, |ui| {
                 ui.label("この作品を開いている間のみ有効 · 保存・出力・ノード接続は変更しません。");
                 ui.label(
@@ -359,10 +381,14 @@ impl Layers {
                     counts.entry(self.book.layer_of(node.id)).or_default()[category] += 1;
                 }
                 ui.label("生成 / 固定値 / ケージ編集（ノード数）");
+                let row_height = ui.spacing().interact_size.y.max(
+                    ui.text_style_height(&egui::TextStyle::Button)
+                        + 2. * ui.spacing().button_padding.y,
+                );
                 egui::ScrollArea::vertical()
                     .id_salt("layer_rows")
-                    .max_height(260.)
-                    .show_rows(ui, 26., rows.len(), |ui, range| {
+                    .max_height((ctx.content_rect().height() - 400.).clamp(110., 260.))
+                    .show_rows(ui, row_height, rows.len(), |ui, range| {
                         for (id, depth, path) in &rows[range] {
                             let id = *id;
                             ui.push_id(id, |ui| {
@@ -378,7 +404,42 @@ impl Layers {
                                             self.chosen.remove(&id);
                                         }
                                     }
-                                    ui.add_space((*depth).min(8) as f32 * 10.);
+                                    let visibility = if flags.visible {
+                                        "表示"
+                                    } else if layer.visible {
+                                        "非表示 (親)"
+                                    } else {
+                                        "非表示"
+                                    };
+                                    let lock = if !flags.locked {
+                                        ""
+                                    } else if layer.locked {
+                                        "ロック"
+                                    } else {
+                                        "ロック (親)"
+                                    };
+                                    let counts = format!("{}/{}/{}", count[0], count[1], count[2]);
+                                    // Reserve the measured status labels before allowing a
+                                    // long name or a deeply nested branch to fill the row.
+                                    let status = [counts.as_str(), visibility, lock]
+                                        .into_iter()
+                                        .filter(|s| !s.is_empty())
+                                        .map(|s| {
+                                            ui.painter().layout_no_wrap(
+                                                s.into(),
+                                                egui::TextStyle::Body.resolve(ui.style()),
+                                                ui.visuals().text_color(),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>();
+                                    let tail = status
+                                        .iter()
+                                        .map(|s| s.size().x + ui.spacing().item_spacing.x)
+                                        .sum::<f32>();
+                                    let indent = (*depth).min(8) as f32 * 10.;
+                                    ui.add_space(
+                                        indent.min((ui.available_width() - tail - 110.).max(0.)),
+                                    );
                                     let color = Color32::from_rgb(
                                         layer.color[0],
                                         layer.color[1],
@@ -386,33 +447,33 @@ impl Layers {
                                     );
                                     let label = RichText::new("■").color(color);
                                     ui.label(label);
-                                    if ui
-                                        .selectable_label(self.chosen.contains(&id), &layer.name)
-                                        .on_hover_text(path)
-                                        .clicked()
-                                    {
+                                    let width = (ui.available_width() - tail - 2.).max(48.);
+                                    let button = ui
+                                        .allocate_ui(egui::vec2(width, row_height), |ui| {
+                                            ui.add(
+                                                egui::Button::selectable(
+                                                    self.chosen.contains(&id),
+                                                    &layer.name,
+                                                )
+                                                .truncate(),
+                                            )
+                                        })
+                                        .inner;
+                                    if button.has_focus() && !button.hovered() {
+                                        button.show_tooltip_text(path);
+                                    }
+                                    if button.on_hover_text(path).clicked() {
                                         self.chosen = BTreeSet::from([id]);
                                         self.name = layer.name.clone();
                                         self.color = layer.color;
                                     }
-                                    ui.label(format!("{}/{}/{}", count[0], count[1], count[2]));
-                                    ui.label(if flags.visible {
-                                        "表示"
-                                    } else if layer.visible {
-                                        "非表示 (親)"
-                                    } else {
-                                        "非表示"
-                                    });
-                                    if flags.locked {
-                                        ui.label(if layer.locked {
-                                            "ロック"
-                                        } else {
-                                            "ロック (親)"
-                                        });
+                                    for label in status {
+                                        ui.label(label);
                                     }
                                 });
                             });
                         }
+                        reveal_focus(ui);
                     });
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
@@ -567,6 +628,7 @@ impl Layers {
                 if !self.message.is_empty() {
                     ui.label(&self.message);
                 }
+                reveal_focus(ui);
             });
         self.open = open;
         changed
@@ -682,5 +744,140 @@ mod tests {
                 .keys()
                 .all(|&id| !book.flags(id).visible && book.flags(id).locked)
         );
+    }
+
+    #[test]
+    fn long_japanese_layer_names_preserve_flags_and_keyboard_access_at_high_dpi() {
+        for dpi in [1.5, 2.] {
+            for mode in [crate::theme::Mode::Melt, crate::theme::Mode::HighContrast] {
+                layer_window(dpi, mode);
+            }
+        }
+    }
+
+    fn layer_window(dpi: f32, mode: crate::theme::Mode) {
+        use eframe::egui;
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, mode);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 540.));
+        let mut layers = Layers {
+            open: true,
+            ..Default::default()
+        };
+        let mut graph = Graph::default();
+        let node = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let before = graph.clone();
+        let mut selection = BTreeSet::from([node]);
+        let parent = layers.book.add("建物の外装", None).unwrap();
+        let prefix = "接続".repeat(63);
+        let first = format!("{prefix}東面");
+        let last = format!("{prefix}西面");
+        let east = layers.book.add(&first, Some(parent)).unwrap();
+        for n in 0..12 {
+            layers.book.add(&format!("曲面 {n}"), Some(parent)).unwrap();
+        }
+        let west = layers.book.add(&last, Some(parent)).unwrap();
+        layers
+            .book
+            .set_flags(&BTreeSet::from([parent]), Some(false), Some(true));
+        let mut time = 0.;
+        let mut frame = |l: &mut Layers, events| {
+            time += 0.1;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(dpi);
+            ctx.run(raw, |ctx| assert!(!l.show(ctx, &graph, &mut selection)))
+        };
+        let locate = |out: &egui::FullOutput, name: &str| {
+            out.shapes.iter().find_map(|s| {
+                let egui::Shape::Text(t) = &s.shape else {
+                    return None;
+                };
+                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                (t.galley.text() == name && screen.intersect(s.clip_rect).contains_rect(rect))
+                    .then_some(rect.center())
+            })
+        };
+        let key = |key| {
+            [true, false]
+                .map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        for _ in 0..6 {
+            frame(&mut layers, vec![]);
+        }
+        let start = frame(&mut layers, vec![]);
+        assert_eq!(ctx.pixels_per_point(), dpi);
+        let window = egui::Id::new("scene_layers_session");
+        assert!(screen.contains_rect(ctx.memory(|m| m.area_rect(window)).unwrap()));
+        for flag in ["非表示 (親)", "ロック (親)"] {
+            assert!(locate(&start, flag).is_some());
+        }
+        let pos = locate(&start, &first).expect("visible shortened layer name");
+        frame(&mut layers, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut layers,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert_eq!(layers.one_chosen(), Some(east));
+        assert_eq!(layers.name, first);
+        frame(&mut layers, vec![egui::Event::PointerGone]);
+        // Cross the virtual row boundary, then reach the initially hidden footer.
+        let footer = "選択レイヤー内の表示・非ロックノードを選択";
+        for target in [last.as_str(), footer] {
+            let mut reached = false;
+            for _ in 0..80 {
+                let out = frame(&mut layers, key(egui::Key::Tab));
+                for _ in 0..5 {
+                    frame(&mut layers, vec![]);
+                }
+                if out
+                    .platform_output
+                    .events
+                    .iter()
+                    .any(|e| e.widget_info().label.as_deref() == Some(target))
+                {
+                    let focused = frame(&mut layers, vec![]);
+                    assert!(
+                        locate(&focused, target).is_some(),
+                        "hidden {target} at {dpi}× {mode:?}"
+                    );
+                    if target == last {
+                        assert!(locate(&focused, &format!("建物の外装/{last}")).is_some());
+                        frame(&mut layers, key(egui::Key::Enter));
+                        assert_eq!(layers.one_chosen(), Some(west));
+                        assert_eq!(layers.name, last);
+                    }
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "unreachable {target} at {dpi}× {mode:?}");
+        }
+        assert!(screen.contains_rect(ctx.memory(|m| m.area_rect(window)).unwrap()));
+        assert_eq!(selection, BTreeSet::from([node]));
+        assert!(layers.book.membership.is_empty());
+        assert_eq!(graph, before);
     }
 }
