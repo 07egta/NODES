@@ -167,6 +167,22 @@ mod tests {
     }
 
     #[test]
+    fn revisiting_a_fillet_never_reports_the_cylinder_diameter_as_a_gap() {
+        let body = crate::box_solid(Vec3::new(-20., -15., 0.), Vec3::new(20., 15., 20.)).unwrap();
+        let tol = ContinuityTolerances { gap_mm: 0.001, angle_deg: 0.5, curvature_per_mm: 0.01 };
+        for r in [2., 4., 5.] {
+            let rounded = crate::fillet(&body, &[Vec3::new(-20., 0., 0.)], r).unwrap();
+            let report = adaptive_seams(&rounded, &[], 9, tol, &|| false).unwrap();
+            assert_eq!(report.len(), 15);
+            for seam in &report {
+                assert!(seam.gap_mm.value < 1e-6, "radius {r}, edge {}: {:?}", seam.edge, seam.gap_mm);
+            }
+            assert_eq!(report.iter().filter(|s| s.verdict == SeamVerdict::Sharp).count(), 13);
+            assert_eq!(report.iter().filter(|s| s.verdict == SeamVerdict::CurvatureJump).count(), 2);
+        }
+    }
+
+    #[test]
     fn missing_or_budget_exhausted_measurements_never_look_smooth() {
         let station = Station { at: Vec3::new(0., 0., 0.), values: [0.; 3] };
         assert!(inspect(7, 3, TOL, &mut 4, |_| Ok(station)).is_err());
