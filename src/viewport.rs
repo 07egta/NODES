@@ -1250,41 +1250,8 @@ impl Viewport {
         let cube_input = cube_response.as_ref().is_some_and(|cube| {
             cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked() || cube.hovered()
         });
-        if let (Some(area), Some(cube)) = (cube_rect, cube_response.as_ref())
-            && cube.clicked_by(PointerButton::Primary)
-            && let Some(pointer) = Self::cube_release(cube)
-            && let Some(look) = orientation::hit(area, self.camera(rect), pointer)
-        {
-            let framed = self.framed_bounds();
-            (self.yaw, self.pitch) = orientation::angles(look);
-            self.preserve_framing(framed);
-            self.auto_rotate = false;
-            self.projected = None;
-        }
-        self.resize_camera(rect.size());
-        self.keyboard_orbit(ui, &response);
-        if self.first_fit && self.scene.bounds.is_some() {
-            self.fit_cached();
-            self.first_fit = false;
-        }
-        if self.fit_requested {
-            self.fit_cached();
-            self.fit_requested = false;
-        }
-
-        let gumball_available = items.is_some()
-            && self.box_select_enabled
-            && self.cage_overlay.is_none()
-            && self.box_drag.is_none();
-        let interaction_camera = self.camera(rect);
-        let gumball_used =
-            self.gumball
-                .interact(ui, &response, interaction_camera, gumball_available);
-        self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
-
-        let pointer = ui.input(|i| i.pointer.hover_pos());
         // egui reports native touches in addition to emulated pointer events.
-        // Capture the gesture once, before wheel, selection and orbit routing.
+        // Capture the gesture once, before the cube or any other pointer action.
         let transform = ui.ctx().layer_transform_from_global(response.layer_id);
         let local = |p: Pos2| transform.map_or(p, |t| t * p);
         let touch_frame = ui.input(|i| {
@@ -1331,6 +1298,40 @@ impl Viewport {
         });
         let focused = touch_frame.focused;
         let touch = self.touch_navigation.step(rect, touch_frame);
+        if !touch.block_pointer
+            && let (Some(area), Some(cube)) = (cube_rect, cube_response.as_ref())
+            && cube.clicked_by(PointerButton::Primary)
+            && let Some(pointer) = Self::cube_release(cube)
+            && let Some(look) = orientation::hit(area, self.camera(rect), pointer)
+        {
+            let framed = self.framed_bounds();
+            (self.yaw, self.pitch) = orientation::angles(look);
+            self.preserve_framing(framed);
+            self.auto_rotate = false;
+            self.projected = None;
+        }
+        self.resize_camera(rect.size());
+        self.keyboard_orbit(ui, &response);
+        if self.first_fit && self.scene.bounds.is_some() {
+            self.fit_cached();
+            self.first_fit = false;
+        }
+        if self.fit_requested {
+            self.fit_cached();
+            self.fit_requested = false;
+        }
+
+        let gumball_available = items.is_some()
+            && self.box_select_enabled
+            && self.cage_overlay.is_none()
+            && self.box_drag.is_none();
+        let interaction_camera = self.camera(rect);
+        let gumball_used =
+            self.gumball
+                .interact(ui, &response, interaction_camera, gumball_available);
+        self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
+
+        let pointer = ui.input(|i| i.pointer.hover_pos());
         if let Some(motion) = touch.motion {
             // Move the old focal-plane anchor to the new two-finger center.
             if motion.zoom != 1.0 {
@@ -4856,6 +4857,62 @@ mod box_select_gesture_tests {
                     assert!(rect.contains_rect(fixture.view.test_node_screen_rect(41).unwrap()));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn cube_corner_declines_a_two_contact_release_but_accepts_one_finger() {
+        use egui::{Event, TouchPhase};
+
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.set_view("front");
+        fixture.view.show_orientation_cube = true;
+        let none = egui::Modifiers::NONE;
+        fixture.frame(none, vec![]);
+        let rect = fixture.view.test_viewport_rect().unwrap();
+        let tip = orientation::region(rect).unwrap().center() + Vec2::new(14., -14.);
+        let touch = |id, phase, pos| Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        };
+        let button = |pressed| Event::PointerButton {
+            pos: tip,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: none,
+        };
+        for fingers in [2, 1] {
+            fixture.time += 1.;
+            fixture.frame(
+                none,
+                vec![
+                    touch(1, TouchPhase::Start, tip),
+                    Event::PointerMoved(tip),
+                    button(true),
+                ],
+            );
+            if fingers == 2 {
+                let p = rect.center();
+                let q = p + Vec2::new(-20., 10.);
+                fixture.frame(none, vec![touch(2, TouchPhase::Start, p)]);
+                fixture.frame(none, vec![touch(2, TouchPhase::Move, q)]);
+                fixture.frame(none, vec![touch(2, TouchPhase::End, q)]);
+            }
+            fixture.frame(
+                none,
+                vec![
+                    touch(1, TouchPhase::End, tip),
+                    button(false),
+                    Event::PointerGone,
+                ],
+            );
+            let yaw = if fingers == 2 { -FRAC_PI_2 } else { -FRAC_PI_4 };
+            assert!((fixture.view.yaw - yaw).abs() < 1e-12, "{fingers} contacts");
+            assert!(fixture.picked.is_none());
+            assert!(fixture.view.take_box_selection().is_none());
         }
     }
 
