@@ -747,11 +747,13 @@ impl OrientPlane {
 
     /// The certified sign of [`orient3d`] for this plane and `d`.
     pub(crate) fn side(&self, d: [f64; 3]) -> Option<Ordering> {
-        if !d.iter().all(|x| x.is_finite()) {
-            return None;
-        }
+        // The static stage only accepts finite differences from a finite
+        // corner, so a decided sign implies a finite `d`.
         if let Some(sign) = self.static_side(d) {
             return Some(sign);
+        }
+        if !d.iter().all(|x| x.is_finite()) {
+            return None;
         }
         let [a, b, c] = self.corners;
         Some(undecided_orient3d(a, b, c, d))
@@ -776,16 +778,23 @@ fn undecided_orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Ord
 /// The certified sign of [`orient3d`] through the stages of
 /// [`OrientPlane::side`], for a single query: `None` when a point is not
 /// finite.
+#[inline]
 pub(crate) fn orient3d_side(
     a: [f64; 3],
     b: [f64; 3],
     c: [f64; 3],
     d: [f64; 3],
 ) -> Option<Ordering> {
+    // A decided static stage implies finite points: every coordinate
+    // difference it accepts is finite and nonzero ones are in range, which an
+    // infinite or NaN coordinate cannot give.
+    if let Some(sign) = orient3_fast(a, b, c, d) {
+        return Some(sign);
+    }
     if [a, b, c, d].iter().flatten().any(|x| !x.is_finite()) {
         return None;
     }
-    Some(orient3_fast(a, b, c, d).unwrap_or_else(|| undecided_orient3d(a, b, c, d)))
+    Some(undecided_orient3d(a, b, c, d))
 }
 
 /// Lower and upper magnitude of a nonzero coordinate difference accepted by
