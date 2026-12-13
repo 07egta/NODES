@@ -801,6 +801,32 @@ impl NurbsSurface {
         let v = normalized_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?;
         require_second_order_continuity(u.knots, self.nu, self.pu, u.t)?;
         require_second_order_continuity(v.knots, self.nv, self.pv, v.t)?;
+        self.jet_in_charts(u, v, stop)
+    }
+    /// Native-knot second-order jet for closest-point Newton steps. At an
+    /// internal knot of lower continuity the second derivatives are the
+    /// basis' one-sided values, which is sufficient for a guarded step.
+    fn evaluate_native2(&self, tu: f64, tv: f64) -> R<SurfaceJet2> {
+        self.jet_in_charts(
+            AxisChart {
+                knots: &self.ku,
+                t: tu,
+                scale: 1.,
+            },
+            AxisChart {
+                knots: &self.kv,
+                t: tv,
+                scale: 1.,
+            },
+            &|| false,
+        )
+    }
+    fn jet_in_charts(
+        &self,
+        u: AxisChart<'_>,
+        v: AxisChart<'_>,
+        stop: &dyn Fn() -> bool,
+    ) -> R<SurfaceJet2> {
         let [bu, du, duu] = basis_second(u.knots, self.nu, self.pu, u.t);
         let [bv, dv, dvv] = basis_second(v.knots, self.nv, self.pv, v.t);
         let us = support_window(u.knots, self.nu, self.pu, u.t);

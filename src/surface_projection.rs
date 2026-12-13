@@ -52,6 +52,68 @@ impl Cell {
         s.dv = s.dv.map(|x| x * (self.v[1] - self.v[0]));
         Ok(s)
     }
+
+    /// Second derivatives in the same cell-normalized chart as `sample`.
+    fn second(self, surface: &NurbsSurface, uv: [f64; 2]) -> R<[Point3; 3]> {
+        let [u, v] = self.native(uv);
+        let jet = surface.evaluate_native2(u, v)?;
+        let (a, b) = (self.u[1] - self.u[0], self.v[1] - self.v[0]);
+        Ok([
+            jet.duu.map(|x| x * a * a),
+            jet.duv.map(|x| x * a * b),
+            jet.dvv.map(|x| x * b * b),
+        ])
+    }
+}
+
+/// Bounded Newton step for f = |S - q|^2 / 2 with the exact Hessian
+/// J'J + r.S''. Gauss-Newton drops r.S'', which overshoots by a factor of
+/// about 1 + |r| * curvature: far queries and curved patches then exhaust
+/// the iteration budget long before convergence. Axes at a bound whose
+/// descent points outward are fixed (projected Newton on the free axes).
+/// None when the reduced Hessian is not positive definite.
+fn newton_step(surface: &NurbsSurface, start: &Seed, residual: Point3) -> R<Option<[f64; 2]>> {
+    let [duu, duv, dvv] = start.cell.second(surface, start.uv)?;
+    let (du, dv) = (start.sample.du, start.sample.dv);
+    let g = [dot(du, residual), dot(dv, residual)];
+    let h = [
+        dot(du, du) + dot(duu, residual),
+        dot(du, dv) + dot(duv, residual),
+        dot(dv, dv) + dot(dvv, residual),
+    ];
+    let blocked = |t: f64, g: f64| (t == 0. && g > 0.) || (t == 1. && g < 0.);
+    let mut free = [!blocked(start.uv[0], g[0]), !blocked(start.uv[1], g[1])];
+    let outward = |t: f64, d: f64| (t == 0. && d < 0.) || (t == 1. && d > 0.);
+    for _ in 0..2 {
+        let delta = match free {
+            [true, true] => {
+                let det = h[0].mul_add(h[2], -h[1] * h[1]);
+                if !(h[0] > 0. && det > 0.) {
+                    return Ok(None);
+                }
+                [
+                    h[1].mul_add(g[1], -h[2] * g[0]) / det,
+                    h[1].mul_add(g[0], -h[0] * g[1]) / det,
+                ]
+            }
+            [true, false] if h[0] > 0. => [-g[0] / h[0], 0.],
+            [false, true] if h[2] > 0. => [0., -g[1] / h[2]],
+            _ => return Ok(None),
+        };
+        if !delta.iter().all(|x| x.is_finite()) {
+            return Ok(None);
+        }
+        // A full step that leaves through a bound keeps the other axis.
+        let out = [
+            outward(start.uv[0], delta[0]),
+            outward(start.uv[1], delta[1]),
+        ];
+        if out == [false, false] {
+            return Ok(Some(delta));
+        }
+        free = [free[0] && !out[0], free[1] && !out[1]];
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Copy)]
@@ -110,6 +172,16 @@ fn improve(
         }
         let start = seed;
         let residual = sub(start.sample.point, target);
+        if let Some(delta) = newton_step(surface, &start, residual)? {
+            line_search(surface, start, &mut seed, target, delta)?;
+            if seed.uv != start.uv {
+                continue;
+            }
+            // A positive definite stationary point to rounding: converged.
+            if delta.iter().all(|x| x.abs() <= 1e-14) {
+                break;
+            }
+        }
         let lu = length(start.sample.du);
         let lv = length(start.sample.dv);
         // A rank-deficient chart can still have a usable tangent along one
@@ -209,6 +281,10 @@ type H = [f64; 4];
 const MAX_NODES: usize = 2048;
 /// Halvings along each axis before a patch is always a refinement start.
 const MAX_DEPTH: u8 = 16;
+/// A patch whose center sample is within this fraction of its own lower
+/// bound cannot hide a point nearer than the sample by more than that
+/// fraction; it is resolved and becomes a refinement start.
+const GAP: f64 = 1e-6;
 
 /// Bezier extraction by Boehm insertion, raising every interior knot to
 /// multiplicity p. Each control is a row of `width` homogeneous points
@@ -299,6 +375,9 @@ struct Patch {
     v: [f64; 2],
     depth: [u8; 2],
     lower: f64,
+    /// Distance of the patch's own center sample: an upper bound on the
+    /// nearest distance inside the patch.
+    upper: f64,
 }
 
 impl Patch {
@@ -322,6 +401,7 @@ impl Patch {
             v,
             depth,
             lower: if lower.is_nan() { 0. } else { lower },
+            upper: f64::INFINITY,
         }
     }
 
@@ -331,6 +411,7 @@ impl Patch {
     /// next to a foot point, where box bounds keep a whole disc of patches.
     fn tighten(&mut self, toward: Point3) {
         let len = length(toward);
+        self.upper = len;
         if !(len > 0. && len.is_finite()) {
             return;
         }
@@ -518,13 +599,15 @@ fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool
             continue;
         }
         nodes += 1;
-        // Split the longer control polygon. A patch small against its
-        // distance, flat across, or at full depth is a refinement start.
+        // Split the longer control polygon until the patch is resolved:
+        // its center sample is within GAP of its lower bound. Size against
+        // the distance alone is not enough: far away, a whole wrapped patch
+        // (a revolved seam, a pole) is small but holds several basins.
         let [eu, ev] = patch.extents(m, n);
-        let small = 0.05 * patch.lower;
-        let can = |axis: usize, extent: f64| patch.depth[axis] < MAX_DEPTH && extent > small;
+        let can = |axis: usize, extent: f64| patch.depth[axis] < MAX_DEPTH && extent > 0.;
+        let resolved = patch.upper - patch.lower <= GAP * patch.upper;
         let along_u = match (can(0, eu), can(1, ev)) {
-            _ if nodes >= MAX_NODES => {
+            _ if nodes >= MAX_NODES || resolved => {
                 leaves.push(patch);
                 continue;
             }
@@ -629,6 +712,10 @@ impl Surface {
         })))
     }
 }
+
+#[cfg(test)]
+#[path = "surface_projection_props.rs"]
+mod props;
 
 #[cfg(test)]
 mod tests {
