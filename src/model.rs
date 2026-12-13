@@ -1127,6 +1127,10 @@ pub enum NodeKind {
     ScientificTapeJacobian,
     ScientificImageResample,
     ScientificTruss2dForces,
+    // Bounded lattice, substitution tiling and planar textile generators, appended.
+    CrystalGrid,
+    PenroseTriangles,
+    TextilePlainWeave,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -2109,6 +2113,9 @@ impl NodeKind {
             Self::ScientificTapeJacobian,
             Self::ScientificImageResample,
             Self::ScientificTruss2dForces,
+            Self::CrystalGrid,
+            Self::PenroseTriangles,
+            Self::TextilePlainWeave,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
