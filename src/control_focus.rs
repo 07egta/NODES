@@ -138,15 +138,22 @@ mod tests {
         ctx.memory_mut(|m| m.request_focus(id));
         // A modal layer must take precedence over a stale background focus ID.
         // The function never restores focus or bypasses the dialog policy.
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let _ = ui.button("main");
+        // egui 0.33 applies a modal layer from the frame after it is first
+        // shown (Memory::top_modal_layer is the previous frame's), so check
+        // the modal's second frame.
+        for frame in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = ui.button("main");
+                });
+                egui::Modal::new(egui::Id::new("focus-test-modal")).show(ctx, |ui| {
+                    let _ = ui.button("modal");
+                });
+                if frame == 1 {
+                    assert_ne!(focused_control(ctx).map(|(r, _)| r.id), Some(id));
+                }
             });
-            egui::Modal::new(egui::Id::new("focus-test-modal")).show(ctx, |ui| {
-                let _ = ui.button("modal");
-            });
-            assert_ne!(focused_control(ctx).map(|(r, _)| r.id), Some(id));
-        });
+        }
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let _ = ui.button("main");
