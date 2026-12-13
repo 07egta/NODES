@@ -399,18 +399,17 @@ fn component_ports(c: &Element) -> Res<(Vec<Port>, Vec<Port>, bool)> {
     };
     let inputs = collect_ports(input)?;
     let outputs = collect_ports(output)?;
-    let mut explicit_output_count = false;
+    let has_component_layout = input == "InputParam" || !inputs.is_empty() || !outputs.is_empty();
     if input == "InputParam" {
         for (key, len) in [("InputCount", inputs.len()), ("OutputCount", outputs.len())] {
-            if let Some(value) = parent.field(key)? {
-                if value.parse::<usize>().ok() != Some(len) {
-                    return Err(format!("inconsistent {key}"));
-                }
-                explicit_output_count |= key == "OutputCount";
+            if let Some(value) = parent.field(key)?
+                && value.parse::<usize>().ok() != Some(len)
+            {
+                return Err(format!("inconsistent {key}"));
             }
         }
     }
-    Ok((inputs, outputs, explicit_output_count))
+    Ok((inputs, outputs, has_component_layout))
 }
 
 fn numeric_source(kind: NodeKind) -> bool {
@@ -466,17 +465,17 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
             .unwrap_or("")
             .to_string();
         let nickname = c.field("NickName")?.unwrap_or("").to_string();
-        let (mut inputs, mut outputs, explicit_output_count) = component_ports(c)?;
+        let (mut inputs, mut outputs, has_component_layout) = component_ports(c)?;
         let group_members = refs(c, "ID", "ID_Count")?;
         // Stand-alone parameter objects identify their sources/outputs by their own GUID.
         let direct_sources = refs(c, "Source", "SourceCount")?;
         if !direct_sources.is_empty() {
             inputs.push(port(c, None)?);
         }
-        // A modern component's declared zero outputs must not synthesize its
-        // instance GUID as a port. Keep the implicit standalone format when
-        // no explicit count is available.
-        if outputs.is_empty() && !explicit_output_count && name != "Group" {
+        // A component layout (modern ParameterData or indexed legacy ports)
+        // cannot acquire an implicit standalone output merely because none
+        // was archived. Only the standalone representation has that fallback.
+        if outputs.is_empty() && !has_component_layout && name != "Group" {
             let mut standalone = port(c, None)?;
             standalone.sources.clear();
             outputs.push(standalone);
@@ -650,6 +649,22 @@ fn allowed(e: &Element, items: &[&str], chunks: &[&str]) -> Res<()> {
     Ok(())
 }
 
+/// Explicit identity modifiers have the same semantics as absent modifiers.
+/// Active or malformed modifiers require manual migration; never ignore them.
+fn validate_identity_modifiers(e: &Element) -> Res<()> {
+    // GH_DataMapping::None = 0, Flatten = 1, Graft = 2.
+    // https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.gh-datamapping/
+    if !matches!(e.field("DataMapping")?, None | Some("0")) {
+        return Err("active or invalid GHX DataMapping requires manual migration".into());
+    }
+    for key in ["Reverse", "Simplify"] {
+        if bool_field(e, key)?.unwrap_or(false) {
+            return Err(format!("active GHX {key} requires manual migration"));
+        }
+    }
+    Ok(())
+}
+
 fn scalar_default(e: &Element) -> Res<Option<f64>> {
     let Some(p) = e.chunk("PersistentData")? else {
         return Ok(None);
@@ -807,8 +822,18 @@ fn convert_report(report: &Report) -> Res<Project> {
                 ("InputId", "InputCount", object.inputs.len()),
                 ("OutputId", "OutputCount", object.outputs.len()),
             ] {
-                if refs(data, key, count)?.len() != len {
+                let type_ids = refs(data, key, count)?;
+                if type_ids.len() != len {
                     return Err("inconsistent ParameterData port types".into());
+                }
+                // Modern arithmetic has only been validated with this parameter
+                // type. A familiar component GUID does not prove port semantics.
+                if matches!(
+                    kind,
+                    NodeKind::Add | NodeKind::Subtract | NodeKind::Multiply
+                ) && type_ids.iter().any(|id| id != ADD_PARAMETER_TYPE)
+                {
+                    return Err(format!("unverified arithmetic ParameterData type: {key}"));
                 }
             }
         }
@@ -872,9 +897,13 @@ fn convert_report(report: &Report) -> Res<Project> {
                     "NickName",
                     "Optional",
                     "SourceCount",
+                    "DataMapping",
+                    "Reverse",
+                    "Simplify",
                 ],
                 &["Attributes"],
             )?;
+            validate_identity_modifiers(&object.outputs[0].details)?;
             for (i, p) in object.inputs.iter().enumerate() {
                 let name_ok = if kind == NodeKind::Point {
                     p.name == ["X", "Y", "Z"][i]
@@ -906,9 +935,13 @@ fn convert_report(report: &Report) -> Res<Project> {
                         "Optional",
                         "Source",
                         "SourceCount",
+                        "DataMapping",
+                        "Reverse",
+                        "Simplify",
                     ],
                     &["Attributes", "PersistentData"],
                 )?;
+                validate_identity_modifiers(&p.details)?;
                 if let Some(value) = scalar_default(&p.details)? {
                     set_number(&mut graph, id, keys[i], value)?;
                 } else if p.sources.is_empty() {
@@ -1181,6 +1214,110 @@ mod tests {
             standalone.objects[0].instance_guid
         );
         assert_eq!(standalone.summary.resolved_connections, 1);
+    }
+
+    #[test]
+    fn component_layout_without_outputs_does_not_invent_a_source() {
+        let sample = include_str!("../tests/fixtures/ghx-explicit-zero-output.ghx");
+        let modern = sample.replace("<item name=\"OutputCount\">0</item>", "");
+        let legacy = sample.replace(
+            r#"<chunk name="ParameterData">
+                      <items count="2">
+                        <item name="InputCount">0</item>
+                        <item name="OutputCount">0</item>
+                      </items>
+                      <chunks count="0" />
+                    </chunk>"#,
+            r#"<chunk name="param_input" index="0">
+                      <items count="2">
+                        <item name="InstanceGuid">abcdef01-9217-4af0-b120-000000000099</item>
+                        <item name="SourceCount">0</item>
+                      </items>
+                      <chunks count="0" />
+                    </chunk>"#,
+        );
+        assert_ne!(modern, sample);
+        assert_ne!(legacy, sample);
+        for xml in [modern, legacy] {
+            let report = inspect(xml.as_bytes()).unwrap();
+            assert_eq!(report.source_xml, xml);
+            assert!(report.objects[0].outputs.is_empty());
+            assert_eq!(report.summary.connections, 1);
+            assert_eq!(report.summary.resolved_connections, 0);
+            assert_eq!(report.summary.unresolved_connections, 1);
+            assert_eq!(report.connections[0].source_object, None);
+            assert!(convert(xml.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn explicit_identity_modifiers_convert_without_changing_scalar_results() {
+        let point = std::str::from_utf8(SAMPLE).unwrap();
+        let add = include_str!("../examples/interop/scalar-add.ghx");
+        for (sample, name, expected) in [
+            (point, "X", Value::Point([7., 2., 3.])),
+            (add, "A", Value::Number(14.)),
+        ] {
+            let needle = format!("<item name=\"Name\">{name}</item>");
+            let xml = sample.replace(
+                &needle,
+                &format!(
+                    "{needle}<item name=\"DataMapping\">0</item><item name=\"Reverse\">false</item><item name=\"Simplify\">false</item>"
+                ),
+            );
+            assert_ne!(xml, sample);
+            let report = inspect(xml.as_bytes()).unwrap();
+            assert_eq!(report.source_xml, xml);
+            assert_eq!(report.summary.unresolved_connections, 0);
+            let project = convert(xml.as_bytes()).unwrap();
+            let result = Evaluator::default().evaluate(&project.graph, &|| false);
+            assert_eq!(
+                result.outputs[&project.graph.nodes[1].id]
+                    .as_ref()
+                    .unwrap()
+                    .branches
+                    .values()
+                    .flatten()
+                    .next(),
+                Some(&expected)
+            );
+            for (from, to) in [
+                ("DataMapping\">0", "DataMapping\">1"),
+                ("DataMapping\">0", "DataMapping\">2"),
+                ("DataMapping\">0", "DataMapping\">99"),
+                ("Reverse\">false", "Reverse\">true"),
+                ("Simplify\">false", "Simplify\">true"),
+                ("Simplify\">false", "Simplify\">invalid"),
+            ] {
+                let modified = xml.replace(from, to);
+                assert_ne!(modified, xml);
+                let report = inspect(modified.as_bytes()).unwrap();
+                assert_eq!(report.source_xml, modified);
+                assert!(convert(modified.as_bytes()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_arithmetic_parameter_type_is_not_silently_converted() {
+        let sample = include_str!("../examples/interop/scalar-add.ghx");
+        for key in ["InputId", "OutputId"] {
+            let from = format!("name=\"{key}\" index=\"0\">{ADD_PARAMETER_TYPE}");
+            let xml = sample.replace(
+                &from,
+                &format!("name=\"{key}\" index=\"0\">aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+            );
+            assert_ne!(xml, sample);
+            let report = inspect(xml.as_bytes()).unwrap();
+            assert_eq!(report.source_xml, xml);
+            assert_eq!(report.summary.resolved_connections, 2);
+            assert_eq!(report.summary.mapped_candidates, 2);
+            assert!(
+                convert(xml.as_bytes())
+                    .err()
+                    .is_some_and(|e| e.contains("unverified arithmetic ParameterData type"))
+            );
+        }
     }
 
     #[test]
