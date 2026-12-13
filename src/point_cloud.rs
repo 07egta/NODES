@@ -5,6 +5,7 @@ use std::collections::BinaryHeap;
 use std::io::Write;
 
 pub mod downsample;
+mod local_normals;
 
 pub type Point = [f64; 3];
 pub const MAX_POINTS: usize = 1_000_000;
@@ -27,6 +28,32 @@ fn tick(i: usize, stop: &dyn Fn() -> bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Shared lexical contract for ordinary XYZ and bounded file scanning.
+pub(crate) fn parse_xyz_line(line: &str, line_number: u64) -> Result<Option<Point>, String> {
+    let mut fields = line
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_whitespace();
+    let Some(x) = fields.next() else {
+        return Ok(None);
+    };
+    let parse = |s: &str| {
+        s.parse::<f64>()
+            .map_err(|_| format!("XYZ {line_number} 行目の数値が不正です。"))
+    };
+    let p = [
+        parse(x)?,
+        parse(fields.next().ok_or("Y座標がありません。")?)?,
+        parse(fields.next().ok_or("Z座標がありません。")?)?,
+    ];
+    if fields.next().is_some() {
+        return Err(format!("XYZ {line_number} 行目は3列にしてください。"));
+    }
+    check(p)?;
+    Ok(Some(p))
+}
+
 /// Strict whitespace-delimited XYZ, with optional blank lines and # comments.
 /// Coordinates are preserved; units are supplied by the caller.
 pub fn parse_xyz(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Vec<Point>, String> {
@@ -37,27 +64,9 @@ pub fn parse_xyz(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Vec<Point>, St
     let mut result = Vec::new();
     for (i, line) in text.lines().enumerate() {
         tick(i, stop)?;
-        let mut fields = line
-            .split('#')
-            .next()
-            .unwrap_or_default()
-            .split_whitespace();
-        let Some(x) = fields.next() else {
+        let Some(p) = parse_xyz_line(line, i as u64 + 1)? else {
             continue;
         };
-        let parse = |s: &str| {
-            s.parse::<f64>()
-                .map_err(|_| format!("XYZ {} 行目の数値が不正です。", i + 1))
-        };
-        let p = [
-            parse(x)?,
-            parse(fields.next().ok_or("Y座標がありません。")?)?,
-            parse(fields.next().ok_or("Z座標がありません。")?)?,
-        ];
-        if fields.next().is_some() {
-            return Err(format!("XYZ {} 行目は3列にしてください。", i + 1));
-        }
-        check(p)?;
         if result.len() == MAX_POINTS {
             return Err("点群の点数が上限を超えています。".into());
         }
@@ -619,8 +628,9 @@ pub fn fit_plane(points: &[Point], stop: &dyn Fn() -> bool) -> Result<PlaneFit, 
     })
 }
 
-/// Local PCA normal estimate in the original point order.
-/// Reject any degenerate neighborhood instead of inventing a normal.
+/// Local robust PCA normal estimate in the original point order.
+/// Small neighborhoods use ordinary PCA; larger ones use distance and residual weights.
+/// Sign is canonical, not globally oriented. Reject degenerate neighborhoods.
 pub fn estimate_normals(
     points: &[Point],
     k: usize,
@@ -640,7 +650,7 @@ pub fn estimate_normals(
         local.clear();
         local.push(p);
         local.extend(neighbors.iter().map(|&(index, _)| points[index]));
-        result.push(fit_plane(&local, stop)?.normal);
+        result.push(local_normals::estimate(&local, stop)?);
     }
     Ok(result)
 }

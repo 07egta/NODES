@@ -128,3 +128,151 @@ fn hostile_boxes_never_panic() {
     assert!(MeshIndex::new(&m).raycast(&m, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, -1.0)).is_none());
     MeshIndex::new(&m).segments_near(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), f64::NAN, 0.0, |_, _| panic!("no segments"));
 }
+
+#[test]
+fn triangle_queries_match_scan_and_refit() {
+    let mut rng = Lcg(120);
+    let mut m = mesh(24, 100, &mut rng);
+    let mut index = MeshIndex::new(&m);
+    for pass in 0..3 {
+        if pass == 1 {
+            for p in &mut m.positions {
+                p.z += 2.0 + p.x * 0.03;
+            }
+            assert!(index.refit(&m));
+        } else if pass == 2 {
+            m.triangles.push([0, 1, 2]);
+            assert!(!index.refit(&m));
+        }
+        let fresh = MeshIndex::new(&m);
+        for _ in 0..100 {
+            let p = rng.vec(30.0);
+            let expected = m
+                .triangles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    let [a, b, c] = m.tri(t)?;
+                    Some((crate::compare::closest_on_triangle(p, a, b, c).dist(p), i))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            // The collinear triangle added on pass 2 is tested separately.
+            if pass < 2 {
+                assert_eq!(index.nearest_triangle(&m, p), expected);
+            }
+            assert_eq!(index.nearest_triangle(&m, p), fresh.nearest_triangle(&m, p));
+            let region = Aabb3 { min: p, max: p + Vec3::new(6.0, 6.0, 6.0) };
+            let expected: Vec<_> = m
+                .triangles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    let bbox: Aabb3 = m.tri(t)?.into_iter().collect();
+                    bbox.meets(&region).then_some(i)
+                })
+                .collect();
+            assert_eq!(index.triangles_in_bounds(&m, &region), expected);
+            let ray = Vec3::new(0.0, 0.0, -1.0);
+            assert_eq!(index.raycast(&m, p, ray), m.raycast(p, ray));
+        }
+    }
+}
+
+#[test]
+fn triangle_refit_membership_ties_and_degeneracy() {
+    let mut m = Mesh {
+        positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(10.0, 0.0, 0.0)],
+        triangles: vec![[0, 1, 2], [0, 1, 2], [0, 0, 3], [0, 1, 5]],
+        ..Default::default()
+    };
+    let mut index = MeshIndex::new(&m);
+    assert_eq!(index.nearest_triangle(&m, Vec3::new(0.25, 0.25, 1.0)), Some((1.0, 0)));
+    assert_eq!(index.nearest_triangle(&m, Vec3::new(9.0, 1.0, 0.0)), Some((1.0, 2)));
+    assert_eq!(index.nearest_triangle(&m, Vec3::new(f64::NAN, 0.0, 0.0)), None);
+    m.positions.extend([Vec3::ZERO, Vec3::new(20.0, 0.0, 0.0)]);
+    assert!(!index.refit(&m));
+    assert_eq!(index.nearest_triangle(&m, Vec3::new(19.0, 0.0, 1.0)), Some((1.0, 3)));
+    m.positions[5].x = f64::NAN;
+    assert!(!index.refit(&m));
+    assert_eq!(index.triangles_in_bounds(&m, &Aabb3 { min: Vec3::ZERO, max: Vec3::new(30.0, 30.0, 30.0) }), vec![0, 1, 2]);
+    m.triangles.clear();
+    assert!(!index.refit(&m));
+    assert_eq!(index.nearest_triangle(&m, Vec3::ZERO), None);
+}
+
+#[test]
+fn triangle_partition_is_deterministic() {
+    let mut rng = Lcg(47);
+    let m = mesh(32, 250, &mut rng);
+    let a = MeshIndex::new(&m);
+    let b = MeshIndex::new(&m);
+    assert_eq!(a.triangles.order, b.triangles.order);
+    assert_eq!(a.triangles.nodes.len(), b.triangles.nodes.len());
+    for (x, y) in a.triangles.nodes.iter().zip(&b.triangles.nodes) {
+        assert_eq!((x.bounds, x.first, x.count), (y.bounds, y.first, y.count));
+    }
+}
+
+#[test]
+#[ignore = "release performance benchmark: over one million triangles"]
+fn triangle_bvh_million_benchmark() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let mut rng = Lcg(7);
+    let mut m = mesh(708, 0, &mut rng);
+    m.edges.clear();
+    // Irregular, spatially clustered strips.
+    for p in &mut m.positions {
+        p.x = p.x * p.x / 708.0;
+    }
+    let start = Instant::now();
+    let legacy = MeshIndex { triangles: Bvh::new(&triangles::triangle_boxes(&m)), triangle_count: m.triangles.len(), ..Default::default() };
+    let legacy_build = start.elapsed();
+    let start = Instant::now();
+    let mut index = MeshIndex::new(&m);
+    let build = start.elapsed();
+    let queries: Vec<_> = (0..10_000).map(|_| Vec3::new(rng.range(0.0, 708.0), rng.range(0.0, 708.0), 10.0)).collect();
+    let ray = Vec3::new(0.0, 0.0, -1.0);
+    let query = |label: &str, index: &MeshIndex, m: &Mesh| {
+        let start = Instant::now();
+        for &p in &queries {
+            let _ = black_box(index.raycast(m, p, ray));
+        }
+        let rays = start.elapsed();
+        let start = Instant::now();
+        for &p in &queries {
+            let _ = black_box(index.nearest_triangle(m, p));
+        }
+        let points = start.elapsed();
+        let start = Instant::now();
+        for &p in &queries {
+            let region = Aabb3 { min: p - Vec3::new(0.5, 0.5, 20.0), max: p + Vec3::new(0.5, 0.5, 20.0) };
+            let _ = black_box(index.triangles_in_bounds(m, &region));
+        }
+        eprintln!("{label}: rays={rays:?} points={points:?} regions={:?} index_bytes={}", start.elapsed(), index.triangle_index_bytes());
+    };
+    eprintln!("triangles={} median_build={legacy_build:?} triangle_build={build:?}", m.triangles.len());
+    query("median (same query implementation)", &legacy, &m);
+    query("triangle", &index, &m);
+    for &p in queries.iter().take(16) {
+        assert_eq!(index.raycast(&m, p, ray), m.raycast(p, ray));
+        assert_eq!(index.nearest_triangle(&m, p), legacy.nearest_triangle(&m, p));
+    }
+    for p in &mut m.positions {
+        p.z += 0.01 * p.x;
+    }
+    let start = Instant::now();
+    assert!(index.refit(&m));
+    let refit = start.elapsed();
+    let start = Instant::now();
+    let fresh = MeshIndex::new(&m);
+    let rebuild = start.elapsed();
+    eprintln!("refit={refit:?} rebuild={rebuild:?}");
+    query("refit", &index, &m);
+    query("rebuild", &fresh, &m);
+    for &p in queries.iter().take(100) {
+        assert_eq!(index.raycast(&m, p, ray), fresh.raycast(&m, p, ray));
+        assert_eq!(index.nearest_triangle(&m, p), fresh.nearest_triangle(&m, p));
+    }
+}
