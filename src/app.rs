@@ -458,6 +458,8 @@ pub struct NodesApp {
     show_workspace: bool,
     sidebar_widths: sidebar_width::SidebarWidths,
     show_inspector: bool,
+    /// Session-only selection for independent CAD objects.
+    cad_object_selection: BTreeSet<nodes::cad_scene::ObjectId>,
     /// Temporary overlay; never overwrites a workspace's saved panel choices.
     focus_mode: bool,
     saved_workspace: (bool, bool, bool),
@@ -693,6 +695,7 @@ impl NodesApp {
             show_workspace: layout.1,
             sidebar_widths: Default::default(),
             show_inspector: layout.2,
+            cad_object_selection: BTreeSet::new(),
             focus_mode: false,
             saved_workspace: layout,
             workspace_layouts: BTreeMap::new(),
@@ -1163,6 +1166,7 @@ impl NodesApp {
         self.timeline = Timeline::default();
         self.timeline_open = false;
         self.cad_object_list = Default::default();
+        self.cad_object_selection.clear();
         self.file_path = path;
         if !recovered && let Some(path) = self.file_path.clone() {
             self.record_recent_project(&path);
@@ -2594,6 +2598,7 @@ impl NodesApp {
                                 ui,
                                 &mut self.project,
                                 &mut self.cad_object_list,
+                                &mut self.cad_object_selection,
                             ) {
                                 self.notify(error, true);
                             }
