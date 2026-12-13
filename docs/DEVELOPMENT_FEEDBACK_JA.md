@@ -2213,3 +2213,10 @@
 - [デザイン作業ブランチ](https://github.com/07egta/NODES/tree/design/nodes-ui-20261213) を `ab4fb797266a08d350b95e29bdbd1b72bef2dee7`（tree `6755cccebd36acda047fd99fff1564f85ca6e014`）へ非強制更新。旧デザイン枝と `ce6ad878` の両方を親として保持。狭い3Dビューで中央の形状選択を維持し、形が空なら短い日本語案内を表示。長いIDの出力ボタンは全体を描画できるよう折り返し、履歴でポインターとキーボードを切り替える際の隠れた行への誤操作を防ぐ。
 - `ce6ad878` 自体のロック済みLinuxライブラリ（SHA-256 `f87d5608baf7cbc4f9783b5b9db5dd0e77ba283dfdbb98691c85069e30c889d3`）に、上記treeのAppをリンクしてEGLで検証。実行ファイル `cc57a55bd1bfe8ea733c8f58a8197a2f362f0142457e0452a9e50af26356c06b`。150%/200%の操作8実行、関連120件合格・失敗なし、手動ベンチ等3件除外。Windows実機、通常のOS IME、mainへの統合は未確認。
 - 現行mainの [Check 49121323145](https://github.com/07egta/NODES/actions/runs/49121323145) が同一Clippy警告で停止。既存[PR #2231](https://github.com/07egta/NODES/pull/2231) の差分を1ファイルのまま `ce6ad878` に非強制同期。head `c750978a`、合成 `cac25cd5`、tree `26cd1e43`。新しい[Check 49122268019](https://github.com/07egta/NODES/actions/runs/49122268019) は実行中。mainやワークフローへの書き込みなし。旧候補のCI判定は流用しない。
+
+## 2026-12-13 23:49 JST — 視点を回した後の収まりとファイル選択を改善
+
+- [デザイン作業ブランチ](https://github.com/07egta/NODES/tree/design/nodes-ui-20261213) は `ebc951aa298cfd476c8c7cb83142498b20cb9be3`、tree `679cde26962ce2a6bc818fcf13ea367efa73f942`。キューブの向きはリリース座標で決め、リリース後に同フレームでポインターが移動しても選択を変えない。細長い形状を斜めに回したときの表示範囲を保つ。ファイル選択では日本語名の違いと上書き先を表示し、表示範囲に入っていない項目はEnterで選ばない。
+- ロック済み `ce6ad878` のライブラリをリンクしたLinuxヘッドレスEGL App（SHA-256 `9d48e062d1074a6f45d333ccd8e39d7301777e851de9a1ea1757a6358d709a7c`）。150%・200%のApp操作4実行、関連143件合格・失敗なし（ファイル選択27件と視点キューブ2件を含む）、手動計測等3件除外。OS実機IMEやWindowsでの結果ではなく、mainへの統合も未完了。
+- [Windows配布監査の別枝](https://github.com/07egta/NODES/tree/fix/windows-redistribution-audit-20261213) は `41c0aeaf08baa57faf980bb4a55f5451777dcedb`、tree `49ef50307e5df674ce246395a57f11f7fd598935`。配布同梱の通知文と、配布前のシミュレーションに必要なメタデータ検証を修正。重複・大小文字違いの実行ファイルを拒否し、合成ZIPの試験合格。配布の権利・署名・実機は未確認、公開判定HOLD。通常のCI用ZIP・ワークフロー・mainを変更していない。
+- [#2231 Check 49122268019](https://github.com/07egta/NODES/actions/runs/49122268019) はLinuxのClippy通過、全ターゲット試験実行中。Windows側と通常の統合条件は未確認。
