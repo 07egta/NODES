@@ -236,6 +236,99 @@ fn benchmark_viewport_frame_scaling() {
     }
 }
 
+// Compare a no-op fit with the former unconditional projection invalidation
+// on the same retained geometry and camera. Texture delta counts prove cache
+// behaviour; egui texture bookkeeping is not a measured GPU transfer.
+fn repeated_fit_fixture(side: u32, rounds: usize) -> serde_json::Value {
+    let items = patch(side, 1);
+    let ctx = context();
+    let mut view = viewport();
+    let _ = frame(&ctx, &mut view, &items);
+    view.fit_previous();
+    let _ = frame(&ctx, &mut view, &items);
+    let hash = view.projected.as_ref().unwrap().hash;
+    let generation = view.generation;
+    let mut forced_ms = Vec::with_capacity(rounds);
+    let mut cached_ms = Vec::with_capacity(rounds);
+    for round in 0..rounds {
+        let forced_first = round.is_multiple_of(2);
+        for force in [forced_first, !forced_first] {
+            let start = Instant::now();
+            view.fit_previous();
+            if force {
+                view.projected = None;
+            } else {
+                assert_eq!(view.projected.as_ref().map(|p| p.hash), Some(hash));
+            }
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::from(SCREEN))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = view.show_shared(ui, &items);
+                    });
+                },
+            );
+            let texture_id = view.texture.as_ref().unwrap().id();
+            let updates = output
+                .textures_delta
+                .set
+                .iter()
+                .filter(|(id, _)| *id == texture_id)
+                .count();
+            let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+            std::hint::black_box(&primitives);
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(updates, usize::from(force), "viewport texture updates");
+            assert_eq!(view.projected.as_ref().unwrap().hash, hash);
+            assert_eq!(view.generation, generation);
+            if force {
+                forced_ms.push(elapsed);
+            } else {
+                cached_ms.push(elapsed);
+            }
+        }
+    }
+    assert_eq!(view.test_cache_state().work.scene_builds, 1);
+    let summarize = |samples: &[f64]| {
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        serde_json::json!({
+            "p50_cpu_ms": sorted[sorted.len() / 2],
+            "p95_cpu_ms": sorted[(sorted.len() * 95).div_ceil(100) - 1],
+            "raw_cpu_ms": samples,
+        })
+    };
+    serde_json::json!({
+        "source_triangles": 2 * side * side,
+        "retained_triangles": view.scene.triangles.len(),
+        "raster_size": view.projected.as_ref().unwrap().raster_size,
+        "forced_texture_updates": rounds,
+        "cached_texture_updates": 0,
+        "forced_invalidation": summarize(&forced_ms),
+        "cached_fit": summarize(&cached_ms),
+        "mode": "paired headless CPU; no GPU, presentation or process memory measurement",
+    })
+}
+
+#[test]
+fn repeated_fit_reuses_projection_and_texture() {
+    let result = repeated_fit_fixture(16, 2);
+    assert_eq!(result["source_triangles"], 512);
+    assert_eq!(result["forced_texture_updates"], 2);
+    assert_eq!(result["cached_texture_updates"], 0);
+}
+
+#[test]
+#[ignore = "manual performance measurements; not a timing gate"]
+fn benchmark_repeated_fit_cache() {
+    for side in [64, 128, 316] {
+        println!("VIEWPORT_REPEATED_FIT {}", repeated_fit_fixture(side, SAMPLES));
+    }
+}
+
 /// Generate public, synthetic .morph + OBJ files for native Windows capture.
 /// An explicitly named, nonexistent directory is mandatory. No existing files
 /// are replaced; the generated project is tied to its absolute OBJ paths.
