@@ -525,3 +525,64 @@ mod offset_parameter_scale {
         }
     }
 }
+
+/// The closed z=1 section x²+y²/2=1 lies strictly inside the same bowl for
+/// both charts. For q=1, polynomial extension also maps -5-t to the point
+/// at t: an excellent 3D residual alone cannot certify a boundary UV.
+#[test]
+fn closed_trim_survives_a_nonlinear_bowl_chart() {
+    use solidcraft_geom::{Plane, Vec3, bspline::NurbsSurface, tspline::TSpline};
+    use solidcraft_kernel::{SplitTool, reverse_faces, trim, tspline_sheet};
+    // Degree-five Bernstein coefficients of x=-11/4+(6-q)t+qt² and x².
+    let axis = |i: usize, q: f64| {
+        let (lo, m) = (-2.75, 6. - q);
+        let b = |j| (0..j).fold(1., |r, k| r * (i.saturating_sub(k) as f64 / (5 - k) as f64));
+        (
+            lo + m * b(1) + q * b(2),
+            lo * lo
+                + 2. * lo * m * b(1)
+                + (m * m + 2. * lo * q) * b(2)
+                + 2. * m * q * b(3)
+                + q * q * b(4),
+        )
+    };
+    let tool = SplitTool::Plane(Plane {
+        origin: Vec3::Z,
+        ..Plane::XY
+    });
+    for q in [0., 1.] {
+        let mut pts = Vec::new();
+        for j in 0..6 {
+            let (y, y2) = axis(j, q);
+            for i in 0..6 {
+                let (x, x2) = axis(i, q);
+                pts.push(Vec3::new(x, y, x2 + 0.5 * y2));
+            }
+        }
+        let k = vec![0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1.];
+        let s = NurbsSurface::new([5, 5], [k.clone(), k], &pts, &[1.; 36]).unwrap();
+        let t = if q == 0. { 11. / 24. } else { 0.5 };
+        assert!(s.eval_partials(t, t, 0).unwrap()[0][0].dist(Vec3::ZERO) < 1e-12);
+        let sheet = tspline_sheet(&TSpline::from_nurbs(&s).unwrap()).unwrap();
+        let reversed = reverse_faces(&sheet, &[]).unwrap();
+        for (body, keep, outer) in [
+            (&sheet, Vec3::new(2., 0., 4.), true),
+            (&reversed, Vec3::ZERO, false),
+        ] {
+            let cut = trim(body, &tool, keep).unwrap();
+            assert!(cut.is_surface() && cut.face_count() == 1);
+            let (topo, _) = cut.inspection_topology().unwrap();
+            let sh = &topo.shells[0];
+            let f = &sh.faces[0];
+            assert_eq!(f.forward, outer);
+            assert_eq!(f.loops.len(), if outer { 2 } else { 1 });
+            let edge = sh
+                .edges
+                .iter()
+                .find(|e| e.vertices[0] == e.vertices[1])
+                .unwrap();
+            let [x, y, z] = sh.vertices[edge.vertices[0] as usize];
+            assert!((z - 1.).abs() < 1e-9 && (x * x + 0.5 * y * y - 1.).abs() < 1e-9);
+        }
+    }
+}
