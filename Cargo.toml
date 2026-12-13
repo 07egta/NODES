@@ -27,6 +27,8 @@ sha2 = "=0.11.2"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # Already locked; OS entropy for opt-in GUI IPC session capabilities.
 getrandom = "=0.2.17"
+# Non-backtracking Unicode text matching; bounded by src/text_ops.rs.
+regex = "=1.12.4"
 # Already locked via the geometry kernel; large planar Delaunay backend.
 spade = "=2.15.1"
 # Existing locked MIT/Apache font parser; outlines only, no shaping engine.
