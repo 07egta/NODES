@@ -5,12 +5,84 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::gcode::{self, GcodeReport, GcodeSettings, Preset};
 use nodes::model::Tree;
+use nodes::printer_presets::{self as table, PrinterSpec};
+
+/// Most matches shown at once in the picker. Narrow the search for more.
+const PICKER_LIMIT: usize = 60;
 
 #[derive(Default)]
 pub struct GcodeDialog {
     open: bool,
     settings: GcodeSettings,
     estimate: Option<Result<GcodeReport, String>>,
+    printer_query: String,
+}
+
+/// Select a machine from the table: its bed, its temperature and speed limits.
+fn apply_printer(settings: &mut GcodeSettings, spec: &'static PrinterSpec) {
+    settings.printer = spec;
+    settings.preset = Preset::for_spec(spec);
+    settings.bed_mm = spec.bed_mm;
+    if spec.nozzle_c_max > 0.0 {
+        settings.nozzle_c = settings.nozzle_c.min(spec.nozzle_c_max);
+    }
+    settings.bed_c = settings.bed_c.min(spec.bed_c_max);
+    if spec.max_speed_mm_s > 0.0 {
+        settings.speed_mm_s = settings.speed_mm_s.min(spec.max_speed_mm_s);
+        settings.travel_mm_s = settings.travel_mm_s.min(spec.max_speed_mm_s);
+    }
+}
+
+/// Searchable machine list, grouped by brand. Shows bed size and origin for each match.
+fn printer_picker(ui: &mut egui::Ui, settings: &mut GcodeSettings, query: &mut String) {
+    ui.add(
+        egui::TextEdit::singleline(query)
+            .hint_text("メーカー名・機種名で検索（例: bambu a1）")
+            .desired_width(280.0),
+    );
+    let hits: Vec<usize> = table::search(query)
+        .into_iter()
+        .filter(|&i| !table::PRINTERS[i].clay)
+        .take(PICKER_LIMIT)
+        .collect();
+    // The list stays folded until the user searches or opens it, so the
+    // dialog keeps the compact height of a closed picker and the window's own
+    // scroll still reaches the estimate and save buttons on short screens.
+    egui::CollapsingHeader::new(theme::small("機種の一覧"))
+        .id_salt("gcode_printer_list_header")
+        .default_open(false)
+        .open((!query.is_empty()).then_some(true))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("gcode_printer_list")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    if hits.is_empty() {
+                        ui.label(theme::small("一致する機種がありません。"));
+                    }
+                    let mut last_brand = "";
+                    for index in hits {
+                        let Some(spec) = table::PRINTERS.get(index) else {
+                            continue;
+                        };
+                        if spec.brand != last_brand {
+                            ui.label(RichText::new(spec.brand).strong());
+                            last_brand = spec.brand;
+                        }
+                        let [bx, by, bz] = spec.bed_mm;
+                        let origin = match spec.origin {
+                            table::Origin::Corner => "原点: 角",
+                            table::Origin::Center => "原点: 中心",
+                        };
+                        let selected = settings.printer.id == spec.id;
+                        let label =
+                            format!("{}  （{bx:.0}×{by:.0}×{bz:.0} mm・{origin}）", spec.name_ja);
+                        if ui.selectable_label(selected, label).clicked() {
+                            apply_printer(settings, spec);
+                        }
+                    }
+                });
+        });
 }
 
 impl GcodeDialog {
@@ -60,23 +132,13 @@ impl GcodeDialog {
                     .spacing([16.0, 8.0])
                     .show(ui, |ui| {
                         ui.label("機種");
-                        egui::ComboBox::from_id_salt("gcode_preset")
-                            .selected_text(format!("選択中: {}", self.settings.preset.label()))
-                            .show_ui(ui, |ui| {
-                                for preset in Preset::ALL {
-                                    let label = if self.settings.preset == preset {
-                                        format!("選択中: {}", preset.label())
-                                    } else {
-                                        preset.label().to_owned()
-                                    };
-                                    if ui
-                                        .selectable_value(&mut self.settings.preset, preset, label)
-                                        .clicked()
-                                    {
-                                        self.settings.bed_mm = preset.bed_mm();
-                                    }
-                                }
-                            });
+                        ui.vertical(|ui| {
+                            ui.label(theme::small(format!(
+                                "選択中: {}",
+                                self.settings.printer.name_ja
+                            )));
+                            printer_picker(ui, &mut self.settings, &mut self.printer_query);
+                        });
                         ui.end_row();
 
                         ui.label("ベッドの大きさ (mm)");
@@ -91,10 +153,14 @@ impl GcodeDialog {
                         });
                         ui.end_row();
 
+                        let max_nozzle_c = self.settings.max_nozzle_c();
+                        let max_bed_c = self.settings.max_bed_c();
+                        let max_print = self.settings.max_print_mm_s();
+                        let max_travel = self.settings.max_travel_mm_s();
                         ui.label("ノズル温度");
                         ui.add(
                             egui::DragValue::new(&mut self.settings.nozzle_c)
-                                .range(150.0..=300.0)
+                                .range(150.0..=max_nozzle_c)
                                 .speed(1.0)
                                 .suffix(" ℃"),
                         );
@@ -103,7 +169,7 @@ impl GcodeDialog {
                         ui.label("ベッド温度");
                         ui.add(
                             egui::DragValue::new(&mut self.settings.bed_c)
-                                .range(0.0..=120.0)
+                                .range(0.0..=max_bed_c)
                                 .speed(1.0)
                                 .suffix(" ℃"),
                         );
@@ -132,7 +198,7 @@ impl GcodeDialog {
                         ui.label("押し出し速度");
                         ui.add(
                             egui::DragValue::new(&mut self.settings.speed_mm_s)
-                                .range(5.0..=300.0)
+                                .range(5.0..=max_print)
                                 .speed(1.0)
                                 .suffix(" mm/s"),
                         );
@@ -141,7 +207,7 @@ impl GcodeDialog {
                         ui.label("移動速度");
                         ui.add(
                             egui::DragValue::new(&mut self.settings.travel_mm_s)
-                                .range(10.0..=500.0)
+                                .range(10.0..=max_travel)
                                 .speed(1.0)
                                 .suffix(" mm/s"),
                         );
@@ -645,16 +711,15 @@ mod tests {
             let mut fixture = Dialog::new(1100.);
             fixture.ctx.set_visuals(visuals);
             fixture.reach("警告: 未検証の機能です。初回は必ず印刷を見守ってください。");
-            fixture.reach("選択中: Bambu Lab A1 mini");
-            // Change the preset in the fixture, then inspect the real closed combo.
+            // The dialog names the selected printer-table entry.
+            let mini = format!("選択中: {}", Preset::BambuA1Mini.spec().name_ja);
+            let a1 = format!("選択中: {}", Preset::BambuA1.spec().name_ja);
+            fixture.reach(&mini);
+            // Change the preset in the fixture, then inspect the selection line.
             fixture.dialog.settings = GcodeSettings::for_preset(Preset::BambuA1);
-            fixture.reach("選択中: Bambu Lab A1");
+            fixture.reach(&a1);
             let (frame, _) = fixture.frame(vec![]);
-            assert!(
-                fixture
-                    .visible(&frame, "選択中: Bambu Lab A1 mini")
-                    .is_none()
-            );
+            assert!(fixture.visible(&frame, &mini).is_none());
 
             fixture.reach("保存不可: 有効な見積もりが必要です。");
             let save = fixture.reach("G-code として保存…");

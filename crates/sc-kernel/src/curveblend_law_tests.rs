@@ -215,10 +215,11 @@ fn variable_radius_along_an_arc_edge_follows_the_law() {
     let start = vtx(edge.absolute_back());
     // A wider law (2 → 4, the radius doubling over the arc) is out of reach of the fitted strip:
     // the sections' own last spans cannot be held to the fit's accuracy there. That is refused,
-    // not approximated.
+    // not approximated. With the law extended past the edge ends by its end slope, the wider
+    // radius can instead be refused as too large for the neighbouring faces.
     for wide in [4.0, 5.0] {
-        let e = fillet_variable(&body, mid, start, 2.0, wide).unwrap_err();
-        assert!(e.to_string().contains("accuracy and section limits"), "2 -> {wide}: {e}");
+        let e = fillet_variable(&body, mid, start, 2.0, wide).unwrap_err().to_string();
+        assert!(e.contains("accuracy and section limits") || e.contains("larger than the neighbouring faces"), "2 -> {wide}: {e}");
     }
     let (r0, r1) = (2.0, 3.4);
     let blended = fillet_variable(&body, mid, start, r0, r1).unwrap();
