@@ -1,5 +1,8 @@
 //! Unified local MCP endpoint for modern and legacy clients.
 //! The operator, not the model, selects the project and launch permissions.
+#[path = "nodes-agent/port_tools.rs"]
+mod port_tools;
+
 use nodes::engine::Evaluation;
 use nodes::graph_api;
 use nodes::model::{Graph, Mesh, NodeId, Value as CadValue};
@@ -174,6 +177,8 @@ struct Workspace {
     revision: u64,
     permissions: Permissions,
     evaluated: Option<Evaluation>,
+    // Exactly one graph is authoritative. When tagged is Some, graph is empty.
+    tagged: Option<nodes::multi_port::PortProject>,
     legacy: LegacySession,
 }
 
@@ -190,6 +195,7 @@ impl Workspace {
             revision: 0,
             permissions,
             evaluated: None,
+            tagged: None,
             legacy: LegacySession::default(),
         })
     }
@@ -212,6 +218,12 @@ impl Workspace {
 
     fn call(&mut self, name: &str, args: Value, budget: &Budget) -> Result<Value, String> {
         budget.check()?;
+        if port_tools::is_tool(name) {
+            return port_tools::call(self, name, args, budget);
+        }
+        if self.tagged.is_some() && !matches!(name, "agent_catalog" | "agent_status") {
+            return Err("secondary wires are active; use agent_port_graph, agent_port_output or agent_port_connect; legacy operations cannot represent this graph".into());
+        }
         match name {
             "agent_catalog" => {
                 let page: CatalogPage = decode(args)?;
@@ -222,6 +234,12 @@ impl Workspace {
                     .into_iter()
                     .skip(page.offset)
                     .take(PAGE)
+                    .map(|entry| {
+                        let outputs = nodes::multi_port::declared_outputs(entry.kind);
+                        let mut value = json!(entry);
+                        value["outputs"] = json!(outputs);
+                        value
+                    })
                     .collect();
                 Ok(json!({
                     "api_version": catalog.api_version, "total": total,
@@ -232,7 +250,8 @@ impl Workspace {
                 let _: EmptyArgs = decode(args)?;
                 Ok(json!({
                     "project": self.project, "revision": self.revision,
-                    "node_count": self.graph.nodes.len(),
+                    "node_count": self.tagged.as_ref().map_or(self.graph.nodes.len(), |doc| doc.project.graph.nodes.len()),
+                    "secondary_wires_active": self.tagged.is_some(),
                     "edit_allowed": self.permissions.edit, "export_allowed": self.permissions.export,
                     "evaluated": self.evaluated.is_some(), "persistent": false
                 }))
@@ -597,6 +616,9 @@ fn tool(name: &str, description: &str, schema: Value, read_only: bool) -> Value 
 }
 
 fn output_schema(name: &str) -> Value {
+    if port_tools::is_tool(name) {
+        return port_tools::output_schema(name);
+    }
     let integer = json!({"type":"integer","minimum":0});
     let string = json!({"type":"string"});
     let boolean = json!({"type":"boolean"});
@@ -605,7 +627,9 @@ fn output_schema(name: &str) -> Value {
         "agent_catalog" => object(
             json!({
                 "api_version":integer,"total":integer,"next_offset":pagination,
-                "nodes":{"type":"array","items":{"type":"object"}}
+                "nodes":{"type":"array","items":{"type":"object",
+                    "properties":{"outputs":{"type":"array","items":port_tools::port_schema()}},
+                    "required":["outputs"]}}
             }),
             &["api_version", "total", "next_offset", "nodes"],
         ),
@@ -613,12 +637,14 @@ fn output_schema(name: &str) -> Value {
             json!({
                 "project":string,"revision":integer,"node_count":integer,
                 "edit_allowed":boolean,"export_allowed":boolean,"evaluated":boolean,
+                "secondary_wires_active":boolean,
                 "persistent":{"const":false}
             }),
             &[
                 "project",
                 "revision",
                 "node_count",
+                "secondary_wires_active",
                 "edit_allowed",
                 "export_allowed",
                 "evaluated",
@@ -800,10 +826,14 @@ fn tools(permissions: Permissions) -> Vec<Value> {
             true,
         ));
     }
+    result.extend(port_tools::tools(permissions));
     result
 }
 
 fn available(name: &str, permissions: Permissions) -> bool {
+    if port_tools::is_tool(name) {
+        return name != "agent_port_connect" || permissions.edit;
+    }
     match name {
         "agent_catalog" | "agent_status" | "agent_graph" | "agent_node" | "agent_evaluate"
         | "agent_errors" | "agent_geometry" | "agent_preview" => true,
@@ -1421,7 +1451,7 @@ mod tests {
         assert_eq!(response["result"]["resultType"], "complete");
         assert_eq!(response["result"]["supportedVersions"][0], VERSION);
         let response = dispatch(&mut ws, &rpc("tools/list", json!({})), &budget);
-        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 10);
         let forbidden = rpc(
             "tools/call",
             json!({"name":"agent_edit","arguments":edit(0,box_edit())}),
