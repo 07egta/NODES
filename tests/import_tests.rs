@@ -518,6 +518,53 @@ mod obj_legacy_faces {
     }
 }
 
+mod external_references {
+    use nodes::external_references::{
+        MAX_REFERENCE_DEPTH, ReferenceError, ReferenceGeometry, ReferenceId, ReferenceMode,
+        ReferenceSnapshot, ReferenceState, ReferenceStore,
+    };
+    use nodes::model::Mesh;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+    const TRIANGLE: &str = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    const UPDATED: &str = "v 0 0 0\nv 123 0 0\nv 0 1 0\nf 1 2 3\n";
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            loop {
+                let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+                let dir =
+                    std::env::temp_dir().join(format!("nodes-xref-{}-{id}", std::process::id()));
+                match fs::create_dir(&dir) {
+                    Ok(()) => return Self(fs::canonicalize(dir).unwrap()),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        }
+
+        fn path(&self, relative: &str) -> PathBuf {
+            self.0.join(relative)
+        }
+
+        fn write(&self, relative: &str, data: impl AsRef<[u8]>) {
+            let path = self.path(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+        }
+
+        fn store(&self) -> ReferenceStore {
+            ReferenceStore::new(self.path("host.morph")).unwrap()
+        }
+    }
+
+    impl Drop for Scratch {
 /// Regression tests moved from ascii_stl_line_endings.rs.
 mod ascii_stl_line_endings {
     use nodes::{import::parse_stl, mesh_fabrication::signed_volume};
@@ -689,6 +736,399 @@ mod obj_named_bodies_regressions {
         }
     }
 
+    fn attach(store: &mut ReferenceStore, path: &str) -> ReferenceId {
+        store
+            .attach(None, PathBuf::from(path), ReferenceMode::Mesh)
+            .unwrap()
+    }
+
+    fn last_good(store: &ReferenceStore, id: ReferenceId) -> Arc<ReferenceSnapshot> {
+        Arc::clone(store.get(id).unwrap().last_good().unwrap())
+    }
+
+    fn mesh(snapshot: &ReferenceSnapshot) -> &Mesh {
+        match snapshot.geometry() {
+            ReferenceGeometry::Mesh(mesh) => mesh,
+            ReferenceGeometry::Breps(_) => panic!("expected mesh"),
+        }
+    }
+
+    #[test]
+    fn relative_reload_preserves_old_preview_and_independent_local_edits() {
+        let dir = Scratch::new();
+        dir.write("parts/part.obj", TRIANGLE);
+        let mut store = dir.store();
+        let id = attach(&mut store, "parts/part.obj");
+        assert_eq!(store.get(id).unwrap().path(), Path::new("parts/part.obj"));
+        assert_eq!(store.poll(id).unwrap(), ReferenceState::Unloaded);
+        store.reload(id, &|| false).unwrap();
+        let before = last_good(&store, id);
+        assert_eq!(before.source(), dir.path("parts/part.obj"));
+        assert!(mesh(&before).vertices.contains(&[1., 0., 0.]));
+
+        let mut local = mesh(&before).clone();
+        local.vertices[0] = [5., 6., 7.];
+        dir.write("parts/part.obj", UPDATED);
+        assert_eq!(store.poll(id).unwrap(), ReferenceState::Changed);
+        assert!(store.get(id).unwrap().current().is_none());
+        assert!(Arc::ptr_eq(&before, &last_good(&store, id)));
+
+        store.reload(id, &|| false).unwrap();
+        let after = last_good(&store, id);
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert!(mesh(&after).vertices.contains(&[123., 0., 0.]));
+        assert!(mesh(&before).vertices.contains(&[1., 0., 0.]));
+        assert_eq!(local.vertices[0], [5., 6., 7.]);
+        assert_eq!(store.poll(id).unwrap(), ReferenceState::Current);
+        assert_eq!(
+            fs::read(dir.path("parts/part.obj")).unwrap(),
+            UPDATED.as_bytes()
+        );
+    }
+
+    #[test]
+    fn missing_then_restored_and_bad_reload_keep_last_good_snapshot() {
+        let dir = Scratch::new();
+        let mut store = dir.store();
+        let id = attach(&mut store, "part.obj");
+        assert!(matches!(
+            store.poll(id).unwrap(),
+            ReferenceState::Failed(ReferenceError::Missing(_))
+        ));
+        assert!(store.get(id).unwrap().last_good().is_none());
+
+        dir.write("part.obj", TRIANGLE);
+        assert_eq!(store.poll(id).unwrap(), ReferenceState::Unloaded);
+        store.reload(id, &|| false).unwrap();
+        let before = last_good(&store, id);
+        fs::remove_file(dir.path("part.obj")).unwrap();
+        assert!(matches!(
+            store.reload(id, &|| false),
+            Err(ReferenceError::Missing(_))
+        ));
+        assert!(store.get(id).unwrap().current().is_none());
+        assert!(Arc::ptr_eq(&before, &last_good(&store, id)));
+
+        dir.write("part.obj", "v broken\nf 1 2 3\n");
+        assert!(matches!(
+            store.reload(id, &|| false),
+            Err(ReferenceError::Load(_))
+        ));
+        assert!(Arc::ptr_eq(&before, &last_good(&store, id)));
+        assert!(store.get(id).unwrap().last_reload_error().is_some());
+
+        dir.write("part.obj", UPDATED);
+        store.reload(id, &|| false).unwrap();
+        assert!(store.get(id).unwrap().last_reload_error().is_none());
+        assert!(
+            mesh(&last_good(&store, id))
+                .vertices
+                .contains(&[123., 0., 0.])
+        );
+    }
+
+    #[test]
+    fn cancelled_and_concurrently_modified_reload_never_publish_a_candidate() {
+        let dir = Scratch::new();
+        dir.write("part.obj", TRIANGLE);
+        let mut store = dir.store();
+        let id = attach(&mut store, "part.obj");
+        store.reload(id, &|| false).unwrap();
+        let before = last_good(&store, id);
+        assert_eq!(store.reload(id, &|| true), Err(ReferenceError::Cancelled));
+        assert!(Arc::ptr_eq(&before, &last_good(&store, id)));
+        assert!(store.get(id).unwrap().current().is_none());
+
+        // The first call is before probing; the second is at the importer's
+        // first bounded read. Change the byte count without relying on mtime.
+        let calls = std::cell::Cell::new(0);
+        let change_during_read = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                dir.write("part.obj", UPDATED);
+            }
+            false
+        };
+        assert_eq!(
+            store.reload(id, &change_during_read),
+            Err(ReferenceError::ChangedDuringRead)
+        );
+        assert!(Arc::ptr_eq(&before, &last_good(&store, id)));
+        store.reload(id, &|| false).unwrap();
+        assert!(
+            mesh(&last_good(&store, id))
+                .vertices
+                .contains(&[123., 0., 0.])
+        );
+    }
+
+    #[test]
+    fn nested_relative_links_detect_cycles_and_follow_relocated_parent() {
+        let dir = Scratch::new();
+        dir.write("a/parent.obj", TRIANGLE);
+        dir.write("a/child.obj", TRIANGLE);
+        dir.write("b/parent.obj", TRIANGLE);
+        dir.write("b/child.obj", UPDATED);
+        let mut store = dir.store();
+        let parent = attach(&mut store, "a/parent.obj");
+        let child = store
+            .attach(Some(parent), "child.obj".into(), ReferenceMode::Mesh)
+            .unwrap();
+        store.reload(child, &|| false).unwrap();
+        let old_child = last_good(&store, child);
+        assert_eq!(old_child.source(), dir.path("a/child.obj"));
+
+        for path in ["parent.obj", "../host.morph", "./parent.obj"] {
+            assert!(matches!(
+                store.attach(Some(parent), path.into(), ReferenceMode::Mesh),
+                Err(ReferenceError::Cycle(_))
+            ));
+        }
+        assert!(matches!(
+            store.attach(Some(child), "parent.obj".into(), ReferenceMode::Mesh),
+            Err(ReferenceError::Cycle(_))
+        ));
+        assert_eq!(store.detach(parent), Err(ReferenceError::HasChildren));
+        store.relink(parent, "b/parent.obj".into()).unwrap();
+        assert_eq!(store.get(child).unwrap().state(), &ReferenceState::Changed);
+        assert!(Arc::ptr_eq(&old_child, &last_good(&store, child)));
+        store.reload(child, &|| false).unwrap();
+        assert_eq!(last_good(&store, child).source(), dir.path("b/child.obj"));
+        assert!(
+            mesh(&last_good(&store, child))
+                .vertices
+                .contains(&[123., 0., 0.])
+        );
+        store.detach(child).unwrap();
+        store.detach(parent).unwrap();
+        assert_eq!(store.iter().count(), 0);
+    }
+
+    #[test]
+    fn parent_relink_rejects_descendant_cycle_without_mutating_snapshots() {
+        let dir = Scratch::new();
+        dir.write("a/parent.obj", TRIANGLE);
+        dir.write("a/child.obj", TRIANGLE);
+        dir.write("b/child.obj", UPDATED);
+        let mut store = dir.store();
+        let parent = attach(&mut store, "a/parent.obj");
+        let child = store
+            .attach(Some(parent), "child.obj".into(), ReferenceMode::Mesh)
+            .unwrap();
+        store.reload(parent, &|| false).unwrap();
+        store.reload(child, &|| false).unwrap();
+        let before_parent = last_good(&store, parent);
+        let before_child = last_good(&store, child);
+        assert!(matches!(
+            store.relink(parent, "b/child.obj".into()),
+            Err(ReferenceError::Cycle(_))
+        ));
+        assert_eq!(store.get(parent).unwrap().path(), Path::new("a/parent.obj"));
+        assert_eq!(store.get(child).unwrap().state(), &ReferenceState::Current);
+        assert!(Arc::ptr_eq(&before_parent, &last_good(&store, parent)));
+        assert!(Arc::ptr_eq(&before_child, &last_good(&store, child)));
+    }
+
+    #[test]
+    fn host_rebase_rejects_cycle_and_retains_original_resolution() {
+        let dir = Scratch::new();
+        dir.write("old/part.obj", TRIANGLE);
+        let mut store = ReferenceStore::new(dir.path("old/host.morph")).unwrap();
+        let id = store
+            .attach(None, dir.path("old/part.obj"), ReferenceMode::Mesh)
+            .unwrap();
+        store.reload(id, &|| false).unwrap();
+        let before = last_good(&store, id);
+        assert!(matches!(
+            store.rebase_host(dir.path("old/part.obj")),
+            Err(ReferenceError::Cycle(_))
+        ));
+        assert_eq!(store.poll(id).unwrap(), ReferenceState::Current);
+        assert!(Arc::ptr_eq(&before, &last_good(&store, id)));
+    }
+
+    #[test]
+    fn rebasing_host_keeps_relative_link_text_and_detects_new_source() {
+        let dir = Scratch::new();
+        dir.write("old/part.obj", TRIANGLE);
+        dir.write("new/part.obj", UPDATED);
+        let mut store = ReferenceStore::new(dir.path("old/host.morph")).unwrap();
+        let relative = attach(&mut store, "part.obj");
+        let absolute = store
+            .attach(None, dir.path("old/part.obj"), ReferenceMode::Mesh)
+            .unwrap();
+        store.reload(relative, &|| false).unwrap();
+        store.reload(absolute, &|| false).unwrap();
+        store.rebase_host(dir.path("new/host.morph")).unwrap();
+        assert_eq!(
+            store.get(relative).unwrap().state(),
+            &ReferenceState::Changed
+        );
+        assert_eq!(
+            store.get(absolute).unwrap().state(),
+            &ReferenceState::Current
+        );
+        assert_eq!(store.get(relative).unwrap().path(), Path::new("part.obj"));
+        store.reload(relative, &|| false).unwrap();
+        assert_eq!(
+            last_good(&store, relative).source(),
+            dir.path("new/part.obj")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_aliases_cannot_hide_a_cycle_and_retargeting_is_detected() {
+        use std::os::unix::fs::symlink;
+
+        let dir = Scratch::new();
+        dir.write("a.obj", TRIANGLE);
+        dir.write("b.obj", UPDATED);
+        symlink(dir.path("a.obj"), dir.path("alias.obj")).unwrap();
+        let mut store = dir.store();
+        let id = attach(&mut store, "alias.obj");
+        store.reload(id, &|| false).unwrap();
+        assert!(matches!(
+            store.attach(Some(id), "a.obj".into(), ReferenceMode::Mesh),
+            Err(ReferenceError::Cycle(_))
+        ));
+        fs::remove_file(dir.path("alias.obj")).unwrap();
+        symlink(dir.path("b.obj"), dir.path("alias.obj")).unwrap();
+        assert_eq!(store.poll(id).unwrap(), ReferenceState::Changed);
+        store.reload(id, &|| false).unwrap();
+        assert_eq!(last_good(&store, id).source(), dir.path("b.obj"));
+    }
+
+    #[test]
+    fn declaration_manifest_round_trip_is_lazy_and_portable() {
+        let dir = Scratch::new();
+        dir.write("old/parent.obj", TRIANGLE);
+        dir.write("old/child.obj", UPDATED);
+        let mut store = ReferenceStore::new(dir.path("old/host.morph")).unwrap();
+        let parent = attach(&mut store, "parent.obj");
+        let child = store
+            .attach(Some(parent), "child.obj".into(), ReferenceMode::Mesh)
+            .unwrap();
+        store.reload(child, &|| false).unwrap();
+        let removed = attach(&mut store, "unused.obj");
+        store.detach(removed).unwrap();
+        let bytes = store.manifest_json().unwrap();
+        fs::rename(dir.path("old"), dir.path("moved")).unwrap();
+        fs::remove_file(dir.path("moved/child.obj")).unwrap();
+        let mut restored =
+            ReferenceStore::from_manifest(dir.path("moved/host.morph"), &bytes).unwrap();
+        assert_eq!(restored.manifest_json().unwrap(), bytes);
+        assert_eq!(restored.get(child).unwrap().parent(), Some(parent));
+        assert_eq!(restored.get(child).unwrap().mode(), ReferenceMode::Mesh);
+        assert_eq!(
+            restored.get(child).unwrap().state(),
+            &ReferenceState::Unloaded
+        );
+        assert!(restored.get(child).unwrap().last_good().is_none());
+        assert!(matches!(
+            restored.reload(child, &|| false),
+            Err(ReferenceError::Missing(_))
+        ));
+        dir.write("moved/child.obj", UPDATED);
+        restored.reload(child, &|| false).unwrap();
+        assert_eq!(
+            last_good(&restored, child).source(),
+            dir.path("moved/child.obj")
+        );
+        assert_ne!(attach(&mut restored, "unused.obj"), removed);
+    }
+
+    #[test]
+    fn manifest_rejects_invalid_parent_graph_without_opening_sources() {
+        let dir = Scratch::new();
+        let host = dir.path("host.morph");
+        let mut store = dir.store();
+        let parent = attach(&mut store, "parent.obj");
+        store
+            .attach(Some(parent), "child.obj".into(), ReferenceMode::Mesh)
+            .unwrap();
+        let original = store.manifest_json().unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        for (field, value) in [
+            ("parent", serde_json::json!(2)),
+            ("parent", serde_json::json!(99)),
+            ("id", serde_json::json!(2)),
+            ("id", serde_json::json!(0)),
+        ] {
+            let mut broken = manifest.clone();
+            broken["links"][0][field] = value;
+            let bytes = serde_json::to_vec(&broken).unwrap();
+            assert!(ReferenceStore::from_manifest(host.clone(), &bytes).is_err());
+        }
+        let mut future = manifest;
+        future["version"] = serde_json::json!(2);
+        assert!(
+            ReferenceStore::from_manifest(host, &serde_json::to_vec(&future).unwrap()).is_err()
+        );
+        assert_eq!(store.manifest_json().unwrap(), original);
+    }
+
+    #[test]
+    fn reference_depth_is_bounded_even_for_missing_sources() {
+        let dir = Scratch::new();
+        let mut store = dir.store();
+        let mut parent = None;
+        for i in 0..MAX_REFERENCE_DEPTH {
+            let path = format!("{i}.obj");
+            parent = Some(
+                store
+                    .attach(parent, path.into(), ReferenceMode::Mesh)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            store.attach(parent, "too-deep.obj".into(), ReferenceMode::Mesh),
+            Err(ReferenceError::TooDeep)
+        );
+    }
+
+    #[test]
+    fn explicit_exact_mode_does_not_downgrade_mesh_only_3dm() {
+        let dir = Scratch::new();
+        dir.write(
+            "mesh.3dm",
+            include_bytes!("fixtures/opennurbs/v7_my_mesh.3dm"),
+        );
+        let mut store = dir.store();
+        let mesh_id = attach(&mut store, "mesh.3dm");
+        let exact_id = store
+            .attach(None, "mesh.3dm".into(), ReferenceMode::ExactBrep)
+            .unwrap();
+        store.reload(mesh_id, &|| false).unwrap();
+        assert!(matches!(
+            last_good(&store, mesh_id).geometry(),
+            ReferenceGeometry::Mesh(_)
+        ));
+        assert!(matches!(
+            store.reload(exact_id, &|| false),
+            Err(ReferenceError::Load(_))
+        ));
+        assert!(store.get(exact_id).unwrap().last_good().is_none());
+    }
+
+    #[test]
+    fn existing_step_import_produces_a_read_only_exact_snapshot() {
+        let dir = Scratch::new();
+        dir.write(
+            "sheet.step",
+            include_bytes!("fixtures/step/open-square.step"),
+        );
+        let mut store = dir.store();
+        let id = store
+            .attach(None, "sheet.step".into(), ReferenceMode::ExactBrep)
+            .unwrap();
+        store.reload(id, &|| false).unwrap();
+        let snapshot = last_good(&store, id);
+        let ReferenceGeometry::Breps(bodies) = snapshot.geometry() else {
+            panic!("exact STEP reference was converted to a mesh");
+        };
+        assert_eq!(bodies.len(), 1);
+        assert!(!bodies[0].preview().triangles.is_empty());
     fn tetra(sign: f64) -> Mesh {
         Mesh {
             vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., sign, 0.], [0., 0., sign]],
