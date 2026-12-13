@@ -591,25 +591,41 @@ impl<'a> Tr<'a> {
     }
     /// The entity's own transformation with translations in units of `unit` millimetres (1 for
     /// a curve in a surface's parameter space, which has no length unit).
+    ///
+    /// A pointer to anything but a Type 124 matrix, a chain that returns to one of its own
+    /// matrices, or a chain longer than `MAX_DEPTH` is an error: silently using the identity
+    /// (or a truncated chain) would place the geometry somewhere the file does not say.
     fn own_xf_in(&self, seq: i64, depth: usize, unit: f64) -> R<Xf> {
-        let de = self.de(seq)?;
-        if de.xform <= 0 || depth > MAX_DEPTH {
-            return Ok(Xf::ID);
-        }
-        let t = de.xform;
-        let tde = self.de(t)?;
-        if tde.typ != 124 {
-            return Ok(Xf::ID);
-        }
-        let mut m = [[0.0; 4]; 3];
-        for (row, r) in m.iter_mut().enumerate() {
-            for (col, x) in r.iter_mut().enumerate() {
-                *x = self.n(t, 1 + row * 4 + col)?;
+        let mut xf = Xf::ID;
+        let mut chain: Vec<i64> = Vec::new();
+        let mut owner = seq;
+        loop {
+            let t = self.de(owner)?.xform;
+            if t <= 0 {
+                return Ok(xf);
             }
-            r[3] *= unit;
+            if t == owner || chain.contains(&t) {
+                return Err(format!("entity {seq}: cyclic transformation matrix chain (Type 124 entity {t} is reached again)"));
+            }
+            if depth + chain.len() >= MAX_DEPTH {
+                return Err(format!("entity {seq}: transformation matrix chain is deeper than {MAX_DEPTH} Type 124 entities"));
+            }
+            let tde = self.de(t)?;
+            if tde.typ != 124 {
+                return Err(format!("entity {owner}: transformation matrix pointer {t} is a Type {} entity, not Type 124", tde.typ));
+            }
+            let mut m = [[0.0; 4]; 3];
+            for (row, r) in m.iter_mut().enumerate() {
+                for (col, x) in r.iter_mut().enumerate() {
+                    *x = self.n(t, 1 + row * 4 + col)?;
+                }
+                r[3] *= unit;
+            }
+            // The matrix's own transformation applies after it: parent ∘ child.
+            xf = Xf(m).then(&xf);
+            chain.push(t);
+            owner = t;
         }
-        let parent = self.own_xf_in(t, depth + 1, unit)?;
-        Ok(parent.then(&Xf(m)))
     }
     fn pt(&self, seq: i64, i: usize) -> R<V3> {
         self.pt_in(seq, i, self.f.unit)
@@ -1542,6 +1558,7 @@ fn translate(text: &str) -> std::result::Result<(String, Vec<String>), String> {
         }
     }
     assembly.write(&mut t, &seqs, &solids, &mut styles, ctx)?;
+    report_independent_curves(&mut t, &seqs);
     if t.snapped > 0.0 {
         // The STEP reader takes vertices up to ten times the stated accuracy off their curves:
         // state enough to cover the ends `close_gaps` moved, and no more.
@@ -1576,6 +1593,41 @@ fn translate(text: &str) -> std::result::Result<(String, Vec<String>), String> {
     }
     s.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
     Ok((s, t.warnings))
+}
+
+/// Stand-alone wire geometry has no translation yet. A model curve that no other entity
+/// points to (not a boundary, a generatrix, a group member...) would be left out of the result
+/// without a word, so name it. Pointers are integer parameters; a coordinate that happens to
+/// equal a directory number is written with a decimal point and is not taken for one.
+fn report_independent_curves(t: &mut Tr, seqs: &[usize]) {
+    let is_curve = |d: &De| matches!(d.typ, 100 | 102 | 104 | 110 | 112 | 126 | 130) || (d.typ == 106 && matches!(d.form, 1..=3 | 11..=13 | 63));
+    let curves: Vec<usize> = seqs.iter().copied().filter(|s| t.f.des.get(s).is_some_and(is_curve)).collect();
+    if curves.is_empty() {
+        return;
+    }
+    let mut referenced = std::collections::HashSet::new();
+    for (&owner, params) in &t.f.params {
+        for v in params.iter().skip(1).filter_map(|p| p.trim().parse::<i64>().ok()) {
+            if let Ok(v) = usize::try_from(v)
+                && v != owner
+            {
+                referenced.insert(v);
+            }
+        }
+    }
+    let dropped: Vec<usize> = curves.into_iter().filter(|s| !referenced.contains(s)).collect();
+    if dropped.is_empty() {
+        return;
+    }
+    let mut list = String::new();
+    for (k, s) in dropped.iter().take(5).enumerate() {
+        let typ = t.f.des.get(s).map_or(0, |d| d.typ);
+        let _ = write!(list, "{}entity {s} (Type {typ})", if k == 0 { "" } else { ", " });
+    }
+    if dropped.len() > 5 {
+        let _ = write!(list, " and {} more", dropped.len() - 5);
+    }
+    t.warn(format!("{} independent curve(s) not imported, stand-alone wire geometry is not supported: {list}", dropped.len()));
 }
 
 /// Sew surfaces within their owning group, keeping different parts separate.

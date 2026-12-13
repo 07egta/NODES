@@ -334,6 +334,105 @@ fn curve(w: &mut W, s: &S, id: u64, a: V3, b: V3, closed: bool) -> Result<i64> {
     }
 }
 
+/// A point of a rational B-spline (de Boor on homogeneous coordinates).
+fn spline_point(deg: usize, knots: &[f64], pts: &[V3], ws: &[f64], t: f64) -> V3 {
+    let n = pts.len();
+    let mut k = deg;
+    while k + 1 < n && knots[k + 1] <= t {
+        k += 1;
+    }
+    let mut d: Vec<[f64; 4]> = (0..=deg)
+        .map(|j| {
+            let i = k - deg + j;
+            let w = ws[i];
+            [pts[i][0] * w, pts[i][1] * w, pts[i][2] * w, w]
+        })
+        .collect();
+    for r in 1..=deg {
+        for j in (r..=deg).rev() {
+            let i = k - deg + j;
+            let den = knots[i + deg + 1 - r] - knots[i];
+            let a = if den > 0.0 { (t - knots[i]) / den } else { 0.0 };
+            let prev = d[j - 1];
+            for (x, p) in d[j].iter_mut().zip(prev) {
+                *x = (1.0 - a) * p + a * *x;
+            }
+        }
+    }
+    let h = d[deg];
+    [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+}
+
+/// Centre of the circle through three points, if they are not collinear.
+fn circumcentre(p0: V3, p1: V3, p2: V3) -> Option<V3> {
+    let (a, b) = (sub(p1, p0), sub(p2, p0));
+    let n = cross(a, b);
+    let nn = dot(n, n);
+    if !(nn > 1e-300) || !nn.is_finite() {
+        return None;
+    }
+    let (u, v) = (cross(b, n), cross(n, a));
+    let (aa, bb) = (dot(a, a), dot(b, b));
+    Some([0, 1, 2].map(|i| p0[i] + (aa * u[i] + bb * v[i]) / (2.0 * nn)))
+}
+
+/// A rational B-spline edge that is exactly a circular arc, written as a circular arc (100)
+/// on a frame (124), as a CIRCLE edge is, so the analytic curve type survives the exchange
+/// instead of becoming a NURBS approximation of itself. The arc runs from `a` to `b` in the
+/// spline's direction (the whole circle when `closed`). `None` when the spline is not a
+/// circle within a tight tolerance, or the edge's ends are not on it.
+fn circular_arc(w: &mut W, s: &S, id: u64, a: V3, b: V3, closed: bool) -> Result<Option<i64>> {
+    let e = s.e(id)?;
+    if !(e.has("B_SPLINE_CURVE") || e.name() == "B_SPLINE_CURVE_WITH_KNOTS") {
+        return Ok(None);
+    }
+    let Ok(sp) = spline(s, e, false) else { return Ok(None) };
+    // A polynomial spline is never an exact circle.
+    if sp.polynomial() || sp.deg[0] < 2 {
+        return Ok(None);
+    }
+    let (Some(pts), Some(knots), Some(ws)) = (sp.pts.first(), sp.knots.first(), sp.weights.as_ref().and_then(|w| w.first())) else {
+        return Ok(None);
+    };
+    let deg = sp.deg[0];
+    let (t0, t1) = (knots[deg], knots[pts.len()]);
+    const N: usize = 96;
+    let samples: Vec<V3> = (0..=N).map(|i| spline_point(deg, knots, pts, ws, t0 + (t1 - t0) * i as f64 / N as f64)).collect();
+    if samples.iter().flatten().any(|x| !x.is_finite()) {
+        return Ok(None);
+    }
+    let Some(c) = circumcentre(samples[0], samples[N / 3], samples[2 * N / 3]) else { return Ok(None) };
+    let r = norm(sub(samples[0], c));
+    let Some(z) = unit(cross(sub(samples[0], c), sub(samples[N / 3], c))) else { return Ok(None) };
+    let tol = 1e-7 * r.max(1.0);
+    let on_circle = |p: V3| {
+        let v = sub(p, c);
+        (norm(v) - r).abs() <= tol && dot(v, z).abs() <= tol
+    };
+    // Every sample on the circle, turning one way about `z` (no reversal).
+    let turning = samples.windows(2).all(|q| dot(cross(sub(q[0], c), sub(q[1], c)), z) > 0.0);
+    if !(r.is_finite() && r > 1e-9) || !turning || !samples.iter().all(|p| on_circle(*p)) || !on_circle(a) || !on_circle(b) {
+        return Ok(None);
+    }
+    let Some(x) = unit(sub(a, c)) else { return Ok(None) };
+    let y = cross(z, x);
+    let lb = if closed {
+        [r, 0.0]
+    } else {
+        let v = sub(b, c);
+        [dot(v, x), dot(v, y)]
+    };
+    if !closed && norm(sub(a, b)) <= tol {
+        return Ok(None);
+    }
+    let tr = w.frame(c, x, z);
+    let de = w.add(100, 0, vec![real(0.0), real(0.0), real(0.0), real(r), real(0.0), real(lb[0]), real(lb[1])]);
+    if let Some(ent) = w.get_mut(de) {
+        ent.xform = tr;
+    }
+    Ok(Some(de))
+}
+
 /// Start point of a STEP curve (for extrusion directrices).
 fn curve_start(s: &S, id: u64) -> Result<V3> {
     let e = s.e(id)?;
@@ -567,7 +666,10 @@ fn shell(w: &mut W, s: &S, id: u64, colors: &HashMap<u64, [f32; 3]>) -> Result<i
     for &(c, same, a, b) in &edges {
         let (sv, tv) = if same { (a, b) } else { (b, a) };
         let (pa, pb) = (verts.get(sv).copied().unwrap_or([0.0; 3]), verts.get(tv).copied().unwrap_or([0.0; 3]));
-        let cd = curve(w, s, c, pa, pb, sv == tv)?;
+        let cd = match circular_arc(w, s, c, pa, pb, sv == tv)? {
+            Some(arc) => arc,
+            None => curve(w, s, c, pa, pb, sv == tv)?,
+        };
         ep.extend([cd.to_string(), vlist.to_string(), (sv + 1).to_string(), vlist.to_string(), (tv + 1).to_string()]);
     }
     let elist = w.add(504, 1, ep);

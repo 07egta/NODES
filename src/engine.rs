@@ -295,11 +295,12 @@ pub struct Evaluator {
     cache_evictions: usize,
     revision: u64,
     cluster_keys: crate::cluster::CacheKeys,
-    /// Thread cap override (`None`: all available cores, up to `MAX_THREADS`).
+    /// Requested cap (None: reserve CPU capacity for the foreground).
     max_threads: Option<usize>,
 }
 impl Evaluator {
-    /// Limits the worker threads used for one graph level (1 = fully sequential).
+    /// Upper bound on worker threads (1 = sequential); CPU availability and
+    /// the shared worker budget may lower the effective cap.
     pub fn set_max_threads(&mut self, threads: usize) {
         self.max_threads = Some(threads);
     }
@@ -438,7 +439,18 @@ impl Evaluator {
                 return out;
             }
         };
-        let hidden = crate::remote_nodes::sources(graph);
+        // All phases of this immutable snapshot share the sender index.
+        // The graph validator also uses indexed sources; no per-node full
+        // graph scans are needed for remote cache keys or evaluation here.
+        let remote_index = crate::remote_nodes::RemoteIndex::new(graph);
+        let hidden = remote_index.sources();
+        let compute_node = |node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>| {
+            if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
+                remote_index.evaluate(node, outputs)
+            } else {
+                crate::cluster::evaluate_any(graph, node, outputs, &stop)
+            }
+        };
         // The graph was validated above. Avoid building a membership tree and
         // walking all cached IDs when the graph stores a contiguous ID range.
         // Sparse ordered IDs can be merged with the ordered cache keys instead.
@@ -483,13 +495,14 @@ impl Evaluator {
             }
         }
         self.cluster_keys.begin(graph);
-        let threads = if graph.nodes.len() > 1 {
-            self.max_threads
-                .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
-                .clamp(1, MAX_THREADS)
-        } else {
-            1
-        };
+        let worker_limit = scheduler::worker_limit(
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+            MAX_THREADS,
+        );
+        let threads = self
+            .max_threads
+            .unwrap_or(worker_limit)
+            .clamp(1, worker_limit);
         let mut revisions = BTreeMap::new();
         let mut retained = 0usize;
         'levels: for level in levels(&order, &hidden) {
@@ -515,7 +528,11 @@ impl Evaluator {
                         .insert(id, NodeTiming::since(node_start, false));
                     continue;
                 }
-                let extra = self.cluster_keys.key_for(graph, node);
+                let extra = if crate::remote_nodes::is_kind(node.kind) {
+                    crate::cluster::CacheExtra::Text(remote_index.key_extra(node))
+                } else {
+                    self.cluster_keys.key_for(graph, node)
+                };
                 let remote = hidden.get(&id).copied();
                 let hit = self
                     .cache
@@ -558,13 +575,12 @@ impl Evaluator {
                 // The existing batch limit bounds unpublished output memory.
                 let mut results: [Option<Computed>; MAX_LEVEL_BATCH_NODES] =
                     std::array::from_fn(|_| None);
-                scheduler::with_pool(threads, misses.len(), |pool| {
+                scheduler::with_pool(threads, misses.len(), worker_limit, |pool| {
                     let work = |k: usize, cell: &mut Option<Computed>| {
                         if !stop() {
                             let i = misses[k];
                             let began = Instant::now();
-                            let r =
-                                crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                            let r = compute_node(slots[i].node, outputs);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
@@ -585,7 +601,7 @@ impl Evaluator {
                         break;
                     }
                     let began = Instant::now();
-                    let r = crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                    let r = compute_node(slots[i].node, outputs);
                     slots[i].compute = began.elapsed();
                     if !stop() {
                         slots[i].fresh = Some(r);
@@ -715,18 +731,43 @@ struct Slot<'a> {
 /// parents of a batch are already published. Order follows `order`, which keeps the
 /// budget decisions deterministic.
 fn levels<'a>(order: &[&'a Node], hidden: &BTreeMap<NodeId, NodeId>) -> Vec<Vec<&'a Node>> {
+    // The validated order contains unique IDs. New graphs commonly use IDs
+    // 0..N; use indexed scratch storage in that case rather than one tree
+    // lookup/insertion per dependency/node. Sparse loaded or edited graphs keep
+    // the old bounded map path (never allocate by the largest serialized ID).
+    let dense = order.iter().all(|node| node.id < order.len() as NodeId);
+    let mut dense_levels = if dense {
+        vec![0usize; order.len()]
+    } else {
+        Vec::new()
+    };
     let mut level_of: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut out: Vec<Vec<&'a Node>> = Vec::new();
+    // Store level + 1, reserving 0 for an absent parent. This preserves the
+    // existing max-parent rule and the exact deterministic order of batches.
     for &node in order {
         let level = node
             .inputs
             .values()
             .chain(hidden.get(&node.id))
-            .filter_map(|p| level_of.get(p))
-            .map(|l| l + 1)
+            .map(|parent| {
+                if dense {
+                    usize::try_from(*parent)
+                        .ok()
+                        .and_then(|i| dense_levels.get(i))
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    level_of.get(parent).copied().unwrap_or(0)
+                }
+            })
             .max()
             .unwrap_or(0);
-        level_of.insert(node.id, level);
+        if dense {
+            dense_levels[node.id as usize] = level + 1;
+        } else {
+            level_of.insert(node.id, level + 1);
+        }
         if out.len() <= level {
             out.resize_with(level + 1, Vec::new);
         }
@@ -1031,16 +1072,18 @@ pub(crate) fn evaluate_node(
             .into_iter();
         &mut legacy
     };
-    let mut result = Tree::default();
+    // Both matchers yield unique paths in ascending order (master keys then
+    // the extension past the last key, or a BTreeSet). Collect the branches
+    // and bulk-build the map once instead of searching it twice per branch.
+    let mut result: Vec<(dt::Path, Vec<Value>)> = Vec::new();
     let mut total_items = 0usize;
     let mut total_weight = 0usize;
     for dt::BranchMatch { path, lists } in matched {
         cancelled(cancel)?;
         total_weight = total_weight.saturating_add(path.len() + 1);
-        if total_weight > MAX_TOTAL_WEIGHT / 2 || result.branches.len() >= MAX_ITEMS {
+        if total_weight > MAX_TOTAL_WEIGHT / 2 || result.len() >= MAX_ITEMS {
             return Err("データツリーの枝数または容量が上限を超えました。".into());
         }
-        result.branches.entry(path.clone()).or_default();
         let values = (|| -> Result<Vec<Value>, String> {
             // Empty lists are data, including non-leading lists such as cut parameters
             // or edit indices. Only a missing FirstItem scalar setting suppresses a
@@ -1079,6 +1122,18 @@ pub(crate) fn evaluate_node(
                 )?
             } else if crate::math_nodes::is_list_kind(node.kind) {
                 crate::math_nodes::run_list(node.kind, &lists, cancel)?
+            } else if let Some(batch) = crate::math_nodes::try_point_frame_batch(
+                node.kind,
+                &lists,
+                item_mode,
+                MAX_ITEMS.saturating_sub(total_items),
+                (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
+                cancel,
+            ) {
+                let values = batch?;
+                // Only weight-one, single-output point nodes enter this path.
+                total_weight = total_weight.saturating_add(values.len());
+                values
             } else if node.kind == NodeKind::BioSpaceColonization {
                 crate::biomorph::run_colonization(
                     &lists,
@@ -1090,6 +1145,8 @@ pub(crate) fn evaluate_node(
                 crate::generative::run_list(node.kind, &lists, cancel)?
             } else if node.kind == NodeKind::MeshConstruct {
                 crate::mesh_fabrication::run_list(&lists, cancel)?
+            } else if crate::mesh_generation::is_list_kind(node.kind) {
+                crate::mesh_generation::run_list(node.kind, &lists, cancel)?
             } else if crate::physics_nodes::is_list_kind(node.kind) {
                 crate::physics_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nurbs_nodes::is_list_kind(node.kind) {
@@ -1204,9 +1261,14 @@ pub(crate) fn evaluate_node(
             Ok(values)
         })()
         .map_err(|e| format!("枝 {}: {e}", dt::path_text(&path)))?;
-        result.branches.insert(path, values);
+        result.push((path, values));
     }
-    checked_tree(result, cancel)
+    checked_tree(
+        Tree {
+            branches: result.into_iter().collect(),
+        },
+        cancel,
+    )
 }
 pub(crate) fn checked_tree(tree: Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     if tree.branches.len() > MAX_ITEMS || tree.branches.keys().any(|p| p.len() > 32) {
@@ -1310,6 +1372,7 @@ fn preflight_run(
         }
         // Outer and inner copies plus the stitched rim.
         NodeKind::Shell => (shape(args)?.weight().saturating_mul(3), 1),
+        k if crate::mesh_generation::is_item_kind(k) => crate::mesh_generation::estimate(k, args)?,
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::estimate(k, args)?,
         k if crate::implicit::is_kind(k) => crate::implicit::estimate(k, args)?,
         k if crate::mathematical_surfaces::is_kind(k) => {
@@ -1382,6 +1445,46 @@ pub(crate) fn as_mesh(mesh: Mesh, cancel: &dyn Fn() -> bool) -> Result<Vec<Value
     validate_mesh(&mesh, cancel)?;
     Ok(vec![Value::Mesh(Arc::new(mesh))])
 }
+/// Validate and forward an already-owned immutable triangle preview without
+/// cloning its vertices or faces. Other mesh producers still use `as_mesh`.
+pub(crate) fn as_shared_mesh(
+    mesh: &Arc<Mesh>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    validate_mesh(mesh, cancel)?;
+    Ok(vec![Value::Mesh(Arc::clone(mesh))])
+}
+
+#[cfg(test)]
+mod shared_mesh_tests {
+    use super::*;
+
+    #[test]
+    fn shared_preview_reuses_buffers_and_keeps_validation() {
+        let mesh = Arc::new(Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        });
+        let output = as_shared_mesh(&mesh, &|| false).unwrap();
+        let [Value::Mesh(result)] = output.as_slice() else {
+            panic!("one mesh expected");
+        };
+        assert!(Arc::ptr_eq(&mesh, result));
+        assert!(as_shared_mesh(&mesh, &|| true).is_err());
+
+        let bad_index = Arc::new(Mesh {
+            vertices: mesh.vertices.clone(),
+            triangles: vec![[0, 1, 3]],
+        });
+        assert!(as_shared_mesh(&bad_index, &|| false).is_err());
+        let degenerate = Arc::new(Mesh {
+            vertices: mesh.vertices.clone(),
+            triangles: vec![[0, 1, 1]],
+        });
+        assert!(as_shared_mesh(&degenerate, &|| false).is_err());
+    }
+}
+
 pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>, String> {
     if points.iter().any(|p| !finite_point(*p)) {
         return Err("曲線の座標が大きすぎます。".into());
@@ -1401,6 +1504,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
     match kind {
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::run(k, a, cancel),
         k if crate::implicit::is_kind(k) => crate::implicit::run(k, a, cancel),
+        k if crate::mesh_generation::is_item_kind(k) => {
+            crate::mesh_generation::run_item(k, a, cancel)
+        }
         k if crate::mesh_fields::is_kind(k) => crate::mesh_fields::run(k, a, cancel),
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::run(k, a, cancel)
@@ -1454,8 +1560,8 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let y = num(a, 1)?;
             let v = match kind {
                 Subtract => x - y,
-                Min => x.min(y),
-                Max => x.max(y),
+                Min => ordered_min(x, y),
+                Max => ordered_max(x, y),
                 Modulo => {
                     if y == 0. {
                         return Err(
@@ -1794,7 +1900,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | PointArray | Rotate3d | Shear | Taper | FractalTree | CylinderWrap | Delaunay2d
         | PopulateMesh | CurveArray | NoiseField | LifeGrid | ShapeMorph | InsetCell
         | MeshFacePanels | TruchetPattern | AsanohaPattern | ShippoPattern | PowerDiagram2d
-        | LloydRelax2d => crate::generative::run_item(kind, a, cancel),
+        | LloydRelax2d | CrystalGrid | PenroseTriangles | TextilePlainWeave => {
+            crate::generative::run_item(kind, a, cancel)
+        }
         Random | Populate | Noise | NoiseDeform | Shell | OverhangCheck | Distance
         | PointComponent => crate::gh_nodes::run_item(kind, a, cancel),
         ArcCurve | Polyline | SmoothCurve | OffsetCurve | PointOnCurve | DivideCurve | Pipe
@@ -1804,6 +1912,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         PlaneSurface
         | NurbsPanel
+        | SurfaceSoftMove
         | BilinearSurface
         | CylinderSurface
         | FrustumSurface
@@ -1902,6 +2011,23 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
     }
 }
 
+/// IEEE 754-2019 `minimum` for non-NaN inputs: equal zeros order -0 below +0.
+/// `f64::min` leaves the sign of a zero tie unspecified.
+pub(crate) fn ordered_min(a: f64, b: f64) -> f64 {
+    if a == b {
+        if a.is_sign_negative() { a } else { b }
+    } else {
+        a.min(b)
+    }
+}
+/// IEEE 754-2019 `maximum` for non-NaN inputs: equal zeros order +0 above -0.
+pub(crate) fn ordered_max(a: f64, b: f64) -> f64 {
+    if a == b {
+        if a.is_sign_negative() { b } else { a }
+    } else {
+        a.max(b)
+    }
+}
 pub(crate) fn finite_point(p: [f64; 3]) -> bool {
     p.into_iter().all(|v| v.is_finite() && v.abs() <= 1e9)
 }
@@ -2326,21 +2452,37 @@ fn sphere(
     rings: usize,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Mesh, String> {
-    checked_size(segments * (rings - 1) + 2, segments * (rings - 1) * 2)?;
+    if segments < 3 || rings < 2 || !radius.is_finite() || radius <= 0. {
+        return Err("球には正の半径、周3以上、縦2以上の分割が必要です。".into());
+    }
+    let count = segments.saturating_mul(rings - 1);
+    let vertices = count.saturating_add(2);
+    let triangles = count.saturating_mul(2);
+    checked_size(vertices, triangles)?;
+    cancelled(cancel)?;
     let mut m = Mesh {
-        vertices: vec![[0., 0., radius]],
-        triangles: Vec::new(),
+        vertices: Vec::with_capacity(vertices),
+        triangles: Vec::with_capacity(triangles),
     };
+    m.vertices.push([0., 0., radius]);
+    let mut angles = Vec::with_capacity(segments);
+    for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
+        }
+        let a = TAU * j as f64 / segments as f64;
+        angles.push((a.cos(), a.sin()));
+    }
     for row in 1..rings {
         cancelled(cancel)?;
         let p = PI * row as f64 / rings as f64;
-        for j in 0..segments {
-            let a = TAU * j as f64 / segments as f64;
-            m.vertices.push([
-                radius * p.sin() * a.cos(),
-                radius * p.sin() * a.sin(),
-                radius * p.cos(),
-            ]);
+        let r = radius * p.sin();
+        let z = radius * p.cos();
+        for (j, &(cos, sin)) in angles.iter().enumerate() {
+            if j % 512 == 0 {
+                cancelled(cancel)?;
+            }
+            m.vertices.push([r * cos, r * sin, z]);
         }
     }
     let south = m.vertices.len() as u32;
@@ -2350,7 +2492,11 @@ fn sphere(
             .push([0, (1 + j) as u32, (1 + (j + 1) % segments) as u32]);
     }
     for row in 0..rings - 2 {
+        cancelled(cancel)?;
         for j in 0..segments {
+            if j % 512 == 0 {
+                cancelled(cancel)?;
+            }
             let a = (1 + row * segments + j) as u32;
             let b = (1 + row * segments + (j + 1) % segments) as u32;
             let c = a + segments as u32;
@@ -3051,6 +3197,21 @@ mod tests {
     }
 
     #[test]
+    fn sphere_generation_preserves_closed_poles_and_rejects_invalid_counts() {
+        for (u, v) in [(3, 2), (16, 8), (192, 96)] {
+            let m = sphere(2., u, v, &|| false).unwrap();
+            assert_eq!(m.vertices.len(), u * (v - 1) + 2);
+            assert_eq!(m.triangles.len(), 2 * u * (v - 1));
+            closed_positive(&m);
+            assert!(m.vertices.iter().all(|p| (length(*p) - 2.).abs() < 1e-12));
+        }
+        assert!(sphere(2., 3, 0, &|| false).is_err());
+        assert!(sphere(2., usize::MAX, 2, &|| false).is_err());
+        assert!(sphere(0., 8, 4, &|| false).is_err());
+        assert!(sphere(2., 8, 4, &|| true).is_err());
+    }
+
+    #[test]
     fn wide_levels_are_batched_without_crossing_dependency_boundaries() {
         let mut graph = Graph::default();
         let roots: Vec<_> = (0..(MAX_LEVEL_BATCH_NODES * 3 + 1))
@@ -3075,6 +3236,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             roots.into_iter().chain([tip]).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn dense_and_sparse_levels_preserve_hidden_and_duplicate_wire_order() {
+        let mut graph = Graph::default();
+        let root = add(&mut graph, NodeKind::Number);
+        let independent = add(&mut graph, NodeKind::Number);
+        let send = add(&mut graph, NodeKind::RemoteSend);
+        let receive = add(&mut graph, NodeKind::RemoteReceive);
+        let tip = add(&mut graph, NodeKind::Add);
+        graph.node_mut(send).unwrap().script = "level".into();
+        graph.node_mut(receive).unwrap().script = "level".into();
+        graph.connect(root, send, "value").unwrap();
+        graph.connect(receive, tip, "a").unwrap();
+        graph.connect(receive, tip, "b").unwrap();
+        let batches = |graph: &Graph| {
+            let order = graph.topological_nodes().unwrap();
+            let hidden = crate::remote_nodes::sources(graph);
+            levels(&order, &hidden)
+                .into_iter()
+                .map(|batch| batch.into_iter().map(|node| node.id).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let dense = batches(&graph);
+        assert_eq!(
+            dense,
+            vec![vec![root, independent], vec![send, receive], vec![tip]]
+        );
+
+        // Extremely sparse IDs must not lead to allocations of their maximum.
+        let sparse_id = |id: NodeId| NodeId::MAX - 100 + id * 3;
+        for node in &mut graph.nodes {
+            node.id = sparse_id(node.id);
+            for source in node.inputs.values_mut() {
+                *source = sparse_id(*source);
+            }
+        }
+        graph.next_id = NodeId::MAX;
+        graph.nodes.reverse();
+        let expected = dense
+            .into_iter()
+            .map(|batch| batch.into_iter().map(sparse_id).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(batches(&graph), expected);
     }
 
     #[test]
