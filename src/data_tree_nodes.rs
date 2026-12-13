@@ -720,32 +720,7 @@ pub fn run_list(
             list_ops::insert_items(list, lists[1], lists[2], wrap, cancel)
         }
         MemberIndex => {
-            // Structural equality of distinct curves/meshes can traverse their
-            // payloads. Count that worst-case work, not just the number of pairs.
-            let weighted = |values: &[Value]| {
-                values.iter().fold(0usize, |used, value| {
-                    used.saturating_add(value.weight().max(1))
-                })
-            };
-            let comparisons = weighted(list)
-                .saturating_mul(lists[1].len())
-                .max(weighted(lists[1]).saturating_mul(len));
-            if comparisons > 1_000_000 {
-                return Err("検索比較の計算量が上限を超えました。".into());
-            }
-            let mut out = Vec::new();
-            for member in lists[1] {
-                for (i, v) in list.iter().enumerate() {
-                    cancelled(cancel)?;
-                    if v == member {
-                        if out.len() >= remaining.min(MAX_ITEMS) {
-                            return Err("検索結果が多すぎます。".into());
-                        }
-                        out.push(Value::Number(i as f64));
-                    }
-                }
-            }
-            Ok(out)
+            crate::set_ops::member_indices(list, lists[1], remaining.min(MAX_ITEMS), cancel)
         }
         RandomReduce | Jitter => {
             let mut rng = crate::gh_nodes::Rng::new(setting(lists, 2)? as u64);

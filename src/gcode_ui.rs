@@ -50,33 +50,43 @@ fn printer_picker(ui: &mut egui::Ui, settings: &mut GcodeSettings, query: &mut S
         })
         .take(PICKER_LIMIT)
         .collect();
-    egui::ScrollArea::vertical()
-        .id_salt("gcode_printer_list")
-        .max_height(220.0)
+    // The list stays folded until the user searches or opens it, so the
+    // dialog keeps the compact height of a closed picker and the window's own
+    // scroll still reaches the estimate and save buttons on short screens.
+    egui::CollapsingHeader::new(theme::small("機種の一覧"))
+        .id_salt("gcode_printer_list_header")
+        .default_open(false)
+        .open((!query.is_empty()).then_some(true))
         .show(ui, |ui| {
-            if hits.is_empty() {
-                ui.label(theme::small("一致する機種がありません。"));
-            }
-            let mut last_brand = "";
-            for index in hits {
-                let Some(spec) = table::PRINTERS.get(index) else {
-                    continue;
-                };
-                if spec.brand != last_brand {
-                    ui.label(RichText::new(spec.brand).strong());
-                    last_brand = spec.brand;
-                }
-                let [bx, by, bz] = spec.bed_mm;
-                let origin = match spec.origin {
-                    table::Origin::Corner => "原点: 角",
-                    table::Origin::Center => "原点: 中心",
-                };
-                let selected = settings.printer.id == spec.id;
-                let label = format!("{}  （{bx:.0}×{by:.0}×{bz:.0} mm・{origin}）", spec.name_ja);
-                if ui.selectable_label(selected, label).clicked() {
-                    apply_printer(settings, spec);
-                }
-            }
+            egui::ScrollArea::vertical()
+                .id_salt("gcode_printer_list")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    if hits.is_empty() {
+                        ui.label(theme::small("一致する機種がありません。"));
+                    }
+                    let mut last_brand = "";
+                    for index in hits {
+                        let Some(spec) = table::PRINTERS.get(index) else {
+                            continue;
+                        };
+                        if spec.brand != last_brand {
+                            ui.label(RichText::new(spec.brand).strong());
+                            last_brand = spec.brand;
+                        }
+                        let [bx, by, bz] = spec.bed_mm;
+                        let origin = match spec.origin {
+                            table::Origin::Corner => "原点: 角",
+                            table::Origin::Center => "原点: 中心",
+                        };
+                        let selected = settings.printer.id == spec.id;
+                        let label =
+                            format!("{}  （{bx:.0}×{by:.0}×{bz:.0} mm・{origin}）", spec.name_ja);
+                        if ui.selectable_label(selected, label).clicked() {
+                            apply_printer(settings, spec);
+                        }
+                    }
+                });
         });
 }
 
@@ -702,16 +712,15 @@ mod tests {
             let mut fixture = Dialog::new(1100.);
             fixture.ctx.set_visuals(visuals);
             fixture.reach("警告: 未検証の機能です。初回は必ず印刷を見守ってください。");
-            fixture.reach("選択中: Bambu Lab A1 mini");
-            // Change the preset in the fixture, then inspect the real closed combo.
+            // The dialog names the selected printer-table entry.
+            let mini = format!("選択中: {}", Preset::BambuA1Mini.spec().name_ja);
+            let a1 = format!("選択中: {}", Preset::BambuA1.spec().name_ja);
+            fixture.reach(&mini);
+            // Change the preset in the fixture, then inspect the selection line.
             fixture.dialog.settings = GcodeSettings::for_preset(Preset::BambuA1);
-            fixture.reach("選択中: Bambu Lab A1");
+            fixture.reach(&a1);
             let (frame, _) = fixture.frame(vec![]);
-            assert!(
-                fixture
-                    .visible(&frame, "選択中: Bambu Lab A1 mini")
-                    .is_none()
-            );
+            assert!(fixture.visible(&frame, &mini).is_none());
 
             fixture.reach("保存不可: 有効な見積もりが必要です。");
             let save = fixture.reach("G-code として保存…");

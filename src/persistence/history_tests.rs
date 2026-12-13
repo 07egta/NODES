@@ -204,7 +204,7 @@ fn full_metadata_and_nested_parameter_bits_survive_both_directions() {
     project.graph.nodes[0].params.insert("value".into(), -0.);
     project.graph.nodes[0].baked = Some(Baked {
         inputs: BTreeMap::new(),
-        data: serde_json::json!({"items": [-0.0]}),
+        data: serde_json::json!({"items": [-0.0]}).into(),
     });
     project.graph.notes.push(Note {
         text: "note".into(),
@@ -222,7 +222,8 @@ fn full_metadata_and_nested_parameter_bits_survive_both_directions() {
     history.checkpoint(&project);
 
     project.graph.nodes[0].params.insert("value".into(), 0.);
-    project.graph.nodes[0].baked.as_mut().unwrap().data = serde_json::json!({"items": [0.0]});
+    project.graph.nodes[0].baked.as_mut().unwrap().data =
+        serde_json::json!({"items": [0.0]}).into();
     project.graph.clusters[0].graph.nodes[0]
         .params
         .insert("value".into(), 0.);
@@ -312,7 +313,7 @@ fn isolated_signed_zero_edits_are_not_deduplicated() {
         if baked {
             project.graph.nodes[0].baked = Some(Baked {
                 inputs: BTreeMap::new(),
-                data: serde_json::json!([-0.0]),
+                data: serde_json::json!([-0.0]).into(),
             });
         } else {
             project.graph.nodes[0].params.insert("value".into(), -0.);
@@ -321,7 +322,7 @@ fn isolated_signed_zero_edits_are_not_deduplicated() {
         let mut history = History::default();
         let before = project.clone();
         if baked {
-            project.graph.nodes[0].baked.as_mut().unwrap().data = serde_json::json!([0.0]);
+            project.graph.nodes[0].baked.as_mut().unwrap().data = serde_json::json!([0.0]).into();
         } else {
             project.graph.nodes[0].params.insert("value".into(), 0.);
         }
