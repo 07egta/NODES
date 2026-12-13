@@ -214,6 +214,34 @@ mod tests {
     }
 
     #[test]
+    fn face_contact_intersection_is_empty_instead_of_a_flat_sheet() {
+        let a = crate::engine::box_mesh(2., 2., 2.);
+        let shifted = |m: &Mesh, t: [f64; 3]| Mesh {
+            vertices: m
+                .vertices
+                .iter()
+                .map(|p| [p[0] + t[0], p[1] + t[1], p[2] + t[2]])
+                .collect(),
+            triangles: m.triangles.clone(),
+        };
+        let stop = &|| false;
+        for b in [
+            shifted(&a, [2., 0., 0.]),
+            shifted(&crate::engine::box_mesh(2., 3., 1.), [2., 0.5, 0.5]),
+        ] {
+            // Before: four triangles of zero volume, a sheet on the shared face.
+            assert_eq!(apply(&a, &b, 2., stop), Ok(Mesh::default()));
+            let union = apply(&a, &b, 0., stop).unwrap();
+            fuzz::closed_oriented(&union).unwrap();
+            let expected = fuzz::signed_volume(&a) + fuzz::signed_volume(&b);
+            assert!((fuzz::signed_volume(&union) - expected).abs() < 1e-12);
+            let cut = apply(&a, &b, 1., stop).unwrap();
+            fuzz::closed_oriented(&cut).unwrap();
+            assert!((fuzz::signed_volume(&cut) - 8.).abs() < 1e-12);
+        }
+    }
+
+    #[test]
     fn empty_operand_does_not_hide_other_invalid_input_or_cancellation() {
         let empty = Mesh::default();
         let valid = tetrahedron(0.);

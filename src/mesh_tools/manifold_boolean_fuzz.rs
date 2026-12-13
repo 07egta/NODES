@@ -363,3 +363,14 @@ fn randomized_closed_mesh_booleans_are_closed_oriented_and_volume_exact() {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Seeds that failed before the sheet and sliver repairs: a face-contact
+/// intersection returned a flat sheet (1446), a coplanar cut left a sheet
+/// beside the solid (1209), and cap or tiny triangles made the node output
+/// check reject a correct result (6915, 14426, 1694, 1153).
+#[test]
+fn boolean_fuzz_seeds_that_once_failed_stay_fixed() {
+    for seed in [1446, 1209, 6915, 14426, 1694, 1153] {
+        check_seed(seed).unwrap();
+    }
+}
