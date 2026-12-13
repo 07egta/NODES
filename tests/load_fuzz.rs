@@ -684,12 +684,12 @@ fn handcrafted(seed: &[u8]) -> Vec<(String, Vec<u8>)> {
         for anchor in ["\"name\"", "\"params\"", "\"nodes\"", "\"position\""] {
             if let Some(at) = text.find(anchor) {
                 let open = "[".repeat(depth);
-                let mut bytes = text[..at].as_bytes().to_vec();
+                let mut bytes = text.as_bytes()[..at].to_vec();
                 bytes.extend_from_slice(b"\"deep\":");
                 bytes.extend_from_slice(open.as_bytes());
                 bytes.extend(std::iter::repeat_n(b']', depth));
                 bytes.extend_from_slice(b",");
-                bytes.extend_from_slice(text[at..].as_bytes());
+                bytes.extend_from_slice(&text.as_bytes()[at..]);
                 cases.push((format!("nesting {depth} before {anchor}"), bytes));
             }
         }
