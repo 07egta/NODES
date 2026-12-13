@@ -3184,7 +3184,8 @@ impl Map2 for P3 {
 /// The segment where two triangles cross, if they do.
 ///
 /// Every side decision uses the certified [`orient3d`](crate::robust_geometry::orient3d)
-/// sign of the represented corners (binary64 interval filter, exact integer fallback),
+/// sign of the represented corners (binary64 error-bound and interval filters, exact
+/// integer fallback),
 /// never a rounded plane distance. Exact ties are handled one way only:
 /// coplanar or degenerate pairs and single-point contacts give `None`; a corner
 /// exactly on the other plane is returned as itself, so a shared edge comes back
@@ -3192,47 +3193,51 @@ impl Map2 for P3 {
 /// their parameter comes from double-double plane distances and is clamped to
 /// that edge.
 fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
-    use crate::robust_geometry::{orient3d, orient3d_estimate};
+    use crate::robust_geometry::{OrientPlane, PlaneEstimate};
     use std::cmp::Ordering::{Equal, Greater, Less};
+    // Exact sides of `t`'s corners against `plane`; `None` for non-finite
+    // corners. Each plane's minors are prepared once for its three queries.
     let sides = |plane: [P3; 3], t: [P3; 3]| -> Option<[std::cmp::Ordering; 3]> {
-        let [a, b, c] = plane;
-        Some([
-            orient3d(a, b, c, t[0])?.sign,
-            orient3d(a, b, c, t[1])?.sign,
-            orient3d(a, b, c, t[2])?.sign,
-        ])
+        let plane = OrientPlane::new(plane[0], plane[1], plane[2])?;
+        Some([plane.side(t[0])?, plane.side(t[1])?, plane.side(t[2])?])
+    };
+    let separated = |s: [std::cmp::Ordering; 3]| {
+        s.iter().all(|&x| x == Greater) || s.iter().all(|&x| x == Less)
     };
     // The part of `t` on the plane of `other`, from exact sides `s`.
     let crossing = |t: [P3; 3], s: [std::cmp::Ordering; 3], other: [P3; 3]| -> Option<(P3, P3)> {
-        if s.iter().all(|&x| x == Greater) || s.iter().all(|&x| x == Less) {
-            return None;
-        }
         // Estimated distances only place a point inside an edge whose ends
         // are already certified to lie strictly on opposite sides.
-        let dist = |p: P3| orient3d_estimate(other[0], other[1], other[2], p);
-        let mut pts = Vec::with_capacity(3);
+        // Each corner's distance is estimated at most once.
+        let plane = PlaneEstimate::new(other[0], other[1], other[2]);
+        let mut dist = [None; 3];
+        let mut dist_at = |k: usize| *dist[k].get_or_insert_with(|| plane.value(t[k]));
+        let mut pts = [[0.; 3]; 3];
+        let mut count = 0;
         for k in 0..3 {
             let (a, b) = (k, (k + 1) % 3);
-            let (pa, pb) = (t.get(a).copied()?, t.get(b).copied()?);
-            let (sa, sb) = (s.get(a).copied()?, s.get(b).copied()?);
+            let (pa, pb) = (t[a], t[b]);
+            let (sa, sb) = (s[a], s[b]);
             if sa == Equal {
-                pts.push(pa);
+                pts[count] = pa;
+                count += 1;
             } else if sb != Equal && sa != sb {
-                let (da, db) = (dist(pa), dist(pb));
+                let (da, db) = (dist_at(a), dist_at(b));
                 let u = da / (da - db);
                 let u = if u.is_finite() { u.clamp(0., 1.) } else { 0.5 };
-                pts.push(add(pa, scale(sub(pb, pa), u)));
+                pts[count] = add(pa, scale(sub(pb, pa), u));
+                count += 1;
             }
         }
-        match pts.as_slice() {
-            [a, b] => Some((*a, *b)),
-            _ => None,
-        }
+        (count == 2).then_some((pts[0], pts[1]))
     };
     let s1 = sides(t2, t1)?;
+    if separated(s1) {
+        return None;
+    }
     let s2 = sides(t1, t2)?;
     // All corners on the other plane: coplanar faces or a degenerate triangle.
-    if s1.iter().all(|&x| x == Equal) || s2.iter().all(|&x| x == Equal) {
+    if separated(s2) || s1.iter().all(|&x| x == Equal) || s2.iter().all(|&x| x == Equal) {
         return None;
     }
     let (a0, a1) = crossing(t1, s1, t2)?;

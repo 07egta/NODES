@@ -611,29 +611,101 @@ fn orient3_filter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<
 /// such products is zero or at least `2^-652`, every product of three is
 /// normal and finite, and sums that land below the normal range are exact.
 fn orient3_static_filter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ordering> {
-    const LO: f64 = 4.909_093_465_297_727e-91; // 2^-300
-    const HI: f64 = 2.037_035_976_334_486e90; // 2^300
-    const ERRBOUND: f64 = 8. * f64::EPSILON / 2.; // 8 * 2^-53
-    let diff = |p: [f64; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-    let (u, v, w) = (diff(b), diff(c), diff(d));
-    let in_range = |x: f64| x == 0. || (LO..=HI).contains(&x.abs());
-    if !u.iter().chain(&v).chain(&w).all(|&x| in_range(x)) {
-        return None;
+    OrientPlane::prepare(a, b, c).static_side(d)
+}
+
+const STATIC_LO: f64 = 4.909_093_465_297_727e-91; // 2^-300
+const STATIC_HI: f64 = 2.037_035_976_334_486e90; // 2^300
+const STATIC_ERRBOUND: f64 = 8. * f64::EPSILON / 2.; // 8 * 2^-53
+
+fn static_range(x: &[f64; 3]) -> bool {
+    x.iter()
+        .all(|&x| x == 0. || (STATIC_LO..=STATIC_HI).contains(&x.abs()))
+}
+
+/// The oriented plane of a triangle `abc`, prepared for many [`orient3d`]
+/// queries: the 2x2 minors of `b - a` and `c - a` are computed once.
+///
+/// `det(b-a, c-a, d-a) = (d-a) . ((b-a) x (c-a))` is evaluated in the same
+/// order as Shewchuk's orient3d (one row times the rounded minors of the other
+/// two), so his forward error bound applies unchanged with the permanent
+/// built from the same products.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OrientPlane {
+    corners: [[f64; 3]; 3],
+    minors: [f64; 3],
+    minor_permanents: [f64; 3],
+    in_range: bool,
+}
+
+impl OrientPlane {
+    /// `None` when a corner is not finite.
+    pub(crate) fn new(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<Self> {
+        if [a, b, c].iter().flatten().any(|x| !x.is_finite()) {
+            return None;
+        }
+        Some(Self::prepare(a, b, c))
     }
-    let (v1w2, v2w1) = (v[1] * w[2], v[2] * w[1]);
-    let (v2w0, v0w2) = (v[2] * w[0], v[0] * w[2]);
-    let (v0w1, v1w0) = (v[0] * w[1], v[1] * w[0]);
-    let det = u[0] * (v1w2 - v2w1) + u[1] * (v2w0 - v0w2) + u[2] * (v0w1 - v1w0);
-    let permanent = u[0].abs() * (v1w2.abs() + v2w1.abs())
-        + u[1].abs() * (v2w0.abs() + v0w2.abs())
-        + u[2].abs() * (v0w1.abs() + v1w0.abs());
-    let bound = ERRBOUND * permanent;
-    if det > bound {
-        Some(Ordering::Greater)
-    } else if -det > bound {
-        Some(Ordering::Less)
-    } else {
-        None
+
+    fn prepare(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Self {
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let mut minors = [0.; 3];
+        let mut minor_permanents = [0.; 3];
+        for i in 0..3 {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            let (p, q) = (u[j] * v[k], u[k] * v[j]);
+            minors[i] = p - q;
+            minor_permanents[i] = p.abs() + q.abs();
+        }
+        Self {
+            corners: [a, b, c],
+            minors,
+            minor_permanents,
+            in_range: static_range(&u) && static_range(&v),
+        }
+    }
+
+    /// Shewchuk's semi-static stage: the plain binary64 determinant decides
+    /// when it exceeds a forward error bound on its permanent.
+    ///
+    /// Shewchuk (1997) bounds the rounding error of this evaluation order by
+    /// `(7 + 56 eps) eps * permanent` with `eps = 2^-53`; `8 eps` is used here.
+    /// That bound assumes no underflow or overflow, so the stage only runs when
+    /// every nonzero coordinate difference lies in `[2^-300, 2^300]`: then each
+    /// product of two differences is a normal number, a rounded difference of
+    /// two such products is zero or at least `2^-652`, every product of three
+    /// is normal and finite, and sums that land below the normal range are
+    /// exact.
+    fn static_side(&self, d: [f64; 3]) -> Option<Ordering> {
+        let a = self.corners[0];
+        let w = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+        if !self.in_range || !static_range(&w) {
+            return None;
+        }
+        let (m, p) = (self.minors, self.minor_permanents);
+        let det = w[0] * m[0] + w[1] * m[1] + w[2] * m[2];
+        let permanent = w[0].abs() * p[0] + w[1].abs() * p[1] + w[2].abs() * p[2];
+        let bound = STATIC_ERRBOUND * permanent;
+        if det > bound {
+            Some(Ordering::Greater)
+        } else if -det > bound {
+            Some(Ordering::Less)
+        } else {
+            None
+        }
+    }
+
+    /// The certified sign of [`orient3d`] for this plane and `d`.
+    pub(crate) fn side(&self, d: [f64; 3]) -> Option<Ordering> {
+        if !d.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        if let Some(sign) = self.static_side(d) {
+            return Some(sign);
+        }
+        let [a, b, c] = self.corners;
+        Some(orient3d_slow(a, b, c, d))
     }
 }
 
@@ -686,6 +758,11 @@ pub fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ce
     })
 }
 
+/// The interval and exact stages of [`orient3d`] for finite points.
+fn orient3d_slow(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Ordering {
+    orient3_filter(a, b, c, d).unwrap_or_else(|| orient3d_exact([a, b, c, d]))
+}
+
 fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
     let bb = s - a;
@@ -712,23 +789,43 @@ fn dd_scale(x: (f64, f64), d: f64) -> (f64, f64) {
     fast_two_sum(p, e + x.1 * d)
 }
 
-/// det(b-a, c-a, d-a) estimated with error-free products and double-double
-/// sums (Dekker/Shewchuk expansions of two components). The coordinate
-/// differences are the only rounded inputs, so nearly coplanar points keep
-/// about 100 bits of the cancelling sum instead of the 53 of a plain binary64
-/// determinant. Use [`orient3d`] for the sign; this value only places points.
-pub(crate) fn orient3d_estimate(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
-    let diff = |p: [f64; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-    let (u, v, w) = (diff(b), diff(c), diff(d));
-    let minor = |i: usize, j: usize| {
-        let (p, q) = (two_product(v[i], w[j]), two_product(v[j], w[i]));
-        dd_add(p, (-q.0, -q.1))
-    };
-    let sum = dd_add(
-        dd_add(dd_scale(minor(1, 2), u[0]), dd_scale(minor(2, 0), u[1])),
-        dd_scale(minor(0, 1), u[2]),
-    );
-    sum.0 + sum.1
+/// det(b-a, c-a, d-a) for one plane `abc` and many points `d`, estimated with
+/// error-free products and double-double sums (Dekker/Shewchuk expansions of
+/// two components). The coordinate differences are the only rounded inputs, so
+/// nearly coplanar points keep about 100 bits of the cancelling sum instead of
+/// the 53 of a plain binary64 determinant. Use [`orient3d`] for the sign; this
+/// value only places points.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlaneEstimate {
+    origin: [f64; 3],
+    minors: [(f64, f64); 3],
+}
+
+impl PlaneEstimate {
+    pub(crate) fn new(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Self {
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let minor = |i: usize| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            let (p, q) = (two_product(u[j], v[k]), two_product(u[k], v[j]));
+            dd_add(p, (-q.0, -q.1))
+        };
+        Self {
+            origin: a,
+            minors: [minor(0), minor(1), minor(2)],
+        }
+    }
+
+    pub(crate) fn value(&self, d: [f64; 3]) -> f64 {
+        let a = self.origin;
+        let w = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+        let m = self.minors;
+        let sum = dd_add(
+            dd_add(dd_scale(m[0], w[0]), dd_scale(m[1], w[1])),
+            dd_scale(m[2], w[2]),
+        );
+        sum.0 + sum.1
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
