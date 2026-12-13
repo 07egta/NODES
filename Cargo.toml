@@ -44,6 +44,7 @@ rhai = { version = "=1.27.0", default-features = false, features = ["std", "no_m
 solidcraft-geom = { path = "crates/sc-geom" }
 solidcraft-kernel = { path = "crates/sc-kernel" }
 solidcraft-sketch = { path = "crates/sc-sketch" }
+ureq = { version = "3.6.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Existing locked Win32 bindings; no default pipe ACL or TCP listener.
