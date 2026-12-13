@@ -99,7 +99,12 @@ fn tiny_projected_thin_patch_face_order_and_translation() {
     close(report.minimum_normal_thickness, 0.6);
     close(report.cavities[0].volume, 1.85);
     assert_eq!(report.faces.len(), mesh.triangles.len());
-    assert!(report.faces[10].thin && report.faces[11].thin);
+    // The x = 0 outer face is split by its diagonal. Only face 10 covers the
+    // (y, z) cross-section of the 0.5 x 0.5 cavity, so only it reaches the
+    // 0.6 mm wall; face 11 spans the full 10 mm thickness and is not thin.
+    // `thin` is documented per input triangle, not per coplanar patch.
+    assert!(report.faces[10].thin);
+    assert!(!report.faces[11].thin);
     assert_eq!(report.faces[10].rgba, [220, 55, 55, 255]);
     assert!(!report.faces[0].thin);
     let mut permuted = mesh.clone();
