@@ -32,6 +32,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
+| 2026-12-07 | `crates/sc-geom/src/bvh{,_triangles,_tests}.rs` | 三角形専用 BVH の分割、探索、Refit、点・領域検索とベンチマーク | f64 と既存 API を維持し、依存を増やさず大規模メッシュを扱う |
 | 2026-12-07 | `crates/sc-geom/src/mass_quadrature.rs` | 非トリムNURBSの求積格子で軸基底と局所同次制御格子を再利用 | 評価位置・加算順・許容誤差・細分規則を変えずに曲面偏導関数の重複計算を削減 |
 | 2026-11-27 | `crates/sc-geom/Cargo.toml`, `crates/sc-kernel/Cargo.toml` | `workspace = true` の継承を明示値に置き換え、`publish = false`、`rust-version = "1.88"`。lint 設定は SolidCraft の workspace と同じ内容を各 crate に複写 | NODES の workspace は SolidCraft の workspace 定義を持たないため |
 | 2026-11-27 | `crates/sc-kernel/Cargo.toml` | dev-dependencies（proptest、truck-meshalgo の `test-hooks`）を削除し、`crates/kernel/tests/` を取り込まない | NODES の CI はルート package のテストのみ実行し、ロックファイルを小さく保つため。カーネル自身の網羅テストは上流で実行される |
@@ -42,10 +43,13 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 2026-12-07 | `crates/sc-kernel/src/ops.rs` | 同じブーリアン演算の再試行で入力メッシュの Halton 点の内外判定を再利用。サンプル順・判定閾値・依存・ライセンスは変更なし | 候補ごとの重複判定を削減 |
 | 2026-12-07 | `crates/sc-kernel/src/ops.rs` | 既定の不一致率に達した候補は、全サンプル数を分母にして検査を早期終了 | 棄却が確定した後のレイ判定を省く。判定閾値・依存・ライセンスは変更なし |
 | 2026-12-07 | `crates/sc-geom/src/brep/solid_validation.rs`, `crates/sc-geom/src/brep.rs` | 読み取り専用の位相・平面トリム・交差候補診断を追加。未検証条件を明示 | 製造前検証で不正形状と未判定を区別。既存構造・修復・Boolean は変更しない |
+| 2026-12-12 | `crates/sc-kernel/src/continuity.rs`, `continuity/adaptive.rs`, `lib.rs` | 面の投影・法線・法曲率評価を共通化。稜線別の候補位置の絞り込みと測定不能時のエラーを追加 | 集計値だけでなく、修正する稜線番号と位置を出すため。従来の等間隔測定は維持 |
 | 2026-12-07 | `crates/sc-kernel/src/step_out.rs` | 平面境界の直線近似前にスプライン制御点の直線性を確認。累積した微小な折り返しの検出は別途対応 | 少数のサンプル点の間に隠れた湾曲を、直線境界として保存しないため |
+| 2026-12-07 | `crates/sc-geom/src/fill_general.rs`, `fill_general_quality.rs`, `fill_general_tests.rs` | クラウン適用後の拘束点再評価、境界・内部の微分退化と折れ、非隣接のサンプル三角形の交差検査 | 変形前の合格結果を変形後に流用しない。近似検査であり厳密な自己交差証明ではない。依存・ライセンス変更なし。CI未確認 |
 | 2026-12-07 | `crates/sc-kernel/src/{lib,ops,radial_bound}.rs` | 円筒の内周に近い貫通切削で、確実に外へ出る境界を含む候補を拒否 | 極薄い壁を無傷と誤判定しないため |
 | 2026-12-07 | `crates/sc-kernel/src/native.rs`, `crates/sc-kernel/src/lib.rs`, `crates/sc-kernel/src/portable_brep_tests.rs` | 移植可能 B-rep（`solidcraft_geom::brep::Brep`）を検証済みアダプターで `Body` にする `from_portable_brep` を追加。シーム辺・閉じた辺・解析曲面・有理 NURBS をそのまま読む | Rhino 曲面 B-rep の取り込み (#261)。既存のネイティブ復号経路と同じアダプターを使い、別実装を増やさない。Bounded 辺範囲は移植可能 B-rep に無いため、元の曲線全体として扱う |
 | 2026-12-07 | `crates/sc-kernel/src/step_out.rs` | スプライン制御点の並びに対し、最も進んだ位置を保持して累積する折り返しも検出 | 小さな後退が続く境界を、誤って一本の直線として保存しないため |
+| 2026-12-08 | `crates/sc-geom/src/plane.rs` | 平面軸の無次元の角度退化判定を追加。既存の絶対長さ判定を保持 | ほぼ平行な軸が倍率だけで受理されることを防ぐ |
 | 2026-12-07 | `crates/sc-geom/src/mesh.rs` | 三方向の内外判定で最初の二方向が一致した場合は三方向目を省略。方向や交差判定は変更なし | 多数決の答えを保ったまま不要なレイ交差計算を省く |
 
 | 2026-12-06 | `crates/sc-kernel/src/surface_offset.rs`, `crates/sc-kernel/src/surface_offset/edge_fit.rs` | 曲面オフセット・厚み付けの近似境界曲線に有界な誤差サンプリングと再分割を追加 | 固定33点補間の検査漏れを減らし、許容差超過・非有限値を失敗として返す。連続誤差の証明ではない |
@@ -72,6 +76,8 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 - 2026-11-29 (BUG ZERO Ω02): `crates/sc-geom/src/{vec,plane,aabb2,mesh,bspline}.rs` の極端な数値入力・空の外接箱・平面交差・同次座標・スプライン添字を保護。ルートの `tests/bug_zero_02_kernel_numeric.rs` に解析解・境界条件の回帰テストを追加。依存・ライセンス変更なし。
 
 ## NODES側の統合
+
+- #1054/#724: [ハイブリッド変換と Forms 監査](development/HYBRID_SHAPE_1054.md) に上流の固定 SHA、ライセンス、互換性、既存ノードと未対応範囲を記録。上流コード・文章・UI・アイコンの新規取り込みは行わず、既存の NODES ケージと vendored カーネルのみを再利用。
 
 - 立体ブーリアンが成功して表示メッシュに開きがある場合、NODES は SolidCraft の
   `faceted_boolean` で表示・STL 用メッシュを作り直します。入力は両方で 8,192 三角形までです。

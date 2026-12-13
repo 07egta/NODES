@@ -1825,6 +1825,7 @@ dependencies = [
  "manifold-rust",
  "miniz_oxide 0.9.1",
  "rapier3d-f64",
+ "raw-window-handle",
  "rayon",
  "rhai",
  "serde",

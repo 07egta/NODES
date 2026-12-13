@@ -26,12 +26,19 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod touch_navigation;
+use touch_navigation::{TouchFrame, TouchNavigation, TouchSample};
+mod context_menu;
+pub(crate) use context_menu::ViewportContextAction;
 mod camera_navigation;
 #[path = "viewport_dimensions.rs"]
 mod dimensions;
 pub(crate) mod gumball;
 mod lighting_controls;
+#[path = "viewport_orientation.rs"]
+mod orientation;
 mod pick_index;
+mod section_display;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
@@ -42,6 +49,8 @@ mod snap_adapter;
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
 /// preview is decimated and drawn with the same cap.
 const MAX_TRIANGLES: usize = 200_000;
+/// Keep contiguous triangle order (including the original LOD indices).
+const TRIANGLE_BLOCK_SIZE: usize = 64;
 const MAX_SEGMENTS: usize = 18_000;
 const MAX_POINTS: usize = 6_000;
 const MAX_VALUES: usize = 50_000;
@@ -454,6 +463,7 @@ pub struct Viewport {
     pub overhang_preview: bool,
     pub overhang_limit_deg: f64,
     dimension_axes: [bool; 3],
+    show_orientation_cube: bool,
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
     lighting: lighting_controls::LightingPanel,
@@ -476,6 +486,9 @@ pub struct Viewport {
     last_items: Option<Arc<Vec<PreviewItem>>>,
     snap: snap_adapter::ViewportSnap,
     scene: Scene,
+    section: section_display::Settings,
+    // Derived display primitives only; the original scene owns metrics and source geometry.
+    section_scene: Option<(u64, section_display::Plane, Scene)>,
     generation: u64,
     projected: Option<Projection>,
     // One selection-index worker per viewport, including across projection replacements.
@@ -493,10 +506,15 @@ pub struct Viewport {
     box_drag: Option<BoxDrag>,
     /// Finished box selection waiting for the app to take it.
     pending_box_selection: Option<BoxSelection>,
+    /// Captured source-node ID for an open right-click popup. Never a CAD object ID.
+    context_target: Option<u64>,
+    pending_context_selection: Option<u64>,
+    pending_context_action: Option<(u64, ViewportContextAction)>,
     /// The app clears this while a newer evaluation is pending. A stale scene
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
     precision_measure: precision_measure::PrecisionMeasure,
+    touch_navigation: TouchNavigation,
     /// Set by the app before painting; search and modal controls take priority.
     pub keyboard_orbit_enabled: bool,
     #[cfg(test)]
@@ -517,6 +535,7 @@ impl Default for Viewport {
             overhang_preview: false,
             overhang_limit_deg: 45.0,
             dimension_axes: [false; 3],
+            show_orientation_cube: false,
             accurate_depth: true,
             lighting: lighting_controls::LightingPanel::default(),
             cage_overlay: None,
@@ -533,6 +552,8 @@ impl Default for Viewport {
             last_items: None,
             snap: snap_adapter::ViewportSnap::default(),
             scene: Scene::default(),
+            section: section_display::Settings::default(),
+            section_scene: None,
             generation: 0,
             projected: None,
             pick_build_busy: Arc::new(AtomicBool::new(false)),
@@ -545,8 +566,12 @@ impl Default for Viewport {
             empty_box_press: None,
             box_drag: None,
             pending_box_selection: None,
+            context_target: None,
+            pending_context_selection: None,
+            pending_context_action: None,
             box_select_enabled: true,
             precision_measure: precision_measure::PrecisionMeasure::default(),
+            touch_navigation: TouchNavigation::default(),
             keyboard_orbit_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
@@ -658,6 +683,48 @@ impl Bounds {
         mul(add(self.min, self.max), 0.5)
     }
 
+    /// Conservative screen bounds for the existing camera, including its
+    /// clamped perspective projection. Never reject uncertain/nonfinite bounds.
+    fn offscreen(self, camera: Camera, rect: Rect) -> bool {
+        let corners = self.corners();
+        if !camera.perspective {
+            let projected = corners.map(|p| camera.project(p));
+            return projected.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+                && !Rect::from_points(&projected).intersects(rect);
+        }
+
+        // A perspective AABB's projected corners alone are insufficient when
+        // the eye-distance clamp crosses it. Bound numerator and positive scale
+        // independently; their extrema occur at world-box corners.
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for p in corners {
+            let relative = sub(p, camera.target);
+            let values = [
+                dot(relative, camera.right),
+                dot(relative, camera.up),
+                camera.scale_at(p),
+            ];
+            if values.iter().any(|v| !v.is_finite()) || values[2] <= 0.0 {
+                return false;
+            }
+            for (i, value) in values.into_iter().enumerate() {
+                lo[i] = lo[i].min(value);
+                hi[i] = hi[i].max(value);
+            }
+        }
+        let projected: [Pos2; 4] = std::array::from_fn(|i| {
+            let v = if i & 1 == 0 { lo } else { hi };
+            let scale = if i & 2 == 0 { lo[2] } else { hi[2] };
+            Pos2::new(
+                camera.center.x + (v[0] * scale) as f32,
+                camera.center.y - (v[1] * scale) as f32,
+            )
+        });
+        projected.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+            && !Rect::from_points(&projected).intersects(rect)
+    }
+
     fn corners(self) -> [V3; 8] {
         std::array::from_fn(|i| {
             [
@@ -698,6 +765,7 @@ struct WorldPoint {
 #[derive(Default)]
 struct Scene {
     triangles: Vec<WorldTriangle>,
+    triangle_blocks: Vec<Bounds>,
     segments: Vec<WorldSegment>,
     points: Vec<WorldPoint>,
     bounds: Option<Bounds>,
@@ -713,6 +781,24 @@ struct Scene {
 }
 
 impl Scene {
+    fn rebuild_triangle_blocks(&mut self) {
+        self.triangle_blocks.clear();
+        if self.triangles.len() < TRIANGLE_BLOCK_SIZE {
+            return;
+        }
+        self.triangle_blocks
+            .reserve(self.triangles.len().div_ceil(TRIANGLE_BLOCK_SIZE));
+        for chunk in self.triangles.chunks(TRIANGLE_BLOCK_SIZE) {
+            let mut bounds = Bounds::point(chunk[0].p[0]);
+            for triangle in chunk {
+                for point in triangle.p {
+                    bounds.include(point);
+                }
+            }
+            self.triangle_blocks.push(bounds);
+        }
+    }
+
     fn preview_warning(&self) -> Option<&'static str> {
         match (self.reduced, self.invalid > 0) {
             (true, true) => Some("簡略表示中・表示できない面や座標あり"),
@@ -953,20 +1039,21 @@ impl Viewport {
             let point = Rect::from_min_max(p, p);
             bounds = Some(bounds.map_or(point, |b| b.union(point)));
         };
-        for triangle in &self.scene.triangles {
+        let scene = self.display_scene();
+        for triangle in &scene.triangles {
             if triangle.node_id == node_id {
                 for p in triangle.p {
                     include(camera.project(p));
                 }
             }
         }
-        for segment in &self.scene.segments {
+        for segment in &scene.segments {
             if segment.node_id == node_id {
                 include(camera.project(segment.a));
                 include(camera.project(segment.b));
             }
         }
-        for point in &self.scene.points {
+        for point in &scene.points {
             if point.node_id == node_id {
                 include(camera.project(point.p));
             }
@@ -977,6 +1064,14 @@ impl Viewport {
     /// Take the last finished box selection, if any (#673).
     pub fn take_box_selection(&mut self) -> Option<BoxSelection> {
         self.pending_box_selection.take()
+    }
+
+    pub fn take_context_selection(&mut self) -> Option<u64> {
+        self.pending_context_selection.take()
+    }
+
+    pub fn take_context_action(&mut self) -> Option<(u64, ViewportContextAction)> {
+        self.pending_context_action.take()
     }
 
     /// Fill the remaining UI area and return the picked geometry's source node.
@@ -1087,16 +1182,47 @@ impl Viewport {
             #[cfg(test)]
             PreviewPhases::record(start, |phase| &mut phase.scene_ms);
         }
+        self.refresh_section();
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 2.0 || rect.height() < 2.0 {
             self.hover.0 = None;
             self.empty_box_press = None;
             self.box_drag = None;
             self.gumball.suspend();
+            self.touch_navigation.cancel();
+            // The previous frame's projection must not remain interactive while
+            // the surface is minimized or collapsed. Scene geometry is retained.
+            self.projected = None;
+            self.context_target = None;
+            self.pending_context_selection = None;
+            self.pending_context_action = None;
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
-        self.last_size = rect.size();
+        let cube_rect = self
+            .show_orientation_cube
+            .then(|| orientation::region(rect))
+            .flatten();
+        let cube_response = cube_rect.map(|area| {
+            ui.interact(
+                area,
+                response.id.with("orientation-cube"),
+                Sense::click_and_drag(),
+            )
+        });
+        let cube_input = cube_response.as_ref().is_some_and(|cube| {
+            cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked() || cube.hovered()
+        });
+        if let (Some(area), Some(cube)) = (cube_rect, cube_response.as_ref())
+            && cube.clicked_by(PointerButton::Primary)
+            && let Some(pointer) = cube.interact_pointer_pos()
+            && let Some(look) = orientation::hit(area, self.camera(rect), pointer)
+        {
+            (self.yaw, self.pitch) = orientation::angles(look);
+            self.auto_rotate = false;
+            self.projected = None;
+        }
+        self.resize_camera(rect.size());
         self.keyboard_orbit(ui, &response);
         if self.first_fit && self.scene.bounds.is_some() {
             self.fit_cached();
@@ -1118,16 +1244,89 @@ impl Viewport {
         self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        if response.hovered() && !gumball_used {
+        // egui reports native touches in addition to emulated pointer events.
+        // Capture the gesture once, before wheel, selection and orbit routing.
+        let transform = ui.ctx().layer_transform_from_global(response.layer_id);
+        let local = |p: Pos2| transform.map_or(p, |t| t * p);
+        let touch_frame = ui.input(|i| {
+            let focus_lost = i
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::WindowFocused(false)));
+            TouchFrame {
+                now: i.time,
+                focused: i.focused && !focus_lost,
+                enabled: self.cage_overlay.is_none(),
+                can_start: response.hovered() || response.is_pointer_button_down_on(),
+                any_touches: i.any_touches(),
+                primary_down: i.pointer.primary_down(),
+                // A complete, very short two-contact gesture may be coalesced
+                // into one input batch, leaving no MultiTouchInfo at all.
+                coalesced: i
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Touch {
+                                phase: egui::TouchPhase::Start,
+                                ..
+                            }
+                        )
+                    })
+                    .take(2)
+                    .count()
+                    == 2,
+                sample: i.multi_touch().map(|info| {
+                    let center = local(info.center_pos);
+                    TouchSample {
+                        started_at: info.start_time,
+                        start: local(info.start_pos),
+                        center,
+                        translation: center - local(info.center_pos - info.translation_delta),
+                        zoom: info.zoom_delta,
+                        fingers: info.num_touches,
+                    }
+                }),
+            }
+        });
+        let focused = touch_frame.focused;
+        let touch = self.touch_navigation.step(rect, touch_frame);
+        if let Some(motion) = touch.motion {
+            // Move the old focal-plane anchor to the new two-finger center.
+            if motion.zoom != 1.0 {
+                self.zoom_by(rect, motion.zoom, Some(motion.anchor));
+            }
+            if motion.pan != Vec2::ZERO {
+                self.pan_by_screen(rect, motion.pan);
+            }
+        }
+        if touch.block_pointer {
+            self.empty_box_press = None;
+            self.pending_box_selection = None;
+            if let Some(drag) = &mut self.box_drag {
+                drag.cancelled = true;
+            }
+        }
+        if response.hovered() && !touch.block_pointer && !gumball_used && !cube_input {
             let options = ui.ctx().options(|options| options.input_options);
             let preset = ui_polish::nav_preset();
             let wheel = ui.input(|input| Self::wheel_zoom(input, options));
             if let Some((factor, from_center)) = wheel {
                 if ui_polish::scroll_action(preset, from_center) == ui_polish::NavAction::Pan {
                     let scroll = ui.input(|i| i.smooth_scroll_delta);
-                    self.pan_by_screen(rect, scroll);
+                    if scroll.x.is_finite() && scroll.y.is_finite() {
+                        self.pan_by_screen(rect, scroll);
+                    }
                 } else {
                     self.zoom_by(rect, factor, if from_center { None } else { pointer });
+                }
+            } else if preset == ui_polish::NavPreset::Trackpad {
+                // wheel_zoom intentionally tests vertical scroll only. A
+                // horizontal-only trackpad swipe still moves the view.
+                let scroll = ui.input(|i| i.smooth_scroll_delta);
+                if scroll.x.is_finite() && scroll.y.is_finite() && scroll.x.abs() > 0.01 {
+                    self.pan_by_screen(rect, scroll);
                 }
             }
             // Trackpad pinch zooms about the cursor. A Ctrl+scroll already zoomed above.
@@ -1154,21 +1353,11 @@ impl Viewport {
         };
         let shift = ui.input(|i| i.modifiers.shift);
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-        let (alt, focused, primary_down) = ui.input(|i| {
-            // Native focus can be lost and regained in one input batch.
-            // Discard pre-loss selection gestures even when final focus is true.
-            let focus_lost = i
-                .events
-                .iter()
-                .any(|event| matches!(event, egui::Event::WindowFocused(false)));
-            (
-                i.modifiers.alt,
-                i.focused && !focus_lost,
-                i.pointer.primary_down(),
-            )
-        });
+        let (alt, primary_down) = ui.input(|i| (i.modifiers.alt, i.pointer.primary_down()));
         let was_capturing = self.precision_measure.capturing();
         let box_available = focused
+            && !touch.block_pointer
+            && !cube_input
             && self.box_select_enabled
             && items.is_some()
             && self.cage_overlay.is_none()
@@ -1217,16 +1406,27 @@ impl Viewport {
         }
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
-        if !gumball_used && let Some(overlay) = &self.cage_overlay {
-            let camera = self.camera(rect);
-            let project = move |p: V3| camera.project(p);
-            let view = crate::cage_edit::View {
-                project: &project,
-                right: camera.right,
-                up: camera.up,
-                scale: camera.scale,
-            };
-            cage_used = overlay.interact(&response, ctrl, shift, &view, &mut self.cage_events);
+        if !gumball_used
+            && !cube_input
+            && let Some(overlay) = &self.cage_overlay
+        {
+            if touch.block_pointer {
+                // Finish a pre-existing drag, but never send a synthetic
+                // click or geometry delta from a multi-touch gesture.
+                if !overlay.moving.is_empty() && (response.drag_stopped() || !primary_down) {
+                    self.cage_events.push(crate::cage_edit::CageEvent::DragEnd);
+                }
+            } else {
+                let camera = self.camera(rect);
+                let project = move |p: V3| camera.project(p);
+                let view = crate::cage_edit::View {
+                    project: &project,
+                    right: camera.right,
+                    up: camera.up,
+                    scale: camera.scale,
+                };
+                cage_used = overlay.interact(&response, ctrl, shift, &view, &mut self.cage_events);
+            }
         }
         // Alt+drag from empty space starts a selection rectangle (#673). A node
         // or cage handle under the press keeps its existing drag behaviour.
@@ -1241,7 +1441,7 @@ impl Viewport {
             self.box_drag = Some(BoxDrag {
                 start: press.position,
                 current,
-                geometry: screen_geometry(&self.scene, camera),
+                geometry: screen_geometry(self.display_scene(), camera),
                 geometry_hash: self.geometry_hash,
                 camera,
                 cancelled: false,
@@ -1265,19 +1465,26 @@ impl Viewport {
                 shift,
             },
         );
-        match drag {
-            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active && !gumball_used => {
+        match drag.filter(|_| !touch.block_pointer) {
+            Some(ui_polish::NavAction::Pan)
+                if !cube_input && !cage_used && !box_drag_active && !gumball_used =>
+            {
                 self.pan_by_screen(rect, delta)
             }
             Some(ui_polish::NavAction::Orbit)
-                if !cage_used && !cage_drag && !box_drag_active && !gumball_used =>
+                if !cube_input && !cage_used && !cage_drag && !box_drag_active && !gumball_used =>
             {
                 self.orbit_by_screen(delta);
             }
             _ => {}
         }
 
-        if self.auto_rotate && !response.dragged() && !box_drag_active && !gumball_used {
+        if self.auto_rotate
+            && !response.dragged()
+            && !box_drag_active
+            && !gumball_used
+            && !touch.block_pointer
+        {
             let dt = ui.input(|i| i.stable_dt.min(0.05));
             self.advance_yaw(f64::from(dt) * 0.24);
             ui.ctx().request_repaint();
@@ -1307,7 +1514,13 @@ impl Viewport {
         }
         if let Some(projection) = &self.projected {
             painter.extend(projection.under.iter().cloned());
-            if let Some(texture) = self.texture.as_ref().filter(|_| projection.raster) {
+            // Retain the texture allocation for future visible frames, but
+            // never paint an old surface after a fully culled frame.
+            if let Some(texture) = self
+                .texture
+                .as_ref()
+                .filter(|_| projection.raster && !projection.raster_nodes.is_empty())
+            {
                 painter.image(
                     texture.id(),
                     rect,
@@ -1397,18 +1610,23 @@ impl Viewport {
         } else {
             Color32::from_rgb(47, 68, 78)
         };
+        let projection_label = format!(
+            "{}  ·  mm  ·  {}",
+            if self.orthographic {
+                "正投影"
+            } else {
+                "透視"
+            },
+            self.snap.status(ctrl)
+        );
+        let caption = self.section.plane().map_or_else(
+            || projection_label.clone(),
+            |plane| format!("{projection_label}  ·  {}", plane.caption()),
+        );
         painter.text(
             rect.min + Vec2::new(14.0, 12.0),
             Align2::LEFT_TOP,
-            format!(
-                "{}  ·  mm  ·  {}",
-                if self.orthographic {
-                    "正投影"
-                } else {
-                    "透視"
-                },
-                self.snap.status(ctrl)
-            ),
+            caption,
             FontId::proportional(10.0),
             muted,
         );
@@ -1467,6 +1685,19 @@ impl Viewport {
             );
         }
 
+        if self.section.plane().is_some()
+            && self.scene.bounds.is_some()
+            && self.display_scene().bounds.is_none()
+        {
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "断面に残る表示形状がありません",
+                FontId::proportional(14.0),
+                muted,
+            );
+        }
+
         let help = if self.keyboard_orbit_enabled && response.has_focus() {
             if rect.width() > 330. {
                 "矢印で回転 15° · Shift 90° · Ctrl 5°"
@@ -1490,6 +1721,9 @@ impl Viewport {
         if self.show_orientation_axes {
             self.paint_axes(&painter, rect, camera, dark);
         }
+        if let Some(area) = cube_rect {
+            orientation::paint(&painter, area, camera, ui.visuals(), pointer);
+        }
 
         // Probe the current projection once, not the previous scene on every
         // moving frame. show_previous has no live items and is never labeled.
@@ -1510,8 +1744,10 @@ impl Viewport {
                     && self.box_select_enabled
                     && labels_enabled
                     && response.hovered()
+                    && !cube_input
                     && !response.dragged()
                     && !blocked
+                    && !touch.block_pointer
                     && !self.auto_rotate
                     && !gumball_used
                     && self.cage_overlay.is_none()
@@ -1609,7 +1845,7 @@ impl Viewport {
             }
         }
 
-        if let Some(message) = self.scene.preview_warning() {
+        if let Some(message) = self.display_scene().preview_warning() {
             painter.text(
                 Pos2::new(rect.min.x + 17.0, rect.max.y - 36.0),
                 Align2::LEFT_BOTTOM,
@@ -1623,9 +1859,47 @@ impl Viewport {
             );
         }
 
+        // Capture a single right-click source from the *current rendered pick*.
+        // No geometry or persistent CAD object is changed by opening this menu.
+        let menu_enabled = self.box_select_enabled
+            && items.is_some()
+            && self.cage_overlay.is_none()
+            && !box_drag_active
+            && focused;
+        if !menu_enabled {
+            self.context_target = None;
+        } else if response.secondary_clicked()
+            && !cube_input
+            && !touch.block_pointer
+            && !gumball_used
+        {
+            self.context_target = response.interact_pointer_pos().and_then(|at| self.pick(at));
+            self.pending_context_selection = self.context_target;
+        }
+        let target = self.context_target;
+        response.context_menu(|ui| {
+            if let Some(id) = target.filter(|id| {
+                menu_enabled
+                    && items.is_some_and(|items| items.iter().any(|item| item.node_id == *id))
+            }) {
+                if let Some(action) = context_menu::show(ui, id) {
+                    self.pending_context_action = Some((id, action));
+                }
+            } else {
+                ui.label("操作できる表示形状がありません");
+            }
+        });
+
         // The app already rejects stale IDs; avoid even issuing a pick when
         // displaying an adopted old result or processing a focus-loss batch.
-        if cage_used || gumball_used || !focused || !self.box_select_enabled || items.is_none() {
+        if cage_used
+            || gumball_used
+            || cube_input
+            || touch.block_pointer
+            || !focused
+            || !self.box_select_enabled
+            || items.is_none()
+        {
             return None;
         }
         // Explicit measurement mode consumes only primary click gestures; a
@@ -1637,11 +1911,34 @@ impl Viewport {
             }
             return None;
         }
-        if response.clicked()
-            && !response.double_clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            return self.pick(p);
+        if response.clicked() && !response.double_clicked() {
+            // A later move in the same frame isn't where the user picked.
+            let release = if response.clicked_by(PointerButton::Primary) {
+                let to_local = ui.ctx().layer_transform_from_global(response.layer_id);
+                ui.input(|input| {
+                    let mut releases = input.events.iter().filter_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } => Some(*pos),
+                        _ => None,
+                    });
+                    let pos = releases.next()?;
+                    // egui reports a click for the frame, not which raw release
+                    // qualified. Multiple releases can include a later drag.
+                    releases
+                        .next()
+                        .is_none()
+                        .then(|| to_local.map_or(pos, |transform| transform * pos))
+                })
+            } else {
+                None
+            };
+            if let Some(p) = release.or_else(|| response.interact_pointer_pos()) {
+                return self.pick(p);
+            }
         }
         None
     }
@@ -1660,7 +1957,20 @@ impl Viewport {
     pub fn clear(&mut self) {
         self.precision_measure.clear();
         self.empty_box_press = None;
+        self.context_target = None;
+        self.pending_context_selection = None;
+        self.pending_context_action = None;
         self.ensure_scene(&[]);
+    }
+
+    /// Set the application-wide display preference on a fresh viewport.
+    pub fn with_view_cube(mut self, shown: bool) -> Self {
+        self.show_orientation_cube = shown;
+        self
+    }
+
+    pub fn view_cube_enabled(&self) -> bool {
+        self.show_orientation_cube
     }
 
     pub fn set_view(&mut self, view: &str) {
@@ -1757,6 +2067,7 @@ impl Viewport {
                         ui.end_row();
                     }
                 });
+                ui.label("タッチ画面：二本指で拡大・縮小、二本指を同時に動かすと移動");
             });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
@@ -1782,7 +2093,10 @@ impl Viewport {
             }
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
+            ui.checkbox(&mut self.show_orientation_cube, "視点キューブ")
+                .on_hover_text("面をクリックすると正投影の向き、角で斜めの向きに切り替えます");
         });
+        self.section.controls(ui, self.scene.bounds);
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
                 ("上", "top"),
@@ -2087,7 +2401,9 @@ impl Viewport {
             eye,
             target: self.target,
             scale: f64::from(rect.width().min(rect.height()).max(1.0)) / span,
-            center: rect.center() + Vec2::new(0.0, 6.0),
+            // Retain the normal inset, but never displace the focal point
+            // outside a short viewport or consume the framing margin.
+            center: rect.center() + Vec2::new(0.0, (rect.height() * 0.1).min(6.0)),
             perspective: !self.orthographic,
             // Twice the visible span: a moderate field of view.
             distance: span * PERSPECTIVE_DISTANCE_SPANS,
@@ -2185,6 +2501,8 @@ impl Viewport {
     }
 
     fn fit_cached(&mut self) {
+        let old_target = self.target.map(f64::to_bits);
+        let old_span = self.span.to_bits();
         if let Some(bounds) = self.scene.bounds {
             self.target = bounds.center();
             let span = self.required_span(bounds);
@@ -2199,7 +2517,11 @@ impl Viewport {
             self.target = [0.0; 3];
             self.span = 140.0;
         }
-        self.projected = None;
+        // A repeated Fit with an unchanged camera needs neither a new CPU
+        // raster nor a texture upload. Scene/layout changes have their own key.
+        if self.target.map(f64::to_bits) != old_target || self.span.to_bits() != old_span {
+            self.projected = None;
+        }
     }
 
     fn ensure_scene(&mut self, items: &[PreviewItem]) {
@@ -2379,6 +2701,7 @@ impl Viewport {
             self.cache_work.diagnostic_attempts += 1;
             self.cache_work.completed_diagnostics += usize::from(scene.report.is_some());
         }
+        scene.rebuild_triangle_blocks();
         self.scene = scene;
         self.geometry_hash = Some(hash);
         self.selection_hash = Some(selection_hash);
@@ -2386,9 +2709,54 @@ impl Viewport {
         self.projected = None;
     }
 
+    fn refresh_section(&mut self) {
+        let plane = self.section.plane();
+        match plane {
+            Some(plane) => {
+                if self
+                    .section_scene
+                    .as_ref()
+                    .is_some_and(|(generation, cached, _)| {
+                        *generation == self.generation && *cached == plane
+                    })
+                {
+                    return;
+                }
+                let clipped = section_display::clipped_scene(&self.scene, plane);
+                self.section_scene = Some((self.generation, plane, clipped));
+            }
+            None => {
+                if self.section_scene.take().is_none() {
+                    return;
+                }
+            }
+        }
+        // A press made on an older section must never complete against a new one.
+        self.projected = None;
+        self.empty_box_press = None;
+        self.pending_box_selection = None;
+        if let Some(drag) = &mut self.box_drag {
+            drag.cancelled = true;
+        }
+    }
+
+    fn display_scene(&self) -> &Scene {
+        self.section_scene
+            .as_ref()
+            .filter(|(generation, plane, _)| {
+                *generation == self.generation && Some(*plane) == self.section.plane()
+            })
+            .map_or(&self.scene, |(_, _, scene)| scene)
+    }
+
     fn projection_hash(&self, rect: Rect, dark: bool, scale: f32) -> u64 {
         let mut h = DefaultHasher::new();
         self.generation.hash(&mut h);
+        let section = self.section.plane();
+        section.is_some().hash(&mut h);
+        if let Some(plane) = section {
+            plane.hash_into(&mut h);
+        }
         self.yaw.to_bits().hash(&mut h);
         self.pitch.to_bits().hash(&mut h);
         self.span.to_bits().hash(&mut h);
@@ -2418,6 +2786,7 @@ impl Viewport {
     }
 
     fn project(&self, camera: Camera, rect: Rect, scale: f32, dark: bool, hash: u64) -> Projection {
+        let scene = self.display_scene();
         let mut under = Vec::new();
         let mut over = Vec::new();
         let bed = self.bed_plan();
@@ -2437,7 +2806,7 @@ impl Viewport {
             ),
             None => {}
         }
-        if let Some(bounds) = self.scene.bounds {
+        if let Some(bounds) = scene.bounds {
             paint_shadow(&mut under, camera, bounds, ground, dark);
         }
 
@@ -2459,12 +2828,24 @@ impl Viewport {
             .compile(light, camera.eye)
             .ok()
             .flatten();
-        let lod = self.scene.triangles.len() > LOD_MIN_TRIANGLES;
-        let mut projected: Vec<_> = self
-            .scene
+        let lod = scene.triangles.len() > LOD_MIN_TRIANGLES;
+        let mut projected: Vec<_> = scene
             .triangles
-            .iter()
+            .chunks(TRIANGLE_BLOCK_SIZE)
             .enumerate()
+            .filter(|(block, chunk)| {
+                chunk.len() < 16
+                    || scene
+                        .triangle_blocks
+                        .get(*block)
+                        .is_none_or(|bounds| !bounds.offscreen(camera, rect))
+            })
+            .flat_map(|(block, chunk)| {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .map(move |(offset, triangle)| (block * TRIANGLE_BLOCK_SIZE + offset, triangle))
+            })
             .filter_map(|(index, triangle)| {
                 let p = triangle.p.map(|v| camera.project(v));
                 if p.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()) {
@@ -2490,15 +2871,20 @@ impl Viewport {
             projected.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
         }
 
+        // An empty depth pass would produce only transparent pixels and
+        // background owners. Keep its logical dimensions, but skip allocation,
+        // clearing and uploading the texture until there is a visible face.
+        let raster_size = if raster_on {
+            raster_dimensions(rect, scale)
+        } else {
+            [0, 0]
+        };
         #[cfg(test)]
         let start = PreviewPhases::mark();
-        let mut frame = raster_on.then(|| {
-            let [width, height] = raster_dimensions(rect, scale);
-            Frame::with_picking(width, height)
-        });
+        let mut frame = (raster_on && !projected.is_empty())
+            .then(|| Frame::with_picking(raster_size[0], raster_size[1]));
         #[cfg(test)]
         let mut raster_time = start.map(|start| start.elapsed());
-        let raster_size = frame.as_ref().map_or([0, 0], Frame::size);
         let mut surface = egui::Mesh::default();
         if !raster_on {
             surface.vertices.reserve(projected.len() * 3);
@@ -2641,8 +3027,8 @@ impl Viewport {
         }
         over.extend(wires);
 
-        let mut segments = Vec::with_capacity(self.scene.segments.len());
-        for segment in &self.scene.segments {
+        let mut segments = Vec::with_capacity(scene.segments.len());
+        for segment in &scene.segments {
             let a = camera.project(segment.a);
             let b = camera.project(segment.b);
             if !Rect::from_two_pos(a, b).expand(3.0).intersects(rect) {
@@ -2667,8 +3053,8 @@ impl Viewport {
                 node_id: segment.node_id,
             });
         }
-        let mut points = Vec::with_capacity(self.scene.points.len());
-        for point in &self.scene.points {
+        let mut points = Vec::with_capacity(scene.points.len());
+        for point in &scene.points {
             let p = camera.project(point.p);
             if !rect.expand(5.0).contains(p) {
                 continue;
@@ -2819,47 +3205,192 @@ impl Viewport {
     }
 
     fn paint_axes(&self, painter: &egui::Painter, rect: Rect, camera: Camera, dark: bool) {
-        if rect.width() < 250.0 || rect.height() < 160.0 {
+        let Some(overlay) = axis_overlay_layout(rect, camera) else {
             return;
+        };
+        let (backing, colors) = axis_overlay_palette(dark);
+        let origin = overlay.origin;
+        painter.circle_filled(origin, AXIS_OVERLAY_RADIUS, backing);
+
+        // Dotted leaders are annotations, not projected world axes. Keep the
+        // actual rays at their original projected endpoints.
+        for (mark, color) in overlay.marks.iter().zip(colors) {
+            for fraction in [0.25, 0.5, 0.75] {
+                let p = mark.end + (mark.label - mark.end) * fraction;
+                painter.circle_filled(p, 0.9, color);
+            }
         }
-        let origin = Pos2::new(rect.max.x - 48.0, rect.max.y - 65.0);
+        let mut order = [0, 1, 2];
+        order.sort_by(|&a, &b| overlay.marks[a].depth.total_cmp(&overlay.marks[b].depth));
+        for index in order {
+            let mark = &overlay.marks[index];
+            let color = colors[index];
+            if !mark.end_on {
+                painter.line_segment([origin, mark.end], Stroke::new(2.2_f32, color));
+                painter.circle_filled(mark.end, 2.8, color);
+            }
+        }
         painter.circle_filled(
             origin,
-            36.0,
+            2.0,
             if dark {
-                Color32::from_rgba_unmultiplied(25, 40, 48, 180)
+                Color32::from_gray(220)
             } else {
-                Color32::from_rgba_unmultiplied(250, 253, 253, 175)
+                Color32::from_gray(72)
             },
         );
-        let axes = [
-            ([1.0, 0.0, 0.0], "X", Color32::from_rgb(202, 111, 103)),
-            ([0.0, 1.0, 0.0], "Y", Color32::from_rgb(91, 156, 121)),
-            ([0.0, 0.0, 1.0], "Z", Color32::from_rgb(96, 140, 194)),
-        ];
-        for (axis, label, color) in axes {
-            let delta = Vec2::new(dot(axis, camera.right) as f32, -dot(axis, camera.up) as f32);
-            let end = origin + delta * 22.0;
-            painter.line_segment([origin, end], Stroke::new(1.8_f32, color));
-            painter.circle_filled(end, 3.0, color);
+        // A nearly end-on axis has no meaningful screen direction. A ring
+        // with a dot (towards the eye) or cross (away) avoids inventing a ray.
+        for (mark, color) in overlay.marks.iter().zip(colors) {
+            if mark.end_on {
+                painter.circle_filled(mark.end, 5.0, backing);
+                painter.circle_stroke(mark.end, 4.4, Stroke::new(1.2_f32, color));
+                if mark.depth >= 0.0 {
+                    painter.circle_filled(mark.end, 1.7, color);
+                } else {
+                    for diagonal in [Vec2::new(1.7, 1.7), Vec2::new(1.7, -1.7)] {
+                        painter.line_segment(
+                            [mark.end - diagonal, mark.end + diagonal],
+                            Stroke::new(1.0_f32, color),
+                        );
+                    }
+                }
+            }
+        }
+        // Text is the last layer, with an opaque local backing even where
+        // an annotation passes nearby. XYZ are distinguishable without color.
+        for ((mark, color), label) in overlay.marks.iter().zip(colors).zip(["X", "Y", "Z"]) {
+            painter.rect_filled(axis_label_rect(mark.label), 2.0, backing);
             painter.text(
-                origin + delta * 30.0,
+                mark.label,
                 Align2::CENTER_CENTER,
                 label,
-                FontId::proportional(9.5),
+                FontId::proportional(11.0),
                 color,
             );
         }
-        painter.circle_filled(
-            origin,
-            2.5,
-            if dark {
-                Color32::from_gray(180)
-            } else {
-                Color32::from_gray(125)
-            },
-        );
     }
+}
+
+// All dimensions are egui logical points; no physical pixel assumptions.
+const AXIS_OVERLAY_RADIUS: f32 = 46.0;
+const AXIS_RAY_LENGTH: f32 = 22.0;
+const AXIS_LABEL_RADIUS: f32 = 35.0;
+const AXIS_LABEL_SIZE: f32 = 14.0;
+const AXIS_LABEL_SEPARATION: f32 = 22.0;
+
+struct AxisOverlayMark {
+    end: Pos2,
+    label: Pos2,
+    depth: f64,
+    end_on: bool,
+}
+
+struct AxisOverlayLayout {
+    origin: Pos2,
+    marks: [AxisOverlayMark; 3],
+}
+
+fn axis_label_rect(center: Pos2) -> Rect {
+    Rect::from_center_size(center, Vec2::splat(AXIS_LABEL_SIZE))
+}
+
+/// The opaque backing isolates this local palette from arbitrary scene colors.
+fn axis_overlay_palette(dark: bool) -> (Color32, [Color32; 3]) {
+    if dark {
+        (
+            Color32::from_rgb(25, 40, 48),
+            [
+                Color32::from_rgb(255, 143, 136),
+                Color32::from_rgb(135, 222, 170),
+                Color32::from_rgb(150, 194, 255),
+            ],
+        )
+    } else {
+        (
+            Color32::from_rgb(250, 253, 253),
+            [
+                Color32::from_rgb(157, 45, 43),
+                Color32::from_rgb(22, 112, 66),
+                Color32::from_rgb(32, 85, 160),
+            ],
+        )
+    }
+}
+
+fn axis_overlay_layout(rect: Rect, camera: Camera) -> Option<AxisOverlayLayout> {
+    // Preserve the existing small-viewport suppression and bottom-right anchor.
+    let width = rect.width();
+    let height = rect.height();
+    if !width.is_finite() || !height.is_finite() || width < 250.0 || height < 160.0 {
+        return None;
+    }
+    let origin = Pos2::new(rect.max.x - 48.0, rect.max.y - 65.0);
+    if !origin.x.is_finite()
+        || !origin.y.is_finite()
+        || camera
+            .right
+            .iter()
+            .chain(&camera.up)
+            .chain(&camera.eye)
+            .any(|component| !component.is_finite())
+    {
+        return None;
+    }
+    // Same orientation and screen-Y sign as Camera::project, but independent
+    // of target, zoom and perspective foreshortening of world positions.
+    let mut marks: [AxisOverlayMark; 3] = std::array::from_fn(|axis| {
+        let delta = Vec2::new(camera.right[axis] as f32, -camera.up[axis] as f32);
+        let end = origin + delta * AXIS_RAY_LENGTH;
+        AxisOverlayMark {
+            end,
+            label: origin,
+            depth: camera.eye[axis],
+            end_on: delta.length() < 0.10,
+        }
+    });
+    // Give the most visible rays first choice; tie order is stable XYZ.
+    let mut order = [0, 1, 2];
+    order.sort_by(|&a, &b| {
+        marks[b]
+            .end
+            .distance(origin)
+            .total_cmp(&marks[a].end.distance(origin))
+    });
+    let mut placed: [Option<Pos2>; 3] = [None; 3];
+    for index in order {
+        let mark = &marks[index];
+        let delta = mark.end - origin;
+        let desired = origin
+            + if mark.end_on {
+                Vec2::new(0.0, AXIS_LABEL_RADIUS)
+            } else {
+                delta.normalized() * AXIS_LABEL_RADIUS
+            };
+        let fits = |p: Pos2| {
+            placed
+                .iter()
+                .flatten()
+                .all(|other| p.distance(*other) >= AXIS_LABEL_SEPARATION)
+        };
+        let label = if fits(desired) {
+            desired
+        } else {
+            // Eight equally spaced fallback slots. At this radius a label can
+            // exclude at most two neighboring slots; two placed labels cannot
+            // exhaust the ring. Prefer the nearest free slot.
+            (0..8)
+                .map(|i| {
+                    let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                    origin + Vec2::new(angle.cos(), angle.sin()) * AXIS_LABEL_RADIUS
+                })
+                .filter(|&p| fits(p))
+                .min_by(|a, b| a.distance(desired).total_cmp(&b.distance(desired)))?
+        };
+        marks[index].label = label;
+        placed[index] = Some(label);
+    }
+    Some(AxisOverlayLayout { origin, marks })
 }
 
 /// Coloured toolpath lines of a G-code job (colours follow the パスプレビュー node).
@@ -3756,6 +4287,10 @@ fn normalize(a: V3) -> V3 {
 }
 
 #[cfg(test)]
+#[path = "viewport_resize_tests.rs"]
+mod viewport_resize_tests;
+
+#[cfg(test)]
 mod box_select_tests {
     use super::*;
 
@@ -4067,6 +4602,29 @@ mod box_select_gesture_tests {
                 self.point + Vec2::new(-60., 20.),
             )
         }
+    }
+
+    #[test]
+    fn orientation_corner_click_changes_view_without_box_selection_or_rebuilding_scene() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.set_view("front");
+        fixture.view.show_orientation_cube = true;
+        let none = egui::Modifiers::NONE;
+        fixture.frame(none, vec![]);
+        let viewport = fixture.view.test_viewport_rect().unwrap();
+        let area = orientation::region(viewport).unwrap();
+        let corner = area.center() + Vec2::new(14., -14.);
+        let generation = fixture.view.generation;
+        fixture.press(corner, none);
+        fixture.release(corner, none);
+        assert!((fixture.view.yaw + FRAC_PI_4).abs() < 1e-12);
+        assert!((fixture.view.pitch - (1_f64 / 2_f64.sqrt()).atan()).abs() < 1e-12);
+        assert_eq!(fixture.view.generation, generation);
+        assert!(fixture.view.take_box_selection().is_none());
+        assert_eq!(
+            orientation::region(fixture.view.test_viewport_rect().unwrap()),
+            Some(area)
+        );
     }
 
     #[test]
@@ -4775,6 +5333,195 @@ mod rendering_tests {
         }
     }
 
+    #[test]
+    fn axis_overlay_camera_basis_and_label_bounds() {
+        let rect = Rect::from_min_size(Pos2::new(18.0, 27.0), Vec2::new(250.0, 160.0));
+        let mut view = Viewport::default();
+        // Real camera state: axial, opposite, oblique and near-polar views.
+        for orthographic in [false, true] {
+            view.orthographic = orthographic;
+            for yaw_step in 0..72 {
+                view.yaw = f64::from(yaw_step) * TAU / 72.0;
+                for pitch_step in -18..=18 {
+                    view.pitch = f64::from(pitch_step) * FRAC_PI_2 / 18.0;
+                    let camera = view.camera(rect);
+                    let overlay = axis_overlay_layout(rect, camera).unwrap();
+                    let repeat = axis_overlay_layout(rect, camera).unwrap();
+                    for (i, mark) in overlay.marks.iter().enumerate() {
+                        let mut world_axis = camera.target;
+                        world_axis[i] += 1.0;
+                        let projected = camera.project(world_axis) - camera.project(camera.target);
+                        let delta = mark.end - overlay.origin;
+                        // Perspective may change magnitude, never screen direction.
+                        if delta.length() > 0.01 {
+                            assert!(delta.normalized().dot(projected.normalized()) > 0.999);
+                        }
+                        assert!((delta.x - camera.right[i] as f32 * AXIS_RAY_LENGTH).abs() < 0.001);
+                        assert!((delta.y + camera.up[i] as f32 * AXIS_RAY_LENGTH).abs() < 0.001);
+                        assert_eq!(mark.label, repeat.marks[i].label);
+                        let bounds = axis_label_rect(mark.label);
+                        assert!(rect.contains(bounds.min) && rect.contains(bounds.max));
+                        assert!(
+                            mark.label.distance(overlay.origin) + bounds.size().length() * 0.5
+                                <= AXIS_OVERLAY_RADIUS
+                        );
+                        // The label backing must not cover any projected axis tip.
+                        assert!(
+                            mark.label.distance(overlay.origin) - bounds.size().length() * 0.5
+                                > AXIS_RAY_LENGTH + 2.8
+                        );
+                        for previous in &overlay.marks[..i] {
+                            assert!(!bounds.intersects(axis_label_rect(previous.label)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn axis_overlay_end_on_and_overlap_are_distinct() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut view = Viewport {
+            pitch: 0.0,
+            ..Viewport::default()
+        };
+        for (yaw, sign) in [(0.0, 1.0), (PI, -1.0)] {
+            view.yaw = yaw;
+            let overlay = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+            assert!(overlay.marks[0].end_on);
+            assert!((overlay.marks[0].depth - sign).abs() < 1e-10);
+            assert!(!overlay.marks[1].end_on && !overlay.marks[2].end_on);
+            assert!(overlay.marks[0].end.distance(overlay.origin) < 0.001);
+        }
+        view.yaw = -FRAC_PI_4;
+        let overlay = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+        assert!(overlay.marks[0].end.distance(overlay.marks[1].end) < 0.001);
+        assert!(overlay.marks[0].label.distance(overlay.marks[1].label) >= AXIS_LABEL_SEPARATION);
+        assert!(
+            axis_overlay_layout(
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(249.0, 160.0)),
+                view.camera(rect)
+            )
+            .is_none()
+        );
+        assert!(
+            axis_overlay_layout(
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(250.0, 159.0)),
+                view.camera(rect)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn axis_overlay_ignores_pan_zoom_and_projection_mode() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut view = Viewport::default();
+        let original = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+        view.target = [123.0, -456.0, 789.0];
+        view.span = 1.0;
+        view.orthographic = !view.orthographic;
+        let changed = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+        for (before, after) in original.marks.iter().zip(&changed.marks) {
+            assert_eq!(before.end, after.end);
+            assert_eq!(before.label, after.label);
+            assert_eq!(before.end_on, after.end_on);
+        }
+    }
+
+    #[test]
+    fn axis_overlay_palette_has_text_contrast_on_opaque_backing() {
+        fn luminance(color: Color32) -> f64 {
+            let linear = |channel: u8| {
+                let value = f64::from(channel) / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+        }
+        for dark in [false, true] {
+            let (background, colors) = axis_overlay_palette(dark);
+            assert_eq!(background.a(), 255);
+            for color in colors {
+                assert_eq!(color.a(), 255);
+                let a = luminance(background);
+                let b = luminance(color);
+                assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn axis_overlay_painter_emits_three_separated_visible_labels() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(250.0, 160.0));
+        let mut view = Viewport {
+            pitch: 0.0,
+            ..Viewport::default()
+        };
+        let ctx = egui::Context::default();
+        fn collect(shape: &Shape, clip: Rect, labels: &mut Vec<(String, Rect)>) {
+            match shape {
+                Shape::Text(text) => {
+                    let label = text.galley.text();
+                    if matches!(label, "X" | "Y" | "Z") {
+                        let bounds = text.visual_bounding_rect();
+                        assert!(clip.contains(bounds.min) && clip.contains(bounds.max));
+                        labels.push((label.to_owned(), bounds));
+                    }
+                }
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, clip, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for dark in [false, true] {
+            for yaw in [0.0, -FRAC_PI_4, PI] {
+                view.yaw = yaw;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            view.paint_axes(&ui.painter_at(rect), rect, view.camera(rect), dark);
+                        });
+                    },
+                );
+                let mut labels = Vec::new();
+                for shape in &output.shapes {
+                    collect(&shape.shape, shape.clip_rect, &mut labels);
+                }
+                labels.sort_by(|a, b| a.0.cmp(&b.0));
+                let layout = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+                for ((_, bounds), mark) in labels.iter().zip(&layout.marks) {
+                    let chip = axis_label_rect(mark.label);
+                    assert!(chip.contains(bounds.min) && chip.contains(bounds.max));
+                }
+                assert_eq!(
+                    labels
+                        .iter()
+                        .map(|(label, _)| label.as_str())
+                        .collect::<Vec<_>>(),
+                    ["X", "Y", "Z"]
+                );
+                for (i, (_, bounds)) in labels.iter().enumerate() {
+                    assert!(rect.contains(bounds.min) && rect.contains(bounds.max));
+                    for (_, other) in &labels[..i] {
+                        assert!(!bounds.intersects(*other));
+                    }
+                }
+            }
+        }
+    }
+
     fn render_input(
         view: &mut Viewport,
         frame_modifiers: egui::Modifiers,
@@ -4819,6 +5566,112 @@ mod rendering_tests {
             command: true,
             ..Default::default()
         }
+    }
+
+    fn viewport_point_click(
+        tail: impl FnOnce(Pos2, Pos2) -> Vec<egui::Event>,
+        click: u64,
+    ) -> Option<u64> {
+        let ctx = egui::Context::default();
+        let mut v = Viewport::default();
+        v.set_view("top");
+        let items = Arc::new(vec![
+            PreviewItem {
+                node_id: 17,
+                tree: Tree::single(Value::Point([-30., 0., 0.])),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: 29,
+                tree: Tree::single(Value::Point([30., 0., 0.])),
+                selected: false,
+            },
+        ]);
+        let frame = |v: &mut Viewport, events: Vec<egui::Event>| {
+            let mut selected = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720., 460.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        selected = v.show_shared(ui, &items);
+                    });
+                },
+            );
+            selected
+        };
+        frame(&mut v, vec![]);
+        frame(&mut v, vec![]);
+        let points = &v.projected.as_ref().unwrap().points;
+        let start = points.iter().find(|p| p.node_id == click).unwrap().p;
+        let other = points.iter().find(|p| p.node_id != click).unwrap().p;
+        assert!(start.distance(other) > 20.);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut v, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut v, vec![button(true)]);
+        let mut events = vec![button(false)];
+        events.extend(tail(start, other));
+        frame(&mut v, events)
+    }
+
+    #[test]
+    fn viewport_selects_clicked_node_not_another_point_under_queued_motion() {
+        assert_eq!(
+            viewport_point_click(|_, other| vec![egui::Event::PointerMoved(other)], 17),
+            Some(17)
+        );
+    }
+
+    #[test]
+    fn viewport_click_before_pointer_moves_into_blank_space_is_not_lost() {
+        assert_eq!(
+            viewport_point_click(
+                |_, other| vec![egui::Event::PointerMoved(other + Vec2::new(0., 60.))],
+                29
+            ),
+            Some(29)
+        );
+    }
+
+    #[test]
+    fn viewport_unbatched_point_click_still_selects_normally() {
+        assert_eq!(viewport_point_click(|_, _| Vec::new(), 29), Some(29));
+    }
+
+    #[test]
+    fn viewport_ambiguous_batch_does_not_use_a_later_nonclick_release() {
+        let selected = viewport_point_click(
+            |start, other| {
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                // The first release qualifies as a click. A second primary gesture
+                // moves too far to be a click, and then the pointer returns to start.
+                vec![
+                    button(start, true),
+                    egui::Event::PointerMoved(other),
+                    button(other, false),
+                    egui::Event::PointerMoved(start),
+                ]
+            },
+            17,
+        );
+        assert_eq!(
+            selected,
+            Some(17),
+            "ambiguous releases must use egui's existing pick fallback"
+        );
     }
 
     #[test]
@@ -5609,6 +6462,160 @@ mod rendering_tests {
             plate: false,
             node_id,
             selected: node_id == 1,
+        }
+    }
+
+    fn block_culling_fixture(count: usize) -> Viewport {
+        let mut view = Viewport {
+            show_grid: false,
+            ..Viewport::default()
+        };
+        for i in 0..count {
+            let offscreen = (i / TRIANGLE_BLOCK_SIZE) % 10 != 1;
+            let x = if offscreen {
+                10_000.0
+            } else {
+                (i % 30) as f64 - 15.0
+            };
+            let y = (i % 29) as f64 - 14.0;
+            let z = (i % 3) as f64;
+            let size = if i % 2 == 0 { 0.25 } else { 2.0 };
+            view.scene.triangles.push(WorldTriangle {
+                p: [[x, y, z], [x + size, y, z], [x, y + size, z]],
+                normals: [[0.0, 0.0, 1.0]; 3],
+                face: [0.0, 0.0, 1.0],
+                plate: false,
+                node_id: i as u64,
+                selected: i % 7 == 0,
+            });
+        }
+        view
+    }
+
+    #[test]
+    fn block_culling_preserves_projection_pixels_and_owners() {
+        let mut view = block_culling_fixture(LOD_MIN_TRIANGLES + 1);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        for perspective in [false, true] {
+            let camera = camera(perspective);
+            for wireframe in [false, true] {
+                view.wireframe = wireframe;
+                view.scene.triangle_blocks.clear();
+                let baseline = view.project(camera, rect, 1.0, true, 0);
+                view.scene.rebuild_triangle_blocks();
+                assert!(view.scene.triangle_blocks[0].offscreen(camera, rect));
+                assert!(!view.scene.triangle_blocks[1].offscreen(camera, rect));
+                let candidate = view.project(camera, rect, 1.0, true, 0);
+                assert_eq!(
+                    baseline.image.as_ref().map(|image| &image.pixels),
+                    candidate.image.as_ref().map(|image| &image.pixels)
+                );
+                assert_eq!(baseline.raster_owners, candidate.raster_owners);
+                assert_eq!(baseline.raster_nodes, candidate.raster_nodes);
+                assert_eq!(baseline.under, candidate.under);
+                assert_eq!(baseline.over, candidate.over);
+                assert_eq!(
+                    baseline
+                        .triangles
+                        .iter()
+                        .map(|t| (t.node_id, t.p))
+                        .collect::<Vec<_>>(),
+                    candidate
+                        .triangles
+                        .iter()
+                        .map(|t| (t.node_id, t.p))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_depth_pass_keeps_background_unpickable_and_recovers() {
+        let mut view = block_culling_fixture(64);
+        view.scene.rebuild_triangle_blocks();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let mut camera = camera(false);
+        let empty = view.project(camera, rect, 1.0, true, 0);
+        assert!(empty.raster);
+        assert_eq!(empty.raster_size, [100, 100]);
+        assert!(empty.image.is_none());
+        assert!(empty.raster_owners.is_empty());
+        assert!(empty.raster_nodes.is_empty());
+        view.projected = Some(empty);
+        assert_eq!(view.pick(rect.center()), None);
+
+        camera.target[0] = 10_000.0;
+        let visible = view.project(camera, rect, 1.0, true, 1);
+        assert!(visible.image.is_some());
+        assert!(!visible.raster_nodes.is_empty());
+        assert!(visible.raster_owners.iter().any(|&owner| owner != 0));
+        view.projected = Some(visible);
+
+        camera.target[0] = 0.0;
+        view.projected = Some(view.project(camera, rect, 1.0, true, 2));
+        assert!(view.projected.as_ref().unwrap().image.is_none());
+        assert_eq!(view.pick(rect.center()), None);
+    }
+
+    #[test]
+    fn block_bounds_keep_visible_edges_and_clamped_perspective() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        for perspective in [false, true] {
+            let camera = camera(perspective);
+            // The interval crosses both the view edge and the perspective clamp.
+            let bounds = Bounds {
+                min: [-1.0, -2.0, 90.0],
+                max: [1000.0, 2.0, 110.0],
+            };
+            assert!(rect.contains(camera.project([0.0, 0.0, 100.0])));
+            assert!(!bounds.offscreen(camera, rect));
+            let outside = Bounds {
+                min: [10_000.0, -2.0, 90.0],
+                max: [11_000.0, 2.0, 110.0],
+            };
+            assert!(outside.offscreen(camera, rect));
+            let boundary = Bounds::point([-50.0, 0.0, 0.0]);
+            assert!(rect.contains(camera.project(boundary.min)));
+            assert!(!boundary.offscreen(camera, rect));
+        }
+    }
+
+    #[test]
+    #[ignore = "manual CPU projection timing; not a presentation FPS measurement"]
+    fn viewport_culling_frame_benchmark() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let mut camera = camera(false);
+        camera.center = rect.center();
+        for count in [10_000, 100_000, 200_000] {
+            let mut view = block_culling_fixture(count);
+            let mut times = [Vec::new(), Vec::new()];
+            for repeat in 0..9 {
+                // Alternate order to reduce warm-up/thermal bias.
+                for mode in [repeat % 2, 1 - repeat % 2] {
+                    if mode == 0 {
+                        view.scene.triangle_blocks.clear();
+                    } else {
+                        view.scene.rebuild_triangle_blocks();
+                    }
+                    let start = std::time::Instant::now();
+                    std::hint::black_box(view.project(camera, rect, 1.0, true, 0));
+                    let ms = start.elapsed().as_secs_f64() * 1000.0;
+                    if repeat != 0 {
+                        times[mode].push(ms);
+                    }
+                }
+            }
+            for (mode, samples) in times.iter_mut().enumerate() {
+                samples.sort_by(f64::total_cmp);
+                let median = (samples[3] + samples[4]) * 0.5;
+                println!(
+                    "triangles={count} cached_blocks={} cpu_project_p50_ms={median:.3} cpu_project_max_ms={:.3} cpu_only_upper_bound_fps={:.1}",
+                    mode == 1,
+                    samples[7],
+                    1000.0 / median
+                );
+            }
         }
     }
 
