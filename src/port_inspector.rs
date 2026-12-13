@@ -1,4 +1,5 @@
 //! Separate experimental viewer; does not enter the normal editor/history/save paths.
+use crate::typed_port_editor::{ImeChange, filename_or_filter_ime_event};
 use eframe::egui::{self, Color32, RichText};
 use nodes::engine::NodeTiming;
 use nodes::model::{DataType, NodeId, Tree, Value};
@@ -13,6 +14,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const MAX_ROWS: usize = 128;
+const MAX_ID_CHARS: usize = 21; // A prefix plus all 20 decimal digits of u64.
 const MAX_TARGETS: usize = 6;
 const PREVIEW: usize = 6;
 type Summaries = BTreeMap<PortRef, Preview>;
@@ -162,6 +164,8 @@ struct Inspector {
     published: Summaries,
     trace: Option<Trace>,
     filter_text: String,
+    filter_checkpoint: Option<String>,
+    filter_wait_release: bool,
     focused_node: Option<NodeId>,
     filter_error: Option<&'static str>,
     focus_action: Option<FocusAction>,
@@ -185,6 +189,8 @@ impl Inspector {
             published: BTreeMap::new(),
             trace: None,
             filter_text: String::new(),
+            filter_checkpoint: None,
+            filter_wait_release: false,
             focused_node: None,
             filter_error: None,
             focus_action: None,
@@ -379,12 +385,20 @@ impl Inspector {
             self.set_focus_filter(None);
             return;
         }
-        match t.strip_prefix('#').unwrap_or(t).parse::<NodeId>() {
-            Ok(id) => {
+        // Reject the extra sentinel rather than selecting a valid prefix of a pasted ID.
+        if query.chars().count() > MAX_ID_CHARS {
+            self.filter_error = Some("ノード番号が長すぎます。数字は20桁までです。");
+            return;
+        }
+        let digits = t.strip_prefix(['#', '＃']).unwrap_or(t);
+        match crate::typed_port_editor::exact_node_number(digits) {
+            Some(id) => {
                 self.filter_error = None;
                 self.set_focus_filter(Some(id));
             }
-            Err(_) => self.filter_error = Some("ノード番号を数字で入力してください。"),
+            None => {
+                self.filter_error = Some("ノード番号を半角または全角の数字で入力してください。")
+            }
         }
     }
     fn wired_requests(&self) -> Vec<PortRef> {
@@ -769,6 +783,8 @@ impl eframe::App for Inspector {
                 FocusAction::Apply(query) => self.apply_focus_query(&query),
                 FocusAction::Clear => {
                     self.filter_text.clear();
+                    self.filter_checkpoint = None;
+                    self.filter_wait_release = false;
                     self.set_focus_filter(None);
                 }
             }
@@ -839,15 +855,37 @@ impl eframe::App for Inspector {
             let allow_filter = self.job.is_none() && self.focus_action.is_none();
             ui.add_enabled_ui(allow_filter, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.filter_text)
-                            .desired_width(96.)
-                            .char_limit(21)
-                            .hint_text("例: #42"),
-                    );
-                    if ui.button("ノード番号で絞る").clicked()
-                        || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    // Preedit mutates TextEdit's buffer. Never use it as an actual ID.
+                    let id = ui.make_persistent_id("port-inspector-id");
+                    let composing = self.filter_checkpoint.is_some();
+                    let ime = filename_or_filter_ime_event(ui, id, composing);
+                    // Preedit and cancellation can arrive in the same frame.
+                    if matches!(ime, ImeChange::Preview | ImeChange::Cancel) && !composing {
+                        self.filter_checkpoint = Some(self.filter_text.clone());
+                    }
+                    let edit = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.filter_text)
+                                .id(id)
+                                .desired_width(96.)
+                                .char_limit(MAX_ID_CHARS + 1)
+                                .hint_text("例: #42"),
+                        )
+                        .on_hover_text("半角・全角の数字で絞り込みます。例: #42、＃４２");
+                    if ime == ImeChange::Commit {
+                        self.filter_checkpoint = None;
+                    } else if (ime == ImeChange::Cancel || !edit.has_focus())
+                        && let Some(text) = self.filter_checkpoint.take()
                     {
+                        self.filter_text = text;
+                        ctx.request_repaint();
+                    }
+                    // A press during conversion may register a click on a later release.
+                    let blocked = composing || ime != ImeChange::None || self.filter_wait_release;
+                    self.filter_wait_release = blocked && ui.input(|i| i.pointer.primary_down());
+                    let apply = ui.button("ノード番号で絞る").clicked()
+                        || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    if apply && !blocked {
                         self.focus_action = Some(FocusAction::Apply(self.filter_text.clone()));
                         ctx.request_repaint();
                     }
@@ -1446,6 +1484,234 @@ mod inspector_tests {
 
     #[test]
     fn node_id_filter_reaches_129th_connected_source_without_implicit_calculation() {
+        run_filter_case(1., false);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum FilterImeEnd {
+        Disabled,
+        Empty,
+        FocusLoss,
+        CommitPress,
+        Commit,
+        BatchCancel,
+    }
+
+    #[test]
+    fn cancelled_ime_never_retargets_matching_z_outlets() {
+        use FilterImeEnd::*;
+        for scale in [1.5, 2.] {
+            for case in [Disabled, Empty, FocusLoss, CommitPress, Commit, BatchCancel] {
+                ime_replay(scale, case);
+            }
+        }
+    }
+
+    fn ime_replay(scale: f32, case: FilterImeEnd) {
+        use FilterImeEnd::*;
+        use egui::{Event, ImeEvent, Key, Modifiers};
+        let mut graph = Graph {
+            next_id: 42,
+            ..Graph::default()
+        };
+        let first = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let next = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let receiver = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let from = PortRef {
+            node: first,
+            port: 3,
+        };
+        let other = PortRef {
+            node: next,
+            port: 3,
+        };
+        for (node, z) in [(first, 19.), (next, 7.)] {
+            graph.node_mut(node).unwrap().params.insert("z".into(), z);
+        }
+        let mut doc = PortProject::from_legacy(Project::new("隣の点", graph)).unwrap();
+        doc.connect(from, receiver, "a").unwrap();
+        doc.connect(other, receiver, "b").unwrap();
+        let bytes = doc.encode().unwrap();
+        let mut view = Inspector::new(PortProject::decode(&bytes));
+        view.filter_text = "＃４２".into();
+        view.apply_focus_text();
+        let outputs = PortEvaluator::default()
+            .evaluate_safe(view.document.as_ref().unwrap(), &[from, other], &|| false)
+            .unwrap();
+        let mut remaining = DETAIL_CELLS;
+        let summary = summarize_port(outputs.outputs.get(&from), None, &mut remaining);
+        assert_eq!(summary.paths[0], "{0}  1 個  |  [19]");
+        assert_eq!(
+            summarize_port(outputs.outputs.get(&other), None, &mut remaining).paths[0],
+            "{0}  1 個  |  [7]"
+        );
+        view.published.insert(from, summary);
+        let expected = Trace {
+            from,
+            to: receiver,
+            input: "a".into(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |view: &mut Inspector, events| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(560., 400.),
+                )),
+                events,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let output = ctx.run(input, |c| eframe::App::update(view, c, &mut frame));
+            assert_eq!(output.pixels_per_point, scale);
+            output
+        };
+        let key = |key, pressed, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let button = |p, pressed| Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let visible = |frame: &egui::FullOutput, label: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|p| s.clip_rect.contains(*p)))
+                .unwrap_or_else(|| panic!("missing: {label}"))
+        };
+        let _ = draw(&mut view, vec![]);
+        let wire = format!(
+            "接続先 #{receiver} / a: {}",
+            view.rows[0].receivers[0].title
+        );
+        for label in [wire.as_str(), "＃４２"] {
+            let p = visible(&draw(&mut view, vec![]), label);
+            let _ = draw(&mut view, vec![Event::PointerMoved(p), button(p, true)]);
+            let _ = draw(&mut view, vec![button(p, false)]);
+        }
+        assert_eq!(view.trace.as_ref(), Some(&expected));
+        let cmd = Modifiers::CTRL | Modifiers::COMMAND;
+        let _ = draw(
+            &mut view,
+            vec![key(Key::A, true, cmd), key(Key::A, false, cmd)],
+        );
+        let mark = Event::Ime(ImeEvent::Preedit("＃４３".into()));
+        let preview = if case == BatchCancel {
+            draw(
+                &mut view,
+                vec![
+                    Event::Ime(ImeEvent::Enabled),
+                    mark,
+                    Event::Ime(ImeEvent::Disabled),
+                ],
+            )
+        } else {
+            let _ = draw(&mut view, vec![Event::Ime(ImeEvent::Enabled)]);
+            let frame = draw(&mut view, vec![mark]);
+            assert_eq!(view.filter_text, "＃４３");
+            frame
+        };
+        assert_eq!(view.trace.as_ref(), Some(&expected));
+        assert_eq!(view.focused_node, Some(first));
+        if matches!(case, FocusLoss | CommitPress) {
+            let p = visible(&preview, "ノード番号で絞る");
+            let mut events = vec![Event::PointerMoved(p), button(p, true)];
+            if case == CommitPress {
+                events.insert(0, Event::Ime(ImeEvent::Commit("＃４３".into())));
+            }
+            let _ = draw(&mut view, events);
+            let _ = draw(&mut view, vec![button(p, false)]);
+        } else {
+            if case == Empty {
+                let _ = draw(
+                    &mut view,
+                    vec![Event::Ime(ImeEvent::Preedit(String::new()))],
+                );
+            } else if case == Commit {
+                let _ = draw(
+                    &mut view,
+                    vec![Event::Ime(ImeEvent::Commit("＃４３".into()))],
+                );
+            }
+            if case != BatchCancel {
+                let _ = draw(&mut view, vec![Event::Ime(ImeEvent::Disabled)]);
+            }
+            let _ = draw(&mut view, vec![key(Key::Enter, true, Modifiers::NONE)]);
+            let _ = draw(&mut view, vec![key(Key::Enter, false, Modifiers::NONE)]);
+        }
+        let output = draw(&mut view, vec![]);
+        assert!(view.job.is_none());
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+        if case == Commit {
+            assert_eq!(view.focused_node, Some(next));
+            assert_eq!(view.rows[0].endpoint, other);
+            assert!(view.trace.is_none() && view.published.is_empty());
+            assert!(has_full_text(&output, "出力 Z [3] · #43"));
+        } else {
+            assert_eq!(view.focused_node, Some(first), "{scale} {case:?}");
+            if case != CommitPress {
+                assert_eq!(view.filter_text, "＃４２");
+            }
+            assert_eq!(view.trace.as_ref(), Some(&expected));
+            assert_eq!(view.published[&from].paths[0], "{0}  1 個  |  [19]");
+            assert!(has_full_text(&output, "出力 Z [3] · #42"));
+        }
+    }
+
+    #[test]
+    fn mixed_id_filter_does_not_select_a_prefix_of_invalid_input() {
+        let mut graph = Graph {
+            next_id: 42,
+            ..Graph::default()
+        };
+        let first = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let other = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let mut view = Inspector::new(PortProject::from_legacy(Project::new("番号", graph)));
+        for valid in ["#4２", "＃４2", "４２", "42"] {
+            view.apply_focus_query(valid);
+            assert_eq!(view.focused_node, Some(first));
+            assert!(view.filter_error.is_none());
+        }
+        for invalid in [
+            "＃４３x",
+            "＃４ ３",
+            "#＃43",
+            "18446744073709551616",
+            "#00000000000000000043x",
+        ] {
+            view.apply_focus_query(invalid);
+            assert!(view.filter_error.is_some(), "{invalid}");
+            assert_eq!(view.focused_node, Some(first));
+        }
+        view.apply_focus_query("＃４３");
+        assert_eq!(view.focused_node, Some(other));
+        assert!(view.filter_error.is_none() && view.job.is_none());
+    }
+
+    #[test]
+    fn inspector_ime_node_id_uses_fullwidth_digits_at_150_percent() {
+        run_filter_case(1.5, true);
+    }
+
+    #[test]
+    fn inspector_ime_node_id_uses_fullwidth_digits_at_200_percent() {
+        run_filter_case(2., true);
+    }
+
+    fn run_filter_case(scale: f32, fullwidth: bool) {
         let mut graph = Graph::default();
         let mut points = Vec::new();
         for _ in 0..129 {
@@ -1477,17 +1743,26 @@ mod inspector_tests {
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
         let mut frame = eframe::Frame::_new_kittest();
         let mut draw = |view: &mut Inspector, ev| {
-            ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1024., 720.),
-                    )),
-                    events: ev,
-                    ..Default::default()
-                },
-                |c| eframe::App::update(view, c, &mut frame),
-            )
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    if fullwidth {
+                        egui::vec2(560., 400.)
+                    } else {
+                        egui::vec2(1024., 720.)
+                    },
+                )),
+                events: ev,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let output = ctx.run(input, |c| eframe::App::update(view, c, &mut frame));
+            assert_eq!(output.pixels_per_point, scale);
+            output
         };
         let text =
             |f: &egui::FullOutput, label: &str| f.shapes.iter().find_map(|s| find(&s.shape, label));
@@ -1505,7 +1780,32 @@ mod inspector_tests {
             vec![egui::Event::PointerMoved(entry), click(entry, true)],
         );
         let _ = draw(&mut view, vec![click(entry, false)]);
-        let filled = draw(&mut view, vec![egui::Event::Text(format!("#{last}"))]);
+        let filled = if fullwidth {
+            let query = format!(
+                "＃{}",
+                last.to_string()
+                    .chars()
+                    .map(|c| char::from_u32('０' as u32 + c.to_digit(10).unwrap()).unwrap())
+                    .collect::<String>()
+            );
+            let _ = draw(&mut view, vec![egui::Event::Ime(egui::ImeEvent::Enabled)]);
+            let _ = draw(
+                &mut view,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit(query.clone()))],
+            );
+            assert!(
+                view.focus_action.is_none() && view.focused_node.is_none() && view.job.is_none()
+            );
+            let _ = draw(
+                &mut view,
+                vec![egui::Event::Ime(egui::ImeEvent::Commit(query.clone()))],
+            );
+            let filled = draw(&mut view, vec![egui::Event::Ime(egui::ImeEvent::Disabled)]);
+            assert_eq!(view.filter_text, query);
+            filled
+        } else {
+            draw(&mut view, vec![egui::Event::Text(format!("#{last}"))])
+        };
         let button = text(&filled, "ノード番号で絞る").unwrap();
         let _ = draw(
             &mut view,
@@ -1518,12 +1818,19 @@ mod inspector_tests {
         assert!(text(&release, &format!("ノード #{last}")).is_none());
         assert_eq!(view.focused_node, None);
         let filtered = draw(&mut view, vec![]);
-        assert_eq!(view.focused_node, Some(last));
+        assert_eq!(
+            view.focused_node,
+            Some(last),
+            "scale={scale} query={} error={:?}",
+            view.filter_text,
+            view.filter_error
+        );
         assert!(text(&filtered, "表示 3 / 3 出力").is_some());
         assert!(text(&filtered, "表示 128 / 387 出力").is_none());
         assert!(text(&filtered, "以前の計算エラー").is_none());
         assert!(view.job.is_none() && view.published.is_empty());
-        assert!(text(&filtered, &format!("出力 Z [3] · #{last}")).is_some());
+        assert!(has_full_text(&filtered, &format!("出力 Z [3] · #{last}")));
+        assert!(has_full_text(&filtered, &format!("ノード #{last}")));
         assert_eq!(view.rows[0].receivers[0].trace.to, *adds.last().unwrap());
         let go = text(&filtered, "結果を計算").unwrap();
         let _ = draw(

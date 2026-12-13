@@ -59,7 +59,7 @@ fn source_caption(source_kinds: &HashMap<NodeId, NodeKind>, endpoint: PortRef) -
 
 // Accept only ASCII/full-width decimal digits in explicit node IDs; do not
 // normalize arbitrary authored names or silently treat an overflow as a prefix.
-fn exact_node_number(text: &str) -> Option<NodeId> {
+pub(super) fn exact_node_number(text: &str) -> Option<NodeId> {
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -139,7 +139,7 @@ enum CopyFormat {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ImeChange {
+pub(super) enum ImeChange {
     None,
     Preview,
     Commit,
@@ -147,7 +147,11 @@ enum ImeChange {
 }
 
 // Read before TextEdit, which may consume the frame's IME events.
-fn filename_or_filter_ime_event(ui: &egui::Ui, id: egui::Id, composing: bool) -> ImeChange {
+pub(super) fn filename_or_filter_ime_event(
+    ui: &egui::Ui,
+    id: egui::Id,
+    composing: bool,
+) -> ImeChange {
     use ImeChange::*;
     if !ui.memory(|memory| memory.has_focus(id)) {
         return None;
