@@ -72,6 +72,7 @@ example_cases! {
     (furniture_profile, "curves/13-furniture-profile.morph", 2, "amp", 25.0, 4, Curve, false),
     (offset_preview, "curves/14-offset-preview.morph", 1, "distance", 5.0, 1, Curve, false),
     (line_intersection, "curves/15-line-intersection.morph", 2, "x", -10.0, 6, Point, false),
+    (seam_locator, "curves/20-seam-locator.morph", 1, "radius", 2.0, 4, Number, false),
     (trimmed_loft, "curves/16-trim-loft.morph", 1, "end", 72.0, 4, Mesh, false),
     (display_curvature_colors, "display/01-curvature-colors.morph", 6, "size", 1.5, 6, Curve, false),
     (display_point_indices, "display/02-point-indices.morph", 2, "size", 4.0, 2, Curve, false),
