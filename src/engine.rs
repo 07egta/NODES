@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod scheduler;
+mod expression_cache;
 
 /// Wall-clock time spent processing one top-level node during this evaluation.
 /// Includes input/cache preparation, evaluation or retrieval, resource checks and
@@ -1032,7 +1033,7 @@ pub(crate) fn evaluate_node(
         return checked_tree(Tree::default(), cancel);
     }
     let formula = if node.kind == NodeKind::Expression {
-        Some(crate::expr::CompiledExpr::compile(&node.script)?)
+        Some(expression_cache::compile_cached(&node.script)?)
     } else {
         None
     };
