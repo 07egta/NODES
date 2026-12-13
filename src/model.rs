@@ -1187,6 +1187,8 @@ pub enum NodeKind {
     CurveExtremeInDirection,
     CurveSideInPlane,
     CurveFilletAtParameter,
+    // Cantilever snap-fit hook profile with a strain check, appended.
+    SnapFitHook,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2170,6 +2172,7 @@ impl NodeKind {
             Self::CurveExtremeInDirection,
             Self::CurveSideInPlane,
             Self::CurveFilletAtParameter,
+            Self::SnapFitHook,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
