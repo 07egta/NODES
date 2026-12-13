@@ -590,6 +590,8 @@ mod tests {
     use super::*;
     use nodes::model::NodeKind;
 
+    mod history_integration;
+
     fn candidate() -> Graph {
         let mut graph = Graph::default();
         graph.add(NodeKind::Number, [0., 0.]).unwrap();
