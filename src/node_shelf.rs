@@ -723,6 +723,7 @@ impl Shelf {
                 };
                 let tab_strip = |ui: &mut egui::Ui, width: f32| {
                     egui::ScrollArea::horizontal()
+                        .animated(false)
                         .id_salt("shelf_tabs")
                         .max_width(width)
                         .auto_shrink([!inline, true])
@@ -762,13 +763,7 @@ impl Shelf {
                                             egui::StrokeKind::Inside,
                                         );
                                     }
-                                    if inline
-                                        && r.gained_focus()
-                                        && !ui.clip_rect().contains_rect(r.rect)
-                                    {
-                                        r.scroll_to_me(None);
-                                    }
-                                    if r.clicked() {
+                                    if shelf_activated(ui, &r) {
                                         self.tab = tab;
                                     }
                                 }
@@ -806,6 +801,7 @@ impl Shelf {
                     // Reserve a separate region even when recommendations are
                     // disabled, so ordinary shelf buttons do not jump.
                     egui::ScrollArea::horizontal()
+                        .animated(false)
                         .id_salt(("shelf_tools", self.tab))
                         .max_width(width)
                         .auto_shrink([false, true])
@@ -855,6 +851,7 @@ impl Shelf {
                             ui.label(theme::small("ノードの追加・選択で候補を表示"));
                         } else {
                             egui::ScrollArea::horizontal()
+                                .animated(false)
                                 .id_salt("shelf_recommendations")
                                 .max_width(reserved)
                                 .auto_shrink([false, true])
@@ -953,16 +950,10 @@ impl Shelf {
                         )
                     })
                     .inner;
-                if response.gained_focus()
-                    && inline_shelf(ui.ctx())
-                    && !ui.clip_rect().contains_rect(response.rect)
-                {
-                    response.scroll_to_me(None);
-                }
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     self.drag = Some((kind, ui.ctx().cumulative_frame_nr()));
                 }
-                if response.clicked() && action.is_none() {
+                if shelf_activated(ui, &response) && action.is_none() {
                     *action = Some(match from {
                         Some((source, _)) => ShelfAction::Suggest(source, kind),
                         None => ShelfAction::Add(kind),
@@ -971,6 +962,36 @@ impl Shelf {
             }
         });
     }
+}
+
+// Horizontally clipped widgets are still in egui's Tab order. Reveal on focus
+// changes, not every frame: the pointer must be free to scroll away. The
+// first key press on a hidden item only reveals it, even if the key is held.
+fn shelf_activated(ui: &egui::Ui, response: &egui::Response) -> bool {
+    if response.clicked_by(egui::PointerButton::Primary) {
+        return true;
+    }
+    let activate = response.clicked()
+        && !ui.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Space,
+                        pressed: true,
+                        repeat: true,
+                        ..
+                    }
+                )
+            })
+        });
+    if (activate || response.gained_focus()) && !ui.clip_rect().contains_rect(response.rect) {
+        if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            response.scroll_to_me(None);
+        }
+        return false;
+    }
+    activate
 }
 
 fn shelf_label_job(label: &str, width: f32) -> egui::text::LayoutJob {
@@ -1163,6 +1184,79 @@ mod tests {
             .shapes
             .iter()
             .find_map(|s| locate(&s.shape, s.clip_rect, label, size))
+    }
+
+    #[test]
+    fn shelf_reveals_keyboard_focus_without_pinning_scroll_or_adding_hidden_nodes() {
+        for (width, dpi) in [(480., 1.5), (480., 2.), (800., 1.5), (800., 2.)] {
+            let mut b = ShelfBrowse::new();
+            let kind = b.shelf.favorites[12];
+            let name = kind.spec().label;
+            let frame = |b: &mut ShelfBrowse, events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 540.))),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                let mut action = None;
+                let output = b.ctx.run(input, |ctx| {
+                    action = b.shelf.show(ctx, &[], None, None, None)
+                });
+                (output, action)
+            };
+            let key = |key, pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let tab = egui::Key::Tab;
+            for _ in 0..4 {
+                frame(&mut b, vec![]);
+            }
+            assert!(shelf_label(&frame(&mut b, vec![]).0, name, 10.5).is_none());
+            for _ in 0..categories().len() + 20 {
+                let (o, action) = frame(&mut b, vec![key(tab, true), key(tab, false)]);
+                assert!(action.is_none());
+                if o.platform_output
+                    .events
+                    .iter()
+                    .any(|e| e.widget_info().label.as_deref() == Some(name))
+                {
+                    break;
+                }
+            }
+            let pos = shelf_label(&frame(&mut b, vec![]).0, name, 10.5).expect("Tab reveals tile");
+            assert_eq!(b.ctx.pixels_per_point(), dpi);
+            frame(&mut b, vec![egui::Event::PointerMoved(pos)]);
+            frame(
+                &mut b,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(1200., 0.),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            for _ in 0..25 {
+                frame(&mut b, vec![]);
+            }
+            assert!(shelf_label(&frame(&mut b, vec![]).0, name, 10.5).is_none());
+            let enter = egui::Key::Enter;
+            assert!(frame(&mut b, vec![key(enter, true)]).1.is_none());
+            let (revealed, repeat) = frame(&mut b, vec![key(enter, true)]);
+            assert!(shelf_label(&revealed, name, 10.5).is_some());
+            assert!(repeat.is_none());
+            assert!(frame(&mut b, vec![key(enter, false)]).1.is_none());
+            assert!(
+                matches!(frame(&mut b, vec![key(enter, true)]).1, Some(ShelfAction::Add(k)) if k == kind)
+            );
+        }
     }
 
     #[test]
