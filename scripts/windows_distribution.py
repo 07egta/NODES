@@ -106,24 +106,24 @@ def pe_imports(data):
     return {"direct": directory(1, 20, 3), "delay": directory(13, 32, 1)}
 
 
+LAUNCHER_RGBA = "assets/brand/nodes-launcher-64.rgba"
+
+
 def icon_bytes():
-    # Original NODES icon: match src/main.rs, encoded as a 32-bit ICO DIB.
+    # Same row-major, straight-alpha RGBA embedded by src/main.rs.
+    data = read_file(ROOT / LAUNCHER_RGBA)
+    require(len(data) == 64 * 64 * 4, "expected 64x64 RGBA window icon")
     pixels = bytearray()
-    for y in reversed(range(64)):
+    mask = bytearray(64 * 8)
+    for row, y in enumerate(reversed(range(64))):
         for x in range(64):
-            dx, dy = x - 31.5, y - 31.5
-            r = g = b = a = 0
-            if abs(dx) < 29 and abs(dy) < 29 and (
-                abs(dx) < 21 or abs(dy) < 21 or
-                (abs(dx)-21)**2 + (abs(dy)-21)**2 < 64
-            ):
-                r, g, b, a = 28, 48, 48, 255
-            if abs(abs(dx) - dy*0.5 - 6) < 2.7 and -16 < dy < 17:
-                r, g, b, a = 172, 220, 182, 255
-            if dx*dx + (dy-7)**2 < 16:
-                r, g, b, a = 232, 201, 120, 255
+            offset = (y * 64 + x) * 4
+            r, g, b, a = data[offset:offset + 4]
+            if not a:
+                # Do not invert the background in legacy AND/XOR readers.
+                mask[row * 8 + x // 8] |= 0x80 >> (x % 8)
+                r = g = b = 0
             pixels.extend((b, g, r, a))
-    mask = bytes(64*8)
     dib = struct.pack("<IiiHHIIiiII", 40, 64, 128, 1, 32, 0, len(pixels),
                       0, 0, 0, 0) + pixels + mask
     return (struct.pack("<HHH", 0, 1, 1) +
@@ -297,6 +297,9 @@ def packaging_fixture():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(name.encode())
             (ROOT / "Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
+            launcher = ROOT / LAUNCHER_RGBA
+            launcher.parent.mkdir(parents=True, exist_ok=True)
+            launcher.write_bytes(read_file(previous / LAUNCHER_RGBA))
             bins = root / "binaries"
             bins.mkdir()
             for name in ("NODES.exe", "nodes-cli.exe"):
@@ -411,6 +414,19 @@ def self_test():
     assert struct.unpack_from("<HHH", icon) == (0, 1, 1)
     length, offset = struct.unpack_from("<II", icon, 14)
     assert offset + length == len(icon)
+    # Read back the DIB independently: row reversal, channel order, alpha and
+    # most-significant-bit-first AND mask (including partial alpha).
+    rgba = read_file(ROOT / LAUNCHER_RGBA)
+    assert struct.unpack_from("<IiiHH", icon, offset) == (40, 64, 128, 1, 32)
+    assert icon[6:8] == bytes((64, 64))
+    dib = icon[offset + 40:offset + 40 + 64 * 64 * 4]
+    mask = icon[offset + 40 + len(dib):]
+    assert len(mask) == 64 * 8
+    for i, (r, g, b, a) in enumerate(struct.iter_unpack("4B", rgba)):
+        y, x = divmod(i, 64)
+        p = (63 - y) * 64 + x
+        assert dib[4*p:4*p+4] == (bytes((b, g, r, a)) if a else bytes(4))
+        assert bool(mask[p // 8] & (128 >> (p % 8))) == (a == 0)
     assert CRT.match("VCRUNTIME140_1.dll") and not CRT.match("kernel32.dll")
     print("Windows packaging self-test passed (path/positive and malformed PE/ZIP/manifest/icon/CRT policy)")
 

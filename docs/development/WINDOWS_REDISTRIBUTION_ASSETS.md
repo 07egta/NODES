@@ -21,7 +21,7 @@
 | tests/fixtures/rhino/*.3dm (3件) | tests/import_3dm_brep_tests.rs と docs/development/3DM_PLANAR_NURBS_IMPORT.md に Rhino 9 で単純形状を生成した説明・SHA-256。3件の実バイトを再取得しすべて記録SHA-256と一致 | 生成由来記録あり。作者・生成スクリプト・再配布条件の確認要。 |
 | tests/fixtures/step/foreign-{full,tilted}-cylinder.step | ヘッダに Open CASCADE STEP processor 7.8 | 生成器名は証拠だがモデルの権利やライブラリ組込みの証拠ではない |
 | その他 examples、fixtures、docs 画像 | README や Git tree の個別 blob | 未確認を既定とし、公開/同梱前に作者、出典、許諾条件、改変、hashを記録する |
-| scripts/windows_distribution.py の NODES.ico | ローカルのピクセル生成関数 | 外部画像ファイル参照なし。作者・商標・生成バイトの確認は別途必要 |
+| scripts/windows_distribution.py の NODES.ico | `assets/brand/nodes-launcher-64.rgba` | ウィンドウと同じロゴを 32 ビット ICO に変換。透過部分は AND マスクも設定。作者・商標・生成バイトの確認は別途必要 |
 
 上流表示: https://github.com/mcneel/opennurbs/blob/eb92af3ba1806b0a34a99aba0d3bda83e3d46083/LICENSE
 および https://developer.rhino3d.com/guides/opennurbs/what-is-opennurbs/ 。保存した原文は `license-evidence/opennurbs-LICENSE.txt`。ソフトウェア表示は fixture に適用可能な許諾の独立証明ではない。

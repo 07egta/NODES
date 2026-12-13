@@ -230,33 +230,43 @@ fn main() -> eframe::Result<()> {
 }
 
 fn icon() -> eframe::egui::IconData {
-    let mut rgba = vec![0u8; 64 * 64 * 4];
-    for y in 0..64 {
-        for x in 0..64 {
-            let i = (y * 64 + x) * 4;
-            let dx = x as f32 - 31.5;
-            let dy = y as f32 - 31.5;
-            let inside = dx.abs() < 29.
-                && dy.abs() < 29.
-                && (dx.abs() < 21.
-                    || dy.abs() < 21.
-                    || ((dx.abs() - 21.).powi(2) + (dy.abs() - 21.).powi(2)) < 64.);
-            if inside {
-                rgba[i..i + 4].copy_from_slice(&[28, 48, 48, 255]);
-            }
-            let d = ((dx.abs() - dy * 0.50 - 6.).abs() < 2.7) && dy > -16. && dy < 17.;
-            if d {
-                rgba[i..i + 4].copy_from_slice(&[172, 220, 182, 255]);
-            }
-            if dx * dx + (dy - 7.).powi(2) < 16. {
-                rgba[i..i + 4].copy_from_slice(&[232, 201, 120, 255]);
-            }
-        }
-    }
+    // Rendered from assets/brand/nodes-launcher.svg at development time.
+    // Raw RGBA avoids runtime SVG/PNG decoding and keeps startup unchanged.
+    const SIDE: u32 = 64;
+    const RGBA: &[u8; (SIDE * SIDE * 4) as usize] =
+        include_bytes!("../assets/brand/nodes-launcher-64.rgba");
     eframe::egui::IconData {
-        rgba,
-        width: 64,
-        height: 64,
+        rgba: RGBA.to_vec(),
+        width: SIDE,
+        height: SIDE,
+    }
+}
+
+#[cfg(test)]
+mod brand_icon_tests {
+    #[test]
+    fn window_icon_has_a_transparent_border_and_visible_mark() {
+        let icon = super::icon();
+        assert_eq!(
+            (icon.width, icon.height, icon.rgba.len()),
+            (64, 64, 64 * 64 * 4)
+        );
+        for x in 0..64 {
+            assert_eq!(icon.rgba[x * 4 + 3], 0);
+            assert_eq!(icon.rgba[(63 * 64 + x) * 4 + 3], 0);
+            assert_eq!(icon.rgba[(x * 64) * 4 + 3], 0);
+            assert_eq!(icon.rgba[(x * 64 + 63) * 4 + 3], 0);
+        }
+        assert!(
+            icon.rgba
+                .chunks_exact(4)
+                .any(|pixel| pixel[3] == 255 && pixel[0] > 210)
+        );
+        assert!(
+            icon.rgba
+                .chunks_exact(4)
+                .any(|pixel| pixel[3] == 255 && f32::from(pixel[1]) > 1.4 * f32::from(pixel[0]))
+        );
     }
 }
 
