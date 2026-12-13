@@ -264,8 +264,9 @@ fn check_values(tag: &str, tree: &Tree, problems: &mut Vec<String>) {
         let bad = |what: &str| format!("{tag}: item {item} ({:?}) {what}", value.kind());
         match value {
             Value::Number(v) if !v.is_finite() => problems.push(bad("is not finite")),
+            // A lone point (an intersection, a picked vertex) is a valid result, so
+            // points do not count toward the collapse check; curves and meshes do.
             Value::Point(p) if !finite(p) => problems.push(bad("is not finite")),
-            Value::Point(p) => extend(p),
             Value::Curve(curve) => {
                 if curve.points.len() < 2 {
                     problems.push(bad("has fewer than two points"));
