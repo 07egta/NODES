@@ -3261,6 +3261,497 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.1, 0.68], [0.9, 0.68]]),
         ],
     ),
+    // Poles and tangent handles identify the curve; the larger isolated eye is a weight.
+    (
+        NodeKind::CurveNurbs,
+        &[
+            Part::Line(&[
+                [0.05, 0.85],
+                [0.13, 0.64],
+                [0.26, 0.49],
+                [0.38, 0.44],
+                [0.6, 0.42],
+                [0.76, 0.34],
+                [0.87, 0.22],
+                [0.95, 0.06],
+            ]),
+            Part::Line(&[[0.05, 0.85], [0.2, 0.13]]),
+            Part::Line(&[[0.95, 0.06], [0.79, 0.79]]),
+            Part::Dot([0.2, 0.13]),
+            Part::Dot([0.79, 0.79]),
+        ],
+    ),
+    (
+        NodeKind::CurveWeightedNurbs,
+        &[
+            Part::Line(&[
+                [0.05, 0.92],
+                [0.13, 0.71],
+                [0.25, 0.6],
+                [0.42, 0.53],
+                [0.57, 0.52],
+                [0.76, 0.56],
+                [0.95, 0.69],
+            ]),
+            Part::Ring([0.25, 0.2, 0.13]),
+            Part::Dot([0.05, 0.92]),
+            Part::Dot([0.95, 0.69]),
+        ],
+    ),
+    (
+        NodeKind::ExactBlendCurve,
+        &[
+            Part::Line(&[
+                [0.04, 0.76],
+                [0.17, 0.76],
+                [0.26, 0.72],
+                [0.34, 0.56],
+                [0.4, 0.35],
+                [0.48, 0.25],
+                [0.59, 0.21],
+                [0.72, 0.21],
+                [0.95, 0.21],
+            ]),
+            Part::Line(&[[0.17, 0.58], [0.17, 0.91]]),
+            Part::Line(&[[0.8, 0.06], [0.8, 0.39]]),
+        ],
+    ),
+    (
+        NodeKind::ExactMatchCurve,
+        &[
+            Part::Line(&[
+                [0.04, 0.83],
+                [0.16, 0.79],
+                [0.26, 0.69],
+                [0.34, 0.48],
+                [0.43, 0.36],
+                [0.54, 0.32],
+            ]),
+            Part::Line(&[[0.41, 0.17], [0.56, 0.32], [0.41, 0.47]]),
+            Part::Ring([0.83, 0.32, 0.12]),
+        ],
+    ),
+    (
+        NodeKind::ExactContinuity,
+        &[
+            Part::Line(&[
+                [0.05, 0.83],
+                [0.2, 0.71],
+                [0.35, 0.65],
+                [0.49, 0.63],
+                [0.65, 0.65],
+                [0.8, 0.71],
+                [0.95, 0.83],
+            ]),
+            Part::Line(&[[0.29, 0.25], [0.43, 0.4], [0.72, 0.09]]),
+            Part::Dot([0.49, 0.63]),
+        ],
+    ),
+    (
+        NodeKind::ExactCurvatureComb,
+        &[
+            Part::Line(&[
+                [0.04, 0.85],
+                [0.22, 0.67],
+                [0.43, 0.57],
+                [0.65, 0.54],
+                [0.94, 0.58],
+            ]),
+            Part::Line(&[[0.22, 0.67], [0.09, 0.48]]),
+            Part::Line(&[[0.43, 0.57], [0.33, 0.22]]),
+            Part::Line(&[[0.65, 0.54], [0.65, 0.07]]),
+            Part::Line(&[[0.89, 0.57], [0.96, 0.24]]),
+        ],
+    ),
+    // Sheets have two rails. The curved pole net, stacked sections, and crossing
+    // guides distinguish construction from a narrow bridge and a moving edge.
+    (
+        NodeKind::NurbsPanel,
+        &[
+            Part::Line(&[
+                [0.06, 0.32],
+                [0.3, 0.22],
+                [0.56, 0.2],
+                [0.94, 0.07],
+                [0.84, 0.65],
+                [0.54, 0.81],
+                [0.32, 0.81],
+                [0.06, 0.93],
+                [0.06, 0.32],
+            ]),
+            Part::Line(&[[0.06, 0.62], [0.3, 0.51], [0.56, 0.51], [0.89, 0.37]]),
+            Part::Line(&[[0.45, 0.21], [0.48, 0.51], [0.51, 0.81]]),
+            Part::Dot([0.48, 0.51]),
+        ],
+    ),
+    (
+        NodeKind::ExactLoftSurface,
+        &[
+            Part::Line(&[
+                [0.04, 0.19],
+                [0.24, 0.29],
+                [0.47, 0.33],
+                [0.72, 0.29],
+                [0.95, 0.19],
+            ]),
+            Part::Line(&[
+                [0.04, 0.19],
+                [0.19, 0.76],
+                [0.38, 0.83],
+                [0.6, 0.83],
+                [0.8, 0.76],
+                [0.95, 0.19],
+            ]),
+            Part::Line(&[
+                [0.11, 0.48],
+                [0.32, 0.55],
+                [0.52, 0.57],
+                [0.73, 0.54],
+                [0.87, 0.48],
+            ]),
+        ],
+    ),
+    (
+        NodeKind::ExactNetworkSurface,
+        &[
+            Part::Line(&[[0.04, 0.42], [0.34, 0.31], [0.65, 0.34], [0.95, 0.19]]),
+            Part::Line(&[[0.04, 0.79], [0.34, 0.69], [0.65, 0.71], [0.95, 0.57]]),
+            Part::Line(&[[0.33, 0.05], [0.34, 0.31], [0.34, 0.69], [0.29, 0.95]]),
+            Part::Line(&[[0.71, 0.07], [0.65, 0.34], [0.65, 0.71], [0.58, 0.93]]),
+        ],
+    ),
+    (
+        NodeKind::ExactBlendSurface,
+        &[
+            Part::Line(&[
+                [0.04, 0.48],
+                [0.25, 0.48],
+                [0.37, 0.42],
+                [0.49, 0.22],
+                [0.61, 0.14],
+                [0.74, 0.13],
+                [0.94, 0.13],
+                [0.94, 0.52],
+                [0.74, 0.52],
+                [0.61, 0.56],
+                [0.49, 0.74],
+                [0.37, 0.85],
+                [0.25, 0.87],
+                [0.04, 0.87],
+                [0.04, 0.48],
+            ]),
+            Part::Line(&[[0.25, 0.48], [0.25, 0.87]]),
+            Part::Line(&[[0.74, 0.13], [0.74, 0.52]]),
+        ],
+    ),
+    (
+        NodeKind::ExactMatchSurface,
+        &[
+            Part::Line(&[[0.04, 0.22], [0.25, 0.1], [0.47, 0.15]]),
+            Part::Line(&[[0.47, 0.89], [0.25, 0.84], [0.04, 0.94], [0.04, 0.22]]),
+            Part::Line(&[[0.26, 0.51], [0.69, 0.51]]),
+            Part::Line(&[[0.51, 0.33], [0.69, 0.51], [0.51, 0.69]]),
+            Part::Line(&[[0.92, 0.08], [0.92, 0.92]]),
+        ],
+    ),
+    (
+        NodeKind::ExactStitch,
+        &[
+            Part::Line(&[[0.07, 0.14], [0.07, 0.86]]),
+            Part::Line(&[[0.93, 0.14], [0.93, 0.86]]),
+            Part::Line(&[
+                [0.3, 0.06],
+                [0.7, 0.28],
+                [0.3, 0.5],
+                [0.7, 0.72],
+                [0.3, 0.94],
+            ]),
+            Part::Dot([0.3, 0.06]),
+            Part::Dot([0.3, 0.94]),
+        ],
+    ),
+    // A magnified joint, nested levels and reflected stripes are different analyses.
+    (
+        NodeKind::ExactSeamReport,
+        &[
+            Part::Ring([0.41, 0.4, 0.34]),
+            Part::Line(&[[0.65, 0.64], [0.94, 0.93]]),
+            Part::Line(&[[0.2, 0.52], [0.37, 0.52], [0.37, 0.29], [0.61, 0.29]]),
+        ],
+    ),
+    (
+        NodeKind::ExactCurvatureMap,
+        &[
+            Part::Line(&[
+                [0.09, 0.54],
+                [0.18, 0.29],
+                [0.51, 0.12],
+                [0.75, 0.09],
+                [0.91, 0.23],
+                [0.91, 0.48],
+                [0.75, 0.72],
+                [0.41, 0.88],
+                [0.19, 0.84],
+                [0.09, 0.7],
+                [0.09, 0.54],
+            ]),
+            Part::Line(&[
+                [0.31, 0.56],
+                [0.4, 0.39],
+                [0.63, 0.31],
+                [0.7, 0.42],
+                [0.59, 0.57],
+                [0.39, 0.66],
+                [0.31, 0.56],
+            ]),
+        ],
+    ),
+    (
+        NodeKind::ExactZebra,
+        &[
+            Part::Line(&[
+                [0.04, 0.36],
+                [0.18, 0.19],
+                [0.3, 0.15],
+                [0.45, 0.2],
+                [0.61, 0.3],
+                [0.77, 0.32],
+                [0.95, 0.18],
+            ]),
+            Part::Line(&[
+                [0.04, 0.61],
+                [0.18, 0.44],
+                [0.3, 0.4],
+                [0.45, 0.45],
+                [0.61, 0.55],
+                [0.77, 0.57],
+                [0.95, 0.43],
+            ]),
+            Part::Line(&[
+                [0.04, 0.86],
+                [0.18, 0.69],
+                [0.3, 0.65],
+                [0.45, 0.7],
+                [0.61, 0.8],
+                [0.77, 0.82],
+                [0.95, 0.68],
+            ]),
+        ],
+    ),
+    // The circular Booleans show the surviving silhouette. Box-only operations
+    // use squared footprints and keep their axis-aligned rectangular result.
+    (
+        NodeKind::ExactUnion,
+        &[
+            Part::Line(&[
+                [0.5, 0.23],
+                [0.64, 0.13],
+                [0.79, 0.16],
+                [0.9, 0.28],
+                [0.95, 0.5],
+                [0.9, 0.72],
+                [0.79, 0.84],
+                [0.64, 0.87],
+                [0.5, 0.77],
+                [0.36, 0.87],
+                [0.21, 0.84],
+                [0.1, 0.72],
+                [0.05, 0.5],
+                [0.1, 0.28],
+                [0.21, 0.16],
+                [0.36, 0.13],
+                [0.5, 0.23],
+            ]),
+            Part::Line(&[[0.37, 0.5], [0.63, 0.5]]),
+            Part::Line(&[[0.5, 0.37], [0.5, 0.63]]),
+        ],
+    ),
+    (
+        NodeKind::ExactDifference,
+        &[
+            Part::Line(&[
+                [0.67, 0.1],
+                [0.43, 0.09],
+                [0.23, 0.18],
+                [0.11, 0.36],
+                [0.1, 0.6],
+                [0.22, 0.8],
+                [0.43, 0.91],
+                [0.67, 0.9],
+                [0.5, 0.75],
+                [0.44, 0.54],
+                [0.48, 0.32],
+                [0.67, 0.1],
+            ]),
+            Part::Line(&[[0.67, 0.5], [0.95, 0.5]]),
+        ],
+    ),
+    (
+        NodeKind::ExactIntersection,
+        &[
+            Part::Line(&[
+                [0.5, 0.06],
+                [0.69, 0.24],
+                [0.76, 0.49],
+                [0.7, 0.74],
+                [0.5, 0.94],
+                [0.3, 0.74],
+                [0.24, 0.49],
+                [0.31, 0.24],
+                [0.5, 0.06],
+            ]),
+            Part::Line(&[[0.27, 0.62], [0.65, 0.22]]),
+            Part::Line(&[[0.37, 0.81], [0.74, 0.43]]),
+        ],
+    ),
+    (
+        NodeKind::BrepUnion,
+        &[
+            Part::Line(&[
+                [0.06, 0.17],
+                [0.94, 0.17],
+                [0.94, 0.83],
+                [0.06, 0.83],
+                [0.06, 0.17],
+            ]),
+            Part::Line(&[[0.34, 0.5], [0.66, 0.5]]),
+            Part::Line(&[[0.5, 0.34], [0.5, 0.66]]),
+        ],
+    ),
+    (
+        NodeKind::BrepDifference,
+        &[
+            Part::Line(&[
+                [0.06, 0.17],
+                [0.48, 0.17],
+                [0.48, 0.83],
+                [0.06, 0.83],
+                [0.06, 0.17],
+            ]),
+            Part::Line(&[[0.67, 0.5], [0.94, 0.5]]),
+        ],
+    ),
+    (
+        NodeKind::BrepIntersection,
+        &[
+            Part::Line(&[
+                [0.29, 0.29],
+                [0.71, 0.29],
+                [0.71, 0.71],
+                [0.29, 0.71],
+                [0.29, 0.29],
+            ]),
+            Part::Line(&[[0.06, 0.5], [0.06, 0.06], [0.5, 0.06]]),
+            Part::Line(&[[0.94, 0.5], [0.94, 0.94], [0.5, 0.94]]),
+        ],
+    ),
+    // Keep the first surface tools legible even before their labels fit.
+    (
+        NodeKind::PlaneSurface,
+        &[Part::Line(&[
+            [0.05, 0.6],
+            [0.42, 0.21],
+            [0.95, 0.36],
+            [0.58, 0.75],
+            [0.05, 0.6],
+        ])],
+    ),
+    (
+        NodeKind::BilinearSurface,
+        &[
+            Part::Line(&[
+                [0.12, 0.16],
+                [0.8, 0.32],
+                [0.9, 0.68],
+                [0.19, 0.89],
+                [0.12, 0.16],
+            ]),
+            Part::Dot([0.12, 0.16]),
+            Part::Dot([0.8, 0.32]),
+            Part::Dot([0.9, 0.68]),
+            Part::Dot([0.19, 0.89]),
+        ],
+    ),
+    (
+        NodeKind::CylinderSurface,
+        &[Part::Line(&[
+            [0.17, 0.22],
+            [0.25, 0.13],
+            [0.5, 0.09],
+            [0.75, 0.13],
+            [0.83, 0.22],
+            [0.75, 0.31],
+            [0.5, 0.35],
+            [0.25, 0.31],
+            [0.17, 0.22],
+            [0.17, 0.78],
+            [0.25, 0.87],
+            [0.5, 0.91],
+            [0.75, 0.87],
+            [0.83, 0.78],
+            [0.83, 0.22],
+        ])],
+    ),
+    (
+        NodeKind::FrustumSurface,
+        &[Part::Line(&[
+            [0.33, 0.2],
+            [0.39, 0.12],
+            [0.5, 0.1],
+            [0.61, 0.12],
+            [0.67, 0.2],
+            [0.61, 0.28],
+            [0.5, 0.3],
+            [0.39, 0.28],
+            [0.33, 0.2],
+            [0.05, 0.76],
+            [0.19, 0.86],
+            [0.5, 0.91],
+            [0.81, 0.86],
+            [0.95, 0.76],
+            [0.67, 0.2],
+        ])],
+    ),
+    (
+        NodeKind::SphereSurface,
+        &[
+            Part::Ring([0.5, 0.5, 0.43]),
+            Part::Line(&[
+                [0.08, 0.46],
+                [0.26, 0.58],
+                [0.51, 0.62],
+                [0.75, 0.58],
+                [0.92, 0.46],
+            ]),
+            Part::Line(&[
+                [0.47, 0.07],
+                [0.32, 0.26],
+                [0.28, 0.46],
+                [0.33, 0.7],
+                [0.49, 0.93],
+            ]),
+        ],
+    ),
+    // A horizontal datum and height tick versus a slanted section and
+    // its perpendicular normal. Keep both recognizable without color.
+    (
+        NodeKind::ExactTrimPlane,
+        &[
+            Part::Line(&[[0.04, 0.46], [0.96, 0.46]]),
+            Part::Line(&[[0.2, 0.46], [0.2, 0.9], [0.8, 0.9], [0.8, 0.46]]),
+            Part::Line(&[[0.5, 0.46], [0.5, 0.1]]),
+            Part::Line(&[[0.33, 0.1], [0.67, 0.1]]),
+        ],
+    ),
+    (
+        NodeKind::ExactTrimByPlane,
+        &[
+            Part::Line(&[[0.04, 0.83], [0.96, 0.14]]),
+            Part::Line(&[[0.24, 0.68], [0.24, 0.92], [0.8, 0.92], [0.8, 0.26]]),
+            Part::Line(&[[0.48, 0.5], [0.18, 0.1]]),
+            Part::Line(&[[0.19, 0.36], [0.18, 0.1], [0.42, 0.18]]),
+        ],
+    ),
 ];
 
 /// Draws the icon of `kind` into `rect`. `category` picks the fallback when the kind has no icon.
@@ -3346,6 +3837,71 @@ mod tests {
                 for p in points {
                     assert!(p.iter().all(|v| (0.0f32..=1.0f32).contains(v)));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn small_curve_seam_and_boolean_icons_have_distinct_monochrome_shapes() {
+        let kinds = [
+            NodeKind::CurveNurbs,
+            NodeKind::CurveWeightedNurbs,
+            NodeKind::ExactBlendCurve,
+            NodeKind::ExactMatchCurve,
+            NodeKind::ExactContinuity,
+            NodeKind::ExactCurvatureComb,
+            NodeKind::NurbsPanel,
+            NodeKind::ExactLoftSurface,
+            NodeKind::ExactNetworkSurface,
+            NodeKind::ExactBlendSurface,
+            NodeKind::ExactMatchSurface,
+            NodeKind::ExactStitch,
+            NodeKind::ExactSeamReport,
+            NodeKind::ExactCurvatureMap,
+            NodeKind::ExactZebra,
+            NodeKind::ExactUnion,
+            NodeKind::ExactDifference,
+            NodeKind::ExactIntersection,
+            NodeKind::BrepUnion,
+            NodeKind::BrepDifference,
+            NodeKind::BrepIntersection,
+            NodeKind::PlaneSurface,
+            NodeKind::BilinearSurface,
+            NodeKind::CylinderSurface,
+            NodeKind::FrustumSurface,
+            NodeKind::SphereSurface,
+            NodeKind::ExactTrimPlane,
+            NodeKind::ExactTrimByPlane,
+            NodeKind::ExactTrimByFace,
+            NodeKind::ExactTrimByCurve,
+            NodeKind::ExactTrimRegions,
+            NodeKind::ExactMutualTrim,
+            NodeKind::MeshSplitPlane,
+            NodeKind::CurveSplitByPlane,
+            NodeKind::CurveTrimEnds,
+            NodeKind::CurveJoin,
+        ];
+        let ctx = egui::Context::default();
+        for size in [16., 20., 26.] {
+            let rect = Rect::from_min_size(egui::pos2(4., 4.), egui::Vec2::splat(size));
+            let mut seen = Vec::new();
+            for kind in kinds {
+                assert!(KIND_GLYPHS.iter().any(|(k, _)| *k == kind), "{kind:?}");
+                let result = ctx.run(egui::RawInput::default(), |ctx| {
+                    paint(
+                        &ctx.debug_painter(),
+                        rect,
+                        kind,
+                        kind.spec().category,
+                        Color32::WHITE,
+                    );
+                });
+                assert!(!result.shapes.is_empty());
+                assert!(
+                    !seen.contains(&result.shapes),
+                    "duplicate {kind:?} at {size}"
+                );
+                seen.push(result.shapes);
             }
         }
     }

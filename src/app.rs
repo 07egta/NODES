@@ -16,7 +16,7 @@ use crate::{
     ui_polish::{self, Recent},
     viewport::{PreviewItem, Viewport, ViewportContextAction},
 };
-use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
+use eframe::egui::{self, Align, FontId, Layout, RichText, Sense};
 use nodes::{
     annotations, cluster,
     diagnostics::{self, DiagnosticReport},
@@ -2413,17 +2413,7 @@ impl NodesApp {
                         .max_rect(full)
                         .layout(Layout::left_to_right(Align::Center)),
                     |ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(22., 22.), Sense::hover());
-                        let a = r.left_bottom() + egui::vec2(3., -4.);
-                        let b = r.center_top() + egui::vec2(0., 4.);
-                        let c = r.right_bottom() - egui::vec2(3., 4.);
-                        for pair in [[a, b], [b, c], [a, c]] {
-                            ui.painter()
-                                .line_segment(pair, Stroke::new(1.8_f32, theme::teal()));
-                        }
-                        for p in [a, b, c] {
-                            ui.painter().circle_filled(p, 2.6, theme::teal());
-                        }
+                        chrome::brand_mark(ui);
                         ui.label(
                             RichText::new("NODES")
                                 .strong()
@@ -2891,7 +2881,9 @@ impl NodesApp {
                     .inner_margin(egui::Margin::symmetric(9, 10)),
             )
             .show(ctx, |ui| {
-                ui.label(RichText::new("ライブラリ").strong().size(13.));
+                ui.horizontal(|ui| {
+                    chrome::section_title(ui, chrome::Section::Library, "ライブラリ")
+                });
                 let search_changed = ui
                     .horizontal(|ui| {
                         let width = (ui.available_width()
@@ -4095,7 +4087,11 @@ impl NodesApp {
                     .show(ui, |ui| {
                         let status_slot = ui
                             .horizontal(|ui| {
-                                ui.label(RichText::new("3D プレビュー").strong().size(13.));
+                                chrome::section_title(
+                                    ui,
+                                    chrome::Section::Preview,
+                                    "3D プレビュー",
+                                );
                                 // Status is filled in below, after the preview
                                 // mode controls; reserve the rest of this row.
                                 ui.available_rect_before_wrap()
@@ -4397,7 +4393,7 @@ impl NodesApp {
                     .inner_margin(egui::Margin::symmetric(15, 10))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("キャンバス").size(13.).strong());
+                            chrome::section_title(ui, chrome::Section::Canvas, "キャンバス");
                             if self.workspace_mode == WorkspaceMode::Easy {
                                 if ui.small_button("作品例を開く").clicked() {
                                     self.template_open = true;
@@ -10451,3 +10447,6 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[path = "app/chrome.rs"]
+mod chrome;

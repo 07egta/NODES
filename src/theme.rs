@@ -125,25 +125,34 @@ const fn c(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-// Melt 3D tokens.
-pub const MELT_PANEL_DARK: Color32 = c(24, 24, 25);
-pub const MELT_PANEL: Color32 = c(31, 31, 32);
-pub const MELT_CARD: Color32 = c(44, 44, 46);
-pub const MELT_HOVER: Color32 = c(62, 62, 65);
-pub const MELT_BORDER: Color32 = c(72, 72, 72);
-pub const MELT_TEXT: Color32 = c(230, 230, 230);
-pub const MELT_DIM: Color32 = c(158, 158, 158);
-pub const MELT_ACCENT: Color32 = c(52, 178, 120);
-pub const MELT_ACCENT_SOFT: Color32 = c(29, 99, 69);
-pub const MELT_ERROR: Color32 = c(244, 124, 132);
-pub const MELT_FOCUS: Color32 = c(255, 255, 255);
-/// Button surface states (flat fill and a 1px edge).
-pub const BTN_FILL: Color32 = c(42, 42, 44);
-pub const BTN_EDGE: Color32 = c(48, 48, 50);
-pub const BTN_HOT: Color32 = c(62, 62, 65);
+// Melt: graphite surfaces from recessed fields to raised controls.
+// Green remains reserved for actions, selections and the brand.
+pub const MELT_PANEL_DARK: Color32 = c(23, 24, 26);
+pub const MELT_PANEL: Color32 = c(32, 33, 36);
+pub const MELT_CARD: Color32 = c(43, 45, 48);
+pub const MELT_HOVER: Color32 = c(59, 62, 67);
+pub const MELT_BORDER: Color32 = c(119, 123, 131);
+pub const MELT_TEXT: Color32 = c(230, 231, 234);
+pub const MELT_DIM: Color32 = c(180, 183, 189);
+pub const MELT_ACCENT: Color32 = c(112, 202, 155);
+pub const MELT_ACCENT_SOFT: Color32 = c(37, 73, 57);
+pub const MELT_ERROR: Color32 = c(245, 146, 150);
+pub const MELT_FOCUS: Color32 = c(209, 235, 221);
+pub const BTN_FILL: Color32 = c(48, 50, 54);
+pub const BTN_EDGE: Color32 = c(76, 80, 85);
+pub const BTN_DOWN: Color32 = c(31, 32, 35);
+pub const BTN_ON_EDGE: Color32 = c(93, 186, 139);
+const MELT_TOOLBAR: Color32 = c(37, 38, 41);
+const MELT_WORKSPACE: Color32 = c(28, 29, 32);
+const MELT_RECESS: Color32 = c(19, 20, 22);
+const MELT_WINDOW: Color32 = c(39, 40, 43);
+const MELT_RULE: Color32 = c(59, 61, 65);
+const MELT_OFF: Color32 = c(35, 36, 39);
+const MELT_STATUS: Color32 = c(26, 27, 30);
+const MELT_DOT: Color32 = c(51, 53, 57);
+const MELT_WIRE: Color32 = c(121, 125, 133);
+pub const BTN_HOT: Color32 = MELT_HOVER;
 pub const BTN_ON: Color32 = MELT_ACCENT_SOFT;
-pub const BTN_ON_EDGE: Color32 = c(70, 190, 134);
-pub const BTN_DOWN: Color32 = c(36, 36, 38);
 
 /// Body text on the current surfaces.
 pub fn ink() -> Color32 {
@@ -188,7 +197,7 @@ pub fn line() -> Color32 {
     match mode() {
         Mode::Oled => c(75, 75, 80),
         Mode::HighContrast => c(180, 180, 180),
-        _ => pick3(LINE, c(119, 133, 136), c(58, 58, 60)),
+        _ => pick3(LINE, c(119, 133, 136), MELT_RULE),
     }
 }
 pub fn canvas_bg() -> Color32 {
@@ -202,7 +211,7 @@ pub fn grid_dot() -> Color32 {
     match mode() {
         Mode::Oled => c(38, 38, 42),
         Mode::HighContrast => c(78, 78, 78),
-        _ => pick3(c(205, 214, 207), c(52, 60, 62), c(48, 48, 50)),
+        _ => pick3(c(205, 214, 207), c(52, 60, 62), MELT_DOT),
     }
 }
 pub fn panel_bg() -> Color32 {
@@ -216,21 +225,21 @@ pub fn workspace_bg() -> Color32 {
     match mode() {
         Mode::Oled => c(12, 12, 14),
         Mode::HighContrast => c(16, 16, 16),
-        _ => pick3(c(251, 253, 249), c(32, 37, 39), MELT_PANEL),
+        _ => pick3(c(251, 253, 249), c(32, 37, 39), MELT_WORKSPACE),
     }
 }
 pub fn toolbar_bg() -> Color32 {
     match mode() {
         Mode::Oled => c(18, 18, 20),
         Mode::HighContrast => c(24, 24, 24),
-        _ => pick3(c(253, 254, 250), c(36, 41, 43), MELT_PANEL),
+        _ => pick3(c(253, 254, 250), c(36, 41, 43), MELT_TOOLBAR),
     }
 }
 pub fn status_bg() -> Color32 {
     match mode() {
         Mode::Oled => Color32::BLACK,
         Mode::HighContrast => Color32::BLACK,
-        _ => pick3(c(237, 242, 234), c(24, 28, 30), MELT_PANEL_DARK),
+        _ => pick3(c(237, 242, 234), c(24, 28, 30), MELT_STATUS),
     }
 }
 pub fn card_bg() -> Color32 {
@@ -244,7 +253,7 @@ pub fn card_off_bg() -> Color32 {
     match mode() {
         Mode::Oled => c(16, 16, 18),
         Mode::HighContrast => c(20, 20, 20),
-        _ => pick3(c(234, 236, 232), c(31, 35, 37), c(34, 34, 35)),
+        _ => pick3(c(234, 236, 232), c(31, 35, 37), MELT_OFF),
     }
 }
 pub fn card_border() -> Color32 {
@@ -258,7 +267,7 @@ pub fn wire_idle() -> Color32 {
     match mode() {
         Mode::Oled => c(145, 145, 153),
         Mode::HighContrast => c(220, 220, 220),
-        _ => pick3(c(156, 180, 169), c(108, 136, 126), c(104, 104, 110)),
+        _ => pick3(c(156, 180, 169), c(108, 136, 126), MELT_WIRE),
     }
 }
 pub fn error() -> Color32 {
@@ -469,21 +478,25 @@ fn apply_accessible_dark(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-/// The Melt 3D look: flat dark surfaces, one green accent, 1px edges, small radii.
+/// Keep keyboard focus and active controls distinct from neutral hover feedback.
 fn apply_melt(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     let mut v = Visuals::dark();
     v.panel_fill = MELT_PANEL;
-    v.window_fill = c(34, 34, 36);
-    v.extreme_bg_color = c(20, 20, 21);
+    v.window_fill = MELT_WINDOW;
+    v.extreme_bg_color = MELT_RECESS;
+    v.text_edit_bg_color = Some(MELT_RECESS);
+    v.text_cursor.stroke = Stroke::new(1.5_f32, MELT_FOCUS);
+    v.weak_text_color = Some(MELT_DIM);
+    v.error_fg_color = MELT_ERROR;
     v.faint_bg_color = MELT_CARD;
     v.override_text_color = Some(MELT_TEXT);
     v.selection.bg_fill = MELT_ACCENT_SOFT;
-    v.selection.stroke = Stroke::new(1.0_f32, MELT_ACCENT);
+    v.selection.stroke = Stroke::new(1.5_f32, MELT_ACCENT);
     v.hyperlink_color = MELT_ACCENT;
-    v.window_corner_radius = egui::CornerRadius::same(10);
-    v.menu_corner_radius = egui::CornerRadius::same(8);
-    v.window_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(30));
+    v.window_corner_radius = egui::CornerRadius::same(8);
+    v.menu_corner_radius = egui::CornerRadius::same(6);
+    v.window_stroke = Stroke::new(1.0_f32, BTN_EDGE);
     v.window_shadow = egui::Shadow {
         offset: [0, 6],
         blur: 18,
@@ -505,20 +518,25 @@ fn apply_melt(ctx: &egui::Context) {
         &mut v.widgets.open,
     ] {
         w.corner_radius = round;
+        w.fg_stroke = Stroke::new(1.0_f32, MELT_TEXT);
         w.expansion = 0.0;
     }
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(20));
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, MELT_DIM);
+    v.widgets.noninteractive.bg_fill = MELT_PANEL;
+    v.widgets.noninteractive.weak_bg_fill = MELT_PANEL;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, MELT_RULE);
     v.widgets.inactive.bg_fill = MELT_CARD;
     v.widgets.inactive.weak_bg_fill = BTN_FILL;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BTN_EDGE);
     v.widgets.hovered.bg_fill = MELT_HOVER;
     v.widgets.hovered.weak_bg_fill = BTN_HOT;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(50));
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, MELT_BORDER);
     v.widgets.active.bg_fill = MELT_ACCENT_SOFT;
     v.widgets.active.weak_bg_fill = BTN_DOWN;
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, MELT_ACCENT);
-    v.widgets.open.bg_fill = MELT_HOVER;
-    v.widgets.open.weak_bg_fill = MELT_HOVER;
+    v.widgets.active.bg_stroke = Stroke::new(1.5_f32, MELT_ACCENT);
+    v.widgets.open.bg_fill = MELT_ACCENT_SOFT;
+    v.widgets.open.weak_bg_fill = BTN_ON;
+    v.widgets.open.bg_stroke = Stroke::new(1.5_f32, BTN_ON_EDGE);
     style.visuals = v;
     apply_shared_layout(&mut style);
     apply_motion_preference(ctx, &mut style);
@@ -563,7 +581,7 @@ pub fn small(text: impl Into<String>) -> RichText {
 
 /// Category colour, used for the card header tint, the pill and the library labels.
 pub fn category_color(category: &str) -> Color32 {
-    // (light, dark, melt): the Melt column is tuned to stay readable on #181819.
+    // (light, dark, melt): the Melt column stays readable on the canvas.
     let (light, dark, melt) = match category {
         "数値" => ((138, 91, 25), (226, 176, 91), (250, 200, 110)),
         "曲線" => ((40, 99, 166), (124, 185, 247), (120, 190, 255)),
@@ -610,9 +628,15 @@ pub fn port_color(kind: nodes::model::DataType) -> Color32 {
     )
 }
 
+fn pill_fill(color: Color32) -> Color32 {
+    // These fills sit beneath ten-point labels. Keep the accent legible
+    // on the lighter graphite window without changing semantic port colors.
+    color.gamma_multiply(if is_melt() { 0.09 } else { 0.13 })
+}
+
 pub fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::new()
-        .fill(color.gamma_multiply(0.13))
+        .fill(pill_fill(color))
         .corner_radius(5)
         .inner_margin(egui::Margin::symmetric(7, 3))
         .show(ui, |ui| {
@@ -680,6 +704,66 @@ mod tests {
         ] {
             assert!(contrast(text, surface) >= 4.5);
         }
+    }
+
+    #[test]
+    fn melt_layers_and_control_states_survive_switching_from_high_contrast() {
+        let ctx = egui::Context::default();
+        configure(&ctx, Mode::HighContrast);
+        set_mode(Mode::Melt);
+        apply_style(&ctx);
+        let style = ctx.style();
+        let v = &style.visuals;
+        let layers = [
+            v.extreme_bg_color,
+            canvas_bg(),
+            workspace_bg(),
+            panel_bg(),
+            toolbar_bg(),
+            v.window_fill,
+            card_bg(),
+            v.widgets.inactive.weak_bg_fill,
+            v.widgets.hovered.weak_bg_fill,
+        ];
+        for pair in layers.windows(2) {
+            assert!(luminance(pair[0]) < luminance(pair[1]), "{pair:?}");
+        }
+        for bg in layers.into_iter().chain([v.selection.bg_fill, BTN_ON]) {
+            for fg in [ink(), muted(), teal()] {
+                assert!(contrast(fg, bg) >= 4.5, "{fg:?} on {bg:?}");
+            }
+        }
+        assert!(contrast(card_border(), card_bg()) >= 3.0);
+        assert!(contrast(wire_idle(), canvas_bg()) >= 3.0);
+        assert!(contrast(v.text_cursor.stroke.color, v.extreme_bg_color) >= 3.0);
+        for state in [v.widgets.open, v.widgets.active] {
+            assert!(state.bg_stroke.width > v.widgets.inactive.bg_stroke.width);
+            assert!(contrast(state.bg_stroke.color, state.bg_fill) >= 3.0);
+            assert!(contrast(state.fg_stroke.color, state.bg_fill) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn precision_category_label_keeps_its_contrast_on_graphite_window() {
+        let ctx = egui::Context::default();
+        configure(&ctx, Mode::Melt);
+        let background = ctx.style().visuals.window_fill;
+        let label = category_color("精密曲面");
+        let tint = pill_fill(label);
+        let blend = |under: u8, over: u8| {
+            let alpha = u16::from(tint.a());
+            let channel = u16::from(over) + (u16::from(under) * (255 - alpha) + 127) / 255;
+            u8::try_from(channel).unwrap()
+        };
+        let composite = c(
+            blend(background.r(), tint.r()),
+            blend(background.g(), tint.g()),
+            blend(background.b(), tint.b()),
+        );
+        assert!(
+            contrast(label, composite) >= 4.5,
+            "{label:?} on {composite:?}"
+        );
     }
 
     #[test]

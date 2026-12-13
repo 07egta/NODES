@@ -40,6 +40,26 @@ fn shelf_widths(available: f32) -> (f32, f32) {
     ((available - reserved - GAP).max(0.), reserved)
 }
 
+// Use one pitch for both scrolling groups. Share spare pixels across the
+// complete tiles instead of exposing a fragment of the next name at rest.
+fn shelf_grid(available: f32, gap: f32) -> (f32, f32, f32) {
+    let (tools, reserved) = shelf_widths(available);
+    let span = tools + reserved + 2. * gap;
+    let slots = (span / (BUTTON_W + gap)).floor();
+    if slots < 2. {
+        return (tools, reserved, BUTTON_W);
+    }
+    let pitch = span / slots;
+    let suggested = ((reserved + gap) / (BUTTON_W + gap))
+        .floor()
+        .clamp(1., slots - 1.);
+    (
+        (slots - suggested) * pitch - gap,
+        suggested * pitch - gap,
+        pitch - gap,
+    )
+}
+
 /// Broad browsing filters for the library. The shelf and saved graphs keep the
 /// original node categories and identifiers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -552,6 +572,11 @@ pub struct Shelf {
     space_armed_frame: Option<u64>,
 }
 
+// Keep the two groups on a single baseline whenever a heading fits beside the tabs.
+fn inline_shelf(ctx: &egui::Context) -> bool {
+    ctx.available_rect().width() >= 520.
+}
+
 impl Shelf {
     pub fn new(favorites: Vec<NodeKind>, settings: &ui_polish::SettingsSnapshot) -> Self {
         let tab = if favorites.is_empty() {
@@ -676,30 +701,103 @@ impl Shelf {
         let tabs: Vec<Tab> = std::iter::once(Tab::Favorites)
             .chain(categories().into_iter().map(Tab::Category))
             .collect();
+        let inline = inline_shelf(ctx);
+        let compact = inline && ctx.content_rect().height() <= 640.;
         egui::TopBottomPanel::top("shelf")
             .frame(
                 egui::Frame::new()
                     .fill(theme::toolbar_bg())
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
+                    .inner_margin(egui::Margin::symmetric(14, if compact { 4 } else { 8 })),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::horizontal()
-                    .id_salt("shelf_tabs")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for tab in tabs {
-                                let text = match tab {
-                                    Tab::Favorites => "★ お気に入り".to_owned(),
-                                    Tab::Category(name) => name.to_owned(),
-                                };
-                                let label = RichText::new(text).size(12.);
-                                if ui.selectable_label(self.tab == tab, label).clicked() {
-                                    self.tab = tab;
+                let available = ui.available_width();
+                let (width, reserved, tile_width) = if inline {
+                    shelf_grid(available, ui.spacing().item_spacing.x)
+                } else {
+                    let (width, reserved) = shelf_widths(available);
+                    (width, reserved, BUTTON_W)
+                };
+                let caption = match selected {
+                    Some((_, output)) => format!("接続候補 · {}", output.label()),
+                    None => "よく使うノード・作業候補".to_owned(),
+                };
+                let tab_strip = |ui: &mut egui::Ui, width: f32| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("shelf_tabs")
+                        .max_width(width)
+                        .auto_shrink([!inline, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if compact {
+                                    ui.spacing_mut().button_padding.x = 5.;
+                                    ui.spacing_mut().item_spacing.x = 4.;
                                 }
-                            }
+                                ui.visuals_mut().selection.bg_fill =
+                                    theme::teal().gamma_multiply(0.10);
+                                for tab in tabs {
+                                    let text = match tab {
+                                        Tab::Favorites => "★ お気に入り".to_owned(),
+                                        Tab::Category(name) => name.to_owned(),
+                                    };
+                                    let current = self.tab == tab;
+                                    let label = RichText::new(text).size(12.).color(if current {
+                                        theme::ink()
+                                    } else {
+                                        theme::muted()
+                                    });
+                                    let r = ui.selectable_label(current, label);
+                                    if current {
+                                        let bottom = r.rect.bottom() - 2.;
+                                        ui.painter().hline(
+                                            r.rect.shrink(5.).x_range(),
+                                            bottom,
+                                            egui::Stroke::new(2_f32, theme::teal()),
+                                        );
+                                    }
+                                    if r.has_focus() {
+                                        ui.painter().rect_stroke(
+                                            r.rect.shrink(0.5),
+                                            5,
+                                            (1.5, theme::teal()),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    if inline
+                                        && r.gained_focus()
+                                        && !ui.clip_rect().contains_rect(r.rect)
+                                    {
+                                        r.scroll_to_me(None);
+                                    }
+                                    if r.clicked() {
+                                        self.tab = tab;
+                                    }
+                                }
+                            });
                         });
+                };
+                if inline {
+                    // Keep compact category reach while aligning the recommendation
+                    // heading with its own row on wider screens.
+                    ui.horizontal(|ui| {
+                        if available >= 980. {
+                            tab_strip(ui, width);
+                            ui.separator();
+                        } else {
+                            tab_strip(ui, available - 166.);
+                            ui.add_space(6.);
+                        }
+                        let title =
+                            if self.usage.enabled && (selected.is_some() || available >= 980.) {
+                                caption.as_str()
+                            } else {
+                                "おすすめ"
+                            };
+                        ui.label(theme::small(title).strong());
                     });
-                ui.add_space(6.);
+                } else {
+                    tab_strip(ui, ui.available_width());
+                    ui.add_space(6.);
+                }
                 let kinds = match self.tab {
                     Tab::Favorites => self.favorites.clone(),
                     Tab::Category(name) => kinds_in(name),
@@ -707,34 +805,43 @@ impl Shelf {
                 ui.horizontal(|ui| {
                     // Reserve a separate region even when recommendations are
                     // disabled, so ordinary shelf buttons do not jump.
-                    let available = ui.available_width();
-                    let (width, reserved) = shelf_widths(available);
                     egui::ScrollArea::horizontal()
                         .id_salt(("shelf_tools", self.tab))
                         .max_width(width)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
-                            ui.set_min_height(BUTTON_H);
+                            // A nested horizontal row is centred inside its parent's
+                            // minimum: setting it twice inserts a phantom half-row.
+                            if !inline || kinds.is_empty() {
+                                ui.set_min_height(BUTTON_H);
+                            }
                             if kinds.is_empty() {
                                 ui.label(theme::small("右クリックで★を付けると、ここに並びます"));
                             }
-                            self.button_row(ui, &kinds, None, &mut action, &mut toggled);
+                            self.button_row(
+                                ui,
+                                &kinds,
+                                tile_width,
+                                None,
+                                &mut action,
+                                &mut toggled,
+                            );
                         });
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.set_max_width(reserved);
                         ui.set_min_width(reserved);
-                        ui.set_min_height(BUTTON_H + 36.);
-                        ui.label(RichText::new("おすすめ").size(11.5).strong());
+                        ui.set_min_height(if inline { BUTTON_H } else { BUTTON_H + 36. });
+                        if !inline {
+                            ui.label(RichText::new("おすすめ").size(11.5).strong());
+                        }
                         if !self.usage.enabled {
                             ui.label(theme::small("無効（表示メニューで設定）"));
                             return;
                         }
-                        let caption = match selected {
-                            Some((_, output)) => format!("接続候補 · {}", output.label()),
-                            None => "よく使うノード・作業候補".to_owned(),
-                        };
-                        ui.label(theme::small(caption));
+                        if !inline {
+                            ui.label(theme::small(caption));
+                        }
                         self.usage.ensure_loaded();
                         let picks = suggestions(
                             selected.map(|(_, output)| output),
@@ -755,6 +862,7 @@ impl Shelf {
                                     self.button_row(
                                         ui,
                                         &picks,
+                                        tile_width,
                                         selected,
                                         &mut action,
                                         &mut toggled,
@@ -826,6 +934,7 @@ impl Shelf {
         &mut self,
         ui: &mut egui::Ui,
         kinds: &[NodeKind],
+        tile_width: f32,
         from: Option<(NodeId, DataType)>,
         action: &mut Option<ShelfAction>,
         toggled: &mut Option<NodeKind>,
@@ -837,12 +946,19 @@ impl Shelf {
                         icon_button(
                             ui,
                             kind,
+                            tile_width,
                             self.is_favorite(kind),
                             from.map(|(_, output)| output),
                             toggled,
                         )
                     })
                     .inner;
+                if response.gained_focus()
+                    && inline_shelf(ui.ctx())
+                    && !ui.clip_rect().contains_rect(response.rect)
+                {
+                    response.scroll_to_me(None);
+                }
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     self.drag = Some((kind, ui.ctx().cumulative_frame_nr()));
                 }
@@ -866,6 +982,7 @@ fn shelf_label_job(label: &str, width: f32) -> egui::text::LayoutJob {
     );
     // Long Japanese names and unbroken English names must not spill into
     // adjacent cards. Preserve the complete name in the hover details.
+    job.halign = egui::Align::Center;
     job.wrap.max_rows = 2;
     job.wrap.break_anywhere = true;
     job
@@ -876,26 +993,32 @@ fn shelf_label_job(label: &str, width: f32) -> egui::text::LayoutJob {
 fn icon_button(
     ui: &mut egui::Ui,
     kind: NodeKind,
+    tile_width: f32,
     favorite: bool,
     source_type: Option<DataType>,
     toggled: &mut Option<NodeKind>,
 ) -> egui::Response {
     let spec = kind.spec();
-    let color = theme::category_color(spec.category);
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(BUTTON_W, BUTTON_H), Sense::click_and_drag());
+        ui.allocate_exact_size(egui::vec2(tile_width, BUTTON_H), Sense::click_and_drag());
     // Keep widget allocation/interaction for stable scrolling and drag IDs,
     // but do not construct icons and text for fully clipped shelf cards.
     if ui.is_rect_visible(rect) {
-        let fill = if response.hovered() || response.has_focus() {
-            theme::teal().gamma_multiply(0.2)
+        let hot = response.hovered() || response.has_focus();
+        let color = if hot || source_type.is_some() {
+            theme::teal()
+        } else {
+            theme::ink()
+        };
+        let fill = if hot {
+            theme::teal().gamma_multiply(0.12)
         } else {
             theme::card_bg()
         };
         let painter = ui.painter();
-        painter.rect_filled(rect, 8, fill);
+        painter.rect_filled(rect, 6, fill);
         let icon = Rect::from_center_size(
-            rect.center_top() + egui::vec2(0., 17.),
+            rect.center_top() + egui::vec2(0., 19.),
             egui::vec2(ICON, ICON),
         );
         node_icons::paint(painter, icon, kind, spec.category, color);
@@ -904,9 +1027,11 @@ fn icon_button(
             rect.right_bottom() - egui::vec2(3., 2.),
         );
         let name = painter.layout_job(shelf_label_job(spec.label, label_rect.width()));
-        painter
-            .with_clip_rect(label_rect)
-            .galley(label_rect.min, name, theme::ink());
+        painter.with_clip_rect(label_rect).galley(
+            label_rect.center() - name.rect.center().to_vec2(),
+            name,
+            theme::ink(),
+        );
         if favorite {
             painter.text(
                 rect.right_top() + egui::vec2(-9., 9.),
@@ -919,7 +1044,7 @@ fn icon_button(
         if response.has_focus() {
             painter.rect_stroke(
                 rect.shrink(1.),
-                8,
+                6,
                 egui::Stroke::new(1.5_f32, theme::teal()),
                 egui::StrokeKind::Inside,
             );
@@ -1642,7 +1767,8 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let response = icon_button(ui, NodeKind::Move, false, None, &mut toggled);
+                        let response =
+                            icon_button(ui, NodeKind::Move, BUTTON_W, false, None, &mut toggled);
                         if request_focus {
                             response.request_focus();
                         }
@@ -1729,5 +1855,168 @@ mod tests {
     #[test]
     fn hover_text_lists_inputs_then_output() {
         assert_eq!(describe_io(NodeKind::Add), "入力: A・B → 出力: 数値");
+    }
+
+    #[test]
+    fn compact_shelf_keeps_the_header_and_both_rows_accessible_without_canvas_jumps() {
+        for dpi in [1.5, 2.] {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            let mut shelf = shelf_for_space_test();
+            shelf.tab = Tab::Category("数値");
+            let mesh = Some((42, DataType::Mesh));
+            let frame = |s: &mut Shelf, selected, events| {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 540.))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                let mut action = None;
+                let mut height = 0.;
+                let output = ctx.run(raw, |ctx| {
+                    let start = ctx.available_rect().top();
+                    action = s.show(ctx, &[], selected, None, None);
+                    height = ctx.available_rect().top() - start;
+                });
+                (output, action, height)
+            };
+            for _ in 0..4 {
+                frame(&mut shelf, mesh, vec![]);
+            }
+            let (out, _, height) = frame(&mut shelf, mesh, vec![]);
+            assert_eq!(ctx.pixels_per_point(), dpi);
+            assert!(height <= 110., "shelf {height} pt at {dpi}×");
+            for name in [
+                "★ お気に入り",
+                "精密曲面",
+                "生成デザイン",
+                "物理",
+                "接続候補 · メッシュ",
+            ] {
+                let visible = out.shapes.iter().any(|s| {
+                    let egui::Shape::Text(t) = &s.shape else {
+                        return false;
+                    };
+                    t.galley.text() == name
+                        && s.clip_rect
+                            .contains_rect(Rect::from_min_size(t.pos, t.galley.size()))
+                });
+                assert!(visible, "clipped {name} at {dpi}×");
+            }
+            let tile = shelf_label(&out, "数値", 10.5).unwrap();
+            let target = shelf_label(&out, "移動", 10.5).unwrap();
+            assert!((tile.y - target.y).abs() < 1.);
+            for enabled in [false, true] {
+                shelf.usage.enabled = enabled;
+                let (other, _, h) = frame(&mut shelf, None, vec![]);
+                assert_eq!(height, h);
+                assert_eq!(shelf_label(&other, "数値", 10.5), Some(tile));
+            }
+            frame(&mut shelf, mesh, vec![egui::Event::PointerMoved(target)]);
+            frame(&mut shelf, mesh, vec![primary_button(target, true)]);
+            assert!(matches!(
+                frame(&mut shelf, mesh, vec![primary_button(target, false)]).1,
+                Some(ShelfAction::Suggest(42, NodeKind::Move))
+            ));
+
+            // Focusing a category beyond the clip must reveal it before Enter.
+            let key = |key| {
+                [true, false]
+                    .map(|pressed| egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .to_vec()
+            };
+            let last = *categories().last().unwrap();
+            assert!(shelf_label(&out, last, 12.).is_none());
+            for _ in 0..categories().len() + 4 {
+                let (o, act, _) = frame(&mut shelf, mesh, key(egui::Key::Tab));
+                assert!(act.is_none());
+                if o.platform_output
+                    .events
+                    .iter()
+                    .any(|event| event.widget_info().label.as_deref() == Some(last))
+                {
+                    break;
+                }
+            }
+            for _ in 0..20 {
+                frame(&mut shelf, mesh, vec![]);
+            }
+            let (focused, _, _) = frame(&mut shelf, mesh, vec![]);
+            assert!(shelf_label(&focused, last, 12.).is_some());
+            assert!(frame(&mut shelf, mesh, key(egui::Key::Enter)).1.is_none());
+            assert_eq!(shelf.tab, Tab::Category(last));
+        }
+    }
+
+    #[test]
+    fn shelf_centres_complete_tiles_and_marks_the_active_category_at_high_dpi() {
+        for mode in [theme::Mode::Melt, theme::Mode::HighContrast] {
+            for dpi in [1.5, 2.] {
+                for (w, h, limit) in [(800., 540., 110.), (1280., 800., 118.)] {
+                    let ctx = egui::Context::default();
+                    theme::configure(&ctx, mode);
+                    let mut shelf = shelf_for_space_test();
+                    shelf.tab = Tab::Category("精密曲面");
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w, h))),
+                        ..Default::default()
+                    };
+                    raw.viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(dpi);
+                    let mut frame = || {
+                        ctx.run(raw.clone(), |ctx| {
+                            assert!(
+                                shelf
+                                    .show(ctx, &[], Some((42, DataType::Mesh)), None, None)
+                                    .is_none()
+                            );
+                            assert!(ctx.available_rect().top() <= limit);
+                        })
+                    };
+                    frame();
+                    let out = frame();
+                    let tab = shelf_label(&out, "精密曲面", 12.).unwrap();
+                    assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                        egui::Shape::LineSegment {points: [a,b], stroke}
+                            if a.x < tab.x && b.x > tab.x && a.y > tab.y && a.y < tab.y + 18.
+                            && stroke.color == theme::teal() && stroke.width >= 2.
+                    )));
+                    let mut centres = vec![];
+                    for s in &out.shapes {
+                        if let egui::Shape::Text(t) = &s.shape
+                            && t.galley
+                                .job
+                                .sections
+                                .first()
+                                .is_some_and(|a| a.format.font_id.size == 10.5)
+                        {
+                            let bounds = t.galley.rect.translate(t.pos.to_vec2());
+                            assert!(
+                                s.clip_rect.expand(0.5).contains_rect(bounds),
+                                "{}",
+                                t.galley.text()
+                            );
+                            assert!(bounds.center().distance(s.clip_rect.center()) < 1.);
+                            centres.push(bounds.center().y);
+                        }
+                    }
+                    assert!(centres.len() >= 9);
+                    assert!(centres.iter().all(|y| (*y - centres[0]).abs() < 1.));
+                }
+            }
+        }
     }
 }

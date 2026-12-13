@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Vec2,
+    self, Align2, Color32, FontId, PointerButton, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2,
 };
 use nodes::model::{Curve, Mesh, Tree, Value};
 use nodes::persistence::{self, ExportReport};
@@ -1610,27 +1610,68 @@ impl Viewport {
         } else {
             Color32::from_rgb(47, 68, 78)
         };
-        let projection_label = format!(
-            "{}  ·  mm  ·  {}",
-            if self.orthographic {
-                "正投影"
-            } else {
-                "透視"
-            },
-            self.snap.status(ctrl)
-        );
-        let caption = self.section.plane().map_or_else(
-            || projection_label.clone(),
-            |plane| format!("{projection_label}  ·  {}", plane.caption()),
+        let compact_readout = self.section.plane().is_none()
+            && rect.height() < 176.
+            && rect.width() >= 145.
+            && rect.height() >= 62.
+            && self
+                .scene
+                .report
+                .as_ref()
+                .is_some_and(|r| r.bounds.is_some());
+        let projection = if self.orthographic {
+            "正投影"
+        } else {
+            "透視"
+        };
+        let compact_navigation = rect.height() < 112.;
+        let camera_hint = if (compact_readout || compact_navigation) && rect.width() < 310. {
+            format!("{projection} · mm")
+        } else {
+            format!("{projection}  ·  mm  ·  {}", self.snap.status(ctrl))
+        };
+        let camera_hint = self.section.plane().map_or_else(
+            || camera_hint.clone(),
+            |plane| format!("{camera_hint}  ·  {}", plane.caption()),
         );
         painter.text(
             rect.min + Vec2::new(14.0, 12.0),
             Align2::LEFT_TOP,
-            caption,
+            camera_hint,
             FontId::proportional(10.0),
             muted,
         );
-        self.paint_print_info(&painter, rect, dark, ink, muted);
+        if compact_readout {
+            // The model is the hero in a short preview. Keep the full
+            // geometry inspection reachable instead of painting rows over it.
+            let warning = self
+                .scene
+                .report
+                .as_ref()
+                .is_some_and(|report| !report.is_closed())
+                || self.bed_plan().is_some_and(|plan| !plan.fits);
+            let text = if warning { "計測 !" } else { "計測" };
+            let readout = ui
+                .put(
+                    Rect::from_min_size(
+                        Pos2::new(rect.right() - 62., rect.top() + 5.),
+                        egui::vec2(54., 23.),
+                    ),
+                    egui::Button::new(text).small(),
+                )
+                .on_hover_text("表示中の形状の寸法、概算体積、造形台の確認");
+            egui::Popup::menu(&readout).show(|ui| {
+                ui.set_max_width(360.);
+                ui.label(RichText::new("3D表示の計測").strong());
+                for (variants, color) in self.print_info_rows(dark, ink, muted) {
+                    if let Some(line) = variants.first() {
+                        ui.add(egui::Label::new(RichText::new(line).color(color)).wrap());
+                    }
+                }
+            });
+        } else {
+            self.paint_print_info(&painter, rect, dark, ink, muted);
+        }
         if items.is_some() && self.box_select_enabled {
             if response.hovered()
                 && !ui.ctx().wants_keyboard_input()
@@ -1711,13 +1752,42 @@ impl Viewport {
         } else {
             "回転：ドラッグ   移動：Shift＋ドラッグ   Alt＋ドラッグ：矩形選択"
         };
-        painter.text(
-            Pos2::new(rect.min.x + 17.0, rect.max.y - 16.0),
-            Align2::LEFT_BOTTOM,
-            help,
-            FontId::proportional(10.0),
-            muted,
-        );
+        if !compact_navigation {
+            painter.text(
+                Pos2::new(rect.min.x + 17.0, rect.max.y - 16.0),
+                Align2::LEFT_BOTTOM,
+                help,
+                FontId::proportional(10.0),
+                muted,
+            );
+        } else if rect.width() >= 205. && rect.height() >= 62. {
+            // One discoverable control in the top-right avoids painting
+            // navigation copy across the model in shallow viewports.
+            let right_inset = if compact_readout { 122. } else { 62. };
+            let guide = ui
+                .put(
+                    Rect::from_min_size(
+                        Pos2::new(rect.right() - right_inset, rect.top() + 5.),
+                        egui::vec2(54., 23.),
+                    ),
+                    egui::Button::new("操作")
+                        .small()
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                )
+                .on_hover_text("3Dビューのマウス・キーボード操作");
+            egui::Popup::menu(&guide).show(|ui| {
+                ui.set_max_width(285.);
+                ui.label(RichText::new("3Dビューの操作").strong());
+                ui.label("回転：ドラッグ　移動：Shift＋ドラッグ");
+                ui.label("拡大・縮小：ホイール");
+                if self.box_select_enabled {
+                    ui.label("Alt＋ドラッグで矩形選択：左から右は包含、右から左は交差");
+                }
+                if self.keyboard_orbit_enabled {
+                    ui.label("ビューにフォーカスして矢印で回転。Shiftで大きく、Ctrlで細かく");
+                }
+            });
+        }
         if self.show_orientation_axes {
             self.paint_axes(&painter, rect, camera, dark);
         }
@@ -2227,20 +2297,18 @@ impl Viewport {
         }
     }
 
-    /// Size, volume, weight, mesh state and the build-plate fit, top left.
-    fn paint_print_info(
+    /// Shared analysis rows for both the compact flyout and the wide overlay.
+    fn print_info_rows(
         &self,
-        painter: &egui::Painter,
-        rect: Rect,
         dark: bool,
         ink: Color32,
         muted: Color32,
-    ) {
+    ) -> Vec<(Vec<String>, Color32)> {
         let Some(report) = self.scene.report.as_ref() else {
-            return;
+            return Vec::new();
         };
         let Some([min, max]) = report.bounds else {
-            return;
+            return Vec::new();
         };
         let size = print_info::size_of(min, max);
         let volume_cm3 = print_info::mm3_to_cm3(report.signed_volume_mm3.abs());
@@ -2250,34 +2318,7 @@ impl Viewport {
         } else {
             Color32::from_rgb(200, 36, 28)
         };
-        let visible = rect.intersect(painter.clip_rect());
-        let footer = if self.scene.reduced || self.scene.invalid != 0 {
-            40.0
-        } else {
-            24.0
-        };
-        let allowed = Rect::from_min_max(
-            Pos2::new(visible.min.x, visible.min.y),
-            Pos2::new(visible.max.x - 8.0, visible.max.y.min(rect.max.y - footer)),
-        );
-        let x = rect.min.x + 14.0;
-        let mut y = rect.min.y + 30.0;
-        if allowed.width() <= 0.0 || allowed.max.y - y < 11.0 {
-            return;
-        }
-        let mut row = |variants: &[String], color| {
-            let at = Pos2::new(x, y);
-            for text in variants {
-                let galley =
-                    painter.layout_no_wrap(text.clone(), FontId::proportional(11.0), color);
-                if !allowed.contains_rect(galley.mesh_bounds.translate(at.to_vec2())) {
-                    continue;
-                }
-                painter.galley(at, galley, color);
-                y += 16.0;
-                break;
-            }
-        };
+        let mut rows = Vec::new();
         let volume = |v: f64| {
             if v.abs() >= 1.0e6 || (v != 0.0 && v.abs() < 0.01) {
                 format!("{v:.2e}")
@@ -2318,67 +2359,110 @@ impl Viewport {
                 .map(|(axis, _)| axis)
                 .collect();
             let axes = axes.join("・");
-            row(
-                &[
+            rows.push((
+                vec![
                     format!("表示メッシュは造形台の範囲外: {axes}"),
                     format!("表示メッシュは台外: {axes}"),
                     "表示メッシュは台外".into(),
                     "表示は台外".into(),
                 ],
                 warn,
-            );
+            ));
         }
-        row(&mass, mass_color);
+        rows.push((mass, mass_color));
         if report.skipped_values > 0 {
-            row(
-                &[
+            rows.push((
+                vec![
                     format!("表示中に計測対象外が{}件", report.skipped_values),
                     "計測対象外あり".into(),
                 ],
                 muted,
-            );
+            ));
         }
-        row(
-            &[format!(
+        rows.push((
+            vec![format!(
                 "表示メッシュ寸法  X {:.1} × Y {:.1} × Z {:.1} mm",
                 size[0], size[1], size[2]
             )],
             ink,
-        );
-        row(
-            &[format!(
+        ));
+        rows.push((
+            vec![format!(
                 "三角形 {} 枚  ・  {}",
                 report.triangles,
                 mesh_state(report)
             )],
             ink,
-        );
-        row(
-            &[
+        ));
+        rows.push((
+            vec![
                 "印刷可否は未判定（重なり・自己交差・殻の内外・肉厚は未検査）".into(),
                 "印刷可否は未判定".into(),
             ],
             muted,
-        );
+        ));
         if let Some(plan) = bed.filter(|p| p.fits) {
             let [w, d, h] = plan.volume;
             let name = format!("{} {:.0}×{:.0}×{:.0} mm", self.printer.name(), w, d, h);
-            row(
-                &[
+            rows.push((
+                vec![
                     format!("表示メッシュの外形寸法は造形台（{name}）内"),
                     "表示メッシュ寸法は台内".into(),
                 ],
                 muted,
-            );
+            ));
         }
         if self.overhang_preview {
-            row(
-                &[format!(
+            rows.push((
+                vec![format!(
                     "張り出し: {:.0}° より下向きに急な面をオレンジで表示",
                     self.overhang_limit_deg
                 )],
                 muted,
-            );
+            ));
+        }
+        rows
+    }
+
+    /// Size, volume, weight, mesh state and the build-plate fit, top left.
+    fn paint_print_info(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        dark: bool,
+        ink: Color32,
+        muted: Color32,
+    ) {
+        let visible = rect.intersect(painter.clip_rect());
+        let footer = if self.scene.reduced || self.scene.invalid != 0 {
+            40.0
+        } else {
+            24.0
+        };
+        let allowed = Rect::from_min_max(
+            Pos2::new(visible.min.x, visible.min.y),
+            Pos2::new(visible.max.x - 8.0, visible.max.y.min(rect.max.y - footer)),
+        );
+        let x = rect.min.x + 14.0;
+        let mut y = rect.min.y + 30.0;
+        if allowed.width() <= 0.0 || allowed.max.y - y < 11.0 {
+            return;
+        }
+        let mut row = |variants: &[String], color| {
+            let at = Pos2::new(x, y);
+            for text in variants {
+                let galley =
+                    painter.layout_no_wrap(text.clone(), FontId::proportional(11.0), color);
+                if !allowed.contains_rect(galley.mesh_bounds.translate(at.to_vec2())) {
+                    continue;
+                }
+                painter.galley(at, galley, color);
+                y += 16.0;
+                break;
+            }
+        };
+        for (variants, color) in self.print_info_rows(dark, ink, muted) {
+            row(&variants, color);
         }
     }
 

@@ -326,59 +326,68 @@ impl Tool {
     fn glyph(self) -> &'static [Part] {
         match self {
             Tool::Plus => &[
-                Part::Line(&[[0.5, 0.18], [0.5, 0.82]]),
-                Part::Line(&[[0.18, 0.5], [0.82, 0.5]]),
+                Part::Line(&[[0.5, 0.125], [0.5, 0.875]]),
+                Part::Line(&[[0.125, 0.5], [0.875, 0.5]]),
             ],
-            Tool::Open => &[Part::Line(&[
-                [0.12, 0.8],
-                [0.12, 0.22],
-                [0.4, 0.22],
-                [0.5, 0.34],
-                [0.88, 0.34],
-                [0.88, 0.8],
-                [0.12, 0.8],
-            ])],
+            Tool::Open => &[
+                Part::Line(&[
+                    [0.09, 0.81],
+                    [0.09, 0.19],
+                    [0.38, 0.19],
+                    [0.5, 0.31],
+                    [0.81, 0.31],
+                    [0.81, 0.47],
+                ]),
+                Part::Line(&[
+                    [0.09, 0.81],
+                    [0.21, 0.47],
+                    [0.94, 0.47],
+                    [0.82, 0.81],
+                    [0.09, 0.81],
+                ]),
+            ],
             Tool::Save => &[
                 Part::Line(&[
-                    [0.15, 0.15],
-                    [0.75, 0.15],
-                    [0.85, 0.25],
-                    [0.85, 0.85],
-                    [0.15, 0.85],
-                    [0.15, 0.15],
+                    [0.125, 0.125],
+                    [0.69, 0.125],
+                    [0.875, 0.31],
+                    [0.875, 0.875],
+                    [0.125, 0.875],
+                    [0.125, 0.125],
                 ]),
-                Part::Line(&[[0.3, 0.15], [0.3, 0.4], [0.7, 0.4], [0.7, 0.15]]),
-                Part::Line(&[[0.3, 0.85], [0.3, 0.6], [0.7, 0.6], [0.7, 0.85]]),
+                Part::Line(&[[0.31, 0.125], [0.31, 0.37], [0.63, 0.37], [0.63, 0.125]]),
+                Part::Line(&[[0.31, 0.875], [0.31, 0.59], [0.69, 0.59], [0.69, 0.875]]),
             ],
             Tool::Export => node_icons::EXPORT,
             Tool::Library => &[
+                // Keep the cross-shaped gap open even on the compact toolbar.
                 Part::Line(&[
-                    [0.15, 0.15],
-                    [0.45, 0.15],
-                    [0.45, 0.45],
-                    [0.15, 0.45],
-                    [0.15, 0.15],
+                    [0.125, 0.125],
+                    [0.4, 0.125],
+                    [0.4, 0.4],
+                    [0.125, 0.4],
+                    [0.125, 0.125],
                 ]),
                 Part::Line(&[
-                    [0.55, 0.15],
-                    [0.85, 0.15],
-                    [0.85, 0.45],
-                    [0.55, 0.45],
-                    [0.55, 0.15],
+                    [0.6, 0.125],
+                    [0.875, 0.125],
+                    [0.875, 0.4],
+                    [0.6, 0.4],
+                    [0.6, 0.125],
                 ]),
                 Part::Line(&[
-                    [0.15, 0.55],
-                    [0.45, 0.55],
-                    [0.45, 0.85],
-                    [0.15, 0.85],
-                    [0.15, 0.55],
+                    [0.125, 0.6],
+                    [0.4, 0.6],
+                    [0.4, 0.875],
+                    [0.125, 0.875],
+                    [0.125, 0.6],
                 ]),
                 Part::Line(&[
-                    [0.55, 0.55],
-                    [0.85, 0.55],
-                    [0.85, 0.85],
-                    [0.55, 0.85],
-                    [0.55, 0.55],
+                    [0.6, 0.6],
+                    [0.875, 0.6],
+                    [0.875, 0.875],
+                    [0.6, 0.875],
+                    [0.6, 0.6],
                 ]),
             ],
             Tool::Cube => node_icons::BOX,
@@ -404,18 +413,18 @@ impl Tool {
             Tool::Map => &[
                 Part::Line(&[[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8], [0.1, 0.2]]),
                 Part::Line(&[
-                    [0.5, 0.45],
-                    [0.8, 0.45],
-                    [0.8, 0.7],
-                    [0.5, 0.7],
-                    [0.5, 0.45],
+                    [0.43, 0.39],
+                    [0.73, 0.39],
+                    [0.73, 0.63],
+                    [0.43, 0.63],
+                    [0.43, 0.39],
                 ]),
             ],
             Tool::Fit => &[
-                Part::Line(&[[0.15, 0.38], [0.15, 0.15], [0.38, 0.15]]),
-                Part::Line(&[[0.62, 0.15], [0.85, 0.15], [0.85, 0.38]]),
-                Part::Line(&[[0.85, 0.62], [0.85, 0.85], [0.62, 0.85]]),
-                Part::Line(&[[0.38, 0.85], [0.15, 0.85], [0.15, 0.62]]),
+                Part::Line(&[[0.125, 0.39], [0.125, 0.125], [0.39, 0.125]]),
+                Part::Line(&[[0.61, 0.125], [0.875, 0.125], [0.875, 0.39]]),
+                Part::Line(&[[0.875, 0.61], [0.875, 0.875], [0.61, 0.875]]),
+                Part::Line(&[[0.39, 0.875], [0.125, 0.875], [0.125, 0.61]]),
             ],
         }
     }
@@ -432,12 +441,19 @@ pub fn button_colors(hot: f32, on: f32, pressed: bool) -> (Color32, Color32) {
     };
     let fill = base.lerp_to_gamma(theme::BTN_ON, on);
     let edge = theme::BTN_EDGE
-        .lerp_to_gamma(Color32::from_rgb(92, 92, 98), hot * 0.6)
+        .lerp_to_gamma(theme::MELT_DIM, hot * 0.45)
         .lerp_to_gamma(theme::BTN_ON_EDGE, on);
     (fill, edge)
 }
 
-/// Icon plus short label button in the Melt style: flat fill, 1px edge, hot / on / down states.
+// The common painter includes margins. Center a 20-point drawing box in
+// the existing 16-point slot without moving labels or changing click targets.
+fn tool_art(slot: Rect) -> Rect {
+    Rect::from_center_size(slot.center(), egui::vec2(20.0, 20.0))
+}
+
+/// Icon with optional label. Hover strengthens the edge, selection adds a
+/// short rail and keyboard focus has an independent continuous inner ring.
 /// `on` marks a toggle that is switched on. With `show_label` false only the icon is drawn.
 /// Other themes get a standard egui button.
 pub fn tool_button(
@@ -456,7 +472,7 @@ pub fn tool_button(
         let icon_rect = Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0));
         node_icons::draw(
             ui.painter(),
-            icon_rect.expand(2.88),
+            tool_art(icon_rect),
             tool.glyph(),
             ui.style().interact(&response).fg_stroke.color,
         );
@@ -495,14 +511,31 @@ pub fn tool_button(
         theme::motion_secs(ctx, 0.12),
     );
     let pressed = enabled && resp.is_pointer_button_down_on();
-    let (fill, edge) = button_colors(hot, on_t, pressed);
-    ui.painter().rect(
-        rect,
-        6,
-        fill,
-        Stroke::new(1.0_f32, edge),
-        StrokeKind::Inside,
-    );
+    // Reserve strong colour for the small persistent mark, not the whole
+    // toolbar when several panels are visible at once.
+    let (fill, edge) = button_colors(hot, on_t * 0.18, pressed);
+    let weight: f32 = if enabled && resp.hovered() && !resp.has_focus() {
+        1.5
+    } else {
+        1.0
+    };
+    ui.painter()
+        .rect(rect, 6, fill, Stroke::new(weight, edge), StrokeKind::Inside);
+    if on {
+        let mark = Rect::from_center_size(
+            egui::pos2(rect.left() + 4.75, rect.center().y),
+            egui::vec2(2.0, 10.0),
+        );
+        ui.painter().rect_filled(
+            mark,
+            1,
+            if enabled {
+                theme::BTN_ON_EDGE
+            } else {
+                theme::MELT_DIM
+            },
+        );
+    }
     if enabled && resp.has_focus() {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
@@ -526,12 +559,7 @@ pub fn tool_button(
     } else {
         Rect::from_center_size(rect.center(), egui::vec2(icon_size, icon_size))
     };
-    node_icons::draw(
-        ui.painter(),
-        icon_rect.expand(icon_size * 0.18),
-        tool.glyph(),
-        ink,
-    );
+    node_icons::draw(ui.painter(), tool_art(icon_rect), tool.glyph(), ink);
     if let Some(g) = galley {
         let pos = egui::pos2(icon_rect.right() + 6.0, rect.center().y - g.size().y / 2.0);
         ui.painter().galley(pos, g, ink);
@@ -673,6 +701,83 @@ mod tests {
         assert!(!open.clicked() && !save.clicked());
         assert!(!focus_ring(&disabled, &open) && !focus_ring(&disabled, &save));
         assert!(button_rect(&released, open.rect).is_some());
+    }
+
+    #[test]
+    fn toolbar_rail_hover_and_focus_remain_distinct_at_laptop_scales() {
+        for scale in [1.5, 2.0] {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            theme::set_reduce_motion(&ctx, true);
+            let frame = |on, events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 540.))),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let mut buttons = None;
+                let output = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            buttons = Some([
+                                tool_button(ui, Tool::Grid, "格子", "格子", on, false),
+                                tool_button(ui, Tool::Map, "地図", "地図", on, true),
+                            ]);
+                        });
+                    });
+                });
+                assert_eq!(output.pixels_per_point, scale);
+                (buttons.unwrap(), output)
+            };
+            let rail = |r: Rect| {
+                Rect::from_center_size(
+                    egui::pos2(r.left() + 4.75, r.center().y),
+                    egui::vec2(2., 10.),
+                )
+            };
+            let (idle, output) = frame(false, vec![]);
+            assert_eq!(idle[0].rect.size(), egui::vec2(28., 28.));
+            assert!(idle[1].rect.width() > idle[0].rect.width());
+            assert!(
+                idle.iter()
+                    .all(|b| button_rect(&output, rail(b.rect)).is_none())
+            );
+            let (hover, output) = frame(
+                false,
+                vec![egui::Event::PointerMoved(idle[0].rect.center())],
+            );
+            assert!(hover[0].hovered());
+            assert_eq!(
+                button_rect(&output, hover[0].rect).unwrap().stroke.width,
+                1.5
+            );
+            assert!(button_rect(&output, rail(hover[0].rect)).is_none());
+            assert!(!focus_ring(&output, &hover[0]));
+            hover[1].request_focus();
+            let (active, output) = frame(true, vec![]);
+            for (i, b) in active.iter().enumerate() {
+                assert_eq!(b.id, idle[i].id);
+                assert_eq!(b.rect, idle[i].rect);
+                assert!(b.rect.shrink(3.).contains_rect(rail(b.rect)));
+                assert_eq!(
+                    button_rect(&output, rail(b.rect)).unwrap().fill,
+                    theme::BTN_ON_EDGE
+                );
+                assert_eq!(focus_ring(&output, b), i == 1);
+            }
+            let (activated, _) = frame(true, vec![key_press(egui::Key::Enter)]);
+            assert!(!activated[0].clicked() && activated[1].clicked());
+            let (_, off) = frame(false, vec![egui::Event::PointerGone]);
+            assert!(
+                idle.iter()
+                    .all(|b| button_rect(&off, rail(b.rect)).is_none())
+            );
+        }
     }
 
     use nodes::model::NodeKind;
