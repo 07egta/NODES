@@ -393,7 +393,9 @@ impl FilePicker {
             egui::Key::Enter,
         ));
         let width = (ctx.content_rect().width() - 64.0).clamp(280.0, 608.0);
-        let list_height = (ctx.content_rect().height() - 285.0).clamp(110.0, 240.0);
+        let compact_save = self.task == FileTask::Save && ctx.content_rect().height() < 395.;
+        let list_height = (ctx.content_rect().height() - 285.0)
+            .clamp(if compact_save { 35. } else { 110. }, 240.0);
         let mut event = None;
         let mut navigate = None;
         let mut refresh_current = false;
@@ -410,6 +412,12 @@ impl FilePicker {
             )
             .show(ctx, |ui| {
                 ui.set_width(width);
+                if compact_save {
+                    // Leave room for the filename and both actions when returning from
+                    // confirmation after a resize. The shortcuts can wrap to a second row.
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    ui.spacing_mut().interact_size.y = 25.;
+                }
                 ui.horizontal(|ui| {
                     ui.heading(self.task.title());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -422,11 +430,38 @@ impl FilePicker {
 
                 if let Some(path) = self.overwrite.clone() {
                     ui.label("同じ名前のファイルがすでにあります。");
-                    ui.add(
-                        egui::Label::new(RichText::new(display_filename(&path)).strong())
-                            .wrap(),
-                    )
-                    .on_hover_text(path.to_string_lossy());
+                    let filename = |ui: &mut egui::Ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(display_filename(&path)).strong())
+                                .wrap(),
+                        )
+                        .on_hover_text(path.to_string_lossy());
+                    };
+                    if self.task == FileTask::Save && let Some(parent) = path.parent() {
+                        // An absolute filename can target a different folder from the listing.
+                        // Keep both suffixes and the confirmation controls on screen even
+                        // after a resize. Longer names and locations remain scrollable.
+                        egui::ScrollArea::vertical()
+                            .id_salt(("save_name", &path))
+                            .stick_to_bottom(true)
+                            .min_scrolled_height(32.)
+                            .max_height(84.)
+                            .show(ui, filename);
+                        ui.horizontal_top(|ui| {
+                            ui.small("保存先");
+                            egui::ScrollArea::vertical()
+                                .id_salt(("save_destination", parent))
+                                .stick_to_bottom(true)
+                                .min_scrolled_height(32.)
+                                .max_height((ctx.content_rect().height() - 255.).clamp(32., 170.))
+                                .show(ui, |ui| {
+                                    let location = RichText::new(parent.to_string_lossy()).small();
+                                    ui.add(egui::Label::new(location).wrap());
+                                });
+                        });
+                    } else {
+                        filename(ui);
+                    }
                     if self.task.is_geometry_export() {
                         ui.add(egui::Label::new(path.display().to_string()).truncate())
                             .on_hover_text(path.to_string_lossy());
@@ -448,7 +483,10 @@ impl FilePicker {
                                     .color(crate::theme::teal())
                                     .strong(),
                             );
-                            if accepted(overwrite) {
+                            // A resize must not leave a clipped project overwrite action
+                            // armed for Enter while the user cannot see its label.
+                            let visible = ui.clip_rect().contains_rect(overwrite.rect);
+                            if (self.task != FileTask::Save || visible) && accepted(overwrite) {
                                 event = self.confirm_overwrite();
                             }
                         });
@@ -643,7 +681,14 @@ impl FilePicker {
                         event = Some(PickerEvent::Cancelled);
                     }
                     if !self.task.is_geometry_export() {
-                        ui.label(RichText::new("拡張子がない場合は自動で補います").small().weak());
+                        let hint = if self.task == FileTask::Save && width < 430. {
+                            "拡張子は自動"
+                        } else {
+                            "拡張子がない場合は自動で補います"
+                        };
+                        if self.task != FileTask::Save || width >= 430. || !self.filename.trim().is_empty() {
+                            ui.label(RichText::new(hint).small().weak());
+                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let can_submit = !self.filename.trim().is_empty();
@@ -2159,6 +2204,88 @@ mod directory_listing_tests {
         let prompt = frame(&mut save, None).0;
         assert!(shows(&prompt, "上書きする") && shows(&prompt, &filename(17)));
         assert_eq!(fs::read(target).unwrap(), b"17");
+    }
+
+    #[test]
+    fn save_confirmation_identifies_absolute_target_and_recovers_after_resize() {
+        use egui::{Event, Key, Modifiers, Pos2, Rect, Shape};
+        let dir = temp_directory("confirm-location");
+        let target = dir.0.join("02・自宅");
+        fs::create_dir(&target).unwrap();
+        let name = "照明の試作.morph";
+        let existing = target.join(name);
+        fs::write(&existing, b"original").unwrap();
+        fs::write(dir.0.join(name), b"other").unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::HighContrast);
+        ctx.set_zoom_factor(1.35);
+        let mut picker = FilePicker::new(
+            FileTask::Save,
+            dir.0.clone(),
+            existing.to_string_lossy().into_owned(),
+        );
+        let mut frame = |height: f32, key: Option<Key>| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(480., height) / 1.35,
+                )),
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(2.);
+            if let Some(key) = key {
+                let down = picker_key_event(key, Modifiers::NONE);
+                let mut up = down.clone();
+                if let Event::Key { pressed, .. } = &mut up {
+                    *pressed = false;
+                }
+                raw.events = vec![down, up];
+            }
+            let mut action = None;
+            let output = ctx.run(raw, |ctx| {
+                action = action.take().or_else(|| picker.show(ctx))
+            });
+            let mut text = String::new();
+            for s in output.shapes {
+                if let Shape::Text(t) = s.shape {
+                    for row in &t.galley.rows {
+                        if s.clip_rect
+                            .expand(0.5)
+                            .contains_rect(row.rect().translate(t.pos.to_vec2()))
+                        {
+                            text.push_str(&row.text());
+                        }
+                    }
+                }
+            }
+            (text, action)
+        };
+        for _ in 0..5 {
+            frame(360., None);
+        }
+        assert!(frame(360., Some(Key::Enter)).1.is_none());
+        for _ in 0..5 {
+            frame(360., None);
+        }
+        let text = frame(360., None).0;
+        assert!(text.contains("02・自宅") && text.contains(name) && text.contains("上書きする"));
+        frame(360., Some(Key::Tab));
+        for _ in 0..5 {
+            frame(176., None);
+        }
+        assert!(!frame(176., None).0.contains("上書きする"));
+        assert!(frame(176., Some(Key::Enter)).1.is_none());
+        for _ in 0..5 {
+            frame(360., None);
+        }
+        assert!(
+            matches!(frame(360.,Some(Key::Enter)).1,Some(PickerEvent::Chosen(p)) if p==existing)
+        );
+        assert_eq!(fs::read(existing).unwrap(), b"original");
+        assert_eq!(fs::read(dir.0.join(name)).unwrap(), b"other");
     }
 
     #[test]
