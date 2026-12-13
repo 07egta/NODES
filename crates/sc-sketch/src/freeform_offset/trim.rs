@@ -499,6 +499,25 @@ fn crossings(raw: &Raw, us: &[f64], pts: &[Vec2]) -> Result<Vec<Crossing>> {
     Ok(found)
 }
 
+/// Whether a length is clearly shorter (`Some(true)`) or clearly longer (`Some(false)`)
+/// than another, from their squares `sa` and `sb`: only when the squares differ by far more
+/// than their rounding and lie where they are accurate (no underflow or overflow); `None`
+/// leaves it to the lengths themselves.
+fn clearly_shorter(sa: f64, sb: f64) -> Option<bool> {
+    const BAND: f64 = 1e-9;
+    let accurate = |s: f64| (1e-280..=1e280).contains(&s);
+    if !accurate(sa) || !accurate(sb) {
+        return None;
+    }
+    if sa < sb * (1.0 - BAND) {
+        Some(true)
+    } else if sa > sb * (1.0 + BAND) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Is any point of the source nearer to `q` than `|d|`? The sampled source gives the
 /// candidates; Newton on each nearby local minimum gives the exact distance. `near` are the
 /// source samples to look at, in increasing order, and must include every sample within
@@ -515,23 +534,27 @@ fn nearer_among(raw: &Raw, us: &[f64], src: &[Vec2], q: Vec2, near: impl Iterato
     // samples on source pieces (a piece's first sample included) are refined.
     let on_piece = |i: usize| us.get(i).and_then(|u| raw.locate(*u).ok()).is_some_and(|(p, _)| matches!(raw.pieces.get(p), Some(Src::Seg(_))));
     let reach = raw.d.abs() + spacing;
-    // Squared distances screen out the samples plainly farther than `reach` (neither nearer
-    // than the distance nor candidates) without the exact length, which decides the rest.
+    // Squared distances decide the clear cases without a square root; the exact lengths
+    // decide the rest, so every answer is the one the exact lengths give.
+    let sq = |i: usize| src.get(i).map_or(f64::INFINITY, |p| (*p - q).len2());
+    let lt = |i: usize, si: f64, bound: f64| clearly_shorter(si, bound * bound).unwrap_or_else(|| at(i) < bound);
+    let le = |i: usize, si: f64, j: Option<usize>| match j.filter(|j| *j < src.len()) {
+        Some(j) => clearly_shorter(si, sq(j)).unwrap_or_else(|| at(i) <= at(j)),
+        None => at(i) <= f64::INFINITY,
+    };
     let screen = reach * reach * (1.0 + 1e-6);
     let mut candidates = Vec::new();
     for i in near {
-        if let Some(p) = src.get(i) {
-            let v = *p - q;
-            if v.x * v.x + v.y * v.y > screen {
-                continue;
-            }
+        let si = sq(i);
+        // Plainly farther than `reach`: neither nearer than the distance nor a candidate.
+        if si > screen {
+            continue;
         }
-        let here = at(i);
-        if here < limit {
+        if lt(i, si, limit) {
             return Ok(true);
         }
-        if here < reach && here <= (if i == 0 { f64::INFINITY } else { at(i - 1) }) && here <= at(i + 1) && on_piece(i) {
-            candidates.push((here, i));
+        if lt(i, si, reach) && le(i, si, i.checked_sub(1)) && le(i, si, Some(i + 1)) && on_piece(i) {
+            candidates.push((at(i), i));
         }
     }
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
