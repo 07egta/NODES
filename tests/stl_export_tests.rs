@@ -186,6 +186,26 @@ fn scale_and_bed_placement_are_applied_in_order() {
 }
 
 #[test]
+fn per_axis_scale_changes_only_its_own_axis() {
+    let options = ExportOptions {
+        axis_scale: [1.01, 1.0, 1.0],
+        place_on_bed: false,
+        ..ExportOptions::default()
+    };
+    let bodies = prepare_bodies(&[cube()], &options).unwrap();
+    let (lo, hi) = bounds_of(&bodies[0]);
+    assert!((hi[0] - lo[0] - 1.01).abs() < 1e-9, "X grows by 1.01");
+    assert!((hi[1] - lo[1] - 1.0).abs() < 1e-9, "Y is unchanged");
+    assert!((hi[2] - lo[2] - 1.0).abs() < 1e-9, "Z is unchanged");
+
+    let bad = ExportOptions {
+        axis_scale: [1.0, f64::INFINITY, 1.0],
+        ..ExportOptions::default()
+    };
+    assert!(prepare_bodies(&[cube()], &bad).is_err());
+}
+
+#[test]
 fn repair_fixes_a_flipped_face() {
     let mut mesh = cube();
     mesh.triangles[4].swap(1, 2);
@@ -781,10 +801,10 @@ mod print_export_face_bounds {
         assert_eq!(bytes.len(), 84 + 50 * count as usize);
         let mut lo = [f32::INFINITY; 3];
         let mut hi = [f32::NEG_INFINITY; 3];
-        for tri in bytes[84..].chunks_exact(50) {
-            for corner in tri[12..48].chunks_exact(12) {
-                for (axis, coordinate) in corner.chunks_exact(4).enumerate() {
-                    let v = f32::from_le_bytes(coordinate.try_into().unwrap());
+        for tri in bytes[84..].as_chunks::<50>().0 {
+            for corner in tri[12..48].as_chunks::<12>().0 {
+                for (axis, coordinate) in corner.as_chunks::<4>().0.iter().enumerate() {
+                    let v = f32::from_le_bytes(*coordinate);
                     lo[axis] = lo[axis].min(v);
                     hi[axis] = hi[axis].max(v);
                 }

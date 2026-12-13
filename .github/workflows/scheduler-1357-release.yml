@@ -1,0 +1,61 @@
+name: Scheduler 1357 paired release
+
+# Opt-in exact-head verification branch; do not double builds on unrelated PRs.
+on:
+  push:
+    branches: ["develop/verify-scheduler-1357-*"]
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_TERM_COLOR: never
+
+jobs:
+  paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 29305e2b9b9015ac1143966cab004438eed03623
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install desktop build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev time
+      - name: Paired exact SHA release evidence
+        shell: bash
+        run: |
+          python candidate/scripts/compare_scheduler_1357.py \
+            --baseline baseline --candidate candidate \
+            --base-sha 29305e2b9b9015ac1143966cab004438eed03623 \
+            --head-sha "$GITHUB_SHA" --output scheduler-evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: scheduler-1357-${{ matrix.os }}-${{ github.sha }}
+          path: scheduler-evidence/
+          if-no-files-found: warn
+          retention-days: 14

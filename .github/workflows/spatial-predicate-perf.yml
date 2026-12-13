@@ -1,0 +1,49 @@
+name: Spatial predicate performance
+on:
+  pull_request:
+    paths:
+      - 'src/robust_geometry.rs'
+      - 'crates/sc-geom/src/bvh.rs'
+      - 'crates/sc-geom/tests/spatial_query_perf.rs'
+      - 'tests/spatial_predicate_perf.rs'
+      - 'scripts/spatial_perf_compare.py'
+      - '.github/workflows/spatial-predicate-perf.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      SPATIAL_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '29305e2b9b9015ac1143966cab004438eed03623'
+          path: baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Compare isolated release workloads
+        run: python candidate/scripts/spatial_perf_compare.py baseline candidate spatial-results
+      - name: Upload measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: spatial-perf-${{ matrix.os }}-${{ github.event.pull_request.head.sha }}
+          path: spatial-results
+          if-no-files-found: warn
