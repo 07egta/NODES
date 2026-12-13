@@ -210,6 +210,87 @@ struct Entry {
     is_dir: bool,
 }
 
+impl Entry {
+    fn label(&self, ui: &egui::Ui, selected: bool, nearby: &[Entry]) -> RichText {
+        use unicode_segmentation::UnicodeSegmentation;
+        let style = |name: &str| {
+            if self.is_dir {
+                RichText::new(format!("▸  {name}")).color(crate::theme::teal())
+            } else if selected {
+                RichText::new(format!("選択中: {name}")).strong()
+            } else {
+                RichText::new(format!("    {name}"))
+            }
+        };
+        let label = style(&self.name);
+        // Only measure the rows on screen. The directory can hold 2,000 entries.
+        let row = egui::Rect::from_min_size(
+            ui.next_widget_position(),
+            egui::vec2(ui.available_width(), 27.),
+        );
+        if !ui.is_rect_visible(row) {
+            return label;
+        }
+        let width = (ui.available_width() - 2. * ui.spacing().button_padding.x).max(1.);
+        let clipped = |text: &RichText| {
+            egui::WidgetText::from(text.clone())
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    width,
+                    egui::TextStyle::Button,
+                )
+                .elided
+        };
+        if !clipped(&label) {
+            return label;
+        }
+        // Keep a version suffix and extension visible. Shortening must not
+        // separate a combining dakuten or an emoji sequence from its base.
+        let glyphs: Vec<_> = self.name.graphemes(true).collect();
+        // Keep where adjacent names first diverge, even when two versions
+        // also share a long suffix. Never scan the entire list per label.
+        let branches: Vec<_> = nearby
+            .iter()
+            .filter(|e| e.name != self.name)
+            .map(|e| {
+                glyphs
+                    .iter()
+                    .copied()
+                    .zip(e.name.graphemes(true))
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            })
+            .collect();
+        for (head, tail) in [(10, 18), (6, 14), (4, 10), (2, 8)] {
+            if glyphs.len() <= head + tail {
+                continue;
+            }
+            let mut short = String::new();
+            let mut skipped = false;
+            for (i, cluster) in glyphs.iter().enumerate() {
+                if i < head
+                    || i + tail >= glyphs.len()
+                    || branches.iter().any(|&at| i == at || i == at + 1)
+                {
+                    if skipped {
+                        short.push('…');
+                        skipped = false;
+                    }
+                    short.push_str(cluster);
+                } else {
+                    skipped = true;
+                }
+            }
+            let short = style(&short);
+            if !clipped(&short) {
+                return short;
+            }
+        }
+        label
+    }
+}
+
 pub struct FilePicker {
     pub task: FileTask,
     directory: PathBuf,
@@ -283,9 +364,23 @@ impl FilePicker {
                 }
             }
         });
-        let enter = !was_composing
-            && !self.ime_composing
-            && !composing_this_frame
+        let not_composing = !was_composing && !self.ime_composing && !composing_this_frame;
+        let row_key = not_composing
+            && ctx.input(|i| {
+                i.focused
+                    && !i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key {
+                                key: egui::Key::Enter | egui::Key::Space,
+                                pressed: true,
+                                repeat: true,
+                                ..
+                            }
+                        )
+                    })
+            });
+        let enter = not_composing
             && ctx.input(|input| {
                 input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
             });
@@ -324,7 +419,7 @@ impl FilePicker {
                     ui.label("同じ名前のファイルがすでにあります。");
                     ui.add(
                         egui::Label::new(RichText::new(display_filename(&path)).strong())
-                            .truncate(),
+                            .wrap(),
                     )
                     .on_hover_text(path.to_string_lossy());
                     if self.task.is_geometry_export() {
@@ -417,16 +512,12 @@ impl FilePicker {
                                         );
                                     }
                                 }
-                                for entry in &self.entries {
+                                for (index, entry) in self.entries.iter().enumerate() {
                                     let selected = self.selected_file.as_ref() == Some(&entry.path);
-                                    let label = if entry.is_dir {
-                                        RichText::new(format!("▸  {}", entry.name))
-                                            .color(crate::theme::teal())
-                                    } else if selected {
-                                        RichText::new(format!("選択中: {}", entry.name)).strong()
-                                    } else {
-                                        RichText::new(format!("    {}", entry.name))
-                                    };
+                                    let start = index.saturating_sub(1);
+                                    let end = (index + 2).min(self.entries.len());
+                                    let nearby = &self.entries[start..end];
+                                    let label = entry.label(ui, selected, nearby);
                                     // A refresh must not transfer keyboard focus to
                                     // another path merely occupying the same row index.
                                     let row_id = ui.make_persistent_id(("file-row", &entry.path));
@@ -441,8 +532,9 @@ impl FilePicker {
                                             )
                                         })
                                         .inner;
+                                    let visible = ui.clip_rect().contains_rect(row.rect);
                                     if row.has_focus() {
-                                        if !ui.clip_rect().contains_rect(row.rect) {
+                                        if !visible {
                                             row.scroll_to_me(None);
                                         }
                                         ui.painter().rect_stroke(
@@ -455,7 +547,10 @@ impl FilePicker {
                                             egui::StrokeKind::Inside,
                                         );
                                     }
-                                    let clicked = row.clicked();
+                                    // Keyboard focus can move before the list has scrolled.
+                                    // Never select or open an off-screen row with Enter/Space.
+                                    let clicked = row.clicked()
+                                        && ((visible && row_key) || row.clicked_by(egui::PointerButton::Primary));
                                     let double_clicked = row.double_clicked();
                                     let row = row.on_hover_text(if entry.is_dir {
                                         format!("フォルダーを開く: {}", entry.name)
@@ -1877,6 +1972,104 @@ mod directory_listing_tests {
         // egui resolves backward traversal at the next pass.
         assert!(keyboard_picker_frame(ctx, picker, egui::Modifiers::NONE, vec![]).is_none());
         assert_ne!(ctx.memory(|m| m.focused()).unwrap(), filename_id);
+    }
+
+    #[test]
+    fn compact_picker_distinguishes_versions_before_open_and_overwrite() {
+        use egui::{Event, FullOutput, Key, Modifiers, Pos2, Rect, Shape};
+        let dir = temp_directory("compact-versions");
+        let filename = |n| {
+            format!(
+                "{}企画展示・第{n:02}班.morph",
+                "共同制作の曲面照明を展示する実験".repeat(3)
+            )
+        };
+        for n in 0..18 {
+            fs::write(dir.0.join(filename(n)), n.to_string()).unwrap();
+        }
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::HighContrast);
+        ctx.set_zoom_factor(1.35);
+        let mut picker = FilePicker::new(FileTask::Open, dir.0.clone(), String::new());
+        let frame = |picker: &mut FilePicker, key: Option<Key>| {
+            let modifiers = if key == Some(Key::Tab) {
+                Modifiers::SHIFT
+            } else {
+                Modifiers::NONE
+            };
+            let mut raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(800., 540.) / 1.35,
+                )),
+                modifiers,
+                ..Default::default()
+            };
+            if let Some(key) = key {
+                let down = picker_key_event(key, modifiers);
+                let mut up = down.clone();
+                if let Event::Key { pressed, .. } = &mut up {
+                    *pressed = false;
+                }
+                raw.events = vec![down, up];
+            }
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(2.);
+            let mut action = None;
+            let output = ctx.run(raw, |ctx| {
+                action = action.take().or_else(|| picker.show(ctx))
+            });
+            (output, action)
+        };
+        // Check rendered glyphs, not the source text of a truncated galley.
+        let shows = |output: &FullOutput, needle: &str| {
+            output.shapes.iter().any(|s| {
+                let Shape::Text(t) = &s.shape else {
+                    return false;
+                };
+                s.clip_rect
+                    .contains_rect(Rect::from_min_size(t.pos, t.galley.size()))
+                    && t.galley
+                        .rows
+                        .iter()
+                        .map(|row| row.text())
+                        .collect::<String>()
+                        .contains(needle)
+            })
+        };
+        for _ in 0..5 {
+            frame(&mut picker, None);
+        }
+        let first = frame(&mut picker, None).0;
+        assert!(shows(&first, "00班.morph") && shows(&first, "01班.morph"));
+        // Shift+Tab crosses the scroll bar and reaches the final row before
+        // the scroll animation has caught up. Early Enter must not open it.
+        for _ in 0..2 {
+            assert!(frame(&mut picker, Some(Key::Tab)).1.is_none());
+            frame(&mut picker, None);
+        }
+        assert!(frame(&mut picker, Some(Key::Enter)).1.is_none());
+        for _ in 0..35 {
+            frame(&mut picker, None);
+        }
+        assert!(shows(&frame(&mut picker, None).0, "17班.morph"));
+        let target = dir.0.join(filename(17));
+        assert!(
+            matches!(frame(&mut picker,Some(Key::Enter)).1,Some(PickerEvent::Chosen(p)) if p==target)
+        );
+        let mut save = FilePicker::new(FileTask::Save, dir.0.clone(), filename(17));
+        for _ in 0..5 {
+            frame(&mut save, None);
+        }
+        assert!(frame(&mut save, Some(Key::Enter)).1.is_none());
+        for _ in 0..4 {
+            frame(&mut save, None);
+        }
+        let prompt = frame(&mut save, None).0;
+        assert!(shows(&prompt, "上書きする") && shows(&prompt, &filename(17)));
+        assert_eq!(fs::read(target).unwrap(), b"17");
     }
 
     #[test]
