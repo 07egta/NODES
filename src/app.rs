@@ -38,6 +38,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod about;
+mod cluster_editor;
 mod cad_command_ui;
 mod cad_workspace;
 mod cold_open;
@@ -517,6 +518,7 @@ pub struct NodesApp {
     project: Project,
     history: History,
     canvas: GraphCanvas,
+    cluster_editor: cluster_editor::ClusterEditor,
     viewport: Viewport,
     work_plane: work_plane_ui::Panel,
     worker: Worker,
@@ -754,6 +756,7 @@ impl NodesApp {
             project,
             history: History::default(),
             canvas,
+            cluster_editor: cluster_editor::ClusterEditor::default(),
             viewport: Viewport::default().with_view_cube(ui_polish::load_view_cube(&settings)),
             work_plane: work_plane_ui::Panel::default(),
             worker: Worker::new(cc.egui_ctx.clone()),
@@ -1248,6 +1251,7 @@ impl NodesApp {
             self.timeline = Timeline::default();
             self.timeline_open = false;
             self.document_epoch = self.document_epoch.wrapping_add(1);
+            self.cluster_editor.clear();
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             // Keep the private clipboard across document replacement.
@@ -2271,6 +2275,7 @@ impl NodesApp {
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
+            self.cluster_editor.reset_canvas();
             self.wire_source = None;
             self.cage_edit = Default::default();
         } else if recalculate {
@@ -2291,10 +2296,36 @@ impl NodesApp {
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
+            self.cluster_editor.reset_canvas();
             self.wire_source = None;
             self.cage_edit = Default::default();
         }
     }
+    /// While editing a definition, never route root-canvas shortcuts to inner IDs.
+    /// Only save and undo/redo are available, through the user's key bindings.
+    fn cluster_editor_keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
+        use KeyboardAction as A;
+        if self.keyboard_bindings.ime_blocked {
+            return None;
+        }
+        let wants = ctx.wants_keyboard_input();
+        let save = if self.keyboard_bindings.take(ctx, A::SaveAs, wants) {
+            Some(true)
+        } else if self.keyboard_bindings.take(ctx, A::Save, wants) {
+            Some(false)
+        } else {
+            None
+        };
+        if !wants && !egui::Popup::is_any_open(ctx) {
+            if self.keyboard_bindings.take(ctx, A::Redo, false) {
+                self.redo(ctx);
+            } else if self.keyboard_bindings.take(ctx, A::Undo, false) {
+                self.undo(ctx);
+            }
+        }
+        save
+    }
+
     fn keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
         use KeyboardAction as A;
         // A pointer press may move focus to a text field later in this frame.
@@ -4543,6 +4574,27 @@ impl NodesApp {
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("キャンバス").size(13.).strong());
+                            if self.coordinate_popup_allowed()
+                                && !self.command_palette.open
+                                && !self.values_open
+                                && !self.diagnostics_window.open
+                                && self.canvas.selected.len() == 1
+                                && let Some(&id) = self.canvas.selected.iter().next()
+                                && self
+                                    .project
+                                    .graph
+                                    .node(id)
+                                    .is_some_and(|node| node.kind == NodeKind::Cluster)
+                                && ui.small_button("部品の中へ").clicked()
+                            {
+                                match self.cluster_editor.enter(&self.project.graph, id) {
+                                    Ok(()) => {
+                                        self.canvas.restore_graph(&self.project.graph);
+                                        ctx.request_repaint();
+                                    }
+                                    Err(error) => self.notify(error, true),
+                                }
+                            }
                             if self.workspace_mode == WorkspaceMode::Easy {
                                 if ui.small_button("作品例を開く").clicked() {
                                     self.template_open = true;
@@ -5575,6 +5627,7 @@ impl NodesApp {
         self.close_unaccepted_import_picker();
         self.project = recovery;
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.cluster_editor.clear();
         self.layers = layers::Layers::default();
         self.timeline = Timeline::default();
         self.timeline_open = false;
@@ -5873,15 +5926,50 @@ impl eframe::App for NodesApp {
             && self.file_picker.is_none()
             && !ctx.input(|input| input.viewport().close_requested())
         {
-            if !self.keyboard_bindings.ime_blocked
-                && !ctx.wants_keyboard_input()
-                && !self.find_open
-                && !ctx.input(|input| input.pointer.any_pressed())
-            {
-                self.stl_quick_shortcut(ctx);
+            if self.cluster_editor.is_open() {
+                save_shortcut = self.cluster_editor_keyboard(ctx);
+            } else {
+                if !self.keyboard_bindings.ime_blocked
+                    && !ctx.wants_keyboard_input()
+                    && !self.find_open
+                    && !ctx.input(|input| input.pointer.any_pressed())
+                {
+                    self.stl_quick_shortcut(ctx);
+                }
+                save_shortcut = self.keyboard(ctx);
             }
-            save_shortcut = self.keyboard(ctx);
         }
+        let coordinate_intent = if self.cluster_editor.is_open() {
+            let allowed = self.coordinate_popup_allowed()
+                && !self.command_palette.open
+                && !ctx.input(|input| input.viewport().close_requested());
+            if let Err(error) = self
+                .cluster_editor
+                .show(ctx, &mut self.project.graph, allowed)
+            {
+                self.notify(error, true);
+            }
+            None
+        } else {
+            self.topbar(ctx);
+            if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
+                self.shelf_panel(ctx);
+            }
+            self.statusbar(ctx);
+            let (library, workspace) = visible_panels(
+                self.focus_mode,
+                self.show_library,
+                self.show_workspace,
+                ctx.available_rect().width(),
+            );
+            if library {
+                self.library(ctx);
+            }
+            if workspace {
+                self.right_panel(ctx);
+            }
+            self.center_panel(ctx)
+        };
         self.topbar(ctx);
         self.workspace_switcher(ctx);
         self.layers.prune(&self.project.graph);
@@ -5967,7 +6055,7 @@ impl eframe::App for NodesApp {
             } else {
                 None
             };
-        match if self.workspace_mode.is_cad() {
+        match if self.workspace_mode.is_cad() || self.cluster_editor.is_open() {
             None
         } else {
             self.tutorial
@@ -6016,7 +6104,9 @@ impl eframe::App for NodesApp {
             self.focus_mode = false;
             self.show_workspace = true;
         }
-        self.control_panel.show(ctx, &mut self.project);
+        if !self.cluster_editor.is_open() {
+            self.control_panel.show(ctx, &mut self.project);
+        }
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
@@ -6038,6 +6128,13 @@ impl eframe::App for NodesApp {
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
+                    if self.cluster_editor.is_open() {
+                        self.notify(
+                            "部品の中ではファイルをドロップできません。ホームに戻ってください。",
+                            true,
+                        );
+                        continue;
+                    }
                     if self.workspace_mode.is_cad() {
                         self.notify("形状の読み込みは現在、混合モードで行ってください。", false);
                         continue;
@@ -6059,6 +6156,8 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
+        let allowed = !self.cluster_editor.is_open()
+            && self.coordinate_popup_allowed()
         self.cad_commands.poll(ctx);
         if self.confirm_action.is_some()
             || !self.recovery.is_empty()
