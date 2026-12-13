@@ -1177,6 +1177,10 @@ pub enum NodeKind {
     // Soft control-point moves for NURBS curves and surfaces, appended.
     CurveSoftMove,
     SurfaceSoftMove,
+    // Indexed mesh topology query outputs, appended.
+    MeshVertexValenceAt,
+    MeshFaceComponentIds,
+    MeshBoundaryLoopIndices,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2153,6 +2157,9 @@ impl NodeKind {
             Self::BoxMapOriented,
             Self::CurveSoftMove,
             Self::SurfaceSoftMove,
+            Self::MeshVertexValenceAt,
+            Self::MeshFaceComponentIds,
+            Self::MeshBoundaryLoopIndices,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2852,7 +2859,10 @@ impl NodeKind {
             Self::MeshVertexNeighbours
             | Self::MeshVertexFacets
             | Self::MeshEdgeFacets
-            | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
+            | Self::MeshFacetNeighbours
+            | Self::MeshVertexValenceAt
+            | Self::MeshFaceComponentIds
+            | Self::MeshBoundaryLoopIndices => crate::mesh_topology_queries::spec(self),
             other if crate::mesh_generation::is_kind(other) => crate::mesh_generation::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {

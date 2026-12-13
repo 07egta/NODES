@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 mod closest_index;
 mod topology_ops;
-pub use topology_ops::{TopologySummary, boundary_loops, split_islands, topology_summary};
+pub use topology_ops::{
+    TopologySummary, boundary_loops, face_component_ids, split_islands, topology_summary,
+};
 
 type P = [f64; 3];
 type Edge = (u32, u32);
