@@ -47,6 +47,52 @@ pub struct Evaluation {
     pub elapsed_ms: f64,
     pub cancelled: bool,
 }
+/// One evaluation's live-node membership and published dependency revisions.
+/// Dense IDs use direct indexing; sparse/serialized IDs never determine allocation size.
+/// A live node not yet published has revision 0, just like an absent or disabled source
+/// in the existing cache key. Membership still distinguishes absent IDs for cache cleanup.
+struct RevisionTable {
+    dense: Vec<Option<u64>>,
+    sparse: BTreeMap<NodeId, u64>,
+}
+
+impl RevisionTable {
+    fn for_graph(graph: &Graph) -> Self {
+        let mut table = Self {
+            dense: vec![None; graph.nodes.len()],
+            sparse: BTreeMap::new(),
+        };
+        for node in &graph.nodes {
+            table.insert(node.id, 0);
+        }
+        table
+    }
+
+    fn get(&self, id: NodeId) -> Option<u64> {
+        if let Ok(index) = usize::try_from(id)
+            && let Some(slot) = self.dense.get(index)
+        {
+            *slot
+        } else {
+            self.sparse.get(&id).copied()
+        }
+    }
+
+    fn revision(&self, id: NodeId) -> u64 {
+        self.get(id).unwrap_or(0)
+    }
+
+    fn insert(&mut self, id: NodeId, revision: u64) {
+        if let Ok(index) = usize::try_from(id)
+            && let Some(slot) = self.dense.get_mut(index)
+        {
+            *slot = Some(revision);
+        } else {
+            self.sparse.insert(id, revision);
+        }
+    }
+}
+
 struct Key {
     kind: NodeKind,
     params: Vec<(String, u64)>,
@@ -62,13 +108,17 @@ impl Key {
     fn matches(
         &self,
         node: &Node,
-        revisions: &BTreeMap<NodeId, u64>,
+        revisions: &RevisionTable,
         extra: &crate::cluster::CacheExtra,
         remote: Option<NodeId>,
     ) -> bool {
         // Reject cheap key mismatches before walking a potentially large fixed tree.
         // Ordinary connected values are identified by source ID and revision below,
         // not by a hash (or a traversal) of their payload.
+        let inputs = node
+            .inputs
+            .iter()
+            .map(|(key, id)| (key, *id, revisions.revision(*id)));
         self.kind == node.kind
             && &self.extra == extra
             && self.remote == Key::remote_of(remote, revisions)
@@ -80,23 +130,17 @@ impl Key {
                 .inputs
                 .iter()
                 .map(|(key, id, rev)| (key, *id, *rev))
-                .eq(node
-                    .inputs
-                    .iter()
-                    .map(|(key, id)| (key, *id, revisions.get(id).copied().unwrap_or(0))))
+                .eq(inputs)
             && same_baked(&self.baked, &node.baked)
     }
 
-    fn remote_of(
-        remote: Option<NodeId>,
-        revisions: &BTreeMap<NodeId, u64>,
-    ) -> Option<(NodeId, u64)> {
-        remote.map(|source| (source, revisions.get(&source).copied().unwrap_or(0)))
+    fn remote_of(remote: Option<NodeId>, revisions: &RevisionTable) -> Option<(NodeId, u64)> {
+        remote.map(|source| (source, revisions.revision(source)))
     }
 
     fn new(
         node: &Node,
-        revisions: &BTreeMap<NodeId, u64>,
+        revisions: &RevisionTable,
         extra: crate::cluster::CacheExtra,
         remote: Option<NodeId>,
     ) -> Self {
@@ -113,7 +157,7 @@ impl Key {
             inputs: node
                 .inputs
                 .iter()
-                .map(|(key, id)| (key.clone(), *id, revisions.get(id).copied().unwrap_or(0)))
+                .map(|(key, id)| (key.clone(), *id, revisions.revision(*id)))
                 .collect(),
             extra,
         }
@@ -537,7 +581,7 @@ impl Evaluator {
             .max_threads
             .unwrap_or(worker_limit)
             .clamp(1, worker_limit);
-        let mut revisions = BTreeMap::new();
+        let mut revisions = RevisionTable::for_graph(graph);
         let mut retained = 0usize;
         'levels: for level in levels(&order, &hidden) {
             if stop() {
