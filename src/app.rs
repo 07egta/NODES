@@ -420,6 +420,10 @@ pub struct NodesApp {
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
+    // The last successful save (or the untouched initial document). Recovery
+    // has no clean baseline until explicitly saved. Evaluation revisions are
+    // not document revisions: renames and layout edits do not recalculate.
+    saved_document: Option<Project>,
     search: String,
     palette_query: String,
     palette_ime: bool,
@@ -622,6 +626,7 @@ impl NodesApp {
         };
         let mut app = Self {
             edits: EditTracker::new(&project),
+            saved_document: Some(project.clone()),
             project,
             history: History::default(),
             canvas,
@@ -1002,8 +1007,34 @@ impl NodesApp {
             self.viewport.fit_previous();
         }
     }
+    fn refresh_dirty(&mut self) {
+        self.dirty = self
+            .saved_document
+            .as_ref()
+            .is_none_or(|saved| document_changed(saved, &self.project));
+    }
+
+    fn finish_document_edits(&mut self, pointer_down: bool) -> bool {
+        let suppress_checkpoint = self.suppress_history
+            && (!self.history_restored_this_frame || self.replaced_document_this_frame);
+        let (edited, recalculate) = self.edits.finish(
+            &self.project,
+            pointer_down,
+            suppress_checkpoint,
+            &mut self.history,
+        );
+        if edited || self.suppress_history {
+            self.refresh_dirty();
+        }
+        if recalculate {
+            self.queue_compute();
+        }
+        edited
+    }
+
     fn save(&mut self, save_as: bool) -> bool {
         if save_as || self.file_path.is_none() {
+            self.refresh_dirty();
             self.file_picker = Some(FilePicker::new(
                 FileTask::Save,
                 self.start_directory(),
@@ -1017,10 +1048,14 @@ impl NodesApp {
         self.save_to(path)
     }
     fn save_to(&mut self, path: PathBuf) -> bool {
+        // A save can occur before the frame's edit tracker has run. A failed
+        // write must not hide such an edit or advance the clean baseline.
+        self.refresh_dirty();
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
                 let history_error = self.recent_projects.record(&path).err();
                 self.file_path = Some(path);
+                self.saved_document = Some(self.project.clone());
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
                 if let Some(slot) = self.recovery_slot.take()
@@ -1088,6 +1123,8 @@ impl NodesApp {
             return;
         }
         self.apply_departing_gcode_drafts(ctx);
+        // Menus, commands and drops can request departure before finish().
+        self.refresh_dirty();
         if self.dirty {
             self.confirm_action = Some(action);
         } else {
@@ -1129,6 +1166,7 @@ impl NodesApp {
             if let Some(path) = self.file_path.clone() {
                 self.record_recent_project(&path);
             }
+            self.saved_document = Some(self.project.clone());
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
             // not reuse its path for the next document.
@@ -2148,7 +2186,7 @@ impl NodesApp {
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
-            self.dirty = true;
+            self.refresh_dirty();
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
@@ -2168,7 +2206,7 @@ impl NodesApp {
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
-            self.dirty = true;
+            self.refresh_dirty();
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
@@ -5478,6 +5516,7 @@ impl NodesApp {
                     self.recovery.clear();
                     self.recovery_slot = None;
                     self.last_autosave = Instant::now() - Duration::from_secs(20);
+                    self.saved_document = None;
                     self.dirty = true;
                     self.suppress_history = true;
                     self.canvas.fit_requested = false;
@@ -6024,18 +6063,7 @@ impl eframe::App for NodesApp {
         if save_shortcut.is_some() {
             crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
         }
-        let suppress_checkpoint = self.suppress_history
-            && (!self.history_restored_this_frame || self.replaced_document_this_frame);
-        let (edited, recalculate) = self.edits.finish(
-            &self.project,
-            ctx.input(|i| i.pointer.any_down()),
-            suppress_checkpoint,
-            &mut self.history,
-        );
-        self.dirty |= edited;
-        if recalculate {
-            self.queue_compute();
-        }
+        let edited = self.finish_document_edits(ctx.input(|i| i.pointer.any_down()));
         self.gui_ipc_tick(
             ctx,
             edited || self.suppress_history,
@@ -6093,6 +6121,7 @@ impl eframe::App for NodesApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.apply_departing_gcode_drafts(ctx);
+            self.refresh_dirty();
             if self.dirty {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 // Let an existing file picker finish/cancel before presenting
@@ -6692,6 +6721,10 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
         })
 }
 mod sidebar_width;
+
+#[cfg(test)]
+#[path = "project_dirty_state_tests.rs"]
+mod project_dirty_state_tests;
 
 #[cfg(test)]
 #[path = "signed_zero_tests.rs"]
