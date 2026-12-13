@@ -22,6 +22,8 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+#[path = "nodes-cli/ports.rs"]
+mod ports;
 mod scan_report;
 #[path = "nodes_workflow/mod.rs"]
 mod workflow;
@@ -39,6 +41,9 @@ Usage:
   nodes-cli capabilities
   nodes-cli capability-apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli port-edit TAGGED.morph REQUEST.json OUTPUT.morph
+  nodes-cli port-migrate PROJECT.morph TAGGED.morph
+  nodes-cli port-inspect TAGGED.morph
+  nodes-cli port-evaluate TAGGED.morph
   nodes-cli cad PROJECT.morph REQUEST.json OUTPUT.stl
   nodes-cli files load|create|save|apply|import|export ... (host-scoped workspace)
   nodes-cli validate PROJECT.morph
@@ -62,8 +67,8 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-capability-apply, cad, convert-ghx or site-analysis to limit cooperative graph evaluation
-(not file I/O).
+capability-apply, cad, port-evaluate, convert-ghx or site-analysis to limit cooperative
+graph evaluation (not file I/O).
 recognize-scan also accepts --timeout-ms to limit cooperative scan processing.
 Commands return one JSON document on stdout, including operational errors.
 version reports the compiled Cargo app version, not the CLI/API protocol version.
@@ -72,7 +77,9 @@ Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage
 validate checks structure and the restricted capability policy without evaluation.
 diagnose evaluates once and reports root failure candidates and measured node costs.
 diff compares native files without evaluating them; diff-content ignores presentation and metadata.
-Evaluation failures also include error.diagnostics; exit code remains 1.
+Legacy evaluation failures also include error.diagnostics; exit code remains 1.
+Port commands use the experimental tagged format; port-evaluate reports each declared
+output, including unconnected ports, with bounded tree previews and endpoint errors.
 build and apply evaluate every node before an atomic project save.
 apply preserves project metadata and supports saving back to the input project.
 export-stl requires explicit, enabled, nonempty Output nodes containing only Mesh.
@@ -93,6 +100,7 @@ struct CliError {
     message: String,
     nodes: Vec<Json>,
     diagnostics: Option<Box<DiagnosticReport>>,
+    port_evaluation: Option<Box<Json>>,
 }
 
 fn problem(code: &'static str, message: impl AsRef<str>) -> CliError {
@@ -101,6 +109,7 @@ fn problem(code: &'static str, message: impl AsRef<str>) -> CliError {
         message: message.as_ref().chars().take(MAX_ERROR_CHARS).collect(),
         nodes: Vec::new(),
         diagnostics: None,
+        port_evaluation: None,
     }
 }
 
@@ -297,6 +306,7 @@ fn checked_evaluate(project: &Project, budget: Option<Duration>) -> Result<Evalu
             },
             nodes: errors,
             diagnostics: Some(Box::new(diagnostics::diagnose(&project.graph, &result))),
+            port_evaluation: None,
         });
     }
     Ok(result)
@@ -540,9 +550,10 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     }
     let expected = match command {
         "catalog" | "capabilities" | "version" | "--version" => 0,
-        "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
+        "validate" | "evaluate" | "diagnose" | "inspect-package" | "port-inspect"
+        | "port-evaluate" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" | "vector-add" | "recognize-scan" | "site-analysis" => 2,
+        | "unpack-part" | "vector-add" | "recognize-scan" | "site-analysis" | "port-migrate" => 2,
         "migration-ghx" => 2,
         "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
@@ -559,6 +570,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             | "cad"
             | "recognize-scan"
             | "site-analysis"
+            | "port-evaluate"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -594,6 +606,9 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         })),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
         "capabilities" => Ok(json!({"catalog": capabilities::catalog()})),
+        "port-inspect" => ports::inspect(Path::new(&arguments[0])),
+        "port-evaluate" => ports::evaluate(Path::new(&arguments[0]), budget),
+        "port-migrate" => ports::migrate(Path::new(&arguments[0]), Path::new(&arguments[1])),
         "capability-apply" => {
             let destination = Path::new(&arguments[2]);
             protect_request(Path::new(&arguments[1]), destination)?;
@@ -825,6 +840,9 @@ fn main() -> ExitCode {
             });
             if let Some(diagnostics) = error.diagnostics {
                 response["error"]["diagnostics"] = json!(diagnostics);
+            }
+            if let Some(report) = error.port_evaluation {
+                response["error"]["port_evaluation"] = *report;
             }
             (response, status)
         }

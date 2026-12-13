@@ -576,11 +576,14 @@ mod tests {
                 name: format!("group {i}"),
                 color: [0; 3],
                 nodes: vec![u64::MAX; MAX_NODES],
+                description: String::new(),
+                collapsed: false,
             });
         }
         g.notes.push(Note {
             text: String::new(),
             position: [0.; 2],
+            title: String::new(),
         });
         let mut doc = PortProject::from_legacy(Project::new("size limit", g)).unwrap();
         doc.connect(primary, left, "value").unwrap();
@@ -591,6 +594,8 @@ mod tests {
                 name: "fill".into(),
                 color: [0; 3],
                 nodes: vec![u64::MAX],
+                description: String::new(),
+                collapsed: false,
             });
             let residue = MAX_PROJECT_BYTES - doc.encode().unwrap().len();
             let to_add = (residue / 21).min(MAX_NODES - 1);

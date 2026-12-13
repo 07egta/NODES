@@ -1177,6 +1177,14 @@ pub enum NodeKind {
     // Soft control-point moves for NURBS curves and surfaces, appended.
     CurveSoftMove,
     SurfaceSoftMove,
+    // Print preparation nodes (#1156), appended.
+    GcodeHeightColorPlan,
+    PrintAxisCompensation,
+    PrintCalibrationCoupon,
+    PrintSnapFit,
+    PrintScrewHole,
+    // Adaptive knot removal with a whole-curve position bound.
+    CurveReduceKnots,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2153,6 +2161,12 @@ impl NodeKind {
             Self::BoxMapOriented,
             Self::CurveSoftMove,
             Self::SurfaceSoftMove,
+            Self::GcodeHeightColorPlan,
+            Self::PrintAxisCompensation,
+            Self::PrintCalibrationCoupon,
+            Self::PrintSnapFit,
+            Self::PrintScrewHole,
+            Self::CurveReduceKnots,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -3914,6 +3928,8 @@ mod checked_delete_tests {
             name: "legacy empty".into(),
             color: [0; 3],
             nodes: Vec::new(),
+            description: String::new(),
+            collapsed: false,
         });
         graph.remove(first);
         assert_eq!(graph.groups[0].nodes, [keep, second]);

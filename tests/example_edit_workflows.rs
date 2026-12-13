@@ -70,6 +70,7 @@ example_cases! {
     (circle_divisions, "curves/11-circle-divisions.morph", 0, "radius", 36.0, 1, Point, false),
     (helix_frames, "curves/12-helix-frames.morph", 0, "radius", 30.0, 2, Point, false),
     (furniture_profile, "curves/13-furniture-profile.morph", 2, "amp", 25.0, 4, Curve, false),
+    (adaptive_rebuild, "curves/18-adaptive-rebuild.morph", 5, "tolerance", 0.001, 6, Point, false),
     (offset_preview, "curves/14-offset-preview.morph", 1, "distance", 5.0, 1, Curve, false),
     (line_intersection, "curves/15-line-intersection.morph", 2, "x", -10.0, 6, Point, false),
     (seam_locator, "curves/20-seam-locator.morph", 1, "radius", 2.0, 4, Number, false),

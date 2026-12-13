@@ -1,3 +1,4 @@
+mod cad_layer_menu;
 mod node_default_name;
 
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
@@ -18,7 +19,7 @@ use crate::{
 };
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
 use nodes::{
-    annotations, cluster,
+    annotations, cad_parameter_reference, cluster,
     diagnostics::{self, DiagnosticReport},
     engine::{Evaluation, Evaluator},
     gcode,
@@ -48,7 +49,9 @@ mod keyboard_bindings;
 mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
+mod laptop_perf;
 mod layers;
+mod palette_type_filter;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -60,11 +63,14 @@ mod save_filesystem_boundary_tests;
 struct ComputeRequest {
     revision: u64,
     graph: Graph,
+    performance: laptop_perf::Settings,
+    document_epoch: u64,
 }
 struct ComputeResult {
     revision: u64,
     evaluation: Evaluation,
     diagnostics: DiagnosticReport,
+    performance: laptop_perf::Report,
 }
 // The worker may terminate without publishing a result (including on unwind).
 // Wake the UI after its result sender has been dropped, not before.
@@ -97,10 +103,18 @@ impl Worker {
                 // Disconnected even when an evaluation unwinds.
                 let result_sender = results;
                 let mut evaluator = Evaluator::default();
+                let mut policy = laptop_perf::Policy::default();
                 while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
                     }
+                    let mut performance = policy.prepare(
+                        &mut evaluator,
+                        request.performance,
+                        request.document_epoch,
+                        request.revision,
+                        request.graph.nodes.len(),
+                    );
                     let result = evaluator.evaluate(&request.graph, &|| {
                         revision.load(Ordering::Relaxed) != request.revision
                     });
@@ -108,6 +122,7 @@ impl Worker {
                         // Derive diagnostics once from the matching graph snapshot, away
                         // from the UI thread. Stop obsolete analysis so a newer edit can
                         // reach the evaluator without waiting for the whole report.
+                        let diagnosis_start = request.performance.profile.then(Instant::now);
                         let Some(diagnostics) =
                             diagnostics::diagnose_cancellable(&request.graph, &result, || {
                                 revision.load(Ordering::Relaxed) != request.revision
@@ -118,11 +133,20 @@ impl Worker {
                         if revision.load(Ordering::Relaxed) != request.revision {
                             continue;
                         }
+                        performance.finish(
+                            &evaluator,
+                            &result,
+                            diagnosis_start.map(|start| start.elapsed()),
+                        );
+                        if revision.load(Ordering::Relaxed) != request.revision {
+                            continue;
+                        }
                         if result_sender
                             .send(ComputeResult {
                                 revision: request.revision,
                                 evaluation: result,
                                 diagnostics,
+                                performance,
                             })
                             .is_err()
                         {
@@ -388,6 +412,7 @@ fn preview_result_label(
 
 pub struct NodesApp {
     project: Project,
+    cad_object_list: cad_layer_menu::ObjectListState,
     history: History,
     canvas: GraphCanvas,
     viewport: Viewport,
@@ -401,6 +426,8 @@ pub struct NodesApp {
     layers: layers::Layers,
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
+    performance: laptop_perf::Panel,
+    document_epoch: u64,
     control_panel: ControlPanelWindow,
     evolution_panel: evolution_ui::Panel,
     revision: u64,
@@ -430,6 +457,8 @@ pub struct NodesApp {
     show_workspace: bool,
     sidebar_widths: sidebar_width::SidebarWidths,
     show_inspector: bool,
+    /// Session-only selection for independent CAD objects.
+    cad_object_selection: BTreeSet<nodes::cad_scene::ObjectId>,
     /// Temporary overlay; never overwrites a workspace's saved panel choices.
     focus_mode: bool,
     saved_workspace: (bool, bool, bool),
@@ -621,6 +650,7 @@ impl NodesApp {
         let mut app = Self {
             edits: EditTracker::new(&project),
             project,
+            cad_object_list: Default::default(),
             history: History::default(),
             canvas,
             viewport: Viewport::default().with_view_cube(ui_polish::load_view_cube(&settings)),
@@ -632,6 +662,8 @@ impl NodesApp {
             layers: layers::Layers::default(),
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
+            performance: laptop_perf::Panel::default(),
+            document_epoch: 0,
             control_panel: ControlPanelWindow::default(),
             evolution_panel: evolution_ui::Panel::default(),
             revision: 0,
@@ -662,6 +694,7 @@ impl NodesApp {
             show_workspace: layout.1,
             sidebar_widths: Default::default(),
             show_inspector: layout.2,
+            cad_object_selection: BTreeSet::new(),
             focus_mode: false,
             saved_workspace: layout,
             workspace_layouts: BTreeMap::new(),
@@ -797,6 +830,7 @@ impl NodesApp {
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
+                        self.performance.report = Some(result.performance);
                         self.result_revision = result.revision;
                     }
                 }
@@ -840,6 +874,8 @@ impl NodesApp {
                 .send(ComputeRequest {
                     revision: self.revision,
                     graph: self.timeline.snapshot(&self.project.graph),
+                    performance: self.performance.settings,
+                    document_epoch: self.document_epoch,
                 })
                 .is_ok()
             {
@@ -1096,77 +1132,87 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
-            crate::gcode_ui::script_project_changed(ctx);
-            self.replaced_document_this_frame = true;
-            self.close_unaccepted_3dm_picker();
-            self.close_unaccepted_import_picker();
-            self.project = project;
-            self.layers = layers::Layers::default();
-            self.timeline = Timeline::default();
-            self.timeline_open = false;
-            self.stl_export.project_changed();
-            self.tutorial.project_changed();
-            // Keep the private clipboard across document replacement.
-            self.wire_source = None;
-            self.palette_open = false;
-            self.file_path = path;
-            if let Some(path) = self.file_path.clone() {
-                self.record_recent_project(&path);
-            }
-            self.dirty = false;
-            // Preserve the previous document's unsaved snapshot, if any. Do
-            // not reuse its path for the next document.
-            self.recovery_slot = None;
-            self.last_autosave = Instant::now() - Duration::from_secs(20);
-            self.history = History::default();
-            self.suppress_history = true;
-            self.canvas.selected.clear();
-            self.canvas.restore_graph(&self.project.graph);
-            self.cage_edit = Default::default();
-            self.canvas.fit_requested = self.file_path.is_none();
-            self.viewport = Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
-            self.work_plane = work_plane_ui::Panel::default();
-            self.cad_workspace.reset_views();
-            self.preview_revision = None;
-            self.evaluation = None;
-            // The next queue_compute must publish the new revision even though
-            // the old document may still have a snapshot in flight.
-            self.in_flight = None;
-            self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
-            self.preview_cache = None;
-            self.diagnostics = None;
-            self.queue_compute();
+            self.install_document(project, path, false, ctx);
+        }
+    }
+
+    /// Install a successfully opened, created or recovered document. Only
+    /// called after a successful replacement, not on undo/redo, failed opens,
+    /// or ordinary evaluation revisions. Every document-owned CPU cache and
+    /// pending target is retired here, even when its window is hidden.
+    fn install_document(
+        &mut self,
+        project: Project,
+        path: Option<PathBuf>,
+        recovered: bool,
+        ctx: &egui::Context,
+    ) {
+        crate::gcode_ui::script_project_changed(ctx);
+        self.replaced_document_this_frame = true;
+        // An unaccepted picker or pending target still references the
+        // outgoing document. An accepted 3DM export owns its snapshot and may
+        // finish independently.
+        self.file_picker = None;
+        self.after_save = None;
+        self.confirm_action = None;
+        self.gcode_node = None;
+        self.step_export = None;
+        self.part_target = None;
+        self.import_target = None;
+        self.gcode.project_changed();
+        self.project = project;
+        self.layers = layers::Layers::default();
+        self.timeline = Timeline::default();
+        self.timeline_open = false;
+        self.cad_object_list = Default::default();
+        self.cad_object_selection.clear();
+        self.file_path = path;
+        if !recovered && let Some(path) = self.file_path.clone() {
+            self.record_recent_project(&path);
+        }
+        self.dirty = recovered;
+        self.stl_export.project_changed();
+        self.tutorial.project_changed();
+        // Keep the private clipboard across document replacement.
+        self.wire_source = None;
+        self.palette_open = false;
+        self.command_palette.close();
+        // Preserve the departing document's recovery file, but not its slot.
+        self.recovery_slot = None;
+        self.last_autosave = Instant::now() - Duration::from_secs(20);
+        self.history = History::default();
+        self.edits = EditTracker::new(&self.project);
+        self.suppress_history = true;
+        self.canvas.project_changed(&self.project.graph, ctx);
+        self.cage_edit = Default::default();
+        self.canvas.fit_requested = !recovered && self.file_path.is_none();
+        self.viewport = Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
+        self.work_plane = work_plane_ui::Panel::default();
+        self.cad_workspace.reset_views();
+        self.preview_revision = None;
+        self.evaluation = None;
+        // The next queue_compute must publish the new revision even though
+        // the old document may still have a snapshot in flight.
+        self.in_flight = None;
+        self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+        self.preview_cache = None;
+        self.diagnostics = None;
+        self.diagnostics_window.project_changed();
+        self.performance.report = None;
+        // The worker clears its evaluator cache on the first request of a
+        // new epoch (laptop_perf::Policy::prepare).
+        self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.queue_compute();
+        if recovered {
+            self.recovery.clear();
+        } else {
             self.preview_mode = 0;
             if let Some(n) = self.project.graph.nodes.first() {
                 self.canvas.select_only(n.id);
             }
         }
     }
-    /// The suggested destination belongs to the previously visible document.
-    /// Only close an unaccepted picker; an accepted export owns its geometry snapshot.
-    fn close_unaccepted_3dm_picker(&mut self) {
-        if self
-            .file_picker
-            .as_ref()
-            .is_some_and(|picker| picker.task == FileTask::Export3dm)
-        {
-            self.file_picker = None;
-        }
-    }
-    /// An import picker belongs to the document that opened it. A different
-    /// project can contain the same node ID, so discard the pending relink
-    /// only after a successful document replacement.
-    fn close_unaccepted_import_picker(&mut self) {
-        if self.file_picker.as_ref().is_some_and(|picker| {
-            matches!(
-                picker.task,
-                FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep
-            )
-        }) {
-            self.file_picker = None;
-        }
-        self.import_target = None;
-    }
+
     fn open_dialog(&mut self, _ctx: &egui::Context) {
         if self.departure_modal_active() {
             return;
@@ -1563,11 +1609,6 @@ impl NodesApp {
                 _ => self.add_node(kind, None),
             },
             ShelfAction::Suggest(source, kind) => self.add_suggestion(source, kind),
-            ShelfAction::Place(kind, pos) => {
-                if let Some(at) = self.canvas.world_at(&self.project, pos) {
-                    self.add_node_at(kind, at);
-                }
-            }
         }
     }
     /// Adds a node after `source` and connects it to the first input (shelf and suggestions).
@@ -2552,6 +2593,15 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
+                            if let Some(error) = cad_layer_menu::show(
+                                ui,
+                                &mut self.project,
+                                &mut self.cad_object_list,
+                                &mut self.cad_object_selection,
+                            ) {
+                                self.notify(error, true);
+                            }
+                            ui.separator();
                             ui.label("操作モード");
                             for mode in WorkspaceMode::ALL {
                                 if ui
@@ -3177,6 +3227,9 @@ impl NodesApp {
                             self.diagnostics_window.open = true;
                         }
                         self.gui_ipc_menu(ui, ctx);
+                        if ui.small_button("性能").clicked() {
+                            self.performance.open = true;
+                        }
                         if !self.partial_3dm_notices.is_empty()
                             && ui
                                 .small_button("3DM 一部省略")
@@ -3661,6 +3714,7 @@ impl NodesApp {
         ui.add_space(9.);
         let mut disconnect = None;
         let mut inspect_source = None;
+        let mut cad_selection = None;
         let shown = cluster::real_input_count(&self.project.graph, &node);
         let linked_count = spec
             .inputs
@@ -3773,11 +3827,59 @@ impl NodesApp {
                             );
                         }
                     }
+
+                    if self.canvas.selected.len() == 1
+                        && !self.replaced_document_this_frame
+                        && linked.is_none()
+                        && node.baked.is_none()
+                        && cad_parameter_reference::supports(input.kind)
+                    {
+                        // A document/graph revision change invalidates an open picker.
+                        ui.push_id(("cad_reference_picker", self.revision), |ui| {
+                            ui.menu_button("CAD 参照を設定…", |ui| {
+                                ui.label(format!("必要な型: {}", input.kind.label()));
+                                ui.label("選択した形状の現在値を参照ノードに固定します。");
+                                if self.project.cad_scene.objects().is_empty() {
+                                    ui.label("参照できる独立 CAD オブジェクトがありません。");
+                                }
+                                egui::ScrollArea::vertical()
+                                    .max_height(260.)
+                                    .show(ui, |ui| {
+                                        for object in self.project.cad_scene.objects() {
+                                            let name = &object.metadata().name;
+                                            let name = if name.is_empty() {
+                                                "名称なし"
+                                            } else {
+                                                name.as_str()
+                                            };
+                                            if ui
+                                                .button(format!("#{} {name}", object.id().0))
+                                                .clicked()
+                                            {
+                                                cad_selection = Some((input.key, object.id()));
+                                            }
+                                        }
+                                    });
+                                if cad_selection.is_some() || ui.button("取消").clicked() {
+                                    ui.close();
+                                }
+                            });
+                        });
+                    }
                 },
             );
         }
         if let Some(key) = disconnect {
             self.project.graph.disconnect(id, key);
+        }
+        if let Some((key, object)) = cad_selection {
+            match cad_parameter_reference::assign(&mut self.project, id, key, Some(object), &|| {
+                false
+            }) {
+                Ok(Some(_)) => self.notify("CAD 参照を設定しました。", false),
+                Ok(None) => {}
+                Err(error) => self.notify(error, true),
+            }
         }
         if let Some(source) = inspect_source
             && self.project.graph.node(source).is_some()
@@ -4479,6 +4581,17 @@ impl NodesApp {
                                 ui.separator();
                                 let n = self.canvas.selected.len();
                                 if ui
+                                    .add_enabled(n >= 2, egui::Button::new("選択：自動整列"))
+                                    .clicked()
+                                {
+                                    if let Err(reason) =
+                                        self.canvas.auto_arrange_selected(&mut self.project)
+                                    {
+                                        self.notify(reason, true);
+                                    }
+                                    ui.close();
+                                }
+                                if ui
                                     .add_enabled(n >= 2, egui::Button::new("選択：左端を揃える"))
                                     .clicked()
                                 {
@@ -4559,7 +4672,22 @@ impl NodesApp {
                         });
                     });
                 let stale = self.stale();
-                let outcome = if self.coordinate_popup_allowed() {
+                self.canvas.set_evaluation_activity(
+                    self.pending_compute,
+                    self.in_flight.is_some(),
+                    self.worker_failed,
+                );
+                let outcome = if let Some(report) = self.diagnostics.as_ref() {
+                    let keyboard_allowed = self.coordinate_popup_allowed();
+                    self.canvas.show_with_diagnostics(
+                        ui,
+                        &mut self.project,
+                        self.evaluation.as_ref(),
+                        stale,
+                        keyboard_allowed,
+                        Some(report),
+                    )
+                } else if self.coordinate_popup_allowed() {
                     self.canvas.show_with_coordinate_keys(
                         ui,
                         &mut self.project,
@@ -4767,9 +4895,9 @@ impl NodesApp {
                         ui.add(egui::TextEdit::singleline(text)
                             .id(id)
                             .hint_text(if wire_type.is_some() {
-                                "円 / twist / 点を並べたい"
+                                "円 / twist / 出力:曲線"
                             } else {
-                                "箱 / move / 操作: > 保存"
+                                "箱 / move / 入力:数値 / > 保存"
                             })
                             .desired_width(f32::INFINITY))
                     },
@@ -4819,7 +4947,7 @@ impl NodesApp {
                 if wire_type.is_none() {
                     ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
                 }
-                let matches = ui_polish::rank(ordered, &self.palette_query, &self.recent, wire_type);
+                let matches = palette_type_filter::rank(ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
                 if down && !query_changed {
                     self.palette_cursor = (self.palette_cursor + 1).min(last);
@@ -5408,43 +5536,7 @@ impl NodesApp {
             self.recovery.clear();
         } else if let Some(path) = selected {
             match persistence::load(&path) {
-                Ok(recovery) => {
-                    crate::gcode_ui::script_project_changed(ctx);
-                    self.replaced_document_this_frame = true;
-                    self.close_unaccepted_3dm_picker();
-                    self.close_unaccepted_import_picker();
-                    self.project = recovery;
-                    self.layers = layers::Layers::default();
-                    self.timeline = Timeline::default();
-                    self.timeline_open = false;
-                    self.file_path = None;
-                    self.stl_export.project_changed();
-                    self.tutorial.project_changed();
-                    // Keep the private clipboard across recovery document replacement.
-                    self.canvas.selected.clear();
-                    self.canvas.restore_graph(&self.project.graph);
-                    self.wire_source = None;
-                    self.palette_open = false;
-                    self.cage_edit = Default::default();
-                    self.history = History::default();
-                    self.viewport =
-                        Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
-                    self.work_plane = work_plane_ui::Panel::default();
-                    self.cad_workspace.reset_views();
-                    self.preview_revision = None;
-                    self.evaluation = None;
-                    // Do not let the previous document's in-flight revision
-                    // block (or be mistaken for) the recovery document's work.
-                    self.in_flight = None;
-                    self.diagnostics = None;
-                    self.recovery.clear();
-                    self.recovery_slot = None;
-                    self.last_autosave = Instant::now() - Duration::from_secs(20);
-                    self.dirty = true;
-                    self.suppress_history = true;
-                    self.canvas.fit_requested = false;
-                    self.queue_compute();
-                }
+                Ok(recovery) => self.install_document(recovery, None, true, ctx),
                 Err(error) => self.notify(format!("復旧できませんでした: {error}"), true),
             }
         }
@@ -5767,6 +5859,13 @@ impl eframe::App for NodesApp {
             }
             self.center_panel(ctx)
         };
+        // A shelf card released over empty canvas space places the node there.
+        if let Some((kind, pos)) = self.shelf.take_drop(ctx)
+            && !self.workspace_mode.is_cad()
+            && let Some(at) = self.canvas.empty_drop_world_at(&self.project, pos)
+        {
+            self.add_node_at(kind, at);
+        }
         self.palette(ctx);
         // A dialog or native close can arrive after the palette was opened.
         // Do not let its explicit Enter/Escape routing run behind the dialog.
@@ -5833,7 +5932,7 @@ impl eframe::App for NodesApp {
         // Edits earlier in this frame queue their revision below. Neither
         // result window should act on the previous result during that interval.
         let stale = self.stale()
-            || ((self.values_open || self.diagnostics_window.open)
+            || ((self.values_open || self.diagnostics_window.open || self.performance.open)
                 && !same_calculation(&self.edits.previous.graph, &self.project.graph));
         self.values_window(ctx, stale);
         if let Some(id) = self.diagnostics_window.show(
@@ -5848,6 +5947,9 @@ impl eframe::App for NodesApp {
             self.canvas.fit_selection_requested = true;
             self.focus_mode = false;
             self.show_workspace = true;
+        }
+        if self.performance.show(ctx, stale) {
+            self.queue_compute();
         }
         self.control_panel.show(ctx, &mut self.project);
         self.confirm_dialog(ctx);
@@ -5970,6 +6072,22 @@ impl eframe::App for NodesApp {
         });
         if save_shortcut.is_some() {
             crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+        }
+        // The ordinary canvas edits Graph directly. Validate potential CAD
+        // refresh dependencies before recording or evaluating the graph edit.
+        if !self.suppress_history
+            && !self.project.cad_scene.references().is_empty()
+            && self.project.graph != self.edits.previous.graph
+            && let Err(error) = self.project.cad_scene.validate_cycles(&self.project.graph)
+        {
+            self.project.graph = self.edits.previous.graph.clone();
+            self.project.controls = self.edits.previous.controls.clone();
+            self.project.cad_scene = self.edits.previous.cad_scene.clone();
+            self.canvas
+                .selected
+                .retain(|id| self.project.graph.node(*id).is_some());
+            self.canvas.connecting = None;
+            self.notify(error, true);
         }
         let suppress_checkpoint = self.suppress_history
             && (!self.history_restored_this_frame || self.replaced_document_this_frame);
@@ -9027,6 +9145,9 @@ mod inspector_name_tests {
 }
 
 #[cfg(test)]
+#[path = "document_lifecycle_tests.rs"]
+mod document_lifecycle_tests;
+#[cfg(test)]
 #[path = "graph_find_tests.rs"]
 mod graph_find_tests;
 
@@ -9810,6 +9931,90 @@ mod tests {
     }
 
     #[test]
+    fn card_wire_splice_and_drag_share_one_native_history_edit() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let to = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+        let middle = graph.add(NodeKind::Reroute, [300., 250.]).unwrap();
+        graph.connect(from, to, "a").unwrap();
+        let mut p = Project::new("native splice history", graph);
+        p.zoom = 1.;
+        p.pan = [0., 0.];
+        let original = p.clone();
+        let mut history = History::default();
+        let mut tracker = EditTracker::new(&p);
+        let frame = |canvas: &mut GraphCanvas,
+                     p: &mut Project,
+                     tracker: &mut EditTracker,
+                     history: &mut History,
+                     events: Vec<egui::Event>,
+                     press: bool,
+                     down: bool| {
+            tracker.begin(p, press);
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 550.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        canvas.show(ui, p, None, false);
+                    });
+                },
+            );
+            tracker.finish(p, down, false, history);
+        };
+        frame(
+            &mut canvas,
+            &mut p,
+            &mut tracker,
+            &mut history,
+            vec![],
+            false,
+            false,
+        );
+        let origin = canvas.last_rect.unwrap().min;
+        let start = origin + egui::vec2(317., 263.);
+        let end = origin + egui::vec2(404., 111.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (events, press, down) in [
+            (vec![egui::Event::PointerMoved(start)], false, false),
+            (vec![button(start, true)], true, true),
+            (vec![egui::Event::PointerMoved(end)], false, true),
+            (vec![button(end, false)], false, false),
+        ] {
+            frame(
+                &mut canvas,
+                &mut p,
+                &mut tracker,
+                &mut history,
+                events,
+                press,
+                down,
+            );
+        }
+        assert_eq!(p.graph.node(to).unwrap().inputs["a"], middle);
+        assert_eq!(p.graph.node(middle).unwrap().inputs["value"], from);
+        let edited = p.clone();
+        assert!(history.undo(&mut p));
+        assert_eq!(p, original);
+        assert!(!history.can_undo());
+        assert!(history.redo(&mut p));
+        assert_eq!(p, edited);
+    }
+
+    #[test]
     fn canvas_note_edits_are_document_changes_but_do_not_schedule_evaluation() {
         let mut project = Project::new("メモ編集", Graph::default());
         let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
@@ -9888,6 +10093,8 @@ mod tests {
             name: "旧空グループ".into(),
             color: annotations::GROUP_COLORS[5],
             nodes: vec![],
+            description: String::new(),
+            collapsed: false,
         });
         let mut project = Project::new("group edit fixture", graph);
         let mut states = vec![project.clone()];

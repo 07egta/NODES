@@ -65,6 +65,8 @@ fn last_removal_dissolves_only_target_and_empty_groups_can_be_reused() {
         name: "旧空グループ".into(),
         color: GROUP_COLORS[5],
         nodes: vec![],
+        description: String::new(),
+        collapsed: false,
     });
     let peer = graph.groups[1].clone();
     let empty = graph.groups[2].clone();
@@ -101,6 +103,8 @@ fn invalid_edits_are_noops_and_stale_only_groups_can_be_deleted() {
         name: "stale".into(),
         color: GROUP_COLORS[2],
         nodes: vec![999],
+        description: String::new(),
+        collapsed: false,
     });
     let original = graph.clone();
     for (index, ids, edit) in [

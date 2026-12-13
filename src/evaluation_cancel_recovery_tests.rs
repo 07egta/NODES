@@ -42,6 +42,7 @@ fn completion(request: &ComputeRequest, evaluator: &mut Evaluator) -> ComputeRes
     assert!(!evaluation.cancelled);
     let diagnostics = diagnostics::diagnose(&request.graph, &evaluation);
     ComputeResult {
+        performance: Default::default(),
         revision: request.revision,
         evaluation,
         diagnostics,
