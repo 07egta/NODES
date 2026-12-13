@@ -63,6 +63,7 @@ struct ComputeRequest {
 }
 struct ComputeResult {
     revision: u64,
+    import_warnings: BTreeMap<NodeId, String>,
     evaluation: Evaluation,
     diagnostics: DiagnosticReport,
 }
@@ -101,9 +102,10 @@ impl Worker {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
                     }
-                    let result = evaluator.evaluate(&request.graph, &|| {
-                        revision.load(Ordering::Relaxed) != request.revision
-                    });
+                    let (result, import_warnings) = evaluator
+                        .evaluate_with_3dm_warnings(&request.graph, &|| {
+                            revision.load(Ordering::Relaxed) != request.revision
+                        });
                     if !result.cancelled && revision.load(Ordering::Relaxed) == request.revision {
                         // Derive diagnostics once from the matching graph snapshot, away
                         // from the UI thread. Stop obsolete analysis so a newer edit can
@@ -122,6 +124,7 @@ impl Worker {
                             .send(ComputeResult {
                                 revision: request.revision,
                                 evaluation: result,
+                                import_warnings,
                                 diagnostics,
                             })
                             .is_err()
@@ -797,6 +800,8 @@ impl NodesApp {
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
+                        self.diagnostics_window
+                            .adopt_import_warnings(result.revision, result.import_warnings);
                         self.result_revision = result.revision;
                     }
                 }
@@ -1135,6 +1140,7 @@ impl NodesApp {
             self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
             self.preview_cache = None;
             self.diagnostics = None;
+            self.diagnostics_window.clear_import_warnings();
             self.queue_compute();
             self.preview_mode = 0;
             if let Some(n) = self.project.graph.nodes.first() {
@@ -1721,6 +1727,7 @@ impl NodesApp {
                 self.evaluation = None;
                 self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                 self.diagnostics = None;
+                self.diagnostics_window.clear_import_warnings();
                 self.preview_cache = None;
                 self.preview_revision = None;
                 self.cage_edit = Default::default();
@@ -5437,6 +5444,7 @@ impl NodesApp {
                     // block (or be mistaken for) the recovery document's work.
                     self.in_flight = None;
                     self.diagnostics = None;
+                    self.diagnostics_window.clear_import_warnings();
                     self.recovery.clear();
                     self.recovery_slot = None;
                     self.last_autosave = Instant::now() - Duration::from_secs(20);

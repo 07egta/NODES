@@ -136,6 +136,7 @@ impl PreviewTest {
         self.app.in_flight = Some(self.app.revision);
         self.results
             .send(ComputeResult {
+                import_warnings: Default::default(),
                 revision: self.app.revision,
                 diagnostics: nodes::diagnostics::diagnose(&self.app.project.graph, &evaluation),
                 evaluation,
@@ -263,6 +264,7 @@ fn pending_camera_controls_work_and_stale_worker_results_are_not_published() {
     test.begin_unrelated_edit();
     test.results
         .send(ComputeResult {
+            import_warnings: Default::default(),
             revision: test.app.revision.wrapping_sub(1),
             diagnostics: nodes::diagnostics::diagnose(
                 &test.app.project.graph,
@@ -409,6 +411,7 @@ fn superseded_result_keeps_last_accepted_scene_unpickable_until_latest() {
     assert!(test.app.stale());
     test.results
         .send(ComputeResult {
+            import_warnings: Default::default(),
             revision: 1,
             diagnostics: nodes::diagnostics::diagnose(&test.app.project.graph, &intermediate),
             evaluation: intermediate,
@@ -461,6 +464,7 @@ fn document_switch_cancels_in_flight_and_ignores_the_previous_result() {
 
     test.results
         .send(ComputeResult {
+            import_warnings: Default::default(),
             revision: 0,
             diagnostics,
             evaluation: previous,

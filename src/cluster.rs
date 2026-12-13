@@ -14,7 +14,7 @@ use crate::engine;
 use crate::model::*;
 use crate::script::MAX_SCRIPT_BYTES;
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
@@ -316,23 +316,87 @@ pub fn evaluate_any(
             crate::remote_nodes::evaluate(graph, node, outputs)
         }
         NodeKind::Cluster if node.baked.is_none() => {
-            let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
-            let mut stack = Vec::new();
-            eval_cluster_node(
-                &graph.clusters,
-                node,
-                outputs,
-                RunMode {
-                    depth: 1,
-                    fatal: None,
-                },
-                &mut stack,
-                &budget,
-                cancel,
-            )
+            run_cluster(graph, node, outputs, cancel, None)
         }
         _ => engine::evaluate_node(node, outputs, cancel),
     }
+}
+
+// Worker-local. Never retain names, scripts or the contents of a parser warning.
+// Count read operations, not distinct objects or bodies in the final output.
+#[derive(Default)]
+struct ImportRollup {
+    route: [NodeId; MAX_CLUSTER_DEPTH],
+    affected: usize,
+    skipped: usize,
+    details: String,
+}
+
+impl ImportRollup {
+    const EXAMPLES: usize = 2;
+
+    fn record(&mut self, depth: usize, leaf: NodeId, skipped: usize) {
+        self.affected += 1;
+        self.skipped = self.skipped.saturating_add(skipped);
+        if self.affected <= Self::EXAMPLES {
+            self.details.push('\n');
+            // #N navigates to canvas N, which may be unrelated to this local ID.
+            // Keep local routes searchable as text, not as canvas links.
+            for id in &self.route[1..depth] {
+                self.details.push_str(&format!("部品[{id}] 内の"));
+            }
+            self.details
+                .push_str(&format!("読み込み[{leaf}]：{skipped} 件を省略"));
+        }
+    }
+
+    fn finish(mut self) -> Option<Box<str>> {
+        if self.affected == 0 {
+            return None;
+        }
+        if self.affected > Self::EXAMPLES {
+            self.details.push_str(&format!(
+                "\nほか {} か所の詳細は省略",
+                self.affected - Self::EXAMPLES
+            ));
+        }
+        Some(
+            format!(
+                "部品内の3DM読み込み {} か所で計 {} 件を省略しました。{}",
+                self.affected, self.skipped, self.details
+            )
+            .into_boxed_str(),
+        )
+    }
+}
+
+pub(crate) fn run_cluster(
+    graph: &Graph,
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    cancel: &dyn Fn() -> bool,
+    warning: Option<&mut Option<Box<str>>>,
+) -> Result<Tree, String> {
+    let notices = RefCell::new(ImportRollup::default());
+    let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
+    let mut stack = Vec::new();
+    let tree = eval_cluster_node(
+        &graph.clusters,
+        node,
+        outputs,
+        RunMode {
+            depth: 1,
+            fatal: None,
+            notices: warning.is_some().then_some(&notices),
+        },
+        &mut stack,
+        &budget,
+        cancel,
+    )?;
+    if let Some(warning) = warning {
+        *warning = notices.into_inner().finish();
+    }
+    Ok(tree)
 }
 
 fn find(defs: &[ClusterDef], id: u64) -> Option<&ClusterDef> {
@@ -363,6 +427,7 @@ pub fn port_default(def: &ClusterDef, port: &ClusterPort) -> Option<f64> {
 struct RunMode<'a> {
     depth: usize,
     fatal: Option<&'a Cell<bool>>,
+    notices: Option<&'a RefCell<ImportRollup>>,
 }
 
 impl RunMode<'_> {
@@ -402,6 +467,10 @@ fn eval_cluster_node(
         return Err("まとめノードが自分自身を含んでいます（循環）。".into());
     }
     let slots = resolve_slots(def, node, outputs)?;
+    if let Some(notices) = mode.notices {
+        // Each placement ID resolves to exactly one definition in this snapshot.
+        notices.borrow_mut().route[mode.depth - 1] = node.id;
+    }
     stack.push(id);
     let result = run_def(defs, def, slots, mode, stack, budget, cancel);
     stack.pop();
@@ -503,6 +572,7 @@ fn run_def_all(
                 node.inputs.insert(key.to_owned(), VIRTUAL_BASE + k as u64);
             }
         }
+        let mut skipped = 0;
         let result = if let Some(baked) = &node.baked {
             crate::baked::decode_tree(&baked.data, cancel)
         } else {
@@ -515,6 +585,12 @@ fn run_def_all(
                     "「{}」の無線入力は、まとめノードの内部では使えません。",
                     def.name
                 )),
+                NodeKind::Exact3dmImport if mode.notices.is_some() => {
+                    engine::checked_3dm_import(&node, &local, cancel).map(|(tree, count)| {
+                        skipped = count;
+                        tree
+                    })
+                }
                 _ => engine::evaluate_node(&node, &local, cancel),
             }
         };
@@ -539,6 +615,11 @@ fn run_def_all(
         if weight > MAX_TOTAL_WEIGHT {
             mode.mark_fatal();
             return Err("まとめノードの中間結果が大きすぎます。".into());
+        }
+        if skipped > 0
+            && let Some(notices) = mode.notices
+        {
+            notices.borrow_mut().record(mode.depth, id, skipped);
         }
         local.insert(id, Ok(tree));
     }
@@ -567,6 +648,7 @@ pub(crate) fn evaluate_function_outputs(
         RunMode {
             depth: 1,
             fatal: None,
+            notices: None,
         },
         &mut stack,
         &budget,

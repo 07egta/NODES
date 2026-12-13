@@ -73,6 +73,7 @@ fn superseded_completions_never_publish_during_continuous_edits() {
         let diagnostics = diagnostics::diagnose(&request.graph, &evaluation);
         sender
             .send(ComputeResult {
+                import_warnings: Default::default(),
                 revision: request.revision,
                 evaluation,
                 diagnostics,

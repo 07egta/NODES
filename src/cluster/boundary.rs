@@ -146,6 +146,7 @@ impl ClusterBoundary {
             RunMode {
                 depth: 1,
                 fatal: Some(&fatal),
+                notices: None,
             },
             &mut stack,
             &budget,

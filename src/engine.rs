@@ -275,11 +275,19 @@ pub struct CacheStats {
     pub evictions: usize,
 }
 
+// Store a notice with its value, never under a semantic geometry revision.
+// A different read can omit a different number of bodies yet yield the same tree.
+#[derive(Clone)]
+struct Visit {
+    value: Result<Tree, String>,
+    warning: Option<Box<str>>,
+}
+
 struct Cache {
     key: Key,
     revision: u64,
     last_access: u128,
-    result: Result<Tree, String>,
+    result: Visit,
     weight: usize,
     estimated_bytes: usize,
 }
@@ -378,12 +386,14 @@ impl Evaluator {
         id: NodeId,
         key: Key,
         revision: u64,
-        result: &Result<Tree, String>,
+        result: &Visit,
         weight: usize,
         key_bytes: usize,
     ) {
         self.remove_cached(id);
-        let estimated_bytes = key_bytes.saturating_add(cache_result_bytes(result, weight));
+        let estimated_bytes = key_bytes
+            .saturating_add(cache_result_bytes(&result.value, weight))
+            .saturating_add(result.warning.as_deref().map_or(0, str::len));
         let budget = self.cache_budget_bytes();
         if weight > MAX_TOTAL_WEIGHT || estimated_bytes == usize::MAX || estimated_bytes > budget {
             return;
@@ -413,6 +423,30 @@ impl Evaluator {
     }
 
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
+        self.evaluate_inner(graph, cancel, None)
+    }
+
+    /// As in evaluate, with one path-free notice per affected canvas node.
+    /// Requests that are cancelled never return notices, even for completed slots.
+    pub fn evaluate_with_3dm_warnings(
+        &mut self,
+        graph: &Graph,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> (Evaluation, BTreeMap<NodeId, String>) {
+        let mut notes = BTreeMap::new();
+        let result = self.evaluate_inner(graph, cancel, Some(&mut notes));
+        if result.cancelled {
+            notes.clear();
+        }
+        (result, notes)
+    }
+
+    fn evaluate_inner(
+        &mut self,
+        graph: &Graph,
+        cancel: &(dyn Fn() -> bool + Sync),
+        mut notes: Option<&mut BTreeMap<NodeId, String>>,
+    ) -> Evaluation {
         let start = Instant::now();
         let mut out = Evaluation::default();
         // Latch cancellation: a one-shot callback must not become a cached node error.
@@ -445,11 +479,28 @@ impl Evaluator {
         let remote_index = crate::remote_nodes::RemoteIndex::new(graph);
         let hidden = remote_index.sources();
         let compute_node = |node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>| {
-            if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
+            let mut warning = None;
+            let value = if node.kind == NodeKind::Exact3dmImport && node.baked.is_none() {
+                checked_3dm_import(node, outputs, &stop).map(|(tree, skipped)| {
+                    if skipped > 0 {
+                        warning = Some(
+                            format!(
+                                "3DM：B-rep {} 件を読み込み、{skipped} 件を省略しました。",
+                                tree.item_count()
+                            )
+                            .into_boxed_str(),
+                        );
+                    }
+                    tree
+                })
+            } else if node.kind == NodeKind::Cluster && node.baked.is_none() {
+                crate::cluster::run_cluster(graph, node, outputs, &stop, Some(&mut warning))
+            } else if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
                 remote_index.evaluate(node, outputs)
             } else {
                 crate::cluster::evaluate_any(graph, node, outputs, &stop)
-            }
+            };
+            Visit { value, warning }
         };
         // The graph was validated above. Avoid building a membership tree and
         // walking all cached IDs when the graph stores a contiguous ID range.
@@ -616,7 +667,7 @@ impl Evaluator {
                 let (result, revision, is_cached, weight) = match (slot.hit, slot.fresh) {
                     (Some((r, rev, weight)), _) => (r, rev, true, weight),
                     (None, Some(r)) => {
-                        let weight = r.as_ref().map(Tree::weight).unwrap_or(0);
+                        let weight = r.value.as_ref().map(Tree::weight).unwrap_or(0);
                         // Keep the old dependency revision when the complete
                         // observable result is exactly unchanged. In particular,
                         // an unchanged deterministic error must not force every
@@ -627,7 +678,7 @@ impl Evaluator {
                             if old.weight != weight {
                                 return None;
                             }
-                            match (&old.result, &r) {
+                            match (&old.result.value, &r.value) {
                                 (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
                                 (Err(a), Err(b))
                                     if a == b
@@ -674,6 +725,7 @@ impl Evaluator {
                 }
                 retained = retained.saturating_add(weight);
                 if result
+                    .value
                     .as_ref()
                     .err()
                     .is_some_and(|e| e.contains(crate::optimization_nodes::TIMEOUT_ERROR))
@@ -688,7 +740,10 @@ impl Evaluator {
                     }
                 }
                 revisions.insert(id, revision);
-                out.outputs.insert(id, result);
+                if let (Some(notes), Some(message)) = (notes.as_deref_mut(), result.warning) {
+                    notes.insert(id, message.into_string());
+                }
+                out.outputs.insert(id, result.value);
                 out.node_timings
                     .insert(id, NodeTiming::spent(base + phase3.elapsed(), is_cached));
             }
@@ -710,7 +765,7 @@ const MAX_EXACT_KERNEL_ITEMS: usize = 1024;
 const MAX_LEVEL_BATCH_NODES: usize = MAX_THREADS;
 
 /// A node computed in phase 2: the result (`None` when cancelled) and the time it took.
-type Computed = (Option<Result<Tree, String>>, Duration);
+type Computed = (Option<Visit>, Duration);
 
 struct Slot<'a> {
     id: NodeId,
@@ -718,8 +773,8 @@ struct Slot<'a> {
     /// Cache key, built only for nodes that are not cache hits.
     key: Option<(Key, usize)>,
     /// Cached result, its revision and its weight.
-    hit: Option<(Result<Tree, String>, u64, usize)>,
-    fresh: Option<Result<Tree, String>>,
+    hit: Option<(Visit, u64, usize)>,
+    fresh: Option<Visit>,
     /// Time spent preparing the cache key, and computing the node.
     prep: Duration,
     compute: Duration,
@@ -874,6 +929,17 @@ pub(crate) fn node_inputs<'a>(
     Ok(inputs)
 }
 
+// Direct and nested reads share the same validation, file read and tree checks.
+pub(crate) fn checked_3dm_import(
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(Tree, usize), String> {
+    node_inputs(node, outputs, cancel)?;
+    let (tree, skipped) = crate::nurbs_nodes::read_3dm_breps(&node.script, cancel)?;
+    Ok((checked_tree(tree, cancel)?, skipped))
+}
+
 pub(crate) fn evaluate_node(
     node: &Node,
     outputs: &BTreeMap<NodeId, Result<Tree, String>>,
@@ -882,6 +948,9 @@ pub(crate) fn evaluate_node(
     // A fixed node returns its stored value and never runs its (cut) upstream computation.
     if let Some(baked) = &node.baked {
         return crate::baked::decode_tree(&baked.data, cancel);
+    }
+    if node.kind == NodeKind::Exact3dmImport {
+        return checked_3dm_import(node, outputs, cancel).map(|(tree, _)| tree);
     }
     let inputs = node_inputs(node, outputs, cancel)?;
     if node.kind == NodeKind::PointComponent
@@ -941,12 +1010,6 @@ pub(crate) fn evaluate_node(
     }
     if node.kind == NodeKind::ExactStepImport {
         return checked_tree(crate::nurbs_nodes::read_step(&node.script, cancel)?, cancel);
-    }
-    if node.kind == NodeKind::Exact3dmImport {
-        return checked_tree(
-            crate::nurbs_nodes::read_3dm_breps(&node.script, cancel)?,
-            cancel,
-        );
     }
     if node.kind == NodeKind::ExactStepExport {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
@@ -2974,6 +3037,64 @@ mod tests {
     fn add(g: &mut Graph, k: NodeKind) -> NodeId {
         g.add(k, [0., 0.]).unwrap()
     }
+
+    // Archive 80, mm. Two separate boxes survive. A disconnected two-shell body
+    // and a point are skipped. Written in memory with rhino3dm 9.2.0 using the
+    // existing box_rhino8_a80 fixture; no external tool is required to run this test.
+    const MIXED_3DM: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/rhino/receipt_a80.3dm"
+    );
+
+    #[test]
+    fn partial_3dm_reads_belong_to_their_canvas_placements() {
+        use crate::cluster;
+        let mut graph = Graph::default();
+        let leaf = graph.add(NodeKind::Exact3dmImport, [0.; 2]).unwrap();
+        graph.node_mut(leaf).unwrap().script = MIXED_3DM.into();
+        let inner = cluster::group_nodes(&mut graph, &[leaf], "内部名").unwrap();
+        let first = cluster::group_nodes(&mut graph, &[inner], "外側名").unwrap();
+        let def = graph.node(first).unwrap().cluster.unwrap();
+        let second = cluster::instantiate(&mut graph, def, [200., 0.]).unwrap();
+        let direct = graph.add(NodeKind::Exact3dmImport, [0., 200.]).unwrap();
+        graph.node_mut(direct).unwrap().script = MIXED_3DM.into();
+        graph.nodes.reverse();
+        let snapshot = serde_json::to_vec(&graph).unwrap();
+        let mut engine = Evaluator::default();
+        engine.set_max_threads(1);
+        let regular = engine.evaluate(&graph, &|| false);
+        let (result, notes) = engine.evaluate_with_3dm_warnings(&graph, &|| false);
+        assert_eq!(result.outputs, regular.outputs);
+        assert_eq!(
+            notes.keys().copied().collect::<Vec<_>>(),
+            [first, second, direct]
+        );
+        for id in [first, second, direct] {
+            assert_eq!(result.outputs[&id].as_ref().unwrap().item_count(), 2);
+            assert!(!notes[&id].contains("receipt_a80"));
+        }
+        assert_eq!(notes[&first], notes[&second]);
+        assert_eq!(
+            notes[&first],
+            format!(
+                "部品内の3DM読み込み 1 か所で計 2 件を省略しました。\n部品[{inner}] 内の読み込み[{leaf}]：2 件を省略"
+            )
+        );
+        assert_eq!(
+            notes[&direct],
+            "3DM：B-rep 2 件を読み込み、2 件を省略しました。"
+        );
+        assert_eq!(snapshot, serde_json::to_vec(&graph).unwrap());
+
+        graph.node_mut(first).unwrap().off = true;
+        graph.node_mut(direct).unwrap().script.clear();
+        let (next, notes) = engine.evaluate_with_3dm_warnings(&graph, &|| false);
+        assert!(next.outputs[&direct].is_err());
+        assert_eq!(notes.keys().copied().collect::<Vec<_>>(), [second]);
+        let (interrupted, notes) = engine.evaluate_with_3dm_warnings(&graph, &|| true);
+        assert!(interrupted.cancelled && notes.is_empty());
+    }
+
     fn mesh_of(ev: &Evaluation, id: NodeId) -> Arc<Mesh> {
         let t = ev.outputs[&id].as_ref().unwrap();
         match t.branches.values().flatten().next().unwrap() {
@@ -3366,7 +3487,7 @@ mod tests {
             assert!(engine.cache_order.contains(&(cached.last_access, *id)));
             assert_eq!(
                 cached.weight,
-                cached.result.as_ref().map(Tree::weight).unwrap_or(0)
+                cached.result.value.as_ref().map(Tree::weight).unwrap_or(0)
             );
         }
         assert_eq!(
@@ -3374,7 +3495,7 @@ mod tests {
             engine
                 .cache
                 .values()
-                .map(|c| c.result.as_ref().map(Tree::weight).unwrap_or(0))
+                .map(|c| c.result.value.as_ref().map(Tree::weight).unwrap_or(0))
                 .sum::<usize>()
         );
         assert_eq!(
@@ -3420,7 +3541,10 @@ mod tests {
         assert!(bytes >= base_bytes + 8192);
         let mut engine = Evaluator::default();
         let key = Key::new(node, &BTreeMap::new(), extra, None);
-        let result = Err("x".repeat(4096));
+        let result = Visit {
+            value: Err("x".repeat(4096)),
+            warning: None,
+        };
         engine.set_cache_budget_bytes(bytes + 4095);
         engine.store_cached(id, key, 1, &result, 0, bytes);
         assert!(engine.cache.is_empty());

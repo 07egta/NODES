@@ -35,7 +35,7 @@ impl SeverityFilter {
     }
 }
 
-/// A finding already published by the G-code safety node. A safety error does
+/// A finding from a 3DM import or G-code safety check. A safety error does
 /// not imply an evaluator failure: the node may have been configured to continue.
 struct SafetyNote {
     node: NodeRef,
@@ -43,10 +43,30 @@ struct SafetyNote {
     message: String,
 }
 
-fn collect_safety_notes(graph: &Graph, evaluation: &Evaluation) -> Vec<SafetyNote> {
+fn collect_safety_notes(
+    graph: &Graph,
+    evaluation: &Evaluation,
+    mut imports: Option<BTreeMap<NodeId, String>>,
+) -> Vec<SafetyNote> {
     let mut notes = Vec::new();
     for node in &graph.nodes {
-        if node.off || node.kind != NodeKind::GcodeSafety {
+        if node.off {
+            continue;
+        }
+        if matches!(node.kind, NodeKind::Exact3dmImport | NodeKind::Cluster)
+            && node.baked.is_none()
+            && !evaluation.cancelled
+            && let Some(message) = imports.as_mut().and_then(|notes| notes.remove(&node.id))
+            && let Some(Ok(tree)) = evaluation.outputs.get(&node.id)
+            && (node.kind == NodeKind::Cluster || tree.item_count() > 0)
+        {
+            notes.push(SafetyNote {
+                node: NodeRef::from(node),
+                error: false,
+                message,
+            });
+        }
+        if node.kind != NodeKind::GcodeSafety {
             continue;
         }
         let Some(Ok(tree)) = evaluation.outputs.get(&node.id) else {
@@ -91,6 +111,7 @@ pub struct DiagnosticsWindow {
     show_cached: bool,
     query: String,
     severity: SeverityFilter,
+    import_warnings: Option<(u64, BTreeMap<NodeId, String>)>,
     safety_notes: Vec<SafetyNote>,
     safety_revision: Option<u64>,
     safety_page: usize,
@@ -102,6 +123,22 @@ pub struct DiagnosticsWindow {
 }
 
 impl DiagnosticsWindow {
+    pub(crate) fn clear_import_warnings(&mut self) {
+        self.import_warnings = None;
+        self.safety_notes = Vec::new();
+        self.safety_revision = None;
+    }
+
+    // Only called on the accepted worker snapshot, including an empty map.
+    pub(crate) fn adopt_import_warnings(
+        &mut self,
+        revision: u64,
+        warnings: BTreeMap<NodeId, String>,
+    ) {
+        self.clear_import_warnings();
+        self.import_warnings = Some((revision, warnings));
+    }
+
     /// Return a node to select and frame on the canvas, without editing the graph.
     pub fn show(
         &mut self,
@@ -136,7 +173,13 @@ impl DiagnosticsWindow {
             && let (Some(report), Some(evaluation)) = (report, evaluation)
             && report.graph_error.is_none()
         {
-            self.safety_notes = collect_safety_notes(graph, evaluation);
+            // Once indexed, the notes own the text until the next revision.
+            // Do not keep a duplicate map, or consume a different snapshot.
+            let imports = self
+                .import_warnings
+                .take_if(|(source, _)| *source == revision)
+                .map(|(_, warnings)| warnings);
+            self.safety_notes = collect_safety_notes(graph, evaluation, imports);
             self.safety_revision = Some(revision);
         }
         let safety_notes = if stale || self.safety_revision != Some(revision) {
@@ -718,10 +761,6 @@ fn show_safety_notes(
         return None;
     }
     ui.separator();
-    ui.label(RichText::new("安全チェックの指摘").strong());
-    ui.label(theme::small(
-        "計算が成功していても、造形の安全性を確認してください。",
-    ));
     let matching: Vec<_> = notes
         .iter()
         .enumerate()
@@ -731,6 +770,25 @@ fn show_safety_notes(
             .then_some(index)
         })
         .collect();
+    let safety = matching
+        .iter()
+        .filter(|&&i| notes[i].node.kind == NodeKind::GcodeSafety)
+        .count();
+    let heading = if matching.is_empty() {
+        "指摘の絞り込み"
+    } else if safety == 0 {
+        "3DM 読み込みの警告"
+    } else if safety < matching.len() {
+        "読み込み・安全チェックの指摘"
+    } else {
+        "安全チェックの指摘"
+    };
+    ui.label(RichText::new(heading).strong());
+    if safety > 0 {
+        ui.label(theme::small(
+            "計算が成功していても、造形の安全性を確認してください。",
+        ));
+    }
     let range = page_controls(ui, "safety_pages", page, matching.len(), total);
     let mut selected = None;
     for &index in &matching[range] {
@@ -1172,7 +1230,7 @@ mod tests {
                 }),
             );
         }
-        let notes = collect_safety_notes(&graph, &evaluation);
+        let notes = collect_safety_notes(&graph, &evaluation, None);
         assert_eq!(notes.len(), 4);
         assert_eq!(notes.iter().filter(|note| note.error).count(), 2);
         assert_eq!(notes[0].node.id, first);
