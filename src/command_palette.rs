@@ -728,10 +728,16 @@ fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Respo
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
     if ui.is_rect_visible(rect) {
+        let mode = theme::mode();
+        let (selection_fill, hover_fill) = if mode == theme::Mode::Light {
+            (theme::TEAL_PALE, theme::CANVAS)
+        } else {
+            (theme::BTN_ON, theme::MELT_HOVER)
+        };
         let background = if selected {
-            theme::BTN_ON
+            selection_fill
         } else if response.hovered() && item.enabled {
-            theme::MELT_HOVER
+            hover_fill
         } else {
             Color32::TRANSPARENT
         };
@@ -740,7 +746,7 @@ fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Respo
         }
         // Keep the keyboard cursor distinct from hover without moving labels,
         // shortcuts or the hit target. The existing text inset is 9 pt.
-        if selected && theme::is_melt() {
+        if selected && matches!(mode, theme::Mode::Melt | theme::Mode::Light) {
             let rail = egui::Rect::from_min_max(
                 rect.left_top() + egui::vec2(3.0, 5.0),
                 rect.left_bottom() + egui::vec2(5.0, -5.0),
@@ -1329,6 +1335,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn light_command_rows_keep_dark_text_on_pale_selection_and_hover() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Light);
+        let items = commands(&sample_context());
+        let frame = |events| {
+            let mut hovered = egui::Rect::NOTHING;
+            let output = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        command_row(ui, &items[0], true);
+                        hovered = command_row(ui, &items[1], false).rect;
+                    });
+                },
+            );
+            (output, hovered)
+        };
+        let (_, row) = frame(vec![]);
+        let (output, _) = frame(vec![egui::Event::PointerMoved(row.center())]);
+        let painted = |fill| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill))
+        };
+        assert!(painted(theme::TEAL_PALE));
+        assert!(painted(theme::TEAL));
+        assert!(painted(theme::CANVAS));
+        assert!(!painted(theme::BTN_ON) && !painted(theme::MELT_HOVER));
     }
 
     #[test]
