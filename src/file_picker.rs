@@ -195,6 +195,7 @@ pub struct FilePicker {
     error: Option<String>,
     truncated: bool,
     overwrite: Option<PathBuf>,
+    opening_export_prompt: bool,
     focus_filename: bool,
     ime_composing: bool,
     filename_before_ime: Option<(String, Option<egui::text::CCursorRange>)>,
@@ -219,6 +220,7 @@ impl FilePicker {
             error: None,
             truncated: false,
             overwrite: None,
+            opening_export_prompt: false,
             focus_filename: true,
             ime_composing: false,
             filename_before_ime: None,
@@ -284,6 +286,32 @@ impl FilePicker {
         let mut activate_file = false;
         let mut go_to_location = false;
         let mut submit = false;
+        // glTF/GLB share the export keyboard policy, not the stricter path validation.
+        let export = self.task.is_geometry_export()
+            || matches!(self.task, FileTask::ExportGltf | FileTask::ExportGlb);
+        let export_prompt = export && self.overwrite.is_some();
+        // egui can turn a held key, or Enter queued before Tab in the same
+        // frame, into a click on the newly focused button. Require a fresh
+        // key press after focus settles. Do not block deliberate pointer clicks.
+        let clicked = |button: &egui::Response| {
+            let hit = button.clicked();
+            if !hit || !export_prompt || button.clicked_by(egui::PointerButton::Primary) {
+                return hit;
+            }
+            let moved = button.gained_focus();
+            let ambiguous_key = ctx.input(|input| {
+                input.events.iter().any(|event| match event {
+                    egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Space,
+                        pressed: true,
+                        repeat,
+                        ..
+                    } => *repeat || moved,
+                    _ => false,
+                })
+            });
+            !ime_frame && !ambiguous_key
+        };
         let response = egui::Modal::new(egui::Id::new("morphlet_file_picker"))
             .frame(
                 egui::Frame::popup(&ctx.style())
@@ -295,7 +323,7 @@ impl FilePicker {
                 ui.horizontal(|ui| {
                     ui.heading(self.task.title());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("閉じる").clicked() {
+                        if clicked(&ui.button("閉じる")) {
                             event = Some(PickerEvent::Cancelled);
                         }
                     });
@@ -316,19 +344,29 @@ impl FilePicker {
                     ui.label("このファイルの内容を置き換えますか？");
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if ui.button("名前を変える・戻る").clicked() {
+                        // Tab can already be queued on the first visible frame.
+                        let first = std::mem::take(&mut self.opening_export_prompt);
+                        let first_tab = first && ui.input(|i| {
+                            i.modifiers == egui::Modifiers::NONE && i.key_pressed(egui::Key::Tab)
+                        });
+                        let back = ui.button("名前を変える・戻る");
+                        if first && !first_tab {
+                            back.request_focus();
+                        }
+                        if clicked(&back) {
                             self.overwrite = None;
                             self.focus_filename = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .button(
-                                    RichText::new("上書きする")
-                                        .color(crate::theme::teal())
-                                        .strong(),
-                                )
-                                .clicked()
-                            {
+                            let replace = ui.button(
+                                RichText::new("上書きする")
+                                    .color(crate::theme::teal())
+                                    .strong(),
+                            );
+                            if first_tab {
+                                replace.request_focus();
+                            }
+                            if clicked(&replace) {
                                 event = self.confirm_overwrite();
                             }
                         });
@@ -546,6 +584,11 @@ impl FilePicker {
         if event.is_some() {
             return event;
         }
+        if export_prompt && self.overwrite.is_none() {
+            // Back or failed revalidation: the next frame may contain a correction.
+            ctx.memory_mut(|m| m.request_focus(filename_id));
+            self.focus_filename = false;
+        }
         // Escape first belongs to Japanese IME candidate cancellation. It must
         // not discard the picker on the frame that ends a composition, even if
         // the backend delivered both its start and end in that same frame.
@@ -569,6 +612,7 @@ impl FilePicker {
         }
         if submit || activate_file {
             let chosen = self.choose();
+            self.opening_export_prompt = export && self.overwrite.is_some();
             if enter && submit && chosen.is_none() && self.overwrite.is_none() {
                 // Restore now: the next frame may already contain the correction.
                 ctx.memory_mut(|m| m.request_focus(filename_id));
@@ -2132,6 +2176,115 @@ mod directory_listing_tests {
             event = event.take().or_else(|| picker.show(ctx))
         });
         event
+    }
+
+    fn export_key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false, // egui derives repeats from the prior key-down events.
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn export_overwrite_defaults_to_back_and_escape_cancels() {
+        use egui::Key::{Enter, Escape, Tab};
+        let directory = temp_directory("export-keyboard-back");
+        for task in [
+            FileTask::ExportStl,
+            FileTask::ExportObj,
+            FileTask::ExportPly,
+            FileTask::ExportGltf,
+            FileTask::ExportGlb,
+            FileTask::ExportGcode,
+            FileTask::ExportThreeMf,
+            FileTask::ExportStep,
+            FileTask::Export3dm,
+        ] {
+            let path = directory.0.join(format!("既存の作品.{}", task.extension()));
+            fs::write(&path, b"original").unwrap();
+            let ctx = egui::Context::default();
+            let mut picker = FilePicker::new(task, directory.0.clone(), "既存の作品".into());
+            let frame = |p: &mut FilePicker, events| compact_picker_frame(&ctx, p, 1.5, events);
+            let tap = |p: &mut FilePicker, key| {
+                assert!(frame(p, vec![export_key(key, true)]).is_none());
+                assert!(frame(p, vec![export_key(key, false)]).is_none());
+            };
+            assert!(frame(&mut picker, vec![]).is_none());
+            assert!(frame(&mut picker, vec![]).is_none());
+            let filename = ctx.memory(|m| m.focused()).unwrap();
+            tap(&mut picker, Enter);
+            assert_eq!(picker.overwrite.as_ref(), Some(&path));
+            let back = ctx.memory(|m| m.focused()).expect("expected Back focus");
+            assert_ne!(back, filename);
+            assert!(frame(&mut picker, vec![export_key(Enter, true)]).is_none());
+            assert!(
+                frame(
+                    &mut picker,
+                    vec![export_key(Enter, false), egui::Event::Text("改".into())]
+                )
+                .is_none()
+            );
+            assert!(picker.overwrite.is_none());
+            assert_eq!(ctx.memory(|m| m.focused()), Some(filename));
+            assert_eq!(picker.filename, "既存の作品改");
+            tap(&mut picker, egui::Key::Backspace);
+            tap(&mut picker, Enter);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(back));
+            // Enter was pressed *before* Tab, so it cannot authorize Replace.
+            assert!(
+                frame(
+                    &mut picker,
+                    vec![export_key(Enter, true), export_key(Tab, true)]
+                )
+                .is_none()
+            );
+            assert!(
+                frame(
+                    &mut picker,
+                    vec![export_key(Enter, false), export_key(Tab, false)]
+                )
+                .is_none()
+            );
+            assert_eq!(picker.overwrite.as_ref(), Some(&path));
+            assert_ne!(ctx.memory(|m| m.focused()).unwrap(), back);
+            assert!(matches!(
+                frame(&mut picker, vec![export_key(Escape, true)]),
+                Some(PickerEvent::Cancelled)
+            ));
+            assert_eq!(fs::read(path).unwrap(), b"original");
+        }
+    }
+
+    #[test]
+    fn export_overwrite_needs_a_fresh_press_after_tab() {
+        use egui::Key::{Enter, Tab};
+        let directory = temp_directory("export-keyboard-confirm");
+        let path = directory.0.join("作品.stp");
+        fs::write(&path, b"original").unwrap();
+        for immediate in [false, true] {
+            let ctx = egui::Context::default();
+            let mut picker =
+                FilePicker::new(FileTask::ExportStep, directory.0.clone(), "作品.stp".into());
+            let mut frame = |events| compact_picker_frame(&ctx, &mut picker, 2., events);
+            assert!(frame(vec![]).is_none());
+            assert!(frame(vec![]).is_none());
+            assert!(frame(vec![export_key(Enter, true)]).is_none());
+            if !immediate {
+                assert!(frame(vec![]).is_none());
+            }
+            // A held Enter may keep repeating after Tab has reached Replace.
+            assert!(frame(vec![export_key(Tab, true)]).is_none());
+            assert!(frame(vec![export_key(Tab, false), export_key(Enter, true)]).is_none());
+            assert!(frame(vec![export_key(Enter, false)]).is_none());
+            assert!(
+                matches!(frame(vec![export_key(Enter, true)]), Some(PickerEvent::Chosen(chosen)) if chosen == path)
+            );
+            // Approval only hands off a path; the picker never writes it.
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+        }
     }
 
     #[test]
