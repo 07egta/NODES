@@ -75,6 +75,14 @@ fn source_button(
     .inner
 }
 
+// Wrapped ports can be entirely below the scroll clip. Shift+Tab grants
+// focus one frame after the event; reveal once, never during a pointer click.
+fn reveal_port_focus(ui: &egui::Ui, response: &egui::Response) {
+    if response.gained_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
+}
+
 fn source_caption(source_kinds: &HashMap<NodeId, NodeKind>, endpoint: PortRef) -> String {
     // Port IDs are scoped to a kind; Dispatch A (port 1) is not Point X.
     if let Some(&kind) = source_kinds.get(&endpoint.node)
@@ -910,12 +918,7 @@ impl eframe::App for Editor {
                             let endpoint = PortRef { node: id, port };
                             let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
                             let output = source_button(ui, id, port, axis, selected);
-                            // A wrapped output may be entirely below the scroll clip.
-                            // Shift+Tab grants focus a frame after the key event.
-                            // Reveal focus once, never on pointer press or release.
-                            if output.gained_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
-                                output.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
-                            }
+                            reveal_port_focus(ui, &output);
                             if output.clicked() {
                                 output.request_focus();
                                 match self.session.begin_wire(endpoint) {
@@ -955,8 +958,18 @@ impl eframe::App for Editor {
                             let input = ui.push_id(("target", id, key), |ui| {
                                 ui.add_enabled(selection.is_some(), egui::Button::new(action))
                             }).inner;
+                            reveal_port_focus(ui, &input);
                             if input.clicked() {
-                                self.target(id, key, name, replacing);
+                                // A wheel gesture can hide the focused target again.
+                                // Keyboard activation must reveal it before rewiring.
+                                let pointer = input.clicked_by(egui::PointerButton::Primary);
+                                if !pointer && !ui.clip_rect().contains_rect(input.rect) {
+                                    input.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+                                } else if pointer || !ui.input(|i| i.events.iter().any(|event| matches!(event,
+                                    egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat: true, .. }
+                                ))) {
+                                    self.target(id, key, name, replacing);
+                                }
                             }
                             if move_to_match && first_input.is_none() && input.enabled() {
                                 first_input = Some(input);

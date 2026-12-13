@@ -507,3 +507,152 @@ fn zoomed_tab_reveals_the_exact_output_without_pinning_manual_scroll() {
         assert!(!h.editor.session.can_undo() && h.editor.pending.is_none());
     }
 }
+
+#[test]
+fn zoomed_click_xyz_then_tab_must_reveal_the_replacement_before_enter() {
+    use egui::{Event, Key, Modifiers, PointerButton};
+    let mut obscured = Vec::new();
+    for (width, height) in [(486., 675.), (360., 648.)] {
+        let mut g = Graph::default();
+        let receiver = g.add(NodeKind::Add, [240., 0.]).unwrap();
+        g.next_id = 1_042_000_000_000_000_042;
+        let chosen = g.add(NodeKind::Point, [0.; 2]).unwrap();
+        let previous = g.add(NodeKind::Point, [0.; 2]).unwrap();
+        for n in [chosen, previous] {
+            g.node_mut(n).unwrap().name = "寸法".into();
+        }
+        let mut doc = PortProject::from_legacy(Project::new("差し替え先", g)).unwrap();
+        let old_a = PortRef {
+            node: previous,
+            port: Z_PORT,
+        };
+        let old_b = PortRef {
+            node: previous,
+            port: X_PORT,
+        };
+        doc.connect(old_a, receiver, "a").unwrap();
+        doc.connect(old_b, receiver, "b").unwrap();
+        for (index, (port, axis)) in AXES.into_iter().enumerate() {
+            let mut h = Harness::new(&doc, width);
+            h.height = height;
+            h.ppp = 2.;
+            h.ctx.style_mut(|s| s.animation_time = 0.);
+            let initial = h.editor.session.encoded().to_vec();
+            let _ = h.draw(vec![]);
+            h.ctx.set_zoom_factor(1.35);
+            h.width /= 1.35;
+            h.height /= 1.35;
+            let _ = h.draw(vec![]);
+            let ready = h.draw(vec![]);
+            assert!((ready.pixels_per_point - 2.7).abs() < 0.001);
+            let name = format!("#{chosen} 出力 {axis}");
+            assert!(
+                whole_label(&ready, &name),
+                "{name} not visible at {width}x{height}"
+            );
+            let pos = visible(&ready, &name);
+            let click = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let _ = h.draw(vec![Event::PointerMoved(pos), click(true)]);
+            assert!(h.editor.pending.is_none());
+            let _ = h.draw(vec![click(false)]);
+            let after = h.draw(vec![]);
+            let selected = PortRef { node: chosen, port };
+            assert_eq!(h.editor.pending.as_ref().map(|p| p.0), Some(selected));
+            assert!(whole_label(&after, &format!("選択中: {name}")));
+            assert_eq!(h.editor.session.encoded(), initial);
+            let tap = |h: &mut Harness, key| {
+                for pressed in [true, false] {
+                    let _ = h.draw(vec![Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }]);
+                }
+            };
+            // Remaining axes of first source, second XYZ, then the existing A wire.
+            for _ in 0..(6 - index) {
+                tap(&mut h, Key::Tab);
+            }
+            for _ in 0..12 {
+                let _ = h.draw(vec![]);
+            }
+            let held = h.draw(vec![]);
+            let target = format!("#{receiver} Aを差し替え");
+            let shown = whole_label(&held, &target);
+            let focus = h
+                .ctx
+                .memory(|m| m.focused())
+                .and_then(|id| h.ctx.read_response(id))
+                .unwrap();
+            let present = shown && focus.rect.contains(visible(&held, &target));
+            assert_eq!(h.editor.session.encoded(), initial);
+            assert_eq!(h.editor.input_source(receiver, "a"), Some(old_a));
+            if index == 2 && present {
+                // Manual scrolling may hide the target again. Enter must first
+                // reveal it, without consuming the pending wire.
+                let pos = egui::pos2(h.width * 0.5, h.height - 22.);
+                let _ = h.draw(vec![
+                    Event::PointerMoved(pos),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., 1200.),
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                for _ in 0..20 {
+                    let _ = h.draw(vec![]);
+                }
+                assert!(!whole_label(&h.draw(vec![]), &target));
+                // Holding the same key as the target comes into view is
+                // still one activation, even if the OS sends autorepeat.
+                let key = if width > 400. { Key::Enter } else { Key::Space };
+                let held = |pressed, repeat| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat,
+                    modifiers: Modifiers::NONE,
+                };
+                let _ = h.draw(vec![held(true, false)]);
+                assert_eq!(h.editor.input_source(receiver, "a"), Some(old_a));
+                assert_eq!(h.editor.pending.as_ref().map(|p| p.0), Some(selected));
+                for _ in 0..4 {
+                    let _ = h.draw(vec![]);
+                }
+                assert!(whole_label(&h.draw(vec![]), &target));
+                let _ = h.draw(vec![held(true, true)]);
+                let _ = h.draw(vec![held(false, false)]);
+                assert_eq!(h.editor.input_source(receiver, "a"), Some(old_a));
+                assert_eq!(h.editor.pending.as_ref().map(|p| p.0), Some(selected));
+                assert_eq!(h.editor.session.encoded(), initial);
+            }
+            tap(&mut h, Key::Enter);
+            assert_eq!(h.editor.input_source(receiver, "a"), Some(selected));
+            assert_eq!(h.editor.input_source(receiver, "b"), Some(old_b));
+            assert!(h.editor.pending.is_none() && h.editor.session.can_undo());
+            let reopened = PortProject::decode(h.editor.session.encoded()).unwrap();
+            assert!(
+                reopened
+                    .wires
+                    .iter()
+                    .any(|w| w.to == receiver && w.input == "a" && w.from == selected)
+            );
+            h.click("元に戻す", PointerButton::Primary);
+            assert_eq!(h.editor.session.encoded(), initial);
+            if !present {
+                obscured.push((width, height, axis));
+            }
+        }
+    }
+    assert!(
+        obscured.is_empty(),
+        "Enter replaced an unseen target in {obscured:?}"
+    );
+}
