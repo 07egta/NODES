@@ -6993,6 +6993,9 @@ impl eframe::App for NodesApp {
                 }
             }
         }
+        // Paint after modal windows so the outline follows egui's current focus
+        // owner and never remains behind a closed or newly opened dialog.
+        crate::control_focus::paint(ctx, theme::focus_ring());
         self.save_recovery();
         if let Some(remaining) = recovery_wake_delay(self.dirty, self.last_autosave.elapsed()) {
             ctx.request_repaint_after(remaining);
