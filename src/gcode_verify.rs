@@ -2,8 +2,8 @@
 //! Not a general firmware interpreter or a certificate of machine safety.
 
 use crate::gcode_job::{
-    Firmware, GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, dist3, extrusion_e,
-    leveling_command, purge_span,
+    Firmware, GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, bridge_fan_switch,
+    dist3, extrusion_e, leveling_command, purge_span,
 };
 use std::io::Write;
 use std::path::Path;
@@ -268,7 +268,16 @@ fn verify_checked(
     let mut fan = false;
     let mut next_change = 0;
     let mut last_layer = None;
+    let normal_fan = (pf.fan_pct * 2.55).round();
+    let bridge_fan = pf.bridge_fan_pct.map(|p| (p * 2.55).round());
+    let mut bridge_active = false;
     job.walk(cancel, &mut |m| {
+        if m.op != Op::Layer {
+            let want = fan && m.op == Op::Print && m.bridge;
+            if let Some(v) = bridge_fan_switch(&mut bridge_active, want, normal_fan, bridge_fan) {
+                expect(&mut lines, &format!("M106 S{v:.0}"))?;
+            }
+        }
         match m.op {
             Op::Layer => {
                 if last_layer.is_some_and(|previous| previous > m.layer) {
@@ -376,6 +385,9 @@ fn verify_checked(
         }
         Ok(())
     })?;
+    if let Some(v) = bridge_fan_switch(&mut bridge_active, false, normal_fan, bridge_fan) {
+        expect(&mut lines, &format!("M106 S{v:.0}"))?;
+    }
     if lines.next().is_some() || markers.next().is_some() {
         return Err(fail("本体に余分な命令または層マーカーがあります。"));
     }

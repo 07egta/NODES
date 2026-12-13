@@ -1,9 +1,10 @@
 use nodes::engine::Evaluator;
 use nodes::gh_nodes;
 use nodes::ghx::{convert, inspect};
-use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
+use nodes::model::{Graph, Mesh, NodeId, NodeKind, Plane, Tree, Value};
 use nodes::persistence::{
-    self, HISTORY_LIMIT, History, MAX_CONTROLS, MAX_PROJECT_BYTES, Project, decode_project,
+    self, HISTORY_LIMIT, History, MAX_CONTROLS, MAX_PROJECT_BYTES, MAX_PROJECT_NAME_BYTES, Project,
+    decode_project,
 };
 use nodes::templates;
 use std::fs;
@@ -97,6 +98,29 @@ fn subd_finite_crease_project_roundtrip_and_reedit() {
     assert!(evaluate_one(&loaded.graph, mesh).is_ok());
     persistence::save(&path, &loaded).unwrap();
     assert_eq!(persistence::load(&path).unwrap(), loaded);
+}
+
+#[test]
+fn plane_value_fills_missing_fields_from_older_data_and_new_kinds_roundtrip() {
+    // Older files have no plane fields: they read as the world XY plane at the origin.
+    assert_eq!(
+        serde_json::from_str::<Plane>("{}").unwrap(),
+        Plane::default()
+    );
+    let partial: Plane = serde_json::from_str(r#"{"origin":[1.0,2.0,3.0]}"#).unwrap();
+    assert_eq!(partial.origin, [1., 2., 3.]);
+    assert_eq!(partial.x_axis, [1., 0., 0.]);
+    assert_eq!(partial.y_axis, [0., 1., 0.]);
+
+    // Existing kind names keep their meaning; the two appended kinds have stable names.
+    assert_eq!(
+        serde_json::from_str::<NodeKind>("\"exact_heal_report\"").unwrap(),
+        NodeKind::ExactHealReport
+    );
+    for kind in [NodeKind::ConstructPlane, NodeKind::DeconstructPlane] {
+        let id = serde_json::to_string(&kind).unwrap();
+        assert_eq!(serde_json::from_str::<NodeKind>(&id).unwrap(), kind);
+    }
 }
 
 #[test]
@@ -1813,6 +1837,68 @@ fn recovery_retains_previous_checkpoint_and_does_not_rotate_unchanged() {
 }
 
 #[test]
+fn unreadable_latest_recovery_continues_in_a_new_slot_and_keeps_the_old_snapshot() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    let second = templates::create(1);
+    slot.save(&first).unwrap();
+    let first_bytes = fs::read(slot.path()).unwrap();
+    let fallback = slot.path().with_file_name("previous.morph");
+    slot.save(&second).unwrap();
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+
+    // The latest snapshot cannot be decoded. Autosave must still advance,
+    // while the broken file and the known-good fallback stay untouched.
+    let broken = slot.path().to_path_buf();
+    fs::write(&broken, b"{broken").unwrap();
+    let third = templates::create(2);
+    slot.save_rotating(&third).unwrap();
+    assert_ne!(slot.path(), &broken);
+    assert_eq!(fs::read(&broken).unwrap(), b"{broken");
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    assert_eq!(persistence::load(&fallback).unwrap(), first);
+    assert_eq!(persistence::load(slot.path()).unwrap(), third);
+
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert!(candidates.contains(&broken));
+    assert!(candidates.contains(&fallback));
+    assert!(candidates.contains(&slot.path().to_path_buf()));
+}
+
+#[test]
+fn read_only_latest_recovery_continues_in_a_new_slot_without_replacing_it() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    let second = templates::create(1);
+    slot.save(&first).unwrap();
+    let original_path = slot.path().to_path_buf();
+    let original = fs::read(&original_path).unwrap();
+    let permissions = fs::metadata(&original_path).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&original_path, readonly).unwrap();
+
+    let result = slot.save_rotating(&second);
+    // Restore before assertions so the temporary directory can be cleaned up.
+    fs::set_permissions(&original_path, permissions).unwrap();
+    result.unwrap();
+
+    assert_ne!(slot.path(), &original_path);
+    assert_eq!(fs::read(&original_path).unwrap(), original);
+    assert_eq!(persistence::load(&original_path).unwrap(), first);
+    assert_eq!(persistence::load(slot.path()).unwrap(), second);
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.contains(&original_path));
+    assert!(candidates.contains(&slot.path().to_path_buf()));
+}
+
+#[test]
 fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
     let temp = TempDir::new();
     let legacy = temp.file("recovery.morph");
@@ -1824,6 +1910,30 @@ fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
     assert!(slot.save(&templates::create(1)).is_err());
     assert_eq!(fs::read(slot.path()).unwrap(), before);
     assert_eq!(persistence::load(slot.path()).unwrap(), first);
+}
+
+#[test]
+fn project_name_byte_limit_matches_save_validation_and_handles_japanese() {
+    let temp = TempDir::new();
+    let path = temp.file("名前.morph");
+    // 341 Japanese characters are 1023 bytes; one ASCII byte reaches the
+    // exact 1024-byte limit that validate() accepts.
+    let japanese = "あ".repeat(MAX_PROJECT_NAME_BYTES / 3);
+    assert_eq!(japanese.len(), 1023);
+    assert!(persistence::valid_project_name(&japanese));
+    let exact = format!("{japanese}a");
+    assert_eq!(exact.len(), MAX_PROJECT_NAME_BYTES);
+    assert!(persistence::valid_project_name(&exact));
+    persistence::save(&path, &Project::new(exact.clone(), Graph::default())).unwrap();
+    assert_eq!(persistence::load(&path).unwrap().name, exact);
+
+    let too_long = format!("{exact}a");
+    assert_eq!(too_long.len(), MAX_PROJECT_NAME_BYTES + 1);
+    assert!(!persistence::valid_project_name(&too_long));
+    let before = fs::read(&path).unwrap();
+    assert!(persistence::save(&path, &Project::new(too_long, Graph::default())).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!persistence::valid_project_name("nul\0name"));
 }
 
 #[test]

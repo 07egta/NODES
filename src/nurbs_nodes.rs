@@ -47,6 +47,8 @@ pub const KINDS: &[K] = &[
     K::SubdToBrep,
     K::SubdToMesh,
     K::SubdCageEdit,
+    K::SubdPlaneCage,
+    K::SubdQuadballCage,
     K::ExactTrimPlane,
     K::ExactFilletVariable,
     K::ExactOffsetSurface,
@@ -449,6 +451,28 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "cage edit subd tspline 編集 直接編集 gumball 移動 押し出し",
             Cage,
             [CAGE]
+        ),
+        K::SubdPlaneCage => spec!(
+            "平面ケージ (SubD)",
+            "四角形の格子でできた平らな制御ケージ。細分すると縁が少し内側に寄ります。",
+            "subd plane cage flat quad 平面 ケージ 格子",
+            Cage,
+            [
+                n("width", "幅", 80., 0.01, 1e5, 1.),
+                n("depth", "奥行", 80., 0.01, 1e5, 1.),
+                i("cols", "横の分割", 4., 1., 64.),
+                i("rows", "縦の分割", 4., 1., 64.)
+            ]
+        ),
+        K::SubdQuadballCage => spec!(
+            "球ケージ (Quadball, SubD)",
+            "立方体の 6 面を四角形に分割して球面に押し出したケージ。細分すると丸い球に近づきます。",
+            "subd quadball sphere cage 球 ケージ 四角",
+            Cage,
+            [
+                n("radius", "半径", 25., 0.01, 1e5, 0.5),
+                i("segments", "面の分割", 4., 2., 32.)
+            ]
         ),
         K::ExactTrimPlane => spec!(
             "平面で切る",
@@ -1162,6 +1186,16 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             stop,
         )?),
         K::SubdToMesh => as_mesh(cage(a, 0)?.preview().as_ref().clone(), stop),
+        K::SubdPlaneCage => out_cage(Cage::plane_cage(
+            num(a, 0)?,
+            num(a, 1)?,
+            num(a, 2)? as usize,
+            num(a, 3)? as usize,
+            stop,
+        )?),
+        K::SubdQuadballCage => {
+            out_cage(Cage::quadball_cage(num(a, 0)?, num(a, 1)? as usize, stop)?)
+        }
         K::ExactTrimPlane => out(ko::trim_by_plane(
             brep(a, 0)?,
             num(a, 1)?,
