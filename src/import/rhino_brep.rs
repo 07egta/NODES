@@ -90,6 +90,7 @@ pub fn parse_3dm_brep_scene(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<B
                 cancelled(cancel)?;
                 match BrepValue::new(body, cancel) {
                     Ok(brep) => scene.breps.push(brep),
+                    Err(error) if error == crate::kernel_bridge::STOPPED => return Err(error),
                     Err(error) => scene
                         .warnings
                         .push(format!("3DM: B-rep {} は{error}。", number + 1)),
@@ -104,6 +105,7 @@ pub fn parse_3dm_brep_scene(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<B
                         cancelled(cancel)?;
                         match BrepValue::new(body, cancel) {
                             Ok(brep) => scene.breps.push(brep),
+                            Err(error) if error == crate::kernel_bridge::STOPPED => return Err(error),
                             Err(error) => scene
                                 .warnings
                                 .push(format!("3DM: B-rep {} は{error}。", number + 1)),
@@ -1227,6 +1229,43 @@ mod tests {
     use cadmpeg_ir::math::{Point3, Vector3};
     use cadmpeg_ir::scalar::NonZeroReal;
     use cadmpeg_ir::topology::{Body, Face, FaceLoops, ParameterInterval, Region, Shell};
+
+    fn assert_last_body_stop(bytes: &[u8], expected: usize) {
+        let calls = std::cell::Cell::new(0);
+        let scene = parse_3dm_brep_scene(bytes, &|| {
+            calls.set(calls.get() + 1);
+            false
+        })
+        .unwrap();
+        assert_eq!(scene.breps.len(), expected);
+        assert!(scene.warnings.is_empty());
+
+        // Fire once at the last conversion poll. A second poll would miss the
+        // cancellation and could publish just the already completed bodies.
+        let last = calls.replace(0);
+        let interrupted = parse_3dm_brep_scene(bytes, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() == last
+        });
+        assert_eq!(
+            interrupted.err().as_deref(),
+            Some(crate::kernel_bridge::STOPPED)
+        );
+    }
+
+    #[test]
+    fn interrupted_last_planar_body_never_yields_a_partial_scene() {
+        let solid =
+            std::sync::Arc::new(crate::kernel_bridge::box_solid(10., 20., 30., &|| false).unwrap());
+        let (bytes, _) = crate::export_3dm::encode_scene(&[], &[solid.clone(), solid]).unwrap();
+        assert_last_body_stop(&bytes, 2);
+    }
+
+    #[test]
+    fn interrupted_last_curved_body_keeps_the_stop_error() {
+        let bytes = include_bytes!("../../tests/fixtures/rhino/cylinder_r5_h20_a80.3dm");
+        assert_last_body_stop(bytes, 1);
+    }
 
     /// Rhino stores a cylinder lateral face as a NURBS or analytic carrier, never as a plane.
     /// The reader must refuse it before any face or edge is built.
