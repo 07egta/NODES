@@ -631,7 +631,9 @@ impl NearIndex {
         let reach = (raw.d.abs() + spacing) * (1.0 + 1e-9) + 1e-9;
         let mut levels = vec![src.chunks(Self::RUN).map(bounds).collect::<Vec<_>>()];
         while let Some(top) = levels.last().filter(|top| top.len() > 1) {
-            let up = top.chunks(2).map(|pair| pair.iter().fold(pair[0], |(lo, hi), (a, b)| (Vec2::new(lo.x.min(a.x), lo.y.min(a.y)), Vec2::new(hi.x.max(b.x), hi.y.max(b.y))))).collect();
+            let merge =
+                |(lo, hi): (Vec2, Vec2), (a, b): (Vec2, Vec2)| (Vec2::new(lo.x.min(a.x), lo.y.min(a.y)), Vec2::new(hi.x.max(b.x), hi.y.max(b.y)));
+            let up = top.chunks(2).filter_map(|pair| pair.iter().copied().reduce(merge)).collect();
             levels.push(up);
         }
         Self { spacing, reach, levels, len: src.len() }
@@ -642,7 +644,7 @@ impl NearIndex {
         let mut out: Vec<std::ops::Range<usize>> = Vec::with_capacity(16);
         let Some(top) = self.levels.len().checked_sub(1) else { return out };
         let mut stack: Vec<(usize, usize)> = Vec::with_capacity(2 * self.levels.len() + 2);
-        stack.extend((0..self.levels[top].len()).rev().map(|k| (top, k)));
+        stack.extend((0..self.levels.get(top).map_or(0, Vec::len)).rev().map(|k| (top, k)));
         let reach = self.reach * self.reach;
         while let Some((level, k)) = stack.pop() {
             let Some((lo, hi)) = self.levels.get(level).and_then(|l| l.get(k)) else { continue };
@@ -1542,116 +1544,5 @@ mod tests {
             }
         }
         let _ = chain.clone().offset_freeform_chain(&[], 1.0);
-    }
-}
-
-#[cfg(test)]
-mod bench_tmp {
-    use super::*;
-    use std::hash::{Hash, Hasher};
-    use std::time::Instant;
-    fn rng_next(s: &mut u64) -> f64 {
-        *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = *s;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-    }
-    #[test]
-    fn bench_tmp_open_check() {
-        let mut s = 0x5EEDu64;
-        let (mut check, mut worst, mut add, mut off) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-        let mut n = 0;
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let mut h2 = std::collections::hash_map::DefaultHasher::new();
-        let (mut ts, mut te, mut ti, mut tq) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-        for _case in 0..24 {
-            let k = 3 + (rng_next(&mut s) * 6.0) as usize;
-            let mut sk = Sketch::new();
-            let mut p = Vec2::new(0.0, 0.0);
-            let mut heading: f64 = 0.0;
-            let mut pts = Vec::new();
-            for _ in 0..k {
-                pts.push(sk.add_point(p, None).unwrap());
-                heading += -1.6 + 3.2 * rng_next(&mut s);
-                p += Vec2::new(heading.cos(), heading.sin()) * (4.0 + 10.0 * rng_next(&mut s));
-            }
-            let c = sk.add_curve(CurveKind::Spline { pts, control: false, degree: 3, periodic: false }, None).unwrap();
-            for d in [0.5, -0.5, 2.0, -2.0, 4.5, -4.5, 9.0, -9.0] {
-                let mut best = f64::INFINITY;
-                let mut v = String::new();
-                for _ in 0..3 {
-                    let t = Instant::now();
-                    let r = plain_open_offset_keeps_distance(&sk, c, true, d);
-                    best = best.min(t.elapsed().as_secs_f64());
-                    v = format!("{r:?}");
-                }
-                v.hash(&mut h);
-                if let Ok(raw) = Raw::chain(&sk, &[(c, true)], d) {
-                    let t = Instant::now();
-                    let us = samples(&raw);
-                    ts += t.elapsed().as_secs_f64();
-                    let t = Instant::now();
-                    let src = us.iter().map(|u| raw.source(*u).unwrap()).collect::<Vec<_>>();
-                    let pts = us.iter().map(|u| raw.point(*u).unwrap()).collect::<Vec<_>>();
-                    te += t.elapsed().as_secs_f64();
-                    let t = Instant::now();
-                    let index = NearIndex::new(&raw, &src);
-                    ti += t.elapsed().as_secs_f64();
-                    let t = Instant::now();
-                    let mut cnt = 0usize;
-                    for q in &pts { if index.nearer(&raw, &us, &src, *q).unwrap() { cnt += 1; } }
-                    tq += t.elapsed().as_secs_f64();
-                    cnt.hash(&mut h2);
-                }
-                check += best;
-                worst = worst.max(best);
-                let mut out = sk.clone();
-                let t = Instant::now();
-                let r = out.add_freeform_offset(c, true, d);
-                add += t.elapsed().as_secs_f64();
-                format!("{r:?} {out:?}").hash(&mut h);
-                let mut out = sk.clone();
-                let t = Instant::now();
-                let r = out.offset_freeform(c, true, d);
-                off += t.elapsed().as_secs_f64();
-                format!("{r:?} {out:?}").hash(&mut h);
-                n += 1;
-            }
-        }
-        let n = n as f64;
-        eprintln!("BENCH n={n} check avg {:.3} ms worst {:.3} ms | add_freeform_offset avg {:.3} ms | offset_freeform avg {:.3} ms | hash {:016x}", check * 1e3 / n, worst * 1e3, add * 1e3 / n, off * 1e3 / n, h.finish());
-        eprintln!("PARTS samples {:.3} eval {:.3} index {:.3} query {:.3} ms/check | hash2 {:016x}", ts * 1e3 / n, te * 1e3 / n, ti * 1e3 / n, tq * 1e3 / n, h2.finish());
-    }
-
-    #[test]
-    fn bench_tmp_query_only() {
-        let mut s = 0x5EEDu64;
-        let cases: usize = std::env::var("BQ").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
-        let mut cnt = 0usize;
-        for _case in 0..cases {
-            let k = 3 + (rng_next(&mut s) * 6.0) as usize;
-            let mut sk = Sketch::new();
-            let mut p = Vec2::new(0.0, 0.0);
-            let mut heading: f64 = 0.0;
-            let mut pts = Vec::new();
-            for _ in 0..k {
-                pts.push(sk.add_point(p, None).unwrap());
-                heading += -1.6 + 3.2 * rng_next(&mut s);
-                p += Vec2::new(heading.cos(), heading.sin()) * (4.0 + 10.0 * rng_next(&mut s));
-            }
-            let c = sk.add_curve(CurveKind::Spline { pts, control: false, degree: 3, periodic: false }, None).unwrap();
-            for d in [0.5, -0.5, 2.0, -2.0, 4.5, -4.5, 9.0, -9.0] {
-                if std::env::var("BOFF").is_ok() {
-                    let mut out = sk.clone();
-                    if out.offset_freeform(c, true, d).is_ok() {
-                        cnt += 1;
-                    }
-                } else if plain_open_offset_keeps_distance(&sk, c, true, d).is_ok() {
-                    cnt += 1;
-                }
-            }
-        }
-        eprintln!("QUERY ok {cnt}");
     }
 }

@@ -474,7 +474,11 @@ fn hook(rng: &mut Rng) -> (Sketch, usize) {
     for i in 0..n {
         pts.push(sk.add_point(p, None).unwrap());
         let end = (i == 0 && curl[0]) || (i + 2 >= n && curl[1]);
-        let (turn, step) = if end { (rng.range(1.2, 2.6) * if rng.next() < 0.5 { -1.0 } else { 1.0 }, rng.range(0.6, 2.5)) } else { (rng.range(-1.0, 1.0), rng.range(4.0, 12.0)) };
+        let (turn, step) = if end {
+            (rng.range(1.2, 2.6) * if rng.next() < 0.5 { -1.0 } else { 1.0 }, rng.range(0.6, 2.5))
+        } else {
+            (rng.range(-1.0, 1.0), rng.range(4.0, 12.0))
+        };
         heading += turn;
         p += Vec2::new(heading.cos(), heading.sin()) * step;
     }
