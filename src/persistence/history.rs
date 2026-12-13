@@ -79,7 +79,11 @@ impl History {
     /// Returns the replaced project from the redo tip (no extra clone for
     /// consumers that need to compare the old and restored graphs).
     pub fn undo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let previous = self.undo.pop()?;
+        let mut previous = self.undo.pop()?;
+        // Issued CAD object IDs are never reused, even after undo.
+        previous
+            .cad_scene
+            .preserve_id_high_water(&project.cad_scene);
         self.redo.push(std::mem::replace(project, previous));
         self.redo.tip.as_ref()
     }
@@ -89,7 +93,8 @@ impl History {
     }
 
     pub fn redo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let next = self.redo.pop()?;
+        let mut next = self.redo.pop()?;
+        next.cad_scene.preserve_id_high_water(&project.cad_scene);
         self.undo.push(std::mem::replace(project, next));
         self.undo.tip.as_ref()
     }
@@ -161,6 +166,7 @@ struct ProjectDelta {
     controls: Option<Vec<NodeId>>,
     groups: Option<Vec<Group>>,
     notes: Option<Vec<Note>>,
+    cad_scene: Option<crate::cad_scene::CadScene>,
 }
 
 impl ProjectDelta {
@@ -172,6 +178,7 @@ impl ProjectDelta {
             pan,
             zoom,
             controls,
+            cad_scene,
         } = older;
         let Graph {
             nodes,
@@ -191,6 +198,7 @@ impl ProjectDelta {
             controls: (controls != newer.controls).then_some(controls),
             groups: (groups != newer.graph.groups).then_some(groups),
             notes: (!same_slice(&notes, &newer.graph.notes, same_note)).then_some(notes),
+            cad_scene: (cad_scene != newer.cad_scene).then_some(cad_scene),
         }
     }
 
@@ -210,6 +218,9 @@ impl ProjectDelta {
         }
         if let Some(notes) = self.notes {
             project.graph.notes = notes;
+        }
+        if let Some(cad_scene) = self.cad_scene {
+            project.cad_scene = cad_scene;
         }
     }
 }
@@ -399,6 +410,7 @@ pub fn same_history_document(a: &Project, b: &Project) -> bool {
     a.schema_version == b.schema_version
         && a.name == b.name
         && a.controls == b.controls
+        && a.cad_scene == b.cad_scene
         && same_graph(&a.graph, &b.graph)
 }
 

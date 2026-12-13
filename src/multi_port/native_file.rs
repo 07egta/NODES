@@ -18,6 +18,8 @@ pub struct NativePortProject {
     pub pan: [f32; 2],
     pub zoom: f32,
     pub controls: Vec<NodeId>,
+    /// Independent document-local CAD objects, carried unchanged.
+    pub cad_scene: crate::cad_scene::CadScene,
 }
 
 impl NativePortProject {
@@ -36,6 +38,7 @@ impl NativePortProject {
             pan: project.pan,
             zoom: project.zoom,
             controls: project.controls,
+            cad_scene: project.cad_scene,
         }
     }
 
@@ -47,6 +50,7 @@ impl NativePortProject {
             pan: self.pan,
             zoom: self.zoom,
             controls: self.controls.clone(),
+            cad_scene: self.cad_scene.clone(),
         };
         project.validate()?;
         Ok(project)
