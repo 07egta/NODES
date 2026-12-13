@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 mod exact;
 mod orthogonal;
 pub use exact::triangle_contact;
-pub use orthogonal::{OrthogonalOp, orthogonal_boolean};
+pub use orthogonal::{OrthogonalOp, inspection, orthogonal_boolean};
 
 type P = [f64; 3];
 const TOL: f64 = 1e-8; // model units (mm in the printing workflow)
@@ -642,7 +642,7 @@ pub fn split_by_plane(
     Ok((positive, negative))
 }
 
-fn ray_triangle(origin: P, d: P, t: [P; 3]) -> Option<f64> {
+pub(crate) fn ray_triangle(origin: P, d: P, t: [P; 3]) -> Option<f64> {
     let e1 = sub(t[1], t[0]);
     let e2 = sub(t[2], t[0]);
     let h = cross(d, e2);

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "name": "面心立方結晶",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "crystal_grid",
+        "name": "結晶格子",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "kind": 2,
+          "nx": 2,
+          "ny": 2,
+          "nz": 2,
+          "cell": 10,
+          "closed": 1
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          350,
+          30
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 2
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

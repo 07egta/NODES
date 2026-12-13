@@ -16,11 +16,12 @@
 mod brep;
 mod selection;
 
+use crate::engine::{cross, length, sub};
 pub use selection::SceneSelection;
 
 use crate::import::MAX_IMPORT_BYTES;
 use crate::kernel_bridge::BrepValue;
-use crate::model::{Mesh, Tree, Value};
+use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh, Tree, Value};
 use crate::persistence;
 use cadmpeg_codec_rhino::RhinoCodec;
 use cadmpeg_ir::codec::write::target::TargetRequest;
@@ -33,9 +34,6 @@ use cadmpeg_ir::units::Tolerances;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
-
-/// Rhino's native mesh count bound (`1 << 24`).
-const MAX_RHINO_MESH_COUNT: usize = 1 << 24;
 
 /// The Rhino importer's entity ceiling (`src/import/rhino.rs`). The import-side
 /// refactor is owned by #800, so this export-side copy is deliberate.
@@ -70,6 +68,10 @@ const MAX_SCENE_MESHES: usize = 4_096;
 /// reimport ceiling before the exact encoded-size check runs.
 const MAX_SCENE_MESH_COMPONENTS: u64 = 2_000_000;
 
+/// Match the standalone 3DM reader's coordinate and face-area admission limits.
+/// Keep these local to 3DM rather than changing the shared import policy.
+const MAX_COORDINATE: f64 = 1.0e9;
+const MIN_CROSS: f64 = 1.0e-12;
 const TARGET: &str = "rhino:archive-70";
 const NO_MESHES: &str =
     "3DM: 書き出せるメッシュがありません。B-rep の 3DM 書き出しは平面 B-rep のみ対応です。";
@@ -342,7 +344,7 @@ fn encode_scene_with_budget(
         }
         return Err(error);
     }
-    let bytes = finish(ir)?;
+    let bytes = finish(ir, &mut summary.warnings)?;
     if requests_breps {
         check_encoded_size(bytes.len(), &summary.warnings, budget)?;
     }
@@ -352,9 +354,17 @@ fn encode_scene_with_budget(
 /// Writes `meshes` to `path` atomically and returns the file size in bytes.
 ///
 /// Encoding happens before staging, so a rejected mesh leaves no partial file.
+/// This size-only API refuses an export with warnings rather than discarding them.
+/// Use `write_scene` to explicitly inspect partial-export warnings.
 /// `persistence::atomic_write` stages, flushes, syncs, and renames the result.
 pub fn write_meshes(path: &Path, meshes: &[Mesh]) -> Result<u64, String> {
-    let (bytes, _warnings) = encode_meshes(meshes)?;
+    let (bytes, warnings) = encode_meshes(meshes)?;
+    if !warnings.is_empty() {
+        return Err(format!(
+            "3DM: 書き出しを中止しました。{}",
+            warnings.join(" ")
+        ));
+    }
     persistence::atomic_write(path, |file| file.write_all(&bytes))?;
     u64::try_from(bytes.len()).map_err(|_| "3DM: ファイルの大きさを表せませんでした。".to_string())
 }
@@ -397,6 +407,7 @@ fn append_meshes(
     meshes: &[Mesh],
     summary: &mut Export3dmSummary,
 ) -> Result<(), String> {
+    check_mesh_import_counts(meshes)?;
     let mut export_index = 0usize;
     for (source_index, mesh) in meshes.iter().enumerate() {
         if mesh.triangles.is_empty() {
@@ -410,13 +421,6 @@ fn append_meshes(
         if mesh.vertices.is_empty() {
             return Err(invalid_indices(source_index));
         }
-        if mesh.vertices.len() > MAX_RHINO_MESH_COUNT || mesh.triangles.len() > MAX_RHINO_MESH_COUNT
-        {
-            return Err(format!(
-                "3DM: メッシュ {} の頂点数または三角形数が上限（{MAX_RHINO_MESH_COUNT}）を超えています。",
-                source_index + 1
-            ));
-        }
         if mesh
             .vertices
             .iter()
@@ -427,13 +431,29 @@ fn append_meshes(
                 source_index + 1
             ));
         }
-        let vertex_count = mesh.vertices.len();
         if mesh
-            .triangles
+            .vertices
             .iter()
-            .any(|triangle| triangle.iter().any(|index| *index as usize >= vertex_count))
+            .any(|point| point.iter().any(|value| value.abs() > MAX_COORDINATE))
         {
-            return Err(invalid_indices(source_index));
+            return Err(format!(
+                "3DM: メッシュ {} の座標が読み込み上限（±{MAX_COORDINATE} mm）を超えています。",
+                source_index + 1
+            ));
+        }
+        for (face_index, triangle) in mesh.triangles.iter().enumerate() {
+            let [Some(a), Some(b), Some(c)] =
+                triangle.map(|index| mesh.vertices.get(index as usize))
+            else {
+                return Err(invalid_indices(source_index));
+            };
+            if length(cross(sub(*b, *a), sub(*c, *a))) < MIN_CROSS {
+                return Err(format!(
+                    "3DM: メッシュ {} の三角形 {} は面積がゼロまたは許容値未満です。",
+                    source_index + 1,
+                    face_index + 1
+                ));
+            }
         }
         let vertices = mesh
             .vertices
@@ -453,6 +473,23 @@ fn append_meshes(
     Ok(())
 }
 
+/// The reader concatenates standalone meshes into one Mesh. Check its aggregate limits
+/// before allocating codec geometry; a per-object native Rhino limit is insufficient.
+fn check_mesh_import_counts(meshes: &[Mesh]) -> Result<(), String> {
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
+    for mesh in meshes.iter().filter(|mesh| !mesh.triangles.is_empty()) {
+        vertices = vertices.saturating_add(mesh.vertices.len());
+        triangles = triangles.saturating_add(mesh.triangles.len());
+        if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
+            return Err(format!(
+                "3DM: メッシュの合計が読み込み上限（頂点 {MAX_VERTICES}、三角形 {MAX_TRIANGLES}）を超えています。形状を分けて保存してください。"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn merge(ir: &mut CadIr, mut local: CadIr) {
     ir.model.bodies.append(&mut local.model.bodies);
     ir.model.regions.append(&mut local.model.regions);
@@ -468,7 +505,7 @@ fn merge(ir: &mut CadIr, mut local: CadIr) {
     ir.model.pcurves.append(&mut local.model.pcurves);
 }
 
-fn finish(ir: CadIr) -> Result<Vec<u8>, String> {
+fn finish(ir: CadIr, warnings: &mut Vec<String>) -> Result<Vec<u8>, String> {
     let plan = RhinoCodec
         .plan(EncodeInput::new(&ir, None), TargetRequest::Explicit(TARGET))
         .map_err(|error| format!("3DM: 書き出しを準備できませんでした（{error}）。"))?;
@@ -483,6 +520,13 @@ fn finish(ir: CadIr) -> Result<Vec<u8>, String> {
     {
         return Err(format!("3DM: 書き出しを中止しました（{}）。", loss.message));
     }
+    warnings.extend(
+        report
+            .losses
+            .iter()
+            .filter(|loss| loss.severity >= Severity::Warning)
+            .map(|loss| format!("3DM: {}", loss.message)),
+    );
     Ok(bytes)
 }
 
