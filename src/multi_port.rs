@@ -394,7 +394,7 @@ impl PortProject {
     /// order work per node and reject such a document as a cycle. Refuse an
     /// edit that closes a node-level loop; a document that already holds one
     /// (saved before this check) still opens, evaluates and accepts edits.
-    fn reject_new_node_cycle(&self, candidate: &PortProject) -> Result<(), String> {
+    pub(crate) fn reject_new_node_cycle(&self, candidate: &PortProject) -> Result<(), String> {
         if graph::has_node_cycle(candidate) && !graph::has_node_cycle(self) {
             return Err("wire would create a node-level dependency cycle".into());
         }

@@ -107,6 +107,8 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
     let reopened = PortProject::decode(&encoded).unwrap();
     assert_eq!(reopened.encode().unwrap(), encoded);
     assert_eq!(reopened.wires, project.wires);
+    let native = nodes::multi_port::native_file::NativePortProject::decode(&encoded).unwrap();
+    assert_eq!(native.encode().unwrap(), encoded);
     assert!(reopened.to_legacy().is_err());
     let out = PortEvaluator::default()
         .evaluate(&reopened, &[], &|| false)
@@ -125,6 +127,30 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
             .collect();
         assert_eq!(values, expected);
         assert!(read(i).branches[&vec![5]].is_empty());
+    }
+
+    // The archive is acyclic. One pre-existing native route back from a
+    // sink would turn its reviewed A or B connection into a node cycle.
+    for index in [3, 4] {
+        let mut feedback = base.clone();
+        feedback
+            .connect(PortRef::primary(sinks[index]), dispatch, "side")
+            .unwrap();
+        let original = feedback.encode().unwrap();
+        nodes::multi_port::native_file::NativePortProject::decode(&original).unwrap();
+        let (_, plan) = plan_reviewed_wires(
+            SAMPLE.as_bytes(),
+            &feedback.project.graph,
+            &sources,
+            &targets,
+        )
+        .unwrap();
+        assert_eq!(plan[index].to, sinks[index]);
+        assert_eq!(plan[index].from, sources[&guid(endpoints[index].0)]);
+        let error = bind_reviewed_wires(SAMPLE.as_bytes(), &feedback, &sources, &targets)
+            .expect_err("the native reader could not reopen a cyclic binding");
+        assert!(error.contains("cycle"), "{error}");
+        assert_eq!(feedback.encode().unwrap(), original);
     }
 
     let mut wrong = sources.clone();

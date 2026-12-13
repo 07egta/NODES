@@ -289,5 +289,8 @@ pub fn bind_reviewed_wires(
     let mut candidate = project.clone();
     candidate.wires.extend(wires);
     candidate.validate()?;
+    // Lowering ignores the side input for Dispatch A/B. A reviewed route
+    // can still close a native cycle through existing wires in the project.
+    project.reject_new_node_cycle(&candidate)?;
     Ok((archive, candidate))
 }
