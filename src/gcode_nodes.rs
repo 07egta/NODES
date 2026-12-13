@@ -13,7 +13,7 @@
 use crate::engine::cancelled;
 use crate::gcode;
 use crate::gcode_job::{
-    ColorBy, GcodeJob, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
+    ColorBy, GcodeJob, Issue, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
     Preview, Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
 };
 use crate::model::{
@@ -114,8 +114,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::GcodeContour => spec!(
             "等高線パス",
-            "輪切りの輪郭から、壁（外壁・内壁）の経路を作ります。順序 0=外壁が先 1=内壁が先。底の層は塗りつぶします。壁を 2 本以上にする単純なオフセットは、尖った角や薄い部分で崩れることがあります。",
-            "contour perimeter walls extrude path gcode 等高線 壁 パス 経路",
+            "輪切りの輪郭から、壁（外壁・内壁）の経路を作ります。順序 0=外壁が先 1=内壁が先。底の層は塗りつぶします。壁を 2 本以上にする単純なオフセットは、尖った角や薄い部分で崩れることがあります。初層だけに、広がり補正・ブリム・スカートを付けられます（0 で無効）。",
+            "contour perimeter walls extrude path gcode 等高線 壁 パス 経路 初層 ブリム スカート 広がり elephant brim skirt",
             Gcode,
             [
                 JOB,
@@ -138,6 +138,38 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                     0.,
                     0.,
                     1.
+                ),
+                n(
+                    "elephant_foot",
+                    "初層の広がり補正 (mm、0=なし)",
+                    0.,
+                    0.,
+                    5.,
+                    0.05
+                ),
+                i(
+                    "elephant_target",
+                    "補正の対象（0=外形 1=穴 2=両方）",
+                    0.,
+                    0.,
+                    2.
+                ),
+                n(
+                    "brim_width",
+                    "初層のブリム幅 (mm、0=なし)",
+                    0.,
+                    0.,
+                    30.,
+                    0.1
+                ),
+                n("brim_gap", "ブリムと本体の隙間 (mm)", 0., 0., 10., 0.05),
+                n(
+                    "skirt_gap",
+                    "初層のスカート隙間 (mm、0=なし)",
+                    0.,
+                    0.,
+                    30.,
+                    0.1
                 )
             ]
         ),
@@ -545,9 +577,17 @@ fn apply(
                     .ok_or("底の充填は 0〜2 で指定してください。")?,
                 angle_deg: s(7)?.clamp(0., 180.),
                 alternate: index_of(inputs, 8)? == 1,
+                first: FirstLayer {
+                    elephant: s(9)?.clamp(0., 5.),
+                    target: index_of(inputs, 10)?.clamp(0, 2) as u8,
+                    brim_width: s(11)?.clamp(0., 30.),
+                    brim_gap: s(12)?.clamp(0., 10.),
+                    skirt_gap: s(13)?.clamp(0., 30.),
+                },
             };
-            job.paths = contour_paths(&job, cfg, cancel)?;
-            job.notes.clear();
+            let (paths, notes) = contour_paths(&job, cfg, cancel)?;
+            job.paths = paths;
+            job.notes = notes;
         }
         K::GcodeSpiral => {
             let bottom = index_of(inputs, 1)?.clamp(1, 50) as usize;
@@ -947,6 +987,77 @@ struct ContourConfig {
     pattern: gcode::FillPattern,
     angle_deg: f64,
     alternate: bool,
+    first: FirstLayer,
+}
+
+/// First-layer settings. Every value is off at zero, which keeps the old output.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct FirstLayer {
+    /// Inward move of outer contours (holes move outward), mm.
+    elephant: f64,
+    /// 0 = outer contours, 1 = holes, 2 = both.
+    target: u8,
+    /// Brim width, mm. Lines are one extrusion width apart.
+    brim_width: f64,
+    /// Gap between the part and the brim, mm.
+    brim_gap: f64,
+    /// Gap between the outermost brim line (or the part) and one skirt loop, mm.
+    skirt_gap: f64,
+}
+
+/// Move a first-layer ring toward the material's inside: inward for an outer loop, and
+/// outward for a hole, since the spreading material pushes into the hole. `None` if the
+/// ring collapses or flips.
+fn first_layer_shift(ring: &[[f64; 2]], hole: bool, d: f64) -> Option<Vec<[f64; 2]>> {
+    let area = gcode::signed_area(ring);
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let shifted = offset_left(ring, if hole { -sign * d } else { sign * d })?;
+    let new_area = gcode::signed_area(&shifted);
+    (new_area * area > 0.0 && new_area.abs() > 0.5).then_some(shifted)
+}
+
+/// Move a ring away from its material by `d`, whatever its orientation.
+fn outward(ring: &[[f64; 2]], d: f64) -> Option<Vec<[f64; 2]>> {
+    let sign = if gcode::signed_area(ring) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    offset_left(ring, -sign * d)
+}
+
+/// Brim lines, one per extrusion width, then one skirt loop, all around the outer
+/// footprints of the first layer. Brim lines come first, nearest the part.
+fn first_layer_rings(
+    footprint: &[Vec<[f64; 2]>],
+    first: FirstLayer,
+    width: f64,
+) -> Vec<Vec<[f64; 2]>> {
+    let mut rings = Vec::new();
+    let lines = if first.brim_width > 0.0 {
+        (first.brim_width / width).ceil() as usize
+    } else {
+        0
+    };
+    for k in 0..lines {
+        let d = first.brim_gap + (k as f64 + 0.5) * width;
+        rings.extend(footprint.iter().filter_map(|base| outward(base, d)));
+    }
+    if first.skirt_gap > 0.0 {
+        let brim_outer = if lines > 0 {
+            first.brim_gap + lines as f64 * width
+        } else {
+            0.0
+        };
+        let d = brim_outer + first.skirt_gap + 0.5 * width;
+        rings.extend(footprint.iter().filter_map(|base| outward(base, d)));
+    }
+    rings
+}
+
+fn inside_bed(printer: &Printer, p: [f64; 2]) -> bool {
+    let c = printer.bed_center_design();
+    (p[0] - c[0]).abs() <= printer.bed[0] / 2.0 && (p[1] - c[1]).abs() <= printer.bed[1] / 2.0
 }
 
 fn point_in(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
@@ -1029,13 +1140,14 @@ fn contour_paths(
     job: &GcodeJob,
     cfg: ContourConfig,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<PathSeg>, String> {
+) -> Result<(Vec<PathSeg>, Vec<Issue>), String> {
     if job.slices.is_empty() {
         return Err("輪切りがありません。「輪切り」のあとにつないでください。".into());
     }
     let width = job.profile.width;
     let half = if cfg.inset { 0.5 } else { 0.0 };
     let mut paths: Vec<PathSeg> = Vec::new();
+    let mut notes: Vec<Issue> = Vec::new();
     let mut points = 0usize;
     let mut seam: Option<[f64; 2]> = None;
     for (layer, slice) in job.slices.iter().enumerate() {
@@ -1049,6 +1161,8 @@ fn contour_paths(
         let depth = depths(&slice.loops);
         let mut walls: Vec<Wall> = Vec::new();
         let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
+        // Outer footprints of the first layer, for the brim and skirt.
+        let mut footprint: Vec<Vec<[f64; 2]>> = Vec::new();
         for (loop_index, lp) in slice.loops.iter().enumerate() {
             let Some(mut base) = gcode::resample_ring(lp, cfg.spacing)? else {
                 continue;
@@ -1056,6 +1170,28 @@ fn contour_paths(
             let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
             if hole {
                 base.reverse();
+            }
+            if layer == 0 {
+                let applies = match cfg.first.target {
+                    0 => !hole,
+                    1 => hole,
+                    _ => true,
+                };
+                if applies && cfg.first.elephant > 0.0 {
+                    match first_layer_shift(&base, hole, cfg.first.elephant) {
+                        Some(shifted) => base = shifted,
+                        None => notes.push(Issue {
+                            error: false,
+                            text: format!(
+                                "1層目の輪郭 {} は広がり補正で消えるため、補正せずに出力しました。",
+                                loop_index + 1
+                            ),
+                        }),
+                    }
+                }
+                if !hole && depth.get(loop_index).copied().unwrap_or(0) == 0 {
+                    footprint.push(base.clone());
+                }
             }
             let area0 = gcode::signed_area(&base);
             let mut previous = area0.abs();
@@ -1112,6 +1248,24 @@ fn contour_paths(
         }
         walls.sort_by_key(|w| (w.rank, w.order_key, w.loop_index));
         let z = slice.z_top;
+        if layer == 0 && (cfg.first.brim_width > 0.0 || cfg.first.skirt_gap > 0.0) {
+            for ring in first_layer_rings(&footprint, cfg.first, width) {
+                if !ring.iter().all(|p| inside_bed(&job.printer, *p)) {
+                    return Err(
+                        "ブリムまたはスカートが造形範囲からはみ出します。本体を内側に置くか、幅を小さくしてください。"
+                            .into(),
+                    );
+                }
+                points += ring.len();
+                paths.push(PathSeg {
+                    pts: lift(&ring, z),
+                    kind: PathKind::Outer,
+                    layer: 0,
+                    rank: 0,
+                    closed: true,
+                });
+            }
+        }
         if seam.is_none()
             && let Some(first) = walls.first().and_then(|w| w.ring.first())
         {
@@ -1149,7 +1303,7 @@ fn contour_paths(
     if paths.is_empty() {
         return Err("経路ができませんでした。壁の本数を減らすか、形状を確認してください。".into());
     }
-    Ok(paths)
+    Ok((paths, notes))
 }
 
 fn spiral_paths(
@@ -1368,6 +1522,94 @@ mod tests {
         assert_eq!(depths(&[outer, hole]), vec![0, 1]);
     }
 
+    fn first_layer_cfg(first: FirstLayer) -> ContourConfig {
+        ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 0,
+            spacing: 1.0,
+            inset: false,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            first,
+        }
+    }
+
+    fn cube_job() -> GcodeJob {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
+        let mesh = cube_mesh(20.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        job.slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        job.profile.layer_h = 1.0;
+        job
+    }
+
+    fn max_x(paths: &[PathSeg], layer: u32) -> f64 {
+        paths
+            .iter()
+            .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+            .flat_map(|p| p.pts.iter())
+            .map(|p| p[0])
+            .fold(f64::MIN, f64::max)
+    }
+
+    #[test]
+    fn elephant_foot_moves_only_the_first_layer_inward() {
+        let job = cube_job();
+        let (plain, _) =
+            contour_paths(&job, first_layer_cfg(FirstLayer::default()), &never).unwrap();
+        let shift = FirstLayer {
+            elephant: 0.2,
+            ..FirstLayer::default()
+        };
+        let (shrunk, notes) = contour_paths(&job, first_layer_cfg(shift), &never).unwrap();
+        assert!(notes.is_empty());
+        assert!((max_x(&plain, 0) - max_x(&shrunk, 0) - 0.2).abs() < 1e-6);
+        assert!((max_x(&plain, 1) - max_x(&shrunk, 1)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn elephant_foot_warns_and_keeps_a_contour_that_would_vanish() {
+        let job = cube_job();
+        let (plain, _) =
+            contour_paths(&job, first_layer_cfg(FirstLayer::default()), &never).unwrap();
+        let huge = FirstLayer {
+            elephant: 9.9,
+            ..FirstLayer::default()
+        };
+        let (kept, notes) = contour_paths(&job, first_layer_cfg(huge), &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!((max_x(&plain, 0) - max_x(&kept, 0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn brim_lines_sit_outside_the_first_layer_and_match_the_path_count() {
+        let job = cube_job();
+        let w = job.profile.width;
+        let brim = FirstLayer {
+            brim_width: 1.0,
+            ..FirstLayer::default()
+        };
+        let (plain, _) =
+            contour_paths(&job, first_layer_cfg(FirstLayer::default()), &never).unwrap();
+        let (with_brim, _) = contour_paths(&job, first_layer_cfg(brim), &never).unwrap();
+        // One wall plus ceil(1.0 / width) brim lines on the first layer only.
+        let lines = (1.0 / w).ceil() as usize;
+        let count = |paths: &[PathSeg], layer| {
+            paths
+                .iter()
+                .filter(|p| p.layer == layer && p.closed)
+                .count()
+        };
+        assert_eq!(count(&with_brim, 0), count(&plain, 0) + lines);
+        assert_eq!(count(&with_brim, 1), count(&plain, 1));
+        // The outermost brim line is (lines - 0.5) widths outside the body wall.
+        let expected = (lines as f64 - 0.5) * w;
+        assert!((max_x(&with_brim, 0) - max_x(&plain, 1) - expected).abs() < 1e-6);
+    }
+
     #[test]
     fn slice_contour_of_a_cube_gives_walls_and_a_filled_bottom() {
         let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
@@ -1391,8 +1633,9 @@ mod tests {
             pattern: gcode::FillPattern::Zigzag,
             angle_deg: 0.,
             alternate: false,
+            first: FirstLayer::default(),
         };
-        let paths = contour_paths(&j, cfg, &never).unwrap();
+        let paths = contour_paths(&j, cfg, &never).unwrap().0;
         let outer = paths.iter().filter(|p| p.kind == PathKind::Outer).count();
         let inner = paths.iter().filter(|p| p.kind == PathKind::Inner).count();
         let infill = paths.iter().filter(|p| p.kind == PathKind::Infill).count();
@@ -1410,7 +1653,7 @@ mod tests {
             inner_first: true,
             ..cfg
         };
-        let swapped = contour_paths(&j, cfg, &never).unwrap();
+        let swapped = contour_paths(&j, cfg, &never).unwrap().0;
         assert_eq!(swapped[0].kind, PathKind::Inner);
     }
 
@@ -1658,8 +1901,9 @@ mod tests {
             pattern: gcode::FillPattern::Zigzag,
             angle_deg: 0.,
             alternate: false,
+            first: FirstLayer::default(),
         };
-        let paths = contour_paths(&j, cfg, &never).unwrap();
+        let paths = contour_paths(&j, cfg, &never).unwrap().0;
         // Every layer: outer boundary (2 walls) and cavity boundary (2 walls).
         for layer in 0..j.slices.len() as u32 {
             let walls: Vec<&PathSeg> = paths
@@ -1711,8 +1955,9 @@ mod tests {
             pattern: gcode::FillPattern::Zigzag,
             angle_deg: 0.,
             alternate: false,
+            first: FirstLayer::default(),
         };
-        let paths = contour_paths(&j, cfg, &never).unwrap();
+        let paths = contour_paths(&j, cfg, &never).unwrap().0;
         for layer in two_loop_layers {
             let walls = paths.iter().filter(|p| p.layer == layer as u32).count();
             assert_eq!(walls, 4, "layer {layer}");
