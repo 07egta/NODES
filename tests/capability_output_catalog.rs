@@ -1,5 +1,5 @@
 use nodes::graph_api::capabilities::catalog;
-use nodes::model::{Graph, NodeKind, Tree, Value};
+use nodes::model::{DataType, Graph, NodeKind, Tree, Value};
 use nodes::multi_port::{PortEvaluator, PortProject, PortRef};
 use nodes::persistence::Project;
 use serde_json::Value as Json;
@@ -124,4 +124,94 @@ fn catalog_ids_select_actual_tuple_and_partition_values() {
             )
             .is_err()
     );
+}
+
+#[test]
+fn every_input_matches_registered_metadata() {
+    let actual = catalog();
+    let nodes = actual["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), NodeKind::all().len());
+    for (node, kind) in nodes.iter().zip(NodeKind::all()) {
+        let spec = kind.spec();
+        assert_eq!(node["kind"], serde_json::json!(kind));
+        assert_eq!(node["label"], spec.label);
+        assert_eq!(node["category"], spec.category);
+        assert_eq!(node["description"], spec.description);
+        assert_eq!(node["keywords"], spec.keywords);
+        assert_eq!(node["evaluation_guaranteed"], false);
+        let inputs = node["inputs"].as_array().unwrap();
+        assert_eq!(inputs.len(), spec.inputs.len());
+        for (index, (port, input)) in inputs.iter().zip(spec.inputs).enumerate() {
+            assert_eq!(port["id"], input.key);
+            assert_eq!(port["label"], input.label);
+            assert_eq!(port["type"], serde_json::json!(input.kind));
+            assert_eq!(port["type_label_ja"], input.kind.label());
+            let access = nodes::node_access::for_input(*kind, index).unwrap();
+            assert_eq!(port["access"], access.label());
+            assert_eq!(port["access_description"], access.description());
+            assert_eq!(
+                port["step"],
+                serde_json::json!(input.default.map(|_| input.step))
+            );
+            if let Some(default) = input.default {
+                let schema = &port["numeric_schema"];
+                assert_eq!(schema["default"], default);
+                assert_eq!(schema["minimum"], input.min);
+                assert_eq!(schema["maximum"], input.max);
+                assert_eq!(
+                    schema["type"],
+                    if input.integer { "integer" } else { "number" }
+                );
+            } else {
+                assert!(port["numeric_schema"].is_null());
+            }
+            assert_eq!(port["unit_status"] == "reviewed", !port["unit"].is_null());
+            if input.kind != DataType::Number {
+                assert!(port["unit"].is_null());
+            }
+        }
+    }
+    let cluster = by_kind(&actual, "cluster");
+    assert_eq!(cluster["input_declaration"], "definition_dependent_slots");
+    assert_eq!(cluster["native_v1_addable"], false);
+    assert_eq!(cluster["untrusted_graph_allowed"], false);
+}
+
+fn input<'a>(node: &'a Json, key: &str) -> &'a Json {
+    node["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|port| port["id"] == key)
+        .unwrap()
+}
+
+#[test]
+fn reviewed_help_units_and_cad_availability_remain_distinct() {
+    let actual = catalog();
+    for (kind, key, unit) in [
+        ("point", "x", "mm"),
+        ("rotate", "angle", "deg"),
+        ("sine", "phase", "deg"),
+        ("degrees", "x", "rad"),
+        ("radians", "x", "deg"),
+        ("scale", "factor", "1"),
+        ("rotate", "axis", "index"),
+        ("circle", "segments", "count"),
+    ] {
+        assert_eq!(input(by_kind(&actual, kind), key)["unit"], unit);
+    }
+    assert_eq!(by_kind(&actual, "degrees")["outputs"][0]["unit"], "deg");
+    assert_eq!(by_kind(&actual, "radians")["outputs"][0]["unit"], "rad");
+    assert!(input(by_kind(&actual, "number"), "value")["unit"].is_null());
+    assert!(input(by_kind(&actual, "move"), "geometry")["unit"].is_null());
+    assert_eq!(actual["cad"]["direct_object_registry"]["available"], false);
+    let commands = actual["cad"]["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["id"], "export_stl");
+    assert_eq!(commands[0]["available"], true);
+    assert_eq!(commands[0]["output"]["format"], "binary_stl");
+    assert_eq!(commands[0]["output"]["unit"], "mm");
+    assert_eq!(commands[0]["constraints"]["accepts_paths_in_json"], false);
+    assert_eq!(commands[0]["constraints"]["printability_verified"], false);
 }
