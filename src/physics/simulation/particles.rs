@@ -188,6 +188,36 @@ pub struct Flock {
     pub steps: usize,
 }
 
+// Periodic neighbor IDs are a Cartesian product. Sort each axis once, not
+// the 27 triples per particle. A one- or two-bin axis aliases both sides.
+// Iterating x, then y, then z preserves the old [x, y, z] lexicographic
+// order, so steering sums and neighbor-visit cancellation stay identical.
+fn flock_neighbor_keys(k: [i32; 3], bins: i32) -> ([[i32; 3]; 27], usize) {
+    let [xs, ys, zs] = k.map(|v| {
+        if bins <= 3 {
+            [0, 1, 2]
+        } else if v == 0 {
+            [0, 1, bins - 1]
+        } else if v == bins - 1 {
+            [0, v - 1, v]
+        } else {
+            [v - 1, v, v + 1]
+        }
+    });
+    let n = bins.min(3) as usize;
+    let mut keys = [[0; 3]; 27];
+    let mut len = 0;
+    for &x in &xs[..n] {
+        for &y in &ys[..n] {
+            for &z in &zs[..n] {
+                keys[len] = [x, y, z];
+                len += 1;
+            }
+        }
+    }
+    (keys, len)
+}
+
 /// Synchronous 3D periodic boids, stable iteration order, spatial buckets,
 /// minimum-image displacement and a hard neighbor-visit budget. The rules
 /// are artistic steering, not an animal movement model.
@@ -197,7 +227,11 @@ pub fn flock(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Particle>, String> {
     stop(cancel)?;
-    if initial.len() > 16_384
+    // Particle IDs fit below the reserved end-of-list marker.
+    const MAX_PARTICLES: usize = 16_384;
+    const END: u16 = u16::MAX;
+    const _: () = assert!(MAX_PARTICLES <= END as usize);
+    if initial.len() > MAX_PARTICLES
         || !bounded(cfg.side, 0.01, 1e6)
         || !bounded(cfg.radius, cfg.side / 1e6, cfg.side / 2.)
         || !bounded(cfg.alignment, 0., 100.)
@@ -220,45 +254,44 @@ pub fn flock(
         .collect();
     let mut next = current.clone();
     let mut visits = 0_usize;
+    // Use the hash table only for direct lookup, never iteration. The key
+    // list is ordered, and particle indices in a cell remain in input order.
+    // Store (head, tail) per occupied cell and one link per particle,
+    // instead of separately allocating a Vec for every singleton cell.
+    let mut buckets = std::collections::HashMap::<[i32; 3], (u16, u16)>::new();
+    let mut next_member = vec![END; current.len()];
     for _ in 0..cfg.steps {
         stop(cancel)?;
-        let mut buckets = BTreeMap::<[i32; 3], Vec<usize>>::new();
+        buckets.clear();
         for (i, p) in current.iter().enumerate() {
             if i % 128 == 0 {
                 stop(cancel)?;
             }
-            buckets.entry(key(p.position)).or_default().push(i);
+            let index = i as u16;
+            next_member[i] = END;
+            buckets
+                .entry(key(p.position))
+                .and_modify(|(_, tail)| {
+                    next_member[usize::from(*tail)] = index;
+                    *tail = index;
+                })
+                .or_insert((index, index));
         }
         for (i, p) in current.iter().enumerate() {
             if i % 128 == 0 {
                 stop(cancel)?;
             }
-            let k = key(p.position);
-            let mut keys = [[0; 3]; 27];
-            let mut index = 0;
-            for z in -1..=1 {
-                for y in -1..=1 {
-                    for x in -1..=1 {
-                        keys[index] = [
-                            (k[0] + x).rem_euclid(bins),
-                            (k[1] + y).rem_euclid(bins),
-                            (k[2] + z).rem_euclid(bins),
-                        ];
-                        index += 1;
-                    }
-                }
-            }
-            keys.sort_unstable();
+            let (keys, len) = flock_neighbor_keys(key(p.position), bins);
             let mut velocity = [0.; 3];
             let mut center = [0.; 3];
             let mut away = [0.; 3];
             let mut count = 0_u32;
-            for (j, key) in keys.iter().enumerate() {
-                if j > 0 && keys[j - 1] == *key {
-                    continue;
-                }
-                if let Some(indices) = buckets.get(key) {
-                    for &other in indices {
+            for key in &keys[..len] {
+                if let Some(&(first, _)) = buckets.get(key) {
+                    let mut member = first;
+                    while member != END {
+                        let other = usize::from(member);
+                        member = next_member[other];
                         visits += 1;
                         if visits > super::MAX_WORK {
                             return Err("群体の近傍探索が上限を超えました。".into());
@@ -586,6 +619,79 @@ pub fn sph(
 #[cfg(test)]
 mod neighbor_tests {
     use super::*;
+
+    #[test]
+    fn flock_neighbors_match_sorted_periodic_triples_including_aliases() {
+        for bins in [1i32, 2, 3, 4, 5, 6, 7, 16, 175, 1_000_000] {
+            let mut samples = vec![0, 1, bins / 2, bins - 2, bins - 1];
+            samples.retain(|v| (0..bins).contains(v));
+            samples.sort_unstable();
+            samples.dedup();
+            for &x in &samples {
+                for &y in &samples {
+                    for &z in &samples {
+                        let mut expected = Vec::new();
+                        for dz in -1..=1 {
+                            for dy in -1..=1 {
+                                for dx in -1..=1 {
+                                    expected.push([
+                                        (x + dx).rem_euclid(bins),
+                                        (y + dy).rem_euclid(bins),
+                                        (z + dz).rem_euclid(bins),
+                                    ]);
+                                }
+                            }
+                        }
+                        expected.sort_unstable();
+                        expected.dedup();
+                        let (keys, len) = flock_neighbor_keys([x, y, z], bins);
+                        assert_eq!(&keys[..len], expected.as_slice());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flock_accumulates_in_cell_then_input_order_and_counts_self_visits() {
+        // With two bins, left and right alias. A tiny term before the
+        // cancelling pair is lost; both terms must survive in the old order.
+        let large = 1_073_741_824.0;
+        let tiny = 1. / large;
+        let mut initial = [Particle {
+            position: [1.5, 0., 0.],
+            velocity: [0.; 3],
+        }; 16];
+        for p in &mut initial[1..=3] {
+            p.position[0] = 0.;
+        }
+        initial[1].velocity[0] = large;
+        initial[2].velocity[0] = -large;
+        initial[3].velocity[0] = tiny;
+        initial[4].velocity[0] = tiny;
+        let cfg = Flock {
+            side: 2.,
+            radius: 1.,
+            alignment: 1.,
+            cohesion: 0.,
+            separation: 0.,
+            max_speed: 1.,
+            dt: 1.,
+            steps: 1,
+        };
+        let polls = std::cell::Cell::new(0);
+        let result = flock(&initial, cfg, &|| {
+            polls.set(polls.get() + 1);
+            false
+        })
+        .unwrap();
+        assert_eq!(
+            result[0].velocity[0].to_bits(),
+            (2. * tiny * (1. / 15.)).to_bits()
+        );
+        // Start, step, insertion, query, visit 256 (including self), finish.
+        assert_eq!(polls.get(), 6);
+    }
 
     #[test]
     fn sparse_sph_candidate_count_and_dense_fallback() {
