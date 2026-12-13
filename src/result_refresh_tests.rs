@@ -135,3 +135,16 @@ fn healthy_sibling_remains_visible_but_partial_failure_is_not_success() {
     assert!(test.app.viewport.test_cache_state().triangles > 0);
     assert!(test.app.result_trees().is_err());
 }
+
+#[test]
+fn worker_stopped_before_first_result_does_not_claim_a_previous_snapshot() {
+    assert_eq!(
+        preview_result_label(true, true, None, &[]),
+        "計算停止（結果なし）"
+    );
+    let evaluation = Evaluation::default();
+    assert_eq!(
+        preview_result_label(true, true, Some(&evaluation), &[]),
+        "計算停止（前回の結果）"
+    );
+}

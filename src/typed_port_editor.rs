@@ -342,6 +342,31 @@ impl Editor {
         wires
     }
 
+    // A centered modal can move between press and release. egui hit-tests the
+    // prior frame; require a release inside the current discard button too.
+    fn discard_activated(discard: &egui::Response) -> bool {
+        let visible = discard.interact_rect.intersect(discard.ctx.content_rect());
+        if !discard.clicked_by(egui::PointerButton::Primary) {
+            return discard.clicked() && visible.contains_rect(discard.rect);
+        }
+        discard.ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        pos,
+                        ..
+                    } => Some(visible.contains(*pos)),
+                    _ => None,
+                })
+                .unwrap_or(false)
+        })
+    }
+
     /// Native close takes precedence over editor events in the same input pass.
     fn close_frame(&mut self, ctx: &egui::Context) -> bool {
         let requested = ctx.input(|input| input.viewport().close_requested());
@@ -429,18 +454,23 @@ impl Editor {
             ui.horizontal(|ui| {
                 let keep = ui.button("編集に戻る");
                 let discard = ui.button("保存せず閉じる");
-                (keep.clicked(), discard.clicked())
+                (keep.clicked(), Self::discard_activated(&discard))
             })
             .inner
         });
-        if !block_actions {
+        // Cancellation wins even if the discard button is released in this pass.
+        if escape {
+            if !requested && modal.is_top_modal && !modal.any_popup_open {
+                self.close.confirming = false;
+            }
+        } else if !block_actions {
             let (keep, discard) = modal.inner;
-            if discard {
+            if keep {
+                self.close.confirming = false;
+            } else if discard {
                 self.close.confirming = false;
                 self.close.discarding = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if keep || (escape && modal.is_top_modal && !modal.any_popup_open) {
-                self.close.confirming = false;
             }
         }
         true
@@ -4590,11 +4620,12 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
         let mut frame = eframe::Frame::_new_kittest();
+        let height = std::cell::Cell::new(630.);
         let mut run = |e: &mut Editor, events: Vec<egui::Event>, close: bool| {
             let mut input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(760., 630.),
+                    egui::vec2(760., height.get()),
                 )),
                 events,
                 ..Default::default()
@@ -4767,22 +4798,46 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let _ = run(
+        let press = || vec![egui::Event::PointerMoved(discard), click(true)];
+        let closes = |output: &egui::FullOutput| {
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map_or(0, |v| {
+                    v.commands
+                        .iter()
+                        .filter(|cmd| matches!(cmd, egui::ViewportCommand::Close))
+                        .count()
+                })
+        };
+
+        // Resize under a held pointer: the old target no longer confirms.
+        let _ = run(&mut e, press(), false);
+        height.set(910.);
+        let resized = run(&mut e, vec![click(false)], false);
+        assert_eq!(closes(&resized), 0);
+        assert!(e.close.confirming && !e.close.discarding);
+        height.set(630.);
+        let _ = run(&mut e, vec![key(egui::Key::Escape, false)], false);
+        let _ = run(&mut e, press(), false);
+        let canceled = run(
             &mut e,
-            vec![egui::Event::PointerMoved(discard), click(true)],
+            vec![key(egui::Key::Escape, true), click(false)],
             false,
         );
-        let output = run(&mut e, vec![click(false)], false);
-        let count = output
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .map_or(0, |v| {
-                v.commands
-                    .iter()
-                    .filter(|cmd| matches!(cmd, egui::ViewportCommand::Close))
-                    .count()
-            });
-        assert_eq!(count, 1);
+        assert_eq!(closes(&canceled), 0);
+        assert!(!e.close.confirming && !e.close.discarding);
+        assert_eq!(e.session.encoded(), before_chord);
+
+        // A fresh, deliberate click on the next close request still works.
+        assert!(has_cancel(&run(
+            &mut e,
+            vec![key(egui::Key::Escape, false)],
+            true
+        )));
+        let _ = run(&mut e, vec![], false);
+        let _ = run(&mut e, press(), false);
+        assert_eq!(closes(&run(&mut e, vec![click(false)], false)), 1);
         assert!(!has_cancel(&run(&mut e, vec![], true)));
         assert_eq!(fs::read(origin).unwrap(), original);
         assert!(PortProject::load_tagged(&good).unwrap().wires.is_empty());

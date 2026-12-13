@@ -357,7 +357,11 @@ fn preview_result_label(
     visible_nodes: &[(NodeId, bool)],
 ) -> &'static str {
     if worker_failed {
-        return "計算停止（前回の結果）";
+        return if evaluation.is_some() {
+            "計算停止（前回の結果）"
+        } else {
+            "計算停止（結果なし）"
+        };
     }
     if stale {
         return if evaluation.is_some() {
@@ -1259,7 +1263,12 @@ impl NodesApp {
                             .and_then(|(id, revision)| self.save_step(&path, id, revision));
                         match result {
                             Ok(bytes) => {
-                                self.notify(format!("STEP を保存しました（{bytes} バイト）"), false)
+                                let format =
+                                    FileTask::step_iges_format(&path).unwrap_or("ファイル");
+                                self.notify(
+                                    format!("{format} を保存しました（{bytes} バイト）"),
+                                    false,
+                                )
                             }
                             Err(e) => self.notify(e, true),
                         }
@@ -3142,16 +3151,33 @@ impl NodesApp {
                             ui.label(RichText::new("●").size(9.).color(theme::teal()));
                             ui.label(theme::small("更新済み"));
                         } else {
-                            ui.label(
-                                RichText::new(format!("!  {} 個の入力を確認", errors))
-                                    .size(11.)
-                                    .color(theme::error()),
+                            // Output errors are counted per node, not per input.
+                            // Put the diagnosis action next to its signal, even
+                            // when the secondary toolbar items are crowded.
+                            let cause = self.error_line(e);
+                            let tip = cause.as_ref().map_or_else(
+                                || "診断を開く".to_owned(),
+                                |line| {
+                                    format!(
+                                        "診断を開く
+{line}"
+                                    )
+                                },
                             );
-                            if let Some(line) = self.error_line(e) {
-                                let short = ui_polish::one_line(
-                                    &line,
-                                    if ui.available_width() > 700. { 42 } else { 12 },
-                                );
+                            if ui
+                                .small_button(
+                                    RichText::new(format!("{errors} ノードでエラー"))
+                                        .color(theme::error()),
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.diagnostics_window.open = true;
+                            }
+                            if ui.available_width() > 620.
+                                && let Some(line) = cause
+                            {
+                                let short = ui_polish::one_line(&line, 42);
                                 ui.label(RichText::new(short).size(11.).color(theme::error()))
                                     .on_hover_text(line);
                             }
@@ -3441,7 +3467,7 @@ impl NodesApp {
         let (task, hint) = match node.kind {
             NodeKind::ExactStepImport => (
                 FileTask::ImportStep,
-                ".step または .stp ファイルを選んでください",
+                "STEP（.step / .stp）または IGES（.iges / .igs）を選んでください",
             ),
             NodeKind::Exact3dmImport => (
                 FileTask::Import3dmBrep,
@@ -4197,12 +4223,24 @@ impl NodesApp {
                 // Place the status in the header row reserved above. Laying it
                 // out here would add a row (or, as a bare right-to-left layout,
                 // centre it in the remaining height) and push the viewport down.
+                let visible_status = if status_slot.width() < 144. {
+                    match result_label {
+                        "計算停止（前回の結果）" => "停止・前回",
+                        "計算停止（結果なし）" => "停止・未計算",
+                        "更新中（前回の結果）" => "更新中・前回",
+                        "更新中（未計算）" => "更新中",
+                        other => other,
+                    }
+                } else {
+                    result_label
+                };
                 ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(status_slot)
                         .layout(Layout::right_to_left(Align::Center)),
                 )
-                .label(theme::small(result_label));
+                .add(egui::Label::new(theme::small(visible_status)).truncate())
+                .on_hover_text(result_label);
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.

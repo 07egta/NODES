@@ -84,13 +84,13 @@ impl FileTask {
             Self::ExportGlb => "GLB に書き出す",
             Self::ExportGcode => "G-code に書き出す",
             Self::ExportThreeMf => "3MF に書き出す",
-            Self::ExportStep => "STEP を保存",
+            Self::ExportStep => "STEP / IGES を保存",
             Self::Export3dm => "3DM に書き出す",
             Self::PickSlicer => "スライサーを選ぶ",
             Self::SavePart => "部品を書き出す",
             Self::LoadPart => "部品を読み込む",
             Self::ImportMesh => "ファイルを読み込む",
-            Self::ImportStep => "STEP を読み込む",
+            Self::ImportStep => "STEP / IGES を読み込む",
             Self::Import3dmBrep => "3DM の B-rep を読み込む",
         }
     }
@@ -112,16 +112,22 @@ impl FileTask {
         }
     }
 
+    /// Match the writer's extension dispatch for both the filter and the success notice.
+    pub(crate) fn step_iges_format(path: &Path) -> Option<&'static str> {
+        if has_extension(path, "iges") || has_extension(path, "igs") {
+            Some("IGES")
+        } else if has_extension(path, "step") || has_extension(path, "stp") {
+            Some("STEP")
+        } else {
+            None
+        }
+    }
+
     /// Whether a file in the listing belongs to this task.
     fn accepts(self, path: &Path) -> bool {
         match self {
             Self::ImportMesh => nodes::import::format_of(path).is_some(),
-            Self::ExportStep | Self::ImportStep => {
-                has_extension(path, "step")
-                    || has_extension(path, "stp")
-                    || has_extension(path, "iges")
-                    || has_extension(path, "igs")
-            }
+            Self::ExportStep | Self::ImportStep => Self::step_iges_format(path).is_some(),
             Self::Export3dm | Self::Import3dmBrep => has_extension(path, "3dm"),
             other => has_extension(path, other.extension()),
         }
@@ -1659,6 +1665,25 @@ mod directory_listing_tests {
         assert_eq!(FileTask::Export3dm.filter_hint(), ".3dm");
         let default_name = format!("模型.{}", FileTask::Export3dm.extension());
         assert!(default_name.ends_with(".3dm"));
+    }
+
+    #[test]
+    fn exchange_format_reports_the_final_extension_not_the_node_name() {
+        for (name, expected) in [
+            ("模型.IgS", Some("IGES")),
+            ("模型.step.IGES", Some("IGES")),
+            ("箱.iges.StP", Some("STEP")),
+            ("箱.STEP", Some("STEP")),
+            ("模型.iges.bak", None),
+            ("模型", None),
+        ] {
+            let path = Path::new(name);
+            assert_eq!(FileTask::step_iges_format(path), expected);
+            for task in [FileTask::ImportStep, FileTask::ExportStep] {
+                assert_eq!(task.accepts(path), expected.is_some());
+                assert!(task.title().contains("IGES") && task.title().contains("STEP"));
+            }
+        }
     }
 
     #[test]

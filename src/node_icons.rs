@@ -3147,6 +3147,36 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.5, 0.66]),
         ],
     ),
+    // Section views: lift the cap away to leave an opening, or join
+    // the two sides with a continuous edge and a pair of repair marks.
+    (
+        NodeKind::ExactRemoveFace,
+        &[
+            Part::Line(&[
+                [0.26, 0.40],
+                [0.06, 0.40],
+                [0.06, 0.92],
+                [0.94, 0.92],
+                [0.94, 0.40],
+                [0.74, 0.40],
+            ]),
+            Part::Line(&[[0.26, 0.16], [0.74, 0.06]]),
+        ],
+    ),
+    (
+        NodeKind::ExactDeleteFace,
+        &[
+            Part::Line(&[
+                [0.06, 0.40],
+                [0.94, 0.40],
+                [0.94, 0.92],
+                [0.06, 0.92],
+                [0.06, 0.40],
+            ]),
+            Part::Line(&[[0.42, 0.15], [0.31, 0.58]]),
+            Part::Line(&[[0.69, 0.15], [0.58, 0.58]]),
+        ],
+    ),
     (
         NodeKind::ExactTrimByFace,
         &[
@@ -3911,6 +3941,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_repair_icon_closes_the_face_edit_outline() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(16.));
+        for (kind, closed) in [
+            (NodeKind::ExactRemoveFace, false),
+            (NodeKind::ExactDeleteFace, true),
+        ] {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                paint(
+                    &ctx.debug_painter(),
+                    rect,
+                    kind,
+                    kind.spec().category,
+                    Color32::WHITE,
+                );
+            });
+            let has_loop = output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Path(line)
+                    if line.points.len() > 2 && line.points.first() == line.points.last())
+            });
+            assert_eq!(has_loop, closed, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn small_curve_seam_and_boolean_icons_have_distinct_monochrome_shapes() {
         let kinds = [
             NodeKind::CurveNurbs,
@@ -3943,6 +3998,8 @@ mod tests {
             NodeKind::SphereSurface,
             NodeKind::ExactTrimPlane,
             NodeKind::ExactTrimByPlane,
+            NodeKind::ExactRemoveFace,
+            NodeKind::ExactDeleteFace,
             NodeKind::ExactTrimByFace,
             NodeKind::ExactTrimByCurve,
             NodeKind::ExactTrimRegions,
