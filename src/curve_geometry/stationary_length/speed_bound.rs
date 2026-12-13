@@ -13,9 +13,9 @@ use super::super::{H, MAX_DEGREE, NurbsCurve, Point3, dot, norm, span, sub};
 /// Bezier degree of N is at most 2 * MAX_DEGREE - 1.
 const N_MAX: usize = 2 * MAX_DEGREE;
 /// Halving levels tried before a span is handed to the sampling search.
-const MAX_LEVEL: usize = 4;
+const MAX_LEVEL: usize = 5;
 /// Iterations of the min-norm (Gilbert) search for a hull distance bound.
-const HULL_STEPS: usize = 12;
+const HULL_STEPS: usize = 16;
 
 #[derive(Clone, Copy)]
 struct Piece {
@@ -163,8 +163,10 @@ pub(super) fn speed_stays_above(
     }
     // At a knot where C' may jump, the evaluator reads the neighbouring piece
     // a few ulps inside the window; leave such spans to the sampling search.
-    let multiplicity = |t: f64| n.knots.iter().filter(|&&u| u == t).count();
-    if multiplicity(lo) >= p || multiplicity(hi) >= p {
+    // The domain ends have no neighbouring piece.
+    let (first, last) = (n.knots[p], n.knots[count]);
+    let jump = |t: f64| first < t && t < last && n.knots.iter().filter(|&&u| u == t).count() >= p;
+    if jump(lo) || jump(hi) {
         return false;
     }
     let b = bezier(n, k, lo, hi);
@@ -199,6 +201,9 @@ pub(super) fn speed_stays_above(
     // Rounding guard: evaluator speeds and these bounds agree to far better
     // than one part in 1e9 of the span's speed scale.
     const GUARD: f64 = 1e-9;
+    // The window ends and the ends of every piece are exact speeds: once the
+    // smallest seen is within `ratio` of the largest, no bound can certify.
+    let (mut seen_lo, mut seen_hi) = (end_lo, end_hi);
     let mut pending = vec![piece];
     // Certified (lower, upper) speed bounds of the pieces that passed.
     let mut passed: Vec<(f64, f64)> = Vec::new();
@@ -214,10 +219,17 @@ pub(super) fn speed_stays_above(
             top = top.max(upper * scale);
             bounds.push((upper * scale, w2, n_top));
         }
-        let floor = floor_of(top);
-        if end_lo <= floor {
+        for q in &pending {
+            for (v, w) in [(q.n[0], q.w[0]), (q.n[deg_n], q.w[p])] {
+                let speed = norm(v) / (w * w) * scale;
+                seen_lo = seen_lo.min(speed);
+                seen_hi = seen_hi.max(speed);
+            }
+        }
+        if !(seen_lo > floor_of(seen_hi)) {
             return false;
         }
+        let floor = floor_of(top);
         let mut next = Vec::new();
         for (mut q, (upper, w2, n_top)) in pending.into_iter().zip(bounds) {
             // Needed: dist(0, hull) * scale / w2 > floor.
@@ -235,7 +247,7 @@ pub(super) fn speed_stays_above(
             // Finer pieces can only lower the maximum, so earlier passes hold.
             let top = passed.iter().fold(end_hi, |m, &(_, u)| m.max(u));
             let floor = floor_of(top);
-            return passed.iter().all(|&(d, _)| d > floor);
+            return end_lo > floor && passed.iter().all(|&(d, _)| d > floor);
         }
         pending = next;
     }
