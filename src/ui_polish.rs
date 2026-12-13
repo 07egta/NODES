@@ -503,7 +503,8 @@ pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
         return Vec::new();
     }
     let needle = normalize(query);
-    let number = query.parse::<f64>().ok().filter(|v| v.is_finite());
+    // Use the same width folding for numeric settings as for names (e.g. １２．５).
+    let number = needle.parse::<f64>().ok().filter(|v| v.is_finite());
     // Component metadata is identical for every instance of a kind. Parse
     // once even for an oversized query that bypasses the persistent cache.
     let parsed = number.is_none().then(|| cached_search_query(query));
@@ -1643,7 +1644,10 @@ mod tests {
             .insert("value".into(), 12.5);
         graph.node_mut(reroute).unwrap().name = "境界線".into();
         assert!(find_in_graph(&graph, "   ").is_empty());
-        assert_eq!(find_in_graph(&graph, "12.5"), vec![number]);
+        for query in ["12.5", "１２．５", "　１2.５　", "＋１．２５Ｅ１"] {
+            assert_eq!(find_in_graph(&graph, query), vec![number], "{query}");
+        }
+        assert!(find_in_graph(&graph, "－１２．５").is_empty());
         assert_eq!(find_in_graph(&graph, "境界"), vec![reroute]);
         assert_eq!(find_in_graph(&graph, "中継"), vec![reroute]);
         assert!(find_in_graph(&graph, "存在しない語ゼロ").is_empty());

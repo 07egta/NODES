@@ -710,6 +710,12 @@ impl HelpWindow {
         self.open = true;
         self.kind = None;
     }
+    // A temporary search (including IME edits) must not destroy the
+    // contextual page, but it also must not leave a hidden Add target.
+    fn visible_kind(&self) -> Option<NodeKind> {
+        self.kind.filter(|kind| matches(*kind, &self.search))
+    }
+
     /// Draws the dictionary. Returns a node kind the user asked to add to the canvas.
     pub fn show(&mut self, ctx: &egui::Context) -> Option<NodeKind> {
         if !self.open {
@@ -722,21 +728,47 @@ impl HelpWindow {
             .collapsible(false)
             .resizable(true)
             .default_size([760., 540.])
+            .max_size(
+                (ctx.content_rect().size() - egui::vec2(32., 72.)).max(egui::vec2(320., 180.)),
+            )
             .show(ctx, |ui| {
                 let search_changed = ui
                     .horizontal(|ui| {
+                        let search_width = (ui.available_width() - 330.).clamp(100., 220.);
                         let changed = ui
                             .add(
                                 egui::TextEdit::singleline(&mut self.search)
                                     .hint_text("さがす: 円 / twist / 並べる")
-                                    .desired_width(220.),
+                                    .desired_width(search_width),
                             )
                             .changed();
                         if ui.small_button("データの形について").clicked() {
                             self.kind = None;
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(theme::small("オフラインで読めます · F1"));
+                            // Keep Add next to the search, before the long
+                            // index in Tab order, not below a scrolled page.
+                            if let Some(kind) =
+                                self.visible_kind().filter(|k| *k != NodeKind::Cluster)
+                            {
+                                ui.push_id(("help_add", kind as usize), |ui| {
+                                    let name = kind.spec().label;
+                                    let response = ui
+                                        .add(
+                                            egui::Button::new(format!("＋ 追加 · {name}"))
+                                                .truncate(),
+                                        )
+                                        .on_hover_text(format!("「{name}」をキャンバスに追加"));
+                                    if add_activated(ui, &response) {
+                                        add = Some(kind);
+                                    }
+                                });
+                            } else {
+                                ui.add(
+                                    egui::Label::new(theme::small("オフラインで読めます · F1"))
+                                        .truncate(),
+                                );
+                            }
                         });
                         changed
                     })
@@ -756,19 +788,15 @@ impl HelpWindow {
                     });
                     ui.separator();
                     ui.vertical(|ui| {
+                        let page = self.visible_kind();
                         egui::ScrollArea::vertical()
-                            .id_salt(("help_page", self.kind.map(|kind| kind as usize)))
+                            .id_salt(("help_page", page.map(|kind| kind as usize)))
                             .max_height(440.)
                             .auto_shrink([false, false])
-                            .show(ui, |ui| match self.kind {
-                                Some(kind) => {
-                                    node_page(ui, kind);
-                                    ui.add_space(10.);
-                                    if kind != NodeKind::Cluster
-                                        && ui.button("＋ キャンバスに追加").clicked()
-                                    {
-                                        add = Some(kind);
-                                    }
+                            .show(ui, |ui| match page {
+                                Some(kind) => node_page(ui, kind),
+                                None if self.kind.is_some() => {
+                                    ui.label("検索結果からノードを選んでください。");
                                 }
                                 None => shapes_page(ui),
                             });
@@ -815,6 +843,44 @@ impl HelpWindow {
             }
         }
     }
+}
+
+fn add_activated(ui: &egui::Ui, response: &egui::Response) -> bool {
+    if !response.clicked() || !ui.clip_rect().contains_rect(response.rect) {
+        return false;
+    }
+    if response.clicked_by(egui::PointerButton::Primary) {
+        // egui hit-tests the previous layout; resizing during a press can
+        // move the action before the release.
+        return ui.input(|i| {
+            i.events
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } => Some(response.interact_rect.contains(*pos)),
+                    _ => None,
+                })
+                .unwrap_or(false)
+        });
+    }
+    !ui.input(|i| {
+        i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space,
+                    pressed: true,
+                    repeat: true,
+                    ..
+                }
+            )
+        })
+    })
 }
 
 #[cfg(test)]
@@ -1014,6 +1080,94 @@ mod tests {
         assert!(matches(NodeKind::Move, "形をずらしたい"));
         assert!(matches(NodeKind::Output, "ＳＴＬ に書き出したい"));
     }
+    #[test]
+    fn compact_contextual_add_requires_a_visible_match_and_fresh_enter() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        theme::set_reduce_motion(&ctx, true);
+        ctx.set_zoom_factor(1.35);
+        let mut help = HelpWindow::default();
+        help.open_for(NodeKind::Number);
+        let mut frame = |events| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 540.) / 1.35,
+                )),
+                events,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(2.);
+            let mut add = None;
+            let out = ctx.run(input, |ctx| add = help.show(ctx));
+            (out, add)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            pressed,
+            physical_key: None,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let tab = || vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)];
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let search = find_text(&frame(vec![]).0, "さがす: 円 / twist / 並べる", None).unwrap();
+        frame(vec![egui::Event::PointerMoved(search)]);
+        frame(vec![button(search, true)]);
+        frame(vec![button(search, false)]);
+        frame(vec![egui::Event::Paste("一致しない項目zzzz".into())]);
+        let empty = frame(vec![]).0;
+        assert!(find_text(&empty, "見つかりません。", None).is_some());
+        // This used to reach the old page's off-screen Add button.
+        for _ in 0..3 {
+            frame(tab());
+        }
+        let enter = || key(egui::Key::Enter, true);
+        assert_eq!(frame(vec![enter()]).1, None);
+        frame(vec![key(egui::Key::Enter, false)]);
+
+        frame(vec![egui::Event::PointerMoved(search)]);
+        frame(vec![button(search, true)]);
+        frame(vec![button(search, false)]);
+        frame(vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
+        frame(vec![key(egui::Key::Backspace, true)]);
+        let restored = frame(vec![]).0;
+        let target = find_text(&restored, "＋ 追加 · 数値", None).unwrap();
+        frame(tab());
+        frame(tab());
+        let id = ctx.memory(|memory| memory.focused()).unwrap();
+        assert!(
+            ctx.read_response(id)
+                .unwrap()
+                .interact_rect
+                .contains(target)
+        );
+        assert_eq!(frame(vec![enter()]).1, Some(NodeKind::Number));
+        assert_eq!(
+            frame(vec![enter()]).1,
+            None,
+            "held Return must not add twice"
+        );
+    }
+
     #[test]
     fn contextual_help_clears_an_unrelated_search() {
         let mut help = HelpWindow {

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" role="img" aria-labelledby="title">
+  <title id="title">NODES 曲線の交点</title>
+  <g id="curve-curve" transform="translate(0 0)">
+    <title>曲線どうしの交点</title>
+    <polyline points="14.26750,3.28250 15.95750,5.18375 16.16875,7.50750 15.11250,10.25375 13.00000,13.00000 10.88750,15.74625 9.83125,18.49250 10.04250,20.81625 11.73250,22.71750"/>
+    <polyline points="3.70500,5.39500 5.18375,7.93000 7.29625,10.25375 10.04250,11.94375 13.00000,13.00000 15.95750,13.42250 18.49250,13.21125 20.60500,12.36625 22.50625,10.88750"/>
+    <circle cx="13.00000" cy="13.00000" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+  <g id="curve-brep" transform="translate(30 0)">
+    <title>曲線と面の交点</title>
+    <polyline points="6.66250,7.50750 22.50625,7.50750 19.33750,18.49250 3.49375,18.49250 6.66250,7.50750"/>
+    <polyline points="14.26750,3.28250 15.95750,5.18375 16.16875,7.50750 15.11250,10.25375 13.00000,13.00000"/>
+    <polyline points="9.83125,18.49250 10.04250,20.81625 11.73250,22.71750"/>
+    <circle cx="13.00000" cy="13.00000" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+</svg>

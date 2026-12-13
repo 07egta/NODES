@@ -3491,6 +3491,57 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.95, 0.69]),
         ],
     ),
+    // Both return points. Replace one of the two curves with a sheet
+    // and hide the part of the other curve behind it.
+    (
+        NodeKind::ExactCurveCurve,
+        &[
+            Part::Line(&[
+                [0.56, 0.04],
+                [0.64, 0.13],
+                [0.65, 0.24],
+                [0.6, 0.37],
+                [0.5, 0.5],
+                [0.4, 0.63],
+                [0.35, 0.76],
+                [0.36, 0.87],
+                [0.44, 0.96],
+            ]),
+            Part::Line(&[
+                [0.06, 0.14],
+                [0.13, 0.26],
+                [0.23, 0.37],
+                [0.36, 0.45],
+                [0.5, 0.5],
+                [0.64, 0.52],
+                [0.76, 0.51],
+                [0.86, 0.47],
+                [0.95, 0.4],
+            ]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
+        NodeKind::ExactCurveBrep,
+        &[
+            Part::Line(&[
+                [0.2, 0.24],
+                [0.95, 0.24],
+                [0.8, 0.76],
+                [0.05, 0.76],
+                [0.2, 0.24],
+            ]),
+            Part::Line(&[
+                [0.56, 0.04],
+                [0.64, 0.13],
+                [0.65, 0.24],
+                [0.6, 0.37],
+                [0.5, 0.5],
+            ]),
+            Part::Line(&[[0.35, 0.76], [0.36, 0.87], [0.44, 0.96]]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
     (
         NodeKind::ExactBlendCurve,
         &[
@@ -4086,12 +4137,15 @@ mod tests {
     }
 
     #[test]
-    fn face_index_and_projection_shelf_marks_match_their_svg() {
+    fn shelf_lines_and_dots_match_their_svg() {
+        let intersections = include_str!("../assets/ui/curve-intersections.svg");
         let indices = include_str!("../assets/ui/face-indices.svg");
         let projections = include_str!("../assets/ui/plane-projections.svg");
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
         for (sheet, kind, counts) in [
+            (intersections, NodeKind::ExactCurveCurve, (2, 1)),
+            (intersections, NodeKind::ExactCurveBrep, (3, 1)),
             (indices, NodeKind::ExactBrepFaceEdges, (1, 4)),
             (indices, NodeKind::ExactBrepFaceNeighbors, (2, 2)),
             (projections, NodeKind::ProjectPlane, (3, 1)),
@@ -4279,6 +4333,10 @@ mod tests {
         let kinds = [
             NodeKind::CurveNurbs,
             NodeKind::CurveWeightedNurbs,
+            NodeKind::ExactCurveCurve,
+            NodeKind::ExactCurveBrep,
+            NodeKind::CurvePlaneIntersect,
+            NodeKind::CurveSelfIntersection,
             NodeKind::ExactBlendCurve,
             NodeKind::ExactMatchCurve,
             NodeKind::ExactContinuity,
