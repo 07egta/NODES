@@ -673,6 +673,7 @@
     "scientific_polynomial_fit",
     "scientific_sample_integral",
     "scientific_sparse_mat_vec",
+    "screw_hole_diameter",
     "script",
     "series",
     "set_closest_index",

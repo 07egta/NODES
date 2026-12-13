@@ -25,6 +25,7 @@ pub enum Marker {
     Cross,
     Ring,
     VerticalPill,
+    Parallelogram,
 }
 
 /// Stable, non-colour cue for every declared port type. The type tooltip and
@@ -43,6 +44,7 @@ pub fn marker_of(kind: DataType) -> Marker {
         DataType::Cage => Marker::Cross,
         DataType::Any => Marker::Ring,
         DataType::Gcode => Marker::VerticalPill,
+        DataType::Plane => Marker::Parallelogram,
     }
 }
 
@@ -146,6 +148,20 @@ pub fn port_marker(
         Marker::VerticalPill => {
             let rect = Rect::from_center_size(center, egui::vec2(r * 1.35, r * 2.65));
             painter.rect(rect, radius(r * 0.65), fill, stroke, StrokeKind::Inside);
+        }
+        Marker::Parallelogram => {
+            // A sheared quad reads as a plane seen at an angle.
+            let (w, h, shear) = (r * 1.1, r * 0.8, r * 0.45);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    center + egui::vec2(-w + shear, -h),
+                    center + egui::vec2(w + shear, -h),
+                    center + egui::vec2(w - shear, h),
+                    center + egui::vec2(-w - shear, h),
+                ],
+                fill,
+                stroke,
+            ));
         }
     }
 }
@@ -902,6 +918,7 @@ mod tests {
             DataType::Cage,
             DataType::Any,
             DataType::Gcode,
+            DataType::Plane,
         ];
         for (index, kind) in kinds.iter().enumerate() {
             for other in &kinds[index + 1..] {

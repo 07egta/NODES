@@ -39,12 +39,16 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 2026-11-27 | ルート `Cargo.toml` | `[workspace]`（members: `.`, `crates/sc-geom`, `crates/sc-kernel`、`vendor` を除外）と `[patch.crates-io]` で truck を `vendor/` に差し替え。`solidcraft-*` と truck は debug-assertions 無効 | SolidCraft と同じ構成。truck のデバッグ専用検査は正しい形状（シーム辺・閉じた辺）を拒否するため |
 
 | 2026-11-29 | `Cargo.toml`, `crates/sc-geom/src/bspline.rs`, `crates/sc-kernel/src/fuzz.rs` | 通常の依存と geom/sketch の debug assertions を復帰し、Truck 系と kernel のみに暫定例外を限定。同次座標・添字・体積オラクルの検証を強化 | 無限大の重み、整数オーバーフロー、体積和のオーバーフローを正常値として扱わない。CI 検証が必要 |
+| 2026-12-07 | `crates/sc-kernel/src/ops.rs` | 同じブーリアン演算の再試行で入力メッシュの Halton 点の内外判定を再利用。サンプル順・判定閾値・依存・ライセンスは変更なし | 候補ごとの重複判定を削減 |
+| 2026-12-07 | `crates/sc-kernel/src/ops.rs` | 既定の不一致率に達した候補は、全サンプル数を分母にして検査を早期終了 | 棄却が確定した後のレイ判定を省く。判定閾値・依存・ライセンスは変更なし |
 | 2026-12-07 | `crates/sc-geom/src/brep/solid_validation.rs`, `crates/sc-geom/src/brep.rs` | 読み取り専用の位相・平面トリム・交差候補診断を追加。未検証条件を明示 | 製造前検証で不正形状と未判定を区別。既存構造・修復・Boolean は変更しない |
 | 2026-12-07 | `crates/sc-kernel/src/step_out.rs` | 平面境界の直線近似前にスプライン制御点の直線性を確認。累積した微小な折り返しの検出は別途対応 | 少数のサンプル点の間に隠れた湾曲を、直線境界として保存しないため |
 | 2026-12-07 | `crates/sc-kernel/src/{lib,ops,radial_bound}.rs` | 円筒の内周に近い貫通切削で、確実に外へ出る境界を含む候補を拒否 | 極薄い壁を無傷と誤判定しないため |
 | 2026-12-07 | `crates/sc-kernel/src/native.rs`, `crates/sc-kernel/src/lib.rs`, `crates/sc-kernel/src/portable_brep_tests.rs` | 移植可能 B-rep（`solidcraft_geom::brep::Brep`）を検証済みアダプターで `Body` にする `from_portable_brep` を追加。シーム辺・閉じた辺・解析曲面・有理 NURBS をそのまま読む | Rhino 曲面 B-rep の取り込み (#261)。既存のネイティブ復号経路と同じアダプターを使い、別実装を増やさない。Bounded 辺範囲は移植可能 B-rep に無いため、元の曲線全体として扱う |
 | 2026-12-07 | `crates/sc-kernel/src/step_out.rs` | スプライン制御点の並びに対し、最も進んだ位置を保持して累積する折り返しも検出 | 小さな後退が続く境界を、誤って一本の直線として保存しないため |
 | 2026-12-07 | `crates/sc-geom/src/mesh.rs` | 三方向の内外判定で最初の二方向が一致した場合は三方向目を省略。方向や交差判定は変更なし | 多数決の答えを保ったまま不要なレイ交差計算を省く |
+
+| 2026-12-06 | `crates/sc-kernel/src/surface_offset.rs`, `crates/sc-kernel/src/surface_offset/edge_fit.rs` | 曲面オフセット・厚み付けの近似境界曲線に有界な誤差サンプリングと再分割を追加 | 固定33点補間の検査漏れを減らし、許容差超過・非有限値を失敗として返す。連続誤差の証明ではない |
 
 ## 2026-11-28 の取り込み: `crates/sc-sketch`
 
@@ -86,6 +90,20 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 - 2026-11-29 (GRASSHOPPER EXPANSION Ω11): `crates/sc-kernel/src/nodes_topology.rs` と公開モジュール宣言を追加。元の面・トリム複製、位相IDによる頂点・稜線番号・隣接面・シェル閉鎖。既存履歴再構築を再利用。既存演算・依存関係・ライセンスは変更なし。
 
 - 2026-11-29 (KERNEL EVOLUTION Ω03): `crates/sc-kernel/src/boolean_checked.rs` の既存の閉シェル検査を公開し、NODES の `kernel_bridge` / `kernel_ops` から再利用。表示メッシュの閉鎖性とネイティブ B-rep の閉シェルを区別し、Boolean・シェル・厚み付けの立体候補を検査する。依存・ライセンス変更なし。今回の変更は未ビルドであり、幾何の完全な妥当性証明ではない。詳細: [KERNEL_EVOLUTION_OMEGA03.md](development/KERNEL_EVOLUTION_OMEGA03.md)。
+
+## 2026-12-02 SolidCraft Forms の取り込み 段階 1（SubD プリミティブ）
+
+上流は SolidCraft の Forms ワークベンチ（`docs/forms.md`、MIT OR Apache-2.0）。このリポジトリでは
+上流のコードを写さず、既存の `src/subd.rs` の `Cage::build` を使って 2 つのプリミティブを追加しました。
+
+| 追加 | 場所 | 内容 |
+|---|---|---|
+| 平面ケージ (SubD) `SubdPlaneCage` | `src/subd.rs` `plane_cage`、`src/nurbs_nodes.rs` | 四角形の格子の平面。幅・奥行・分割数 |
+| 球ケージ (Quadball, SubD) `SubdQuadballCage` | `src/subd.rs` `quadball_cage`、`src/nurbs_nodes.rs` | 立方体 6 面を n×n の四角形に分け、球面へ投影。頂点 6n²+2 |
+
+- 上流の Forms にある Pipe, Torus, Tube は未実装（段階 1b）。四角形メッシュ入力は `Mesh` が三角形のみのため、型の拡張を伴う別設計。
+- 検証（ローカル）: `cargo test --test nurbs_kernel -- quadball plane_cage` 2 件成功、`node_access_contracts` と `node_package_tests` 成功。`cargo clippy --all-targets -- -D warnings` は `src/point_cloud.rs:516` と `src/curve_geometry.rs:578` の既存の警告（本変更では触れていないファイル。新しい clippy の既定値による）で停止。
+- NodeKind は末尾（`SurfaceUvCondition` の後）に追加。既存の ID と保存形式は変えない。
 
 ## 2026-11-29 NVIDIA KERNEL EVOLUTION Ω10
 
