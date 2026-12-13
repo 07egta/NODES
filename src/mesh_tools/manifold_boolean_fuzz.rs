@@ -320,7 +320,7 @@ fn check_seed(seed: u64) -> Result<f64, String> {
         }
         closed_oriented(&out).map_err(|e| format!("{tag}: op {op}: {e}"))?;
         v[k] = signed_volume(&out);
-        if !(v[k] > 0.) {
+        if v[k].is_nan() || v[k] <= 0. {
             return Err(format!("{tag}: op {op} volume {} (inside out?)", v[k]));
         }
     }
@@ -344,12 +344,14 @@ fn check_seed(seed: u64) -> Result<f64, String> {
     Ok(e1.max(e2) / s)
 }
 
+/// 2000 seeds by default (a few seconds in the test profile); set
+/// `NODES_BOOLEAN_FUZZ_SEEDS` for a longer sweep.
 #[test]
 fn randomized_closed_mesh_booleans_are_closed_oriented_and_volume_exact() {
     let started = std::time::Instant::now();
     let mut failures = Vec::new();
     let mut worst = 0f64;
-    for seed in 0..std::env::var("N")
+    for seed in 0..std::env::var("NODES_BOOLEAN_FUZZ_SEEDS")
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(2000)
