@@ -723,10 +723,7 @@ fn loop_uv(s: &mt::Surface, w: &mt::Wire) -> Vec<(f64, f64)> {
 /// Twice the oriented area, evaluated about a loop vertex rather than the UV origin.
 fn signed_loop_area2(poly: &[(f64, f64)]) -> f64 {
     let Some(&(u, v)) = poly.first() else { return 0.0 };
-    poly.iter()
-        .zip(poly.iter().cycle().skip(1))
-        .map(|(a, b)| (a.0 - u) * (b.1 - v) - (b.0 - u) * (a.1 - v))
-        .sum()
+    poly.iter().zip(poly.iter().cycle().skip(1)).map(|(a, b)| (a.0 - u) * (b.1 - v) - (b.0 - u) * (a.1 - v)).sum()
 }
 
 fn inside(poly: &[(f64, f64)], q: (f64, f64)) -> bool {
