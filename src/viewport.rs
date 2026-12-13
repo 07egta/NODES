@@ -31,6 +31,8 @@ mod camera_navigation;
 mod dimensions;
 pub(crate) mod gumball;
 mod lighting_controls;
+#[path = "viewport_orientation.rs"]
+mod orientation;
 mod pick_index;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
@@ -456,6 +458,7 @@ pub struct Viewport {
     pub overhang_preview: bool,
     pub overhang_limit_deg: f64,
     dimension_axes: [bool; 3],
+    show_orientation_cube: bool,
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
     lighting: lighting_controls::LightingPanel,
@@ -519,6 +522,7 @@ impl Default for Viewport {
             overhang_preview: false,
             overhang_limit_deg: 45.0,
             dimension_axes: [false; 3],
+            show_orientation_cube: false,
             accurate_depth: true,
             lighting: lighting_controls::LightingPanel::default(),
             cage_overlay: None,
@@ -1159,6 +1163,29 @@ impl Viewport {
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        let cube_rect = self
+            .show_orientation_cube
+            .then(|| orientation::region(rect))
+            .flatten();
+        let cube_response = cube_rect.map(|area| {
+            ui.interact(
+                area,
+                response.id.with("orientation-cube"),
+                Sense::click_and_drag(),
+            )
+        });
+        let cube_input = cube_response.as_ref().is_some_and(|cube| {
+            cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked() || cube.hovered()
+        });
+        if let (Some(area), Some(cube)) = (cube_rect, cube_response.as_ref())
+            && cube.clicked_by(PointerButton::Primary)
+            && let Some(pointer) = cube.interact_pointer_pos()
+            && let Some(look) = orientation::hit(area, self.camera(rect), pointer)
+        {
+            (self.yaw, self.pitch) = orientation::angles(look);
+            self.auto_rotate = false;
+            self.projected = None;
+        }
         self.resize_camera(rect.size());
         self.keyboard_orbit(ui, &response);
         if self.first_fit && self.scene.bounds.is_some() {
@@ -1181,7 +1208,7 @@ impl Viewport {
         self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        if response.hovered() && !gumball_used {
+        if response.hovered() && !gumball_used && !cube_input {
             let options = ui.ctx().options(|options| options.input_options);
             let preset = ui_polish::nav_preset();
             let wheel = ui.input(|input| Self::wheel_zoom(input, options));
@@ -1232,6 +1259,7 @@ impl Viewport {
         });
         let was_capturing = self.precision_measure.capturing();
         let box_available = focused
+            && !cube_input
             && self.box_select_enabled
             && items.is_some()
             && self.cage_overlay.is_none()
@@ -1280,7 +1308,10 @@ impl Viewport {
         }
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
-        if !gumball_used && let Some(overlay) = &self.cage_overlay {
+        if !gumball_used
+            && !cube_input
+            && let Some(overlay) = &self.cage_overlay
+        {
             let camera = self.camera(rect);
             let project = move |p: V3| camera.project(p);
             let view = crate::cage_edit::View {
@@ -1329,16 +1360,14 @@ impl Viewport {
             },
         );
         match drag {
-            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active && !gumball_used => {
+            Some(ui_polish::NavAction::Pan)
+                if !cube_input && !cage_used && !box_drag_active && !gumball_used =>
+            {
                 self.pan_by_screen(rect, delta)
             }
             Some(ui_polish::NavAction::Orbit)
-                if !cage_used && !cage_drag && !box_drag_active && !gumball_used =>
+                if !cube_input && !cage_used && !cage_drag && !box_drag_active && !gumball_used =>
             {
-                self.yaw -= f64::from(delta.x) * 0.008;
-                self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
-            }
-            Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
                 self.orbit_by_screen(delta);
             }
             _ => {}
@@ -1563,6 +1592,9 @@ impl Viewport {
         if self.show_orientation_axes {
             self.paint_axes(&painter, rect, camera, dark);
         }
+        if let Some(area) = cube_rect {
+            orientation::paint(&painter, area, camera, ui.visuals(), pointer);
+        }
 
         // Probe the current projection once, not the previous scene on every
         // moving frame. show_previous has no live items and is never labeled.
@@ -1583,6 +1615,7 @@ impl Viewport {
                     && self.box_select_enabled
                     && labels_enabled
                     && response.hovered()
+                    && !cube_input
                     && !response.dragged()
                     && !blocked
                     && !self.auto_rotate
@@ -1698,7 +1731,13 @@ impl Viewport {
 
         // The app already rejects stale IDs; avoid even issuing a pick when
         // displaying an adopted old result or processing a focus-loss batch.
-        if cage_used || gumball_used || !focused || !self.box_select_enabled || items.is_none() {
+        if cage_used
+            || gumball_used
+            || cube_input
+            || !focused
+            || !self.box_select_enabled
+            || items.is_none()
+        {
             return None;
         }
         // Explicit measurement mode consumes only primary click gestures; a
@@ -1757,6 +1796,16 @@ impl Viewport {
         self.precision_measure.clear();
         self.empty_box_press = None;
         self.ensure_scene(&[]);
+    }
+
+    /// Set the application-wide display preference on a fresh viewport.
+    pub fn with_view_cube(mut self, shown: bool) -> Self {
+        self.show_orientation_cube = shown;
+        self
+    }
+
+    pub fn view_cube_enabled(&self) -> bool {
+        self.show_orientation_cube
     }
 
     pub fn set_view(&mut self, view: &str) {
@@ -1881,6 +1930,8 @@ impl Viewport {
             }
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
+            ui.checkbox(&mut self.show_orientation_cube, "視点キューブ")
+                .on_hover_text("面をクリックすると正投影の向き、角で斜めの向きに切り替えます");
         });
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
@@ -4190,6 +4241,29 @@ mod box_select_gesture_tests {
                 self.point + Vec2::new(-60., 20.),
             )
         }
+    }
+
+    #[test]
+    fn orientation_corner_click_changes_view_without_box_selection_or_rebuilding_scene() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.set_view("front");
+        fixture.view.show_orientation_cube = true;
+        let none = egui::Modifiers::NONE;
+        fixture.frame(none, vec![]);
+        let viewport = fixture.view.test_viewport_rect().unwrap();
+        let area = orientation::region(viewport).unwrap();
+        let corner = area.center() + Vec2::new(14., -14.);
+        let generation = fixture.view.generation;
+        fixture.press(corner, none);
+        fixture.release(corner, none);
+        assert!((fixture.view.yaw + FRAC_PI_4).abs() < 1e-12);
+        assert!((fixture.view.pitch - (1_f64 / 2_f64.sqrt()).atan()).abs() < 1e-12);
+        assert_eq!(fixture.view.generation, generation);
+        assert!(fixture.view.take_box_selection().is_none());
+        assert_eq!(
+            orientation::region(fixture.view.test_viewport_rect().unwrap()),
+            Some(area)
+        );
     }
 
     #[test]

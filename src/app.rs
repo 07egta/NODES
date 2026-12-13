@@ -589,7 +589,7 @@ impl NodesApp {
             project,
             history: History::default(),
             canvas,
-            viewport: Viewport::default(),
+            viewport: Viewport::default().with_view_cube(ui_polish::load_view_cube(&settings)),
             work_plane: work_plane_ui::Panel::default(),
             worker: Worker::new(cc.egui_ctx.clone()),
             evaluation: None,
@@ -1075,7 +1075,7 @@ impl NodesApp {
             self.canvas.restore_graph(&self.project.graph);
             self.cage_edit = Default::default();
             self.canvas.fit_requested = self.file_path.is_none();
-            self.viewport = Viewport::default();
+            self.viewport = Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
             self.work_plane = work_plane_ui::Panel::default();
             self.preview_revision = None;
             self.evaluation = None;
@@ -4154,9 +4154,17 @@ impl NodesApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             egui::Frame::new().inner_margin(8).show(ui, |ui| {
+                                let before = self.viewport.view_cube_enabled();
                                 egui::CollapsingHeader::new("ビュー設定")
                                     .default_open(self.workspace_mode != WorkspaceMode::Easy)
                                     .show(ui, |ui| self.viewport.controls(ui));
+                                let shown = self.viewport.view_cube_enabled();
+                                if shown != before
+                                    && self.screenshot.is_none()
+                                    && let Err(error) = ui_polish::save_view_cube(shown)
+                                {
+                                    self.notify(error, true);
+                                }
                                 egui::CollapsingHeader::new("作業平面")
                                     .show(ui, |ui| self.work_plane_panel(ui));
                                 ui.separator();
@@ -5176,7 +5184,8 @@ impl NodesApp {
                     self.palette_open = false;
                     self.cage_edit = Default::default();
                     self.history = History::default();
-                    self.viewport = Viewport::default();
+                    self.viewport =
+                        Viewport::default().with_view_cube(self.viewport.view_cube_enabled());
                     self.work_plane = work_plane_ui::Panel::default();
                     self.preview_revision = None;
                     self.evaluation = None;
