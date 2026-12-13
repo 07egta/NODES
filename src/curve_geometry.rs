@@ -610,10 +610,15 @@ impl CurveGeometry {
     }
     /// Exact rational conic arc from center and two radial axes; sweep radians, <= one turn.
     pub fn arc(center: Point3, x: Point3, y: Point3, start: f64, sweep: f64) -> R<Self> {
+        // Compare unit axes: a cross product of tiny radii underflows to zero.
+        let degenerate_axes = match (unit(x), unit(y)) {
+            (Ok(ux), Ok(uy)) => norm(cross(ux, uy)) <= 1e-12,
+            _ => true,
+        };
         if !finite(center)
             || !finite(x)
             || !finite(y)
-            || norm(cross(x, y)) == 0.
+            || degenerate_axes
             || !start.is_finite()
             || !sweep.is_finite()
             || sweep == 0.
@@ -676,8 +681,18 @@ impl CurveGeometry {
     }
     /// Exact circle/arc through three ordered, non-collinear points.
     pub fn through_three(a: Point3, b: Point3, c: Point3, closed: bool) -> R<Self> {
-        let u = sub(b, a);
-        let v = sub(c, a);
+        // Normalise by the largest coordinate difference first, so the area and
+        // squared terms cannot overflow for huge inputs or underflow for tiny ones.
+        let (du, dv) = (sub(b, a), sub(c, a));
+        let scale_by = du
+            .iter()
+            .chain(dv.iter())
+            .fold(0_f64, |m, x| m.max(x.abs()));
+        if !scale_by.is_finite() || scale_by == 0. {
+            return Err("3 点が重複またはほぼ一直線です。".into());
+        }
+        let u = du.map(|x| x / scale_by);
+        let v = dv.map(|x| x / scale_by);
         let w = cross(u, v);
         let area = norm(w);
         if !area.is_finite() || area <= 1e-12 * norm(u) * norm(v) || norm(u) == 0. || norm(v) == 0.
@@ -693,7 +708,8 @@ impl CurveGeometry {
         let cy = dot(v, ey);
         let ox = bx / 2.;
         let oy = (cx * (cx - bx) + cy * cy) / (2. * cy);
-        let center = checked(add(a, add(scale(ex, ox), scale(ey, oy))))?;
+        let local = add(scale(ex, ox), scale(ey, oy));
+        let center = checked(add(a, scale(local, scale_by)))?;
         let x = sub(a, center);
         let y = cross(z, x);
         let angle = |pt: Point3| {
