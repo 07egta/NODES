@@ -16,7 +16,9 @@ pub(super) fn menu_max_width(viewport: Rect) -> f32 {
 /// larger *minimum* width in compact windows. egui keeps ownership of layout,
 /// wrapping and clamping; command routing and popup state are unchanged.
 pub(super) fn constrain_menu(ui: &mut egui::Ui) {
-    let width = menu_max_width(ui.ctx().content_rect());
+    // Only ever lower the menu's own maximum: raising it to the viewport would
+    // stretch every justified menu button and move the popup between frames.
+    let width = menu_max_width(ui.ctx().content_rect()).min(ui.max_rect().width());
     ui.set_max_width(width);
 }
 

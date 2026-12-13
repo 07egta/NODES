@@ -285,7 +285,9 @@ mod tests {
                 },
             )
         };
-        let compact = frame(&mut failure, 0.);
+        // egui lays a new modal out invisibly on its first frame.
+        frame(&mut failure, 0.);
+        let compact = frame(&mut failure, 0.5);
         assert!(
             compact
                 .shapes
@@ -385,6 +387,8 @@ mod tests {
             let frame = |app: &mut NodesApp, events| {
                 ctx.run(interaction_input(events), |ctx| app.confirm_dialog(ctx))
             };
+            // egui lays a new modal out invisibly on its first frame.
+            frame(&mut app, vec![]);
             let pos = frame(&mut app, vec![])
                 .shapes
                 .iter()
@@ -437,6 +441,8 @@ mod tests {
                 .iter()
                 .find_map(|shape| button_center(&shape.shape, label))
         };
+        // egui lays a new modal out invisibly on its first frame.
+        assert!(!frame(&mut failure, vec![]).1);
         let (compact, dismissed) = frame(&mut failure, vec![]);
         assert!(!dismissed);
         assert!(find(&compact, Kind::Version.guidance()).is_some());

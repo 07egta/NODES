@@ -804,14 +804,18 @@ impl CurveGeometry {
         } else {
             KnotSide::Right
         };
-        Some(high_order::rational_jet(
-            2,
-            &[0., 0., 0., 1., 1., 1.],
-            &controls,
-            t,
-            order,
-            side,
-        ))
+        let jet = high_order::rational_jet(2, &[0., 0., 0., 1., 1., 1.], &controls, t, order, side);
+        // The jet may center on a heavier control for its derivative rows. Keep
+        // the point row bit-identical to the prepared closest-point evaluator,
+        // which centers on the first control.
+        Some(jet.map(|mut jet| {
+            if let Ok(point) =
+                high_order::UnitQuadraticPoint::new(controls).and_then(|prepared| prepared.point(t))
+            {
+                jet[0] = point;
+            }
+            jet
+        }))
     }
 
     fn native(&self, t: f64) -> R<f64> {

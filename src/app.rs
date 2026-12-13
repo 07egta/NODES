@@ -9401,9 +9401,10 @@ mod tests {
             assert_eq!(app.show_workspace, workspace);
             assert_eq!(app.show_inspector, mode != WorkspaceMode::Presentation);
             // A small screen may temporarily hide the library, not change its choice.
+            // (Modes without the 3D panel, such as CAD, keep the library.)
             assert_eq!(
                 visible_panels(false, library, workspace, 640.),
-                (false, true)
+                (library && !workspace, workspace)
             );
             assert_eq!(
                 visible_panels(false, library, workspace, 1600.),
