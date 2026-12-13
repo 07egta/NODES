@@ -86,7 +86,7 @@ Undo/Redo は最大 64 回分の作品スナップショット。新たな編集
 - 形状は閉じたメッシュを1つだけ受け付けます。層ごとに水平な面で切り、最大の外周だけを使います（内側の空洞は捨てます）。外周は約1 mmの間隔に割り直し、前の層の始点に最も近い点から始めます。
 - 底は最低1層の平らな層で、設定した層数だけジグザグで塗りつぶします。その上は1周ごとにZが層の高さだけ上がる螺旋で、引き戻しは本体では行いません。
 - 押し出し量は線幅×層の高さ×移動距離 ÷ フィラメント断面積で計算します。PLAの密度は 1.24 g/cm³ です。印刷時間は移動距離と速度から求めた目安で、加減速・加熱の待ち・一時停止は含みません。
-- ベッドの大きさは機種プリセットの値です。実機の寸法と異なる場合は設定欄で直してください。FlashForge 汎用は最も小さい機種に合わせた値です。
+- ベッドの大きさは機種プリセットの値です。実機の寸法と異なる場合は設定欄で直してください。Marlin 汎用の寸法は例示値で、機種別の保証はありません。
 - 出力は 64 MiB、層数は 3,000 層までです。超えた場合はエラーにして、既存のファイルは残します。
 - 開始・終了のG-code（加熱、ホーム、捨て打ち線、引き戻し、ヒーターとファンの停止）は一般的な例です。機種の仕様と照らして確認してください。
 - **Bambu Lab の機種では、Bambu Studio が書き出す .gcode.3mf が公式の方法です。** この生のG-code直接印刷は公式の手順ではなく、動作は確認していません。
@@ -114,7 +114,7 @@ Undo/Redo は最大 64 回分の作品スナップショット。新たな編集
 
 - 実機の印刷は確認していません。単体テストは `gcode_job.rs`（押出量の式、E の書き方、原点、安全チェック、分割、並び替え、ノンプラナー、テクスチャ）と `gcode_nodes.rs`（輪切りと経路、らせんの均等ピッチ、グラフ全体の流れ）にあります。
 - 書き出し時に必ず `M82` / `M83` と `G92 E0` を出します。安全チェックのエラーがあると書き出しを拒否します。
-- 未対応: Bambu の `.gcode.3mf`（TODO。既存の 3MF 書き出しは造形データ用で、Bambu のプレート・メタデータは含みません）。
+- Bambu の `.gcode.3mf`: 試験的な外部Studio出力APIを追加（下記14節追記）。NODESの汎用G-codeをBambu用として直接パッケージ化することとGUI接続は未対応。
 
 ## 14. 3Dプリント出力の追加（PLY・色つき3MF・色替え・ベッド確認）
 
@@ -159,3 +159,39 @@ Undo/Redo は最大 64 回分の作品スナップショット。新たな編集
 - 読み込み時に、固定値はすべて復元を試します（壊れた値は読み込みエラー）。
 - **互換性:** 値の種類タグを追加したため、新しい種類を含む作品は旧版で開けません（旧版は未知のタグを拒否します）。数値・点・メッシュだけを固定した作品は旧版でも開けます。
 - 未検証: 大きな B-rep の STEP 往復の時間は未計測です。B-rep 固定後の表示メッシュは復元時に再作成するため、元の表示メッシュと弦誤差の範囲で異なることがあります（形状データは同じ）。
+
+
+## 追記: 製造準備と試験的 Bambu Studio 連携
+
+対象 #209, #649, #656, #660, #647, #650, #651, #657。2026-12-07。**実機・Bambu Studio・OrcaSlicerを起動した検証は未実施**。Rustコンパイル・テストの実行も未確認。試験的APIからプリンタへの送信は行わない。
+
+### 公開実装の参照
+
+- Bambu Studio の [bbs_3mf.cpp](https://github.com/bambulab/BambuStudio/blob/master/src/libslic3r/Format/bbs_3mf.cpp)（取得blob e5bb5908620c382c44ee05d7db0a27e5c4fc207e）: `_add_gcode_file_to_archive`、`_add_slice_info_config_file_to_archive`、G-code MD5、モデル設定。プレートのG-codeをそのまま格納し、MD5は32桁の16進数。検査に必要な最小8ファイルをコード内で固定した。これは形式全体の互換保証ではない。
+- Bambu Studio [PrintConfig.cpp](https://github.com/bambulab/BambuStudio/blob/master/src/libslic3r/PrintConfig.cpp)（取得blob 07bca056d7507c9e7e84b99e06049d1efb30dec1）と [BambuStudio.cpp](https://github.com/bambulab/BambuStudio/blob/master/src/BambuStudio.cpp)（取得blob 691ae70b179006a0b076615f61c392f92501e92f）: slice=1（第1プレート）、load-settings、load-filaments、outputdir、export-3mf。機種固有の開始・終了コードを再実装しないためStudio自身に生成させる。
+- Marlin [M600](https://marlinfw.org/docs/gcode/M600.html)、[ADVANCED_PAUSE_FEATURE](https://marlinfw.org/docs/settings/advanced_pause.html): ファームウェアで機能を有効化する必要がある。既存のGenericMarlin＋明示確認ゲートを維持。Bambu A1 mini、Creator 5、Moore 1は未確認。
+- A1 mini 180×180×180 mmは上記メーカー資料と一致。既存Creator 5、Moore 1、Marlin例の表は維持。個別機種の温度・ノズル・立入禁止領域まで検証済みという意味ではない。
+- ねじ下穴: [Metric tap drill chart](https://mlc.org.uk/guides/metric-tap-drill-chart) の並目切削タップの基準（呼び径−ピッチ）。熱圧入インサートとワイヤねじインサートは互換ではない。熱圧入製品の推奨径は製品別に入力し、STI用下穴表を代用しない。
+
+### 実装と残課題
+
+- `bambu_sliced::export_with_studio`: 信頼済みStudio実行ファイルとSTL、機種/工程/材料JSON、期待機種IDを明示指定。外部実行はAPIを意図的に呼んだ場合のみ。シェルなし、単一プレート、最大30分、停止時は子プロセスを停止。出力ZIPの主要パーツ、CRC、G-code MD5、機種ID、outside=falseを検査した後、新規パスにのみ保存。実ソフトでの読み込み/CLI挙動、Windowsのパス・リンク、マルチプレート、AMS、カスタムG-code安全性は未確認。ハードリンク非対応の保存先では安全側に失敗する。既存NODESの生G-codeの直接パッケージ化ではない。
+- 高さから色替え計画: 層の開始高さへ切り上げ、0始まり。RGB整数とフィラメント番号をノートに出力。欠損層、非平面、らせん、同一層の複数境界を拒否。フィラメント不足では自動追加しない。確認済みMarlinのみM600を追加する。AMS設定や3MFのフィラメント割当への自動反映はまだない。
+- 時間・材料見積り: 0〜6は従来どおり。7〜13は外壁・内壁・充填・らせん・移動・引戻し・待機の分、14〜20は同順のフィラメントm。上面・ブリッジ・サポートは現行PathKindにないため分類を捏造しない。加熱/加減速/手動色替え時間は見積もらない。
+- 軸別収縮補正: 水密メッシュの正のXYZ倍率。ゼロ変更（倍率1）は頂点を保持。穴試験体の直径補正は直径値（半径値ではない）。任意の既存形状の内外輪郭オフセットは未実装。
+- 印刷試験体: 温度塔形状、橋、張り出し、穴、段付き壁を生成し、水密性と公称ベッド寸法を検査する。温度塔の温度指令はスライサー側で設定する。印刷後の性能は未確認。
+- スナップフィット: 片持ち梁の線形小変形近似（矩形断面、先端変位 y）で最大ひずみ = 1.5 t y / L²、最小長 = sqrt(1.5 t y / 許容ひずみ)。FDM積層方向、応力集中、クリープ、疲労は未評価。材料定数は自動推定しない。
+- 下穴: M2/M2.5/M3/M4/M5/M6の並目切削タップ下穴、指定深さ。熱圧入インサートは製品別メーカー値を入力する。STIねじ用の専用下穴表は未対応。
+- 実ソフト検証手順: テストSTLをStudio/Orcaで開き、色表示と実際のフィラメント割当を別に記録する。Studioで同じ機種・工程・材料プロファイルを選び、標準出力とAPI出力のZIP構成、読み込み、プレビュー、レイヤー・温度・経路を比較する。ファームウェア確認なしでM600を実行しない。上記試験を通るまで機種互換を宣言せず、Issueを閉じない。
+
+追加安全確認: 開始・終了の有効なカスタムG-codeにもM600確認ゲートを適用する。行番号付き・小文字・先頭ゼロ付きの明示コマンドを検査するが、任意のマクロやファームウェア命令の完全な安全解析ではない。ZIP64、暗号化ZIP等は既存の3MF読込と同様に未対応。新規Rustコードのcargo fmt、Clippy、全ターゲットビルド・テストは現環境で未実行であり、CI通過を確認するまでDraftとする。
+
+### 追加監査（2026-12-07）
+- [Bambu Studio公式CLI Wiki](https://github.com/bambulab/BambuStudio/wiki/Command-Line-Usage) では `--load-settings` と `--load-filaments` に完全な設定JSONを要求する（配布される継承プロファイル断片ではない）。`--export-3mf` はプロジェクト出力であり、拡張子だけで印刷用コンテナとみなさず、上記の構造検査を行う。
+- [Creator 5公式仕様](https://www.flashforge.com/collections/3d-printers/products/flashforge-creator-5) の256×256×256 mmを再照合。造形範囲と機械の動作許可は別である。
+- M600検出ではLF・CRLFに加えてCR単独を行境界として扱う。コメント行の後にあるCR区切りのM600も確認ゲートを回避できないよう回帰テストを追加した。
+- PR #1156 の旧head `116ccafcca53b8bef7664e6011a438183748438f` の [Linux Check](https://github.com/07egta/NODES/actions/runs/47838587436) はfmtで失敗したため、CIが生成した67個の整形差分を元ファイルと照合して適用した。修正後SHAのCIは別途確認が必要。実機・Studio・Orcaの動作は未検証のまま。
+
+- TRONXY Moore 1 の180×180×180 mmも[メーカー製品ページ](https://www.tronxy3d.com/products/tronxy-moore-1-mini-clay-3d-printer)と一致。Marlin汎用の値は例示値。
+- #657: 下穴寸法ノードの方式0は従来の切削タップ／明示指定径、方式1は [CNC Kitchen Dimensions & Design Guidelines](https://cnckitchen.com/s/CNCKitchen_Heat-Set-Insert-Dimensions-and-Design-Guidelines.pdf#page=2) の標準長（M2×3、M2.5×4、M3×5.7、M4×8.1、M5×9.5、M6×12.7）に限定。止まり穴では L+1 mm を下限とする。短尺・VORON・他社品は方式0でメーカー指定径を入力。方式2は [OSG技術資料14-3 p.72](https://www.osg.co.jp/media_dl/technical/file/t_6.pdf#page=73) のインサートねじ用切削タップ適用ドリル径（熱圧入ではない）。方式2の穴深さは工具の食付き・インサート長・底部余裕を別途確認する。表値は樹脂造形後の精度、肉厚、強度を保証しない。独立期待値テストを追加したが実機確認はしていない。
+- 試験的Bambuアーカイブは空白のみ、許可されない制御文字、CR区切りのM600も拒否する。フィクスチャを追加。

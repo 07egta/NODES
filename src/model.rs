@@ -1177,6 +1177,12 @@ pub enum NodeKind {
     // Soft control-point moves for NURBS curves and surfaces, appended.
     CurveSoftMove,
     SurfaceSoftMove,
+    // Print preparation nodes (#1156), appended.
+    GcodeHeightColorPlan,
+    PrintAxisCompensation,
+    PrintCalibrationCoupon,
+    PrintSnapFit,
+    PrintScrewHole,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2153,6 +2159,11 @@ impl NodeKind {
             Self::BoxMapOriented,
             Self::CurveSoftMove,
             Self::SurfaceSoftMove,
+            Self::GcodeHeightColorPlan,
+            Self::PrintAxisCompensation,
+            Self::PrintCalibrationCoupon,
+            Self::PrintSnapFit,
+            Self::PrintScrewHole,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
