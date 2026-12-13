@@ -12,6 +12,7 @@ mod evaluation;
 mod high_order;
 mod scalar_quadratic_length;
 mod scalar_rational_length;
+mod stationary_length;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
 pub type Point3 = [f64; 3];
@@ -27,6 +28,7 @@ const DEFAULT_ARC_TOLERANCE: ArcTolerance = ArcTolerance {
     relative: 1e-9,
 };
 const ARC_NONCONVERGENCE: &str = "弧長計算が収束しません。曲線を分割してください。";
+const ARC_BUDGET: &str = "弧長計算の予算を超えました。";
 
 pub mod control_edit;
 
@@ -861,7 +863,8 @@ impl CurveGeometry {
         ])
     }
     pub fn tangent(&self, t: f64) -> R<Point3> {
-        let previous = self.derivatives(t)?[1];
+        // A tangent only needs the first derivative. Do not let an unrelated
+        // second-derivative overflow preempt the stable NURBS evaluation.
         if let Basis::Nurbs(curve) = self.basis.as_ref() {
             // Evaluate the tangent in local homogeneous coordinates. The native
             // right side deliberately matches the existing trimmed-knot convention.
@@ -874,7 +877,7 @@ impl CurveGeometry {
                 return unit(scaled);
             }
         }
-        unit(previous)
+        unit(self.derivatives(t)?[1])
     }
     pub fn curvature(&self, t: f64) -> R<f64> {
         let (d, dd) = match self.basis.as_ref() {
@@ -1443,14 +1446,21 @@ impl CurveGeometry {
         if let Some(n) = self.as_nurbs().filter(|n| n.degree() == 1) {
             return self.linear_length_table(n, tolerance, cancel);
         }
-        let mut work = 0;
+        // Interior cusps become breakpoints so no quadrature interval straddles
+        // a kink. If the split integration still cannot converge (pathological
+        // weights), keep the legacy span integration and its diagnostics.
         let breaks = self.breaks();
-        let mut table = LengthTable::new(breaks.len().saturating_sub(1), tolerance);
-        for w in breaks.windows(2) {
-            stopped(cancel)?;
-            let whole = self.gauss(w[0], w[1], &mut work)?;
-            self.refine([w[0], w[1]], whole, 0, &mut work, &mut table, cancel)?;
-        }
+        let split = stationary_length::with_zero_speed_breaks(self, breaks.clone(), cancel)?;
+        let table = if split.len() > breaks.len() {
+            match self.adaptive_table(&split, tolerance, cancel) {
+                Err(e) if e == ARC_NONCONVERGENCE || e == ARC_BUDGET => {
+                    self.adaptive_table(&breaks, tolerance, cancel)?
+                }
+                other => other?,
+            }
+        } else {
+            self.adaptive_table(&breaks, tolerance, cancel)?
+        };
         stopped(cancel)?;
         if self
             .as_nurbs()
@@ -1465,6 +1475,22 @@ impl CurveGeometry {
         }
         if self.above_quadratic_polygon_bound(table.total) {
             return Err("弧長の推定値が制御点を結ぶ距離より長く、精度を確認できません。".into());
+        }
+        Ok(table)
+    }
+
+    fn adaptive_table(
+        &self,
+        breaks: &[f64],
+        tolerance: ArcTolerance,
+        cancel: &dyn Fn() -> bool,
+    ) -> R<LengthTable> {
+        let mut work = 0;
+        let mut table = LengthTable::new(breaks.len().saturating_sub(1), tolerance);
+        for w in breaks.windows(2) {
+            stopped(cancel)?;
+            let whole = self.gauss(w[0], w[1], &mut work)?;
+            self.refine([w[0], w[1]], whole, 0, &mut work, &mut table, cancel)?;
         }
         Ok(table)
     }
@@ -1654,7 +1680,7 @@ impl CurveGeometry {
     fn gauss(&self, a: f64, b: f64, work: &mut usize) -> R<f64> {
         *work += 5;
         if *work > MAX_QUAD_WORK {
-            return Err("弧長計算の予算を超えました。".into());
+            return Err(ARC_BUDGET.into());
         }
         // Five point Gauss-Legendre quadrature; never evaluates exactly at a kink.
         let mid = (a + b) / 2.;
@@ -2301,6 +2327,27 @@ mod arc_inverse_tests {
 #[cfg(test)]
 mod curvature_tests {
     use super::*;
+
+    #[test]
+    fn tangent_does_not_require_a_finite_second_derivative() {
+        for width in [1.0, 1.0e-154, 1.0e-160] {
+            let basis = NurbsCurve::new(
+                2,
+                vec![[0., 0., 0.], [4., 3., 0.], [12., 0., 0.]],
+                vec![1.; 3],
+                vec![0., 0., 0., width, width, width],
+            )
+            .unwrap();
+            let curve = CurveGeometry::nurbs(basis);
+            let forward = curve.tangent(0.5).unwrap();
+            let backward = curve.reversed().tangent(0.5).unwrap();
+            assert!(norm(sub(forward, [1., 0., 0.])) < 1e-12);
+            assert!(norm(sub(backward, [-1., 0., 0.])) < 1e-12);
+        }
+        let stationary =
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [0.; 3], [1., 0., 0.]]).unwrap());
+        assert!(stationary.tangent(0.).is_err());
+    }
 
     #[test]
     fn rational_quadratic_curvature_is_translation_invariant() {
