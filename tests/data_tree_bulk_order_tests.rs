@@ -241,7 +241,9 @@ fn random_tree(rng: &mut Rng, max_branches: u32, max_depth: u32) -> Tree {
 }
 
 fn trim_oracle(tree: &Tree, levels: usize) -> Map {
-    remap_oracle(tree, |p| p[..p.len().saturating_sub(levels).max(1)].to_vec())
+    remap_oracle(tree, |p| {
+        p[..p.len().saturating_sub(levels).max(1)].to_vec()
+    })
 }
 
 fn unflatten_oracle(data: &Tree, guide: &Tree) -> Map {
@@ -258,8 +260,15 @@ fn randomized_trees_keep_the_map_built_paths_order_and_items() {
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
     for case in 0..400 {
         let tree = random_tree(&mut rng, if case % 4 == 0 { 60 } else { 12 }, 4);
-        let ctx = format!("case {case}: {:?}", tree.branches.keys().collect::<Vec<_>>());
-        assert_eq!(dt::graft(&tree).unwrap().branches, graft_oracle(&tree), "{ctx}");
+        let ctx = format!(
+            "case {case}: {:?}",
+            tree.branches.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            dt::graft(&tree).unwrap().branches,
+            graft_oracle(&tree),
+            "{ctx}"
+        );
         for size in [1, 2, 3] {
             assert_eq!(
                 dt::partition(&tree, size).unwrap().branches,
@@ -281,7 +290,10 @@ fn randomized_trees_keep_the_map_built_paths_order_and_items() {
             if k >= min_depth && k > 0 {
                 assert!(up.is_err() && down.is_err(), "{ctx} shift {k}");
             } else {
-                assert_eq!(up.unwrap().branches, remap_oracle(&tree, |p| p[k..].to_vec()));
+                assert_eq!(
+                    up.unwrap().branches,
+                    remap_oracle(&tree, |p| p[k..].to_vec())
+                );
                 assert_eq!(
                     down.unwrap().branches,
                     remap_oracle(&tree, |p| p[..p.len() - k].to_vec())
