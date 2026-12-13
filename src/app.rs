@@ -45,6 +45,8 @@ mod node_name_edit;
 
 use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod layers;
+mod project_open_error;
+mod project_properties;
 mod release_info;
 #[cfg(test)]
 mod visual_regression_tests;
@@ -353,9 +355,11 @@ pub struct NodesApp {
     file_path: Option<PathBuf>,
     recent_projects: crate::recent_projects_ui::RecentProjects,
     external_open_failure: Option<cold_open::Failure>,
+    project_open_failure: Option<project_open_error::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
+    project_properties_name: Option<String>,
     search: String,
     palette_query: String,
     palette_ime: bool,
@@ -574,9 +578,11 @@ impl NodesApp {
                 screenshot.is_none(),
             ),
             external_open_failure,
+            project_open_failure: None,
             file_picker: None,
             after_save: None,
             dirty: false,
+            project_properties_name: None,
             search: String::new(),
             palette_query: String::new(),
             palette_ime: false,
@@ -979,7 +985,7 @@ impl NodesApp {
             PendingAction::Open(path) => match persistence::load(&path) {
                 Ok(p) => Some((p, Some(path))),
                 Err(e) => {
-                    self.notify(e, true);
+                    self.project_open_failure = Some(project_open_error::Failure::new(&path, &e));
                     None
                 }
             },
@@ -990,6 +996,7 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
+            self.project_open_failure = None;
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
@@ -998,6 +1005,7 @@ impl NodesApp {
             self.layers = layers::Layers::default();
             self.timeline = Timeline::default();
             self.timeline_open = false;
+            self.project_properties_name = None;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -2262,6 +2270,12 @@ impl NodesApp {
                             }
                             if ui.button("名前を付けて保存").clicked() {
                                 self.save(true);
+                                ui.close();
+                            }
+                            if ui.button("作品プロパティ…").clicked() {
+                                self.project_properties_name = Some(self.project.name.clone());
+                                self.palette_open = false;
+                                self.command_palette.close();
                                 ui.close();
                             }
                             ui.separator();
@@ -4040,8 +4054,10 @@ impl NodesApp {
     }
     fn coordinate_popup_allowed(&self) -> bool {
         self.confirm_action.is_none()
+            && self.project_properties_name.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
+            && self.project_open_failure.is_none()
             && self.file_picker.is_none()
             && !self.find_open
             && !self.palette_open
@@ -5038,6 +5054,7 @@ impl NodesApp {
                     self.layers = layers::Layers::default();
                     self.timeline = Timeline::default();
                     self.timeline_open = false;
+                    self.project_properties_name = None;
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
@@ -5299,6 +5316,11 @@ impl eframe::App for NodesApp {
                 && !self.shortcuts_open
                 && !self.keyboard_bindings.ime_blocked,
         );
+        self.canvas.allow_keyboard_zoom_once(
+            self.project_properties_name.is_none() && !ctx.wants_keyboard_input(),
+        );
+        self.canvas
+            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input() && !self.cad_commands.is_open());
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
@@ -5312,8 +5334,10 @@ impl eframe::App for NodesApp {
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
+            && self.project_properties_name.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
+            && self.project_open_failure.is_none()
             && !self.palette_open
             && !self.command_palette.open
             && !self.cad_commands.is_open()
@@ -5377,8 +5401,10 @@ impl eframe::App for NodesApp {
         // A dialog or native close can arrive after the palette was opened.
         // Do not let its explicit Enter/Escape routing run behind the dialog.
         if self.confirm_action.is_some()
+            || self.project_properties_name.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
+            || self.project_open_failure.is_some()
             || self.file_picker.is_some()
             || self.cad_commands.is_open()
             || ctx.input(|input| input.viewport().close_requested())
@@ -5390,7 +5416,11 @@ impl eframe::App for NodesApp {
                 self.execute_command(action, ctx);
             }
         }
-        self.find_window(ctx);
+        // The find window consumes navigation and Escape explicitly; leave its
+        // state intact but don't route those keys behind the properties modal.
+        if self.project_properties_name.is_none() {
+            self.find_window(ctx);
+        }
         self.persist_shelf_lists();
         if self.screenshot.is_none()
             && let Err(e) = self.shelf.persist_usage()
@@ -5452,6 +5482,7 @@ impl eframe::App for NodesApp {
             self.show_workspace = true;
         }
         self.control_panel.show(ctx, &mut self.project);
+        self.project_properties_dialog(ctx);
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
@@ -5490,6 +5521,15 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
+        if self.external_open_failure.is_none()
+            && self.recovery.is_empty()
+            && self.confirm_action.is_none()
+            && self.file_picker.is_none()
+            && let Some(failure) = &mut self.project_open_failure
+            && failure.show(ctx)
+        {
+            self.project_open_failure = None;
+        }
         self.cad_commands.poll(ctx);
         if self.confirm_action.is_some()
             || !self.recovery.is_empty()
@@ -5564,6 +5604,7 @@ impl eframe::App for NodesApp {
         let save_shortcut = save_shortcut.filter(|_| {
             !self.replaced_document_this_frame
                 && self.confirm_action.is_none()
+                && self.project_open_failure.is_none()
                 && self.file_picker.is_none()
         });
         if save_shortcut.is_some() {
