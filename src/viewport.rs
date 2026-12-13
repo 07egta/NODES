@@ -26,6 +26,8 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod touch_navigation;
+use touch_navigation::{TouchFrame, TouchNavigation, TouchSample};
 mod camera_navigation;
 #[path = "viewport_dimensions.rs"]
 mod dimensions;
@@ -506,6 +508,7 @@ pub struct Viewport {
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
     precision_measure: precision_measure::PrecisionMeasure,
+    touch_navigation: TouchNavigation,
     /// Set by the app before painting; search and modal controls take priority.
     pub keyboard_orbit_enabled: bool,
     #[cfg(test)]
@@ -559,6 +562,7 @@ impl Default for Viewport {
             pending_box_selection: None,
             box_select_enabled: true,
             precision_measure: precision_measure::PrecisionMeasure::default(),
+            touch_navigation: TouchNavigation::default(),
             keyboard_orbit_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
@@ -1168,6 +1172,7 @@ impl Viewport {
             self.empty_box_press = None;
             self.box_drag = None;
             self.gumball.suspend();
+            self.touch_navigation.cancel();
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -1216,16 +1221,89 @@ impl Viewport {
         self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        if response.hovered() && !gumball_used && !cube_input {
+        // egui reports native touches in addition to emulated pointer events.
+        // Capture the gesture once, before wheel, selection and orbit routing.
+        let transform = ui.ctx().layer_transform_from_global(response.layer_id);
+        let local = |p: Pos2| transform.map_or(p, |t| t * p);
+        let touch_frame = ui.input(|i| {
+            let focus_lost = i
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::WindowFocused(false)));
+            TouchFrame {
+                now: i.time,
+                focused: i.focused && !focus_lost,
+                enabled: self.cage_overlay.is_none(),
+                can_start: response.hovered() || response.is_pointer_button_down_on(),
+                any_touches: i.any_touches(),
+                primary_down: i.pointer.primary_down(),
+                // A complete, very short two-contact gesture may be coalesced
+                // into one input batch, leaving no MultiTouchInfo at all.
+                coalesced: i
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Touch {
+                                phase: egui::TouchPhase::Start,
+                                ..
+                            }
+                        )
+                    })
+                    .take(2)
+                    .count()
+                    == 2,
+                sample: i.multi_touch().map(|info| {
+                    let center = local(info.center_pos);
+                    TouchSample {
+                        started_at: info.start_time,
+                        start: local(info.start_pos),
+                        center,
+                        translation: center - local(info.center_pos - info.translation_delta),
+                        zoom: info.zoom_delta,
+                        fingers: info.num_touches,
+                    }
+                }),
+            }
+        });
+        let focused = touch_frame.focused;
+        let touch = self.touch_navigation.step(rect, touch_frame);
+        if let Some(motion) = touch.motion {
+            // Move the old focal-plane anchor to the new two-finger center.
+            if motion.zoom != 1.0 {
+                self.zoom_by(rect, motion.zoom, Some(motion.anchor));
+            }
+            if motion.pan != Vec2::ZERO {
+                self.pan_by_screen(rect, motion.pan);
+            }
+        }
+        if touch.block_pointer {
+            self.empty_box_press = None;
+            self.pending_box_selection = None;
+            if let Some(drag) = &mut self.box_drag {
+                drag.cancelled = true;
+            }
+        }
+        if response.hovered() && !touch.block_pointer && !gumball_used && !cube_input {
             let options = ui.ctx().options(|options| options.input_options);
             let preset = ui_polish::nav_preset();
             let wheel = ui.input(|input| Self::wheel_zoom(input, options));
             if let Some((factor, from_center)) = wheel {
                 if ui_polish::scroll_action(preset, from_center) == ui_polish::NavAction::Pan {
                     let scroll = ui.input(|i| i.smooth_scroll_delta);
-                    self.pan_by_screen(rect, scroll);
+                    if scroll.x.is_finite() && scroll.y.is_finite() {
+                        self.pan_by_screen(rect, scroll);
+                    }
                 } else {
                     self.zoom_by(rect, factor, if from_center { None } else { pointer });
+                }
+            } else if preset == ui_polish::NavPreset::Trackpad {
+                // wheel_zoom intentionally tests vertical scroll only. A
+                // horizontal-only trackpad swipe still moves the view.
+                let scroll = ui.input(|i| i.smooth_scroll_delta);
+                if scroll.x.is_finite() && scroll.y.is_finite() && scroll.x.abs() > 0.01 {
+                    self.pan_by_screen(rect, scroll);
                 }
             }
             // Trackpad pinch zooms about the cursor. A Ctrl+scroll already zoomed above.
@@ -1252,21 +1330,10 @@ impl Viewport {
         };
         let shift = ui.input(|i| i.modifiers.shift);
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-        let (alt, focused, primary_down) = ui.input(|i| {
-            // Native focus can be lost and regained in one input batch.
-            // Discard pre-loss selection gestures even when final focus is true.
-            let focus_lost = i
-                .events
-                .iter()
-                .any(|event| matches!(event, egui::Event::WindowFocused(false)));
-            (
-                i.modifiers.alt,
-                i.focused && !focus_lost,
-                i.pointer.primary_down(),
-            )
-        });
+        let (alt, primary_down) = ui.input(|i| (i.modifiers.alt, i.pointer.primary_down()));
         let was_capturing = self.precision_measure.capturing();
         let box_available = focused
+            && !touch.block_pointer
             && !cube_input
             && self.box_select_enabled
             && items.is_some()
@@ -1320,15 +1387,23 @@ impl Viewport {
             && !cube_input
             && let Some(overlay) = &self.cage_overlay
         {
-            let camera = self.camera(rect);
-            let project = move |p: V3| camera.project(p);
-            let view = crate::cage_edit::View {
-                project: &project,
-                right: camera.right,
-                up: camera.up,
-                scale: camera.scale,
-            };
-            cage_used = overlay.interact(&response, ctrl, shift, &view, &mut self.cage_events);
+            if touch.block_pointer {
+                // Finish a pre-existing drag, but never send a synthetic
+                // click or geometry delta from a multi-touch gesture.
+                if !overlay.moving.is_empty() && (response.drag_stopped() || !primary_down) {
+                    self.cage_events.push(crate::cage_edit::CageEvent::DragEnd);
+                }
+            } else {
+                let camera = self.camera(rect);
+                let project = move |p: V3| camera.project(p);
+                let view = crate::cage_edit::View {
+                    project: &project,
+                    right: camera.right,
+                    up: camera.up,
+                    scale: camera.scale,
+                };
+                cage_used = overlay.interact(&response, ctrl, shift, &view, &mut self.cage_events);
+            }
         }
         // Alt+drag from empty space starts a selection rectangle (#673). A node
         // or cage handle under the press keeps its existing drag behaviour.
@@ -1367,7 +1442,7 @@ impl Viewport {
                 shift,
             },
         );
-        match drag {
+        match drag.filter(|_| !touch.block_pointer) {
             Some(ui_polish::NavAction::Pan)
                 if !cube_input && !cage_used && !box_drag_active && !gumball_used =>
             {
@@ -1381,7 +1456,12 @@ impl Viewport {
             _ => {}
         }
 
-        if self.auto_rotate && !response.dragged() && !box_drag_active && !gumball_used {
+        if self.auto_rotate
+            && !response.dragged()
+            && !box_drag_active
+            && !gumball_used
+            && !touch.block_pointer
+        {
             let dt = ui.input(|i| i.stable_dt.min(0.05));
             self.advance_yaw(f64::from(dt) * 0.24);
             ui.ctx().request_repaint();
@@ -1644,6 +1724,7 @@ impl Viewport {
                     && !cube_input
                     && !response.dragged()
                     && !blocked
+                    && !touch.block_pointer
                     && !self.auto_rotate
                     && !gumball_used
                     && self.cage_overlay.is_none()
@@ -1760,6 +1841,7 @@ impl Viewport {
         if cage_used
             || gumball_used
             || cube_input
+            || touch.block_pointer
             || !focused
             || !self.box_select_enabled
             || items.is_none()
@@ -1928,6 +2010,7 @@ impl Viewport {
                         ui.end_row();
                     }
                 });
+                ui.label("タッチ画面：二本指で拡大・縮小、二本指を同時に動かすと移動");
             });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
