@@ -1,6 +1,7 @@
 #[path = "canvas_midpoint_insert.rs"]
 mod midpoint_insert;
 
+use crate::canvas_touch::TouchGate;
 use crate::data_view;
 use crate::melt;
 use crate::theme;
@@ -27,11 +28,13 @@ const ROW: f32 = 28.0;
 /// Size of a reroute dot, which is drawn small instead of as a full card.
 const DOT_W: f32 = 34.0;
 const DOT_H: f32 = 26.0;
-/// Snap grid in world units (matches the dot grid drawn at zoom 1).
+/// Snap grid in world units (the display lattice may show a coarser subset).
 pub const GRID: f32 = 24.0;
 /// How many numeric inputs of a card are drawn as sliders.
 const CARD_SLIDERS: usize = 3;
 
+#[path = "canvas_grid.rs"]
+mod background_grid;
 #[path = "canvas_grid_layout.rs"]
 mod grid_layout;
 
@@ -63,6 +66,8 @@ pub struct GraphCanvas {
     pub last_rect: Option<Rect>,
     /// 格子に吸着: nodes snap to the grid when a drag ends.
     pub snap: bool,
+    /// Session-local grid spacing; None preserves the legacy 24-unit default.
+    grid_step: Option<u16>,
     /// Hide the navigation overlay when editing dense graphs.
     pub hide_minimap: bool,
     /// Hide the faint dot grid.
@@ -93,6 +98,7 @@ pub struct GraphCanvas {
     keyboard_output_popup: Option<(NodeId, u64, Id)>,
     keyboard_zoom_start_focus_free: bool,
     space_pan_blocked_until_release: bool,
+    touch_gate: TouchGate,
     keyboard_coordinate_focus: Option<Id>,
 }
 
@@ -779,6 +785,7 @@ impl GraphCanvas {
         self.wire_drag = false;
         self.box_start = None;
         self.box_base.clear();
+        self.touch_gate = TouchGate::default();
         self.editing_note = None;
         self.note_focus = false;
         self.fit_selection_requested = false;
@@ -802,6 +809,47 @@ impl GraphCanvas {
         self.selected.clear();
         self.selected.insert(id);
     }
+    pub(crate) fn grid_step(&self) -> u16 {
+        self.grid_step.unwrap_or(GRID as u16)
+    }
+
+    pub(crate) fn set_grid_step(&mut self, step: u16) {
+        self.grid_step = Some(step.clamp(1, 1024));
+    }
+
+    pub(crate) fn snap_status(&self, ctrl: bool) -> String {
+        let state = if !self.snap {
+            "OFF"
+        } else if ctrl && self.dragging.is_some() {
+            "一時OFF"
+        } else {
+            "ON"
+        };
+        format!("吸着 {state} · {}", self.grid_step())
+    }
+
+    /// Use the actual release event rather than the frame's final modifiers.
+    /// Focus loss or cancellation must not cause an implicit grid edit.
+    fn snap_at_release(&self, ui: &egui::Ui) -> bool {
+        self.snap
+            && ui.input(|i| {
+                i.focused
+                    && !i
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::WindowFocused(false)))
+                    && i.events.iter().find_map(|event| match event {
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers,
+                            ..
+                        } => Some(!modifiers.ctrl),
+                        _ => None,
+                    }) == Some(true)
+            })
+    }
+
     /// Context actions on an already selected node keep the whole selection.
     fn select_for_action(&mut self, id: NodeId) {
         if !self.selected.contains(&id) {
@@ -855,7 +903,8 @@ impl GraphCanvas {
             }
         }
         if released {
-            if self.snap {
+            // Ctrl held at the release event skips the snap for this drop only.
+            if self.snap_at_release(ui) {
                 self.snap_selected(p);
             }
             self.clear_node_drag();
@@ -864,18 +913,21 @@ impl GraphCanvas {
 
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
     fn snap_selected(&self, p: &mut Project) {
+        let grid = f32::from(self.grid_step());
         // The nearest grid point can lie outside the persisted coordinate
         // range (1,000,000 rounds to 1,000,008 on the 24-unit grid).
-        let limit = (1e6 / GRID).floor() * GRID;
+        let limit = (1_000_000.0_f32 / grid).floor() * grid;
         for id in &self.selected {
             if let Some(index) = self.node_indices.get(*id) {
                 let m = &mut p.graph.nodes[index];
-                m.position = m
-                    .position
-                    .map(|value| ui_polish::snap(value, GRID).clamp(-limit, limit));
+                m.position = [
+                    ui_polish::snap(m.position[0], grid).clamp(-limit, limit),
+                    ui_polish::snap(m.position[1], grid).clamp(-limit, limit),
+                ];
             }
         }
     }
+
     pub fn fit(&self, project: &mut Project, rect: Rect) {
         self.fit_nodes(project, rect, false);
     }
@@ -1233,6 +1285,24 @@ impl GraphCanvas {
         {
             self.close_coordinate_keyboard_popup(ui.ctx());
         }
+        // A cancelled or multi-contact touch must not leak a synthetic click.
+        // Single-contact pen/touch remains handled by existing egui widgets.
+        let touch_blocked = ui.input(|input| {
+            self.touch_gate.observe(
+                &input.raw.events,
+                input.raw.focused,
+                input.pointer.any_down(),
+            )
+        });
+        if touch_blocked {
+            self.connecting = None;
+            self.dragging = None;
+            self.wire_drag = false;
+            self.box_start = None;
+            self.box_base.clear();
+            // Disable before allocating the canvas response and its children.
+            ui.disable();
+        }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
         self.last_rect = Some(rect);
@@ -1472,19 +1542,16 @@ impl GraphCanvas {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, theme::canvas_bg());
         let zoom = p.zoom;
-        let spacing = GRID * zoom;
-        if !self.hide_grid && spacing >= 8. {
-            let sx = rect.left() + p.pan[0].rem_euclid(spacing);
-            let sy = rect.top() + p.pan[1].rem_euclid(spacing);
-            let mut x = sx;
-            while x < rect.right() {
-                let mut y = sy;
-                while y < rect.bottom() {
-                    painter.circle_filled(egui::pos2(x, y), 0.8, theme::grid_dot());
-                    y += spacing;
-                }
-                x += spacing;
-            }
+        if !self.hide_grid {
+            // The lattice scales with the user's grid step (GRID by default).
+            let grid_zoom = zoom * f32::from(self.grid_step()) / GRID;
+            background_grid::paint(
+                &painter,
+                rect,
+                p.pan,
+                grid_zoom,
+                ui.ctx().pixels_per_point(),
+            );
         }
         // A queued pointer move after mouse-up is not part of the wire drag.
         let wire_release = if self.wire_drag && ui.input(|i| i.pointer.primary_released()) {
@@ -5292,6 +5359,89 @@ mod premium_tests {
     }
 
     #[test]
+    fn group_membership_recovers_invisible_group_and_selects_only_its_members() {
+        use annotations::MembershipEdit::{Add, Remove};
+
+        for old_members in [vec![], vec![999]] {
+            let ctx = egui::Context::default();
+            let mut canvas = GraphCanvas::default();
+            let mut graph = Graph::default();
+            let a = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+            let b = graph.add(NodeKind::Number, [380., 100.]).unwrap();
+            let c = graph.add(NodeKind::Number, [100., 350.]).unwrap();
+            annotations::add_group(&mut graph, &[a, b], "同名").unwrap();
+            graph.groups.push(annotations::Group {
+                name: "同名".into(),
+                color: GROUP_COLORS[4],
+                nodes: old_members,
+            });
+            let before_nodes = graph.nodes.clone();
+            let peer = graph.groups[0].clone();
+            let mut project = Project::new("empty group fixture", graph);
+            project.pan = [0., 0.];
+            project.zoom = 1.;
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let rect = canvas.last_rect.unwrap();
+            let peer_bounds = group_rect(&project, &canvas.node_indices, &[a, b], rect);
+            assert!(peer_bounds.is_some());
+            assert!(
+                group_rect(
+                    &project,
+                    &canvas.node_indices,
+                    &project.graph.groups[1].nodes,
+                    rect,
+                )
+                .is_none()
+            );
+
+            let selection = BTreeSet::from([c]);
+            assert!(annotations::edit_group_members(
+                &mut project.graph,
+                1,
+                &selection,
+                Add,
+            ));
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let recovered = group_rect(
+                &project,
+                &canvas.node_indices,
+                &project.graph.groups[1].nodes,
+                rect,
+            )
+            .unwrap();
+            assert_eq!(
+                group_rect(&project, &canvas.node_indices, &[a, b], rect),
+                peer_bounds
+            );
+            assert_eq!(project.graph.groups[1].color, GROUP_COLORS[4]);
+            assert_eq!(project.graph.groups[1].name, "同名");
+            canvas.select_only(a);
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                recovered.min + egui::vec2(44., 12.),
+                egui::PointerButton::Primary,
+                false,
+            );
+            assert_eq!(canvas.selected, selection);
+            assert_eq!(project.graph.nodes, before_nodes);
+
+            assert!(annotations::edit_group_members(
+                &mut project.graph,
+                1,
+                &selection,
+                Remove,
+            ));
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            assert_eq!(project.graph.groups, vec![peer]);
+            assert_eq!(project.graph.nodes, before_nodes);
+            assert_eq!(
+                group_rect(&project, &canvas.node_indices, &[a, b], rect),
+                peer_bounds
+            );
+        }
+    }
+
+    #[test]
     fn slow_group_drag_moves_as_far_as_one_fast_movement() {
         let slow = [
             egui::vec2(2., 0.),
@@ -5324,6 +5474,124 @@ mod premium_tests {
         let (delta, selected) = group_drag_positions(1., &[egui::vec2(2., 1.)]);
         assert_eq!(delta, [Vec2::ZERO; 3]);
         assert_eq!(selected.len(), 2);
+    }
+
+    // Exercise the real empty-canvas context menu, including groups with no
+    // drawable rectangle. Locate labels from egui's paint output, not fixed pixels.
+    #[test]
+    fn group_membership_menu_reaches_legacy_empty_and_stale_groups() {
+        fn text_position(output: &egui::FullOutput, label: &str, below: f32) -> Option<Pos2> {
+            fn find(shape: &Shape, label: &str, below: f32) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let point = text.pos + text.galley.size() * 0.5;
+                        (point.y > below).then_some(point)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, label, below)),
+                    _ => None,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    find(&shape.shape, label, below)
+                        .filter(|point| shape.clip_rect.contains(*point))
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+        }
+
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [320., 160.]).unwrap();
+        let b = graph.add(NodeKind::Add, [610., 300.]).unwrap();
+        graph.connect(a, b, "a").unwrap();
+        let empty = annotations::Group {
+            name: "legacy empty".into(),
+            color: GROUP_COLORS[2],
+            nodes: vec![],
+        };
+        let stale = annotations::Group {
+            name: "legacy stale".into(),
+            color: GROUP_COLORS[3],
+            nodes: vec![u64::MAX],
+        };
+        graph.groups.extend([empty.clone(), stale.clone()]);
+        annotations::add_group(&mut graph, &[a, b], "peer").unwrap();
+        let peer = graph.groups[2].clone();
+        let original_nodes = graph.nodes.clone();
+        let mut filled = empty.clone();
+        filled.nodes = vec![a];
+        let mut project = Project::new("legacy group menu", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+
+        for (header, action, expected) in [
+            (
+                "1: legacy empty（0 ノード）",
+                "選択ノードを追加",
+                vec![filled, stale.clone(), peer.clone()],
+            ),
+            (
+                "1: legacy empty（1 ノード）",
+                "選択ノードを除外",
+                vec![stale, peer.clone()],
+            ),
+            (
+                "1: legacy stale（0 ノード）",
+                "空グループを削除",
+                vec![peer],
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut canvas = GraphCanvas {
+                hide_minimap: true,
+                selected: BTreeSet::from([a]),
+                ..Default::default()
+            };
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let blank = canvas.last_rect.unwrap().left_top() + egui::vec2(50., 50.);
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                blank,
+                egui::PointerButton::Secondary,
+                false,
+            );
+            let menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let submenu = text_position(&menu, "グループの所属ノードを編集", f32::NEG_INFINITY)
+                .expect("empty canvas must expose group membership editing");
+            wire_frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                false,
+                vec![egui::Event::PointerMoved(submenu)],
+            );
+            let mut menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            // Egui may open a submenu on hover; click only if it is not open.
+            if text_position(&menu, header, f32::NEG_INFINITY).is_none() {
+                wire_click(
+                    |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                    submenu,
+                    egui::PointerButton::Primary,
+                    false,
+                );
+                menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            }
+            let row = text_position(&menu, header, f32::NEG_INFINITY)
+                .expect("legacy group must appear without a canvas rectangle");
+            let target = text_position(&menu, action, row.y)
+                .expect("the first group must expose the requested action");
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                target,
+                egui::PointerButton::Primary,
+                false,
+            );
+            assert_eq!(project.graph.groups, expected);
+            assert_eq!(project.graph.nodes, original_nodes);
+            assert_eq!(canvas.selected, BTreeSet::from([a]));
+            project.validate().unwrap();
+        }
     }
 
     fn wire_midpoint_fixture() -> (egui::Context, GraphCanvas, Project, NodeId, NodeId, Pos2) {

@@ -35,15 +35,19 @@ pub enum OutputFormat {
     ThreeMf,
     Obj,
     Ply,
+    Gltf,
+    Glb,
 }
 
 impl OutputFormat {
-    pub const ALL: [OutputFormat; 5] = [
+    pub const ALL: [OutputFormat; 7] = [
         OutputFormat::StlBinary,
         OutputFormat::StlAscii,
         OutputFormat::ThreeMf,
         OutputFormat::Obj,
         OutputFormat::Ply,
+        OutputFormat::Gltf,
+        OutputFormat::Glb,
     ];
 
     pub fn extension(self) -> &'static str {
@@ -52,6 +56,8 @@ impl OutputFormat {
             Self::ThreeMf => "3mf",
             Self::Obj => "obj",
             Self::Ply => "ply",
+            Self::Gltf => "gltf",
+            Self::Glb => "glb",
         }
     }
 
@@ -62,6 +68,8 @@ impl OutputFormat {
             Self::ThreeMf => "3MF（試験的）",
             Self::Obj => "OBJ（3D ソフト用）",
             Self::Ply => "PLY（バイナリ・色つき可）",
+            Self::Gltf => "glTF 2.0（形状・埋込バッファ）",
+            Self::Glb => "GLB 2.0（形状・バイナリ）",
         }
     }
 }
@@ -215,14 +223,21 @@ fn signed_volume(body: &Mesh) -> f64 {
             .map(|(a, b, c)| dot(sub(a, origin), cross(sub(b, origin), sub(c, origin))) / 6.0),
     )
 }
-fn bounds(bodies: &[Mesh]) -> Option<([f64; 3], [f64; 3])> {
+/// Bounds of the printable triangles, not storage vertices left by modelling operations.
+fn printable_bounds(bodies: &[Mesh]) -> Option<([f64; 3], [f64; 3])> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for body in bodies {
-        for p in &body.vertices {
-            for (axis, value) in p.iter().enumerate() {
-                lo[axis] = lo[axis].min(*value);
-                hi[axis] = hi[axis].max(*value);
+        for (a, b, c) in body
+            .triangles
+            .iter()
+            .filter_map(|&tri| tri_points(body, tri))
+        {
+            for p in [a, b, c] {
+                for (axis, value) in p.into_iter().enumerate() {
+                    lo[axis] = lo[axis].min(value);
+                    hi[axis] = hi[axis].max(value);
+                }
             }
         }
     }
@@ -704,7 +719,7 @@ pub fn prepare_bodies(meshes: &[Mesh], options: &ExportOptions) -> Result<Vec<Me
         }
     }
     if options.place_on_bed
-        && let Some((lo, hi)) = bounds(&bodies)
+        && let Some((lo, hi)) = printable_bounds(&bodies)
     {
         let shift = [
             if options.center_xy {
@@ -758,6 +773,60 @@ fn check(level: Level, title: &'static str, detail: impl Into<String>) -> Check 
         title,
         detail: detail.into(),
     }
+}
+
+fn level_label(level: Level) -> &'static str {
+    match level {
+        Level::Ok => "OK",
+        Level::Warn => "注意",
+        Level::Error => "エラー",
+    }
+}
+
+fn level_key(level: Level) -> &'static str {
+    match level {
+        Level::Ok => "ok",
+        Level::Warn => "warn",
+        Level::Error => "error",
+    }
+}
+
+/// Plain-text pre-print report: size and counts, then one line per check.
+pub fn check_report_text(checks: &[Check], stats: &BodyStats) -> String {
+    let [sx, sy, sz] = stats.size_mm;
+    let mut out = format!(
+        "造形前チェックレポート\n部品数: {}\n頂点数: {}\n三角形数: {}\n大きさ: {sx:.1} x {sy:.1} x {sz:.1} mm\n\n",
+        stats.bodies, stats.vertices, stats.triangles
+    );
+    for item in checks {
+        out.push_str(&format!(
+            "[{}] {}: {}\n",
+            level_label(item.level),
+            item.title,
+            item.detail
+        ));
+    }
+    out
+}
+
+/// Machine-readable pre-print report with the same content as `check_report_text`.
+pub fn check_report_json(checks: &[Check], stats: &BodyStats) -> serde_json::Value {
+    serde_json::json!({
+        "stats": {
+            "bodies": stats.bodies,
+            "vertices": stats.vertices,
+            "triangles": stats.triangles,
+            "size_mm": stats.size_mm,
+        },
+        "checks": checks
+            .iter()
+            .map(|item| serde_json::json!({
+                "level": level_key(item.level),
+                "title": item.title,
+                "detail": item.detail,
+            }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// Plain-language checks for the traffic-light list. Topology comes from `persistence::mesh_stats`.
@@ -869,7 +938,7 @@ pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, Bo
             ),
         )
     });
-    if let Some([lo, hi]) = report.bounds {
+    if let Some((lo, hi)) = printable_bounds(bodies) {
         stats.size_mm = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     }
     let [sx, sy, sz] = stats.size_mm;
@@ -1381,6 +1450,17 @@ fn write_file(
         }
         OutputFormat::Ply => {
             let (bytes, triangles) = encode_ply_at(bodies, color_bodies, ply_palette_start)?;
+            persistence::atomic_write(path, |file| file.write_all(&bytes))?;
+            Ok(triangles)
+        }
+        OutputFormat::Gltf | OutputFormat::Glb => {
+            let triangles = ensure_writable(bodies)?;
+            let document = crate::gltf_io::Document::from_meshes(bodies, &|| false)?;
+            let bytes = if format == OutputFormat::Glb {
+                document.encode_glb()?
+            } else {
+                document.encode_gltf()?
+            };
             persistence::atomic_write(path, |file| file.write_all(&bytes))?;
             Ok(triangles)
         }
