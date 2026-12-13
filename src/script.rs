@@ -357,8 +357,9 @@ fn validate_inputs(
                 | Value::Solid(_)
                 | Value::Brep(_)
                 | Value::Cage(_)
-                | Value::Gcode(_) => {
-                    return Err("精密形状・Gコードはスクリプトで未対応です。".into());
+                | Value::Gcode(_)
+                | Value::Plane(_) => {
+                    return Err("精密形状・Gコード・平面はスクリプトで未対応です。".into());
                 }
                 _ => return Err("「g」に無効な数値または座標が含まれています。".into()),
             }
@@ -848,9 +849,12 @@ fn value_to_dynamic(value: &Value) -> Dynamic {
         Value::Number(v) => Dynamic::from(*v),
         Value::Point(p) => Dynamic::from(SPoint(*p)),
         Value::Mesh(m) => Dynamic::from(SMesh(m.clone())),
-        Value::Surface(_) | Value::Solid(_) | Value::Brep(_) | Value::Cage(_) | Value::Gcode(_) => {
-            Dynamic::UNIT
-        } // rejected before conversion
+        Value::Surface(_)
+        | Value::Solid(_)
+        | Value::Brep(_)
+        | Value::Cage(_)
+        | Value::Gcode(_)
+        | Value::Plane(_) => Dynamic::UNIT, // rejected before conversion
         // A curve is given to scripts as a list of points (open/closed is not kept).
         Value::Curve(c) => {
             Dynamic::from_array(c.points.iter().map(|p| Dynamic::from(SPoint(*p))).collect())

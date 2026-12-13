@@ -91,6 +91,8 @@ Verify-Payload $first $FirstSetup
 $firstCli = Join-Path $first 'nodes-cli.exe'
 & python scripts/validate_cli_vase.py --cli $firstCli --request (Join-Path $first 'examples/interop/ai-vase.json') --output-dir (Join-Path $Evidence 'first-vase') --source-revision $Source --source-context 'installed test slot 1'
 Assert-True ($LASTEXITCODE -eq 0) 'Installed CLI workflow failed'
+& python scripts/packaged_smoke.py smoke --manifest (Join-Path $first 'MANIFEST.json') --package $first --report (Join-Path $Evidence 'installed-executables.json')
+Assert-True ($LASTEXITCODE -eq 0) 'Installed executable smoke failed'
 $actualProject = Join-Path $Evidence 'first-vase\vase-radius-36.morph'
 $actualHash = (Get-FileHash -LiteralPath $actualProject).Hash
 
