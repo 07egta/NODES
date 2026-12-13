@@ -325,7 +325,10 @@ fn repeated_fit_reuses_projection_and_texture() {
 #[ignore = "manual performance measurements; not a timing gate"]
 fn benchmark_repeated_fit_cache() {
     for side in [64, 128, 316] {
-        println!("VIEWPORT_REPEATED_FIT {}", repeated_fit_fixture(side, SAMPLES));
+        println!(
+            "VIEWPORT_REPEATED_FIT {}",
+            repeated_fit_fixture(side, SAMPLES)
+        );
     }
 }
 
