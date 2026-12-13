@@ -7,6 +7,31 @@ use crate::model::*;
 use std::{f64::consts::TAU, sync::Arc};
 pub mod line_plane_event;
 
+/// Identical motion ports and validation on curves and surfaces.
+pub(crate) mod soft_move {
+    use crate::curve_geometry::control_edit::SoftMove;
+    use crate::engine::num;
+    use crate::model::{InputSpec, Value, i, n};
+
+    pub const RADIUS: InputSpec = n("radius", "影響半径 (mm)", 40., 1e-6, 1e9, 1.);
+    pub const DX: InputSpec = n("dx", "移動 X (mm)", 0., -1e9, 1e9, 0.1);
+    pub const DY: InputSpec = n("dy", "移動 Y (mm)", 0., -1e9, 1e9, 0.1);
+    pub const DZ: InputSpec = n("dz", "移動 Z (mm)", 5., -1e9, 1e9, 0.1);
+    pub const LOCK: InputSpec = i("lock", "境界の固定層 (0〜3)", 1., 0., 3.);
+
+    pub fn motion(a: &[&Value], start: usize) -> Result<SoftMove, String> {
+        let layers = num(a, start + 4)?;
+        if !(0.0..=3.0).contains(&layers) || layers.fract() != 0. {
+            return Err("境界の固定層は 0〜3 の整数を指定してください。".into());
+        }
+        Ok(SoftMove {
+            radius: num(a, start)?,
+            delta: [num(a, start + 1)?, num(a, start + 2)?, num(a, start + 3)?],
+            locked_layers: layers as usize,
+        })
+    }
+}
+
 type R<T> = Result<T, String>;
 const C: InputSpec = g("curve", "曲線", DataType::Curve);
 const P: InputSpec = g("points", "点のリスト", DataType::Point);
@@ -65,6 +90,7 @@ pub fn is_curve_kind(k: NodeKind) -> bool {
             | CurveDivideLength
             | CurveSubcurve
             | CurveShatter
+            | CurveSoftMove
             | CurveReverse
             | CurveControls
             | CurveWeights
@@ -334,6 +360,22 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
             [
                 C,
                 g("parameters", "分割パラメータ 0–1", DataType::Number),
+                SEG
+            ]
+        ),
+        CurveSoftMove => spec!(
+            "曲線のソフト移動",
+            "soft move edit curve falloff nurbs ソフト変形 制御点 固定",
+            "正規化 t の点を指定量だけ移動。制御多角形に沿って減衰します。固定層は 0 で自由、1 で端点、2 で接線、3 で曲率まで保持。完全な周期曲線は端の固定なし。",
+            Curve,
+            [
+                C,
+                T,
+                soft_move::RADIUS,
+                soft_move::DX,
+                soft_move::DY,
+                soft_move::DZ,
+                soft_move::LOCK,
                 SEG
             ]
         ),
@@ -916,6 +958,121 @@ fn fixed_length_interval_count(length: f64, step: f64) -> usize {
     count
 }
 
+// The legacy point lane and the grouped lanes share the same ordered inverse
+// arc-length queries. Do not infer a parameter by projecting a division point
+// back onto the curve: self-intersections can have multiple parameters.
+fn map_division_samples<T>(
+    g: &CurveGeometry,
+    k: NodeKind,
+    v: f64,
+    cancel: &dyn Fn() -> bool,
+    mut emit: impl FnMut(f64) -> R<T>,
+) -> R<Vec<T>> {
+    let tab = g.length_table(cancel)?;
+    let len = tab.total();
+    let mut cursor = tab.cursor(g);
+    if len <= 0. {
+        return Err("長さゼロの曲線を分割できません。".into());
+    }
+    let count = if k == NodeKind::CurveDivide {
+        v as usize
+    } else {
+        fixed_length_interval_count(len, v)
+    };
+    if count == 0 || count > MAX_CURVE_DIVISIONS {
+        return Err("分割数を1〜512にしてください。".into());
+    }
+    let closed = g.closed()?;
+    let mut out = Vec::with_capacity(count + 1);
+    for i in 0..=count {
+        cancelled(cancel)?;
+        if closed && i == count {
+            break;
+        }
+        let s = if i == count {
+            len
+        } else if k == NodeKind::CurveDivide {
+            len * i as f64 / count as f64
+        } else {
+            (v * i as f64).min(len)
+        };
+        out.push(emit(cursor.parameter(s, cancel)?)?);
+    }
+    Ok(out)
+}
+
+/// Node-local named output descriptors for grouped curve adapters.
+/// IDs 0–3 stay reserved for legacy/XYZ lanes. These are not graph declarations.
+pub fn grouped_curve_ports(k: NodeKind) -> Vec<crate::multi_port::OutputPort> {
+    use crate::multi_port::{OutputPort, PortId};
+    use DataType::{Number, Point};
+    let spec: &[(PortId, &'static str, DataType)] = match k {
+        NodeKind::CurveDivide | NodeKind::CurveDivideLength => &[
+            (4, "Points", Point),
+            (5, "Tangents", Point),
+            (6, "Parameters", Number),
+        ],
+        NodeKind::CurveTorsion => &[(4, "Point", Point), (5, "Torsion", Number)],
+        _ => &[],
+    };
+    spec.iter()
+        .map(|&(id, label, kind)| OutputPort { id, label, kind })
+        .collect()
+}
+
+/// Compute the named lanes for a single matched curve/number pair, in descriptor order.
+/// Division parameters are native coordinates on the active (possibly reversed) domain.
+/// Torsion input remains the existing normalized 0–1 parameter. Vectors use Point values.
+/// No partial lanes escape if evaluation or cancellation fails. Kinks/Plane/Data Tree
+/// routing are not introduced here; the grouped evaluator must consume these adapters.
+pub fn run_grouped_curve_item(
+    k: NodeKind,
+    a: &[&Value],
+    cancel: &dyn Fn() -> bool,
+) -> R<Vec<Vec<Value>>> {
+    cancelled(cancel)?;
+    if a.len() != 2 || grouped_curve_ports(k).is_empty() {
+        return Err("未対応の曲線ノード、または入力数が一致しません。".into());
+    }
+    let g = geometry(curve(a, 0)?)?;
+    let v = num(a, 1)?;
+    if k == NodeKind::CurveTorsion {
+        let point = g.point(v)?;
+        let torsion = g.torsion(v)?;
+        cancelled(cancel)?;
+        return Ok(vec![
+            vec![Value::Point(point)],
+            vec![Value::Number(torsion)],
+        ]);
+    }
+    if k == NodeKind::CurveDivide && v.fract() != 0. {
+        return Err("分割数には整数を指定してください。".into());
+    }
+    let [lo, hi] = g.domain();
+    let samples = map_division_samples(&g, k, v, cancel, |t| {
+        let native = if t == 0. {
+            lo
+        } else if t == 1. {
+            hi
+        } else {
+            (1. - t) * lo + t * hi
+        };
+        if !native.is_finite() {
+            return Err("曲線パラメータが有限値ではありません。".into());
+        }
+        Ok((g.point(t)?, g.tangent(t)?, native))
+    })?;
+    let mut points = Vec::with_capacity(samples.len());
+    let mut tangents = Vec::with_capacity(samples.len());
+    let mut parameters = Vec::with_capacity(samples.len());
+    for (p, t, u) in samples {
+        points.push(Value::Point(p));
+        tangents.push(Value::Point(t));
+        parameters.push(Value::Number(u));
+    }
+    cancelled(cancel)?;
+    Ok(vec![points, tangents, parameters])
+}
 // Optional switches are appended to existing input lists; old calls and saved
 // graphs retain their original default behavior.
 fn optional_switch(a: &[&Value], at: usize) -> R<bool> {
@@ -1035,6 +1192,17 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         CurveLineLine => return line_line(curve(a, 0)?, curve(a, 1)?, num(a, 2)?),
         CurveLinePlane => return line_plane(curve(a, 0)?, arg(a, 1)?, arg(a, 2)?, num(a, 3)?),
         CurveOffsetPreview => offset(curve(a, 0)?, num(a, 1)?, cancel)?,
+        CurveSoftMove => {
+            let g = curve(a, 0)?
+                .geometry
+                .as_ref()
+                .ok_or("NURBS の形状を持つ曲線を接続してください。")?;
+            preview(
+                g.soft_move(num(a, 1)?, soft_move::motion(a, 2)?, cancel)?,
+                num(a, 7)? as usize,
+                cancel,
+            )?
+        }
         CurveReverse => {
             let c = curve(a, 0)?;
             let mut pts = c.points.clone();
@@ -1088,38 +1256,9 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                 CurveDomain => return Ok(g.domain().into_iter().map(Value::Number).collect()),
                 CurveClosed => Value::Number(if g.closed()? { 1. } else { 0. }),
                 CurveDivide | CurveDivideLength => {
-                    let tab = g.length_table(cancel)?;
-                    let len = tab.total();
-                    if len <= 0. {
-                        return Err("長さゼロの曲線を分割できません。".into());
-                    }
-                    let v = num(a, 1)?;
-                    let count = if k == CurveDivide {
-                        v as usize
-                    } else {
-                        fixed_length_interval_count(len, v)
-                    };
-                    if count == 0 || count > MAX_CURVE_DIVISIONS {
-                        return Err("分割数を1〜512にしてください。".into());
-                    }
-                    let closed = g.closed()?;
-                    let mut out = Vec::with_capacity(count + 1);
-                    let mut cursor = tab.cursor(&g);
-                    for i in 0..=count {
-                        cancelled(cancel)?;
-                        if closed && i == count {
-                            break;
-                        }
-                        let s = if i == count {
-                            len
-                        } else if k == CurveDivide {
-                            len * i as f64 / count as f64
-                        } else {
-                            (v * i as f64).min(len)
-                        };
-                        out.push(Value::Point(g.point(cursor.parameter(s, cancel)?)?));
-                    }
-                    return Ok(out);
+                    return map_division_samples(&g, k, num(a, 1)?, cancel, |t| {
+                        Ok(Value::Point(g.point(t)?))
+                    });
                 }
                 CurveSubcurve => preview(
                     g.subcurve(num(a, 1)?, num(a, 2)?)?,

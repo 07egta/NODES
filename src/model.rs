@@ -985,6 +985,8 @@ pub enum NodeKind {
     ExactMatchSurface,
     ExactTrimByPlane,
     ExactSeamReport,
+    ExactSeamEdges,
+    ExactSeamMarkers,
     ExactCurvatureMap,
     PhysSphereDrop,
     ManifoldMeshBoolean,
@@ -1081,6 +1083,56 @@ pub enum NodeKind {
     // Read-only manufacturing diagnostics (append-only).
     PrintPreflight,
     PrintRiskFaces,
+    // Structured mesh generation (triangle-backed, legacy primitives unchanged).
+    MeshPlaneGrid,
+    MeshBoxGrid,
+    MeshCylinderGrid,
+    MeshFromGrid,
+    MeshConstructQuads,
+    // Bounded design simulation adapters (append-only serialized kinds).
+    SimGrayScottField,
+    SimLife3d,
+    SimPhysarumPoints,
+    SimCellDivision,
+    SimBallistic,
+    SimMagneticTrajectory,
+    SimFlock,
+    SimSphParticles,
+    SimSphDensity,
+    SimSphPressure,
+    SimPhysarumField,
+    SimMyceliumNetwork,
+    SimSphVelocity,
+    // Bounded scientific design adapters (append-only serialized IDs).
+    ScientificTapeGradient,
+    ScientificTapeHessian,
+    ScientificTensorAxisSum,
+    ScientificOdeLinear,
+    ScientificHeat1d,
+    ScientificCantilever,
+    ScientificTruss2d,
+    ScientificThermalResistance,
+    ScientificRobotYawFk,
+    ScientificRobotYawIk,
+    ScientificRobotTrajectory,
+    ScientificRobot2rClearance,
+    ScientificImageLuminance,
+    ScientificImageContours,
+    ScientificImageHeightMesh,
+    ScientificAssemblyConnections,
+    ScientificCirclePacking,
+    ScientificMeshFrameRods,
+    ScientificLocalDeform,
+    ScientificAssemblyBlocks,
+    ScientificTapeJacobian,
+    ScientificImageResample,
+    ScientificTruss2dForces,
+    // Bounded lattice, substitution tiling and planar textile generators, appended.
+    CrystalGrid,
+    PenroseTriangles,
+    TextilePlainWeave,
+    // Signed path removal (Grasshopper Shift Paths), appended.
+    ShiftPaths,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -1122,6 +1174,9 @@ pub enum NodeKind {
     MirrorInPlane,
     ShearInFrame,
     BoxMapOriented,
+    // Soft control-point moves for NURBS curves and surfaces, appended.
+    CurveSoftMove,
+    SurfaceSoftMove,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1959,6 +2014,8 @@ impl NodeKind {
             Self::ExactMatchSurface,
             Self::ExactTrimByPlane,
             Self::ExactSeamReport,
+            Self::ExactSeamEdges,
+            Self::ExactSeamMarkers,
             Self::ExactCurvatureMap,
             Self::ExactBrepFaces,
             Self::ExactBrepVertices,
@@ -2020,6 +2077,51 @@ impl NodeKind {
             Self::SurfaceReparameterize,
             Self::PrintPreflight,
             Self::PrintRiskFaces,
+            Self::MeshPlaneGrid,
+            Self::MeshBoxGrid,
+            Self::MeshCylinderGrid,
+            Self::MeshFromGrid,
+            Self::MeshConstructQuads,
+            Self::SimGrayScottField,
+            Self::SimLife3d,
+            Self::SimPhysarumPoints,
+            Self::SimCellDivision,
+            Self::SimBallistic,
+            Self::SimMagneticTrajectory,
+            Self::SimFlock,
+            Self::SimSphParticles,
+            Self::SimSphDensity,
+            Self::SimSphPressure,
+            Self::SimPhysarumField,
+            Self::SimMyceliumNetwork,
+            Self::SimSphVelocity,
+            Self::ScientificTapeGradient,
+            Self::ScientificTapeHessian,
+            Self::ScientificTensorAxisSum,
+            Self::ScientificOdeLinear,
+            Self::ScientificHeat1d,
+            Self::ScientificCantilever,
+            Self::ScientificTruss2d,
+            Self::ScientificThermalResistance,
+            Self::ScientificRobotYawFk,
+            Self::ScientificRobotYawIk,
+            Self::ScientificRobotTrajectory,
+            Self::ScientificRobot2rClearance,
+            Self::ScientificImageLuminance,
+            Self::ScientificImageContours,
+            Self::ScientificImageHeightMesh,
+            Self::ScientificAssemblyConnections,
+            Self::ScientificCirclePacking,
+            Self::ScientificMeshFrameRods,
+            Self::ScientificLocalDeform,
+            Self::ScientificAssemblyBlocks,
+            Self::ScientificTapeJacobian,
+            Self::ScientificImageResample,
+            Self::ScientificTruss2dForces,
+            Self::CrystalGrid,
+            Self::PenroseTriangles,
+            Self::TextilePlainWeave,
+            Self::ShiftPaths,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
@@ -2049,6 +2151,8 @@ impl NodeKind {
             Self::MirrorInPlane,
             Self::ShearInFrame,
             Self::BoxMapOriented,
+            Self::CurveSoftMove,
+            Self::SurfaceSoftMove,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2749,6 +2853,7 @@ impl NodeKind {
             | Self::MeshVertexFacets
             | Self::MeshEdgeFacets
             | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
+            other if crate::mesh_generation::is_kind(other) => crate::mesh_generation::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
@@ -2937,7 +3042,19 @@ impl Graph {
                 baked.inputs.retain(|_, source| *source != id);
             }
         }
+        self.remove_group_members(&BTreeSet::from([id]));
     }
+
+    // Remove only memberships touched by this deletion. An unrelated empty
+    // group in an older document is not part of the operation.
+    fn remove_group_members(&mut self, ids: &BTreeSet<NodeId>) {
+        self.groups.retain_mut(|group| {
+            let before = group.nodes.len();
+            group.nodes.retain(|id| !ids.contains(id));
+            group.nodes.len() == before || !group.nodes.is_empty()
+        });
+    }
+
     /// Remove a canvas selection atomically. Deletion normally only removes
     /// edges, but removing a duplicate named sender can expose a hidden edge.
     pub fn remove_nodes_checked(&mut self, ids: &BTreeSet<NodeId>) -> Result<(), String> {
@@ -2956,6 +3073,7 @@ impl Graph {
                     baked.inputs.retain(|_, source| !ids.contains(source));
                 }
             }
+            self.remove_group_members(ids);
             return Ok(());
         }
 
@@ -2997,6 +3115,7 @@ impl Graph {
         }
         self.nodes = surviving;
         let Err(error) = self.validate_topology() else {
+            self.remove_group_members(ids);
             return Ok(());
         };
 
@@ -3748,6 +3867,8 @@ mod checked_delete_tests {
         graph.connect(source, add, "b")?;
         graph.connect(source, baked, "a")?;
         graph.bake_node(baked, &Tree::single(Value::Number(3.)))?;
+        crate::annotations::add_group(&mut graph, &[source, duplicate], "removed")?;
+        crate::annotations::add_group(&mut graph, &[source, baked], "mixed")?;
         graph.nodes.reverse();
         let before = graph.clone();
         let ids = BTreeSet::from([source, duplicate]);
@@ -3774,6 +3895,33 @@ mod checked_delete_tests {
             .and_then(|node| node.baked.as_ref())
             .ok_or("固定値が見つかりません。")?;
         assert!(baked.inputs.is_empty());
+        assert_eq!(graph.groups.len(), 1);
+        assert_eq!(graph.groups[0].name, "mixed");
+        assert_eq!(graph.groups[0].nodes.len(), 1);
+        assert!(graph.node(graph.groups[0].nodes[0]).is_some());
+        graph.validate()
+    }
+
+    #[test]
+    fn direct_and_checked_deletion_remove_only_touched_group_members() -> Result<(), String> {
+        let mut graph = Graph::default();
+        let keep = graph.add(NodeKind::Number, [0., 0.])?;
+        let first = graph.add(NodeKind::Number, [100., 0.])?;
+        let second = graph.add(NodeKind::Number, [200., 0.])?;
+        crate::annotations::add_group(&mut graph, &[keep, first, second], "mixed")?;
+        crate::annotations::add_group(&mut graph, &[first, second], "temporary")?;
+        graph.groups.push(crate::annotations::Group {
+            name: "legacy empty".into(),
+            color: [0; 3],
+            nodes: Vec::new(),
+        });
+        graph.remove(first);
+        assert_eq!(graph.groups[0].nodes, [keep, second]);
+        assert_eq!(graph.groups[1].nodes, [second]);
+        graph.remove_nodes_checked(&BTreeSet::from([second]))?;
+        assert_eq!(graph.groups.len(), 2);
+        assert_eq!(graph.groups[0].nodes, [keep]);
+        assert_eq!(graph.groups[1].name, "legacy empty");
         graph.validate()
     }
 

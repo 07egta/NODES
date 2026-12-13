@@ -3,6 +3,8 @@
 //! Writes are prepared next to the destination, flushed to disk, and renamed in one
 //! operation. A failed write or rename leaves the old destination untouched.
 
+pub mod streaming;
+
 use crate::model::{Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -13,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod ports;
+pub(crate) mod unique_json;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
@@ -294,17 +297,25 @@ pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// unsupported, or read-only destination is never replaced by this operation.
 /// An unsuccessful staging write never rotates the backup. If the backup
 /// cannot be written, the manual save still fails before replacement.
+/// A target observed absent at entry is published without replacing any
+/// competing file; filesystems without hard-link support fail safely.
 pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
     save_with_backup_before_publish(path, project, || Ok(()))
 }
 
-// Keep the real backup rotation in the fault-injection path. The callback
-// runs only after successful backup publication and before the final rename.
+// Keep the real publication in the fault-injection path. The callback runs
+// after staging, and after backup publication when replacing an existing file.
 fn save_with_backup_before_publish(
     path: &Path,
     project: &Project,
     before_publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    if !writable_target(path)? {
+        // Reuse the durable no-replace publication already used for project
+        // copies. A competing destination must not be backed up or replaced.
+        let bytes = encode_normal_copy(project)?;
+        return ports::publish_new_after_staging(path, &bytes, before_publish);
+    }
     save_after_staging(path, project, || {
         if writable_target(path)? {
             let previous = read_project_bytes(path)?;
@@ -1312,6 +1323,30 @@ mod manual_save_interruption_regression {
     fn assert_saved(path: &Path, bytes: &[u8], expected: &Project) {
         assert_eq!(fs::read(path).unwrap(), bytes);
         assert_eq!(&load(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn first_manual_save_does_not_replace_a_competing_destination() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("新規作品.morph");
+        let alternative = scratch.0.join("別名.morph");
+        let edited = project("edited");
+        let competing = project("competing");
+        let competing_bytes = encode_normal_copy(&competing).unwrap();
+
+        let result = save_with_backup_before_publish(&path, &edited, || {
+            assert!(!path.exists());
+            fs::write(&path, &competing_bytes).map_err(|e| e.to_string())
+        });
+        assert!(result.is_err());
+        assert_saved(&path, &competing_bytes, &competing);
+        assert!(!scratch.0.join(".nodes-backups").exists());
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+
+        save_with_backup(&alternative, &edited).unwrap();
+        assert_eq!(load(&alternative).unwrap(), edited);
+        assert_saved(&path, &competing_bytes, &competing);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
     }
 
     #[test]

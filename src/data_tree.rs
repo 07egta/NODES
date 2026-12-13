@@ -142,28 +142,64 @@ fn check_repack_weight(
 }
 
 /// Incremental checks happen before cloning, including for geometry payloads.
+///
+/// Most producers (graft, entwine, partition, shift, matching) emit paths in
+/// strictly ascending order. While that holds, branches are pushed onto a
+/// sorted run without any map search and the map is bulk-built once, in
+/// linear time, by `finish`. The first descending path moves the run into the
+/// map (also a linear bulk build) and every later append uses the map, so
+/// collision order and empty-branch behaviour are exactly the same as before.
+/// A switch made just before a rejected append keeps the same branches, so a
+/// failed append still leaves the logical content unchanged.
 #[derive(Default)]
 struct Builder {
+    /// Strictly ascending, unique paths. Empty once `tree` is in use.
+    run: Vec<(Path, Vec<Value>)>,
     tree: Tree,
     items: usize,
     weight: usize,
 }
+enum BranchSlot<'a> {
+    New,
+    Last(&'a mut Vec<Value>),
+    Map(Option<&'a mut Vec<Value>>),
+}
 impl Builder {
+    fn len(&self) -> usize {
+        self.run.len() + self.tree.branches.len()
+    }
+    fn slot(&mut self, path: &[u32]) -> BranchSlot<'_> {
+        if self.tree.branches.is_empty() {
+            match self.run.last().map(|(last, _)| path.cmp(last)) {
+                None | Some(std::cmp::Ordering::Greater) => return BranchSlot::New,
+                Some(std::cmp::Ordering::Equal) => {
+                    return BranchSlot::Last(&mut self.run.last_mut().expect("non-empty run").1);
+                }
+                // A descending path: switch to the map once, keeping order.
+                Some(std::cmp::Ordering::Less) => {
+                    self.tree.branches = std::mem::take(&mut self.run).into_iter().collect();
+                }
+            }
+        }
+        BranchSlot::Map(self.tree.branches.get_mut(path))
+    }
     fn append(&mut self, path: &[u32], items: &[Value]) -> Result<(), String> {
         validate_path(path)?;
-        // One borrowed lookup for existing branches; on a miss, allocate a
-        // key only after all preflight checks. Do not clone keys on hits.
-        let at_capacity = self.tree.branches.len() >= MAX_ITEMS;
-        let branch = self.tree.branches.get_mut(path);
+        // One lookup for existing branches; on a miss, allocate a key only
+        // after all preflight checks. Do not clone keys on hits.
+        let at_capacity = self.len() >= MAX_ITEMS;
+        let (count, mut weight) = (self.items, self.weight);
+        let branch = match self.slot(path) {
+            BranchSlot::New | BranchSlot::Map(None) => None,
+            BranchSlot::Last(branch) | BranchSlot::Map(Some(branch)) => Some(branch),
+        };
         let new = branch.is_none();
         if new && at_capacity {
             return Err("枝数の上限を超えました。".into());
         }
-        let count = self
-            .items
+        let count = count
             .checked_add(items.len())
             .ok_or("要素数のオーバーフロー")?;
-        let mut weight = self.weight;
         if new {
             weight = weight.saturating_add(path.len() + 1);
         }
@@ -177,13 +213,28 @@ impl Builder {
         if let Some(branch) = branch {
             branch.extend_from_slice(items);
         } else {
-            self.tree.branches.insert(path.to_vec(), items.to_vec());
+            self.insert_new(path.to_vec(), items.to_vec());
         }
         self.items = count;
         self.weight = weight;
         Ok(())
     }
-    fn finish(self) -> Tree {
+    /// Insert a branch whose path is known to be absent (no budget checks).
+    fn insert_new(&mut self, path: Path, items: Vec<Value>) {
+        if self.tree.branches.is_empty() && self.run.last().is_none_or(|(last, _)| path > *last) {
+            self.run.push((path, items));
+        } else {
+            if !self.run.is_empty() {
+                self.tree.branches = std::mem::take(&mut self.run).into_iter().collect();
+            }
+            self.tree.branches.insert(path, items);
+        }
+    }
+    fn finish(mut self) -> Tree {
+        if self.tree.branches.is_empty() {
+            // Strictly ascending unique keys: a linear bulk build.
+            self.tree.branches = self.run.into_iter().collect();
+        }
         self.tree
     }
 }
@@ -370,15 +421,19 @@ pub fn unflatten(data: &Tree, guide: &Tree) -> Result<Tree, String> {
     check_repack_weight(data, weight, path_weight)?;
 
     // Stream borrowed items directly into the destination. The guide contains
-    // only topology: its payload values are not copied.
+    // only topology: its payload values are not copied. Guide paths are unique
+    // and ascending, so the map is bulk-built once, not searched per branch.
     let mut source = data.branches.values().flatten();
-    let mut result = Tree::default();
-    for (path, guide_values) in &guide.branches {
-        let mut values = Vec::with_capacity(guide_values.len());
-        values.extend(source.by_ref().take(guide_values.len()).cloned());
-        result.branches.insert(path.clone(), values);
-    }
-    Ok(result)
+    let branches = guide
+        .branches
+        .iter()
+        .map(|(path, guide_values)| {
+            let mut values = Vec::with_capacity(guide_values.len());
+            values.extend(source.by_ref().take(guide_values.len()).cloned());
+            (path.clone(), values)
+        })
+        .collect();
+    Ok(Tree { branches })
 }
 
 /// Transpose a rectangular tree. Ragged data are rejected instead of silently dropped.
@@ -401,15 +456,17 @@ pub fn flip_matrix(tree: &Tree) -> Result<Tree, String> {
     // Width is bounded by the validated input's item count (MAX_ITEMS).
     // Every destination column has one unique path of the original depth.
     check_repack_weight(tree, weight, width * (first_path.len() + 1))?;
-    let mut result = Tree::default();
-    for col in 0..width {
-        let mut path = Vec::with_capacity(first_path.len());
-        path.extend_from_slice(&first_path[..first_path.len() - 1]);
-        path.push(col as u32);
-        let values = tree.branches.values().map(|row| row[col].clone()).collect();
-        result.branches.insert(path, values);
-    }
-    Ok(result)
+    // Column paths are unique and ascending: collect, then bulk-build once.
+    let branches = (0..width)
+        .map(|col| {
+            let mut path = Vec::with_capacity(first_path.len());
+            path.extend_from_slice(&first_path[..first_path.len() - 1]);
+            path.push(col as u32);
+            let values = tree.branches.values().map(|row| row[col].clone()).collect();
+            (path, values)
+        })
+        .collect();
+    Ok(Tree { branches })
 }
 
 pub fn apply_transform(tree: &Tree, mode: PortTransform) -> Result<Tree, String> {
@@ -811,7 +868,7 @@ fn match_reference_with_topology(
             }
         }
         for (builder, branch) in builders.iter_mut().zip(branches) {
-            builder.tree.branches.insert(m.path.clone(), branch);
+            builder.insert_new(m.path.clone(), branch);
         }
     }
     check_reference_cancel(cancel)?;
@@ -1628,11 +1685,10 @@ mod branch_storage_tests {
         assert!(builder.append(&[], &[Value::Number(2.0)]).is_err());
         assert_eq!(builder.weight, weight);
         assert_eq!(builder.items, 1);
-        assert_eq!(builder.tree.branches.len(), MAX_ITEMS);
-        assert_eq!(
-            branch(&builder.tree, &[0]),
-            Some([Value::Number(1.0)].as_slice())
-        );
+        assert_eq!(builder.len(), MAX_ITEMS);
+        let tree = builder.finish();
+        assert_eq!(tree.branches.len(), MAX_ITEMS);
+        assert_eq!(branch(&tree, &[0]), Some([Value::Number(1.0)].as_slice()));
 
         let mut full = Builder::default();
         let items = vec![Value::Number(1.0); MAX_ITEMS];
@@ -1640,17 +1696,75 @@ mod branch_storage_tests {
         assert!(full.append(&[3], &[Value::Number(2.0)]).is_err());
         assert!(full.append(&[4], &[Value::Number(2.0)]).is_err());
         assert_eq!(full.items, MAX_ITEMS);
-        assert_eq!(full.tree.branches.len(), 1);
-        assert_eq!(branch(&full.tree, &[3]), Some(items.as_slice()));
-        assert_eq!(validated_weight(&full.tree), legacy_weight(&full.tree));
+        assert_eq!(full.len(), 1);
+        let full = full.finish();
+        assert_eq!(full.branches.len(), 1);
+        assert_eq!(branch(&full, &[3]), Some(items.as_slice()));
+        assert_eq!(validated_weight(&full), legacy_weight(&full));
 
         let mut weighted = Builder {
             weight: MAX_TOTAL_WEIGHT / 2,
             ..Default::default()
         };
         assert!(weighted.append(&[5], &[]).is_err());
-        assert!(weighted.tree.branches.is_empty());
+        assert_eq!(weighted.len(), 0);
         assert_eq!(weighted.weight, MAX_TOTAL_WEIGHT / 2);
+        assert!(weighted.finish().branches.is_empty());
+    }
+
+    #[test]
+    fn sorted_run_and_map_modes_match_a_map_oracle_in_every_order() {
+        // Deterministic sequences: purely ascending, ascending with repeated
+        // last keys, a late descending key, prefix/child mixtures and empties.
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        for case in 0..64u32 {
+            let mut builder = Builder::default();
+            let mut expected = BTreeMap::<Path, Vec<Value>>::new();
+            let mut cursor = 0u32;
+            for step in 0..(64 + case * 8) {
+                let path = match case % 4 {
+                    0 => {
+                        cursor += next(2);
+                        vec![cursor]
+                    }
+                    1 => {
+                        cursor += next(3);
+                        if next(4) == 0 {
+                            vec![cursor]
+                        } else {
+                            vec![cursor, next(3)]
+                        }
+                    }
+                    2 => {
+                        cursor += 1;
+                        if step == 40 { vec![0] } else { vec![1, cursor] }
+                    }
+                    _ => vec![next(5), next(5)],
+                };
+                let items: Vec<Value> = (0..next(3))
+                    .map(|i| Value::Number(f64::from(step * 3 + i)))
+                    .collect();
+                if case % 8 == 7 && !expected.contains_key(&path) {
+                    builder.items += items.len();
+                    builder.insert_new(path.clone(), items.clone());
+                } else {
+                    builder.append(&path, &items).unwrap();
+                }
+                expected.entry(path).or_default().extend(items);
+                assert_eq!(builder.len(), expected.len());
+            }
+            assert_eq!(
+                builder.items,
+                expected.values().map(Vec::len).sum::<usize>()
+            );
+            assert_eq!(builder.finish().branches, expected, "case {case}");
+        }
     }
 
     #[test]

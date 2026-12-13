@@ -62,6 +62,7 @@ impl Interval {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignMethod {
+    /// A strict sign certified by an error-bound or outward-rounded interval filter.
     IntervalFilter,
     ExactInteger,
 }
@@ -102,6 +103,47 @@ fn add_product(pos: &mut Magnitude, neg: &mut Magnitude, a: f64, b: f64, minus: 
     let words = if an ^ bn ^ minus { neg } else { pos };
     add_word(words, p as u64, ae + be);
     add_word(words, (p >> 64) as u64, ae + be + 64);
+}
+
+// A deliberately restricted binary64 error filter. Nonzero differences are
+// normal and in [1e-90, 1e90], so products of up to three factors, their
+// sums and the error bound cannot overflow or underflow. A zero difference
+// is accepted only for identical represented coordinates.
+fn bounded_difference(a: f64, b: f64) -> Option<f64> {
+    let d = a - b;
+    if a == b || (1e-90..=1e90).contains(&d.abs()) {
+        Some(d)
+    } else {
+        None
+    }
+}
+
+// Each signed monomial contains at most three rounded differences and two
+// rounded products. Six terms need at most five further additions. With
+// u = EPSILON/2, gamma_10 < 11u; 32 EPSILON times the computed absolute
+// sum also allows for rounding that sum and the bound itself. The strict
+// test excludes cancellation and leaves the original filters in charge.
+// Only `orient2d` uses it; `orient3d` uses the tighter Shewchuk stage
+// (`orient3_fast`), which certifies every input this bound would.
+fn bounded_sum_sign<const N: usize>(terms: [f64; N]) -> Option<Ordering> {
+    let det: f64 = terms.iter().sum();
+    let magnitude: f64 = terms.iter().map(|x| x.abs()).sum();
+    let error = (32. * f64::EPSILON) * magnitude;
+    if det > error {
+        Some(Ordering::Greater)
+    } else if det < -error {
+        Some(Ordering::Less)
+    } else {
+        None
+    }
+}
+
+fn orient_fast(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<Ordering> {
+    let x = bounded_difference(b[0], a[0])?;
+    let y = bounded_difference(b[1], a[1])?;
+    let u = bounded_difference(c[0], a[0])?;
+    let v = bounded_difference(c[1], a[1])?;
+    bounded_sum_sign([x * v, -(y * u)])
 }
 
 /// Did the stored result u preserve the exact affine value a + t(b - a)?
@@ -408,7 +450,7 @@ pub fn orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<CertifiedSign> 
     if [a, b, c].iter().flatten().any(|x| !x.is_finite()) {
         return None;
     }
-    if let Some(sign) = orient_filter(a, b, c) {
+    if let Some(sign) = orient_fast(a, b, c).or_else(|| orient_filter(a, b, c)) {
         return Some(CertifiedSign {
             sign,
             method: SignMethod::IntervalFilter,
@@ -610,17 +652,57 @@ fn orient3_filter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<
 /// product of two differences is a normal number, a rounded difference of two
 /// such products is zero or at least `2^-652`, every product of three is
 /// normal and finite, and sums that land below the normal range are exact.
-fn orient3_static_filter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ordering> {
-    OrientPlane::prepare(a, b, c).static_side(d)
+/// This is the only binary64 stage of `orient3d`; the interval filter follows.
+/// It gives the same answer as [`OrientPlane::side`]'s first stage, without
+/// keeping the prepared plane.
+fn orient3_fast(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ordering> {
+    let (u, v, w) = (
+        static_differences(b, a)?,
+        static_differences(c, a)?,
+        static_differences(d, a)?,
+    );
+    let (minors, permanents) = static_minors(u, v);
+    static_sign(w, minors, permanents)
 }
 
 const STATIC_LO: f64 = 4.909_093_465_297_727e-91; // 2^-300
 const STATIC_HI: f64 = 2.037_035_976_334_486e90; // 2^300
 const STATIC_ERRBOUND: f64 = 8. * f64::EPSILON / 2.; // 8 * 2^-53
 
-fn static_range(x: &[f64; 3]) -> bool {
-    x.iter()
-        .all(|&x| x == 0. || (STATIC_LO..=STATIC_HI).contains(&x.abs()))
+/// `p - a`, or `None` when a nonzero component leaves `[2^-300, 2^300]`.
+fn static_differences(p: [f64; 3], a: [f64; 3]) -> Option<[f64; 3]> {
+    let diff = |i: usize| {
+        let d = p[i] - a[i];
+        (d == 0. || (STATIC_LO..=STATIC_HI).contains(&d.abs())).then_some(d)
+    };
+    Some([diff(0)?, diff(1)?, diff(2)?])
+}
+
+/// The rounded 2x2 minors of `u x v` and the permanents of their products.
+fn static_minors(u: [f64; 3], v: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let products = [
+        (u[1] * v[2], u[2] * v[1]),
+        (u[2] * v[0], u[0] * v[2]),
+        (u[0] * v[1], u[1] * v[0]),
+    ];
+    (
+        products.map(|(p, q)| p - q),
+        products.map(|(p, q)| p.abs() + q.abs()),
+    )
+}
+
+/// The sign of `w . minors` when it exceeds Shewchuk's bound.
+fn static_sign(w: [f64; 3], m: [f64; 3], p: [f64; 3]) -> Option<Ordering> {
+    let det = w[0] * m[0] + w[1] * m[1] + w[2] * m[2];
+    let permanent = w[0].abs() * p[0] + w[1].abs() * p[1] + w[2].abs() * p[2];
+    let bound = STATIC_ERRBOUND * permanent;
+    if det > bound {
+        Some(Ordering::Greater)
+    } else if -det > bound {
+        Some(Ordering::Less)
+    } else {
+        None
+    }
 }
 
 /// The oriented plane of a triangle `abc`, prepared for many [`orient3d`]
@@ -633,9 +715,9 @@ fn static_range(x: &[f64; 3]) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OrientPlane {
     corners: [[f64; 3]; 3],
-    minors: [f64; 3],
-    minor_permanents: [f64; 3],
-    in_range: bool,
+    /// The minors and their permanents, when `b - a` and `c - a` are in the
+    /// static stage's range.
+    minors: Option<([f64; 3], [f64; 3])>,
 }
 
 impl OrientPlane {
@@ -644,56 +726,19 @@ impl OrientPlane {
         if [a, b, c].iter().flatten().any(|x| !x.is_finite()) {
             return None;
         }
-        Some(Self::prepare(a, b, c))
-    }
-
-    fn prepare(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Self {
-        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-        let mut minors = [0.; 3];
-        let mut minor_permanents = [0.; 3];
-        for i in 0..3 {
-            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-            let (p, q) = (u[j] * v[k], u[k] * v[j]);
-            minors[i] = p - q;
-            minor_permanents[i] = p.abs() + q.abs();
-        }
-        Self {
+        let minors = static_differences(b, a)
+            .zip(static_differences(c, a))
+            .map(|(u, v)| static_minors(u, v));
+        Some(Self {
             corners: [a, b, c],
             minors,
-            minor_permanents,
-            in_range: static_range(&u) && static_range(&v),
-        }
+        })
     }
 
-    /// Shewchuk's semi-static stage: the plain binary64 determinant decides
-    /// when it exceeds a forward error bound on its permanent.
-    ///
-    /// Shewchuk (1997) bounds the rounding error of this evaluation order by
-    /// `(7 + 56 eps) eps * permanent` with `eps = 2^-53`; `8 eps` is used here.
-    /// That bound assumes no underflow or overflow, so the stage only runs when
-    /// every nonzero coordinate difference lies in `[2^-300, 2^300]`: then each
-    /// product of two differences is a normal number, a rounded difference of
-    /// two such products is zero or at least `2^-652`, every product of three
-    /// is normal and finite, and sums that land below the normal range are
-    /// exact.
+    /// The static stage of [`orient3_fast`] with the prepared minors.
     fn static_side(&self, d: [f64; 3]) -> Option<Ordering> {
-        let a = self.corners[0];
-        let w = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
-        if !self.in_range || !static_range(&w) {
-            return None;
-        }
-        let (m, p) = (self.minors, self.minor_permanents);
-        let det = w[0] * m[0] + w[1] * m[1] + w[2] * m[2];
-        let permanent = w[0].abs() * p[0] + w[1].abs() * p[1] + w[2].abs() * p[2];
-        let bound = STATIC_ERRBOUND * permanent;
-        if det > bound {
-            Some(Ordering::Greater)
-        } else if -det > bound {
-            Some(Ordering::Less)
-        } else {
-            None
-        }
+        let (m, p) = self.minors?;
+        static_sign(static_differences(d, self.corners[0])?, m, p)
     }
 
     /// The certified sign of [`orient3d`] for this plane and `d`.
@@ -746,7 +791,7 @@ pub fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ce
     if points.iter().flatten().any(|x| !x.is_finite()) {
         return None;
     }
-    if let Some(sign) = orient3_static_filter(a, b, c, d).or_else(|| orient3_filter(a, b, c, d)) {
+    if let Some(sign) = orient3_fast(a, b, c, d).or_else(|| orient3_filter(a, b, c, d)) {
         return Some(CertifiedSign {
             sign,
             method: SignMethod::IntervalFilter,
@@ -849,6 +894,14 @@ pub fn segment_contact(
     d: [f64; 2],
 ) -> Option<SegmentContact> {
     use Ordering::{Equal, Greater, Less};
+    if [a, b, c, d].iter().flatten().any(|x| !x.is_finite()) {
+        return None;
+    }
+    // Strict separation uses only comparisons of represented coordinates:
+    // touching boxes, point segments and collinear overlap remain candidates.
+    if (0..2).any(|i| a[i].max(b[i]) < c[i].min(d[i]) || c[i].max(d[i]) < a[i].min(b[i])) {
+        return Some(SegmentContact::Disjoint);
+    }
     let o = [
         orient2d(a, b, c)?.sign,
         orient2d(a, b, d)?.sign,
@@ -1064,7 +1117,9 @@ mod tests {
                     };
                 }
                 let exact = orient3d_exact([a, b, c, d]);
-                match orient3_static_filter(a, b, c, d) {
+                let fast = orient3_fast(a, b, c, d);
+                assert_eq!(OrientPlane::new(a, b, c).unwrap().static_side(d), fast);
+                match fast {
                     Some(sign) => {
                         decided += 1;
                         assert_eq!(sign, exact, "{a:?} {b:?} {c:?} {d:?}");
@@ -1157,6 +1212,35 @@ mod tests {
                 .unwrap()
                 .sign,
             Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn fast_filters_defer_uncertain_and_extreme_inputs() {
+        assert_eq!(
+            orient_fast([0., 0.], [2., 0.], [0., 3.]),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            orient3_fast([0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]),
+            Some(Ordering::Greater)
+        );
+        let n = 134_217_728.;
+        assert_eq!(orient_fast([0.; 2], [n, n - 1.], [n + 1., n]), None);
+        assert_eq!(
+            orient3_fast([0.; 3], [1., 0., 1.], [0., 1., 1.], [1., 1., 2.]),
+            None
+        );
+        for s in [f64::from_bits(1), 1e-150, 1e150, f64::MAX] {
+            assert_eq!(orient_fast([0.; 2], [s, 0.], [0., s]), None);
+            assert_eq!(
+                orient3_fast([0.; 3], [s, 0., 0.], [0., s, 0.], [0., 0., s]),
+                None
+            );
+        }
+        assert_eq!(
+            segment_contact([0.; 2], [1., 0.], [2., 0.], [f64::NAN, 0.]),
+            None
         );
     }
 
