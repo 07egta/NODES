@@ -3925,6 +3925,8 @@ mod checked_delete_tests {
             name: "legacy empty".into(),
             color: [0; 3],
             nodes: Vec::new(),
+            description: String::new(),
+            collapsed: false,
         });
         graph.remove(first);
         assert_eq!(graph.groups[0].nodes, [keep, second]);

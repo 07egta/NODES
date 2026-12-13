@@ -41,6 +41,8 @@ impl GraphClipboard {
                     name: group.name.clone(),
                     color: group.color,
                     nodes: members,
+                    description: group.description.clone(),
+                    collapsed: group.collapsed,
                 })
             })
             .collect();
@@ -183,6 +185,8 @@ impl GraphClipboard {
                 name: group.name.clone(),
                 color: group.color,
                 nodes: group.nodes.iter().map(|id| mapping[id]).collect(),
+                description: group.description.clone(),
+                collapsed: group.collapsed,
             }));
         Ok(mapping)
     }

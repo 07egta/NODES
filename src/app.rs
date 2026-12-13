@@ -10000,6 +10000,8 @@ mod tests {
             name: "旧空グループ".into(),
             color: annotations::GROUP_COLORS[5],
             nodes: vec![],
+            description: String::new(),
+            collapsed: false,
         });
         let mut project = Project::new("group edit fixture", graph);
         let mut states = vec![project.clone()];

@@ -385,7 +385,7 @@ fn same_node(a: &Node, b: &Node) -> bool {
 }
 
 fn same_note(a: &Note, b: &Note) -> bool {
-    a.text == b.text && same_position(a.position, b.position)
+    a.text == b.text && a.title == b.title && same_position(a.position, b.position)
 }
 
 fn same_cluster(a: &ClusterDef, b: &ClusterDef) -> bool {
