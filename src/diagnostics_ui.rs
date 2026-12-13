@@ -799,8 +799,18 @@ fn blocked_failure(
 }
 
 fn inspect_button(ui: &mut egui::Ui, id: NodeId, stale: bool, target: &mut Option<NodeId>) {
+    // Keep the target in both the visible caption and keyboard focus events.
+    // An indented group may extend beyond its viewport, so wrap at the clip edge.
+    let width =
+        ui.max_rect().intersect(ui.clip_rect()).width() - 2. * ui.spacing().button_padding.x;
+    let label = egui::WidgetText::from(format!("入力の詳細 #{id:02}")).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        width.max(1.),
+        egui::TextStyle::Button,
+    );
     if ui
-        .add_enabled(!stale, egui::Button::new("入力の詳細").small())
+        .add_enabled(!stale, egui::Button::new(label).small())
         .clicked()
     {
         *target = Some(id);
@@ -1294,6 +1304,48 @@ mod tests {
         });
         assert!(window.safety_notes.is_empty());
         assert_eq!(window.safety_revision, Some(2));
+    }
+
+    #[test]
+    fn input_detail_focus_names_the_target_before_activation() {
+        let ctx = egui::Context::default();
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let draw = |events, stale| {
+            let mut target = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        inspect_button(ui, 7, stale, &mut target);
+                        inspect_button(ui, 17, stale, &mut target);
+                    });
+                },
+            );
+            (output, target)
+        };
+        draw(vec![], false);
+        for expected in ["入力の詳細 #07", "入力の詳細 #17"] {
+            let (output, target) = draw(vec![key(egui::Key::Tab)], false);
+            assert_eq!(target, None);
+            assert!(
+                output
+                    .platform_output
+                    .events
+                    .iter()
+                    .any(|event| { event.widget_info().label.as_deref() == Some(expected) })
+            );
+        }
+        assert_eq!(draw(vec![key(egui::Key::Enter)], false).1, Some(17));
+        assert_eq!(draw(vec![key(egui::Key::Space)], true).1, None);
     }
 
     #[test]

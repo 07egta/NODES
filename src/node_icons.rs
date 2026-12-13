@@ -3351,6 +3351,40 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             [0.06, 0.06],
         ])],
     ),
+    // The same normal arrow, but moving a face rebuilds the solid's
+    // side walls. Offsetting a selected face returns just a sheet.
+    (
+        NodeKind::ExactMoveFaceNormal,
+        &[
+            Part::Line(&[
+                [0.06, 0.62],
+                [0.38, 0.40],
+                [0.94, 0.40],
+                [0.94, 0.72],
+                [0.62, 0.94],
+                [0.06, 0.94],
+                [0.06, 0.62],
+            ]),
+            Part::Line(&[[0.06, 0.62], [0.62, 0.62], [0.94, 0.40]]),
+            Part::Line(&[[0.62, 0.62], [0.62, 0.94]]),
+            Part::Line(&[[0.50, 0.40], [0.50, 0.04]]),
+            Part::Line(&[[0.34, 0.20], [0.50, 0.04], [0.66, 0.20]]),
+        ],
+    ),
+    (
+        NodeKind::ExactOffsetSelectedSurface,
+        &[
+            Part::Line(&[
+                [0.06, 0.94],
+                [0.30, 0.40],
+                [0.94, 0.40],
+                [0.70, 0.94],
+                [0.06, 0.94],
+            ]),
+            Part::Line(&[[0.50, 0.40], [0.50, 0.04]]),
+            Part::Line(&[[0.34, 0.20], [0.50, 0.04], [0.66, 0.20]]),
+        ],
+    ),
     // Edge indices mark the midpoints, not the vertices. Neighbors
     // mark the interiors of two faces sharing a complete edge.
     (
@@ -4268,6 +4302,7 @@ mod tests {
 
     #[test]
     fn shelf_lines_and_dots_match_their_svg() {
+        let edits = include_str!("../assets/ui/face-edits.svg");
         let domains = include_str!("../assets/ui/surface-domains.svg");
         let trees = include_str!("../assets/ui/tree-combine.svg");
         let sections = include_str!("../assets/ui/shell-cap.svg");
@@ -4277,6 +4312,8 @@ mod tests {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
         for (sheet, kind, counts) in [
+            (edits, NodeKind::ExactMoveFaceNormal, (5, 0)),
+            (edits, NodeKind::ExactOffsetSelectedSurface, (3, 0)),
             (domains, NodeKind::SurfaceDomain, (3, 2)),
             (domains, NodeKind::SurfaceDomainV, (3, 2)),
             (trees, NodeKind::MergeTree, (2, 2)),
