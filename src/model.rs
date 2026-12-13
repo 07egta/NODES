@@ -1200,6 +1200,9 @@ pub enum NodeKind {
     CurvePlaneFramePoints,
     CurvePlaneFrameParams,
     CurvePlaneFrameUv,
+    // Branch-local sample quantiles (Quartiles, Percentile), appended.
+    Quartiles,
+    Percentile,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2191,6 +2194,8 @@ impl NodeKind {
             Self::CurvePlaneFramePoints,
             Self::CurvePlaneFrameParams,
             Self::CurvePlaneFrameUv,
+            Self::Quartiles,
+            Self::Percentile,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
