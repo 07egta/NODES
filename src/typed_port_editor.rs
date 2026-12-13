@@ -44,6 +44,37 @@ fn node_rows<R>(ui: &mut egui::Ui, folded: bool, add: impl FnOnce(&mut egui::Ui)
     .inner
 }
 
+// A push_id child only sees the tail of a wrapping row. Size the caption
+// against the whole row before entering it, not the few pixels left after Y.
+fn source_button(
+    ui: &mut egui::Ui,
+    id: NodeId,
+    port: u32,
+    axis: &str,
+    selected: bool,
+) -> egui::Response {
+    let padding = if ui.visuals().button_frame {
+        2. * ui.spacing().button_padding.x
+    } else {
+        0.
+    };
+    let row = ui.available_width();
+    let label = egui::WidgetText::from(format!("#{id} 出力 {axis}")).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        (row - padding).max(1.),
+        egui::TextStyle::Button,
+    );
+    let remaining = ui.available_size_before_wrap().x;
+    if remaining < row && remaining < label.size().x + padding {
+        ui.end_row();
+    }
+    ui.push_id(("source", id, port), |ui| {
+        ui.add(egui::Button::new(label).selected(selected))
+    })
+    .inner
+}
+
 fn source_caption(source_kinds: &HashMap<NodeId, NodeKind>, endpoint: PortRef) -> String {
     // Port IDs are scoped to a kind; Dispatch A (port 1) is not Point X.
     if let Some(&kind) = source_kinds.get(&endpoint.node)
@@ -878,7 +909,7 @@ impl eframe::App for Editor {
                         for (port, axis) in AXES {
                             let endpoint = PortRef { node: id, port };
                             let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
-                            let output = ui.push_id(("source", id, port), |ui| ui.add(egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))).inner;
+                            let output = source_button(ui, id, port, axis, selected);
                             if output.clicked() {
                                 output.request_focus();
                                 match self.session.begin_wire(endpoint) {

@@ -232,7 +232,7 @@ fn whole_label(frame: &egui::FullOutput, label: &str) -> bool {
 #[test]
 fn identical_z_ports_keep_their_source_in_the_menu_and_receipt() {
     for ppp in [1.5, 2.] {
-        for first in [42, 104_242] {
+        for first in [42, 104_242, 1_042_000_000_000_000_042] {
             let mut graph = Graph {
                 next_id: first,
                 ..Graph::default()
@@ -326,6 +326,59 @@ fn identical_z_ports_keep_their_source_in_the_menu_and_receipt() {
                     marked && identified,
                     "{label} at {ppp}: menu={marked}, receipt={identified}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn long_ids_wrap_whole_xyz_buttons_without_retargeting() {
+    for ppp in [1.5, 2.] {
+        for kind in [NodeKind::Point, NodeKind::ConstructVector] {
+            let mut graph = Graph::default();
+            let to = graph.add(NodeKind::Add, [220., 0.]).unwrap();
+            graph.next_id = 1_042_000_000_000_000_042;
+            let id = graph.add(kind, [0.; 2]).unwrap();
+            let doc = PortProject::from_legacy(Project::new("長い番号", graph)).unwrap();
+            for folded in [false, true] {
+                let mut h = Harness::new(&doc, 360.);
+                h.height = 560.;
+                h.ppp = ppp;
+                h.ctx.style_mut(|s| s.animation_time = 0.);
+                if folded {
+                    h.editor.folded_nodes.insert(id);
+                }
+                let bytes = h.editor.session.encoded().to_vec();
+                let _ = h.draw(vec![]);
+                let initial = h.draw(vec![]);
+                let mut y = 0.;
+                for (port, axis) in AXES {
+                    let label = format!("#{id} 出力 {axis}");
+                    assert!(
+                        whole_label(&initial, &label),
+                        "{label}, {ppp}, folded={folded}"
+                    );
+                    let at = visible(&initial, &label);
+                    assert!(at.y > y, "captions should use separate rows");
+                    y = at.y;
+                    h.click(&label, egui::PointerButton::Primary);
+                    assert_eq!(
+                        h.editor.pending.as_ref().map(|s| s.0),
+                        Some(PortRef { node: id, port })
+                    );
+                    assert_eq!(h.editor.session.encoded(), bytes);
+                }
+                h.click(&format!("#{to} 入力 A"), egui::PointerButton::Primary);
+                assert_eq!(
+                    h.editor.input_source(to, "a"),
+                    Some(PortRef {
+                        node: id,
+                        port: Z_PORT
+                    })
+                );
+                assert!(h.editor.pending.is_none());
+                h.click("元に戻す", egui::PointerButton::Primary);
+                assert_eq!(h.editor.session.encoded(), bytes);
             }
         }
     }

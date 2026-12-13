@@ -1644,11 +1644,18 @@ impl Viewport {
         // Reserve the cube's actual hit rectangle, not only its visible faces.
         let right = cube_rect.map_or(rect.right() - 8., |cube| cube.left() - 6.);
         let top = rect.top() + (0.5 * rect.height() - 24.).clamp(0., 5.);
-        let slot = Rect::from_min_size(Pos2::new(right - 54., top), egui::vec2(54., 23.));
+        // When the cube forces a stack, pin it to the opposite edge so the
+        // lower button never intercepts a click on the centre of the model.
+        let stacked = compact_readout && show_guide && right - rect.left() < 122.;
+        let left = if stacked {
+            rect.left() + 8.
+        } else {
+            right - 54.
+        };
+        let slot = Rect::from_min_size(Pos2::new(left, top), egui::vec2(54., 23.));
         let guide_rect = if !compact_readout {
             slot
-        } else if slot.left() - rect.left() < 68. {
-            // Only the narrowest panels with an enabled cube need a second row.
+        } else if stacked {
             slot.translate(egui::vec2(0., 27.))
         } else {
             let x = if cube_rect.is_none() && rect.width() < 205. {
@@ -2344,7 +2351,7 @@ impl Viewport {
         // Leave the top controls and (if present) the bottom help line clear.
         let mut slot = rect.shrink2(Vec2::new(8., 32.));
         if compact_navigation {
-            slot.max.y = rect.bottom() - 4.;
+            slot.max.y = rect.bottom() - 2.;
         }
         // The 22-point ring starts 50 points above center. The Japanese
         // caption spans about 252 points and ends 46 points below center.
@@ -2359,7 +2366,12 @@ impl Viewport {
         for overlay in [cube, axes].into_iter().flatten() {
             compact |= overlay.intersects(full);
             if overlay.expand(10.).y_range().contains(slot.center().y) {
-                slot.max.x = slot.right().min(overlay.left() - 6.);
+                // Prefer the full-width strip below the cube when available.
+                if slot.bottom() - overlay.bottom() >= 20. {
+                    slot.min.y = overlay.bottom() + 4.;
+                } else {
+                    slot.max.x = slot.right().min(overlay.left() - 6.);
+                }
             }
         }
         compact.then_some(slot)
@@ -5216,6 +5228,8 @@ mod rendering_tests {
             theme::configure(&ctx, theme::Mode::Light);
             let items = Arc::new(Vec::new());
             for (width, height, cube, full) in [
+                (145., 48., false, false),
+                (145., 100., true, false),
                 (336., 70., false, false),
                 (180., 70., false, false),
                 (240., 94., false, false),
@@ -5408,12 +5422,12 @@ mod rendering_tests {
 
     #[test]
     fn compact_metrics_keep_their_own_focus_and_clear_the_view_cube() {
-        for scale in [1.5, 2.] {
+        for (width, scale) in [(150., 1.5), (190., 2.)] {
             let ctx = egui::Context::default();
             theme::configure(&ctx, theme::Mode::HighContrast);
             let mut view = Viewport::default().with_view_cube(true);
             view.set_view("front");
-            let rect = Rect::from_min_size(Pos2::new(320., 80.), Vec2::new(150., 100.));
+            let rect = Rect::from_min_size(Pos2::new(320., 80.), Vec2::new(width, 100.));
             let cube = orientation::region(rect).unwrap();
             let item = |value| {
                 Arc::new(vec![PreviewItem {
@@ -5465,6 +5479,8 @@ mod rendering_tests {
             assert!(!button.intersects(guide));
             for target in [button, guide] {
                 assert!(rect.contains_rect(target) && !target.intersects(cube));
+                let hit = Rect::from_center_size(target.center(), egui::vec2(54., 23.));
+                assert!(!hit.contains(rect.center()));
             }
             let pos = button.center();
             frame(&mesh, vec![egui::Event::PointerMoved(pos)]);

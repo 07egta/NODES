@@ -144,17 +144,50 @@ fn row_text(ui: &egui::Ui, width: f32, prefix: &str, label: &str, others: &[Stri
     format!("{prefix}{}", path_text(&short))
 }
 
-fn path_help(response: egui::Response, message: &str) -> egui::Response {
+fn path_help(response: egui::Response, message: &str, keyboard_tip: bool) -> egui::Response {
     // A keyboard-focused button needs the same information as a hovered one,
     // without making the full path part of the menu's minimum width.
-    if response.has_focus() {
-        egui::Tooltip::for_widget(&response).show(|ui| {
-            ui.add(egui::Label::new(message).wrap());
-        });
+    if keyboard_tip && response.has_focus() {
+        egui::Tooltip::for_widget(&response).show(|ui| path_label(ui, message));
+        response
+    } else if keyboard_tip {
         response
     } else {
-        response.on_hover_text(message)
+        response.on_hover_ui(|ui| path_label(ui, message))
     }
+}
+
+fn path_label(ui: &mut egui::Ui, message: &str) {
+    // Wrap inside the viewport, using the extra width only for deep paths.
+    let bounds = ui.ctx().content_rect().size() - egui::vec2(20., 20.);
+    let mut width = ui.spacing().tooltip_width.min(bounds.x).max(1.);
+    let layout = |width| {
+        egui::WidgetText::from(message).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            width,
+            egui::TextStyle::Body,
+        )
+    };
+    if width < bounds.x && layout(width).size().y > bounds.y {
+        width = bounds.x;
+    }
+    // If even the full width is insufficient, preserve the action warning
+    // and filename instead of silently chopping off the end of the path.
+    let short;
+    let label = if layout(width).size().y > bounds.y {
+        // Keep a gap, even for unusually wide grapheme clusters.
+        let count = message.graphemes(true).count();
+        let keep = (count / 3).min(180);
+        let first: String = message.graphemes(true).take(keep).collect();
+        let last: String = message.graphemes(true).skip(count - keep).collect();
+        short = format!("{first}…（中略）…{last}");
+        short.as_str()
+    } else {
+        message
+    };
+    ui.set_max_width(width);
+    ui.add(egui::Label::new(label).wrap());
 }
 
 // egui treats Enter/Space on a focused button as a click even when the
@@ -322,6 +355,49 @@ impl RecentProjects {
         ui: &mut egui::Ui,
         activated: impl Fn(egui::Response) -> bool,
     ) -> Option<Action> {
+        // A small popup can open under a stationary pointer. Show one
+        // keyboard target until pointer input explicitly takes over.
+        let id = ui.make_persistent_id("recent_keyboard_tip");
+        let mode = ui.input(|i| {
+            if i.key_pressed(egui::Key::Tab) {
+                Some(true)
+            } else if i.pointer.delta() != egui::Vec2::ZERO
+                || i.pointer.any_pressed()
+                || i.raw_scroll_delta != egui::Vec2::ZERO
+            {
+                Some(false)
+            } else {
+                None
+            }
+        });
+        let keyboard_tip = ui.data_mut(|d| {
+            if let Some(active) = mode {
+                d.insert_temp(id, active);
+            }
+            d.get_temp::<bool>(id).unwrap_or_default()
+        });
+        // A hover tooltip may fully cover another row that still owns
+        // keyboard focus. Inspect the previous frame, not this keypress.
+        let activation = ui.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space,
+                    pressed: true,
+                    repeat,
+                    ..
+                } => Some(*repeat),
+                _ => None,
+            })
+        });
+        let mut other_tip = false;
+        let mut keyboard_action = false;
+        let mut activated = |r: egui::Response| {
+            if activation.is_some() && !keyboard_tip && !r.has_focus() {
+                other_tip |= r.is_tooltip_open();
+            }
+            keyboard_action |= r.clicked() && !r.clicked_by(egui::PointerButton::Primary);
+            activated(r)
+        };
         let labels: Vec<_> = self
             .paths
             .iter()
@@ -342,7 +418,7 @@ impl RecentProjects {
             let full_path = path_text(&path.to_string_lossy());
             ui.horizontal(|ui| {
                 // Bound the name button and reserve room for history removal.
-                // The full name and path remain available even when truncated.
+                // The tooltip can use the full viewport width for long paths.
                 let remove_width = 56.;
                 let height = ui.spacing().interact_size.y;
                 let available = ui.available_width().min(360.);
@@ -361,23 +437,38 @@ impl RecentProjects {
                     })
                     .inner;
                 let unavailable = format!("作品ファイルが見つかりません。\n{full_path}");
-                if activated(path_help(open, &full_path).on_disabled_hover_text(unavailable)) {
+                let open = if keyboard_tip {
+                    open
+                } else {
+                    open.on_disabled_hover_ui(|ui| path_label(ui, &unavailable))
+                };
+                if activated(path_help(open, &full_path, keyboard_tip)) {
                     action = Some(Action::Open(path.clone()));
                 }
                 let remove = ui.add_sized([remove_width, height], egui::Button::new("除去"));
                 let message =
                     format!("履歴一覧からのみ除去します。作品ファイルは削除しません\n{full_path}");
-                if activated(path_help(remove, &message)) {
+                if activated(path_help(remove, &message, keyboard_tip)) {
                     action = Some(Action::Remove(path.clone()));
                 }
             });
         }
         ui.separator();
-        if activated(
-            ui.button("履歴をすべて消去")
-                .on_hover_text("履歴のみ消去します。作品ファイルは削除しません"),
-        ) {
+        if activated(path_help(
+            ui.button("履歴をすべて消去"),
+            "履歴のみ消去します。作品ファイルは削除しません",
+            keyboard_tip,
+        )) {
             action = Some(Action::Clear);
+        }
+        if let Some(held) = activation
+            && (held || other_tip)
+            && keyboard_action
+        {
+            // Re-expose the focused target; require a deliberate new press.
+            ui.data_mut(|d| d.insert_temp(id, true));
+            ui.ctx().request_repaint();
+            return None;
         }
         action
     }
@@ -776,6 +867,7 @@ mod tests {
             (1.5, 5, 2),
             (2., 14, 11),
             (2., 1, 0),
+            (1.5, 1, 0),
             (2., 15, 11),
         ] {
             let ctx = egui::Context::default();
@@ -853,7 +945,45 @@ mod tests {
                     })
                 };
                 assert!(!clear_visible(&initial));
-                for _ in 0..tabs {
+                // Focus file 2, then let file 1's tooltip cover it. A fresh
+                // Enter must reveal file 2, not open a now-hidden selection.
+                for _ in 0..3 {
+                    assert!(frame(press(Key::Tab)).1.is_none());
+                }
+                let first = initial
+                    .shapes
+                    .iter()
+                    .find_map(|s| {
+                        let Shape::Text(t) = &s.shape else {
+                            return None;
+                        };
+                        t.galley
+                            .text()
+                            .starts_with("1. ")
+                            .then(|| t.pos + t.galley.size() * 0.5)
+                    })
+                    .unwrap();
+                let displays = |frame: &egui::FullOutput, path: &Path| {
+                    frame.shapes.iter().any(|s| match &s.shape {
+                        Shape::Text(t) => t.galley.text() == path.to_str().unwrap(),
+                        _ => false,
+                    })
+                };
+                frame(vec![Event::PointerMoved(first)]);
+                for _ in 0..12 {
+                    frame(vec![]);
+                }
+                assert!(displays(&frame(vec![]).0, &original[0]));
+                let enter = press(Key::Enter);
+                assert!(frame(vec![enter[0].clone()]).1.is_none());
+                let mut held = enter[0].clone();
+                if let Event::Key { repeat, .. } = &mut held {
+                    *repeat = true;
+                }
+                assert!(frame(vec![held]).1.is_none());
+                assert!(frame(vec![enter[1].clone()]).1.is_none());
+                assert!(displays(&frame(vec![]).0, &original[1]));
+                for _ in 3..tabs {
                     assert!(frame(press(Key::Tab)).1.is_none());
                 }
                 frame(vec![]);
@@ -929,6 +1059,38 @@ mod tests {
                 "no full path at {dpi}x, Tab {tabs}"
             );
 
+            if tabs == 1 && dpi == 1.5 {
+                // Return from keyboard to pointer: the previous path tooltip
+                // must not hide or capture the adjacent file.
+                let second = initial
+                    .shapes
+                    .iter()
+                    .find_map(|s| {
+                        let Shape::Text(t) = &s.shape else {
+                            return None;
+                        };
+                        t.galley
+                            .text()
+                            .starts_with("2. ")
+                            .then(|| t.pos + t.galley.size() * 0.5)
+                    })
+                    .unwrap();
+                frame(vec![Event::PointerMoved(second)]);
+                for _ in 0..12 {
+                    frame(vec![]);
+                }
+                let hovered = frame(vec![]).0;
+                let has_path = |p: &Path| {
+                    hovered.shapes.iter().any(|s|
+                    matches!(&s.shape, Shape::Text(t) if t.galley.text()==p.to_str().unwrap()))
+                };
+                assert!(has_path(&original[1]) && !has_path(target));
+                frame(pointer(second, true));
+                assert!(
+                    matches!(frame(pointer(second,false)).1, Some(Action::Open(p)) if p == original[1])
+                );
+                continue;
+            }
             inherited_preedit.set(true);
             assert!(frame(press(Key::Enter)).1.is_none());
             assert!(egui::Popup::is_any_open(&ctx));

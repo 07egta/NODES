@@ -68,6 +68,14 @@ pub(crate) fn apply(
             result.status()
         ));
     }
+    let result = without_degenerate_parts(result);
+    cancelled(cancel)?;
+    if result.status() != Error::NoError {
+        return Err(format!(
+            "メッシュのブーリアンに失敗しました（{:?}）。",
+            result.status()
+        ));
+    }
     if result.num_vert() > MAX_VERTICES || result.num_tri() > MAX_TRIANGLES {
         return Err("ブーリアン結果の頂点数または三角形数が上限を超えました。".into());
     }
@@ -90,12 +98,37 @@ pub(crate) fn apply(
         .iter()
         .map(|&[x, y, z]| [x + origin[0], y + origin[1], z + origin[2]])
         .collect();
-    let triangles = faces.to_vec();
-    cancelled(cancel)?;
-    Ok(Mesh {
+    let mut mesh = Mesh {
         vertices,
-        triangles,
-    })
+        triangles: faces.to_vec(),
+    };
+    heal::heal_small_triangles(&mut mesh, cancel)?;
+    cancelled(cancel)?;
+    Ok(mesh)
+}
+
+/// The exact engine can leave near-collinear sliver triangles where cut
+/// edges meet existing ones, and a zero-thickness sheet where two operands only
+/// share a face. Neither is part of the solid: the slivers fail the zero-area
+/// check of every mesh output, and a sheet is not a closed solid at all.
+/// Collapse slivers at the result's own tolerance, then drop each connected
+/// part thinner than that tolerance. Cavity shells (negative volume) stay.
+fn without_degenerate_parts(result: Manifold) -> Manifold {
+    if result.num_tri() == 0 {
+        return result;
+    }
+    let result = result.simplify(0.0);
+    let parts = result.decompose();
+    let count = parts.len();
+    let solid: Vec<Manifold> = parts
+        .into_iter()
+        .filter(|part| part.volume().abs() > part.get_tolerance() * part.surface_area())
+        .collect();
+    if solid.len() == count {
+        result
+    } else {
+        Manifold::compose(&solid)
+    }
 }
 
 fn import(
@@ -129,6 +162,13 @@ fn import(
     }
     Ok(solid)
 }
+
+#[path = "manifold_boolean_heal.rs"]
+mod heal;
+
+#[cfg(test)]
+#[path = "manifold_boolean_fuzz.rs"]
+mod fuzz;
 
 #[cfg(test)]
 mod tests {
@@ -170,6 +210,34 @@ mod tests {
         assert_eq!(apply(&a, &empty, 2., stop), Ok(empty.clone()));
         for op in [0., 1., 2.] {
             assert_eq!(apply(&empty, &empty, op, stop), Ok(empty.clone()));
+        }
+    }
+
+    #[test]
+    fn face_contact_intersection_is_empty_instead_of_a_flat_sheet() {
+        let a = crate::engine::box_mesh(2., 2., 2.);
+        let shifted = |m: &Mesh, t: [f64; 3]| Mesh {
+            vertices: m
+                .vertices
+                .iter()
+                .map(|p| [p[0] + t[0], p[1] + t[1], p[2] + t[2]])
+                .collect(),
+            triangles: m.triangles.clone(),
+        };
+        let stop = &|| false;
+        for b in [
+            shifted(&a, [2., 0., 0.]),
+            shifted(&crate::engine::box_mesh(2., 3., 1.), [2., 0.5, 0.5]),
+        ] {
+            // Before: four triangles of zero volume, a sheet on the shared face.
+            assert_eq!(apply(&a, &b, 2., stop), Ok(Mesh::default()));
+            let union = apply(&a, &b, 0., stop).unwrap();
+            fuzz::closed_oriented(&union).unwrap();
+            let expected = fuzz::signed_volume(&a) + fuzz::signed_volume(&b);
+            assert!((fuzz::signed_volume(&union) - expected).abs() < 1e-12);
+            let cut = apply(&a, &b, 1., stop).unwrap();
+            fuzz::closed_oriented(&cut).unwrap();
+            assert!((fuzz::signed_volume(&cut) - 8.).abs() < 1e-12);
         }
     }
 
