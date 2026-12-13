@@ -3307,6 +3307,47 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             [0.06, 0.06],
         ])],
     ),
+    // Right-angle sections: three normal teeth show curvature on the
+    // G2 quintic. Dimension the circular fillet with its contact chord,
+    // shifted off the arc so the endpoints stay clear on small tiles.
+    (
+        NodeKind::ExactFilletG2,
+        &[
+            Part::Line(&[
+                [0.1, 0.1],
+                [0.2664, 0.1046],
+                [0.4289, 0.132],
+                [0.5796, 0.1938],
+                [0.7083, 0.2917],
+                [0.8062, 0.4204],
+                [0.868, 0.5711],
+                [0.8954, 0.7336],
+                [0.9, 0.9],
+            ]),
+            Part::Line(&[[0.2664, 0.1046], [0.2425, 0.4053]]),
+            Part::Line(&[[0.7083, 0.2917], [0.2982, 0.7018]]),
+            Part::Line(&[[0.8954, 0.7336], [0.5947, 0.7575]]),
+        ],
+    ),
+    (
+        NodeKind::ExactFilletChord,
+        &[
+            Part::Line(&[
+                [0.3, 0.06],
+                [0.4249, 0.0723],
+                [0.5449, 0.1087],
+                [0.6556, 0.1679],
+                [0.7525, 0.2475],
+                [0.8321, 0.3444],
+                [0.8913, 0.4551],
+                [0.9277, 0.5751],
+                [0.94, 0.7],
+            ]),
+            Part::Line(&[[0.09, 0.27], [0.73, 0.91]]),
+            Part::Dot([0.09, 0.27]),
+            Part::Dot([0.73, 0.91]),
+        ],
+    ),
     // Concentric profiles in section. Offset moves along the normal;
     // thickness joins the profiles at both ends to enclose material.
     (
@@ -4302,6 +4343,7 @@ mod tests {
 
     #[test]
     fn shelf_lines_and_dots_match_their_svg() {
+        let fillets = include_str!("../assets/ui/fillet-sections.svg");
         let edits = include_str!("../assets/ui/face-edits.svg");
         let domains = include_str!("../assets/ui/surface-domains.svg");
         let trees = include_str!("../assets/ui/tree-combine.svg");
@@ -4312,6 +4354,8 @@ mod tests {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(26.));
         for (sheet, kind, counts) in [
+            (fillets, NodeKind::ExactFilletG2, (4, 0)),
+            (fillets, NodeKind::ExactFilletChord, (2, 2)),
             (edits, NodeKind::ExactMoveFaceNormal, (5, 0)),
             (edits, NodeKind::ExactOffsetSelectedSurface, (3, 0)),
             (domains, NodeKind::SurfaceDomain, (3, 2)),

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" role="img" aria-labelledby="title">
+  <title id="title">NODES フィレットの曲率連続と弦長</title>
+  <g id="g2-fillet" transform="translate(0 0)">
+    <title>G2 フィレット</title>
+    <polyline points="4.55000,4.55000 8.06520,4.64717 11.49801,5.22600 14.68155,6.53153 17.40034,8.59966 19.46848,11.31845 20.77400,14.50199 21.35283,17.93480 21.45000,21.45000"/>
+    <polyline points="8.06520,4.64717 7.56031,10.99946"/>
+    <polyline points="17.40034,8.59966 8.73697,17.26302"/>
+    <polyline points="21.35283,17.93480 15.00054,18.43969"/>
+  </g>
+  <g id="chord-fillet" transform="translate(30 0)">
+    <title>弦長フィレット</title>
+    <polyline points="8.77500,3.70500 11.41351,3.96484 13.94851,4.73379 16.28705,5.98439 18.33406,7.66594 20.01561,9.71295 21.26621,12.05149 22.03516,14.58649 22.29500,17.22500"/>
+    <polyline points="4.33875,8.14125 17.85875,21.66125"/>
+    <circle cx="4.33875" cy="8.14125" r="1.58438" fill="currentColor" stroke="none"/>
+    <circle cx="17.85875" cy="21.66125" r="1.58438" fill="currentColor" stroke="none"/>
+  </g>
+</svg>

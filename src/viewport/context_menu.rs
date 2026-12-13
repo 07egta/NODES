@@ -50,10 +50,45 @@ fn show_with(
         inspect(action, &response);
         if response.clicked() {
             ui.close();
-            return Some(action);
+            return activation_is_current(&response).then_some(action);
         }
     }
     None
+}
+
+/// Popup dismissal happens *after* the content callback. Don't let a
+/// canceled click, or a hit from the previous popup position, reach the graph.
+fn activation_is_current(response: &egui::Response) -> bool {
+    let pointer = response.clicked_by(egui::PointerButton::Primary);
+    let local = response.ctx.layer_transform_from_global(response.layer_id);
+    response.ctx.input(|input| {
+        let mut released = false;
+        for event in &input.raw.events {
+            match event {
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                } => return false,
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } if pointer => {
+                    // A later pointer move isn't the release. Multiple primary
+                    // releases can't be attributed to one egui click safely.
+                    let at = local.map_or(*pos, |transform| transform * *pos);
+                    if released || !response.interact_rect.contains(at) {
+                        return false;
+                    }
+                    released = true;
+                }
+                _ => {}
+            }
+        }
+        !pointer || released // Keyboard and accessibility activations need no pointer.
+    })
 }
 
 #[cfg(test)]
@@ -115,6 +150,68 @@ mod tests {
             assert!(label.contains("ノード") || label.contains("プレビュー"));
         }
     }
+    #[test]
+    fn viewport_context_delete_requires_an_uncanceled_release_on_the_current_button() {
+        use egui::{Event, Key, Pos2, Rect};
+        for (escape, resize) in [(false, false), (true, false), (false, true)] {
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+            let frame = |width: f32, events| {
+                let mut hit = None;
+                let mut intent = None;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 540.))),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let rect = ui.available_rect_before_wrap();
+                        let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                        response.context_menu(|ui| {
+                            intent = show_with(ui, 47, |action, button| {
+                                if action == ViewportContextAction::DeleteSourceNode {
+                                    hit = Some(button.interact_rect);
+                                }
+                            });
+                        });
+                    });
+                });
+                (hit, intent)
+            };
+            let at = egui::pos2(590., 240.);
+            frame(1150., vec![]);
+            frame(1150., vec![Event::PointerMoved(at), secondary(at, true)]);
+            frame(1150., vec![secondary(at, false)]);
+            for _ in 0..3 {
+                frame(1150., vec![]);
+            }
+            let p = frame(1150., vec![])
+                .0
+                .expect("visible delete button")
+                .center();
+            frame(1150., vec![Event::PointerMoved(p)]);
+            assert_eq!(frame(1150., vec![pointer(p, true)]).1, None);
+            let mut release = vec![pointer(p, false)];
+            if escape {
+                release.push(Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let (hit, intent) = frame(if resize { 800. } else { 1150. }, release);
+            assert_eq!(hit.unwrap().contains(p), !resize);
+            assert_eq!(
+                intent,
+                (!escape && !resize).then_some(ViewportContextAction::DeleteSourceNode)
+            );
+            assert!(!egui::Popup::is_any_open(&ctx));
+        }
+    }
+
     fn viewport_frame(
         ctx: &egui::Context,
         viewport: &mut super::super::Viewport,

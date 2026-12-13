@@ -785,7 +785,7 @@ impl HelpWindow {
                 }
                 ui.separator();
                 ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
+                    let results = ui.vertical(|ui| {
                         ui.set_width(200.);
                         let mut index = egui::ScrollArea::vertical()
                             .id_salt("help_index")
@@ -794,7 +794,7 @@ impl HelpWindow {
                         if search_changed {
                             index = index.vertical_scroll_offset(0.);
                         }
-                        index.show(ui, |ui| self.index(ui));
+                        index.show(ui, |ui| self.index(ui)).inner
                     });
                     ui.separator();
                     ui.vertical(|ui| {
@@ -806,7 +806,11 @@ impl HelpWindow {
                             .show(ui, |ui| match page {
                                 Some(kind) => node_page(ui, kind),
                                 None if self.kind.is_some() => {
-                                    ui.label("検索結果からノードを選んでください。");
+                                    ui.label(if results.inner == 0 {
+                                        "別の言葉で検索してください。"
+                                    } else {
+                                        "検索結果からノードを選んでください。"
+                                    });
                                 }
                                 None => shapes_page(ui),
                             });
@@ -816,7 +820,7 @@ impl HelpWindow {
         self.open = open;
         add
     }
-    fn index(&mut self, ui: &mut egui::Ui) {
+    fn index(&mut self, ui: &mut egui::Ui) -> usize {
         let mut kinds: Vec<NodeKind> = NodeKind::library()
             .iter()
             .copied()
@@ -832,7 +836,7 @@ impl HelpWindow {
             ui.label(theme::small("見つかりません。"));
         }
         let mut last = "";
-        for kind in kinds {
+        for &kind in &kinds {
             let spec = kind.spec();
             if spec.category != last {
                 ui.add_space(6.);
@@ -852,6 +856,7 @@ impl HelpWindow {
                 self.kind = Some(kind);
             }
         }
+        kinds.len()
     }
 }
 
@@ -1137,9 +1142,11 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(search)]);
         frame(vec![button(search, true)]);
         frame(vec![button(search, false)]);
-        frame(vec![egui::Event::Paste("一致しない項目zzzz".into())]);
-        let empty = frame(vec![]).0;
+        let (empty, added) = frame(vec![egui::Event::Paste("一致しない項目zzzz".into())]);
+        assert_eq!(added, None);
         assert!(find_text(&empty, "見つかりません。", None).is_some());
+        assert!(find_text(&empty, "別の言葉で検索してください。", None).is_some());
+        assert!(find_text(&empty, "検索結果からノードを選んでください。", None).is_none());
         // This used to reach the old page's off-screen Add button.
         for _ in 0..3 {
             frame(tab());
