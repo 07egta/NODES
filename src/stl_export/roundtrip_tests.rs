@@ -568,12 +568,20 @@ fn large_mesh_exports_stream_and_round_trip() {
         .map(|k| torus(n, m, [10.0 + 100.0 * k as f64, 20.0, 30.0]))
         .collect();
     let expected = source_triangles(&bodies[..1]);
+    // `NODES_EXPORT_BENCH_FORMAT=3mf` measures one writer alone, so the peak
+    // RSS line is that writer's own high-water mark.
+    let only = std::env::var("NODES_EXPORT_BENCH_FORMAT").ok();
+    let before_mb = peak_rss_kb().map_or(-1.0, |kb| kb as f64 / 1024.0);
+    eprintln!("source meshes built, process peak RSS {before_mb:.0} MiB");
     for format in [
         OutputFormat::StlBinary,
         OutputFormat::StlAscii,
         OutputFormat::Obj,
         OutputFormat::ThreeMf,
     ] {
+        if only.as_deref().is_some_and(|f| f != format.extension()) {
+            continue;
+        }
         let dir = temp_dir("large");
         let path = dir.0.join(format!("big.{}", format.extension()));
         let start = std::time::Instant::now();
