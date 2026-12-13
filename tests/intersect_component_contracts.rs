@@ -1,15 +1,18 @@
 //! Analytic, component-level regression cases for the Intersect adapters.
 //! These are independent numeric oracles, not recorded Rhino/GH executions.
+use nodes::curve_geometry::CurveGeometry;
 use nodes::gh_curve_surface;
 use nodes::gh_params_mesh;
 use nodes::kernel_bridge as kb;
 use nodes::model::{Curve, DataType, Mesh, NodeKind as K, Value};
 use nodes::nurbs_nodes;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 fn go() -> bool {
     false
 }
+
 fn curve(points: &[[f64; 3]]) -> Value {
     Value::Curve(Arc::new(Curve {
         points: points.to_vec(),
@@ -17,9 +20,32 @@ fn curve(points: &[[f64; 3]]) -> Value {
         geometry: None,
     }))
 }
+
+fn exact_curve(geometry: CurveGeometry) -> Value {
+    Value::Curve(Arc::new(Curve {
+        points: Vec::new(),
+        closed: true,
+        geometry: Some(geometry),
+    }))
+}
+
+fn repeated_visit_curves() -> (Value, Value) {
+    let a = curve(&[[-1., 0., 0.], [1., 0., 0.]]);
+    let b = curve(&[
+        [0., -1., 0.],
+        [0., 1., 0.],
+        [1., 1., 0.],
+        [1., -1., 0.],
+        [0., -1., 0.],
+        [0., 1., 0.],
+    ]);
+    (a, b)
+}
+
 fn near(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-6, "{a} != {b}");
 }
+
 fn points(values: &[Value]) -> Vec<[f64; 3]> {
     values
         .iter()
@@ -29,6 +55,7 @@ fn points(values: &[Value]) -> Vec<[f64; 3]> {
         })
         .collect()
 }
+
 fn numbers(values: &[Value]) -> Vec<f64> {
     values.iter().map(|v| v.number().unwrap()).collect()
 }
@@ -68,6 +95,10 @@ fn ccx_multiple_candidates_and_empty_are_not_scalarized() {
     assert_eq!(hits.len(), 2);
     assert_eq!(ta.len(), hits.len());
     assert_eq!(tb.len(), hits.len());
+    near(ta[0], 0.25);
+    near(ta[1], 0.75);
+    near(tb[0], 1. / 3.);
+    near(tb[1], 2. / 3.);
     let Value::Curve(a_curve) = &a else {
         unreachable!()
     };
@@ -126,6 +157,90 @@ fn ccx_rejects_known_overlap_but_accepts_isolated_parallel_endpoint() {
     near(points(&hits)[0][0], 2.);
     let types = nurbs_nodes::run(K::ExactCurveCurveEventKind, &[&a, &touch], &go).unwrap();
     assert_eq!(types, vec![Value::Number(1.)]);
+
+    // A positive overlap inside a multi-span polyline is also not a point event.
+    let polyline = curve(&[[0., 0., 0.], [2., 0., 0.], [2., 2., 0.]]);
+    let segment = curve(&[[1., 0., 0.], [3., 0., 0.]]);
+    for k in [
+        K::ExactCurveCurve,
+        K::ExactCurveCurveParamA,
+        K::ExactCurveCurveParamB,
+        K::ExactCurveCurveEventKind,
+    ] {
+        assert!(
+            nurbs_nodes::run(k, &[&polyline, &segment], &go)
+                .unwrap_err()
+                .contains("重複")
+        );
+    }
+}
+
+#[test]
+fn ccx_repeated_visit_parameters_fail_closed() {
+    let (a, b) = repeated_visit_curves();
+    let args = [&a, &b];
+    let hits = points(&nurbs_nodes::run(K::ExactCurveCurve, &args, &go).unwrap());
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().any(|p| p[0].abs() < 1e-6 && p[1].abs() < 1e-6));
+    assert!(hits.iter().any(|p| (p[0] - 1.).abs() < 1e-6 && p[1].abs() < 1e-6));
+    for k in [
+        K::ExactCurveCurveParamA,
+        K::ExactCurveCurveParamB,
+        K::ExactCurveCurveEventKind,
+    ] {
+        let error = nurbs_nodes::run(k, &args, &go).unwrap_err();
+        assert!(error.contains("複数"), "{error}");
+    }
+}
+
+#[test]
+#[ignore = "known kernel gap: point-only CCX deduplicates distinct parameter events at one position"]
+fn pending_ccx_preserves_repeated_spatial_visits_as_distinct_events() {
+    let (a, b) = repeated_visit_curves();
+    let hits = points(&nurbs_nodes::run(K::ExactCurveCurve, &[&a, &b], &go).unwrap());
+    assert_eq!(hits.len(), 3);
+    assert_eq!(
+        hits.iter()
+            .filter(|p| p[0].abs() < 1e-6 && p[1].abs() < 1e-6)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn ccx_closed_curve_seam_is_canonical_and_tangent_is_only_a_candidate() {
+    let circle = exact_curve(
+        CurveGeometry::arc([0., 0., 0.], [1., 0., 0.], [0., 1., 0.], 0., TAU).unwrap(),
+    );
+    let secant = curve(&[[-2., 0., 0.], [2., 0., 0.]]);
+    let args = [&secant, &circle];
+    let hits = points(&nurbs_nodes::run(K::ExactCurveCurve, &args, &go).unwrap());
+    let parameters = numbers(&nurbs_nodes::run(K::ExactCurveCurveParamB, &args, &go).unwrap());
+    assert_eq!(hits.len(), 2);
+    assert_eq!(parameters.len(), hits.len());
+    for (p, t) in hits.iter().zip(parameters) {
+        if p[0] > 0. {
+            near(t, 0.);
+        } else {
+            near(t, 0.5);
+        }
+    }
+
+    let tangent = curve(&[[-2., 1., 0.], [2., 1., 0.]]);
+    let tangent_args = [&tangent, &circle];
+    let tangent_hits =
+        points(&nurbs_nodes::run(K::ExactCurveCurve, &tangent_args, &go).unwrap());
+    assert_eq!(tangent_hits.len(), 1);
+    near(tangent_hits[0][0], 0.);
+    near(tangent_hits[0][1], 1.);
+    assert_eq!(
+        numbers(&nurbs_nodes::run(
+            K::ExactCurveCurveEventKind,
+            &tangent_args,
+            &go
+        ).unwrap()),
+        vec![1.]
+    );
 }
 
 #[test]
@@ -159,7 +274,9 @@ fn arbitrary_plane_frame_parameters_and_uv() {
     let x = Value::Point([0., 2., 0.]);
     let y = Value::Point([0., 1., 3.]);
     let args = [&c, &origin, &x, &y];
-    let p = points(&gh_curve_surface::run_item(K::CurvePlaneFramePoints, &args, &go).unwrap());
+    let p = points(
+        &gh_curve_surface::run_item(K::CurvePlaneFramePoints, &args, &go).unwrap(),
+    );
     assert_eq!(p.len(), 1);
     for (a, b) in p[0].into_iter().zip([3., 6., 9.]) {
         near(a, b);
