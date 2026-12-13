@@ -38,6 +38,8 @@
     python scripts/audit_redistribution_assets.py --stage-test --output redistribution-evidence.json
     python scripts/audit_redistribution_assets.py --zip /path/to/NODES-Windows.zip --output package-notice-evidence.json
 
+合成検査では、配布対象の `NODES`・`nodes-cli`・`nodes-agent` を同じワークスペース内のバイナリとして宣言した最小のテスト用メタデータを渡す。通常の対象判定を通し、3件が ZIP と schema 2 の `MANIFEST.json` で一致することを確認する。これは開発用の合成入力で、実際にビルドしたターゲットの証拠ではない。実配布では同じビルドの Cargo metadata を使用する。`docs/SOLIDCRAFT_CHANGES.md` を更新したら、`licenses/local-code/SOLIDCRAFT-CHANGES.md` も同じ Git blob になるよう同期する。
+
 既存の static packer の synthetic_pe を使う CI は、本物の製品バイナリ・NSIS・Windows GUI を実行しない。Git blob と notice の完全一致、既存 ZIP staging、生成 NSIS inclusion の検証であり、再配布許可を出すCIではない。実 ZIP は MANIFEST.json / BUILD-MANIFEST.json が checkout SHA と一致するものだけ受け付ける。CRLF 差のみは明示し、原文同一バイトと区別する。全 manifest/PE/署名/インストールの検証は #1446 と既存配布検査で行う。
 
 Registryの実グラフ・宣言は既存監査で別途再現する（対象feature/host/targetを記録）:

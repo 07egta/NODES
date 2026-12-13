@@ -351,11 +351,30 @@ def stage_test(source, entries):
         root = Path(td)
         bins = root / "bins"
         bins.mkdir()
-        for name in ("NODES.exe", "nodes-cli.exe"):
-            (bins / name).write_bytes(module.synthetic_pe())
-        module.prepare(bins, root / "package", source[:12], source)
+        # Model the three distributed bin targets only; no real build or Cargo required.
+        targets = ("NODES", "nodes-cli", "nodes-agent")
+        metadata = root / "metadata.json"
+        metadata.write_text(json.dumps({
+            "packages": [{"id": "fixture", "name": "nodes",
+                          "targets": [{"name": t, "kind": ["bin"]} for t in targets]}],
+            "workspace_members": ["fixture"],
+        }), encoding="utf-8")
+        for name in targets:
+            (bins / f"{name}.exe").write_bytes(module.synthetic_pe())
+        module.prepare(bins, root / "package", source[:12], source, metadata, require_agent=True)
         archive = root / "package" / f"NODES-{source[:12]}-Windows-x64.zip"
         report = audit_zip(archive, source, entries)
+        with zipfile.ZipFile(archive) as z:
+            manifest = json.loads(z.read("MANIFEST.json"))
+            # Keep duplicates, and count mixed-case Windows extensions as executable.
+            expected = sorted(f"{name}.exe" for name in targets)
+            staged = sorted(n for n in z.namelist() if n.casefold().endswith(".exe"))
+            listed = sorted(r["path"] for r in manifest["files"]
+                            if r["path"].casefold().endswith(".exe"))
+            require(type(manifest["schema"]) is int and manifest["schema"] == 2
+                    and manifest["agent_available"] is True and staged == listed == expected,
+                    "synthetic executable inventory mismatch")
+        report["synthetic_metadata"] = True
         for record in report["notice_records"]:
             require(record["status"] == "byte_identical", "synthetic checkout notice not exact")
         include = (root / "package" / "payload.nsh").read_text(encoding="utf-8-sig")
