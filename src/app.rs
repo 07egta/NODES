@@ -6770,7 +6770,10 @@ impl eframe::App for NodesApp {
         // Use the frame-start departure state plus the live state for a modal
         // opened earlier in this frame, not the post-dialog state.
         let departure_blocked = departure_modal_at_start || self.departure_modal_active();
-        if !showing_recovery && !departure_blocked {
+        // Priority is modal > native close > OS drops. Even a clean close has
+        // no drop target: do not import geometry or open a project behind it.
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if !showing_recovery && !departure_blocked && !close_requested {
             // Handle geometry drops on the visible document before a project
             // replacement can change it. The OS order of a mixed drop should
             // not decide which project receives the geometry or discard the

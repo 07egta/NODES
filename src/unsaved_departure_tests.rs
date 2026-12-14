@@ -80,6 +80,15 @@ impl Fixture {
         close: bool,
         drop: Option<PathBuf>,
     ) -> egui::FullOutput {
+        self.frame_with_drops(events, close, drop.into_iter().collect())
+    }
+
+    fn frame_with_drops(
+        &mut self,
+        events: Vec<egui::Event>,
+        close: bool,
+        drops: Vec<PathBuf>,
+    ) -> egui::FullOutput {
         // No recovery write into the real user profile during these fixtures.
         self.app.last_autosave = Instant::now();
         let mut input = egui::RawInput {
@@ -89,7 +98,7 @@ impl Fixture {
                 egui::vec2(1800., 1000.),
             )),
             events,
-            dropped_files: drop
+            dropped_files: drops
                 .into_iter()
                 .map(|path| egui::DroppedFile {
                     path: Some(path),
@@ -440,6 +449,69 @@ fn geometry_drop_does_not_edit_behind_a_confirmation_or_save_as() {
             .as_ref()
             .is_some_and(|picker| picker.task == FileTask::Save)
     );
+}
+
+#[test]
+fn close_request_without_modal_blocks_project_drop_on_clean_document() {
+    let mut f = Fixture::new();
+    let before = f.app.project.graph.clone();
+    let other = f.other.clone();
+    let output = f.frame_with_drops(vec![], true, vec![other]);
+    assert_eq!(f.app.project.graph, before);
+    assert_eq!(f.app.file_path.as_ref(), Some(&f.source));
+    assert!(f.app.confirm_action.is_none());
+    assert!(!f.app.dirty);
+    assert!(!has_command(&output, true));
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+}
+
+#[test]
+fn close_request_without_modal_blocks_project_drop_and_asks_exit_when_dirty() {
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    let other = f.other.clone();
+    let output = f.frame_with_drops(vec![], true, vec![other]);
+    assert!(has_command(&output, true));
+    assert!(matches!(f.app.confirm_action, Some(PendingAction::Exit)));
+    assert!(!matches!(
+        f.app.confirm_action,
+        Some(PendingAction::Open(_))
+    ));
+    assert_eq!(f.app.project.graph, edited);
+    assert_eq!(f.app.file_path.as_ref(), Some(&f.source));
+    assert!(f.app.dirty);
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+}
+
+#[test]
+fn close_request_blocks_mixed_geometry_and_project_drops_in_both_orders() {
+    let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+    for order in 0..2 {
+        let mut f = Fixture::new();
+        let edited = f.edit();
+        let mesh = f.root.0.join(format!("close-drop-{order}.stl"));
+        std::fs::write(&mesh, stl).unwrap();
+        let mesh_bytes = std::fs::read(&mesh).unwrap();
+        let drops = if order == 0 {
+            vec![mesh.clone(), f.other.clone()]
+        } else {
+            vec![f.other.clone(), mesh.clone()]
+        };
+
+        let output = f.frame_with_drops(vec![], true, drops);
+
+        assert!(has_command(&output, true));
+        assert!(matches!(f.app.confirm_action, Some(PendingAction::Exit)));
+        assert!(!matches!(
+            f.app.confirm_action,
+            Some(PendingAction::Open(_))
+        ));
+        assert_eq!(f.app.project.graph, edited);
+        assert_eq!(f.app.file_path.as_ref(), Some(&f.source));
+        assert!(f.app.dirty);
+        assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+        assert_eq!(std::fs::read(&mesh).unwrap(), mesh_bytes);
+    }
 }
 
 #[test]
