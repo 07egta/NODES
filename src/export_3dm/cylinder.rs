@@ -1397,9 +1397,9 @@ fn prove_cylinder(
     let first_side = &sides[0];
     let mut axis = None;
     let mut height = 0.0;
-    for pole in 0..first_side.homogeneous.len() {
-        let p0 = dehomogenize(first_side.homogeneous[pole][0], "側面の制御点")?;
-        let p1 = dehomogenize(first_side.homogeneous[pole][1], "側面の制御点")?;
+    for column in &first_side.homogeneous {
+        let p0 = dehomogenize(column[0], "側面の制御点")?;
+        let p1 = dehomogenize(column[1], "側面の制御点")?;
         let rail = sub(p1, p0);
         let rail_length = length(rail);
         if rail_length > tol {
@@ -1410,9 +1410,9 @@ fn prove_cylinder(
     }
     let axis = axis.ok_or_else(|| "円柱の軸方向を決められません".to_string())?;
     for side in sides {
-        for pole in 0..side.homogeneous.len() {
-            let p0 = dehomogenize(side.homogeneous[pole][0], "側面の制御点")?;
-            let p1 = dehomogenize(side.homogeneous[pole][1], "側面の制御点")?;
+        for column in &side.homogeneous {
+            let p0 = dehomogenize(column[0], "側面の制御点")?;
+            let p1 = dehomogenize(column[1], "側面の制御点")?;
             let rail = sub(p1, p0);
             if (length(rail) - height).abs() > tol || length(sub(rail, mul(axis, height))) > tol {
                 return Err(format!(
@@ -1676,13 +1676,13 @@ fn same_rational_triple(
         return Ok(false);
     }
     let mut ratios = Vec::with_capacity(3);
-    for number in 0..3 {
-        let source_point = dehomogenize(source[number], "リムの制御点")?;
-        let side_point = dehomogenize(side[number], "側面の制御点")?;
+    for (source_value, side_value) in source.iter().zip(side) {
+        let source_point = dehomogenize(*source_value, "リムの制御点")?;
+        let side_point = dehomogenize(*side_value, "側面の制御点")?;
         if !near(source_point, side_point, tol) {
             return Ok(false);
         }
-        let ratio = source[number][3] / side[number][3];
+        let ratio = source_value[3] / side_value[3];
         if !(ratio.is_finite() && ratio > 0.0) {
             return Ok(false);
         }
