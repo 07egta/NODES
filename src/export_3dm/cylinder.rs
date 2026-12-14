@@ -467,18 +467,20 @@ impl<'a> Build<'a> {
             let spans = self.sides[side_number].spans;
             for v in 0..2 {
                 let entries = &by_v[v];
-                let (is_split, ordered) = if entries.len() == 1 {
+                let (is_split, ordered): (bool, Vec<(u32, RimCoverage, bool)>) = if entries.len()
+                    == 1
+                {
                     let RimCoverage::Whole = entries[0].1 else {
                         return Err(format!(
                             "側面 {} の V={v} 境界が部分スパンだけです",
                             side_face + 1
                         ));
                     };
-                    (false, vec![&entries[0]])
+                    (false, vec![entries[0]])
                 } else if entries.len() == spans {
-                    let mut indexed: Vec<Option<&(u32, RimCoverage, bool)>> = vec![None; spans];
-                    for entry in entries {
-                        let RimCoverage::Span { index } = entry.1 else {
+                    let mut indexed: Vec<Option<(u32, RimCoverage, bool)>> = vec![None; spans];
+                    for &(edge_number, coverage, edge_u_forward) in entries {
+                        let RimCoverage::Span { index } = coverage else {
                             return Err(format!(
                                 "側面 {} の V={v} 境界で全周リムと分割リムが混在しています",
                                 side_face + 1
@@ -490,7 +492,10 @@ impl<'a> Build<'a> {
                                 side_face + 1
                             )
                         })?;
-                        if slot.replace(entry).is_some() {
+                        if slot
+                            .replace((edge_number, coverage, edge_u_forward))
+                            .is_some()
+                        {
                             return Err(format!(
                                 "側面 {} の V={v} 分割リムのスパンが重複しています",
                                 side_face + 1
@@ -526,8 +531,8 @@ impl<'a> Build<'a> {
                 if is_split {
                     let mut first_start = None;
                     let mut previous_end = None;
-                    for (edge_number, coverage, edge_u_forward) in &ordered {
-                        let RimCoverage::Span { .. } = *coverage else {
+                    for &(edge_number, coverage, edge_u_forward) in &ordered {
+                        let RimCoverage::Span { .. } = coverage else {
                             return Err(format!(
                                 "側面 {} の V={v} 分割リムの被覆が不正です",
                                 side_face + 1
@@ -536,9 +541,9 @@ impl<'a> Build<'a> {
                         let edge = self
                             .shell
                             .edges
-                            .get(*edge_number as usize)
+                            .get(edge_number as usize)
                             .ok_or_else(|| "円柱のリム稜線が見つかりません".to_string())?;
-                        let (start, end) = if *edge_u_forward {
+                        let (start, end) = if edge_u_forward {
                             (edge.vertices[0], edge.vertices[1])
                         } else {
                             (edge.vertices[1], edge.vertices[0])
@@ -564,14 +569,14 @@ impl<'a> Build<'a> {
                         ));
                     }
                 }
-                for (edge_number, coverage, edge_u_forward) in entries {
+                for &(edge_number, coverage, edge_u_forward) in entries {
                     maps.insert(
-                        *edge_number,
+                        edge_number,
                         RimMap {
                             side: side_number,
                             v,
-                            edge_u_forward: *edge_u_forward,
-                            coverage: *coverage,
+                            edge_u_forward,
+                            coverage,
                             subs: Vec::new(),
                         },
                     );
