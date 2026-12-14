@@ -224,6 +224,77 @@ pub fn duplicate_selection(
     GraphClipboard::capture(graph, selected)?.apply(graph, offset, true)
 }
 
+/// Fragment of a tagged document. Port IDs and input keys remain unchanged,
+/// and the relative wire order is preserved. No new graph or file format.
+#[derive(Clone, Debug)]
+pub struct PortClipboard {
+    graph: GraphClipboard,
+    wires: Vec<Wire>,
+}
+
+impl PortClipboard {
+    pub fn capture(source: &PortProject, selected: &BTreeSet<NodeId>) -> Result<Self, String> {
+        source.validate()?;
+        let graph = GraphClipboard::capture(&source.project.graph, selected)?;
+        let wires = source
+            .wires
+            .iter()
+            .filter(|wire| selected.contains(&wire.to))
+            .cloned()
+            .collect();
+        Ok(Self { graph, wires })
+    }
+
+    pub fn paste(
+        &self,
+        destination: &mut PortProject,
+        offset: [f32; 2],
+    ) -> Result<BTreeSet<NodeId>, String> {
+        self.apply(destination, offset, false)
+    }
+
+    pub fn duplicate_selection(
+        document: &mut PortProject,
+        selected: &BTreeSet<NodeId>,
+        offset: [f32; 2],
+    ) -> Result<BTreeSet<NodeId>, String> {
+        Self::capture(document, selected)?.apply(document, offset, true)
+    }
+
+    fn apply(
+        &self,
+        destination: &mut PortProject,
+        offset: [f32; 2],
+        retain_external: bool,
+    ) -> Result<BTreeSet<NodeId>, String> {
+        if self.graph.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut candidate = destination.clone();
+        let mapping = self
+            .graph
+            .insert(&mut candidate.project.graph, offset, retain_external)?;
+        candidate.wires.extend(self.wires.iter().filter_map(|wire| {
+            let to = *mapping.get(&wire.to)?;
+            let source = mapping
+                .get(&wire.from.node)
+                .copied()
+                .or_else(|| retain_external.then_some(wire.from.node))?;
+            Some(Wire {
+                from: PortRef {
+                    node: source,
+                    port: wire.from.port,
+                },
+                to,
+                input: wire.input.clone(),
+            })
+        }));
+        candidate.validate()?;
+        *destination = candidate;
+        Ok(mapping.into_values().collect())
+    }
+}
+
 /// GUI cluster-editor duplicate. The edited cluster view is installed into a
 /// copy of the parent root for validation and the save-size check, then only
 /// the view is published. A rejected duplicate leaves `view` and `root` intact.
@@ -258,8 +329,7 @@ pub fn duplicate_selection_in_cluster(
         ));
     }
     let mut candidate_graph = candidate.graph;
-    let candidate_view =
-        std::mem::replace(&mut candidate_graph.clusters[index].graph, Graph::default());
+    let candidate_view = std::mem::take(&mut candidate_graph.clusters[index].graph);
     *view = candidate_view;
     Ok(mapping)
 }
@@ -354,76 +424,5 @@ mod cluster_size_tests {
         assert_eq!(view.nodes.len(), selected.len() * 2);
         assert!(view.validate().is_ok());
         assert_eq!(root, root_before);
-    }
-}
-
-/// Fragment of a tagged document. Port IDs and input keys remain unchanged,
-/// and the relative wire order is preserved. No new graph or file format.
-#[derive(Clone, Debug)]
-pub struct PortClipboard {
-    graph: GraphClipboard,
-    wires: Vec<Wire>,
-}
-
-impl PortClipboard {
-    pub fn capture(source: &PortProject, selected: &BTreeSet<NodeId>) -> Result<Self, String> {
-        source.validate()?;
-        let graph = GraphClipboard::capture(&source.project.graph, selected)?;
-        let wires = source
-            .wires
-            .iter()
-            .filter(|wire| selected.contains(&wire.to))
-            .cloned()
-            .collect();
-        Ok(Self { graph, wires })
-    }
-
-    pub fn paste(
-        &self,
-        destination: &mut PortProject,
-        offset: [f32; 2],
-    ) -> Result<BTreeSet<NodeId>, String> {
-        self.apply(destination, offset, false)
-    }
-
-    pub fn duplicate_selection(
-        document: &mut PortProject,
-        selected: &BTreeSet<NodeId>,
-        offset: [f32; 2],
-    ) -> Result<BTreeSet<NodeId>, String> {
-        Self::capture(document, selected)?.apply(document, offset, true)
-    }
-
-    fn apply(
-        &self,
-        destination: &mut PortProject,
-        offset: [f32; 2],
-        retain_external: bool,
-    ) -> Result<BTreeSet<NodeId>, String> {
-        if self.graph.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        let mut candidate = destination.clone();
-        let mapping = self
-            .graph
-            .insert(&mut candidate.project.graph, offset, retain_external)?;
-        candidate.wires.extend(self.wires.iter().filter_map(|wire| {
-            let to = *mapping.get(&wire.to)?;
-            let source = mapping
-                .get(&wire.from.node)
-                .copied()
-                .or_else(|| retain_external.then_some(wire.from.node))?;
-            Some(Wire {
-                from: PortRef {
-                    node: source,
-                    port: wire.from.port,
-                },
-                to,
-                input: wire.input.clone(),
-            })
-        }));
-        candidate.validate()?;
-        *destination = candidate;
-        Ok(mapping.into_values().collect())
     }
 }
