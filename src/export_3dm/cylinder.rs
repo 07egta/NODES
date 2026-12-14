@@ -1624,7 +1624,7 @@ fn rim_curve_matches_row(
             angle,
         } => {
             let arc = proof.row_arcs[side_number][v];
-            if (radius - arc.radius).abs() > tol || !near(frame.origin, arc.center, tol) {
+            if (*radius - arc.radius).abs() > tol || !near(frame.origin, arc.center, tol) {
                 return Ok(None);
             }
             let frame_normal = unit(cross(frame.x_axis, frame.y_axis))
