@@ -882,16 +882,8 @@ impl<'a> Build<'a> {
                     let (start_v, end_v) = self
                         .seam_v(face, use_, split)
                         .ok_or_else(|| "シームの V 位置がありません".to_string())?;
-                    let origin = if use_.forward {
-                        Point2::new(u, start_v)
-                    } else {
-                        Point2::new(u, end_v)
-                    };
-                    let direction = if use_.forward {
-                        Point2::new(0.0, end_v - start_v)
-                    } else {
-                        Point2::new(0.0, start_v - end_v)
-                    };
+                    let origin = Point2::new(u, start_v);
+                    let direction = Point2::new(0.0, end_v - start_v);
                     LinePcurve::try_new(origin, direction)
                         .map(PcurveGeometry::Line)
                         .map_err(|error| format!("シームの UV 曲線を作れませんでした: {error}"))
