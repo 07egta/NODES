@@ -1072,7 +1072,10 @@ mod tests {
         let tilt = 30f64.to_radians();
         vec![
             ("trefoil", closed_curve(n, |t| Vec3::new(t.sin() + 2.0 * (2.0 * t).sin(), t.cos() - 2.0 * (2.0 * t).cos(), -(3.0 * t).sin()) * 10.0)),
-            ("saddle", closed_curve(n, |t| Vec3::new(30.0 * t.cos(), 30.0 * t.sin(), 15.0 * (2.0 * t).cos() + 8.0 * (3.0 * t).sin() + 6.0 * t.cos()))),
+            (
+                "saddle",
+                closed_curve(n, |t| Vec3::new(30.0 * t.cos(), 30.0 * t.sin(), 15.0 * (2.0 * t).cos() + 8.0 * (3.0 * t).sin() + 6.0 * t.cos())),
+            ),
             (
                 "wobble",
                 closed_curve(n, |t| {

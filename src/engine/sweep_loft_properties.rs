@@ -591,11 +591,20 @@ fn closed_space_rails() -> Vec<(String, Curve, f64)> {
     let stop: &dyn Fn() -> bool = &|| false;
     let mut out = Vec::new();
     for (name, f) in shapes {
-        let at = |n: usize| -> Vec<P> { (0..n).map(|k| f(TAU * k as f64 / n as f64, tilt)).collect() };
-        let ring = |p: &[P]| -> f64 { (0..p.len()).map(|i| len(sub(p[(i + 1) % p.len()], p[i]))).sum() };
+        let at =
+            |n: usize| -> Vec<P> { (0..n).map(|k| f(TAU * k as f64 / n as f64, tilt)).collect() };
+        let ring = |p: &[P]| -> f64 {
+            (0..p.len())
+                .map(|i| len(sub(p[(i + 1) % p.len()], p[i])))
+                .sum()
+        };
         // A fine polyline: its own length.
         let fine = at(300);
-        out.push((format!("{name} polyline"), curve(fine.clone(), true), ring(&fine)));
+        out.push((
+            format!("{name} polyline"),
+            curve(fine.clone(), true),
+            ring(&fine),
+        ));
         // A periodic cubic through 48 control points on the curve: measured densely.
         let g = CurveGeometry::nurbs(NurbsCurve::uniform(at(48), 3, true).unwrap());
         let [a, b] = g.domain();
@@ -618,7 +627,8 @@ fn exact_sweep_and_pipe_close_round_non_planar_rails() {
     let stop: &dyn Fn() -> bool = &|| false;
     for (name, rail, length) in closed_space_rails() {
         let r = 1.5;
-        let pipe = crate::kernel_ops::pipe(&rail, r, stop).unwrap_or_else(|e| panic!("{name} pipe: {e}"));
+        let pipe =
+            crate::kernel_ops::pipe(&rail, r, stop).unwrap_or_else(|e| panic!("{name} pipe: {e}"));
         // Sweep1 of a square section square to the rail at its start.
         let p = &rail.points;
         let (start, t) = (p[0], unit(sub(p[1], p[p.len() - 2])));
@@ -629,7 +639,8 @@ fn exact_sweep_and_pipe_close_round_non_planar_rails() {
             .iter()
             .map(|q: &[f64; 2]| axpy(axpy(start, q[0], x), q[1], y))
             .collect();
-        let sweep = kb::sweep1(&curve(square, true), &rail, stop).unwrap_or_else(|e| panic!("{name} sweep1: {e}"));
+        let sweep = kb::sweep1(&curve(square, true), &rail, stop)
+            .unwrap_or_else(|e| panic!("{name} sweep1: {e}"));
         for (what, b, area) in [("pipe", &pipe, PI * r * r), ("sweep1", &sweep, 4. * h * h)] {
             assert!(
                 b.is_closed() && b.native_is_closed() && b.mesh_is_watertight(),
@@ -637,7 +648,10 @@ fn exact_sweep_and_pipe_close_round_non_planar_rails() {
             );
             let v = b.volume().unwrap();
             let want = area * length;
-            assert!((v - want).abs() < 1e-2 * want, "{name} {what}: volume {v} vs {want}");
+            assert!(
+                (v - want).abs() < 1e-2 * want,
+                "{name} {what}: volume {v} vs {want}"
+            );
             // Smooth walls in two runs per section curve, sewn at one seam, no caps.
             let faces = b.face_count();
             assert!(faces <= 8 && faces % 2 == 0, "{name} {what}: {faces} faces");

@@ -827,7 +827,8 @@ pub fn pipe(rail: &Curve, radius: f64, stop: Stop) -> R<BrepValue> {
         _ => None,
     }
     .filter(|_| kb::fit_plane(&pts, None).is_err());
-    let tangent = unit(sub(next, before.unwrap_or(start))).ok_or("レールの向きを決められません。")?;
+    let tangent =
+        unit(sub(next, before.unwrap_or(start))).ok_or("レールの向きを決められません。")?;
     let circle = CurveGeometry::circle(start, tangent, r)?;
     let profile = kb::curve_value(circle, stop)?;
     kb::sweep1(&profile, rail, stop)
