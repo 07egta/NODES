@@ -1012,10 +1012,10 @@ impl<'a> Build<'a> {
             let prev = &expanded[(number + expanded.len() - 1) % expanded.len()];
             let next = &expanded[(number + 1) % expanded.len()];
             let prev_u = self.split.get(prev.sub).and_then(|split| {
-                (split.control.len() == 3).then(|| if prev.forward { split.u1 } else { split.u0 })
+                (split.control.len() == 3).then_some(if prev.forward { split.u1 } else { split.u0 })
             });
             let next_u = self.split.get(next.sub).and_then(|split| {
-                (split.control.len() == 3).then(|| if next.forward { split.u0 } else { split.u1 })
+                (split.control.len() == 3).then_some(if next.forward { split.u0 } else { split.u1 })
             });
             let u = match (prev_u, next_u) {
                 (Some(a), Some(b)) if (a - b).abs() <= 1e-12 => a,
@@ -1318,7 +1318,7 @@ fn side_surface(
     homogeneous: &[Vec<[f64; 4]>],
 ) -> Result<SideSurface, String> {
     if homogeneous.len() < 5
-        || homogeneous.len() % 2 == 0
+        || homogeneous.len().is_multiple_of(2)
         || homogeneous.iter().any(|row| row.len() != 2)
     {
         return Err(format!("側面 {face} の制御格子が未対応です"));
@@ -1341,7 +1341,7 @@ fn side_surface(
     for span in 0..spans - 1 {
         let a = u_knots[3 + 2 * span];
         let b = u_knots[4 + 2 * span];
-        if a != b || !(a < u_knots[5 + 2 * span]) {
+        if a != b || a.partial_cmp(&u_knots[5 + 2 * span]) != Some(std::cmp::Ordering::Less) {
             return Err(format!("側面 {face} の内部 U ノットが未対応です"));
         }
     }
