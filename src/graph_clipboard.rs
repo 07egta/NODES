@@ -298,7 +298,7 @@ mod cluster_size_tests {
             .unwrap()
             .graph
             .clone();
-        let selected_inner = view.nodes.iter().map(|node| node.id).collect();
+        let selected_inner: BTreeSet<NodeId> = view.nodes.iter().map(|node| node.id).collect();
         let mut project = Project::new("cluster size", graph);
         if reserve > 0 {
             let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
