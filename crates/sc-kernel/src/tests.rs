@@ -3226,6 +3226,52 @@ fn transform_refuses_a_matrix_that_is_not_an_affine_placement() {
     assert!((removed - 6.0 * 6.0 * 3.0).abs() < 1.0, "{removed}");
 }
 
+/// A guarded step that returns success after the cancellation check has said stop is a
+/// cancellation, not a completed result that a later step or cache could keep. Genuine errors
+/// stay errors, work under `uncancellable` (a shared cache entry) still completes, and a plain
+/// call is unchanged.
+#[test]
+fn guard_refuses_success_after_cancellation() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let check = stop.clone();
+    let cancelled = watch::cancellable(Arc::new(move || check.load(Ordering::Relaxed)), || {
+        guard("partial step", || {
+            stop.store(true, Ordering::Relaxed);
+            Ok(7u32)
+        })
+    });
+    let error = cancelled.expect_err("a step that returns success after stop must not succeed");
+    assert_eq!(error.to_string(), "the operation failed: partial step cancelled");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let check = stop.clone();
+    let genuine = watch::cancellable(Arc::new(move || check.load(Ordering::Relaxed)), || {
+        guard("failing step", || {
+            stop.store(true, Ordering::Relaxed);
+            Err::<u32, _>(KernelError::Invalid("bad input".into()))
+        })
+    });
+    assert_eq!(genuine.unwrap_err(), KernelError::Invalid("bad input".into()));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let check = stop.clone();
+    let completed = watch::cancellable(Arc::new(move || check.load(Ordering::Relaxed)), || {
+        watch::uncancellable(|| {
+            guard("shared mesh", || {
+                stop.store(true, Ordering::Relaxed);
+                Ok(11u32)
+            })
+        })
+    });
+    assert_eq!(completed.unwrap(), 11);
+    assert!(stop.load(Ordering::Relaxed));
+
+    assert_eq!(guard("plain step", || Ok(5u32)).unwrap(), 5);
+}
+
 #[test]
 fn canonical_spheres_keep_outward_native_topology_and_preview_winding() {
     let cases = [(Vec3::ZERO, 20.0), (Vec3::new(320.0, -180.0, 93.0), 0.02), (Vec3::new(123.0, 45.0, -234.0), 71_377.850_171_906_19)];

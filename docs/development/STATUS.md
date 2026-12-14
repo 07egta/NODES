@@ -9,6 +9,7 @@
 
 ## Completed work
 
+- 2026-12-15: `solidcraft-kernel` の `guard` が成功返却直後にもキャンセルを確認し、取り消し後に成功した途中結果を `cancelled` エラーとして拒否する。本来のエラー、未キャンセル時の結果、`uncancellable` で完成させる共有キャッシュは維持する。決定的な回帰テストをカーネルライブラリ（`crates/sc-kernel/src/tests.rs`）に追加し、ホストCIの `cargo test --locked -p solidcraft-kernel --lib` で実行する。ローカルでは cargo を実行していない。
 - Legacy MassAddition/MassMultiplication share the bounded math path. Exact binary64 sum/mean and affine interpolation have independent Fraction oracles and measured cost tradeoffs.
 - Curve endpoint/closure bugs, signed-zero editing/history/cache, adaptive native-knot surface area, skew-plane closest point, translated derivatives, and local-support/basis performance are corrected.
 - OBJ roundtrip coordinates, shared vertex-fan/duplicate-face diagnostics, unknown volume for invalid solids, regular part input/FIFO guards, staged split exports and accurate partial-failure reports are implemented.
