@@ -15,10 +15,12 @@ use std::time::{Duration, Instant};
 const TESSELLATION_STOPS_WITHIN: Duration = Duration::from_millis(500);
 const BOOLEAN_STOPS_WITHIN: Duration = Duration::from_millis(1500);
 /// Most time a stopped tessellation may still take while another heavy job runs beside it, and
-/// most time a new job may wait for a worker there. Measured with all these tests at once: at
-/// most about 55 ms and 20 ms (on rayon's shared pool: up to 0.54 s and 0.42 s).
-const STOPS_BESIDE_ANOTHER_JOB_WITHIN: Duration = Duration::from_millis(250);
-const NEW_JOB_STARTS_WITHIN: Duration = Duration::from_millis(150);
+/// most time a new job may wait for a worker there. Measured with all these tests at once on a
+/// 4-core machine already loaded 7 to 8: at most about 30 ms and 22 ms (on rayon's shared pool:
+/// up to 0.54 s and 0.42 s). The bounds are kept wide so that a busy machine does not fail them;
+/// `jobs_under_checks_never_share_workers` checks, without a clock, why these stay short.
+const STOPS_BESIDE_ANOTHER_JOB_WITHIN: Duration = Duration::from_millis(750);
+const NEW_JOB_STARTS_WITHIN: Duration = Duration::from_millis(500);
 
 /// The two tests that run heavy jobs on every core and time their stops in wall-clock time take
 /// turns: beside two heavy jobs the boolean's longest step between two checks (0.3 to 0.5 s alone,
@@ -230,4 +232,61 @@ fn parallel_steps_under_a_check_run_on_the_jobs_own_workers() {
     assert!(watched_on.is_some_and(|name| name.starts_with("kernel-job-")));
     assert_eq!(plain, watched);
     assert_eq!(plain, (0..10_000u64).map(|i| i * i % 7919).collect::<Vec<_>>());
+}
+
+/// Two jobs under checks of their own, each with a parallel step, at the same time: no thread
+/// runs pieces of both (counted, not timed, so a loaded machine cannot make it fail). On rayon's
+/// shared pool the second job's pieces queue behind the first job's and run on the same workers
+/// once those finish a piece, and a worker of one job waiting for its own pieces steals the
+/// other's; that is what held up a stop and a new job's start above.
+#[test]
+fn jobs_under_checks_never_share_workers() {
+    use rayon::prelude::*;
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+    use truck_meshalgo::cancel;
+    let never = || -> Arc<dyn Fn() -> bool + Send + Sync> { Arc::new(|| false) };
+    let (first_threads, second_threads) = (Mutex::new(HashSet::<ThreadId>::new()), Mutex::new(HashSet::<ThreadId>::new()));
+    let note = |threads: &Mutex<HashSet<ThreadId>>| {
+        threads.lock().unwrap_or_else(|e| e.into_inner()).insert(std::thread::current().id());
+    };
+    let (first_running, second_done) = (AtomicBool::new(false), AtomicBool::new(false));
+    std::thread::scope(|s| {
+        // The first job keeps every worker of its step busy until the second job is done.
+        s.spawn(|| {
+            watch::cancellable(never(), || {
+                cancel::isolated(|| {
+                    (0..1_000_000u32).into_par_iter().with_max_len(1).for_each(|_| {
+                        if second_done.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        note(&first_threads);
+                        first_running.store(true, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_micros(200));
+                    })
+                })
+            })
+        });
+        let started = Instant::now();
+        while !first_running.load(Ordering::Relaxed) {
+            assert!(started.elapsed() < Duration::from_secs(60), "the first job never started");
+            std::thread::yield_now();
+        }
+        // The second job, started while the first one runs.
+        watch::cancellable(never(), || {
+            cancel::isolated(|| {
+                (0..200u32).into_par_iter().with_max_len(1).for_each(|_| {
+                    note(&second_threads);
+                    std::thread::sleep(Duration::from_micros(200));
+                })
+            })
+        });
+        second_done.store(true, Ordering::Relaxed);
+    });
+    let (first, second) = (first_threads.into_inner().unwrap(), second_threads.into_inner().unwrap());
+    println!("first job on {} threads, second on {}", first.len(), second.len());
+    assert!(!first.is_empty() && !second.is_empty());
+    let shared = first.intersection(&second).count();
+    assert_eq!(shared, 0, "{shared} threads ran pieces of both jobs");
 }
