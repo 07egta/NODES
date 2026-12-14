@@ -2463,6 +2463,19 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let position = num(a, 2)?;
             let c = curve_at(a, 0)?;
             let path = dense_path(c, stop)?;
+            // An open curve that only touches the plane at an endpoint has no
+            // interior split. Return the original value so both sides preserve
+            // exact curve geometry; tangent and overlap policy stay unchanged.
+            let endpoint_only_touch = !c.closed
+                && (path[0][axis] == position || path[path.len() - 1][axis] == position)
+                && path[1..path.len() - 1].iter().all(|p| p[axis] != position)
+                && path.windows(2).all(|w| {
+                    let (fa, fb) = (w[0][axis] - position, w[1][axis] - position);
+                    !((fa < 0. && fb > 0.) || (fa > 0. && fb < 0.)) && !(fa == 0. && fb == 0.)
+                });
+            if endpoint_only_touch {
+                return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
+            }
             let hits = plane_hits(&path, axis, position);
             if hits.is_empty() {
                 return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
