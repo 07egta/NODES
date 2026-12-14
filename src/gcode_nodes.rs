@@ -1319,6 +1319,12 @@ impl<'a> CheckBudget<'a> {
 
     fn spend(&mut self) -> Result<bool, String> {
         if self.remaining == 0 {
+            // Exhaustion falls back, but cancellation still wins. Do not
+            // silently return a successful first-layer path after the user
+            // stopped the calculation.
+            if (self.cancel)() {
+                return Err("計算を停止しました。".into());
+            }
             return Ok(false);
         }
         if self.ticks.is_multiple_of(FIRST_LAYER_CANCEL_STRIDE) && (self.cancel)() {
@@ -3562,6 +3568,44 @@ mod tests {
     }
 
     #[test]
+    fn wall_validation_rollback_preserves_nonzero_infill() {
+        let job = hollow_contour_job();
+        let base_cfg = ContourConfig {
+            walls: 2,
+            inset: true,
+            spacing: 5.0,
+            bottom: 1,
+            bottom_density: 100.,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let baseline_infill = baseline
+            .iter()
+            .filter(|path| path.layer == 0 && path.kind == PathKind::Infill)
+            .count();
+        assert!(baseline_infill > 0, "fixture must generate real infill");
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 2.4,
+                target: 2,
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+        let infill = paths
+            .iter()
+            .filter(|path| path.layer == 0 && path.kind == PathKind::Infill)
+            .count();
+        assert_eq!(infill, baseline_infill);
+        assert!(infill > 0);
+    }
+
+    #[test]
     fn wall_validation_reverts_new_wall_crossing_and_keeps_baseline() {
         let job = contour_job_with_loops(vec![
             rect_ring(0., 0., 20., 20.),
@@ -3648,6 +3692,22 @@ mod tests {
         assert!(notes[0].text.contains("欠落"), "{}", notes[0].text);
         assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
         assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn first_layer_shift_cancel_after_budget_exhaustion_is_err() {
+        let calls = std::cell::Cell::new(0usize);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 2
+        };
+        let mut budget = CheckBudget::with_limit(1, &cancel);
+        let error = match first_layer_shift(&rect_ring(0., 0., 10., 10.), false, 0.1, &mut budget) {
+            Err(error) => error,
+            Ok(_) => panic!("budget exhaustion must not hide a stop"),
+        };
+        assert!(error.contains("計算を停止しました"), "{error}");
+        assert!(calls.get() >= 2);
     }
 
     #[test]
