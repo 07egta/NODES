@@ -1975,9 +1975,20 @@ pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Ve
             sa = mt::builder::translated(&sa, shift);
             sb = mt::builder::translated(&sb, shift);
         }
+        // Operands far outside the sizes the intersection's fixed tolerances are made for are
+        // intersected at a working size and the result is placed back (see [`working_frame`]).
+        let frame = working_frame(&sa, &sb);
+        let tol = match &frame {
+            Some(frame) => {
+                sa = frame.placed(&sa, true);
+                sb = frame.placed(&sb, true);
+                tol * frame.scale
+            }
+            None => tol,
+        };
         let tool_edges = (op == BoolOp::Cut).then(|| record::edge_origins(&sb, 1));
         // A body that keeps its meshes is meshed once for all its booleans at this tolerance.
-        let meshed = shift.is_none().then(|| a.boolean_meshes(tol)).flatten();
+        let meshed = (shift.is_none() && frame.is_none()).then(|| a.boolean_meshes(tol)).flatten();
         let and = |sa: &Solid, sb: &Solid| match &meshed {
             Some(m) => truck_shapeops::and_with_history_meshed(sa, m, sb, tol),
             None => truck_shapeops::and_with_history(sa, sb, tol),
@@ -1992,10 +2003,107 @@ pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Ve
         };
         let (s, h) = res.ok_or_else(|| KernelError::Failed("no result".into()))?;
         let h = h.and_then(|h| recorded::shapeops(&h, &sb, tool_edges.as_ref()));
+        let s = match &frame {
+            Some(frame) => frame.placed(&s, false),
+            None => s,
+        };
         Ok((if let Some(shift) = shift { mt::builder::translated(&s, -shift) } else { s }, h))
     });
     // Cut short by a cancellation: not a result, whatever came out.
     if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error("boolean")) } else { made }
+}
+
+/// Largest operand size (diagonal of its vertices' bounding box, mm) the intersection takes as
+/// it lies; larger operands are intersected at [`WORKING_SIZE`].
+const WORKING_SIZE_MAX: f64 = 1.0e4;
+/// The size operands larger than [`WORKING_SIZE_MAX`] are brought to.
+const WORKING_SIZE: f64 = 100.0;
+
+/// A uniform scaling about the operands' centre that brings them to [`WORKING_SIZE`], and its
+/// inverse.
+pub(crate) struct WorkingFrame {
+    into: mt::Matrix4,
+    back: mt::Matrix4,
+    scale: f64,
+}
+
+impl WorkingFrame {
+    /// `solid` taken into the frame (`into`) or back out of it.
+    ///
+    /// Two of its parts are moved by hand rather than by truck's `transformed`. An intersection
+    /// curve's tolerance is kept in proportion to its size: truck multiplies it by the matrix's
+    /// operator norm, which is at least 1 for any matrix that keeps `w`, so a curve shrunk a
+    /// thousandfold would keep its old tolerance. And a surface of revolution (a sphere's
+    /// patches, a torus) taken in is rebuilt from its moved profile: truck only records the
+    /// matrix with it and does every parameter search on the surface as it was, at the size the
+    /// frame is there to avoid. Taken back out, it keeps that record, so later searches on the
+    /// result run at the working size too.
+    fn placed(&self, solid: &Solid, into: bool) -> Solid {
+        use mt::{Invertible, One, Transform, Transformed};
+        let (matrix, factor) = if into { (self.into, self.scale) } else { (self.back, 1.0 / self.scale) };
+        solid.mapped(
+            &|p: &mt::Point3| matrix.transform_point(*p),
+            &|c: &mt::Curve| match c {
+                mt::Curve::IntersectionCurve(ic) => {
+                    let mut moved = ic.transformed(matrix);
+                    *moved.editor().tol = ic.tolerance() * factor;
+                    mt::Curve::IntersectionCurve(moved)
+                }
+                other => other.transformed(matrix),
+            },
+            &|surface: &mt::Surface| match surface {
+                mt::Surface::RevolutedCurve(p) if into && *p.transform() == mt::Matrix4::one() => {
+                    let entity = p.entity();
+                    let axis = matrix.transform_vector(entity.axis());
+                    let rebuilt =
+                        mt::RevolutedCurve::by_revolution(entity.entity_curve().transformed(matrix), matrix.transform_point(entity.origin()), axis);
+                    let mut moved = mt::Processor::new(rebuilt);
+                    if !p.orientation() {
+                        moved.invert();
+                    }
+                    mt::Surface::RevolutedCurve(moved)
+                }
+                other => other.transformed(matrix),
+            },
+        )
+    }
+}
+
+/// The frame the intersection of `a` and `b` runs in, when they are much larger than the sizes
+/// it is made for. truck's intersection compares points with fixed tolerances (`TOLERANCE` =
+/// 1e-6 mm) and stops its projections onto a surface by tests whose residuals grow with the
+/// square of the surface's size: about right for parts up to a few metres, but at 100 m the
+/// projections of an intersection's points onto a sphere no longer settle within `TOLERANCE`
+/// and every intersection curve is refused ("no result" after seconds of retries), while the
+/// same boolean a thousand times smaller succeeds. So it runs at that size: one uniform scaling,
+/// taking the larger operand to [`WORKING_SIZE`], about the centre of both operands' vertex box
+/// (exact up to rounding, and the same for both, so nothing about where they meet changes),
+/// undone on the result. `None` up to [`WORKING_SIZE_MAX`], where the operands are taken
+/// exactly as before. The result's intersection curves are evaluated later in the operands' own
+/// frame, where the vendored truck-geometry's `nearest` searches keep them evaluating at large
+/// sizes. Small operands are not scaled up: at a hundredth of a millimetre the same evaluation
+/// compares points with `TOLERANCE` itself, and a result made at a larger size would not
+/// evaluate back there.
+pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
+    let bounds = |s: &Solid| {
+        let mut bounds = solidcraft_geom::Aabb3::EMPTY;
+        for v in s.vertex_iter() {
+            bounds.add(from_p3(v.point()));
+        }
+        bounds
+    };
+    let (ba, bb) = (bounds(a), bounds(b));
+    // The larger operand's own size: two small parts far apart are not one large one.
+    let size = ba.diagonal().max(bb.diagonal());
+    if !size.is_finite() || size <= WORKING_SIZE_MAX {
+        return None;
+    }
+    let scale = WORKING_SIZE / size;
+    let c = ba.union(&bb).center();
+    let centre = mt::Vector3::new(c.x, c.y, c.z);
+    let into = mt::Matrix4::from_scale(scale) * mt::Matrix4::from_translation(-centre);
+    let back = mt::Matrix4::from_translation(centre) * mt::Matrix4::from_scale(1.0 / scale);
+    Some(WorkingFrame { into, back, scale })
 }
 
 /// A boolean of `a` and `b` given as their pieces (`la`, `lb`); the result's pieces in one body.
@@ -3134,6 +3242,57 @@ mod certified_box_presence_tests {
         }
         let plane = solidcraft_geom::Plane::from_normal(Vec3::ZERO, Vec3::new(1., 1., 0.)).unwrap();
         assert!(check_certified_box_half_space_presence(&a, &plane, true, false).is_ok());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod working_frame_tests {
+    use super::*;
+
+    #[test]
+    fn only_operands_larger_than_ten_metres_are_moved() -> Result<()> {
+        let cube = |at: Vec3, side: f64| crate::box_solid(at, at + Vec3::new(side, side, side));
+        // Parts up to the limit, and small parts far apart, are taken as they lie.
+        assert!(working_frame(&cube(Vec3::ZERO, 5e3)?.solid, &cube(Vec3::X * 1e3, 10.)?.solid).is_none());
+        assert!(working_frame(&cube(Vec3::ZERO, 10.)?.solid, &cube(Vec3::X * 1e6, 10.)?.solid).is_none());
+        // A larger one brings the larger operand to the working size, and back exactly enough.
+        let (a, b) = (cube(Vec3::ZERO, 1e5)?, cube(Vec3::X * 3e4, 1e4)?);
+        let frame = working_frame(&a.solid, &b.solid).expect("1e5 mm is outside");
+        let moved = frame.placed(&a.solid, true);
+        let size = moved.vertex_iter().fold(solidcraft_geom::Aabb3::EMPTY, |mut x, v| {
+            x.add(from_p3(v.point()));
+            x
+        });
+        assert!((size.diagonal() / WORKING_SIZE - 1.).abs() < 1e-12);
+        let back = frame.placed(&moved, false);
+        for (p, q) in a.solid.vertex_iter().zip(back.vertex_iter()) {
+            assert!(from_p3(p.point()).dist(from_p3(q.point())) < 1e-9);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn intersection_curves_keep_their_tolerance_in_proportion() -> Result<()> {
+        let s = 1e5;
+        let block = crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * s, Vec3::new(0.5, 0.5, 1.) * s)?;
+        let ball = crate::sphere(Vec3::new(0., 0., 1.) * s, 0.4 * s)?;
+        let tol = s * 2e-3;
+        // truck's own result, before healing turns its curves into exact arcs.
+        let (cut, _) = truck_boolean(&block, &ball, BoolOp::Cut, None, tol)?;
+        let tolerances: Vec<f64> = cut
+            .edge_iter()
+            .filter_map(|e| match e.curve() {
+                mt::Curve::IntersectionCurve(c) => Some(c.tolerance()),
+                _ => None,
+            })
+            .collect();
+        assert!(!tolerances.is_empty(), "the cut meets the sphere along intersection curves");
+        // At the tolerance they were made with: truck's own transform scales it by the matrix's
+        // operator norm, which the frame's translation (6e4 mm here) inflates many times over.
+        for t in tolerances {
+            assert!((t / tol - 1.).abs() < 1e-9, "tolerance {t} against {tol}");
+        }
         Ok(())
     }
 }

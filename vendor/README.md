@@ -130,6 +130,18 @@ Changes:
   `crates/sc-kernel/tests/intersection_projection_accuracy.rs` holds it to the analytic
   intersections of planes with a cylinder (down to a grazing angle of 4.5e-5), a sphere and a
   torus, and to tangent line and point contacts.
+- `nearest.rs` (new) and the `SearchNearestParameter` impls of the NURBS and B-spline curves
+  and surfaces, `ProjectedCurve`, `ExtrudedCurve`, `PCurve` and `Processor`, and
+  `double_projection`: truck_geotrait's Newton searches stop at `|f| < TOLERANCE ·
+  min(speed, 1)`, which on a surface tens of metres across asks for the point to lie closer to
+  its projection than its coordinates are rounded, so they ran out of trials and every
+  intersection curve on such a surface failed to evaluate. Where truck's search fails, and only
+  where its demand was within 1000 rounding steps of the coordinates, the search is done again
+  from the same start to `TOLERANCE` as a distance. Every search truck settles keeps its answer.
+  `double_projection` does this through `nearest::project` even for surfaces whose own search
+  goes straight to truck_geotrait (a surface of revolution inside `truck_modeling::Surface`).
+  `crates/sc-kernel/tests/boolean_scale_invariance.rs` holds booleans to the same result from
+  parts 0.4 mm to 4 km across.
 
 ### NODES kernel evolution Ω01: Monstertruck local support (Apache-2.0)
 
