@@ -10,7 +10,7 @@ impl Drop for Scratch {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Destination {
     New,
     Open,
