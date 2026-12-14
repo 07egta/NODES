@@ -2330,7 +2330,21 @@ impl NodesApp {
                 return;
             }
         }
-        self.project.graph = candidate;
+        // GUI Bake is a discrete commit, so pay the whole-project size check
+        // here rather than on every edit frame. Use the manual-save encoder so
+        // the acceptance boundary cannot drift from what Save will accept.
+        let mut candidate_project = self.project.clone();
+        candidate_project.graph = candidate;
+        if let Err(error) = persistence::encode_normal_copy(&candidate_project) {
+            self.notify(
+                format!(
+                    "固定できません。固定後の作品ファイルが上限（8 MB）を超えるためです。固定するノードを減らすか、大きな値を削除してから再試行してください（{error}）"
+                ),
+                true,
+            );
+            return;
+        }
+        self.project.graph = candidate_project.graph;
         self.notify(
             "値として固定しました。上流との接続を切り離しました（Ctrl+Z で戻せます）",
             false,
@@ -11985,3 +11999,132 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod bake_size_preflight_tests {
+    use super::*;
+    use nodes::model::{Curve, Value};
+
+    fn baked_curve() -> (Tree, usize) {
+        let points = (0..32_000).map(|index| [index as f64, 0.0, 0.0]).collect();
+        let tree = Tree::single(Value::Curve(std::sync::Arc::new(Curve {
+            points,
+            ..Default::default()
+        })));
+        let mut probe = Graph::default();
+        let id = probe.add(NodeKind::Number, [0., 0.]).unwrap();
+        probe.bake_node(id, &tree).unwrap();
+        let baked = probe.node(id).unwrap().baked.as_ref().unwrap();
+        let bytes = serde_json::to_string(&*baked.data).unwrap().len();
+        assert!(bytes < nodes::baked::MAX_BAKED_BYTES);
+        (tree, bytes)
+    }
+
+    /// A valid document just below the file limit: the same realistic
+    /// script-heavy shape used by the persistence size fixture.
+    fn near_limit_project(baked_bytes: usize) -> (Project, NodeId) {
+        let payload = format!("{}1", "// linked worksheet revision\n".repeat(265));
+        let mut project = Project::new("near limit", Graph::default());
+        let selected = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        for _ in 0..900 {
+            let id = project.graph.add(NodeKind::Script, [0., 0.]).unwrap();
+            project.graph.node_mut(id).unwrap().script = payload.clone();
+        }
+        loop {
+            let bytes = serde_json::to_vec_pretty(&project).unwrap().len() + 1;
+            if bytes >= persistence::MAX_PROJECT_BYTES {
+                panic!("fixture crossed the project limit before bake");
+            }
+            if bytes.saturating_add(baked_bytes) > persistence::MAX_PROJECT_BYTES {
+                break;
+            }
+            for _ in 0..20 {
+                let id = project.graph.add(NodeKind::Script, [0., 0.]).unwrap();
+                project.graph.node_mut(id).unwrap().script = payload.clone();
+            }
+        }
+        project.validate().unwrap();
+        (project, selected)
+    }
+
+    #[test]
+    fn gui_bake_rejects_oversized_candidate_and_still_bakes_when_it_fits() {
+        let (tree, baked_bytes) = baked_curve();
+        let (project, selected) = near_limit_project(baked_bytes);
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-bake-size-preflight.png")),
+        );
+        app.project = project;
+        app.edits = EditTracker::new(&app.project);
+        app.canvas.select_only(selected);
+        app.evaluation = Some(Evaluation {
+            outputs: [(selected, Ok(tree.clone()))].into(),
+            ..Default::default()
+        });
+        app.result_revision = app.revision;
+        app.pending_compute = false;
+        app.worker_failed = false;
+        app.in_flight = None;
+        app.dirty = true;
+        app.history = History::default();
+        app.history.checkpoint(&app.project);
+        app.toast = Default::default();
+        assert!(!app.stale());
+
+        let before = app.project.clone();
+        let before_selection = app.canvas.selected.clone();
+        let before_dirty = app.dirty;
+        let before_undo = app.history.can_undo();
+        let before_redo = app.history.can_redo();
+
+        app.bake_selected(false);
+
+        assert_eq!(app.project, before);
+        assert_eq!(app.canvas.selected, before_selection);
+        assert_eq!(app.dirty, before_dirty);
+        assert_eq!(app.history.can_undo(), before_undo);
+        assert_eq!(app.history.can_redo(), before_redo);
+        assert!(app.project.graph.node(selected).unwrap().baked.is_none());
+        let (message, is_error) = app
+            .toast
+            .active()
+            .map(|toast| (&toast.message, &toast.error))
+            .expect("bake rejection notification");
+        assert!(*is_error, "bake rejection reported as success: {message}");
+        assert!(message.contains("固定できません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+
+        // The same document bakes normally once the padding is removed.
+        app.project.graph.nodes.retain(|node| node.id == selected);
+        app.project.graph.groups.clear();
+        app.project.graph.clusters.clear();
+        app.project.graph.notes.clear();
+        app.project.graph.next_id = selected + 1;
+        app.project.validate().unwrap();
+        app.edits = EditTracker::new(&app.project);
+        app.canvas.select_only(selected);
+        app.evaluation = Some(Evaluation {
+            outputs: [(selected, Ok(tree))].into(),
+            ..Default::default()
+        });
+        app.result_revision = app.revision;
+        app.pending_compute = false;
+        app.in_flight = None;
+        app.toast = Default::default();
+
+        app.bake_selected(false);
+
+        assert!(app.project.graph.node(selected).unwrap().baked.is_some());
+        let (message, is_error) = app
+            .toast
+            .active()
+            .map(|toast| (&toast.message, &toast.error))
+            .expect("bake success notification");
+        assert!(!*is_error, "successful bake reported as error: {message}");
+        assert!(message.contains("固定しました"), "{message}");
+    }
+}
