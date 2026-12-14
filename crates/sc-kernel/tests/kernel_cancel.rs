@@ -3,18 +3,9 @@
 //! half-made in a body's caches, and give the same results as before while it says go on.
 use solidcraft_geom::Vec3;
 use solidcraft_kernel::{self as sk, Body, BoolOp, watch};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-
-/// The tests take turns: they share rayon's global pool, and a thread waiting on cancelled work
-/// may first finish a long job of another test that it stole (one face of an uncancelled
-/// tessellation), which is not the latency these tests measure.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// Most time a cancelled call may still take after its check said stop. The calls below take
 /// about 2 s (the tessellation) and 13 s (the boolean) on a laptop core; the kernel looks at its
@@ -23,6 +14,23 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
 /// most about 300 ms for the boolean; the bounds leave room for a loaded test machine.
 const TESSELLATION_STOPS_WITHIN: Duration = Duration::from_millis(500);
 const BOOLEAN_STOPS_WITHIN: Duration = Duration::from_millis(1500);
+/// Most time a stopped tessellation may still take while another heavy job runs beside it, and
+/// most time a new job may wait for a worker there. Measured with all these tests at once: at
+/// most about 55 ms and 20 ms (on rayon's shared pool: up to 0.54 s and 0.42 s).
+const STOPS_BESIDE_ANOTHER_JOB_WITHIN: Duration = Duration::from_millis(250);
+const NEW_JOB_STARTS_WITHIN: Duration = Duration::from_millis(150);
+
+/// The two tests that run heavy jobs on every core and time their stops in wall-clock time take
+/// turns: beside two heavy jobs the boolean's longest step between two checks (0.3 to 0.5 s alone,
+/// single-threaded) runs three to four times slower and passes its bound. They need it for the
+/// cores alone: each job's parallel work runs on workers of its own, so jobs beside each other no
+/// longer hold up each other's stops (which the second of them checks); the other tests run beside
+/// them freely.
+static HEAVY_TIMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn heavy_timing() -> std::sync::MutexGuard<'static, ()> {
+    HEAVY_TIMING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn same_mesh(a: &solidcraft_geom::Mesh, b: &solidcraft_geom::Mesh) -> bool {
     a.triangles == b.triangles
@@ -66,7 +74,6 @@ fn torus() -> Body {
 
 #[test]
 fn heavy_tessellation_stops_soon_and_keeps_nothing() {
-    let _turn = one_at_a_time();
     const TOL: f64 = 0.004;
     let reference = {
         let t = Instant::now();
@@ -92,7 +99,7 @@ fn heavy_tessellation_stops_soon_and_keeps_nothing() {
 
 #[test]
 fn heavy_boolean_stops_soon() {
-    let _turn = one_at_a_time();
+    let _turn = heavy_timing();
     let tool = sk::cylinder(Vec3::new(0.0, 0.0, -50.0), Vec3::new(0.3, 0.2, 1.0), 95.0, 100.0).unwrap();
     let stock = torus().keeping_meshes();
     for after in [0, 50, 400, 1500, 3000] {
@@ -106,7 +113,6 @@ fn heavy_boolean_stops_soon() {
 
 #[test]
 fn booleans_without_a_stop_are_unchanged() {
-    let _turn = one_at_a_time();
     let a = sk::box_solid(Vec3::new(-10.0, -8.0, -6.0), Vec3::new(10.0, 8.0, 6.0)).unwrap();
     let b = sk::cylinder(Vec3::new(2.0, 1.0, -20.0), Vec3::new(0.1, 0.0, 1.0), 4.0, 40.0).unwrap();
     let c = sk::sphere(Vec3::new(9.0, 2.0, 3.0), 5.0).unwrap();
@@ -128,4 +134,101 @@ fn booleans_without_a_stop_are_unchanged() {
         assert!(same_mesh(&mesh(&plain), &mesh(&after)), "{op:?} after a cancelled one");
         println!("{op:?}: {:?}", t.elapsed());
     }
+}
+
+
+/// Two heavy jobs at once, each under a check of its own (two evaluations, or an evaluation and
+/// an import): stopping one frees its workers within the usual time, and a job started beside
+/// the other one is not queued behind its work. Each job's parallel pieces run on workers of its
+/// own (`truck_meshalgo::cancel::isolated`). On rayon's shared pool a worker of the stopped job,
+/// waiting for its last pieces, could steal a face of the other job and had to finish it first
+/// (measured up to 0.54 s past the stop here), and a new job waited for a free worker until one
+/// of the other job's faces was done (up to 0.42 s before it started, and 2.5 to 3.4 s for a
+/// job of 0.15 s beside a torus at 0.002).
+#[test]
+fn a_stopped_job_beside_another_stops_soon_and_holds_up_nothing() {
+    let _turn = heavy_timing();
+    let sphere = || sk::sphere(Vec3::ZERO, 100.0).unwrap();
+    let never = || -> Arc<dyn Fn() -> bool + Send + Sync> { Arc::new(|| false) };
+    // A small job; how long until it is meshing on a worker (its check is first asked off the
+    // calling thread), and how long it takes.
+    let small = || {
+        let body = sphere();
+        let (caller, started) = (std::thread::current().id(), Arc::new(OnceLock::new()));
+        let first = started.clone();
+        let check = Arc::new(move || {
+            if std::thread::current().id() != caller {
+                first.get_or_init(Instant::now);
+            }
+            false
+        });
+        let t = Instant::now();
+        watch::cancellable(check, || body.tessellate(0.05).unwrap());
+        let took = t.elapsed();
+        (started.get().map_or(took, |at| at.saturating_duration_since(t)), took)
+    };
+    small();
+    let (_, small_alone) = small();
+    // The other job: one fine sphere after another (six faces each, as nodes of an evaluation),
+    // so that it always has faces waiting for a worker.
+    const OTHER_TOL: f64 = 0.004;
+    let t = Instant::now();
+    let reference = sphere().tessellate(OTHER_TOL).unwrap();
+    println!("alone: one sphere of the other job {:?}, a small job {small_alone:?}", t.elapsed());
+    let stopping = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let other = s.spawn(|| {
+            let mut rounds = 0;
+            while rounds == 0 || !stopping.load(Ordering::Relaxed) {
+                let m = watch::cancellable(never(), || sphere().tessellate(OTHER_TOL).unwrap());
+                // Whatever ran beside it, and on which threads, its mesh is the same.
+                assert!(same_mesh(&m, &reference));
+                rounds += 1;
+            }
+            rounds
+        });
+        // The other job stops too when this side fails.
+        struct Stop<'a>(&'a AtomicBool);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let _stop_the_other = Stop(&stopping);
+        // The other job is meshing its faces now.
+        std::thread::sleep(Duration::from_millis(100));
+        for after in [0, 30, 150, 400, 900, 1500] {
+            let body = torus();
+            let (r, late, _) = stop_after(Duration::from_millis(after), || body.tessellate(0.002));
+            let e = r.expect_err("cancelled tessellation");
+            assert!(e.to_string().contains("cancelled"), "{e}");
+            // A new job right after the stop, as the next evaluation after an edit.
+            let (start, took) = small();
+            println!("stop after {after} ms: late {late:?}; then a small job started in {start:?}, took {took:?}");
+            assert!(late < STOPS_BESIDE_ANOTHER_JOB_WITHIN, "kept working {late:?} after the stop");
+            assert!(start < NEW_JOB_STARTS_WITHIN, "a new job waited {start:?} for a worker beside the other one");
+        }
+        drop(_stop_the_other);
+        println!("the other job meshed {} spheres meanwhile", other.join().unwrap());
+    });
+}
+
+/// Where `truck_meshalgo::cancel::isolated` runs parallel work: under a check on a worker pool
+/// of the job's own, without one where it ran before (here, on the calling thread); with the
+/// same results either way.
+#[test]
+fn parallel_steps_under_a_check_run_on_the_jobs_own_workers() {
+    use rayon::prelude::*;
+    use truck_meshalgo::cancel;
+    let step = || {
+        let name = std::thread::current().name().map(String::from);
+        let sums: Vec<u64> = (0..10_000u64).into_par_iter().map(|i| i * i % 7919).collect();
+        (name, sums)
+    };
+    let (plain_on, plain) = cancel::isolated(step);
+    assert_eq!(plain_on.as_deref(), std::thread::current().name());
+    let (watched_on, watched) = watch::cancellable(Arc::new(|| false), || cancel::isolated(step));
+    assert!(watched_on.is_some_and(|name| name.starts_with("kernel-job-")));
+    assert_eq!(plain, watched);
+    assert_eq!(plain, (0..10_000u64).map(|i| i * i % 7919).collect::<Vec<_>>());
 }
