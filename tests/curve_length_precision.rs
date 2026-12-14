@@ -3,7 +3,7 @@ use nodes::curve_geometry::{CurveGeometry, NurbsCurve};
 use nodes::curve_nodes;
 use nodes::kernel_bridge;
 use nodes::model::{NodeKind, Value};
-use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2, TAU};
 use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
@@ -164,6 +164,39 @@ fn ordinary_cubic(scale: f64, translation: [f64; 3]) -> CurveGeometry {
     CurveGeometry::nurbs(ordinary_cubic_nurbs(scale, translation))
 }
 
+// A regular non-PH cubic: r(t) = (t^3/3 - t^2, t^2/2 - 2t, 0).
+// r'(t) = (t - 2)(t, 1, 0), so on [0, 1] the speed is
+// (2 - t) * sqrt(1 + t^2); the zero at t = 2 is outside the interval.
+// Its exact length is
+//   (1 + sqrt(2))/3 + asinh(1) = 1.686111441143908...
+fn non_ph_cubic_nurbs(scale: f64, translation: [f64; 3]) -> NurbsCurve {
+    let controls = [
+        [0., 0., 0.],
+        [0., -2. / 3., 0.],
+        [-1. / 3., -7. / 6., 0.],
+        [-2. / 3., -3. / 2., 0.],
+    ];
+    let points = controls
+        .into_iter()
+        .map(|p| {
+            [
+                translation[0] + scale * p[0],
+                translation[1] + scale * p[1],
+                translation[2] + scale * p[2],
+            ]
+        })
+        .collect();
+    NurbsCurve::new(3, points, vec![1.; 4], vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap()
+}
+
+fn non_ph_cubic(scale: f64, translation: [f64; 3]) -> CurveGeometry {
+    CurveGeometry::nurbs(non_ph_cubic_nurbs(scale, translation))
+}
+
+fn non_ph_expected(scale: f64) -> f64 {
+    scale * ((1. + SQRT_2) / 3. + 1_f64.asinh())
+}
+
 #[test]
 fn ordinary_unweighted_cubic_matches_analytic_arc_length() {
     let curve = ordinary_cubic(1., [0.; 3]);
@@ -234,30 +267,161 @@ fn ordinary_unweighted_cubic_survives_nonuniform_knot_insertion() {
 }
 
 #[test]
-#[ignore = "opt-in diagnostic benchmark; run explicitly in release mode"]
-fn ordinary_unweighted_cubic_diagnostic_benchmark() {
-    const REPEATS: u32 = 2000;
-    let curve = ordinary_cubic(1., [0.; 3]);
-    let table = curve.length_table(&|| false).unwrap();
-
-    let legacy_start = Instant::now();
-    for _ in 0..REPEATS {
-        black_box(black_box(&curve).length_table(&|| false).unwrap().total());
-    }
-    let legacy_elapsed = legacy_start.elapsed();
-
-    let scalar_start = Instant::now();
-    for _ in 0..REPEATS {
-        black_box(black_box(&curve).length_value(&|| false).unwrap());
-    }
-    let scalar_elapsed = scalar_start.elapsed();
-
-    eprintln!(
-        "ordinary cubic diagnostic: repeats={REPEATS} legacy_total={:.16} legacy_ns={:.1} scalar_ns={:.1}",
-        table.total(),
-        legacy_elapsed.as_secs_f64() * 1e9 / f64::from(REPEATS),
-        scalar_elapsed.as_secs_f64() * 1e9 / f64::from(REPEATS),
+fn ordinary_unweighted_non_ph_cubic_matches_analytic_arc_length() {
+    let nurbs = non_ph_cubic_nurbs(1., [0.; 3]);
+    assert_eq!(
+        nurbs.control_points(),
+        vec![
+            [0., 0., 0.],
+            [0., -2. / 3., 0.],
+            [-1. / 3., -7. / 6., 0.],
+            [-2. / 3., -3. / 2., 0.],
+        ]
     );
+    let curve = CurveGeometry::nurbs(nurbs);
+
+    // These point checks pin the cubic control net against the analytic
+    // parametrization at six parameters, including both endpoints.
+    for t in [0., 0.25, 0.37, 0.5, 0.75, 1.] {
+        let point = curve.point(t).unwrap();
+        near(point[0], t * t * t / 3. - t * t, 1e-12);
+        near(point[1], t * t / 2. - 2. * t, 1e-12);
+        near(point[2], 0., 1e-12);
+    }
+
+    let expected = non_ph_expected(1.);
+    near(
+        curve.length_table(&|| false).unwrap().total(),
+        expected,
+        1e-9,
+    );
+    near(curve.length_value(&|| false).unwrap(), expected, 1e-9);
+}
+
+#[test]
+fn ordinary_unweighted_non_ph_cubic_survives_reversal_scale_and_translation() {
+    for (scale, translation) in [
+        (1., [0.; 3]),
+        (2.5, [5., -3., 2.]),
+        (0.125, [-11., 7., -2.]),
+    ] {
+        let curve = non_ph_cubic(scale, translation);
+        let expected = non_ph_expected(scale);
+        let tolerance = 1e-9 * expected.max(1.);
+        near(
+            curve.length_table(&|| false).unwrap().total(),
+            expected,
+            tolerance,
+        );
+        near(curve.length_value(&|| false).unwrap(), expected, tolerance);
+        near(
+            curve.reversed().length_value(&|| false).unwrap(),
+            expected,
+            tolerance,
+        );
+    }
+}
+
+#[test]
+fn ordinary_unweighted_non_ph_cubic_survives_nonuniform_knot_insertion() {
+    let base = non_ph_cubic(1., [0.; 3]);
+    let inserted = non_ph_cubic_nurbs(1., [0.; 3])
+        .insert_knot(0.2)
+        .unwrap()
+        .insert_knot(0.55)
+        .unwrap()
+        .insert_knot(0.81)
+        .unwrap();
+    let curve = CurveGeometry::nurbs(inserted);
+    let expected = non_ph_expected(1.);
+    near(
+        curve.length_table(&|| false).unwrap().total(),
+        expected,
+        1e-9,
+    );
+    near(curve.length_value(&|| false).unwrap(), expected, 1e-9);
+
+    let t = 0.43;
+    let original = base.point(t).unwrap();
+    let split = curve.point(t).unwrap();
+    for axis in 0..3 {
+        near(split[axis], original[axis], 1e-12);
+    }
+}
+
+fn ns_per_op(mut op: impl FnMut() -> f64, repeats: u32) -> f64 {
+    let start = Instant::now();
+    for _ in 0..repeats {
+        black_box(op());
+    }
+    start.elapsed().as_secs_f64() * 1e9 / f64::from(repeats)
+}
+
+fn median_f64(mut values: Vec<f64>) -> f64 {
+    values.sort_by(|a, b| a.total_cmp(b));
+    values[values.len() / 2]
+}
+
+#[test]
+#[ignore = "opt-in baseline diagnostic; same fallback; no speed claim; run explicitly in release mode"]
+fn ordinary_unweighted_cubic_baseline_benchmark() {
+    const REPEATS: u32 = 500;
+    const SAMPLES: usize = 7;
+    const WARMUP: u32 = 100;
+
+    let cases = [
+        ("ph", ordinary_cubic(1., [0.; 3]), 4. / 3.),
+        ("non-ph", non_ph_cubic(1., [0.; 3]), non_ph_expected(1.)),
+    ];
+
+    for (name, curve, expected) in &cases {
+        let legacy_total = curve.length_table(&|| false).unwrap().total();
+        let scalar_total = curve.length_value(&|| false).unwrap();
+
+        // Both routes currently use the same legacy table for these curves:
+        // length_value falls through to length_table.  Warm up before timing.
+        let _ = ns_per_op(|| curve.length_table(&|| false).unwrap().total(), WARMUP);
+        let _ = ns_per_op(|| curve.length_value(&|| false).unwrap(), WARMUP);
+
+        let mut legacy_samples = Vec::with_capacity(SAMPLES);
+        let mut scalar_samples = Vec::with_capacity(SAMPLES);
+        let mut legacy_first = true;
+        for _ in 0..SAMPLES {
+            // Alternate the measurement order to reduce drift.
+            if legacy_first {
+                legacy_samples.push(ns_per_op(
+                    || curve.length_table(&|| false).unwrap().total(),
+                    REPEATS,
+                ));
+                scalar_samples.push(ns_per_op(
+                    || curve.length_value(&|| false).unwrap(),
+                    REPEATS,
+                ));
+            } else {
+                scalar_samples.push(ns_per_op(
+                    || curve.length_value(&|| false).unwrap(),
+                    REPEATS,
+                ));
+                legacy_samples.push(ns_per_op(
+                    || curve.length_table(&|| false).unwrap().total(),
+                    REPEATS,
+                ));
+            }
+            legacy_first = !legacy_first;
+        }
+
+        eprintln!(
+            "baseline curve={name} repeats={REPEATS} samples={SAMPLES} warmup={WARMUP} \
+             fallback=length_value->length_table \
+             expected={expected:.17} legacy_total={legacy_total:.17} \
+             scalar_total={scalar_total:.17} totals_bit_equal={} \
+             legacy_median_ns={:.1} scalar_median_ns={:.1} \
+             note=baseline only; same fallback; no speed claim",
+            legacy_total.to_bits() == scalar_total.to_bits(),
+            median_f64(legacy_samples),
+            median_f64(scalar_samples),
+        );
+    }
 }
 
 #[test]
