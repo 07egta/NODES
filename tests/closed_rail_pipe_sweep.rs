@@ -24,7 +24,8 @@ fn concat(g: &mut Graph, a: NodeId, b: NodeId) -> NodeId {
 fn polyline(g: &mut Graph, points: &[[f64; 3]], closed: bool) -> NodeId {
     let mut list = point(g, points[0]);
     for &p in &points[1..] {
-        list = concat(g, list, point(g, p));
+        let next = point(g, p);
+        list = concat(g, list, next);
     }
     let id = g.add(NodeKind::Polyline, [0., 0.]).unwrap();
     g.connect(list, id, "points").unwrap();
