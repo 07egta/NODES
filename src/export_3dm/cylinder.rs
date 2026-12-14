@@ -204,6 +204,17 @@ impl<'a> Build<'a> {
         if sides.len() == 2 && (shell.faces.len() != 4 || shell.edges.len() != 6) {
             return Err("2 側面の円柱は 4 面 / 6 稜線 / 4 頂点だけを受理します".into());
         }
+        if sides
+            .iter()
+            .any(|side| side.u_knots != sides[0].u_knots || side.v_knots != sides[0].v_knots)
+        {
+            return Err("複数側面の円柱は同じ NURBS ノット構成だけを受理します".into());
+        }
+        if (sides.len() == 1 && sides[0].spans != 4)
+            || (sides.len() == 2 && sides.iter().any(|side| side.spans != 2))
+        {
+            return Err("円柱の側面 U スパン数が由来ごとの構造と一致しません".into());
+        }
         if shell.vertices.len() != if sides.len() == 1 { 2 } else { 4 } {
             return Err(format!(
                 "円柱の頂点数が未対応です（{} 頂点）",
