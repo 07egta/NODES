@@ -498,7 +498,9 @@ fn sweep_pipe_loft_randomized_properties() {
     }
     // Mesh nodes accept every generated input; only the exact kernel may refuse some.
     assert_eq!(pipe.errors + sweep.errors + lofts.errors, 0);
-    assert!(started.elapsed() < Duration::from_secs(30));
+    // Whole-test hang guard. All cases take about 4 s alone, but under the full
+    // parallel suite one run took over 30 s, so this bound is generous on purpose.
+    assert!(started.elapsed() < Duration::from_secs(300));
 }
 
 /// Regression: a section whose seam starts one point later and runs the other way was
