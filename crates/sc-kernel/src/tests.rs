@@ -2779,7 +2779,7 @@ fn orientation_mesh_follows_the_largest_piece_past_ten_metres() {
     assert_eq!(missing, 0);
     assert!(measure_mass(&torus).unwrap().volume > 0.0);
     for span in [1e3, 5e3] {
-        let block = box_solid(Vec3::ZERO, Vec3::splat(span)).unwrap();
+        let block = box_solid(Vec3::ZERO, Vec3::new(span, span, span)).unwrap();
         assert!(block.size() <= 1e4, "{}", block.size());
         assert_eq!(block.coarse_missing.map(|c| c.0), Some(1.0), "{span}");
     }
