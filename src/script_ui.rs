@@ -167,6 +167,60 @@ pub(crate) fn draft_text(ctx: &egui::Context, id: NodeId) -> Option<String> {
     })
 }
 
+/// Number of still-relevant Script drafts above the persisted byte limit.
+pub(crate) fn oversized_script_draft_count(ctx: &egui::Context, graph: &Graph) -> usize {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        graph
+            .nodes
+            .iter()
+            .filter(|node| {
+                edits.widgets.get(&node.id) == Some(&node.kind)
+                    && edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
+                        base == &node.script
+                            && draft != base
+                            && draft.len() > script::MAX_SCRIPT_BYTES
+                    })
+            })
+            .count()
+    })
+}
+
+/// Explicitly discard only oversized Script drafts. Valid drafts and the saved
+/// script text are left alone.
+pub(crate) fn discard_oversized_script_drafts(ctx: &egui::Context, graph: &Graph) -> bool {
+    let (discarded, retired) = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        let revision = edits.revision;
+        let ids: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|node| {
+                edits.widgets.get(&node.id) == Some(&node.kind)
+                    && edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
+                        base == &node.script
+                            && draft != base
+                            && draft.len() > script::MAX_SCRIPT_BYTES
+                    })
+            })
+            .map(|node| node.id)
+            .collect();
+        for id in &ids {
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = ids
+            .iter()
+            .map(|&id| script_node_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        (!ids.is_empty(), retired)
+    });
+    release_retired_script_node_focus(ctx, &retired);
+    discarded
+}
+
 /// Multi-line editor for a Script node. Edits are applied with the button or when the
 /// field loses focus, so each keystroke does not create an undo step or a recompute.
 pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {

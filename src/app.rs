@@ -331,6 +331,15 @@ enum PendingAction {
     Exit,
 }
 
+#[derive(Clone)]
+enum OversizedIntent {
+    Save {
+        save_as: bool,
+        then: Option<PendingAction>,
+    },
+    Departure(PendingAction),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkspaceMode {
     Cad,
@@ -673,6 +682,8 @@ pub struct NodesApp {
     recovery: Vec<PathBuf>,
     recovery_inspection: Option<(PathBuf, String)>,
     recovery_slot: Option<persistence::RecoverySlot>,
+    /// A save/departure waiting on an explicit oversized-draft decision.
+    oversized_pending: Option<OversizedIntent>,
     /// A recovered document must first be published at a new, unused path.
     recovered_copy: bool,
     ui_scale: f32,
@@ -908,6 +919,7 @@ impl NodesApp {
             recovery,
             recovery_inspection: None,
             recovery_slot: None,
+            oversized_pending: None,
             recovered_copy: false,
             ui_scale,
             screenshot,
@@ -1395,13 +1407,50 @@ impl NodesApp {
         }
     }
 
+    fn has_oversized_drafts(&self, ctx: &egui::Context) -> bool {
+        crate::gcode_ui::oversized_script_draft_count(ctx, &self.project.graph) > 0
+            || crate::script_ui::oversized_script_draft_count(ctx, &self.project.graph) > 0
+    }
+
+    fn block_for_oversized_drafts(&mut self, ctx: &egui::Context, intent: OversizedIntent) -> bool {
+        if self.oversized_pending.is_some() {
+            return true;
+        }
+        if !self.has_oversized_drafts(ctx) {
+            return false;
+        }
+        self.oversized_pending = Some(intent);
+        // The dialog is painted earlier in this frame; ask for the next paint.
+        ctx.request_repaint();
+        true
+    }
+
     fn save_with_drafts(&mut self, save_as: bool, ctx: &egui::Context) -> bool {
         self.apply_departing_script_drafts(ctx);
+        if self.block_for_oversized_drafts(
+            ctx,
+            OversizedIntent::Save {
+                save_as,
+                then: None,
+            },
+        ) {
+            return false;
+        }
         self.save(save_as)
     }
 
     fn save_before_pending_action(&mut self, action: PendingAction, ctx: &egui::Context) {
-        if self.save_with_drafts(false, ctx) {
+        self.apply_departing_script_drafts(ctx);
+        if self.block_for_oversized_drafts(
+            ctx,
+            OversizedIntent::Save {
+                save_as: false,
+                then: Some(action.clone()),
+            },
+        ) {
+            return;
+        }
+        if self.save(false) {
             self.perform(action, ctx);
         } else if self.file_picker.is_some() {
             self.after_save = Some(action);
@@ -1425,6 +1474,7 @@ impl NodesApp {
     fn departure_modal_active(&self) -> bool {
         self.confirm_action.is_some()
             || self.after_save.is_some()
+            || self.oversized_pending.is_some()
             || self
                 .file_picker
                 .as_ref()
@@ -1437,6 +1487,10 @@ impl NodesApp {
         }
         self.new_project_open = false;
         self.apply_departing_script_drafts(ctx);
+        if self.has_oversized_drafts(ctx) {
+            self.block_for_oversized_drafts(ctx, OversizedIntent::Departure(action));
+            return;
+        }
         // Menus, commands and drops can request departure before finish().
         self.refresh_dirty();
         if self.dirty {
@@ -6234,6 +6288,58 @@ impl NodesApp {
             self.perform(action, ctx);
         }
     }
+    fn oversized_drafts_dialog(&mut self, ctx: &egui::Context) {
+        if self.oversized_pending.is_none() {
+            return;
+        }
+        let gcode = crate::gcode_ui::oversized_script_draft_count(ctx, &self.project.graph);
+        let script = crate::script_ui::oversized_script_draft_count(ctx, &self.project.graph);
+        let modal = egui::Modal::new(egui::Id::new("oversized_script_drafts")).show(ctx, |ui| {
+            ui.set_width(480.);
+            ui.heading("上限を超えた未適用の下書きがあります");
+            ui.label(format!(
+                "Gコード {gcode} 件 / スクリプト {script} 件が上限（8,192 バイト）を超えています。"
+            ));
+            ui.label(
+                "文字数を上限内に直して「適用」するか、下書きを破棄してから保存・終了してください。保存済みの文章は変更していません。",
+            );
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                let back = ui.button("編集に戻る（下書きを保持）").clicked();
+                let discard = ui
+                    .button("未適用の下書きを破棄して続行")
+                    .clicked();
+                (back, discard)
+            })
+            .inner
+        });
+        let (back, discard) = modal.inner;
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.oversized_pending = None;
+        } else if discard {
+            let Some(intent) = self.oversized_pending.take() else {
+                return;
+            };
+            crate::gcode_ui::discard_oversized_script_drafts(ctx, &self.project.graph);
+            crate::script_ui::discard_oversized_script_drafts(ctx, &self.project.graph);
+            match intent {
+                OversizedIntent::Save {
+                    then: Some(action), ..
+                } => self.save_before_pending_action(action, ctx),
+                OversizedIntent::Save {
+                    save_as,
+                    then: None,
+                } => {
+                    self.save_with_drafts(save_as, ctx);
+                }
+                OversizedIntent::Departure(action) => self.request(action, ctx),
+            }
+        }
+    }
+
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
         if self.recovery.is_empty() {
             return;
@@ -6511,6 +6617,7 @@ impl eframe::App for NodesApp {
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
+            && self.oversized_pending.is_none()
             && !self.new_project_open
             && self.project_properties_name.is_none()
             && self.recovery.is_empty()
@@ -6760,8 +6867,10 @@ impl eframe::App for NodesApp {
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
+        self.oversized_drafts_dialog(ctx);
         if !showing_recovery
             && self.confirm_action.is_none()
+            && self.oversized_pending.is_none()
             && self.file_picker.is_none()
             && let Some(failure) = &self.external_open_failure
             && let Some(action) = failure.show(ctx)
@@ -7001,13 +7110,21 @@ impl eframe::App for NodesApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.apply_departing_script_drafts(ctx);
-            self.refresh_dirty();
-            if self.dirty {
+            if self.has_oversized_drafts(ctx) {
+                self.block_for_oversized_drafts(
+                    ctx,
+                    OversizedIntent::Departure(PendingAction::Exit),
+                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                // Let an existing file picker finish/cancel before presenting
-                // a different modal. A subsequent native close can ask again.
-                if self.file_picker.is_none() {
-                    self.confirm_action = Some(PendingAction::Exit);
+            } else {
+                self.refresh_dirty();
+                if self.dirty {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    // Let an existing file picker finish/cancel before presenting
+                    // a different modal. A subsequent native close can ask again.
+                    if self.file_picker.is_none() {
+                        self.confirm_action = Some(PendingAction::Exit);
+                    }
                 }
             }
         }

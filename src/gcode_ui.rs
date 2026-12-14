@@ -395,6 +395,74 @@ pub(crate) fn rendered_script_widget_id(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn draft_text(ctx: &egui::Context, id: nodes::model::NodeId) -> Option<String> {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key())
+            .buffers
+            .get(&id)
+            .map(|(draft, _)| draft.clone())
+    })
+}
+
+/// Number of still-relevant G-code drafts above the persisted byte limit.
+pub(crate) fn oversized_script_draft_count(
+    ctx: &egui::Context,
+    graph: &nodes::model::Graph,
+) -> usize {
+    let max = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        graph
+            .nodes
+            .iter()
+            .filter(|node| {
+                edits.widgets.get(&node.id) == Some(&node.kind)
+                    && edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
+                        base == &node.script && draft != base && draft.len() > max
+                    })
+            })
+            .count()
+    })
+}
+
+/// Explicitly discard only oversized G-code drafts. Valid drafts and the saved
+/// script text are left alone.
+pub(crate) fn discard_oversized_script_drafts(
+    ctx: &egui::Context,
+    graph: &nodes::model::Graph,
+) -> bool {
+    let max = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
+    let (discarded, retired) = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        let ids: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|node| {
+                edits.widgets.get(&node.id) == Some(&node.kind)
+                    && edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
+                        base == &node.script && draft != base && draft.len() > max
+                    })
+            })
+            .map(|node| node.id)
+            .collect();
+        for id in &ids {
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = ids
+            .iter()
+            .map(|&id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        (!ids.is_empty(), retired)
+    });
+    release_retired_script_focus(ctx, &retired);
+    discarded
+}
+
 /// A successful history step can retire one node and make its numeric ID
 /// reusable. Keep drafts for editor nodes still present with the same kind.
 pub(crate) fn script_graph_restored(

@@ -32,14 +32,19 @@ struct Fixture {
     scratch: Scratch,
     path: PathBuf,
     id: NodeId,
+    kind: NodeKind,
 }
 
 impl Fixture {
     fn new(label: &str) -> Self {
+        Self::new_kind(label, NodeKind::Script)
+    }
+
+    fn new_kind(label: &str, kind: NodeKind) -> Self {
         let scratch = Scratch::new(label);
         let path = scratch.0.join("script.morph");
         let mut graph = Graph::default();
-        let id = graph.add(NodeKind::Script, [0., 0.]).unwrap();
+        let id = graph.add(kind, [0., 0.]).unwrap();
         graph.node_mut(id).unwrap().script = BEFORE.into();
         persistence::save(&path, &Project::new("Script draft", graph)).unwrap();
 
@@ -55,6 +60,7 @@ impl Fixture {
             scratch,
             path,
             id,
+            kind,
         };
         fixture.run(vec![], false);
         fixture
@@ -90,11 +96,21 @@ impl Fixture {
     }
 
     fn focus_editor(&mut self) {
-        let widget = crate::script_ui::rendered_script_widget_id(&self.ctx, self.id)
-            .expect("the Script editor must be rendered");
+        let widget = match self.kind {
+            NodeKind::Script => crate::script_ui::rendered_script_widget_id(&self.ctx, self.id),
+            _ => crate::gcode_ui::rendered_script_widget_id(&self.ctx, self.id),
+        }
+        .expect("the script editor must be rendered");
         self.ctx.memory_mut(|memory| memory.request_focus(widget));
         self.run(vec![], false);
         assert_eq!(self.ctx.memory(|memory| memory.focused()), Some(widget));
+    }
+
+    fn draft_text(&self) -> Option<String> {
+        match self.kind {
+            NodeKind::Script => crate::script_ui::draft_text(&self.ctx, self.id),
+            _ => crate::gcode_ui::draft_text(&self.ctx, self.id),
+        }
     }
 
     fn paste(&mut self, text: &str) {
@@ -128,6 +144,26 @@ impl Fixture {
         self.run(vec![button(true)], false);
         self.run(vec![button(false)], false)
     }
+}
+
+fn save_key() -> Event {
+    Event::Key {
+        key: egui::Key::S,
+        physical_key: Some(egui::Key::S),
+        modifiers: Modifiers::COMMAND,
+        pressed: true,
+        repeat: false,
+    }
+}
+
+fn saved_script(f: &Fixture) -> String {
+    persistence::load(&f.path)
+        .unwrap()
+        .graph
+        .node(f.id)
+        .unwrap()
+        .script
+        .clone()
 }
 
 fn find_text(output: &FullOutput, label: &str) -> Option<Pos2> {
@@ -285,7 +321,9 @@ fn focused_script_draft_is_applied_before_new_or_open() {
         } else {
             PendingAction::New
         };
-        ctx.run(RawInput::default(), |ctx| f.app.request(action, ctx));
+        ctx.run(RawInput::default(), |ctx| {
+            f.app.request(action.clone(), ctx)
+        });
 
         assert_eq!(f.script(), AFTER);
         assert!(f.app.dirty);
@@ -335,4 +373,147 @@ fn same_id_replacement_drops_the_focused_script_draft() {
         &f.ctx, &mut graph
     ));
     assert_eq!(graph.node(f.id).unwrap().script, BEFORE);
+}
+
+#[test]
+fn utf8_oversized_draft_blocks_save_preserves_cancel_and_corrects() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-utf8-save"),
+        (NodeKind::GcodeStart, "nodes-gcode-utf8-save"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.focus_editor();
+        let oversized = "あ".repeat(3000);
+        assert!(oversized.chars().count() < nodes::script::MAX_SCRIPT_BYTES);
+        assert!(oversized.len() > nodes::script::MAX_SCRIPT_BYTES);
+        f.paste(&oversized);
+        assert_eq!(f.script(), BEFORE);
+        assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+        let before_file = std::fs::read(&f.path).unwrap();
+
+        f.run(vec![save_key()], false);
+        assert!(f.app.oversized_pending.is_some());
+        assert_eq!(f.script(), BEFORE);
+        assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+        assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+
+        f.click_text("編集に戻る（下書きを保持）");
+        assert!(f.app.oversized_pending.is_none());
+        assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+        assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+
+        f.focus_editor();
+        f.paste(AFTER);
+        f.run(vec![save_key()], false);
+        assert!(f.app.oversized_pending.is_none());
+        assert_eq!(f.script(), AFTER);
+        assert!(f.draft_text().is_none());
+        assert_eq!(saved_script(&f), AFTER);
+    }
+}
+
+#[test]
+fn oversized_save_can_be_explicitly_discarded_and_resumed() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-discard-save"),
+        (NodeKind::GcodeStart, "nodes-gcode-discard-save"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.focus_editor();
+        let oversized = "あ".repeat(3000);
+        f.paste(&oversized);
+        let before_file = std::fs::read(&f.path).unwrap();
+
+        f.run(vec![save_key()], false);
+        assert!(f.app.oversized_pending.is_some());
+        f.click_text("未適用の下書きを破棄して続行");
+        assert!(f.app.oversized_pending.is_none());
+        assert!(f.draft_text().is_none());
+        assert_eq!(f.script(), BEFORE);
+        assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+        assert!(!f.app.dirty);
+    }
+}
+
+#[test]
+fn oversized_new_or_open_can_be_cancelled_or_explicitly_discarded() {
+    for new in [false, true] {
+        let mut f = Fixture::new("nodes-rhai-oversized-departure");
+        f.focus_editor();
+        let oversized = "あ".repeat(3000);
+        f.paste(&oversized);
+        let other = f.scratch.0.join("other.morph");
+        persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+        let other_path = other.clone();
+
+        let ctx = f.ctx.clone();
+        let action = if new {
+            PendingAction::New
+        } else {
+            PendingAction::Open(other)
+        };
+        ctx.run(RawInput::default(), |ctx| {
+            f.app.request(action.clone(), ctx)
+        });
+        assert!(f.app.oversized_pending.is_some());
+        assert_eq!(f.script(), BEFORE);
+        assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+
+        f.click_text("編集に戻る（下書きを保持）");
+        assert!(f.app.oversized_pending.is_none());
+        assert_eq!(f.script(), BEFORE);
+        assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+
+        let ctx = f.ctx.clone();
+        let action = if new {
+            PendingAction::New
+        } else {
+            PendingAction::Open(other_path.clone())
+        };
+        ctx.run(RawInput::default(), |ctx| {
+            f.app.request(action.clone(), ctx)
+        });
+        assert!(f.app.oversized_pending.is_some());
+        f.click_text("未適用の下書きを破棄して続行");
+        assert!(f.app.oversized_pending.is_none());
+        assert!(f.draft_text().is_none());
+        if new {
+            assert_eq!(f.app.project.name, "新しい作品");
+            assert!(f.app.file_path.is_none());
+            assert!(f.app.project.graph.nodes.is_empty());
+        } else {
+            assert_eq!(f.app.project.name, "Other");
+            assert_eq!(f.app.file_path.as_ref(), Some(&other_path));
+        }
+    }
+}
+
+#[test]
+fn oversized_close_can_be_cancelled_or_explicitly_discarded() {
+    let mut f = Fixture::new("nodes-rhai-oversized-close");
+    f.focus_editor();
+    let oversized = "あ".repeat(3000);
+    f.paste(&oversized);
+    let before_file = std::fs::read(&f.path).unwrap();
+
+    let output = f.run(vec![], true);
+    assert!(has_command(&output, true));
+    assert!(f.app.oversized_pending.is_some());
+    assert_eq!(f.script(), BEFORE);
+    assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+
+    f.click_text("編集に戻る（下書きを保持）");
+    assert!(f.app.oversized_pending.is_none());
+    assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+    assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+
+    let output = f.run(vec![], true);
+    assert!(has_command(&output, true));
+    assert!(f.app.oversized_pending.is_some());
+    let output = f.click_text("未適用の下書きを破棄して続行");
+    assert!(f.app.oversized_pending.is_none());
+    assert!(f.draft_text().is_none());
+    assert!(f.app.allow_close);
+    assert!(has_command(&output, false));
+    assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
 }
