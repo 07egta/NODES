@@ -40,7 +40,12 @@ fn check_tree(t: &Tree, what: &str) {
                 finite3(&plane.origin) && finite3(&plane.x_axis) && finite3(&plane.y_axis),
                 "{what}: non-finite plane"
             ),
-            Value::Surface(_) | Value::Solid(_) | Value::Gcode(_) => {}
+            Value::Surface(_)
+            | Value::Solid(_)
+            | Value::Gcode(_)
+            | Value::Path(_)
+            | Value::Null
+            | Value::Text(_) => {}
             Value::Brep(b) => check_mesh(b.preview(), what),
             Value::Cage(c) => check_mesh(c.preview(), what),
         }

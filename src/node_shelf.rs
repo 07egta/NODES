@@ -1,5 +1,5 @@
 //! Node shelf: a strip above the canvas with category tabs and icon buttons, a ★ tab for
-//! favourites, "おすすめ次のノード" for the selected node, and drag-to-place.
+//! favourites, a recent-nodes tab, "おすすめ次のノード" for the selected node, and drag-to-place.
 //!
 //! Everything is driven by `NodeKind::all()` and `spec().category`, so node kinds and
 //! categories added elsewhere appear here without edits. The rules (grouping, the
@@ -9,8 +9,9 @@
 use crate::{node_icons, theme, ui_polish};
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, RichText, Sense};
 use nodes::model::{DataType, Graph, NodeId, NodeKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 pub(crate) mod palette_metadata;
 
@@ -160,8 +161,8 @@ impl LibraryPurpose {
             Merge | Shell | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth
             | MeshSubdivide | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshCompact
             | CurveSubcurve | CurveShatter | CurveReverse | CurveOffsetPreview
-            | CurveInsertKnot | SurfaceInsertKnot | BrepMove | BrepUnion | BrepIntersection
-            | BrepDifference | BrepOffset => Self::Transform,
+            | CurveInsertKnot | CurveReduceKnots | SurfaceInsertKnot | BrepMove | BrepUnion
+            | BrepIntersection | BrepDifference | BrepOffset => Self::Transform,
             FractalTree | RectGrid | TriangularGrid | HexGrid | RadialGrid | Voronoi2d
             | HexPanels | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField
             | LifeGrid => Self::Pattern,
@@ -417,11 +418,10 @@ pub fn describe_io(kind: NodeKind) -> String {
 
 /// Adds `kind` to the favourites, or removes it when it is already there.
 pub fn toggle_favorite(favorites: &mut Vec<NodeKind>, kind: NodeKind) {
-    match favorites.iter().position(|k| *k == kind) {
-        Some(index) => {
-            favorites.remove(index);
-        }
-        None => favorites.push(kind),
+    if favorites.contains(&kind) {
+        favorites.retain(|k| *k != kind);
+    } else {
+        favorites.push(kind);
     }
 }
 
@@ -464,23 +464,98 @@ pub fn parse_kinds(text: &str) -> Vec<NodeKind> {
     kinds
 }
 
-/// Favourites and recent nodes from the settings file (both empty when nothing is saved).
-pub fn load_lists_from(settings: &ui_polish::SettingsSnapshot) -> (Vec<NodeKind>, Vec<NodeKind>) {
-    let read = |key: &str| {
-        settings
-            .get(key)
-            .map(|text| parse_kinds(&text))
-            .unwrap_or_default()
-    };
-    (read(FAVORITES_KEY), read(RECENT_KEY))
+/// Restore the settings lists. An explicit empty favourites key is authoritative:
+/// the legacy JSON file is consulted only when that key is missing.
+pub fn restore_lists(
+    settings: &ui_polish::SettingsSnapshot,
+    legacy: impl FnOnce() -> BTreeSet<NodeKind>,
+) -> (Vec<NodeKind>, ui_polish::Recent, ListPersistence) {
+    let saved_favorites = settings.get(FAVORITES_KEY).map(|text| parse_kinds(&text));
+    let saved_recent = settings
+        .get(RECENT_KEY)
+        .map(|text| parse_kinds(&text))
+        .unwrap_or_default();
+    let mut recent = recent_from_saved(&saved_recent);
+    recent.load_frequency(settings);
+    let legacy_only = saved_favorites.is_none();
+    let favorites = saved_favorites.unwrap_or_else(|| legacy().into_iter().collect());
+    let mut persistence = ListPersistence::new(favorites.clone(), saved_recent);
+    // Persist an explicit key even if the user removes every legacy favourite
+    // before the first successful write. Never revive the old JSON on restart.
+    persistence.migration_pending = legacy_only && !favorites.is_empty();
+    (favorites, recent, persistence)
+}
+
+pub(crate) fn list_setting_lines(favorites: &[NodeKind], recent: &[NodeKind]) -> [String; 2] {
+    [
+        format!("{FAVORITES_KEY}={}", format_kinds(favorites)),
+        format!("{RECENT_KEY}={}", format_kinds(recent)),
+    ]
 }
 
 /// Saves both lists into the settings file, keeping the other settings lines.
 pub fn save_lists(favorites: &[NodeKind], recent: &[NodeKind]) -> Result<(), String> {
-    ui_polish::save_setting_lines(&[
-        &format!("{FAVORITES_KEY}={}", format_kinds(favorites)),
-        &format!("{RECENT_KEY}={}", format_kinds(recent)),
-    ])
+    let [favorites, recent] = list_setting_lines(favorites, recent);
+    ui_polish::save_setting_lines(&[&favorites, &recent])
+}
+
+const LIST_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// Tracks the last successful settings write, not just the last attempted one.
+pub struct ListPersistence {
+    saved: (Vec<NodeKind>, Vec<NodeKind>),
+    migration_pending: bool,
+    retry_at: Option<Instant>,
+}
+
+impl ListPersistence {
+    fn new(favorites: Vec<NodeKind>, recent: Vec<NodeKind>) -> Self {
+        Self {
+            saved: (favorites, recent),
+            migration_pending: false,
+            retry_at: None,
+        }
+    }
+
+    /// Returns an error for the first failure (or a forced close attempt).
+    /// Subsequent retries are throttled to avoid per-frame disk writes/toasts.
+    pub fn flush(
+        &mut self,
+        favorites: &[NodeKind],
+        recent: &[NodeKind],
+        now: Instant,
+        force: bool,
+        write: impl FnOnce(&[NodeKind], &[NodeKind]) -> Result<(), String>,
+    ) -> Option<String> {
+        if !self.migration_pending
+            && favorites == self.saved.0.as_slice()
+            && recent == self.saved.1.as_slice()
+        {
+            self.retry_at = None;
+            return None;
+        }
+        if !force && self.retry_at.is_some_and(|retry| now < retry) {
+            return None;
+        }
+        match write(favorites, recent) {
+            Ok(()) => {
+                self.saved = (favorites.to_vec(), recent.to_vec());
+                self.migration_pending = false;
+                self.retry_at = None;
+                None
+            }
+            Err(error) => {
+                let report = force || self.retry_at.is_none();
+                self.retry_at = Some(now + LIST_RETRY_DELAY);
+                report.then_some(error)
+            }
+        }
+    }
+
+    pub fn retry_delay(&self, now: Instant) -> Option<Duration> {
+        self.retry_at
+            .map(|retry| retry.saturating_duration_since(now))
+    }
 }
 
 /// Rebuilds the recent list from a saved newest-first list.
@@ -528,6 +603,7 @@ pub fn pointer_in(ctx: &egui::Context, rect: Option<Rect>) -> Option<Pos2> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Favorites,
+    Recent,
     Category(&'static str),
 }
 
@@ -537,8 +613,6 @@ pub enum ShelfAction {
     Add(NodeKind),
     /// Click on a suggestion: added after the source node and connected to it.
     Suggest(NodeId, NodeKind),
-    /// Released over the canvas at this screen position.
-    Place(NodeKind, Pos2),
 }
 
 /// Shelf state: the open tab, favourites, a button being dragged, and Space-tap state.
@@ -548,6 +622,8 @@ pub struct Shelf {
     usage: Usage,
     // Kind and last frame in which the shelf actually observed the gesture.
     drag: Option<(NodeKind, u64)>,
+    // Released in the shelf pass; consumed after the current canvas layout is known.
+    pending_drop: Option<(NodeKind, Pos2, u64)>,
     /// Space went down over the canvas and no pointer press has happened since.
     space_armed_frame: Option<u64>,
 }
@@ -571,6 +647,7 @@ impl Shelf {
                 .map(Usage::deferred)
                 .unwrap_or_default(),
             drag: None,
+            pending_drop: None,
             space_armed_frame: None,
         }
     }
@@ -610,6 +687,23 @@ impl Shelf {
     /// True on the frame Space is released when it was pressed over the canvas and the
     /// pointer did not press in between. Blur or an unobserved frame cancels the tap.
     /// Space + drag still pans the canvas.
+    /// Consume a shelf release after the center panel has measured this frame's canvas.
+    /// egui pointer positions are logical points, irrespective of OS pixel density.
+    pub fn take_drop(&mut self, ctx: &egui::Context) -> Option<(NodeKind, Pos2)> {
+        let (kind, pos, frame) = self.pending_drop.take()?;
+        let cancelled = ctx.input(|i| {
+            !i.focused
+                || i.key_pressed(egui::Key::Escape)
+                || i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::PointerGone | egui::Event::WindowFocused(false)
+                    )
+                })
+        });
+        (frame == ctx.cumulative_frame_nr() && !cancelled && pos.is_finite()).then_some((kind, pos))
+    }
+
     pub fn space_opens_search(&mut self, ctx: &egui::Context, canvas: Option<Rect>) -> bool {
         let frame = ctx.cumulative_frame_nr();
         let over_canvas = pointer_in(ctx, canvas).is_some();
@@ -673,7 +767,8 @@ impl Shelf {
     ) -> Option<ShelfAction> {
         let mut action: Option<ShelfAction> = None;
         let mut toggled: Option<NodeKind> = None;
-        let tabs: Vec<Tab> = std::iter::once(Tab::Favorites)
+        let tabs: Vec<Tab> = [Tab::Favorites, Tab::Recent]
+            .into_iter()
             .chain(categories().into_iter().map(Tab::Category))
             .collect();
         egui::TopBottomPanel::top("shelf")
@@ -690,6 +785,7 @@ impl Shelf {
                             for tab in tabs {
                                 let text = match tab {
                                     Tab::Favorites => "★ お気に入り".to_owned(),
+                                    Tab::Recent => "最近使ったノード".to_owned(),
                                     Tab::Category(name) => name.to_owned(),
                                 };
                                 let label = RichText::new(text).size(12.);
@@ -702,6 +798,7 @@ impl Shelf {
                 ui.add_space(6.);
                 let kinds = match self.tab {
                     Tab::Favorites => self.favorites.clone(),
+                    Tab::Recent => recent.to_vec(),
                     Tab::Category(name) => kinds_in(name),
                 };
                 ui.horizontal(|ui| {
@@ -716,7 +813,11 @@ impl Shelf {
                         .show(ui, |ui| {
                             ui.set_min_height(BUTTON_H);
                             if kinds.is_empty() {
-                                ui.label(theme::small("右クリックで★を付けると、ここに並びます"));
+                                let message = match self.tab {
+                                    Tab::Recent => "ノードを追加すると、ここに新しい順に並びます",
+                                    _ => "右クリックで★を付けると、ここに並びます",
+                                };
+                                ui.label(theme::small(message));
                             }
                             self.button_row(ui, &kinds, None, &mut action, &mut toggled);
                         });
@@ -771,10 +872,13 @@ impl Shelf {
         {
             let (interrupted, released_at, dragging, pointer) = ctx.input(|input| {
                 let interrupted = !input.focused
-                    || input
-                        .events
-                        .iter()
-                        .any(|event| matches!(event, egui::Event::WindowFocused(false)));
+                    || input.key_pressed(egui::Key::Escape)
+                    || input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::WindowFocused(false) | egui::Event::PointerGone
+                        )
+                    });
                 let released_at = input.events.iter().find_map(|event| match event {
                     egui::Event::PointerButton {
                         pos,
@@ -796,7 +900,7 @@ impl Shelf {
             if !interrupted {
                 if let Some(pos) = released_at {
                     if action.is_none() && canvas.is_some_and(|rect| rect.contains(pos)) {
-                        action = Some(ShelfAction::Place(kind, pos));
+                        self.pending_drop = Some((kind, pos, frame));
                     }
                 } else if dragging && let Some(pos) = pointer {
                     self.drag = Some((kind, frame));
@@ -964,6 +1068,7 @@ mod tests {
             favorites: Vec::new(),
             usage: Usage::default(),
             drag: None,
+            pending_drop: None,
             space_armed_frame: None,
         }
     }
@@ -971,6 +1076,7 @@ mod tests {
     struct ShelfBrowse {
         ctx: egui::Context,
         shelf: Shelf,
+        recent: Vec<NodeKind>,
     }
     impl ShelfBrowse {
         fn new() -> Self {
@@ -980,7 +1086,11 @@ mod tests {
             shelf.favorites = NodeKind::all().iter().copied().take(38).collect();
             shelf.tab = Tab::Favorites;
             shelf.usage.enabled = false;
-            Self { ctx, shelf }
+            Self {
+                ctx,
+                shelf,
+                recent: Vec::new(),
+            }
         }
         fn frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Option<ShelfAction>) {
             let mut action = None;
@@ -990,7 +1100,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| action = self.shelf.show(ctx, &[], None, None, None),
+                |ctx| action = self.shelf.show(ctx, &self.recent, None, None, None),
             );
             (frame, action)
         }
@@ -1125,15 +1235,88 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    placed = match shelf.show(ctx, &[], None, None, Some(canvas)) {
-                        Some(ShelfAction::Place(NodeKind::Number, pos)) => Some(pos),
-                        None => None,
-                        _ => panic!("unexpected shelf action"),
-                    };
+                    assert!(shelf.show(ctx, &[], None, None, Some(canvas)).is_none());
+                    placed = shelf.take_drop(ctx).map(|(kind, pos)| {
+                        assert_eq!(kind, NodeKind::Number);
+                        pos
+                    });
                 },
             );
             assert_eq!(placed, expected);
         }
+    }
+
+    #[test]
+    fn shelf_drop_cancellation_and_invalid_release_fixture() {
+        let canvas = Rect::from_min_max(egui::pos2(0., 250.), egui::pos2(1000., 720.));
+        let target = egui::pos2(400., 360.);
+        for (events, focused, accepted) in [
+            (vec![primary_button(target, false)], true, true),
+            (
+                vec![primary_button(egui::pos2(400., 220.), false)],
+                true,
+                false,
+            ),
+            (
+                vec![
+                    primary_button(target, false),
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: Some(egui::Key::Escape),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                true,
+                false,
+            ),
+            (
+                vec![primary_button(target, false), egui::Event::PointerGone],
+                true,
+                false,
+            ),
+            (vec![primary_button(target, false)], false, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut shelf = shelf_for_space_test();
+            shelf.drag = Some((NodeKind::Number, ctx.cumulative_frame_nr()));
+            let mut drop = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 720.))),
+                    focused,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    shelf.show(ctx, &[], None, None, Some(canvas));
+                    drop = shelf.take_drop(ctx);
+                },
+            );
+            assert_eq!(drop.is_some(), accepted);
+        }
+    }
+
+    #[test]
+    fn shelf_drop_is_one_shot_even_after_second_click() {
+        let ctx = egui::Context::default();
+        let mut shelf = shelf_for_space_test();
+        let canvas = Rect::from_min_max(egui::pos2(0., 250.), egui::pos2(1000., 720.));
+        let target = egui::pos2(400., 360.);
+        shelf.drag = Some((NodeKind::Number, ctx.cumulative_frame_nr()));
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: true,
+                events: vec![primary_button(target, false)],
+                ..Default::default()
+            },
+            |ctx| {
+                shelf.show(ctx, &[], None, None, Some(canvas));
+                assert_eq!(shelf.take_drop(ctx), Some((NodeKind::Number, target)));
+                assert_eq!(shelf.take_drop(ctx), None);
+            },
+        );
     }
 
     fn shelf_frame(ctx: &egui::Context, shelf: &mut Shelf, events: Vec<egui::Event>) -> bool {
@@ -1701,6 +1884,91 @@ mod tests {
         assert_eq!(list, vec![NodeKind::Box]);
         toggle_favorite(&mut list, NodeKind::Box);
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn favourites_remove_all_duplicates_and_keep_registration_order() {
+        let mut list = vec![NodeKind::Box, NodeKind::Circle, NodeKind::Box];
+        toggle_favorite(&mut list, NodeKind::Box);
+        assert_eq!(list, vec![NodeKind::Circle]);
+        toggle_favorite(&mut list, NodeKind::Box);
+        assert_eq!(list, vec![NodeKind::Circle, NodeKind::Box]);
+    }
+
+    #[test]
+    fn recent_tab_uses_newest_first_and_adds_the_clicked_kind() {
+        let mut browse = ShelfBrowse::new();
+        browse.recent = vec![NodeKind::Box, NodeKind::Circle];
+        let frame = browse.steady();
+        let tab = shelf_label(&frame, "最近使ったノード", 12.).unwrap();
+        assert!(browse.click(tab).is_none());
+        assert_eq!(browse.shelf.tab, Tab::Recent);
+        let frame = browse.steady();
+        let first = shelf_label(&frame, NodeKind::Box.spec().label, 10.5).unwrap();
+        let second = shelf_label(&frame, NodeKind::Circle.spec().label, 10.5).unwrap();
+        assert!(first.x < second.x);
+        assert!(matches!(
+            browse.click(second),
+            Some(ShelfAction::Add(NodeKind::Circle))
+        ));
+    }
+
+    #[test]
+    fn failed_list_save_retries_latest_state_and_only_commits_success() {
+        let mut persistence = ListPersistence::new(vec![], vec![]);
+        let now = Instant::now();
+        let favorites = [NodeKind::Box];
+        let recent = [NodeKind::Circle];
+        assert_eq!(
+            persistence.flush(&favorites, &recent, now, false, |_, _| Err("disk".into())),
+            Some("disk".into())
+        );
+        assert_eq!(persistence.retry_delay(now), Some(LIST_RETRY_DELAY));
+        assert_eq!(
+            persistence.flush(&favorites, &recent, now, false, |_, _| panic!("too early")),
+            None
+        );
+        let newer = [NodeKind::Circle, NodeKind::Box];
+        let retry = now + LIST_RETRY_DELAY;
+        assert_eq!(
+            persistence.flush(&newer, &recent, retry, false, |f, r| {
+                assert_eq!(f, &newer);
+                assert_eq!(r, &recent);
+                Ok(())
+            }),
+            None
+        );
+        assert_eq!(persistence.retry_delay(retry), None);
+        assert_eq!(
+            persistence.flush(&newer, &recent, retry, false, |_, _| panic!(
+                "already saved"
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn forced_flush_ignores_backoff_and_reverting_cancels_pending_retry() {
+        let mut persistence = ListPersistence::new(vec![NodeKind::Box], vec![]);
+        let now = Instant::now();
+        let changed = [NodeKind::Circle];
+        assert!(
+            persistence
+                .flush(&changed, &[], now, false, |_, _| Err("disk".into()))
+                .is_some()
+        );
+        assert!(
+            persistence
+                .flush(&changed, &[], now, true, |_, _| Err("close".into()))
+                .is_some()
+        );
+        assert_eq!(
+            persistence.flush(&[NodeKind::Box], &[], now, false, |_, _| {
+                panic!("back to the saved state")
+            }),
+            None
+        );
+        assert_eq!(persistence.retry_delay(now), None);
     }
 
     #[test]

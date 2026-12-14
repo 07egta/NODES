@@ -1,9 +1,8 @@
 name: Point Dispatch typed routing
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/point_dispatch_typed_routing.rs'
-      - '.github/workflows/point-dispatch-typed-routing.yml'
+  workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:

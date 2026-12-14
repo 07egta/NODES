@@ -1,0 +1,13 @@
+# 60 x 40 plate, diameter 8 bore and concentric construction guide.
+rect plate 0 0 60 40
+fix plate.p0
+length plate.b 60
+length plate.l 40
+circle bore 20 15 4
+dx plate.p0 bore.center 20
+dy plate.p0 bore.center 15
+radius bore 4
+circle guide 20 15 6
+construction guide
+concentric bore guide
+radius guide 6

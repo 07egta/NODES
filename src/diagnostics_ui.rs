@@ -15,6 +15,10 @@ use nodes::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "diagnostics_debugger.rs"]
+mod debugger;
+pub(crate) use debugger::temporary_preview_tree_fits;
+
 const MAX_VISIBLE_ROWS: usize = 100;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,6 +92,7 @@ fn collect_safety_notes(graph: &Graph, evaluation: &Evaluation) -> Vec<SafetyNot
 pub struct DiagnosticsWindow {
     pub open: bool,
     timings: bool,
+    rendering: bool,
     show_cached: bool,
     query: String,
     severity: SeverityFilter,
@@ -99,10 +104,43 @@ pub struct DiagnosticsWindow {
     node_index: BTreeMap<NodeId, usize>,
     index_revision: Option<u64>,
     inspect_target: Option<NodeId>,
+    debugger: debugger::GraphDebugger,
 }
 
 impl DiagnosticsWindow {
+    /// A hidden diagnostics window otherwise keeps the previous node index.
+    pub(crate) fn project_changed(&mut self) {
+        self.node_index = BTreeMap::new();
+        self.index_revision = None;
+        self.pages = [0; 5];
+        self.inspect_target = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn document_index_entries(&self) -> usize {
+        self.node_index.len()
+    }
+
+    pub(crate) fn observe_selection(
+        &mut self,
+        selection: Option<NodeId>,
+        evaluation: Option<&Evaluation>,
+        stale: bool,
+        serial: u64,
+    ) {
+        self.debugger.observe(selection, evaluation, stale, serial);
+    }
+
+    pub(crate) fn is_recording(&self) -> bool {
+        self.debugger.is_recording()
+    }
+
+    pub(crate) fn reset_debugger(&mut self) {
+        self.debugger = debugger::GraphDebugger::default();
+    }
+
     /// Return a node to select and frame on the canvas, without editing the graph.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -111,6 +149,7 @@ impl DiagnosticsWindow {
         graph: &Graph,
         stale: bool,
         revision: u64,
+        rendering: Option<crate::viewport::SceneDiagnostics>,
     ) -> Option<NodeId> {
         if !self.open {
             return None;
@@ -150,13 +189,9 @@ impl DiagnosticsWindow {
         };
         let mut open = self.open;
         let mut selected = None;
-        egui::Window::new("問題と処理時間")
-            .id(egui::Id::new("graph_diagnostics"))
+        crate::panel_layout::FloatingPanel::Diagnostics
+            .window(ctx)
             .open(&mut open)
-            .default_width(590.)
-            .default_height(460.)
-            .min_width(300.)
-            .resizable(true)
             .show(ctx, |ui| {
                 if stale {
                     ui.horizontal(|ui| {
@@ -169,6 +204,14 @@ impl DiagnosticsWindow {
                         ));
                     }
                     ui.add_space(6.);
+                }
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.rendering, false, "計算診断");
+                    ui.selectable_value(&mut self.rendering, true, "描画診断");
+                });
+                if self.rendering {
+                    show_rendering_diagnostics(ui, rendering);
+                    return;
                 }
                 let Some(report) = report else {
                     ui.label(theme::small(
@@ -281,6 +324,19 @@ impl DiagnosticsWindow {
                     .max_height(ui.available_height().max(140.))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        let debug_selected = if !stale && report.graph_error.is_none() {
+                            evaluation.and_then(|evaluation| {
+                                egui::CollapsingHeader::new("選択ノードの検査 / Graph Debugger")
+                                    .id_salt("selected_graph_debugger")
+                                    .show(ui, |ui| {
+                                        self.debugger.show(ui, &nodes, report, evaluation)
+                                    })
+                                    .body_returned
+                                    .flatten()
+                            })
+                        } else {
+                            None
+                        };
                         if self.timings {
                             selected = show_timings(
                                 ui,
@@ -353,11 +409,53 @@ impl DiagnosticsWindow {
                                 ui.ctx().request_repaint();
                             }
                         }
+                        selected = selected.or(debug_selected);
                     });
             });
         self.open = open;
         selected
     }
+}
+
+/// Never derive presented FPS from callback intervals or CPU capacity.
+fn rendering_diagnostic_rows(
+    snapshot: Option<crate::viewport::SceneDiagnostics>,
+) -> [(&'static str, String); 6] {
+    let number = |value: Option<usize>| match value {
+        Some(value) => value.to_string(),
+        None => "不明".to_owned(),
+    };
+    [
+        ("FPS（画面表示）", "不明".into()),
+        ("フレーム時間（画面表示）", "不明".into()),
+        ("GPU描画負荷", "不明".into()),
+        ("シーン三角形数", number(snapshot.map(|s| s.triangles))),
+        ("シーン線分数", number(snapshot.map(|s| s.segments))),
+        ("シーン点数", number(snapshot.map(|s| s.points))),
+    ]
+}
+
+fn show_rendering_diagnostics(
+    ui: &mut egui::Ui,
+    snapshot: Option<crate::viewport::SceneDiagnostics>,
+) {
+    ui.separator();
+    for (name, value) in rendering_diagnostic_rows(snapshot) {
+        ui.horizontal(|ui| {
+            ui.label(name);
+            ui.label(RichText::new(value).monospace());
+        });
+    }
+    ui.add_space(6.);
+    ui.label(theme::small(
+        "FPS・フレーム時間・GPU負荷は表示用の実測値がないため不明です。",
+    ));
+    ui.label(theme::small(
+        "描画要素数は保持済みシーンの件数です。GPUドローコール数や実描画数ではありません。",
+    ));
+    ui.label(theme::small(
+        "既存の件数だけを参照し、新しい計測・再評価・再描画は行いません。",
+    ));
 }
 
 /// IDs remain stable through rename/position edits, which do not queue geometry.
@@ -1246,7 +1344,15 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             assert!(
                 window
-                    .show(ctx, Some(&report), Some(&evaluation), &graph, false, 1)
+                    .show(
+                        ctx,
+                        Some(&report),
+                        Some(&evaluation),
+                        &graph,
+                        false,
+                        1,
+                        None
+                    )
                     .is_none()
             );
         });
@@ -1275,12 +1381,20 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            window.show(ctx, Some(&report), Some(&evaluation), &graph, true, 1);
+            window.show(ctx, Some(&report), Some(&evaluation), &graph, true, 1, None);
         });
         assert!(window.safety_notes.is_empty());
         assert_eq!(window.safety_revision, None);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            window.show(ctx, Some(&report), Some(&evaluation), &graph, false, 1);
+            window.show(
+                ctx,
+                Some(&report),
+                Some(&evaluation),
+                &graph,
+                false,
+                1,
+                None,
+            );
         });
         assert_eq!(window.safety_notes.len(), 1);
         assert_eq!(window.safety_revision, Some(1));
@@ -1290,7 +1404,15 @@ mod tests {
         };
         let fixed_report = diagnose(&graph, &fixed);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            window.show(ctx, Some(&fixed_report), Some(&fixed), &graph, false, 2);
+            window.show(
+                ctx,
+                Some(&fixed_report),
+                Some(&fixed),
+                &graph,
+                false,
+                2,
+                None,
+            );
         });
         assert!(window.safety_notes.is_empty());
         assert_eq!(window.safety_revision, Some(2));
@@ -1484,7 +1606,15 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                window.show(ctx, Some(&report), Some(&evaluation), &graph, false, 1);
+                window.show(
+                    ctx,
+                    Some(&report),
+                    Some(&evaluation),
+                    &graph,
+                    false,
+                    1,
+                    None,
+                );
             });
             widths.push(ctx.memory(|memory| {
                 memory
@@ -1502,6 +1632,40 @@ mod tests {
         let min = settled.iter().copied().fold(f32::INFINITY, f32::min);
         let max = settled.iter().copied().fold(0., f32::max);
         assert!(max - min <= 1., "window kept growing: {widths:?}");
+    }
+
+    #[test]
+    fn rendering_fixtures_keep_missing_and_zero_distinct() {
+        let missing = rendering_diagnostic_rows(None);
+        assert!(missing.iter().all(|(_, value)| value == "不明"));
+        let empty = rendering_diagnostic_rows(Some(crate::viewport::SceneDiagnostics {
+            triangles: 0,
+            segments: 0,
+            points: 0,
+        }));
+        assert!(empty[..3].iter().all(|(_, value)| value == "不明"));
+        assert!(empty[3..].iter().all(|(_, value)| value == "0"));
+        let populated = rendering_diagnostic_rows(Some(crate::viewport::SceneDiagnostics {
+            triangles: 123,
+            segments: 45,
+            points: 6,
+        }));
+        assert_eq!(populated[3].1, "123");
+        assert_eq!(populated[4].1, "45");
+        assert_eq!(populated[5].1, "6");
+    }
+
+    #[test]
+    fn rendering_snapshot_read_overhead_is_bounded() {
+        use std::time::Instant;
+        let viewport = crate::viewport::Viewport::default();
+        let started = Instant::now();
+        for _ in 0..100_000 {
+            std::hint::black_box(viewport.scene_diagnostics());
+        }
+        let elapsed = started.elapsed();
+        // Loose guardrail only, not a performance improvement claim.
+        assert!(elapsed.as_secs() < 5, "snapshot reads took {elapsed:?}");
     }
 
     #[test]

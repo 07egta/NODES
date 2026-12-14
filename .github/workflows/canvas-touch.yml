@@ -1,8 +1,7 @@
 name: Canvas touch input audit
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths: [src/canvas.rs, src/canvas_touch.rs, src/main.rs, .github/workflows/canvas-touch.yml]
   workflow_dispatch:
 
 permissions:

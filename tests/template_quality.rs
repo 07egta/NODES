@@ -88,6 +88,10 @@ fn every_template_evaluates_cleanly_shows_valid_geometry_and_survives_save_load(
     );
 }
 
+/// Examples that deliberately demonstrate one failing node (#1152's scalar
+/// compiler divides by zero at node 5), matching example_edit_workflows.rs.
+const EXPECTED_EXAMPLE_ERRORS: &[(&str, u64)] = &[("optimization/02-scalar-compiler.morph", 5)];
+
 /// The `.morph` example files shipped in `examples/` (opened from 開く) get the
 /// same gate, minus the print-body rule: many are curves, surfaces or fields.
 #[test]
@@ -121,7 +125,21 @@ fn every_bundled_example_file_evaluates_cleanly_and_survives_save_load() {
             }
         };
         let first = evaluate_fresh(&project.graph);
-        check_clean(&tag, &project.graph, &first, &mut problems);
+        if let Some(&(_, id)) = EXPECTED_EXAMPLE_ERRORS
+            .iter()
+            .find(|(file, _)| path.ends_with(file))
+        {
+            // This node demonstrates an error on purpose; every other node
+            // must still be clean.
+            if !matches!(first.outputs.get(&id), Some(Err(_))) {
+                problems.push(format!("{tag}: node {id} should fail"));
+            }
+            let mut rest = project.graph.clone();
+            rest.node_mut(id).unwrap().off = true;
+            check_clean(&tag, &rest, &evaluate_fresh(&rest), &mut problems);
+        } else {
+            check_clean(&tag, &project.graph, &first, &mut problems);
+        }
         let shown: Vec<_> = project
             .graph
             .nodes
