@@ -1,0 +1,183 @@
+//! Exact bodies as large as their nodes allow mesh within the triangle budget, quickly, and
+//! stop when cancelled; bodies up to 2.5 m keep the meshes they always had.
+use nodes::kernel_bridge::{self as kb, Bool, BrepValue, limits, tol};
+use nodes::model::{Mesh, NodeKind as K, Value};
+use nodes::nurbs_nodes;
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn go() -> bool {
+    false
+}
+
+/// Generous for a debug build on a shared CI machine; the meshes themselves take well under
+/// a second (a sphere of radius 1e5 used to take about 9 s and then fail).
+const QUICK: Duration = Duration::from_secs(5);
+
+fn node(kind: K, args: &[f64], stop: &dyn Fn() -> bool) -> Result<Arc<BrepValue>, String> {
+    let values: Vec<Value> = args.iter().map(|&x| Value::Number(x)).collect();
+    let refs: Vec<&Value> = values.iter().collect();
+    match nurbs_nodes::run(kind, &refs, stop)?.into_iter().next() {
+        Some(Value::Brep(b)) => Ok(b),
+        other => Err(format!("not a B-rep: {other:?}")),
+    }
+}
+
+fn check_budget(name: &str, b: &BrepValue, took: Duration) {
+    let m = b.preview();
+    assert!(
+        !m.triangles.is_empty() && m.triangles.len() <= limits::MAX_TRIANGLES,
+        "{name}: {} triangles",
+        m.triangles.len()
+    );
+    assert!(b.is_closed(), "{name}: preview not closed");
+    assert!(took < QUICK, "{name}: took {took:?}");
+}
+
+#[test]
+fn exact_sphere_meshes_at_its_largest_radii() {
+    for radius in [1e4, 3e4, 1e5] {
+        let started = Instant::now();
+        let b = node(K::ExactSphere, &[radius], &go)
+            .unwrap_or_else(|e| panic!("sphere {radius}: {e}"));
+        check_budget(&format!("sphere {radius}"), &b, started.elapsed());
+        // Still a faithful sphere: every vertex on it, the facets within the chord tolerance.
+        let chord = tol::chord(b.body().size());
+        let m = b.preview();
+        for p in &m.vertices {
+            let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            assert!((r - radius).abs() <= 1e-6 * radius, "{radius}: vertex at {r}");
+        }
+        for t in &m.triangles {
+            let c = t.map(|i| m.vertices[i as usize]);
+            let mid = [0, 1, 2].map(|k| (c[0][k] + c[1][k] + c[2][k]) / 3.);
+            let r = (mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]).sqrt();
+            assert!(radius - r <= chord * 1.5, "{radius}: sag {}", radius - r);
+        }
+        let volume = b.volume().unwrap();
+        let exact = 4. / 3. * std::f64::consts::PI * radius.powi(3);
+        assert!((volume - exact).abs() / exact < 1e-3, "{radius}: {volume}");
+    }
+}
+
+#[test]
+fn other_exact_primitives_mesh_at_their_largest_sizes() {
+    let cases: [(&str, K, &[f64]); 5] = [
+        ("box", K::ExactBox, &[1e5, 1e5, 1e5]),
+        ("cylinder", K::ExactCylinder, &[1e5, 1e5]),
+        ("thin tall cylinder", K::ExactCylinder, &[0.01, 1e5]),
+        ("torus", K::ExactTorus, &[1e5, 5e4]),
+        ("thin torus", K::ExactTorus, &[1e5, 100.]),
+    ];
+    for (name, kind, args) in cases {
+        let started = Instant::now();
+        let b = node(kind, args, &go).unwrap_or_else(|e| panic!("{name}: {e}"));
+        check_budget(name, &b, started.elapsed());
+    }
+}
+
+#[test]
+fn booleans_of_the_largest_bodies_mesh_within_the_budget() {
+    let block = kb::box_solid(1e5, 1e5, 1e5, &go).unwrap();
+    let ball = kb::sphere([0., 0., 1e5], 4e4, &go).unwrap();
+    for op in [Bool::Difference, Bool::Union, Bool::Intersection] {
+        let started = Instant::now();
+        let b = kb::boolean(&block, &ball, op, &go).unwrap_or_else(|e| panic!("{op:?}: {e}"));
+        check_budget(&format!("{op:?}"), &b, started.elapsed());
+    }
+}
+
+/// Cancelling at any of the node's checks stops it, and the checks come often enough while a
+/// huge body is meshed.
+#[test]
+fn cancelling_a_huge_sphere_stops_promptly() {
+    // Count the checks of a full run, and the longest stretch between two of them.
+    let polls = Cell::new(0usize);
+    let last = RefCell::new(Instant::now());
+    let longest = Cell::new(Duration::ZERO);
+    let watch = || {
+        polls.set(polls.get() + 1);
+        let now = Instant::now();
+        longest.set(longest.get().max(now - *last.borrow()));
+        *last.borrow_mut() = now;
+        false
+    };
+    node(K::ExactSphere, &[1e5], &watch).unwrap();
+    let total = polls.get();
+    assert!(total >= 4, "only {total} cancel checks");
+    assert!(longest.get() < QUICK, "{:?} without a cancel check", longest.get());
+    for at in 1..=total {
+        let seen = Cell::new(0usize);
+        let stop = || {
+            seen.set(seen.get() + 1);
+            seen.get() >= at
+        };
+        let started = Instant::now();
+        let result = node(K::ExactSphere, &[1e5], &stop);
+        assert_eq!(result.err().as_deref(), Some(kb::STOPPED), "cancel at check {at}");
+        assert!(started.elapsed() < QUICK, "cancel at check {at}");
+    }
+}
+
+#[test]
+fn welding_a_large_mesh_looks_at_the_cancel_flag() {
+    let b = kb::sphere([0.; 3], 1e5, &go).unwrap();
+    let polls = Cell::new(0usize);
+    let watch = || {
+        polls.set(polls.get() + 1);
+        false
+    };
+    let quiet = kb::display_mesh(b.body(), &watch).unwrap();
+    // A few checks around the kernel call, and more while the triangles are welded.
+    assert!(polls.get() > 4, "{} checks", polls.get());
+    assert_eq!(&quiet, &**b.preview());
+    let after_kernel = Cell::new(0usize);
+    let stop = || {
+        after_kernel.set(after_kernel.get() + 1);
+        after_kernel.get() > 2
+    };
+    assert_eq!(
+        kb::display_mesh(b.body(), &stop).err().as_deref(),
+        Some(kb::STOPPED)
+    );
+}
+
+/// The display tolerance for bodies up to 2.5 m is the one it always was, so their meshes
+/// (a pure function of the tolerance) are bit for bit the same.
+#[test]
+fn bodies_up_to_two_and_a_half_metres_keep_their_meshes() {
+    let before = |size: f64| (size * tol::CHORD_FRACTION).clamp(tol::CHORD_MIN, tol::CHORD_MAX);
+    let mut size = 1e-3;
+    while size <= 2500. {
+        assert_eq!(tol::chord(size).to_bits(), before(size).to_bits(), "{size}");
+        size *= 1.001;
+    }
+    assert_eq!(tol::chord(2500.).to_bits(), before(2500.).to_bits());
+    for (name, kind, args) in [
+        ("sphere", K::ExactSphere, &[20.][..]),
+        ("large sphere", K::ExactSphere, &[1000.][..]),
+        ("box", K::ExactBox, &[40., 40., 30.][..]),
+        ("cylinder", K::ExactCylinder, &[15., 40.][..]),
+        ("torus", K::ExactTorus, &[30., 8.][..]),
+    ] {
+        let b = node(kind, args, &go).unwrap();
+        let size = b.body().size();
+        assert!(size <= 2500., "{name}: {size}");
+        // The mesh at the old tolerance, welded as the preview is.
+        let old = b.body().tessellate(before(size)).unwrap();
+        let points: Vec<[f64; 3]> = old.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+        let (vertices, map) = kb::weld(&points, tol::weld(size));
+        let triangles: Vec<[u32; 3]> = old
+            .triangles
+            .iter()
+            .map(|t| t.map(|i| map[i as usize]))
+            .filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2])
+            .collect();
+        let expected = Mesh {
+            vertices,
+            triangles,
+        };
+        assert_eq!(**b.preview(), expected, "{name}");
+    }
+}

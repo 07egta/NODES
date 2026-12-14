@@ -35,12 +35,21 @@ pub mod tol {
     pub const CHORD_FRACTION: f64 = 1e-3;
     pub const CHORD_MIN: f64 = 0.005;
     pub const CHORD_MAX: f64 = 0.25;
+    /// The finest chord a large body is meshed at, as a fraction of its size. [`CHORD_MAX`]
+    /// alone made the triangle count grow with the body (a sphere of radius 1e4 mm needed
+    /// 700 000 triangles, beyond [`super::limits::MAX_TRIANGLES`]), so above
+    /// `CHORD_MAX / CHORD_LARGE_FRACTION` (2.5 m) the chord follows the size again. A body
+    /// then never has more than 10 000 chords across its diagonal: about 90 000 triangles for
+    /// the densest primitive (a torus), whatever its size. Below 2.5 m nothing changes.
+    pub const CHORD_LARGE_FRACTION: f64 = 1e-4;
     /// Maximum volume difference accepted for a faceted Boolean preview.
     pub const BOOLEAN_PREVIEW_VOLUME_ERROR: f64 = 0.01;
     /// Chord tolerance for a body of the given size (bounding-box diagonal, mm).
     pub fn chord(size: f64) -> f64 {
         if size.is_finite() && size > 0. {
-            (size * CHORD_FRACTION).clamp(CHORD_MIN, CHORD_MAX)
+            (size * CHORD_FRACTION)
+                .clamp(CHORD_MIN, CHORD_MAX)
+                .max(size * CHORD_LARGE_FRACTION)
         } else {
             CHORD_MAX
         }
@@ -303,6 +312,7 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
             raw.triangles.len()
         ));
     }
+    stopped(stop)?;
     let points: Vec<[f64; 3]> = raw.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
     if points.iter().any(|p| {
         p.iter()
@@ -310,9 +320,12 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
     }) {
         return Err("メッシュに無効な座標が含まれています。形の寸法を確認してください。".into());
     }
-    let (vertices, map) = weld(&points, tol::weld(size));
+    let (vertices, map) = weld_until(&points, tol::weld(size), stop).ok_or(STOPPED)?;
     let mut triangles = Vec::with_capacity(raw.triangles.len());
-    for t in &raw.triangles {
+    for (n, t) in raw.triangles.iter().enumerate() {
+        if n % CANCEL_STRIDE == 0 {
+            stopped(stop)?;
+        }
         let mut out = [0u32; 3];
         for k in 0..3 {
             let i = map
@@ -336,18 +349,30 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
 /// points and the new index of every input point. The distance test is inclusive.
 /// Invalid (negative or non-finite) tolerances leave the points unmerged.
 pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
+    // Never stopped, so always `Some`.
+    weld_until(points, eps, &|| false).unwrap_or_default()
+}
+
+/// How many points or triangles a mesh loop handles between two looks at the cancel flag.
+const CANCEL_STRIDE: usize = 4096;
+
+/// [`weld`] that looks at the cancel flag as it goes: `None` once `stop` says so.
+fn weld_until(points: &[[f64; 3]], eps: f64, stop: Stop) -> Option<(Vec<[f64; 3]>, Vec<u32>)> {
     if !eps.is_finite() || eps < 0.0 {
-        return (
+        return Some((
             points.to_vec(),
             (0..points.len()).map(|i| i as u32).collect(),
-        );
+        ));
     }
     let cell = eps.max(f64::MIN_POSITIVE) * 4.;
     let key = |p: [f64; 3]| p.map(|v| (v / cell).floor() as i64);
     let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::with_capacity(points.len());
     let mut out: Vec<[f64; 3]> = Vec::with_capacity(points.len());
     let mut map = Vec::with_capacity(points.len());
-    for &p in points {
+    for (n, &p) in points.iter().enumerate() {
+        if n % CANCEL_STRIDE == 0 && stop() {
+            return None;
+        }
         let k = key(p);
         let mut found = None;
         'search: for dx in -1..=1 {
@@ -387,7 +412,7 @@ pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
         };
         map.push(i);
     }
-    (out, map)
+    Some((out, map))
 }
 
 // ---------------------------------------------------------------------------------------------
