@@ -3,8 +3,8 @@
 //! half-made in a body's caches, and give the same results as before while it says go on.
 use solidcraft_geom::Vec3;
 use solidcraft_kernel::{self as sk, Body, BoolOp, watch};
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Most time a cancelled call may still take after its check said stop. The calls below take
@@ -135,7 +135,6 @@ fn booleans_without_a_stop_are_unchanged() {
         println!("{op:?}: {:?}", t.elapsed());
     }
 }
-
 
 /// Two heavy jobs at once, each under a check of its own (two evaluations, or an evaluation and
 /// an import): stopping one frees its workers within the usual time, and a job started beside
