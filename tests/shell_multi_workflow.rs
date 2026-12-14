@@ -415,3 +415,29 @@ fn translated_indexed_shell_keeps_a_small_unopened_cavity_bevel() {
         "{volumes:?}"
     );
 }
+
+/// `ExactShell` documents "開ける面 = -2" as hollowing without an opening, but
+/// the kernel refused every request without an opening ("select at least one
+/// face to remove"). A convex box must hollow into a sealed inner void.
+#[test]
+fn exact_shell_without_opening_leaves_a_sealed_void() {
+    let mut graph = Graph::default();
+    let solid = graph.add(NodeKind::ExactBox, [0., 0.]).unwrap();
+    let shell = graph.add(NodeKind::ExactShell, [260., 0.]).unwrap();
+    graph.connect(solid, shell, "brep").unwrap();
+    let params = &mut graph.node_mut(shell).unwrap().params;
+    params.insert("thickness".into(), 2.);
+    params.insert("open".into(), -2.);
+    let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+    if let Err(error) = &evaluation.outputs[&shell] {
+        panic!("closed shell failed: {error}");
+    }
+    let hollow = output_brep(&evaluation, shell);
+    assert!(hollow.is_closed() && hollow.native_is_closed());
+    // ExactBox defaults to 40 x 40 x 30; the void is inset by 2 on every side.
+    let expected = 40. * 40. * 30. - 36. * 36. * 26.;
+    let volume = hollow.volume().expect("closed hollow has a volume");
+    assert!((volume - expected).abs() < 1e-6 * expected, "{volume} != {expected}");
+    // Outer box and inner void: twelve planar faces, none removed.
+    assert_eq!(hollow.face_count(), 12);
+}
