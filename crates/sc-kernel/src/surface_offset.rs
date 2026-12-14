@@ -9,14 +9,14 @@
 
 use std::collections::HashMap;
 
-use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
+use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D};
 use solidcraft_geom::{Grid, Vec3};
 use truck_modeling as mt;
 
 use crate::body::{Body, from_p3, p3};
-use crate::nearest_search::NearestSearch;
 use crate::build::interpolate_net;
 use crate::history::FaceOrigin;
+use crate::nearest_search::NearestSearch;
 use crate::surfaces::{Offset, map_curve, map_surface, surface_body};
 use crate::{KernelError, Result, guard};
 
@@ -41,8 +41,8 @@ enum How {
         sign: f64,
         tolerance: f64,
         /// The face's own surface, with its nearest-point search ready for the many samples of
-        /// every moved edge.
-        search: NearestSearch,
+        /// every moved edge (boxed: a surface is large beside the exact movers).
+        search: Box<NearestSearch>,
     },
 }
 
@@ -70,7 +70,7 @@ impl FaceMover {
                         surfaces.push((d.to_bits(), fit(face, &search, *d, tolerance)?));
                     }
                 }
-                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 }, tolerance, search }
+                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 }, tolerance, search: Box::new(search) }
             }
         };
         Ok(FaceMover { face: face.clone(), how })
@@ -440,6 +440,7 @@ fn reparameterised(s: mt::BSplineSurface<mt::Point3>, u: (f64, f64), v: (f64, f6
 mod tests {
     use super::*;
     use crate::{box_solid, cylinder, measure, sphere};
+    use mt::SearchNearestParameter;
 
     fn rel(a: f64, b: f64) -> f64 {
         (a - b).abs() / b.abs().max(1e-9)
