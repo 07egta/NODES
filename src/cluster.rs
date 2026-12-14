@@ -6,6 +6,10 @@
 //!   evaluates the sub-graph with the same node code (broadcasting and limits included).
 //! * Limits: nesting depth 4, no definition cycles, at most 64 definitions, 256 nodes in a
 //!   definition and 4096 inner node evaluations per cluster node.
+//! * A `NodeKind::ClusterLoop` node (反復ノード) runs its definition `count` times (1..=1000):
+//!   input 1 is the state, each run's output becomes the next run's input 1, and the last
+//!   output is returned. Wall-clock limit 10 s (outermost loop only), cancellable, and
+//!   deterministic apart from the time-limit error.
 //! * `.morphpart` files hold one definition plus the definitions it needs (JSON, validated,
 //!   1 MiB cap). Ids are renumbered on import so parts can move between works.
 pub mod boundary;
@@ -20,12 +24,22 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub const MAX_CLUSTER_DEPTH: usize = 4;
 pub const MAX_CLUSTER_INPUTS: usize = 8;
 pub const MAX_CLUSTER_NODES: usize = 256;
 pub const MAX_CLUSTER_DEFS: usize = 64;
 pub const MAX_CLUSTER_EVAL_NODES: usize = 4_096;
+/// Repetitions allowed for one loop node (`count` parameter).
+pub const MAX_LOOP_COUNT: usize = 1_000;
+pub const LOOP_DEFAULT_COUNT: f64 = 3.;
+/// Parameter key of the repetition count on a `ClusterLoop` node.
+pub const LOOP_COUNT_KEY: &str = "count";
+/// Wall-clock budget of one outermost loop node. Nested loops share its deadline.
+pub const LOOP_TIME_LIMIT: Duration = Duration::from_secs(10);
+/// Inner node evaluations allowed for one outermost loop node, across all repetitions.
+pub const MAX_LOOP_EVAL_NODES: usize = 65_536;
 pub const MAX_PART_BYTES: usize = 1024 * 1024;
 pub const PART_FORMAT: &str = "morphlet-part";
 pub const PART_VERSION: u32 = 1;
@@ -62,6 +76,19 @@ pub static CLUSTER_SPEC: NodeSpec = NodeSpec {
     inputs: &CLUSTER_INPUTS,
     output: DataType::Any,
 };
+pub static LOOP_SPEC: NodeSpec = NodeSpec {
+    label: "反復ノード",
+    category: "データ",
+    description: "部品の中身を回数ぶん くり返します。入力 1 から始めて、各回の出力を次の回の入力 1 に渡し、最後の出力を返します（回数は 1〜1000）。",
+    keywords: "loop repeat iterate reps 反復 繰り返し ループ 回数 部品",
+    inputs: &CLUSTER_INPUTS,
+    output: DataType::Any,
+};
+
+/// Node kinds whose `Node::cluster` names a definition of the work.
+pub fn is_definition_node(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Cluster | NodeKind::ClusterLoop)
+}
 
 /// Additional inner input fed by the same exposed slot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,6 +142,7 @@ pub fn key_extra(graph: &Graph, node: &Node) -> String {
         | NodeKind::PathMapper
         | NodeKind::SplitTree
         | NodeKind::SubdCageEdit
+        | NodeKind::TextPanel
         | NodeKind::ExactSketch => node.script.clone(),
         kind if crate::optimization_nodes::default_expression(kind).is_some() => {
             node.script.clone()
@@ -124,7 +152,7 @@ pub fn key_extra(graph: &Graph, node: &Node) -> String {
         NodeKind::ImportMesh | NodeKind::ExactStepImport | NodeKind::Exact3dmImport => {
             crate::import::source_key(&node.script)
         }
-        NodeKind::Cluster => node
+        kind if is_definition_node(kind) => node
             .cluster
             .map(|id| signature(&graph.clusters, id))
             .unwrap_or_default(),
@@ -262,7 +290,7 @@ impl CacheKeys {
         if reads_external_file(node.kind) {
             return CacheExtra::External(self.evaluation);
         }
-        if node.kind != NodeKind::Cluster {
+        if !is_definition_node(node.kind) {
             return CacheExtra::Text(key_extra(graph, node));
         }
         let Some(root) = node.cluster else {
@@ -319,6 +347,22 @@ pub fn evaluate_any(
             let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
             let mut stack = Vec::new();
             eval_cluster_node(
+                &graph.clusters,
+                node,
+                outputs,
+                RunMode {
+                    depth: 1,
+                    fatal: None,
+                },
+                &mut stack,
+                &budget,
+                cancel,
+            )
+        }
+        NodeKind::ClusterLoop if node.baked.is_none() => {
+            let budget = Cell::new(MAX_LOOP_EVAL_NODES);
+            let mut stack = Vec::new();
+            eval_loop_node(
                 &graph.clusters,
                 node,
                 outputs,
@@ -439,6 +483,166 @@ fn resolve_slots(
     Ok(slots)
 }
 
+thread_local! {
+    /// Deadline of the outermost loop node running on this thread (nested loops share it).
+    static LOOP_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Clears the thread's deadline when the outermost loop returns, including on error.
+struct DeadlineOwner(bool);
+impl Drop for DeadlineOwner {
+    fn drop(&mut self) {
+        if self.0 {
+            LOOP_DEADLINE.with(|d| d.set(None));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LoopStopReason {
+    Cancelled,
+    TimedOut,
+}
+
+/// Distinguish external cancellation from timeout even when an inner kernel
+/// reports both through its existing cooperative cancellation callback.
+struct LoopStop<'a> {
+    cancel: &'a dyn Fn() -> bool,
+    deadline: Option<Instant>,
+    reason: Cell<Option<LoopStopReason>>,
+}
+
+impl LoopStop<'_> {
+    fn poll_at(&self, now: Instant) -> bool {
+        if self.reason.get().is_none() {
+            if (self.cancel)() {
+                self.reason.set(Some(LoopStopReason::Cancelled));
+            } else if self.deadline.is_some_and(|limit| now >= limit) {
+                self.reason.set(Some(LoopStopReason::TimedOut));
+            }
+        }
+        self.reason.get().is_some()
+    }
+
+    fn poll(&self) -> bool {
+        self.poll_at(Instant::now())
+    }
+
+    fn error(&self, iteration: usize) -> Option<String> {
+        if !self.poll() {
+            return None;
+        }
+        match self.reason.get()? {
+            LoopStopReason::Cancelled => Some("計算を停止しました。".into()),
+            LoopStopReason::TimedOut => Some(format!(
+                "{} 反復 {iteration} 回目で止めました（上限 {} 秒）。",
+                crate::optimization_nodes::TIMEOUT_ERROR,
+                LOOP_TIME_LIMIT.as_secs()
+            )),
+        }
+    }
+}
+
+/// Repetition count of a loop node: an integer from 1 to `MAX_LOOP_COUNT`.
+pub fn loop_count(node: &Node) -> Result<usize, String> {
+    check_loop_count(
+        node.params
+            .get(LOOP_COUNT_KEY)
+            .copied()
+            .unwrap_or(LOOP_DEFAULT_COUNT),
+    )
+}
+
+/// Checks a repetition count value (also used when a parameter is set).
+pub fn check_loop_count(value: f64) -> Result<usize, String> {
+    if value.fract() != 0. || !(1.0..=MAX_LOOP_COUNT as f64).contains(&value) {
+        return Err(format!(
+            "反復回数は 1 から {MAX_LOOP_COUNT} までの整数にしてください。"
+        ));
+    }
+    Ok(value as usize)
+}
+
+fn eval_loop_node(
+    defs: &[ClusterDef],
+    node: &Node,
+    outputs: &crate::engine::Outputs,
+    mode: RunMode<'_>,
+    stack: &mut Vec<u64>,
+    budget: &Cell<usize>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Tree, String> {
+    if mode.depth > MAX_CLUSTER_DEPTH {
+        return Err(format!(
+            "まとめノードの入れ子が深すぎます（上限 {MAX_CLUSTER_DEPTH} 段）。"
+        ));
+    }
+    let count = loop_count(node)?;
+    let id = node.cluster.ok_or("この反復ノードには定義がありません。")?;
+    let def = find(defs, id).ok_or("反復ノードの定義が見つかりません。")?;
+    if stack.contains(&id) {
+        return Err("まとめノードが自分自身を含んでいます（循環）。".into());
+    }
+    if def.inputs.is_empty() {
+        return Err("反復ノードには、回ごとに受け渡す「入力 1」が必要です。".into());
+    }
+    // Only the outermost loop starts the clock; nested loops reuse its deadline.
+    let owner = LOOP_DEADLINE.with(|d| d.get().is_none());
+    if owner {
+        LOOP_DEADLINE.with(|d| d.set(Some(Instant::now() + LOOP_TIME_LIMIT)));
+    }
+    let _guard = DeadlineOwner(owner);
+    let stop = LoopStop {
+        cancel,
+        deadline: LOOP_DEADLINE.with(|d| d.get()),
+        reason: Cell::new(None),
+    };
+    if let Some(error) = stop.error(1) {
+        return Err(error);
+    }
+    let mut fixed = resolve_slots(def, node, outputs)?;
+    let mut state = match fixed.first_mut() {
+        Some(first) => std::mem::take(first),
+        None => return Err("反復ノードには「入力 1」が必要です。".into()),
+    };
+    stack.push(id);
+    let mut outcome = Ok(());
+    for iteration in 1..=count {
+        if let Some(error) = stop.error(iteration) {
+            outcome = Err(error);
+            break;
+        }
+        let mut slots = fixed.clone();
+        let Some(first) = slots.first_mut() else {
+            outcome = Err("反復ノードには「入力 1」が必要です。".to_string());
+            break;
+        };
+        *first = std::mem::take(&mut state);
+        let result = run_def(defs, def, slots, mode, stack, budget, &|| stop.poll());
+        // An uninterruptible kernel may finish after the deadline. Never
+        // publish even the final iteration's late or cancelled result.
+        if let Some(error) = stop.error(iteration) {
+            outcome = Err(error);
+            break;
+        }
+        match result {
+            Ok(next) if next.weight() <= MAX_TOTAL_WEIGHT => state = next,
+            Ok(_) => {
+                outcome = Err(format!(
+                    "反復 {iteration} 回目の結果が大きすぎます。回数や形状を減らしてください。"
+                ));
+                break;
+            }
+            Err(e) => {
+                outcome = Err(format!("反復 {iteration} 回目: {e}"));
+                break;
+            }
+        }
+    }
+    stack.pop();
+    outcome.map(|()| state)
+}
+
 fn run_def(
     defs: &[ClusterDef],
     def: &ClusterDef,
@@ -510,6 +714,9 @@ fn run_def_all(
                 NodeKind::Script => crate::script::evaluate_node(&node, &local, cancel),
                 NodeKind::Cluster => {
                     eval_cluster_node(defs, &node, &local, mode.descend(), stack, budget, cancel)
+                }
+                NodeKind::ClusterLoop => {
+                    eval_loop_node(defs, &node, &local, mode.descend(), stack, budget, cancel)
                 }
                 NodeKind::RemoteSend | NodeKind::RemoteReceive => Err(format!(
                     "「{}」の無線入力は、まとめノードの内部では使えません。",
@@ -589,7 +796,7 @@ pub(crate) fn evaluate_function_outputs(
 /// Inputs of `node` that are real: a cluster node only has as many as its definition.
 pub fn real_input_count(graph: &Graph, node: &Node) -> usize {
     match node.kind {
-        NodeKind::Cluster => node
+        kind if is_definition_node(kind) => node
             .cluster
             .and_then(|id| find(&graph.clusters, id))
             .map_or(0, |def| def.inputs.len()),
@@ -597,7 +804,7 @@ pub fn real_input_count(graph: &Graph, node: &Node) -> usize {
     }
 }
 pub fn input_label(graph: &Graph, node: &Node, index: usize, spec: &InputSpec) -> String {
-    if node.kind == NodeKind::Cluster
+    if is_definition_node(node.kind)
         && let Some(def) = node.cluster.and_then(|id| find(&graph.clusters, id))
         && let Some(port) = def.inputs.get(index)
     {
@@ -611,7 +818,7 @@ pub fn input_label(graph: &Graph, node: &Node, index: usize, spec: &InputSpec) -
 /// (for example when the inner node is gone or is itself a cluster).
 fn live_port_label(def: &ClusterDef, port: &ClusterPort) -> Option<String> {
     let inner = def.graph.node(port.node)?;
-    if inner.kind == NodeKind::Cluster {
+    if is_definition_node(inner.kind) {
         return None;
     }
     let specs = inner.kind.spec().inputs;
@@ -632,7 +839,7 @@ pub fn input_needs_link(graph: &Graph, node: &Node, index: usize, spec: &InputSp
     if spec.default.is_none() {
         return !input_is_optional(node, spec);
     }
-    if node.kind == NodeKind::Cluster
+    if is_definition_node(node.kind)
         && let Some(def) = node.cluster.and_then(|id| find(&graph.clusters, id))
         && let Some(port) = def.inputs.get(index)
     {
@@ -686,13 +893,16 @@ fn check_nodes(nodes: &[Node], defs: &[ClusterDef]) -> Result<(), String> {
                 node.name
             ));
         }
-        if node.kind == NodeKind::Cluster {
+        if is_definition_node(node.kind) {
             let id = node
                 .cluster
                 .ok_or_else(|| format!("「{}」に部品の定義がありません。", node.name))?;
             if find(defs, id).is_none() {
                 return Err(format!("「{}」の部品の定義が見つかりません。", node.name));
             }
+        }
+        if node.kind == NodeKind::ClusterLoop {
+            loop_count(node).map_err(|e| format!("「{}」: {e}", node.name))?;
         }
     }
     Ok(())
@@ -809,7 +1019,7 @@ fn def_depth_cached(
             .graph
             .nodes
             .iter()
-            .filter(|n| n.kind == NodeKind::Cluster)
+            .filter(|n| is_definition_node(n.kind))
         {
             let child = node.cluster.ok_or("まとめノードの定義がありません。")?;
             deepest = deepest.max(def_depth_cached(defs, child, stack, memo)?);
@@ -832,7 +1042,7 @@ fn closure_ids(defs: &[ClusterDef], root: u64) -> Vec<u64> {
                 .graph
                 .nodes
                 .iter()
-                .filter(|n| n.kind == NodeKind::Cluster)
+                .filter(|n| is_definition_node(n.kind))
             {
                 if let Some(child) = node.cluster
                     && !out.contains(&child)
@@ -1097,6 +1307,33 @@ fn group_inner(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<NodeId, 
 }
 
 /// Add a cluster node for an existing definition (e.g. an imported part).
+/// Places a repetition node (反復ノード) of a definition. Its count starts at the default.
+pub fn instantiate_loop(
+    graph: &mut Graph,
+    def_id: u64,
+    position: [f32; 2],
+) -> Result<NodeId, String> {
+    let def = find(&graph.clusters, def_id)
+        .ok_or("部品の定義が見つかりません。")?
+        .clone();
+    if def.inputs.is_empty() {
+        return Err("反復ノードには、回ごとに受け渡す「入力 1」が必要です。".into());
+    }
+    let id = graph.add(NodeKind::ClusterLoop, position)?;
+    if let Some(node) = graph.node_mut(id) {
+        node.name = format!("{}（反復）", def.name);
+        node.cluster = Some(def_id);
+        node.params
+            .insert(LOOP_COUNT_KEY.into(), LOOP_DEFAULT_COUNT);
+        for (k, port) in def.inputs.iter().enumerate() {
+            if let Some(v) = port_default(&def, port) {
+                node.params.insert(format!("in{k}"), v);
+            }
+        }
+    }
+    Ok(id)
+}
+
 pub fn instantiate(graph: &mut Graph, def_id: u64, position: [f32; 2]) -> Result<NodeId, String> {
     let def = find(&graph.clusters, def_id)
         .ok_or("部品の定義が見つかりません。")?
@@ -1209,7 +1446,7 @@ pub fn import_part(graph: &mut Graph, bytes: &[u8]) -> Result<u64, String> {
             .graph
             .nodes
             .iter_mut()
-            .filter(|n| n.kind == NodeKind::Cluster)
+            .filter(|n| is_definition_node(n.kind))
         {
             node.cluster = node.cluster.and_then(|old| map.get(&old).copied());
         }
@@ -1252,4 +1489,40 @@ pub fn load_part(path: &Path, graph: &mut Graph) -> Result<u64, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| format!("部品を読み込めませんでした: {e}"))?;
     import_part(graph, &bytes)
+}
+
+#[cfg(test)]
+mod loop_stop_tests {
+    use super::*;
+
+    #[test]
+    fn deadline_observed_inside_iteration_stays_fatal() {
+        let start = Instant::now();
+        let deadline = start + LOOP_TIME_LIMIT;
+        let stop = LoopStop {
+            cancel: &|| false,
+            deadline: Some(deadline),
+            reason: Cell::new(None),
+        };
+        assert!(!stop.poll_at(start));
+        assert!(stop.poll_at(deadline));
+        assert!(stop.poll_at(start));
+        let error = stop.error(3).unwrap();
+        assert!(error.contains(crate::optimization_nodes::TIMEOUT_ERROR));
+        assert!(error.contains("3"));
+    }
+
+    #[test]
+    fn one_shot_user_cancel_is_not_reclassified_as_timeout() {
+        let called = Cell::new(false);
+        let stop = LoopStop {
+            cancel: &|| !called.replace(true),
+            deadline: None,
+            reason: Cell::new(None),
+        };
+        assert!(stop.poll());
+        assert!(stop.poll());
+        let error = stop.error(1).unwrap();
+        assert!(!error.contains(crate::optimization_nodes::TIMEOUT_ERROR));
+    }
 }

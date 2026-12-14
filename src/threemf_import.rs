@@ -55,7 +55,12 @@ fn safe_zip_name(name: &[u8]) -> bool {
 /// Read a single named part using the central directory (including archives with
 /// data descriptors). Never extract files or resolve external relationships.
 /// ZIP64, multidisk, encryption, and non-store/non-deflate methods are unsupported.
-fn zip_part(b: &[u8], wanted: &str, limit: usize, stop: &dyn Fn() -> bool) -> Res<Vec<u8>> {
+pub(crate) fn zip_part(
+    b: &[u8],
+    wanted: &str,
+    limit: usize,
+    stop: &dyn Fn() -> bool,
+) -> Res<Vec<u8>> {
     let last = b.len().checked_sub(22).ok_or(BAD_ZIP)?;
     let first = last.saturating_sub(65_535);
     let end = (first..=last)
