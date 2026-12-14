@@ -1425,7 +1425,7 @@ fn prove_cylinder(
 
     let mut row_arcs: Vec<[ArcProof; 2]> = Vec::with_capacity(sides.len());
     let mut span_sweeps = Vec::with_capacity(sides.len());
-    let mut common_radius = None;
+    let mut common_radius: Option<f64> = None;
     for side in sides {
         let mut rows = Vec::with_capacity(2);
         let mut sweeps = Vec::with_capacity(side.spans);
