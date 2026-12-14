@@ -1836,6 +1836,8 @@ struct Wall {
     ring: Vec<[f64; 2]>,
 }
 
+type InnermostRings = Vec<Vec<[f64; 2]>>;
+
 /// Rebuild walls from the uncorrected rings for baseline comparison or rollback.
 /// With `respect_relaxed`, target loops keep the tiny-ring fallback policy.
 fn build_original_walls(
@@ -1846,9 +1848,9 @@ fn build_original_walls(
     half: f64,
     respect_relaxed: bool,
     cancel: &dyn Fn() -> bool,
-) -> Result<(Vec<Wall>, Vec<Vec<[f64; 2]>>), String> {
+) -> Result<(Vec<Wall>, InnermostRings), String> {
     let mut walls: Vec<Wall> = Vec::new();
-    let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut innermost = InnermostRings::new();
     let mut points = 0usize;
     for (loop_index, item) in prepared.iter().enumerate() {
         cancelled(cancel)?;
@@ -2042,7 +2044,7 @@ fn contour_paths(
         };
         let points_before_walls = points;
         let mut walls: Vec<Wall> = Vec::new();
-        let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
+        let mut innermost = InnermostRings::new();
         for (loop_index, lp) in slice.loops.iter().enumerate() {
             let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
             let (base, relaxed) = if let Some(prepared) = &prepared {
