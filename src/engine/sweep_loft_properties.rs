@@ -556,3 +556,111 @@ fn closed_pipe_rail_has_no_closing_twist() {
         "closing twist {closing}"
     );
 }
+
+/// Closed non-planar rails (a trefoil knot, a saddle loop, a tilted circle with a wobble),
+/// as smooth periodic cubics and as fine closed polylines, with a dense estimate of each
+/// one's length.
+fn closed_space_rails() -> Vec<(String, Curve, f64)> {
+    use crate::curve_geometry::{CurveGeometry, NurbsCurve};
+    /// A named closed curve: the point at an angle, given the tilt.
+    type Shape = (&'static str, fn(f64, f64) -> P);
+    let tilt = 30f64.to_radians();
+    let shapes: [Shape; 3] = [
+        ("trefoil", |t, _| {
+            [
+                10. * (t.sin() + 2. * (2. * t).sin()),
+                10. * (t.cos() - 2. * (2. * t).cos()),
+                -10. * (3. * t).sin(),
+            ]
+        }),
+        ("saddle", |t, _| {
+            let z = 15. * (2. * t).cos() + 8. * (3. * t).sin() + 6. * t.cos();
+            [30. * t.cos(), 30. * t.sin(), z]
+        }),
+        ("wobble", |t, tilt| {
+            let (x, y, z) = (
+                25. * t.cos() + 3. * (2. * t).cos(),
+                25. * t.sin(),
+                6. * (3. * t).sin(),
+            );
+            [
+                x,
+                y * tilt.cos() - z * tilt.sin(),
+                y * tilt.sin() + z * tilt.cos(),
+            ]
+        }),
+    ];
+    let stop: &dyn Fn() -> bool = &|| false;
+    let mut out = Vec::new();
+    for (name, f) in shapes {
+        let at =
+            |n: usize| -> Vec<P> { (0..n).map(|k| f(TAU * k as f64 / n as f64, tilt)).collect() };
+        let ring = |p: &[P]| -> f64 {
+            (0..p.len())
+                .map(|i| len(sub(p[(i + 1) % p.len()], p[i])))
+                .sum()
+        };
+        // A fine polyline: its own length.
+        let fine = at(300);
+        out.push((
+            format!("{name} polyline"),
+            curve(fine.clone(), true),
+            ring(&fine),
+        ));
+        // A periodic cubic through 48 control points on the curve: measured densely.
+        let g = CurveGeometry::nurbs(NurbsCurve::uniform(at(48), 3, true).unwrap());
+        let [a, b] = g.domain();
+        let dense: Vec<P> = (0..20_000)
+            .map(|k| g.point(a + (b - a) * k as f64 / 20_000.).unwrap())
+            .collect();
+        let c = crate::kernel_bridge::curve_value(g, stop).unwrap();
+        out.push((format!("{name} cubic"), c, ring(&dense)));
+    }
+    out
+}
+
+/// Regression: the exact Sweep1 and Pipe refused closed non-planar rails (the carried frame
+/// came back turned, so the end section could not be sewn to the start). They now close into
+/// watertight solids with smooth walls and no caps, whose volume is the section's area times
+/// the rail's length.
+#[test]
+fn exact_sweep_and_pipe_close_round_non_planar_rails() {
+    use crate::kernel_bridge as kb;
+    let stop: &dyn Fn() -> bool = &|| false;
+    for (name, rail, length) in closed_space_rails() {
+        let r = 1.5;
+        let pipe =
+            crate::kernel_ops::pipe(&rail, r, stop).unwrap_or_else(|e| panic!("{name} pipe: {e}"));
+        // Sweep1 of a square section square to the rail at its start.
+        let p = &rail.points;
+        let (start, t) = (p[0], unit(sub(p[1], p[p.len() - 2])));
+        let x = unit(cross(t, [0.3, 0.5, 0.8]));
+        let y = cross(t, x);
+        let h = 1.2;
+        let square: Vec<P> = [[-h, -h], [h, -h], [h, h], [-h, h]]
+            .iter()
+            .map(|q: &[f64; 2]| axpy(axpy(start, q[0], x), q[1], y))
+            .collect();
+        let sweep = kb::sweep1(&curve(square, true), &rail, stop)
+            .unwrap_or_else(|e| panic!("{name} sweep1: {e}"));
+        for (what, b, area) in [("pipe", &pipe, PI * r * r), ("sweep1", &sweep, 4. * h * h)] {
+            assert!(
+                b.is_closed() && b.native_is_closed() && b.mesh_is_watertight(),
+                "{name} {what}: not closed"
+            );
+            let v = b.volume().unwrap();
+            let want = area * length;
+            assert!(
+                (v - want).abs() < 1e-2 * want,
+                "{name} {what}: volume {v} vs {want}"
+            );
+            // Smooth walls in two runs per section curve, sewn at one seam, no caps.
+            let faces = b.face_count();
+            assert!(faces <= 8 && faces % 2 == 0, "{name} {what}: {faces} faces");
+            assert!(
+                (0..faces).all(|i| b.body().planar_face(i).is_none()),
+                "{name} {what}: a cap"
+            );
+        }
+    }
+}

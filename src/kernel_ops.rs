@@ -819,7 +819,16 @@ pub fn pipe(rail: &Curve, radius: f64, stop: Stop) -> R<BrepValue> {
     if is_polyline {
         reject_crossing_pipe_rail(&pts, stop)?;
     }
-    let tangent = unit(sub(next, start)).ok_or("レールの向きを決められません。")?;
+    // A closed non-planar rail (a knot, a saddle loop) has no corner at its start: the
+    // circle stands square to the tangent through it, as the sweep's stations do. Planar
+    // rails keep the leading chord, unchanged.
+    let before = match pts.as_slice() {
+        [.., before, last] if pts.len() > 3 && norm(sub(*last, start)) <= tol::ABS => Some(*before),
+        _ => None,
+    }
+    .filter(|_| kb::fit_plane(&pts, None).is_err());
+    let tangent =
+        unit(sub(next, before.unwrap_or(start))).ok_or("レールの向きを決められません。")?;
     let circle = CurveGeometry::circle(start, tangent, r)?;
     let profile = kb::curve_value(circle, stop)?;
     kb::sweep1(&profile, rail, stop)
