@@ -18,12 +18,14 @@ use crate::{
     viewport::{PreviewItem, Viewport, ViewportContextAction},
 };
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
+#[cfg(test)]
+use nodes::graph_clipboard::duplicate_selection;
 use nodes::{
     annotations, cad_parameter_reference, cluster,
     diagnostics::{self, DiagnosticReport},
     engine::{Evaluation, Evaluator},
     gcode,
-    graph_clipboard::{GraphClipboard, duplicate_selection},
+    graph_clipboard::{GraphClipboard, duplicate_selection_in_project},
     latest_channel::{self, LatestReceiver, LatestSender},
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
     persistence::{self, History, Project},
@@ -2067,8 +2069,7 @@ impl NodesApp {
     fn group_selected(&mut self) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
         let name = format!("部品 {}", self.project.graph.clusters.len() + 1);
-        let result = cluster::group_nodes(&mut self.project.graph, &ids, &name);
-        annotations::prune(&mut self.project.graph);
+        let result = cluster::group_nodes_in_project(&mut self.project, &ids, &name);
         match result {
             Ok(id) => {
                 self.canvas.select_only(id);
@@ -2224,7 +2225,7 @@ impl NodesApp {
             return;
         }
         let at = self.canvas.center_for_add(&self.project);
-        match self.clipboard.paste_at(&mut self.project.graph, at) {
+        match self.clipboard.paste_at_project(&mut self.project, at) {
             Ok(ids) => {
                 self.canvas.selected = ids;
                 self.notify(
@@ -2239,7 +2240,7 @@ impl NodesApp {
         if self.canvas.selected.is_empty() {
             return;
         }
-        match duplicate_selection(&mut self.project.graph, &self.canvas.selected, [35., 40.]) {
+        match duplicate_selection_in_project(&mut self.project, &self.canvas.selected, [35., 40.]) {
             Ok(ids) => self.canvas.selected = ids,
             Err(e) => self.notify(e, true),
         }
@@ -2535,6 +2536,7 @@ impl NodesApp {
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.cluster_editor.reset_canvas();
+            self.cluster_editor.refresh_parent(&self.project);
             self.wire_source = None;
             self.cage_edit = Default::default();
         } else if recalculate {
@@ -2556,6 +2558,7 @@ impl NodesApp {
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.cluster_editor.reset_canvas();
+            self.cluster_editor.refresh_parent(&self.project);
             self.wire_source = None;
             self.cage_edit = Default::default();
         }
@@ -5103,7 +5106,7 @@ impl NodesApp {
                                     .is_some_and(|node| node.kind == NodeKind::Cluster)
                                 && ui.small_button("部品の中へ").clicked()
                             {
-                                match self.cluster_editor.enter(&self.project.graph, id) {
+                                match self.cluster_editor.open(&self.project, id) {
                                     Ok(()) => {
                                         self.canvas.restore_graph(&self.project.graph);
                                         ctx.request_repaint();
@@ -11986,6 +11989,9 @@ mod coordinates_product_ui_tests;
 #[cfg(test)]
 #[path = "evaluation_cancel_recovery_tests.rs"]
 mod evaluation_cancel_recovery_tests;
+#[cfg(test)]
+#[path = "paste_size_preflight_tests.rs"]
+mod paste_size_preflight_tests;
 #[cfg(test)]
 mod save_copy_tests;
 #[cfg(test)]
