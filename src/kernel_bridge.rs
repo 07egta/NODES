@@ -2595,54 +2595,24 @@ fn polish_curve_pair(
         if !du.is_finite() || !dv.is_finite() {
             break;
         }
-        // When the step leaves one parameter's [0, 1], also try that
-        // parameter at the bound with the other one taking its own 1D Newton
-        // step there (the active set), and keep whichever decreases the gap
-        // more. Clamping the joint step alone pairs the bound with a partner
-        // parameter meant for an outside point; near a root at a curve end the
-        // gap then stops decreasing and the search stalls short of the root
-        // (about 1e-5 short on steep degree-7/8 ends).
-        let partner = |fixed: &Piece, at: f64, free: &Piece, s: f64| -> Option<f64> {
-            let [p, _, _] = intersection_jet2(fixed, at, origin)?;
-            let [q, dq, ddq] = intersection_jet2(free, s, origin)?;
-            let r = sub(p, q);
-            let h = dot(dq, dq) - dot(r, ddq);
-            let step = dot(r, dq) / h;
-            (h > 0. && step.is_finite()).then_some(step)
-        };
-        let search = |du: f64, dv: f64| -> Option<(f64, f64, f64)> {
-            let mut factor: f64 = 1.;
-            for _ in 0..12 {
-                let nu = factor.mul_add(du, u).clamp(0., 1.);
-                let nv = factor.mul_add(dv, v).clamp(0., 1.);
-                if nu == u && nv == v {
-                    return None;
-                }
-                if let Some(nf) = gap2(nu, nv).filter(|nf| *nf < f) {
-                    return Some((nu, nv, nf));
-                }
-                factor *= 0.5;
+        let mut factor: f64 = 1.;
+        let mut accepted = None;
+        for _ in 0..12 {
+            let nu = factor.mul_add(du, u).clamp(0., 1.);
+            let nv = factor.mul_add(dv, v).clamp(0., 1.);
+            if nu == u && nv == v {
+                break;
             }
-            None
-        };
-        let outside = |t: f64| !(0.0..=1.0).contains(&t);
-        let constrained = if outside(u + du) && !outside(v + dv) {
-            let bound = (u + du).clamp(0., 1.);
-            partner(a, bound, b, v).and_then(|step| search(bound - u, step))
-        } else if outside(v + dv) && !outside(u + du) {
-            let bound = (v + dv).clamp(0., 1.);
-            partner(b, bound, a, u).and_then(|step| search(step, bound - v))
-        } else {
-            None
-        };
-        let accepted = match (search(du, dv), constrained) {
-            (Some(x), Some(y)) => Some(if y.2 < x.2 { y } else { x }),
-            (x, y) => x.or(y),
-        };
-        let Some((nu, nv, _)) = accepted else {
+            if gap2(nu, nv).is_some_and(|nf| nf < f) {
+                accepted = Some((nu, nv));
+                break;
+            }
+            factor *= 0.5;
+        }
+        let Some(next) = accepted else {
             break;
         };
-        (u, v) = (nu, nv);
+        (u, v) = next;
     }
     Ok((u, v))
 }
@@ -2712,8 +2682,12 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
         (u, v) = (nu, nv);
     }
     (u, v) = polish_curve_pair(a, b, u, v, origin, stop)?;
-    let (p, q) = (jet(a, u)?.0, jet(b, v)?.0);
+    let ((p, da), (q, db)) = (jet(a, u)?, jet(b, v)?);
     let r = sub(p, q);
+    let (la, lb) = (intersection_norm(da), intersection_norm(db));
+    let parallel = la > 0.
+        && lb > 0.
+        && intersection_norm(intersection_cross(scale(da, 1. / la), scale(db, 1. / lb))) <= 1e-3;
     // Whether the gap still decreases past a clamped piece end, judged with
     // the other parameter at its own nearest point (the joint search may stop
     // before that 1D optimum, which can flip the sign of the derivative).
@@ -2751,6 +2725,7 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
         residual: intersection_norm(r),
         u,
         v,
+        parallel,
         a_out: outward(a, u, b, v),
         b_out: outward(b, v, a, u),
     })
@@ -2758,11 +2733,14 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
 
 /// A refined candidate. `*_out` = (stopped at the piece end with the gap still
 /// decreasing past it, stopped at the piece start likewise).
+#[derive(Clone, Copy)]
 struct Refined {
     point: P3,
     residual: f64,
     u: f64,
     v: f64,
+    /// Tangents parallel within 1e-3 rad: a tangential touch or a coincident stretch.
+    parallel: bool,
     a_out: (bool, bool),
     b_out: (bool, bool),
 }
@@ -2839,6 +2817,10 @@ fn curve_curve_events(a: &Curve, b: &Curve, stop: Stop) -> R<(CurveCurveReport, 
     // loosening it as the same curves are moved farther from the world origin.
     let intersection_distance = tol::ABS * 10.;
     let mut found: Vec<P3> = Vec::new();
+    // Every seed inside a coincident stretch converges to a contact with
+    // parallel tangents, so without one there is no stretch to look for.
+    let mut parallel_contact = false;
+    let mut hops: Vec<((usize, usize, f64, f64), Refined)> = Vec::new();
     let mut pairs = 0usize;
     for wa in sa.windows(2) {
         stopped(stop)?;
@@ -2891,7 +2873,19 @@ fn curve_curve_events(a: &Curve, b: &Curve, stop: Stop) -> R<(CurveCurveReport, 
                     break;
                 };
                 (ia, ib) = (na, nb);
-                refined = refine_curve_pair(qa, qb, nu, nv, stop)?;
+                // Many seeds stop at the same joint point; refine from it once.
+                let key = (na, nb, nu, nv);
+                let near = |k: &(usize, usize, f64, f64)| {
+                    k.0 == na && k.1 == nb && (k.2 - nu).abs() <= 1e-9 && (k.3 - nv).abs() <= 1e-9
+                };
+                refined = match hops.iter().find(|h| near(&h.0)) {
+                    Some(h) => h.1,
+                    None => {
+                        let r = refine_curve_pair(qa, qb, nu, nv, stop)?;
+                        hops.push((key, r));
+                        r
+                    }
+                };
             }
             let (m, residual) = (refined.point, refined.residual);
             // A gap that is not yet at round-off level at a clamped piece
@@ -2903,9 +2897,11 @@ fn curve_curve_events(a: &Curve, b: &Curve, stop: Stop) -> R<(CurveCurveReport, 
             {
                 continue;
             }
-            if residual <= intersection_distance
-                && !found.iter().any(|f| dist(*f, m) <= tol::ABS * 100.)
-            {
+            if residual > intersection_distance {
+                continue;
+            }
+            parallel_contact |= refined.parallel;
+            if !found.iter().any(|f| dist(*f, m) <= tol::ABS * 100.) {
                 found.push(m);
             }
         }
@@ -2920,7 +2916,11 @@ fn curve_curve_events(a: &Curve, b: &Curve, stop: Stop) -> R<(CurveCurveReport, 
         samples: &sb,
         closed: closed_b,
     };
-    let runs = ccx_overlap::coincident_runs(&da, &db, stop)?;
+    let runs = if parallel_contact {
+        ccx_overlap::coincident_runs(&da, &db, stop)?
+    } else {
+        Vec::new()
+    };
     if runs.is_empty() {
         let report = CurveCurveReport {
             points: found.clone(),

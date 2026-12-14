@@ -658,15 +658,17 @@ fn shallow_secants_across_piece_joints_find_both_crossings() {
 }
 
 #[test]
-fn crossings_at_the_ends_of_high_degree_curves_converge() {
+fn crossings_of_curves_above_degree_seven_lie_on_the_exact_curve() {
     // Degree 7 to 12 graphs through both ends of the axis. Above the spline
     // kernel's degree 7 the curve used to be intersected as a polyline
-    // through its preview, and the end crossings stopped about 1e-5 short.
-    // The end controls are exactly on the axis, so the end roots are exact;
-    // interior roots of a degree-12 graph built from prescribed roots carry
-    // the construction's own round-off and are only matched.
+    // through its preview: crossings were about 1e-5 off the exact curve
+    // (the 1.3e-5 degree-8 case of the property oracle) or missed. Every hit
+    // must now lie on both exact curves, and the end roots (end controls
+    // exactly on the axis) must be exact. Interior roots of a graph built
+    // from prescribed roots carry the construction's own round-off, so they
+    // are only matched.
     let mut rng = Rng(0x00de_9ee5);
-    let (mut cases, mut worst_end) = (0, 0f64);
+    let (mut cases, mut worst_end, mut worst_off) = (0, 0f64, 0f64);
     let mut failures = Vec::new();
     for case in 0..240 {
         let m = Motion::random(&mut rng, if case % 2 == 0 { 10. } else { 1000. });
@@ -687,10 +689,8 @@ fn crossings_at_the_ends_of_high_degree_curves_converge() {
         let last = points.len() - 1;
         (points[0][1], points[last][1]) = (0., 0.);
         let g = NurbsCurve::bezier(points).unwrap();
-        let (ca, cb) = (
-            curve(moved(g, &m)),
-            curve(line([-0.25, 0., 0.], [1.25, 0., 0.], &m)),
-        );
+        let (ga, gb) = (moved(g, &m), line([-0.25, 0., 0.], [1.25, 0., 0.], &m));
+        let (ca, cb) = (curve(ga.clone()), curve(gb.clone()));
         let ends = [m.apply([0.; 3]), m.apply([1., 0., 0.])];
         for (x, y) in [(&ca, &cb), (&cb, &ca)] {
             let hits = kb::curve_curve(x, y, &|| false).unwrap();
@@ -706,13 +706,32 @@ fn crossings_at_the_ends_of_high_degree_curves_converge() {
                 .iter()
                 .filter(|&&r| nearest(m.apply([r, 0., 0.])) > 1e-5)
                 .count();
-            if hits.len() != roots.len() || missed > 0 || ends.iter().any(|&e| nearest(e) > 1e-9) {
+            let off = hits
+                .iter()
+                .map(|&h| {
+                    [&ga, &gb]
+                        .iter()
+                        .map(|g| {
+                            let u = g.closest_parameter(h, &|| false).unwrap();
+                            dist(g.point(u).unwrap(), h)
+                        })
+                        .fold(0., f64::max)
+                })
+                .fold(0., f64::max);
+            worst_off = worst_off.max(off);
+            if hits.len() != roots.len()
+                || missed > 0
+                || off > 1e-7
+                || ends.iter().any(|&e| nearest(e) > 1e-9)
+            {
                 failures.push(format!("degree {degree} #{case}: {hits:?} for {roots:?}"));
             }
         }
         cases += 1;
     }
-    eprintln!("high degree: {cases} cases, worst end crossing {worst_end:e}");
+    eprintln!(
+        "high degree: {cases} cases, worst end crossing {worst_end:e}, worst off-curve {worst_off:e}"
+    );
     for f in &failures {
         eprintln!("  {f}");
     }
