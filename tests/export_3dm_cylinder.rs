@@ -9,6 +9,7 @@ use cadmpeg_ir::topology::Sense;
 use nodes::export_3dm::{encode_scene, write_scene};
 use nodes::import::parse_3dm_breps;
 use nodes::kernel_bridge::BrepValue;
+use nodes::model::Mesh;
 use solidcraft_geom::Vec3;
 use solidcraft_geom::brep::{Brep, Curve as PortableCurve, Surface as PortableSurface};
 use std::f64::consts::PI;
@@ -228,6 +229,161 @@ fn assert_source_sides_preserved(brep: &BrepValue, model: &cadmpeg_ir::document:
     }
 }
 
+fn assert_cylinder_body(
+    brep: &BrepValue,
+    radius: f64,
+    height: f64,
+    faces: usize,
+    edges: usize,
+    vertices: usize,
+) {
+    assert_eq!(brep.face_count(), faces);
+    assert_eq!(brep.edge_count(), edges);
+    assert_eq!(brep.body().vertex_count(), vertices);
+    assert_measured(brep, radius, height);
+    assert!(brep.native_is_closed());
+    assert!(brep.is_closed());
+    assert!(!brep.body().is_mesh(), "never replaced by a mesh");
+}
+
+fn assert_reimported_cylinder_reexports(
+    source: &Arc<BrepValue>,
+    radius: f64,
+    height: f64,
+    faces: usize,
+    edges: usize,
+    vertices: usize,
+) -> Arc<BrepValue> {
+    let (first_bytes, first_summary) =
+        encode_scene(&[], std::slice::from_ref(source)).expect("first cylinder export");
+    assert_eq!(first_summary.meshes_written, 0);
+    assert_eq!(first_summary.breps_written, 1);
+    assert_eq!(first_summary.breps_skipped, 0);
+    assert!(
+        first_summary.warnings.is_empty(),
+        "{:?}",
+        first_summary.warnings
+    );
+    let first_decoded = RhinoCodec
+        .decode(&mut Cursor::new(&first_bytes), &DecodeOptions::default())
+        .expect("first cylinder archive decodes");
+    let first_model = &first_decoded.ir().model;
+    assert_eq!(first_model.faces.len(), faces);
+    assert_eq!(first_model.edges.len(), edges);
+    assert_eq!(first_model.vertices.len(), vertices);
+    assert_source_sides_preserved(source, first_model);
+
+    let mut first_import =
+        parse_3dm_breps(&first_bytes, &|| false).expect("first cylinder export imports");
+    assert_eq!(first_import.len(), 1);
+    let first = Arc::new(first_import.remove(0));
+    assert_cylinder_body(&first, radius, height, faces, edges, vertices);
+
+    let (second_bytes, second_summary) =
+        encode_scene(&[], std::slice::from_ref(&first)).expect("reimported cylinder re-exports");
+    assert_eq!(second_summary.meshes_written, 0);
+    assert_eq!(second_summary.breps_written, 1);
+    assert_eq!(second_summary.breps_skipped, 0);
+    assert!(
+        second_summary.warnings.is_empty(),
+        "{:?}",
+        second_summary.warnings
+    );
+    let second_decoded = RhinoCodec
+        .decode(&mut Cursor::new(&second_bytes), &DecodeOptions::default())
+        .expect("second cylinder archive decodes");
+    let second_model = &second_decoded.ir().model;
+    assert_eq!(second_model.faces.len(), faces);
+    assert_eq!(second_model.edges.len(), edges);
+    assert_eq!(second_model.vertices.len(), vertices);
+    assert_eq!(
+        second_model.faces.len(),
+        first_model.faces.len(),
+        "face count stays stable across re-export"
+    );
+    assert_eq!(
+        second_model.edges.len(),
+        first_model.edges.len(),
+        "edge count stays stable across re-export"
+    );
+    assert_eq!(
+        second_model.vertices.len(),
+        first_model.vertices.len(),
+        "vertex count stays stable across re-export"
+    );
+    assert_source_sides_preserved(source, second_model);
+    assert_source_sides_preserved(&first, second_model);
+
+    let mut second_import =
+        parse_3dm_breps(&second_bytes, &|| false).expect("second cylinder export imports");
+    assert_eq!(second_import.len(), 1);
+    let second = Arc::new(second_import.remove(0));
+    assert_cylinder_body(&second, radius, height, faces, edges, vertices);
+    second
+}
+
+fn cube_mesh() -> Mesh {
+    Mesh {
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        triangles: vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ],
+    }
+}
+
+fn box_brep() -> Arc<BrepValue> {
+    let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)).expect("box");
+    brep(body)
+}
+
+fn reimported_cylinder(base: Vec3, axis: Vec3, radius: f64, height: f64) -> Arc<BrepValue> {
+    let source = native_cylinder(base, axis, radius, height);
+    let (bytes, summary) =
+        encode_scene(&[], std::slice::from_ref(&source)).expect("initial cylinder export");
+    assert_eq!(summary.breps_written, 1);
+    assert_eq!(summary.breps_skipped, 0);
+    let mut imported = parse_3dm_breps(&bytes, &|| false).expect("initial cylinder imports");
+    assert_eq!(imported.len(), 1);
+    Arc::new(imported.remove(0))
+}
+
+fn mutated_reimported_cylinder(
+    base: Vec3,
+    axis: Vec3,
+    radius: f64,
+    height: f64,
+    mutate: impl FnOnce(&mut Brep),
+) -> Arc<BrepValue> {
+    let source = reimported_cylinder(base, axis, radius, height);
+    let (mut portable, _) = source
+        .body()
+        .inspection_topology()
+        .expect("reimported topology");
+    mutate(&mut portable);
+    let body = solidcraft_kernel::from_portable_brep(portable).expect("mutated reimported B-rep");
+    brep(body)
+}
+
 #[test]
 fn native_and_translated_tilted_cylinders_round_trip_closed_exactly() {
     for (base, axis, radius, height, expected_edges, expected_vertices) in [
@@ -284,6 +440,186 @@ fn native_and_translated_tilted_cylinders_round_trip_closed_exactly() {
         assert_eq!(cylinder.edge_count(), expected_edges);
         assert_eq!(cylinder.body().vertex_count(), expected_vertices);
     }
+}
+
+#[test]
+fn reimported_native_cylinders_reexport_with_stable_topology() {
+    for (base, axis, radius, height, expected_edges, expected_vertices) in [
+        (Vec3::ZERO, Vec3::Z, 5.0, 20.0, 10, 8),
+        (
+            Vec3::new(3.0, -2.0, 1.0),
+            Vec3::new(0.6, 0.8, 0.0),
+            2.5,
+            7.0,
+            18,
+            16,
+        ),
+        (
+            Vec3::new(-7.0, 4.0, 2.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            1.25,
+            3.5,
+            18,
+            16,
+        ),
+    ] {
+        let source = native_cylinder(base, axis, radius, height);
+        assert_reimported_cylinder_reexports(
+            &source,
+            radius,
+            height,
+            4,
+            expected_edges,
+            expected_vertices,
+        );
+    }
+}
+
+#[test]
+fn reimported_rhino_cylinder_reexports_with_stable_topology() {
+    let imported = parse_3dm_breps(RHINO_CYLINDER, &|| false).expect("Rhino cylinder imports");
+    let source = Arc::new(imported.into_iter().next().expect("one cylinder"));
+    assert_reimported_cylinder_reexports(&source, 5.0, 20.0, 3, 9, 8);
+}
+
+#[test]
+fn reimported_cylinder_in_mixed_scene_reexports_without_omissions() {
+    let mesh = cube_mesh();
+    let planar = box_brep();
+    let source = native_cylinder(
+        Vec3::new(3.0, -2.0, 1.0),
+        Vec3::new(0.6, 0.8, 0.0),
+        2.5,
+        7.0,
+    );
+    let (initial_bytes, initial_summary) =
+        encode_scene(&[], std::slice::from_ref(&source)).expect("initial cylinder export");
+    assert_eq!(initial_summary.breps_written, 1);
+    let mut initial_import =
+        parse_3dm_breps(&initial_bytes, &|| false).expect("initial cylinder imports");
+    assert_eq!(initial_import.len(), 1);
+    let cylinder = Arc::new(initial_import.remove(0));
+    assert_cylinder_body(&cylinder, 2.5, 7.0, 4, 18, 16);
+
+    let first_breps = [Arc::clone(&planar), Arc::clone(&cylinder)];
+    let (first_bytes, first_summary) =
+        encode_scene(std::slice::from_ref(&mesh), &first_breps).expect("mixed scene encodes");
+    assert_eq!(first_summary.meshes_written, 1);
+    assert_eq!(first_summary.breps_written, 2);
+    assert_eq!(first_summary.breps_skipped, 0);
+    assert!(
+        first_summary.warnings.is_empty(),
+        "{:?}",
+        first_summary.warnings
+    );
+    let first_decoded = RhinoCodec
+        .decode(&mut Cursor::new(&first_bytes), &DecodeOptions::default())
+        .expect("mixed scene archive decodes");
+    let first_model = &first_decoded.ir().model;
+    assert_eq!(first_model.bodies.len(), 2);
+    assert_eq!(first_model.tessellations.len(), 1);
+    assert_eq!(
+        first_model.faces.len(),
+        10,
+        "six box faces plus four cylinder faces"
+    );
+    assert_eq!(
+        first_model.edges.len(),
+        30,
+        "twelve box edges plus eighteen cylinder edges"
+    );
+    assert_source_sides_preserved(&source, first_model);
+
+    let mut first_import = parse_3dm_breps(&first_bytes, &|| false).expect("mixed scene imports");
+    assert_eq!(first_import.len(), 2);
+    let index = first_import
+        .iter()
+        .position(|body| body.face_count() == 4 && body.edge_count() == 18)
+        .expect("reimported cylinder in mixed scene");
+    let imported = Arc::new(first_import.remove(index));
+    assert_cylinder_body(&imported, 2.5, 7.0, 4, 18, 16);
+
+    let second_breps = [Arc::clone(&planar), Arc::clone(&imported)];
+    let (second_bytes, second_summary) =
+        encode_scene(std::slice::from_ref(&mesh), &second_breps).expect("mixed scene re-exports");
+    assert_eq!(second_summary.meshes_written, 1);
+    assert_eq!(second_summary.breps_written, 2);
+    assert_eq!(second_summary.breps_skipped, 0);
+    assert!(
+        second_summary.warnings.is_empty(),
+        "{:?}",
+        second_summary.warnings
+    );
+    let second_decoded = RhinoCodec
+        .decode(&mut Cursor::new(&second_bytes), &DecodeOptions::default())
+        .expect("second mixed scene archive decodes");
+    let second_model = &second_decoded.ir().model;
+    assert_eq!(second_model.bodies.len(), first_model.bodies.len());
+    assert_eq!(
+        second_model.tessellations.len(),
+        first_model.tessellations.len()
+    );
+    assert_eq!(second_model.faces.len(), first_model.faces.len());
+    assert_eq!(second_model.edges.len(), first_model.edges.len());
+    assert_eq!(second_model.vertices.len(), first_model.vertices.len());
+    assert_source_sides_preserved(&source, second_model);
+
+    let mut second_import =
+        parse_3dm_breps(&second_bytes, &|| false).expect("second mixed scene imports");
+    assert_eq!(second_import.len(), 2);
+    let index = second_import
+        .iter()
+        .position(|body| body.face_count() == 4 && body.edge_count() == 18)
+        .expect("reimported cylinder in second mixed scene");
+    let again = second_import.remove(index);
+    assert_cylinder_body(&again, 2.5, 7.0, 4, 18, 16);
+}
+
+#[test]
+fn far_origin_tilted_small_radius_reexports_without_false_rejection() {
+    let source = native_cylinder(
+        Vec3::new(1.0e6, -1.0e6, 1.0e6),
+        Vec3::new(0.6, 0.8, 0.0),
+        1.0,
+        2.0,
+    );
+    let (first_bytes, first_summary) =
+        encode_scene(&[], std::slice::from_ref(&source)).expect("far tilted cylinder encodes");
+    assert_eq!(first_summary.breps_written, 1);
+    assert_eq!(first_summary.breps_skipped, 0);
+    assert!(
+        first_summary.warnings.is_empty(),
+        "{:?}",
+        first_summary.warnings
+    );
+    let mut first_import =
+        parse_3dm_breps(&first_bytes, &|| false).expect("far tilted cylinder imports");
+    assert_eq!(first_import.len(), 1);
+    let first = Arc::new(first_import.remove(0));
+    assert_measured(&first, 1.0, 2.0);
+    assert!(first.native_is_closed());
+    assert!(first.is_closed());
+    assert_eq!(first.face_count(), 4);
+
+    let (second_bytes, second_summary) =
+        encode_scene(&[], std::slice::from_ref(&first)).expect("far tilted cylinder re-exports");
+    assert_eq!(second_summary.breps_written, 1);
+    assert_eq!(second_summary.breps_skipped, 0);
+    assert!(
+        second_summary.warnings.is_empty(),
+        "{:?}",
+        second_summary.warnings
+    );
+    let mut second_import =
+        parse_3dm_breps(&second_bytes, &|| false).expect("second far tilted import");
+    assert_eq!(second_import.len(), 1);
+    let second = second_import.remove(0);
+    assert_measured(&second, 1.0, 2.0);
+    assert!(second.native_is_closed());
+    assert!(second.is_closed());
+    assert_eq!(second.face_count(), first.face_count());
+    assert_eq!(second.edge_count(), first.edge_count());
+    assert_eq!(second.body().vertex_count(), first.body().vertex_count());
 }
 
 fn side_pcurve_us(model: &cadmpeg_ir::document::Model) -> Vec<f64> {
@@ -755,6 +1091,56 @@ fn reversed_rim_control_order_is_accepted() {
         .expect("a reversed rim control order must still match the same side boundary");
     assert_eq!(summary.breps_written, 1);
     assert_eq!(summary.breps_skipped, 0);
+}
+
+#[test]
+fn split_rim_control_mismatch_is_refused() {
+    let source =
+        mutated_reimported_cylinder(Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), 2.5, 7.0, |brep| {
+            let curve = first_rim_curve_mut(brep);
+            let PortableCurve::RationalSpline { homogeneous, .. } = curve else {
+                panic!("rational split rim");
+            };
+            let weight = homogeneous[1][3];
+            homogeneous[1][0] += weight * 0.05;
+        });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("a split rim that differs from its side span must be refused");
+    assert!(error.contains("円柱") || error.contains("リム"), "{error}");
+}
+
+#[test]
+fn split_cap_patch_off_plane_is_refused() {
+    let source =
+        mutated_reimported_cylinder(Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), 2.5, 7.0, |brep| {
+            let mut bowed = false;
+            for face in &mut brep.shells[0].faces {
+                let PortableSurface::Spline {
+                    u_knots,
+                    v_knots,
+                    points,
+                } = &mut face.surface
+                else {
+                    continue;
+                };
+                if u_knots.len() == 4
+                    && v_knots.len() == 4
+                    && points.len() == 2
+                    && points.iter().all(|row| row.len() == 2)
+                {
+                    points[1][1][2] += 0.01;
+                    bowed = true;
+                    break;
+                }
+            }
+            assert!(bowed, "one degree-1 cap patch");
+        });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("a non-planar reimported cap patch must be refused");
+    assert!(
+        error.contains("円柱") || error.contains("キャップ") || error.contains("平面"),
+        "{error}"
+    );
 }
 
 #[test]
