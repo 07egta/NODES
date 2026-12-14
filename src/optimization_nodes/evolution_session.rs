@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const INTERACTIVE_METHOD_ERROR: &str = "対話探索は遺伝的解法（0）のみ対応しています。CMA-ES / NSGA-II は通常のノード評価で実行してください。";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenerationProgress {
     /// Zero denotes the initial population, not an empty generation.
@@ -49,10 +51,13 @@ impl EvolutionRequest {
                 return Err("対話探索の入力は最大4個の数値です。".into());
             }
         }
-        let inputs = node_inputs(node, &evaluation.outputs, &|| false)?
+        let inputs: Vec<Tree> = node_inputs(node, &evaluation.outputs, &|| false)?
             .into_iter()
             .map(Cow::into_owned)
             .collect();
+        if super::evolution_method(&inputs)? != 0 {
+            return Err(INTERACTIVE_METHOD_ERROR.into());
+        }
         Ok(Self {
             inputs,
             script: node.script.clone(),
@@ -67,6 +72,9 @@ impl EvolutionRequest {
         stop: &AtomicBool,
         mut observe: impl FnMut(GenerationProgress),
     ) -> Result<Vec<f64>, String> {
+        if super::evolution_method(&self.inputs)? != 0 {
+            return Err(INTERACTIVE_METHOD_ERROR.into());
+        }
         let limit = scalar(&self.inputs, 6)?;
         if !(1. ..=2000.).contains(&limit) || limit.fract() != 0. {
             return Err("時間上限が無効です。".into());
@@ -240,6 +248,9 @@ mod tests {
         let req = EvolutionRequest::prepare(graph.node(id).unwrap(), &result).unwrap();
         assert!(result.outputs[&id].is_ok());
         assert_eq!(req.inputs[0], Tree::single(Value::Number(-10.)));
+        assert_eq!(req.inputs.len(), 8);
+        assert_eq!(req.inputs[6], Tree::single(Value::Number(2000.)));
+        assert_eq!(req.inputs[7], Tree::single(Value::Number(0.)));
         req
     }
 
@@ -281,6 +292,14 @@ mod tests {
             assert_eq!(progress.best_score, 7.);
             assert_eq!(progress.genes, genes);
         }
+    }
+
+    #[test]
+    fn non_genetic_method_is_rejected_explicitly() {
+        let mut req = request(24.);
+        req.inputs[7] = Tree::single(Value::Number(1.));
+        let error = req.run(1, &AtomicBool::new(false), |_| {}).unwrap_err();
+        assert!(error.contains("遺伝的解法"), "{error}");
     }
 
     #[test]
