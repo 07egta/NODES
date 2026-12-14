@@ -247,7 +247,14 @@ pub fn shell_convex_by_face_indices(b: &Body, open: &[usize], thickness: f64) ->
 }
 
 /// `sealed` allows no opening at all: the cavity then stays wholly inside as a void.
-fn shell_convex_opened(b: &Body, hs: Vec<(HalfSpace, Vec3, Vec<usize>)>, opened: &[bool], thickness: f64, require_openings: bool, sealed: bool) -> Result<Body> {
+fn shell_convex_opened(
+    b: &Body,
+    hs: Vec<(HalfSpace, Vec3, Vec<usize>)>,
+    opened: &[bool],
+    thickness: f64,
+    require_openings: bool,
+    sealed: bool,
+) -> Result<Body> {
     let size = b.size();
     let inner: Vec<HalfSpace> = hs
         .iter()

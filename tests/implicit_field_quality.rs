@@ -187,7 +187,10 @@ fn grid_aligned_zero_samples_do_not_make_zero_area_faces() {
     let exact = 2.25_f64.powi(3);
     let chamfer = 12. * 2.25 * 0.25 * 0.25 / 2.;
     let measured = volume(&mesh).abs();
-    assert!(measured <= exact + 1e-9 && measured >= exact - chamfer, "{measured}");
+    assert!(
+        measured <= exact + 1e-9 && measured >= exact - chamfer,
+        "{measured}"
+    );
     for p in &mesh.vertices {
         // Within half a cell; linear interpolation is inexact at the corners.
         assert!(box_sdf(*p, half).abs() < 0.125, "{p:?}");

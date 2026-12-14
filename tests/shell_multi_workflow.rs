@@ -437,7 +437,10 @@ fn exact_shell_without_opening_leaves_a_sealed_void() {
     // ExactBox defaults to 40 x 40 x 30; the void is inset by 2 on every side.
     let expected = 40. * 40. * 30. - 36. * 36. * 26.;
     let volume = hollow.volume().expect("closed hollow has a volume");
-    assert!((volume - expected).abs() < 1e-6 * expected, "{volume} != {expected}");
+    assert!(
+        (volume - expected).abs() < 1e-6 * expected,
+        "{volume} != {expected}"
+    );
     // Outer box and inner void: twelve planar faces, none removed.
     assert_eq!(hollow.face_count(), 12);
 }
