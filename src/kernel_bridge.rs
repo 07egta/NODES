@@ -100,11 +100,16 @@ pub fn kernel_error(what: &str, e: KernelError) -> String {
 }
 
 /// Run a kernel call with panic protection, cancel checks and a Japanese error.
+/// A kernel error while the kernel's cancellation is set (`sk::watch::cancellable`, installed
+/// by the evaluator's caller) is the stop itself, not a failure of the input.
 pub(crate) fn kernel<T>(what: &str, stop: Stop, f: impl FnOnce() -> sk::Result<T>) -> R<T> {
     stopped(stop)?;
-    let result = sk::guard(what, f).map_err(|e| kernel_error(what, e));
+    let result = sk::guard(what, f);
+    if result.is_err() && sk::watch::is_cancelled() {
+        return Err(STOPPED.into());
+    }
     stopped(stop)?;
-    result
+    result.map_err(|e| kernel_error(what, e))
 }
 
 // ---------------------------------------------------------------------------------------------
