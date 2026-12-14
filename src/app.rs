@@ -6718,7 +6718,12 @@ impl eframe::App for NodesApp {
             self.focus_mode = false;
             self.show_workspace = true;
         }
-        if self.performance.show(ctx, stale) {
+        let evaluation = self.evaluation.as_ref();
+        let graph = &self.project.graph;
+        if self
+            .performance
+            .show(ctx, stale, self.evaluation_serial, evaluation, graph)
+        {
             self.queue_compute();
         }
         if !self.cluster_editor.is_open() {

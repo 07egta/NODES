@@ -1,11 +1,15 @@
 //! Desktop adapter for the existing evaluator LRU budget.
 //! Memory is sampled at request boundaries, never on a repaint or idle timer.
+use crate::theme;
 use eframe::egui;
-use nodes::engine::{Evaluation, Evaluator};
+use nodes::engine::{Evaluation, Evaluator, NodeTiming};
+use nodes::model::{Graph, NodeId};
 use serde::Serialize;
 use std::time::Duration;
 
 const MIB: usize = 1024 * 1024;
+/// Keep the opt-in panel compact even when a graph has many evaluated nodes.
+const MAX_TIMING_ROWS: usize = 10;
 const ENTER: u64 = 1024 * 1024 * 1024;
 const EXIT: u64 = 2 * ENTER;
 
@@ -336,18 +340,131 @@ impl Report {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct TimingRow {
+    id: NodeId,
+    label: String,
+    elapsed_ms: f64,
+    cached: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct TimingRanking {
+    serial: u64,
+    rows: Vec<TimingRow>,
+    visited: usize,
+    total: usize,
+    cached: usize,
+}
+
+impl TimingRanking {
+    fn new(graph: &Graph, evaluation: &Evaluation, serial: u64) -> Self {
+        let mut timings: Vec<(NodeId, &NodeTiming)> = evaluation
+            .node_timings
+            .iter()
+            .map(|(&id, timing)| (id, timing))
+            .collect();
+        let visited = timings.len();
+        let cached = timings.iter().filter(|(_, timing)| timing.cached).count();
+        // select_nth is linear for a large graph; only the bounded top rows are
+        // fully sorted, and only once per adopted evaluation (see Panel).
+        if timings.len() > MAX_TIMING_ROWS {
+            timings.select_nth_unstable_by(MAX_TIMING_ROWS, |a, b| {
+                b.1.elapsed_ms
+                    .total_cmp(&a.1.elapsed_ms)
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            timings.truncate(MAX_TIMING_ROWS);
+        }
+        timings.sort_by(|a, b| {
+            b.1.elapsed_ms
+                .total_cmp(&a.1.elapsed_ms)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let rows = timings
+            .into_iter()
+            .map(|(id, timing)| {
+                let label = graph.node(id).map_or_else(
+                    || format!("#{id}"),
+                    |node| {
+                        if node.name.is_empty() {
+                            node.kind.spec().label.to_owned()
+                        } else {
+                            node.name.clone()
+                        }
+                    },
+                );
+                TimingRow {
+                    id,
+                    label,
+                    elapsed_ms: timing.elapsed_ms,
+                    cached: timing.cached,
+                }
+            })
+            .collect();
+        Self {
+            serial,
+            rows,
+            visited,
+            total: graph.nodes.len(),
+            cached,
+        }
+    }
+
+    fn unvisited(&self) -> usize {
+        self.total.saturating_sub(self.visited)
+    }
+
+    fn computed(&self) -> usize {
+        self.visited.saturating_sub(self.cached)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
     pub(super) settings: Settings,
     pub(super) report: Option<Report>,
+    timing: Option<TimingRanking>,
 }
 
 impl Panel {
-    pub(super) fn show(&mut self, ctx: &egui::Context, stale: bool) -> bool {
+    fn refresh_timing(
+        &mut self,
+        evaluation_serial: u64,
+        evaluation: Option<&Evaluation>,
+        graph: &Graph,
+    ) {
+        let Some(evaluation) = evaluation else {
+            self.timing = None;
+            return;
+        };
+        if self.report.is_none() {
+            self.timing = None;
+            return;
+        }
+        if self
+            .timing
+            .as_ref()
+            .is_some_and(|ranking| ranking.serial == evaluation_serial)
+        {
+            return;
+        }
+        self.timing = Some(TimingRanking::new(graph, evaluation, evaluation_serial));
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        stale: bool,
+        evaluation_serial: u64,
+        evaluation: Option<&Evaluation>,
+        graph: &Graph,
+    ) -> bool {
         if !self.open {
             return false;
         }
+        self.refresh_timing(evaluation_serial, evaluation, graph);
         let previous = self.settings;
         egui::Window::new("性能とメモリ予算")
             .open(&mut self.open)
@@ -402,6 +519,39 @@ impl Panel {
                     }
                     if let Some(bytes) = report.after.and_then(|m| m.resident_bytes) {
                         ui.label(format!("常駐メモリ: {:.1} MiB", bytes as f64 / MIB as f64));
+                    }
+                    if let Some(ranking) = &self.timing {
+                        ui.separator();
+                        ui.label(theme::small("ノード評価時間（遅い順）"));
+                        ui.label(theme::small(format!(
+                            "訪問 {}（キャッシュ {} / 実測 {}）· 未訪問 {} / 全 {}",
+                            ranking.visited,
+                            ranking.cached,
+                            ranking.computed(),
+                            ranking.unvisited(),
+                            ranking.total
+                        )));
+                        if ranking.rows.is_empty() {
+                            ui.label(theme::small("訪問したノードはありません。"));
+                        }
+                        for row in &ranking.rows {
+                            ui.horizontal(|ui| {
+                                ui.label(theme::small(format!("{:>8.3} ms", row.elapsed_ms)));
+                                ui.label(theme::small(if row.cached {
+                                    "キャッシュ"
+                                } else {
+                                    "実測"
+                                }));
+                                ui.label(theme::small(format!("#{} {}", row.id, row.label)));
+                            });
+                        }
+                        if ranking.visited > ranking.rows.len() {
+                            ui.label(theme::small(format!(
+                                "上位 {} 件を表示（訪問 {} 件中）",
+                                ranking.rows.len(),
+                                ranking.visited
+                            )));
+                        }
                     }
                     ui.label("GPU・VRAM・電力は未測定。推定キャッシュは実RSSではありません。");
                     if report.settings.profile && ui.button("計測 JSON をコピー").clicked() {
@@ -498,6 +648,118 @@ mod tests {
             assert!(value["report"][name].is_null());
         }
         assert!(value["report"]["before"]["available_bytes"].is_null());
+    }
+
+    #[test]
+    fn timing_ranking_orders_slowest_first_and_bounds_rows() {
+        let mut graph = Graph::default();
+        let ids: Vec<_> = (0..MAX_TIMING_ROWS + 4)
+            .map(|_| graph.add(NodeKind::Number, [0., 0.]).unwrap())
+            .collect();
+        let mut evaluation = Evaluation::default();
+        for (index, id) in ids.iter().enumerate() {
+            evaluation.node_timings.insert(
+                *id,
+                NodeTiming {
+                    elapsed_ms: index as f64,
+                    cached: index % 2 == 0,
+                },
+            );
+        }
+        let ranking = TimingRanking::new(&graph, &evaluation, 9);
+        assert_eq!(ranking.serial, 9);
+        assert_eq!(ranking.rows.len(), MAX_TIMING_ROWS);
+        assert_eq!(ranking.rows[0].elapsed_ms, (ids.len() - 1) as f64);
+        assert_eq!(
+            ranking.rows.last().unwrap().elapsed_ms,
+            (ids.len() - MAX_TIMING_ROWS) as f64
+        );
+        assert_eq!(ranking.visited, ids.len());
+        assert_eq!(ranking.cached, ids.len().div_ceil(2));
+        assert_eq!(ranking.computed(), ids.len() - ids.len().div_ceil(2));
+        assert_eq!(ranking.total, ids.len());
+        assert_eq!(ranking.unvisited(), 0);
+    }
+
+    #[test]
+    fn timing_ranking_marks_cached_unvisited_and_breaks_ties_by_id() {
+        let mut graph = Graph::default();
+        let ids: Vec<_> = (0..4)
+            .map(|_| graph.add(NodeKind::Number, [0., 0.]).unwrap())
+            .collect();
+        graph.node_mut(ids[1]).unwrap().name = "Heavy".into();
+        let mut evaluation = Evaluation::default();
+        evaluation.node_timings.insert(
+            ids[0],
+            NodeTiming {
+                elapsed_ms: 2.0,
+                cached: true,
+            },
+        );
+        evaluation.node_timings.insert(
+            ids[1],
+            NodeTiming {
+                elapsed_ms: 9.0,
+                cached: false,
+            },
+        );
+        evaluation.node_timings.insert(
+            ids[2],
+            NodeTiming {
+                elapsed_ms: 2.0,
+                cached: false,
+            },
+        );
+        // ids[3] deliberately has no timing: it must count as unvisited.
+        let ranking = TimingRanking::new(&graph, &evaluation, 1);
+        assert_eq!(ranking.rows.len(), 3);
+        assert_eq!(ranking.rows[0].id, ids[1]);
+        assert_eq!(ranking.rows[0].label, "Heavy");
+        assert!(!ranking.rows[0].cached);
+        let tied: Vec<_> = ranking.rows[1..].iter().map(|row| row.id).collect();
+        let mut expected = vec![ids[0], ids[2]];
+        expected.sort();
+        assert_eq!(tied, expected);
+        assert!(
+            ranking
+                .rows
+                .iter()
+                .any(|row| row.id == ids[0] && row.cached)
+        );
+        assert_eq!(ranking.visited, 3);
+        assert_eq!(ranking.cached, 1);
+        assert_eq!(ranking.computed(), 2);
+        assert_eq!(ranking.total, 4);
+        assert_eq!(ranking.unvisited(), 1);
+    }
+
+    #[test]
+    fn timing_ranking_is_cached_until_the_evaluation_serial_changes() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let mut evaluation = Evaluation::default();
+        evaluation.node_timings.insert(
+            id,
+            NodeTiming {
+                elapsed_ms: 3.0,
+                cached: false,
+            },
+        );
+        let mut panel = Panel {
+            report: Some(Report::default()),
+            ..Default::default()
+        };
+        let context = egui::Context::default();
+        assert!(!panel.show(&context, false, 5, Some(&evaluation), &graph));
+        assert!(panel.timing.is_none());
+        panel.open = true;
+        panel.refresh_timing(5, Some(&evaluation), &graph);
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].elapsed_ms, 3.0);
+        evaluation.node_timings.get_mut(&id).unwrap().elapsed_ms = 8.0;
+        panel.refresh_timing(5, Some(&evaluation), &graph);
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].elapsed_ms, 3.0);
+        panel.refresh_timing(6, Some(&evaluation), &graph);
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].elapsed_ms, 8.0);
     }
 
     #[test]
