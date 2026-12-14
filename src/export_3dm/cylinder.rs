@@ -1404,7 +1404,7 @@ fn bezier_spans(knots: &[f64], homogeneous: &[Vec<[f64; 4]>]) -> Result<Vec<Bezi
     let p = 2usize;
     let start = knots[p];
     let end = knots[poles];
-    if !(start < end) {
+    if start >= end {
         return Err("定義域が不正です".into());
     }
     if knots[..=p].iter().any(|k| *k != start) || knots[poles..].iter().any(|k| *k != end) {
@@ -1415,7 +1415,7 @@ fn bezier_spans(knots: &[f64], homogeneous: &[Vec<[f64; 4]>]) -> Result<Vec<Bezi
     let mut i = p + 1;
     while i < poles {
         let knot = knots[i];
-        if !(knot > start && knot < end) {
+        if knot <= start || knot >= end {
             return Err("定義域内に不正な内部ノットがあります".into());
         }
         let mut next = i + 1;
@@ -1515,7 +1515,7 @@ fn insert_homogeneous_knot(
     }
     let mix = k - 1;
     let denominator = knots[mix + 2] - knots[mix];
-    if !(denominator > 0.0) {
+    if denominator <= 0.0 {
         return Err("ノット挿入の分母が正ではありません".into());
     }
     let weight = (knot - knots[mix]) / denominator;
@@ -1911,7 +1911,7 @@ fn normalized_breaks(knots: &[f64], poles: usize) -> Result<Vec<(f64, usize)>, S
     }
     let start = knots[p];
     let end = knots[poles];
-    if !(start < end) {
+    if start >= end {
         return Err("定義域が不正です".into());
     }
     if knots[..=p].iter().any(|k| *k != start) || knots[poles..].iter().any(|k| *k != end) {
@@ -1921,7 +1921,7 @@ fn normalized_breaks(knots: &[f64], poles: usize) -> Result<Vec<(f64, usize)>, S
     let mut i = p + 1;
     while i < poles {
         let knot = knots[i];
-        if !(knot > start && knot < end) {
+        if knot <= start || knot >= end {
             return Err("定義域内に不正な内部ノットがあります".into());
         }
         let mut next = i + 1;
