@@ -39,15 +39,18 @@ fn check_budget(name: &str, b: &BrepValue, took: Duration) {
 fn exact_sphere_meshes_at_its_largest_radii() {
     for radius in [1e4, 1e5] {
         let started = Instant::now();
-        let b = node(K::ExactSphere, &[radius], &go)
-            .unwrap_or_else(|e| panic!("sphere {radius}: {e}"));
+        let b =
+            node(K::ExactSphere, &[radius], &go).unwrap_or_else(|e| panic!("sphere {radius}: {e}"));
         check_budget(&format!("sphere {radius}"), &b, started.elapsed());
         // Still a faithful sphere: every vertex on it, the facets within the chord tolerance.
         let chord = tol::chord(b.body().size());
         let m = b.preview();
         for p in &m.vertices {
             let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
-            assert!((r - radius).abs() <= 1e-6 * radius, "{radius}: vertex at {r}");
+            assert!(
+                (r - radius).abs() <= 1e-6 * radius,
+                "{radius}: vertex at {r}"
+            );
         }
         for t in &m.triangles {
             let c = t.map(|i| m.vertices[i as usize]);
@@ -106,7 +109,11 @@ fn cancelling_a_huge_sphere_stops_promptly() {
     node(K::ExactSphere, &[1e5], &watch).unwrap();
     let total = polls.get();
     assert!(total >= 4, "only {total} cancel checks");
-    assert!(longest.get() < QUICK, "{:?} without a cancel check", longest.get());
+    assert!(
+        longest.get() < QUICK,
+        "{:?} without a cancel check",
+        longest.get()
+    );
     // The first checks, some along the way, and the last.
     let mut at_checks: Vec<usize> = (1..=4).chain((1..8).map(|k| k * total / 8)).collect();
     at_checks.push(total);
@@ -118,7 +125,11 @@ fn cancelling_a_huge_sphere_stops_promptly() {
         };
         let started = Instant::now();
         let result = node(K::ExactSphere, &[1e5], &stop);
-        assert_eq!(result.err().as_deref(), Some(kb::STOPPED), "cancel at check {at}");
+        assert_eq!(
+            result.err().as_deref(),
+            Some(kb::STOPPED),
+            "cancel at check {at}"
+        );
         assert!(started.elapsed() < QUICK, "cancel at check {at}");
     }
 }
@@ -184,4 +195,3 @@ fn bodies_up_to_two_and_a_half_metres_keep_their_meshes() {
         assert_eq!(**b.preview(), expected, "{name}");
     }
 }
-
