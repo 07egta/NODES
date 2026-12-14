@@ -1,0 +1,1333 @@
+//! Exact right-cylinder B-rep export for Rhino `.3dm`.
+//!
+//! This path accepts only the two structurally proven right-cylinder shells:
+//!
+//! - NODES' native cylinder: two rational half-cylinder side faces, two planar caps,
+//!   four half-circle rim edges and two seam lines (4 faces / 6 edges / 4 vertices).
+//! - A Rhino-imported cylinder: one rational full-cylinder side face, two planar caps,
+//!   two closed rim edges and one seam line (3 faces / 3 edges / 2 vertices).
+//!
+//! The side NURBS control nets are copied unchanged. Rim edges are the exact V-boundary
+//! isocurves of those side surfaces, split at the side surface's existing U knots. No
+//! fitted or sampled replacement is made. Rim loops are split so every Rhino trim loop has
+//! at least three coedges, and every coedge carries an explicit pcurve in its directed
+//! sense. Anything else is refused before the export document is touched.
+
+use crate::kernel_bridge::BrepValue;
+use cadmpeg_ir::document::CadIr;
+use cadmpeg_ir::features::FinitePoint3;
+use cadmpeg_ir::geometry::nurbs::{
+    NurbsCurve, NurbsPoleGrid, NurbsPoles3, NurbsSurface, NurbsSurfaceAxis, WeightedPole3,
+};
+use cadmpeg_ir::geometry::pcurve::{
+    LinePcurve, Pcurve, PcurveGeometry, PcurveMetadata, PcurveNurbs,
+};
+use cadmpeg_ir::geometry::{
+    Curve, CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, Surface, SurfaceGeometry,
+};
+use cadmpeg_ir::ids::{
+    BodyId, CoedgeId, CurveId, EdgeId, FaceId, LoopId, PcurveId, PointId, RegionId, ShellId,
+    SurfaceId, VertexId,
+};
+use cadmpeg_ir::math::{Point2, Point3};
+use cadmpeg_ir::scalar::NonZeroReal;
+use cadmpeg_ir::topology::{
+    Body, BodyKind, Coedge, Edge, EdgeCarrier, Face, FaceLoops, Loop, LoopBoundary, LoopRing,
+    PcurveUse, Point, Region, Sense, Shell, Vertex,
+};
+use cadmpeg_ir::units::FinitePoint2;
+use solidcraft_geom::brep::{
+    Curve as SourceCurve, EdgeUse as SourceEdgeUse, Surface as SourceSurface,
+};
+
+const ROOT: &str = "nodes:brep:cylinder";
+
+macro_rules! mint {
+    ($ty:ty, $index:expr, $kind:expr, $number:expr) => {
+        <$ty>::mint(format!("{ROOT}#b{}.{}.{}", $index, $kind, $number))
+            .map_err(|error| format!("円柱の識別子を作れませんでした: {error}"))
+    };
+}
+
+/// One exact side surface of a right cylinder.
+struct SideSurface {
+    face: usize,
+    u_knots: Vec<f64>,
+    v_knots: Vec<f64>,
+    homogeneous: Vec<Vec<[f64; 4]>>,
+    spans: usize,
+    v_domain: [f64; 2],
+    #[allow(dead_code)]
+    cap_for_v: [usize; 2],
+}
+
+impl SideSurface {
+    fn u0(&self, span: usize) -> f64 {
+        self.u_knots[2 + 2 * span]
+    }
+
+    fn u1(&self, span: usize) -> f64 {
+        self.u_knots[3 + 2 * span]
+    }
+
+    fn row_control(&self, span: usize, v: usize) -> [[f64; 4]; 3] {
+        [
+            self.homogeneous[2 * span][v],
+            self.homogeneous[2 * span + 1][v],
+            self.homogeneous[2 * span + 2][v],
+        ]
+    }
+
+    fn row_boundary_points(&self, v: usize) -> Result<[[f64; 3]; 2], String> {
+        let first = dehomogenize(self.homogeneous[0][v], "側面の境界点")?;
+        let last = dehomogenize(self.homogeneous[2 * self.spans][v], "側面の境界点")?;
+        Ok([first, last])
+    }
+}
+
+/// One planar cap carrier and its exact parameter frame.
+struct CapSurface {
+    face: usize,
+    origin: [f64; 3],
+    x_axis: [f64; 3],
+    y_axis: [f64; 3],
+    normal: [f64; 3],
+}
+
+/// A split edge derived from one side-surface isocurve or source seam line.
+struct SplitEdge {
+    curve: CurveId,
+    edge: EdgeId,
+    control: Vec<[f64; 4]>,
+    u0: f64,
+    u1: f64,
+    v: f64,
+}
+
+/// A source rim edge mapped to the side surface whose V boundary it is.
+struct RimMap {
+    side: usize,
+    v: usize,
+    /// `true` when the source edge's `vertices[0]` is the side surface's U start.
+    edge_u_forward: bool,
+    subs: Vec<usize>,
+}
+
+/// A source seam edge.
+struct SeamMap {
+    sub: usize,
+    source_vertices: [u32; 2],
+}
+
+#[derive(Clone, Copy)]
+enum FacePlan {
+    Side(usize),
+    Cap(usize),
+}
+
+struct Build<'a> {
+    shell: &'a solidcraft_geom::brep::Shell,
+    index: usize,
+    ir: CadIr,
+    vertices: Vec<VertexId>,
+    sides: Vec<SideSurface>,
+    caps: Vec<CapSurface>,
+    faces: Vec<FacePlan>,
+    rim: std::collections::HashMap<u32, RimMap>,
+    seams: std::collections::HashMap<u32, SeamMap>,
+    split: Vec<SplitEdge>,
+    surfaces: Vec<SurfaceId>,
+    face_ids: Vec<FaceId>,
+    shell_id: ShellId,
+    radial_uses: Vec<Vec<usize>>,
+    next_vertex: usize,
+    next_edge: usize,
+    next_curve: usize,
+    next_loop: usize,
+    next_coedge: usize,
+    next_pcurve: usize,
+}
+
+/// Builds a detached document holding one structurally proven right cylinder.
+pub(crate) fn cylinder_brep(brep: &BrepValue, index: usize) -> Result<CadIr, String> {
+    if brep.body().is_mesh() {
+        return Err("メッシュ体は円柱 B-rep ではありません".into());
+    }
+    if !brep.native_is_closed() || !brep.is_closed() {
+        return Err("閉じた単一シェルの円柱ではありません".into());
+    }
+    let (source, _) = brep
+        .body()
+        .inspection_topology()
+        .map_err(|error| format!("円柱の厳密 B-rep を取得できませんでした: {error}"))?;
+    let [shell]: [&solidcraft_geom::brep::Shell; 1] = source
+        .shells
+        .iter()
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|shells: Vec<_>| {
+            format!(
+                "円柱は単一シェルだけを書き出せます（{} シェル）",
+                shells.len()
+            )
+        })?;
+    let mut build = Build::new(shell, index)?;
+    build.prepare()?;
+    build.finish()
+}
+
+impl<'a> Build<'a> {
+    fn new(shell: &'a solidcraft_geom::brep::Shell, index: usize) -> Result<Self, String> {
+        if !(shell.faces.len() == 3 || shell.faces.len() == 4) {
+            return Err(format!(
+                "円柱として証明できる面構成ではありません（{} 面）",
+                shell.faces.len()
+            ));
+        }
+        if !(shell.edges.len() == 3 || shell.edges.len() == 6) {
+            return Err(format!(
+                "円柱として証明できる稜線構成ではありません（{} 本）",
+                shell.edges.len()
+            ));
+        }
+        let (sides, caps) = classify_surfaces(shell)?;
+        if !(sides.len() == 1 || sides.len() == 2) || caps.len() != 2 {
+            return Err(format!(
+                "円柱の側面/キャップ構成が未対応です（側面 {}、キャップ {}）",
+                sides.len(),
+                caps.len()
+            ));
+        }
+        if sides.len() == 1 && (shell.faces.len() != 3 || shell.edges.len() != 3) {
+            return Err("1 側面の円柱は 3 面 / 3 稜線 / 2 頂点だけを受理します".into());
+        }
+        if sides.len() == 2 && (shell.faces.len() != 4 || shell.edges.len() != 6) {
+            return Err("2 側面の円柱は 4 面 / 6 稜線 / 4 頂点だけを受理します".into());
+        }
+        if shell.vertices.len() != if sides.len() == 1 { 2 } else { 4 } {
+            return Err(format!(
+                "円柱の頂点数が未対応です（{} 頂点）",
+                shell.vertices.len()
+            ));
+        }
+        let mut ir = CadIr::empty();
+        let mut vertices = Vec::with_capacity(shell.vertices.len());
+        for (number, position) in shell.vertices.iter().enumerate() {
+            let point = Point3::new(position[0], position[1], position[2]);
+            let point = FinitePoint3::new(point)
+                .ok_or_else(|| format!("円柱の頂点 {number} が有限ではありません"))?;
+            let point_id = mint!(PointId, index, "point", format!("source.{number}"))?;
+            let vertex_id = mint!(VertexId, index, "vertex", format!("source.{number}"))?;
+            ir.model
+                .points
+                .push(Point::new(point_id.clone(), point, None));
+            ir.model.vertices.push(Vertex {
+                id: vertex_id.clone(),
+                point: point_id,
+                tolerance: None,
+            });
+            vertices.push(vertex_id);
+        }
+        let faces = (0..shell.faces.len())
+            .map(|face| {
+                if let Some(side) = sides.iter().position(|side| side.face == face) {
+                    Ok(FacePlan::Side(side))
+                } else {
+                    Ok(FacePlan::Cap(
+                        caps.iter().position(|cap| cap.face == face).expect("cap"),
+                    ))
+                }
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let face_ids = (0..shell.faces.len())
+            .map(|face| mint!(FaceId, index, "face", face))
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Self {
+            shell,
+            index,
+            ir,
+            vertices,
+            sides,
+            caps,
+            faces,
+            rim: std::collections::HashMap::new(),
+            seams: std::collections::HashMap::new(),
+            split: Vec::new(),
+            surfaces: Vec::new(),
+            face_ids,
+            shell_id: mint!(ShellId, index, "shell", 0)?,
+            radial_uses: Vec::new(),
+            next_vertex: shell.vertices.len(),
+            next_edge: 0,
+            next_curve: 0,
+            next_loop: 0,
+            next_coedge: 0,
+            next_pcurve: 0,
+        })
+    }
+
+    fn prepare(&mut self) -> Result<(), String> {
+        self.map_caps_to_side_rows()?;
+        self.map_rims()?;
+        self.map_seams()?;
+        self.make_split_edges()?;
+        self.make_side_surfaces()?;
+        self.make_cap_surfaces()?;
+        self.make_loops()?;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<CadIr, String> {
+        let body_id = mint!(BodyId, self.index, "body", 0)?;
+        let region_id = mint!(RegionId, self.index, "region", 0)?;
+        let mut ir = self.ir;
+        ir.model.shells.push(
+            Shell::with_faces(
+                self.shell_id.clone(),
+                region_id.clone(),
+                self.face_ids.clone(),
+            )
+            .map_err(|_| "円柱のシェルを作れませんでした".to_string())?,
+        );
+        ir.model.regions.push(Region {
+            id: region_id.clone(),
+            body: body_id.clone(),
+            shells: vec![self.shell_id],
+        });
+        ir.model.bodies.push(Body {
+            id: body_id,
+            kind: BodyKind::Solid,
+            regions: vec![region_id],
+            transform: None,
+            name: None,
+            color: None,
+            visible: None,
+        });
+        Ok(ir)
+    }
+
+    fn map_caps_to_side_rows(&mut self) -> Result<(), String> {
+        let tol = tolerance(self.shell.vertices.iter().flatten().copied());
+        let caps: Vec<([f64; 3], [f64; 3])> = self
+            .caps
+            .iter()
+            .map(|cap| (cap.origin, cap.normal))
+            .collect();
+        for side_number in 0..self.sides.len() {
+            for v in 0..2 {
+                let points = self.sides[side_number].row_boundary_points(v)?;
+                let mut matches = Vec::new();
+                for (cap_number, (origin, normal)) in caps.iter().enumerate() {
+                    if points
+                        .iter()
+                        .all(|point| dot(sub(*point, *origin), *normal).abs() <= tol)
+                    {
+                        matches.push(cap_number);
+                    }
+                }
+                let [cap] = matches.as_slice() else {
+                    return Err(format!(
+                        "側面 {} の V={v} 境界が 1 枚の平面キャップ上にありません",
+                        self.sides[side_number].face + 1
+                    ));
+                };
+                self.sides[side_number].cap_for_v[v] = *cap;
+            }
+            if self.sides[side_number].cap_for_v[0] == self.sides[side_number].cap_for_v[1] {
+                return Err(format!(
+                    "側面 {} の上下キャップが同じです",
+                    self.sides[side_number].face + 1
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn map_rims(&mut self) -> Result<(), String> {
+        let tol = tolerance(self.shell.vertices.iter().flatten().copied());
+        let mut seen = std::collections::HashSet::new();
+        for side_number in 0..self.sides.len() {
+            let side_face = self.sides[side_number].face;
+            let face = self
+                .shell
+                .faces
+                .get(side_face)
+                .ok_or_else(|| "円柱の側面が見つかりません".to_string())?;
+            let [loop_] = face.loops.as_slice() else {
+                return Err(format!("側面 {} に複数のループがあります", side_face + 1));
+            };
+            if loop_.len() != 4 {
+                return Err(format!(
+                    "側面 {} のループが 4 稜線ではありません（{}）",
+                    side_face + 1,
+                    loop_.len()
+                ));
+            }
+            let mut rim_span = [false; 2];
+            let mut seam_count = 0usize;
+            for use_ in loop_ {
+                let edge = self
+                    .shell
+                    .edges
+                    .get(use_.edge as usize)
+                    .ok_or_else(|| "側面が存在しない稜線を参照しています".to_string())?;
+                if matches!(edge.curve, SourceCurve::Line { .. }) {
+                    seam_count += 1;
+                    continue;
+                }
+                let Some((v, edge_u_forward)) =
+                    rim_orientation(&self.sides[side_number], &self.shell.vertices, edge, tol)?
+                else {
+                    return Err(format!(
+                        "側面 {} の稜線 {} が側面の V 境界と一致しません",
+                        side_face + 1,
+                        use_.edge
+                    ));
+                };
+                if rim_span[v] {
+                    return Err(format!(
+                        "側面 {} の同じ V 境界に複数の稜線があります",
+                        side_face + 1
+                    ));
+                }
+                rim_span[v] = true;
+                if !seen.insert(use_.edge) {
+                    return Err(format!(
+                        "円柱のリム稜線 {} が複数回対応付けられました",
+                        use_.edge
+                    ));
+                }
+                self.rim.insert(
+                    use_.edge,
+                    RimMap {
+                        side: side_number,
+                        v,
+                        edge_u_forward,
+                        subs: Vec::new(),
+                    },
+                );
+            }
+            if !rim_span[0] || !rim_span[1] || seam_count != 2 {
+                return Err(format!("側面 {} の境界構成が未対応です", side_face + 1));
+            }
+        }
+        let rim_edges = self
+            .shell
+            .edges
+            .iter()
+            .filter(|edge| !matches!(edge.curve, SourceCurve::Line { .. }))
+            .count();
+        if self.rim.len() != rim_edges {
+            return Err("円柱の全リム稜線を構造的に確認できませんでした".into());
+        }
+        Ok(())
+    }
+
+    fn map_seams(&mut self) -> Result<(), String> {
+        let tol = tolerance(self.shell.vertices.iter().flatten().copied());
+        for (number, edge) in self.shell.edges.iter().enumerate() {
+            let SourceCurve::Line { start, end } = &edge.curve else {
+                continue;
+            };
+            let a = self
+                .shell
+                .vertices
+                .get(edge.vertices[0] as usize)
+                .ok_or_else(|| "円柱のシーム始点が見つかりません".to_string())?;
+            let b = self
+                .shell
+                .vertices
+                .get(edge.vertices[1] as usize)
+                .ok_or_else(|| "円柱のシーム終点が見つかりません".to_string())?;
+            if !near(*start, *a, tol) || !near(*end, *b, tol) {
+                return Err(format!("シーム稜線 {number} の端点が頂点と一致しません"));
+            }
+            let control = [[a[0], a[1], a[2], 1.0], [b[0], b[1], b[2], 1.0]];
+            let (curve_id, edge_id) = self.make_nurbs_line(
+                control,
+                [
+                    self.vertices[edge.vertices[0] as usize].clone(),
+                    self.vertices[edge.vertices[1] as usize].clone(),
+                ],
+            )?;
+            let sub = self.split.len();
+            self.split.push(SplitEdge {
+                curve: curve_id,
+                edge: edge_id,
+                control: control.to_vec(),
+                u0: 0.0,
+                u1: 0.0,
+                v: 0.0,
+            });
+            self.seams.insert(
+                number as u32,
+                SeamMap {
+                    sub,
+                    source_vertices: edge.vertices,
+                },
+            );
+        }
+        if self.seams.len() != if self.sides.len() == 1 { 1 } else { 2 } {
+            return Err("円柱のシーム数が未対応です".into());
+        }
+        Ok(())
+    }
+
+    fn make_split_edges(&mut self) -> Result<(), String> {
+        let rim_edges: Vec<u32> = self.rim.keys().copied().collect();
+        for source_edge in rim_edges {
+            let (side_number, v) = {
+                let info = self.rim.get(&source_edge).expect("rim");
+                (info.side, info.v)
+            };
+            let source_edge_value = self
+                .shell
+                .edges
+                .get(source_edge as usize)
+                .ok_or_else(|| "円柱のリム稜線が見つかりません".to_string())?
+                .clone();
+            let (u_start, u_end) = {
+                let side = &self.sides[side_number];
+                let a = self.shell.vertices[source_edge_value.vertices[0] as usize];
+                let b = self.shell.vertices[source_edge_value.vertices[1] as usize];
+                let [first, last] = side.row_boundary_points(v)?;
+                if near(first, a, tolerance(a.iter().copied()))
+                    && near(last, b, tolerance(b.iter().copied()))
+                {
+                    (source_edge_value.vertices[0], source_edge_value.vertices[1])
+                } else if near(first, b, tolerance(b.iter().copied()))
+                    && near(last, a, tolerance(a.iter().copied()))
+                {
+                    (source_edge_value.vertices[1], source_edge_value.vertices[0])
+                } else {
+                    return Err(format!(
+                        "リム稜線 {source_edge} の端点が側面境界と一致しません"
+                    ));
+                }
+            };
+            let spans = self.sides[side_number].spans;
+            let mut split_vertices = Vec::with_capacity(spans + 1);
+            split_vertices.push(self.vertices[u_start as usize].clone());
+            for span in 0..spans {
+                if span + 1 < spans {
+                    let control = self.sides[side_number].row_control(span, v);
+                    let point = dehomogenize(control[2], "リム分割点")?;
+                    let vertex = self.add_vertex(point)?;
+                    split_vertices.push(vertex);
+                }
+            }
+            split_vertices.push(self.vertices[u_end as usize].clone());
+            let mut subs = Vec::with_capacity(spans);
+            for span in 0..spans {
+                let control = self.sides[side_number].row_control(span, v);
+                let (curve_id, edge_id) = self.make_rational_edge(
+                    &control,
+                    [
+                        split_vertices[span].clone(),
+                        split_vertices[span + 1].clone(),
+                    ],
+                )?;
+                let sub = self.split.len();
+                self.split.push(SplitEdge {
+                    curve: curve_id,
+                    edge: edge_id,
+                    control: control.to_vec(),
+                    u0: self.sides[side_number].u0(span),
+                    u1: self.sides[side_number].u1(span),
+                    v: self.sides[side_number].v_domain[v],
+                });
+                subs.push(sub);
+            }
+            self.rim.get_mut(&source_edge).expect("rim").subs = subs;
+        }
+        Ok(())
+    }
+
+    fn make_side_surfaces(&mut self) -> Result<(), String> {
+        for side_number in 0..self.sides.len() {
+            let surface = {
+                let side = &self.sides[side_number];
+                rational_surface(&side.u_knots, &side.v_knots, &side.homogeneous)
+            }
+            .map_err(|error| format!("側面 {side_number} の NURBS を保持できません: {error}"))?;
+            let surface_id = mint!(
+                SurfaceId,
+                self.index,
+                "surface",
+                format!("side.{side_number}")
+            )?;
+            self.ir.model.surfaces.push(Surface {
+                id: surface_id.clone(),
+                geometry: SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(surface)),
+                source_object: None,
+            });
+            self.surfaces.push(surface_id);
+        }
+        Ok(())
+    }
+
+    fn make_cap_surfaces(&mut self) -> Result<(), String> {
+        for cap_number in 0..self.caps.len() {
+            let controls = self.cap_controls(cap_number)?;
+            let (origin, x_axis, y_axis) = {
+                let cap = &self.caps[cap_number];
+                (cap.origin, cap.x_axis, cap.y_axis)
+            };
+            let mut u = [f64::INFINITY, f64::NEG_INFINITY];
+            let mut v = [f64::INFINITY, f64::NEG_INFINITY];
+            for control in controls {
+                let point = dehomogenize(control, "キャップの制御点")?;
+                let d = sub(point, origin);
+                let u0 = dot(d, x_axis);
+                let v0 = dot(d, y_axis);
+                u[0] = u[0].min(u0);
+                u[1] = u[1].max(u0);
+                v[0] = v[0].min(v0);
+                v[1] = v[1].max(v0);
+            }
+            if !(u[0].is_finite()
+                && u[1].is_finite()
+                && v[0].is_finite()
+                && v[1].is_finite()
+                && u[0] < u[1]
+                && v[0] < v[1])
+            {
+                return Err(format!(
+                    "キャップ {cap_number} の平面パラメータ範囲が不正です"
+                ));
+            }
+            let at = |u: f64, v: f64| add(origin, add(mul(x_axis, u), mul(y_axis, v)));
+            let corner = |u: f64, v: f64| {
+                let point = at(u, v);
+                FinitePoint3::new(Point3::new(point[0], point[1], point[2])).ok_or_else(|| {
+                    format!("キャップ {cap_number} のパッチ座標が有限ではありません")
+                })
+            };
+            let poles = NurbsPoleGrid::Polynomial {
+                rows: vec![
+                    vec![corner(u[0], v[0])?, corner(u[0], v[1])?],
+                    vec![corner(u[1], v[0])?, corner(u[1], v[1])?],
+                ],
+            };
+            let surface = NurbsSurface::new(
+                NurbsSurfaceAxis::new(1, vec![u[0], u[0], u[1], u[1]], false),
+                NurbsSurfaceAxis::new(1, vec![v[0], v[0], v[1], v[1]], false),
+                poles,
+                false,
+            )
+            .map_err(|error| {
+                format!("キャップ {cap_number} の平面パッチを作れませんでした: {error}")
+            })?;
+            let surface_id = mint!(
+                SurfaceId,
+                self.index,
+                "surface",
+                format!("cap.{cap_number}")
+            )?;
+            self.ir.model.surfaces.push(Surface {
+                id: surface_id.clone(),
+                geometry: SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(surface)),
+                source_object: None,
+            });
+            self.surfaces.push(surface_id);
+        }
+        Ok(())
+    }
+
+    fn cap_controls(&self, cap_number: usize) -> Result<Vec<[f64; 4]>, String> {
+        let cap_face = self.caps[cap_number].face;
+        let face = self
+            .shell
+            .faces
+            .get(cap_face)
+            .ok_or_else(|| "キャップ面が見つかりません".to_string())?;
+        let [loop_] = face.loops.as_slice() else {
+            return Err(format!(
+                "キャップ面 {} に複数のループがあります",
+                cap_face + 1
+            ));
+        };
+        let mut controls = Vec::new();
+        for use_ in loop_ {
+            let info = self
+                .rim
+                .get(&use_.edge)
+                .ok_or_else(|| format!("キャップ面 {} のリムが未対応です", cap_face + 1))?;
+            for sub in &info.subs {
+                controls.extend(self.split[*sub].control.iter().copied());
+            }
+        }
+        Ok(controls)
+    }
+
+    fn make_loops(&mut self) -> Result<(), String> {
+        let mut planned: Vec<PlannedCoedge> = Vec::new();
+        let mut loops = Vec::new();
+        let mut face_loops = vec![Vec::new(); self.shell.faces.len()];
+        for face_number in 0..self.shell.faces.len() {
+            let face_loops_source = self.shell.faces[face_number].loops.clone();
+            let face_forward = self.shell.faces[face_number].forward;
+            let [loop_source] = face_loops_source.as_slice() else {
+                return Err(format!("面 {} に複数のループがあります", face_number + 1));
+            };
+            let expanded = self.expand_loop(face_number, loop_source)?;
+            if expanded.len() < 3 {
+                return Err(format!("面 {} のループが 3 稜線未満です", face_number + 1));
+            }
+            let seam_u = if self.side_label(face_number).is_some() {
+                Some(self.seam_us(face_number, &expanded)?)
+            } else {
+                None
+            };
+            let loop_id = mint!(LoopId, self.index, "loop", self.next_loop)?;
+            self.next_loop += 1;
+            let mut coedge_ids = Vec::with_capacity(expanded.len());
+            for (use_number, use_) in expanded.iter().enumerate() {
+                let coedge_id = mint!(CoedgeId, self.index, "coedge", self.next_coedge)?;
+                self.next_coedge += 1;
+                let pcurve_id = mint!(PcurveId, self.index, "pcurve", self.next_pcurve)?;
+                self.next_pcurve += 1;
+                let pcurve = self.make_pcurve(
+                    face_number,
+                    use_,
+                    seam_u
+                        .as_ref()
+                        .and_then(|values| values.get(use_number).copied().flatten()),
+                )?;
+                self.ir.model.pcurves.push(Pcurve {
+                    id: pcurve_id.clone(),
+                    geometry: pcurve,
+                    metadata: PcurveMetadata::default(),
+                });
+                coedge_ids.push(coedge_id.clone());
+                planned.push(PlannedCoedge {
+                    id: coedge_id,
+                    loop_id: loop_id.clone(),
+                    edge: use_.sub,
+                    forward: use_.forward,
+                    pcurve: pcurve_id,
+                });
+            }
+            let ring = LoopRing::new(coedge_ids, Vec::new()).map_err(|error| {
+                format!("面 {} のループを作れませんでした: {error}", face_number + 1)
+            })?;
+            loops.push(Loop {
+                id: loop_id.clone(),
+                face: self.face_ids[face_number].clone(),
+                boundary: LoopBoundary::Ring(ring),
+            });
+            face_loops[face_number].push(loop_id);
+        }
+        self.attach_radial(&planned)?;
+        for (number, coedge) in planned.iter().enumerate() {
+            self.ir.model.coedges.push(Coedge {
+                id: coedge.id.clone(),
+                owner_loop: coedge.loop_id.clone(),
+                edge: self.split[coedge.edge].edge.clone(),
+                radial_next: self.radial_next(number, &planned)?,
+                sense: if coedge.forward {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                },
+                pcurves: vec![PcurveUse {
+                    pcurve: coedge.pcurve.clone(),
+                    isoparametric: None,
+                    parameter_range: None,
+                }],
+                use_curve: None,
+            });
+        }
+        self.ir.model.loops.extend(loops);
+        let face_forwards: Vec<bool> = self.shell.faces.iter().map(|face| face.forward).collect();
+        for (number, face_forward) in face_forwards.into_iter().enumerate() {
+            let (surface, sense) = match self.faces[number] {
+                FacePlan::Side(side) => (
+                    self.surfaces[side].clone(),
+                    if face_forward {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                ),
+                FacePlan::Cap(cap) => (
+                    self.surfaces[self.sides.len() + cap].clone(),
+                    if face_forward {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                ),
+            };
+            self.ir.model.faces.push(Face {
+                id: self.face_ids[number].clone(),
+                shell: self.shell_id.clone(),
+                surface,
+                sense,
+                loops: FaceLoops::unspecified(face_loops[number].clone()),
+                name: None,
+                color: None,
+                tolerance: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn expand_loop(
+        &self,
+        face: usize,
+        loop_: &[SourceEdgeUse],
+    ) -> Result<Vec<ExpandedUse>, String> {
+        let mut out = Vec::new();
+        for use_ in loop_ {
+            if let Some(info) = self.rim.get(&use_.edge) {
+                let forward_u = use_.forward == info.edge_u_forward;
+                if forward_u {
+                    out.extend(
+                        info.subs
+                            .iter()
+                            .copied()
+                            .map(|sub| ExpandedUse { sub, forward: true }),
+                    );
+                } else {
+                    out.extend(info.subs.iter().rev().copied().map(|sub| ExpandedUse {
+                        sub,
+                        forward: false,
+                    }));
+                }
+            } else if let Some(info) = self.seams.get(&use_.edge) {
+                out.push(ExpandedUse {
+                    sub: info.sub,
+                    forward: use_.forward,
+                });
+            } else {
+                return Err(format!(
+                    "面 {} の稜線 {} が構造的円柱の境界ではありません",
+                    face + 1,
+                    use_.edge
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    fn side_label(&self, face: usize) -> Option<usize> {
+        match self.faces.get(face) {
+            Some(FacePlan::Side(side)) => Some(*side),
+            _ => None,
+        }
+    }
+
+    fn seam_us(&self, face: usize, expanded: &[ExpandedUse]) -> Result<Vec<Option<f64>>, String> {
+        let mut out = vec![None; expanded.len()];
+        for number in 0..expanded.len() {
+            let is_seam = self
+                .seams
+                .values()
+                .any(|seam| seam.sub == expanded[number].sub);
+            if !is_seam {
+                continue;
+            }
+            let prev = &expanded[(number + expanded.len() - 1) % expanded.len()];
+            let next = &expanded[(number + 1) % expanded.len()];
+            let prev_u = self.split.get(prev.sub).and_then(|split| {
+                (split.control.len() == 3).then(|| if prev.forward { split.u1 } else { split.u0 })
+            });
+            let next_u = self.split.get(next.sub).and_then(|split| {
+                (split.control.len() == 3).then(|| if next.forward { split.u0 } else { split.u1 })
+            });
+            let u = match (prev_u, next_u) {
+                (Some(a), Some(b)) if (a - b).abs() <= 1e-12 => a,
+                (Some(a), None) | (None, Some(a)) => a,
+                _ => return Err(format!("面 {} のシーム位置を決められません", face + 1)),
+            };
+            out[number] = Some(u);
+        }
+        Ok(out)
+    }
+
+    fn make_pcurve(
+        &self,
+        face: usize,
+        use_: &ExpandedUse,
+        seam_u: Option<f64>,
+    ) -> Result<PcurveGeometry, String> {
+        let split = self
+            .split
+            .get(use_.sub)
+            .ok_or_else(|| "分割稜線が見つかりません".to_string())?;
+        match self.faces.get(face) {
+            Some(FacePlan::Side(_)) => {
+                let is_seam = self.seams.values().any(|seam| seam.sub == use_.sub);
+                if is_seam {
+                    let u = seam_u.ok_or_else(|| "シームの U 位置がありません".to_string())?;
+                    let (start_v, end_v) = self
+                        .seam_v(face, use_, split)
+                        .ok_or_else(|| "シームの V 位置がありません".to_string())?;
+                    let origin = if use_.forward {
+                        Point2::new(u, start_v)
+                    } else {
+                        Point2::new(u, end_v)
+                    };
+                    let direction = if use_.forward {
+                        Point2::new(0.0, end_v - start_v)
+                    } else {
+                        Point2::new(0.0, start_v - end_v)
+                    };
+                    LinePcurve::try_new(origin, direction)
+                        .map(PcurveGeometry::Line)
+                        .map_err(|error| format!("シームの UV 曲線を作れませんでした: {error}"))
+                } else {
+                    let origin = if use_.forward {
+                        Point2::new(split.u0, split.v)
+                    } else {
+                        Point2::new(split.u1, split.v)
+                    };
+                    let direction = if use_.forward {
+                        Point2::new(split.u1 - split.u0, 0.0)
+                    } else {
+                        Point2::new(split.u0 - split.u1, 0.0)
+                    };
+                    LinePcurve::try_new(origin, direction)
+                        .map(PcurveGeometry::Line)
+                        .map_err(|error| format!("リムの UV 曲線を作れませんでした: {error}"))
+                }
+            }
+            Some(FacePlan::Cap(cap_number)) => {
+                let cap = &self.caps[*cap_number];
+                let mut points = Vec::with_capacity(split.control.len());
+                let mut weights = Vec::with_capacity(split.control.len());
+                for control in &split.control {
+                    let point = dehomogenize(*control, "キャップの UV 制御点")?;
+                    let d = sub(point, cap.origin);
+                    let u = dot(d, cap.x_axis);
+                    let v = dot(d, cap.y_axis);
+                    points.push(
+                        FinitePoint2::new(Point2::new(u, v)).ok_or_else(|| {
+                            "キャップの UV 制御点が有限ではありません".to_string()
+                        })?,
+                    );
+                    weights.push(control[3]);
+                }
+                if !use_.forward {
+                    points.reverse();
+                    weights.reverse();
+                }
+                let pcurve = PcurveNurbs::from_lanes(
+                    2,
+                    vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    points,
+                    Some(weights),
+                    false,
+                )
+                .map_err(|error| format!("キャップの UV 曲線を作れませんでした: {error}"))?;
+                Ok(PcurveGeometry::Nurbs { nurbs: pcurve })
+            }
+            None => Err("面の種類がありません".into()),
+        }
+    }
+
+    fn seam_v(&self, face: usize, use_: &ExpandedUse, split: &SplitEdge) -> Option<(f64, f64)> {
+        let side_number = self.side_label(face)?;
+        let side = &self.sides[side_number];
+        let seam = self.seams.values().find(|seam| seam.sub == use_.sub)?;
+        let _ = split;
+        let mut vertex_v = Vec::new();
+        for (&source_edge, info) in &self.rim {
+            if info.side != side_number {
+                continue;
+            }
+            let edge = self.shell.edges.get(source_edge as usize)?;
+            vertex_v.push((edge.vertices[0], info.v));
+            vertex_v.push((edge.vertices[1], info.v));
+        }
+        let (start, end) = if use_.forward {
+            (seam.source_vertices[0], seam.source_vertices[1])
+        } else {
+            (seam.source_vertices[1], seam.source_vertices[0])
+        };
+        let start_v = vertex_v
+            .iter()
+            .find(|(vertex, _)| *vertex == start)
+            .map(|(_, v)| side.v_domain[*v])?;
+        let end_v = vertex_v
+            .iter()
+            .find(|(vertex, _)| *vertex == end)
+            .map(|(_, v)| side.v_domain[*v])?;
+        Some((start_v, end_v))
+    }
+
+    fn add_vertex(&mut self, point: [f64; 3]) -> Result<VertexId, String> {
+        let position = FinitePoint3::new(Point3::new(point[0], point[1], point[2]))
+            .ok_or_else(|| "分割頂点が有限ではありません".to_string())?;
+        let point_id = mint!(PointId, self.index, "point", self.next_vertex)?;
+        let vertex_id = mint!(VertexId, self.index, "vertex", self.next_vertex)?;
+        self.next_vertex += 1;
+        self.ir
+            .model
+            .points
+            .push(Point::new(point_id.clone(), position, None));
+        self.ir.model.vertices.push(Vertex {
+            id: vertex_id.clone(),
+            point: point_id,
+            tolerance: None,
+        });
+        Ok(vertex_id)
+    }
+
+    fn make_rational_edge(
+        &mut self,
+        control: &[[f64; 4]; 3],
+        vertices: [VertexId; 2],
+    ) -> Result<(CurveId, EdgeId), String> {
+        let mut poles = Vec::with_capacity(3);
+        for value in control {
+            let weight = NonZeroReal::new(value[3])
+                .ok_or_else(|| "円柱の有理重みが 0 または非有限です".to_string())?;
+            let point = dehomogenize(*value, "円柱の制御点")?;
+            let point = FinitePoint3::new(Point3::new(point[0], point[1], point[2]))
+                .ok_or_else(|| "円柱の制御点が有限ではありません".to_string())?;
+            poles.push(WeightedPole3 { point, weight });
+        }
+        let nurbs = NurbsCurve::new(
+            2,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            NurbsPoles3::Rational { points: poles },
+            false,
+        )
+        .map_err(|error| format!("円柱の稜線 NURBS を作れませんでした: {error}"))?;
+        let curve_id = mint!(CurveId, self.index, "curve", self.next_curve)?;
+        self.next_curve += 1;
+        self.ir.model.curves.push(Curve {
+            id: curve_id.clone(),
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(nurbs)),
+            parameter_range: None,
+            source_object: None,
+        });
+        let edge_id = mint!(EdgeId, self.index, "edge", self.next_edge)?;
+        self.next_edge += 1;
+        let carrier = EdgeCarrier::new(Some(curve_id.clone()), Some([0.0, 1.0]))
+            .map_err(|error| format!("円柱の稜線範囲を作れませんでした: {error}"))?;
+        self.ir.model.edges.push(Edge {
+            id: edge_id.clone(),
+            carrier,
+            start: vertices[0].clone(),
+            end: vertices[1].clone(),
+            tolerance: None,
+        });
+        Ok((curve_id, edge_id))
+    }
+
+    fn make_nurbs_line(
+        &mut self,
+        control: [[f64; 4]; 2],
+        vertices: [VertexId; 2],
+    ) -> Result<(CurveId, EdgeId), String> {
+        let mut points = Vec::with_capacity(2);
+        for value in control {
+            let point = dehomogenize(value, "シームの制御点")?;
+            points.push(
+                FinitePoint3::new(Point3::new(point[0], point[1], point[2]))
+                    .ok_or_else(|| "シームの制御点が有限ではありません".to_string())?,
+            );
+        }
+        let nurbs = NurbsCurve::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            NurbsPoles3::Polynomial { points },
+            false,
+        )
+        .map_err(|error| format!("シーム NURBS を作れませんでした: {error}"))?;
+        let curve_id = mint!(CurveId, self.index, "curve", self.next_curve)?;
+        self.next_curve += 1;
+        self.ir.model.curves.push(Curve {
+            id: curve_id.clone(),
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(nurbs)),
+            parameter_range: None,
+            source_object: None,
+        });
+        let edge_id = mint!(EdgeId, self.index, "edge", self.next_edge)?;
+        self.next_edge += 1;
+        let carrier = EdgeCarrier::new(Some(curve_id.clone()), Some([0.0, 1.0]))
+            .map_err(|error| format!("シームの稜線範囲を作れませんでした: {error}"))?;
+        self.ir.model.edges.push(Edge {
+            id: edge_id.clone(),
+            carrier,
+            start: vertices[0].clone(),
+            end: vertices[1].clone(),
+            tolerance: None,
+        });
+        Ok((curve_id, edge_id))
+    }
+
+    fn attach_radial(&mut self, planned: &[PlannedCoedge]) -> Result<(), String> {
+        let mut uses: Vec<Vec<usize>> = vec![Vec::new(); self.split.len()];
+        for (number, coedge) in planned.iter().enumerate() {
+            uses.get_mut(coedge.edge)
+                .ok_or_else(|| "円柱の分割稜線参照が壊れています".to_string())?
+                .push(number);
+        }
+        for (edge, list) in uses.iter().enumerate() {
+            if list.len() != 2 {
+                return Err(format!(
+                    "円柱の分割稜線 {edge} の使用回数が {} 回です",
+                    list.len()
+                ));
+            }
+            if planned[list[0]].forward == planned[list[1]].forward {
+                return Err(format!("円柱の分割稜線 {edge} の向きが同じです"));
+            }
+        }
+        self.radial_uses = uses;
+        Ok(())
+    }
+
+    fn radial_next(&self, number: usize, planned: &[PlannedCoedge]) -> Result<CoedgeId, String> {
+        let coedge = &planned[number];
+        let list = self
+            .radial_uses
+            .get(coedge.edge)
+            .ok_or_else(|| "円柱の放射接続がありません".to_string())?;
+        let other = if list[0] == number { list[1] } else { list[0] };
+        Ok(planned[other].id.clone())
+    }
+}
+
+struct ExpandedUse {
+    sub: usize,
+    forward: bool,
+}
+
+struct PlannedCoedge {
+    id: CoedgeId,
+    loop_id: LoopId,
+    edge: usize,
+    forward: bool,
+    pcurve: PcurveId,
+}
+
+fn classify_surfaces(
+    shell: &solidcraft_geom::brep::Shell,
+) -> Result<(Vec<SideSurface>, Vec<CapSurface>), String> {
+    let mut sides = Vec::new();
+    let mut caps = Vec::new();
+    for (face_number, face) in shell.faces.iter().enumerate() {
+        match &face.surface {
+            SourceSurface::RationalSpline {
+                u_knots,
+                v_knots,
+                homogeneous,
+            } => sides.push(side_surface(face_number, u_knots, v_knots, homogeneous)?),
+            SourceSurface::PlaneThrough {
+                origin,
+                u_point,
+                v_point,
+            } => {
+                let u_axis = sub(*u_point, *origin);
+                let v_axis = sub(*v_point, *origin);
+                caps.push(cap_surface(face_number, *origin, u_axis, v_axis)?);
+            }
+            SourceSurface::Plane {
+                origin,
+                u_axis,
+                v_axis,
+            } => caps.push(cap_surface(face_number, *origin, *u_axis, *v_axis)?),
+            _ => return Err(format!("円柱の面 {face_number} のキャリアが未対応です")),
+        }
+    }
+    Ok((sides, caps))
+}
+
+fn side_surface(
+    face: usize,
+    u_knots: &[f64],
+    v_knots: &[f64],
+    homogeneous: &[Vec<[f64; 4]>],
+) -> Result<SideSurface, String> {
+    if homogeneous.len() < 5
+        || homogeneous.len() % 2 == 0
+        || homogeneous.iter().any(|row| row.len() != 2)
+    {
+        return Err(format!("側面 {face} の制御格子が未対応です"));
+    }
+    let poles = homogeneous.len();
+    let spans = (poles - 1) / 2;
+    if spans != 2 && spans != 4 {
+        return Err(format!("側面 {face} の U スパン数が未対応です（{spans}）"));
+    }
+    if u_knots.len() != poles + 3 || v_knots.len() != 4 {
+        return Err(format!("側面 {face} のノット数が未対応です"));
+    }
+    if !(u_knots[0] == u_knots[1]
+        && u_knots[1] == u_knots[2]
+        && u_knots[u_knots.len() - 1] == u_knots[u_knots.len() - 2]
+        && u_knots[u_knots.len() - 2] == u_knots[u_knots.len() - 3])
+    {
+        return Err(format!("側面 {face} の U ノットがクランプされていません"));
+    }
+    for span in 0..spans - 1 {
+        let a = u_knots[3 + 2 * span];
+        let b = u_knots[4 + 2 * span];
+        if a != b || !(a < u_knots[5 + 2 * span]) {
+            return Err(format!("側面 {face} の内部 U ノットが未対応です"));
+        }
+    }
+    if !(v_knots[0] == v_knots[1] && v_knots[2] == v_knots[3] && v_knots[1] < v_knots[2]) {
+        return Err(format!("側面 {face} の V ノットが未対応です"));
+    }
+    for row in homogeneous {
+        for value in row {
+            if !(value.iter().all(|value| value.is_finite()) && value[3] > 0.0) {
+                return Err(format!("側面 {face} の有理制御点が不正です"));
+            }
+        }
+    }
+    Ok(SideSurface {
+        face,
+        u_knots: u_knots.to_vec(),
+        v_knots: v_knots.to_vec(),
+        homogeneous: homogeneous.to_vec(),
+        spans,
+        v_domain: [v_knots[1], v_knots[2]],
+        cap_for_v: [usize::MAX; 2],
+    })
+}
+
+fn cap_surface(
+    face: usize,
+    origin: [f64; 3],
+    u_axis: [f64; 3],
+    v_axis: [f64; 3],
+) -> Result<CapSurface, String> {
+    let normal = cross(u_axis, v_axis);
+    let normal = unit(normal).ok_or_else(|| format!("キャップ {face} の法線がありません"))?;
+    let x_axis = unit(u_axis).ok_or_else(|| format!("キャップ {face} の U 軸がありません"))?;
+    let y_axis = cross(normal, x_axis);
+    let y_axis = unit(y_axis).ok_or_else(|| format!("キャップ {face} の V 軸がありません"))?;
+    Ok(CapSurface {
+        face,
+        origin,
+        x_axis,
+        y_axis,
+        normal,
+    })
+}
+
+fn rim_orientation(
+    side: &SideSurface,
+    vertices: &[[f64; 3]],
+    edge: &solidcraft_geom::brep::Edge,
+    tol: f64,
+) -> Result<Option<(usize, bool)>, String> {
+    let a = vertices
+        .get(edge.vertices[0] as usize)
+        .ok_or_else(|| "リム稜線の始点がありません".to_string())?;
+    let b = vertices
+        .get(edge.vertices[1] as usize)
+        .ok_or_else(|| "リム稜線の終点がありません".to_string())?;
+    for v in 0..2 {
+        let [first, last] = side.row_boundary_points(v)?;
+        if near(first, *a, tol) && near(last, *b, tol) {
+            return Ok(Some((v, true)));
+        }
+        if near(first, *b, tol) && near(last, *a, tol) {
+            return Ok(Some((v, false)));
+        }
+    }
+    Ok(None)
+}
+
+fn rational_surface(
+    u_knots: &[f64],
+    v_knots: &[f64],
+    homogeneous: &[Vec<[f64; 4]>],
+) -> Result<NurbsSurface, String> {
+    let u_degree = u_knots
+        .len()
+        .checked_sub(homogeneous.len() + 1)
+        .ok_or_else(|| "側面の U 次数が求まりません".to_string())?;
+    let v_count = homogeneous.first().map_or(0, Vec::len);
+    let v_degree = v_knots
+        .len()
+        .checked_sub(v_count + 1)
+        .ok_or_else(|| "側面の V 次数が求まりません".to_string())?;
+    if u_degree != 2 || v_degree != 1 {
+        return Err(format!("側面の次数が未対応です（{u_degree} × {v_degree}）"));
+    }
+    let rows = homogeneous
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|value| {
+                    let weight = NonZeroReal::new(value[3])
+                        .ok_or_else(|| "側面の有理重みが 0 または非有限です".to_string())?;
+                    let point = dehomogenize(*value, "側面の制御点")?;
+                    let point = FinitePoint3::new(Point3::new(point[0], point[1], point[2]))
+                        .ok_or_else(|| "側面の制御点が有限ではありません".to_string())?;
+                    Ok(WeightedPole3 { point, weight })
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    NurbsSurface::new(
+        NurbsSurfaceAxis::new(2, u_knots.to_vec(), false),
+        NurbsSurfaceAxis::new(1, v_knots.to_vec(), false),
+        NurbsPoleGrid::Rational { rows },
+        false,
+    )
+    .map_err(|error| format!("側面の NURBS を作れませんでした: {error}"))
+}
+
+fn dehomogenize(value: [f64; 4], label: &str) -> Result<[f64; 3], String> {
+    let w = value[3];
+    if !(w.is_finite() && w > 0.0) {
+        return Err(format!("{label} の重みが正の有限値ではありません"));
+    }
+    let point = [value[0] / w, value[1] / w, value[2] / w];
+    if !point.iter().all(|value| value.is_finite()) {
+        return Err(format!("{label} が有限ではありません"));
+    }
+    Ok(point)
+}
+
+fn near(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
+    dist2(a, b).sqrt() <= tol
+}
+
+fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
+    dot(sub(a, b), sub(a, b))
+}
+
+fn tolerance(values: impl Iterator<Item = f64>) -> f64 {
+    let scale = values.fold(1.0_f64, |scale, value| scale.max(value.abs()));
+    1.0e-9 * scale
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn mul(a: [f64; 3], k: f64) -> [f64; 3] {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+    let length = dot(a, a).sqrt();
+    (length.is_finite() && length > 1.0e-12).then(|| mul(a, 1.0 / length))
+}

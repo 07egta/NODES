@@ -1,0 +1,428 @@
+//! Exact single-cylinder `.3dm` export checks.
+use cadmpeg_codec_rhino::RhinoCodec;
+use cadmpeg_ir::codec::{Codec, DecodeOptions};
+use cadmpeg_ir::eval::admission::EvaluationAdmission;
+use cadmpeg_ir::eval::decode::{curve_point, nurbs_surface_point, pcurve_uv};
+use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+use cadmpeg_ir::scalar::FiniteReal;
+use cadmpeg_ir::topology::Sense;
+use nodes::export_3dm::{encode_scene, write_scene};
+use nodes::import::parse_3dm_breps;
+use nodes::kernel_bridge::BrepValue;
+use solidcraft_geom::Vec3;
+use std::f64::consts::PI;
+use std::fs;
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+
+const RHINO_CYLINDER: &[u8] = include_bytes!("fixtures/rhino/cylinder_r5_h20_a80.3dm");
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let number = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "nodes-export-3dm-cylinder-{}-{number}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temporary directory");
+        Self(path)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn brep(body: solidcraft_kernel::Body) -> Arc<BrepValue> {
+    Arc::new(BrepValue::new(body, &|| false).expect("B-rep"))
+}
+
+fn native_cylinder(base: Vec3, axis: Vec3, radius: f64, height: f64) -> Arc<BrepValue> {
+    brep(solidcraft_kernel::cylinder(base, axis, radius, height).expect("cylinder"))
+}
+
+fn assert_measured(brep: &BrepValue, radius: f64, height: f64) {
+    let measured = solidcraft_kernel::measure_mass(brep.body()).expect("cylinder measures");
+    let want_volume = PI * radius * radius * height;
+    let want_area = 2.0 * PI * radius * height + 2.0 * PI * radius * radius;
+    assert!(
+        (measured.volume - want_volume).abs() <= want_volume.abs() * 1.0e-3,
+        "volume {} against {want_volume}",
+        measured.volume
+    );
+    assert!(
+        (measured.area - want_area).abs() <= want_area.abs() * 1.0e-3,
+        "area {} against {want_area}",
+        measured.area
+    );
+}
+
+fn source_side_surfaces(brep: &BrepValue) -> Vec<(Vec<f64>, Vec<f64>, Vec<Vec<[f64; 4]>>)> {
+    let (source, _) = brep.body().inspection_topology().expect("source topology");
+    source
+        .shells
+        .iter()
+        .flat_map(|shell| shell.faces.iter())
+        .filter_map(|face| match &face.surface {
+            solidcraft_geom::brep::Surface::RationalSpline {
+                u_knots,
+                v_knots,
+                homogeneous,
+            } => Some((u_knots.clone(), v_knots.clone(), homogeneous.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn output_side_surfaces(
+    model: &cadmpeg_ir::document::Model,
+) -> Vec<(Vec<f64>, Vec<f64>, Vec<Vec<[f64; 4]>>)> {
+    model
+        .surfaces
+        .iter()
+        .filter_map(|surface| {
+            let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) = &surface.geometry
+            else {
+                return None;
+            };
+            if nurbs.u_degree() != 2 || nurbs.v_degree() != 1 {
+                return None;
+            }
+            let weights = nurbs.weights()?;
+            let grid = nurbs.control_grid();
+            let homogeneous = grid
+                .iter()
+                .zip(weights.iter())
+                .map(|(row, weight_row)| {
+                    row.iter()
+                        .zip(weight_row.iter())
+                        .map(|(point, weight)| {
+                            let point = point.get();
+                            let weight = weight.get();
+                            [point.x * weight, point.y * weight, point.z * weight, weight]
+                        })
+                        .collect()
+                })
+                .collect();
+            Some((
+                nurbs.u_knots().as_slice().to_vec(),
+                nurbs.v_knots().as_slice().to_vec(),
+                homogeneous,
+            ))
+        })
+        .collect()
+}
+
+fn assert_source_sides_preserved(brep: &BrepValue, model: &cadmpeg_ir::document::Model) {
+    let source = source_side_surfaces(brep);
+    let output = output_side_surfaces(model);
+    assert_eq!(
+        source.len(),
+        output.len(),
+        "one output NURBS side per source side"
+    );
+    for (u_knots, v_knots, homogeneous) in source {
+        assert!(
+            output
+                .iter()
+                .any(|(u, v, h)| { u == &u_knots && v == &v_knots && h == &homogeneous }),
+            "a source side NURBS was not copied exactly"
+        );
+    }
+}
+
+#[test]
+fn native_and_translated_tilted_cylinders_round_trip_closed_exactly() {
+    for (base, axis, radius, height) in [
+        (Vec3::ZERO, Vec3::Z, 5.0, 20.0),
+        (
+            Vec3::new(3.0, -2.0, 1.0),
+            Vec3::new(0.6, 0.8, 0.0),
+            2.5,
+            7.0,
+        ),
+        (
+            Vec3::new(-7.0, 4.0, 2.0),
+            Vec3::new(0.0, 0.0, -1.0),
+            1.25,
+            3.5,
+        ),
+    ] {
+        let source = native_cylinder(base, axis, radius, height);
+        let (bytes, summary) =
+            encode_scene(&[], std::slice::from_ref(&source)).expect("native cylinder encodes");
+        assert_eq!(summary.meshes_written, 0);
+        assert_eq!(summary.breps_written, 1);
+        assert_eq!(summary.breps_skipped, 0);
+        assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+
+        let decoded = RhinoCodec
+            .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+            .expect("cylinder archive decodes");
+        let model = &decoded.ir().model;
+        assert_eq!(model.bodies.len(), 1);
+        assert_eq!(model.tessellations.len(), 0);
+        assert_eq!(model.faces.len(), 4, "two source side faces plus two caps");
+        assert_eq!(model.edges.len(), 10, "eight quarter rims plus two seams");
+        assert_eq!(model.vertices.len(), 8);
+        assert_eq!(model.pcurves.len(), model.coedges.len());
+        assert_source_sides_preserved(&source, model);
+
+        let imported = parse_3dm_breps(&bytes, &|| false).expect("cylinder reimports");
+        assert_eq!(imported.len(), 1);
+        let cylinder = &imported[0];
+        assert_measured(cylinder, radius, height);
+        assert!(cylinder.native_is_closed());
+        assert!(cylinder.is_closed());
+        assert!(!cylinder.body().is_mesh(), "never replaced by a mesh");
+        assert_eq!(cylinder.face_count(), 4);
+        assert_eq!(cylinder.edge_count(), 10);
+        assert_eq!(cylinder.body().vertex_count(), 8);
+    }
+}
+
+#[test]
+fn source_cylinder_topologies_are_structural_and_stable() {
+    let native = native_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0);
+    let (native_source, _) = native
+        .body()
+        .inspection_topology()
+        .expect("native topology");
+    assert_eq!(native_source.shells.len(), 1);
+    let native_shell = &native_source.shells[0];
+    assert_eq!(native_shell.faces.len(), 4);
+    assert_eq!(native_shell.edges.len(), 6);
+    assert_eq!(native_shell.vertices.len(), 4);
+    assert_eq!(
+        native_shell
+            .faces
+            .iter()
+            .filter(|face| matches!(
+                &face.surface,
+                solidcraft_geom::brep::Surface::RationalSpline { .. }
+            ))
+            .count(),
+        2,
+        "two half-cylinder side surfaces"
+    );
+    assert_eq!(
+        native_shell
+            .edges
+            .iter()
+            .filter(|edge| matches!(&edge.curve, solidcraft_geom::brep::Curve::Line { .. }))
+            .count(),
+        2,
+        "two seam lines"
+    );
+
+    let rhino = parse_3dm_breps(RHINO_CYLINDER, &|| false).expect("Rhino cylinder imports");
+    let (rhino_source, _) = rhino[0]
+        .body()
+        .inspection_topology()
+        .expect("Rhino cylinder topology");
+    assert_eq!(rhino_source.shells.len(), 1);
+    let rhino_shell = &rhino_source.shells[0];
+    assert_eq!(rhino_shell.faces.len(), 3);
+    assert_eq!(rhino_shell.edges.len(), 3);
+    assert_eq!(rhino_shell.vertices.len(), 2);
+    assert_eq!(
+        rhino_shell
+            .faces
+            .iter()
+            .filter(|face| matches!(
+                &face.surface,
+                solidcraft_geom::brep::Surface::RationalSpline { .. }
+            ))
+            .count(),
+        1,
+        "one full-cylinder side surface"
+    );
+    assert_eq!(
+        rhino_shell
+            .edges
+            .iter()
+            .filter(|edge| matches!(&edge.curve, solidcraft_geom::brep::Curve::Line { .. }))
+            .count(),
+        1,
+        "one seam line"
+    );
+}
+
+#[test]
+fn every_cylinder_pcurve_tracks_its_directed_trim() {
+    let source = native_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0);
+    let (bytes, _) = encode_scene(&[], std::slice::from_ref(&source)).expect("cylinder encodes");
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("cylinder archive decodes");
+    let model = &decoded.ir().model;
+    let mut checked = 0usize;
+    for face in &model.faces {
+        let surface = model
+            .surfaces
+            .iter()
+            .find(|surface| surface.id == face.surface)
+            .expect("face surface");
+        let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) = &surface.geometry else {
+            panic!("cylinder side and caps are NURBS carriers");
+        };
+        let u_count = nurbs.u_count();
+        let v_count = nurbs.v_count();
+        let u_domain = [
+            nurbs.u_knots()[nurbs.u_degree() as usize],
+            nurbs.u_knots()[u_count],
+        ];
+        let v_domain = [
+            nurbs.v_knots()[nurbs.v_degree() as usize],
+            nurbs.v_knots()[v_count],
+        ];
+        for loop_id in face.loops.iter() {
+            let loop_ = model
+                .loops
+                .iter()
+                .find(|loop_| loop_.id == *loop_id)
+                .expect("face loop");
+            for coedge_id in loop_.coedges() {
+                let coedge = model
+                    .coedges
+                    .iter()
+                    .find(|coedge| coedge.id == *coedge_id)
+                    .expect("loop coedge");
+                let [pcurve_use] = coedge.pcurves.as_slice() else {
+                    panic!("every coedge carries one pcurve");
+                };
+                let pcurve = model
+                    .pcurves
+                    .iter()
+                    .find(|pcurve| pcurve.id == pcurve_use.pcurve)
+                    .expect("pcurve");
+                let edge = model
+                    .edges
+                    .iter()
+                    .find(|edge| edge.id == coedge.edge)
+                    .expect("coedge edge");
+                let curve_id = edge.carrier.curve().expect("edge curve");
+                let curve = model
+                    .curves
+                    .iter()
+                    .find(|curve| curve.id == *curve_id)
+                    .expect("curve");
+                let [start, end] = edge
+                    .carrier
+                    .param_range()
+                    .expect("bounded edge")
+                    .finite_components();
+                let (start, end) = (start.get(), end.get());
+                for parameter in [start, (start + end) / 2.0, end] {
+                    let uv = pcurve_uv(EvaluationAdmission::Standard, &pcurve.geometry, parameter)
+                        .expect("pcurve evaluates")
+                        .get();
+                    assert!(
+                        u_domain[0] <= uv.u && uv.u <= u_domain[1],
+                        "U {} leaves {:?}",
+                        uv.u,
+                        u_domain
+                    );
+                    assert!(
+                        v_domain[0] <= uv.v && uv.v <= v_domain[1],
+                        "V {} leaves {:?}",
+                        uv.v,
+                        v_domain
+                    );
+                    let mapped =
+                        nurbs_surface_point(EvaluationAdmission::Standard, nurbs, uv.u, uv.v)
+                            .expect("surface evaluates")
+                            .get();
+                    let curve_parameter = if coedge.sense == Sense::Forward {
+                        parameter
+                    } else {
+                        cadmpeg_ir::math::reflect_parameter(
+                            FiniteReal::new(parameter).expect("finite"),
+                            FiniteReal::new(start).expect("finite"),
+                            FiniteReal::new(end).expect("finite"),
+                        )
+                        .expect("reversed edge parameter")
+                        .get()
+                    };
+                    let on_edge = curve_point(
+                        EvaluationAdmission::Standard,
+                        &curve.geometry,
+                        curve_parameter,
+                    )
+                    .expect("edge curve evaluates")
+                    .get();
+                    let distance = cadmpeg_ir::math::Point3::distance(mapped, on_edge);
+                    assert!(distance <= 1.0e-9, "pcurve misses its edge by {distance}");
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, model.coedges.len());
+}
+
+#[test]
+fn rhino_fixture_cylinder_round_trips_through_native_export() {
+    let imported = parse_3dm_breps(RHINO_CYLINDER, &|| false).expect("Rhino cylinder imports");
+    assert_eq!(imported.len(), 1);
+    let source = &imported[0];
+    assert_eq!(source.face_count(), 3);
+    assert_eq!(source.edge_count(), 3);
+    let (bytes, summary) =
+        encode_scene(&[], std::slice::from_ref(source)).expect("Rhino-sourced cylinder encodes");
+    assert_eq!(summary.breps_written, 1);
+    assert_eq!(summary.breps_skipped, 0);
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("Rhino cylinder archive decodes");
+    let model = &decoded.ir().model;
+    assert_eq!(model.faces.len(), 3, "one full side plus two caps");
+    assert_eq!(model.edges.len(), 9, "eight quarter rims plus one seam");
+    assert_eq!(model.vertices.len(), 8);
+
+    let again = parse_3dm_breps(&bytes, &|| false).expect("exported Rhino cylinder reimports");
+    assert_eq!(again.len(), 1);
+    assert_measured(&again[0], 5.0, 20.0);
+    assert!(again[0].native_is_closed());
+    assert!(again[0].is_closed());
+    assert!(!again[0].body().is_mesh());
+}
+
+#[test]
+fn a_non_cylinder_curved_brep_is_still_refused_without_a_mesh() {
+    let sphere = brep(solidcraft_kernel::sphere(Vec3::ZERO, 5.0).expect("sphere"));
+    let error = encode_scene(&[], std::slice::from_ref(&sphere))
+        .expect_err("sphere is not a structurally proven cylinder");
+    assert!(error.contains("曲面"), "{error}");
+    let directory = TempDir::new();
+    let path = directory.file("sphere.3dm");
+    let error =
+        write_scene(&path, &[], std::slice::from_ref(&sphere)).expect_err("sphere is refused");
+    assert!(error.contains("曲面"), "{error}");
+    assert!(!path.exists(), "a refused curved body leaves no file");
+}
+
+#[test]
+fn cylinder_export_is_byte_identical_across_calls() {
+    let cylinder = native_cylinder(
+        Vec3::new(3.0, -2.0, 1.0),
+        Vec3::new(0.6, 0.8, 0.0),
+        2.5,
+        7.0,
+    );
+    let first = encode_scene(&[], std::slice::from_ref(&cylinder)).expect("first encode");
+    let second = encode_scene(&[], &[cylinder]).expect("second encode");
+    assert_eq!(first.0, second.0);
+}

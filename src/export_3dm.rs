@@ -1,10 +1,11 @@
 //! Rhino `.3dm` export through cadmpeg.
 //!
-//! Standalone triangle meshes and independently supported planar B-rep bodies are written to
-//! one archive. A B-rep with a curved face or edge, or with more than one shell, is refused
-//! with a Japanese warning; its display mesh is never written in its place. Every supported
-//! single-shell planar body is kept, so several bodies can share the archive while each keeps
-//! its own exact topology. Bodies are written in source order; the Rhino codec finalizes decoded
+//! Standalone triangle meshes, independently supported planar B-rep bodies, and one
+//! structurally proven single right cylinder are written to one archive. A B-rep with another
+//! curved face or edge, or with more than one shell, is refused with a Japanese warning; its
+//! display mesh is never written in its place. Every supported single-shell body is kept, so
+//! several bodies can share the archive while each keeps its own exact topology. Bodies are
+//! written in source order; the Rhino codec finalizes decoded
 //! arenas in identity order, so reimporting lists them in archive-identity order rather than the
 //! source sequence, while every supported body remains distinct and round-trips with its topology.
 //!
@@ -14,6 +15,7 @@
 //! repeated-scan and finished-byte budgets apply; mesh-only exports keep their previous contract.
 
 mod brep;
+mod cylinder;
 mod selection;
 
 use crate::engine::{cross, length, sub};
@@ -73,9 +75,8 @@ const MAX_SCENE_MESH_COMPONENTS: u64 = 2_000_000;
 const MAX_COORDINATE: f64 = 1.0e9;
 const MIN_CROSS: f64 = 1.0e-12;
 const TARGET: &str = "rhino:archive-70";
-const NO_MESHES: &str =
-    "3DM: 書き出せるメッシュがありません。B-rep の 3DM 書き出しは平面 B-rep のみ対応です。";
-const NO_GEOMETRY: &str = "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数シェルの B-rep は未対応です。";
+const NO_MESHES: &str = "3DM: 書き出せるメッシュがありません。B-rep の 3DM 書き出しは平面 B-rep と構造的に確認できた単一円柱 B-rep に対応です。";
+const NO_GEOMETRY: &str = "3DM: 書き出せるメッシュ、平面 B-rep、または構造的に確認できた単一円柱 B-rep がありません。その他の曲面・NURBS の B-rep と複数シェルの B-rep は未対応です。";
 
 /// What one 3DM write put into the archive and what it skipped.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -276,9 +277,9 @@ pub fn encode_meshes(meshes: &[Mesh]) -> Result<(Vec<u8>, Vec<String>), String> 
 /// Encodes meshes and planar B-rep bodies as one Rhino 7 (archive 70) byte stream.
 ///
 /// All non-empty valid meshes are written. Every supported planar B-rep body (a single planar
-/// shell) is written in source order; other B-rep values, including curved/NURBS bodies and
-/// bodies with several shells, are skipped and reported in [`Export3dmSummary::warnings`].
-/// A B-rep is never replaced with its preview mesh.
+/// shell) and one structurally proven right cylinder are written in source order; other B-rep
+/// values, including other curved/NURBS bodies and bodies with several shells, are skipped and
+/// reported in [`Export3dmSummary::warnings`]. A B-rep is never replaced with its preview mesh.
 ///
 /// Before encoding, when at least one B-rep is requested, the attempted input
 /// lengths and mesh component counts are checked before conversion, and each
@@ -309,7 +310,11 @@ fn encode_scene_with_budget(
     append_meshes(&mut ir, meshes, &mut summary)?;
     let mut model_entities = u64::try_from(ir.model.entity_count()).unwrap_or(u64::MAX);
     for (index, brep) in breps.iter().enumerate() {
-        match brep::planar_brep(brep, index) {
+        let converted = brep::planar_brep(brep, index).or_else(|planar| {
+            cylinder::cylinder_brep(brep, index)
+                .map_err(|reason| format!("{planar} 円柱判定: {reason}"))
+        });
+        match converted {
             Ok(local) => {
                 if requests_breps {
                     model_entities = check_incremental_body(
@@ -870,13 +875,8 @@ mod tests {
 
     #[test]
     fn aggregate_budget_error_keeps_unsupported_body_warnings() {
-        let curved = solidcraft_kernel::cylinder(
-            solidcraft_geom::Vec3::ZERO,
-            solidcraft_geom::Vec3::Z,
-            5.0,
-            20.0,
-        )
-        .expect("cylinder");
+        let curved = solidcraft_kernel::sphere(solidcraft_geom::Vec3::ZERO, 5.0)
+            .expect("unsupported curved fixture");
         let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
         let error = encode_scene_with_budget(
             &[],
@@ -924,13 +924,8 @@ mod tests {
         assert!(error.contains("書き出したファイルが大きすぎます"));
         assert!(!path.exists(), "an oversized archive must not be published");
 
-        let curved = solidcraft_kernel::cylinder(
-            solidcraft_geom::Vec3::ZERO,
-            solidcraft_geom::Vec3::Z,
-            5.0,
-            20.0,
-        )
-        .expect("cylinder");
+        let curved = solidcraft_kernel::sphere(solidcraft_geom::Vec3::ZERO, 5.0)
+            .expect("unsupported curved fixture");
         let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
         let path = directory.file("attempted-cap.3dm");
         let error = write_scene_with_budget(
@@ -953,13 +948,8 @@ mod tests {
 
     #[test]
     fn attempted_input_caps_reject_before_conversion_or_validation() {
-        let curved = solidcraft_kernel::cylinder(
-            solidcraft_geom::Vec3::ZERO,
-            solidcraft_geom::Vec3::Z,
-            5.0,
-            20.0,
-        )
-        .expect("cylinder");
+        let curved = solidcraft_kernel::sphere(solidcraft_geom::Vec3::ZERO, 5.0)
+            .expect("unsupported curved fixture");
         let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
         let error = encode_scene_with_budget(
             &[],
@@ -1075,13 +1065,8 @@ mod tests {
 
     #[test]
     fn several_planar_breps_keep_written_counts_and_skip_a_curved_body_in_place() {
-        let curved = solidcraft_kernel::cylinder(
-            solidcraft_geom::Vec3::ZERO,
-            solidcraft_geom::Vec3::Z,
-            5.0,
-            20.0,
-        )
-        .expect("cylinder");
+        let curved = solidcraft_kernel::sphere(solidcraft_geom::Vec3::ZERO, 5.0)
+            .expect("unsupported curved fixture");
         let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
         let (bytes, summary) = encode_scene(&[cube()], &[box_brep(), sheet_brep(), curved])
             .expect("the supported bodies still encode");
@@ -1130,13 +1115,8 @@ mod tests {
 
     #[test]
     fn mixed_mesh_and_planar_brep_report_both_counts_and_skip_a_curved_brep() {
-        let curved = solidcraft_kernel::cylinder(
-            solidcraft_geom::Vec3::ZERO,
-            solidcraft_geom::Vec3::Z,
-            5.0,
-            20.0,
-        )
-        .expect("cylinder");
+        let curved = solidcraft_kernel::sphere(solidcraft_geom::Vec3::ZERO, 5.0)
+            .expect("unsupported curved fixture");
         let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
         let (bytes, summary) =
             encode_scene(&[cube()], &[box_brep(), curved]).expect("scene encodes");
@@ -1157,13 +1137,8 @@ mod tests {
 
     #[test]
     fn a_curved_brep_alone_is_refused_with_a_japanese_warning() {
-        let curved = solidcraft_kernel::cylinder(
-            solidcraft_geom::Vec3::ZERO,
-            solidcraft_geom::Vec3::Z,
-            5.0,
-            20.0,
-        )
-        .expect("cylinder");
+        let curved = solidcraft_kernel::sphere(solidcraft_geom::Vec3::ZERO, 5.0)
+            .expect("unsupported curved fixture");
         let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
         let error = encode_scene(&[], &[curved]).expect_err("curved B-rep is refused");
         assert!(error.contains("曲面"));
