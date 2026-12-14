@@ -312,7 +312,6 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
             raw.triangles.len()
         ));
     }
-    stopped(stop)?;
     let points: Vec<[f64; 3]> = raw.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
     if points.iter().any(|p| {
         p.iter()
@@ -323,7 +322,7 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
     let (vertices, map) = weld_until(&points, tol::weld(size), stop).ok_or(STOPPED)?;
     let mut triangles = Vec::with_capacity(raw.triangles.len());
     for (n, t) in raw.triangles.iter().enumerate() {
-        if n % CANCEL_STRIDE == 0 {
+        if n > 0 && n % CANCEL_STRIDE == 0 {
             stopped(stop)?;
         }
         let mut out = [0u32; 3];
@@ -353,8 +352,10 @@ pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
     weld_until(points, eps, &|| false).unwrap_or_default()
 }
 
-/// How many points or triangles a mesh loop handles between two looks at the cancel flag.
-const CANCEL_STRIDE: usize = 4096;
+/// How many points or triangles a mesh loop handles between two looks at the cancel flag
+/// (a few milliseconds of work). A mesh smaller than this is not looked at in between: the
+/// kernel call that made it has just looked.
+const CANCEL_STRIDE: usize = 65_536;
 
 /// [`weld`] that looks at the cancel flag as it goes: `None` once `stop` says so.
 fn weld_until(points: &[[f64; 3]], eps: f64, stop: Stop) -> Option<(Vec<[f64; 3]>, Vec<u32>)> {
@@ -370,7 +371,7 @@ fn weld_until(points: &[[f64; 3]], eps: f64, stop: Stop) -> Option<(Vec<[f64; 3]
     let mut out: Vec<[f64; 3]> = Vec::with_capacity(points.len());
     let mut map = Vec::with_capacity(points.len());
     for (n, &p) in points.iter().enumerate() {
-        if n % CANCEL_STRIDE == 0 && stop() {
+        if n > 0 && n % CANCEL_STRIDE == 0 && stop() {
             return None;
         }
         let k = key(p);
