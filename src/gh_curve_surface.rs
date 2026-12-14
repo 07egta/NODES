@@ -2467,7 +2467,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             // interior split. Return the original value so both sides preserve
             // exact curve geometry; tangent and overlap policy stay unchanged.
             let endpoint_only_touch = !c.closed
-                && (path[0][axis] == position || path[path.len() - 1][axis] == position)
+                && (path.first().is_some_and(|p| p[axis] == position)
+                    || path.last().is_some_and(|p| p[axis] == position))
                 && path[1..path.len() - 1].iter().all(|p| p[axis] != position)
                 && path.windows(2).all(|w| {
                     let (fa, fb) = (w[0][axis] - position, w[1][axis] - position);
