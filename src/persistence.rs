@@ -267,7 +267,7 @@ impl<W: Write> Write for ProjectWriter<W> {
 
 /// Check the existing pretty-printed project size without allocating a copy.
 /// The caller has already validated the candidate document.
-pub(crate) fn check_encoded_size(project: &Project) -> Result<(), String> {
+pub fn check_encoded_size(project: &Project) -> Result<(), String> {
     let mut writer = ProjectWriter {
         inner: std::io::sink(),
         remaining: MAX_PROJECT_BYTES,

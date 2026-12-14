@@ -2330,12 +2330,26 @@ impl NodesApp {
                 return;
             }
         }
-        // GUI Bake is a discrete commit, so pay the whole-project size check
-        // here rather than on every edit frame. Use the manual-save encoder so
-        // the acceptance boundary cannot drift from what Save will accept.
-        let mut candidate_project = self.project.clone();
-        candidate_project.graph = candidate;
-        if let Err(error) = persistence::encode_normal_copy(&candidate_project) {
+        // GUI Bake is a discrete commit, so pay the whole-project checks here
+        // rather than on every edit frame. Clone only the document metadata;
+        // the candidate graph is moved in, not cloned again.
+        let candidate_project = Project {
+            schema_version: self.project.schema_version,
+            name: self.project.name.clone(),
+            graph: candidate,
+            pan: self.project.pan,
+            zoom: self.project.zoom,
+            controls: self.project.controls.clone(),
+            cad_scene: self.project.cad_scene.clone(),
+        };
+        if let Err(error) = candidate_project.validate() {
+            self.notify(
+                format!("固定できません。固定後の作品を検証できませんでした: {error}"),
+                true,
+            );
+            return;
+        }
+        if let Err(error) = persistence::check_encoded_size(&candidate_project) {
             self.notify(
                 format!(
                     "固定できません。固定後の作品ファイルが上限（8 MB）を超えるためです。固定するノードを減らすか、大きな値を削除してから再試行してください（{error}）"
@@ -12075,6 +12089,14 @@ mod bake_size_preflight_tests {
         app.history.checkpoint(&app.project);
         app.toast = Default::default();
         assert!(!app.stale());
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+
+        // The fixture is only useful if the baked candidate validates and the
+        // rejection comes from the file-size cap, not from graph validation.
+        let mut candidate_project = app.project.clone();
+        candidate_project.graph.bake_node(selected, &tree).unwrap();
+        assert!(candidate_project.validate().is_ok());
+        assert!(persistence::check_encoded_size(&candidate_project).is_err());
 
         let before = app.project.clone();
         let before_selection = app.canvas.selected.clone();
