@@ -535,6 +535,38 @@ fn evolution_method(inputs: &[Tree]) -> Result<usize, String> {
     }
 }
 
+/// Effective method for the inspector. A wired `method` value wins over the
+/// saved parameter, while a missing/stale evaluation falls back to the same
+/// default used by graph evaluation.
+pub(crate) fn evolution_editor_method(
+    node: &Node,
+    evaluation: Option<&crate::engine::Evaluation>,
+) -> f64 {
+    if node.kind != K::OptEvolution {
+        return 0.;
+    }
+    if let Some(source) = node.inputs.get("method")
+        && let Some(Ok(tree)) = evaluation.and_then(|evaluation| evaluation.outputs.get(source))
+        && tree.branches.len() == 1
+        && tree.item_count() == 1
+        && let Some(value) = tree
+            .branches
+            .values()
+            .flatten()
+            .next()
+            .and_then(|value| value.number().ok())
+    {
+        return value;
+    }
+    node.params.get("method").copied().unwrap_or(0.)
+}
+
+/// Validate an NSGA-II objective script for the inspector. Empty lines are
+/// ignored; each remaining line is one objective (1–8 lines).
+pub(crate) fn validate_evolution_objectives(script: &str) -> Result<(), String> {
+    objective_lines(script).map(|_| ())
+}
+
 /// Score to minimize. Non-finite values rank last instead of aborting.
 fn evolution_score(
     f: &expr::Expr,
@@ -1193,6 +1225,32 @@ mod tests {
         assert!(evolution_method(&evolution_run_inputs(3., 250.)).is_err());
         assert!(objective_lines("").is_err());
         assert!(objective_lines("x\ny\nz\nx\ny\nz\nx\ny\nz").is_err());
+        assert_eq!(objective_lines("x").unwrap().len(), 1);
         assert_eq!(objective_lines("(x - 1)^2\n(x - 3)^2").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn editor_method_prefers_a_wired_value_and_falls_back_to_the_parameter() {
+        let mut graph = crate::model::Graph::default();
+        let method = graph.add(K::Number, [0., 0.]).unwrap();
+        let evolution = graph.add(K::OptEvolution, [300., 0.]).unwrap();
+        graph.connect(method, evolution, "method").unwrap();
+        let evaluation = crate::engine::Evaluation {
+            outputs: crate::engine::Outputs::from([(method, Ok(Tree::single(Value::Number(2.))))]),
+            node_timings: Default::default(),
+            computed: 0,
+            cached: 0,
+            elapsed_ms: 0.,
+            cancelled: false,
+        };
+        assert_eq!(
+            evolution_editor_method(graph.node(evolution).unwrap(), Some(&evaluation)),
+            2.
+        );
+        let mut unwired = graph.node(evolution).unwrap().clone();
+        unwired.inputs.remove("method");
+        unwired.params.insert("method".into(), 1.);
+        assert_eq!(evolution_editor_method(&unwired, None), 1.);
+        assert_eq!(evolution_editor_method(&unwired, Some(&evaluation)), 1.);
     }
 }
