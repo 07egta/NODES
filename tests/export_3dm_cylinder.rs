@@ -520,9 +520,9 @@ fn far_origin_cylinder_round_trips_with_local_tolerance() {
 fn same_topology_non_circular_side_is_refused() {
     let source = mutated_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0, |brep| {
         let side = first_rational_side_mut(brep);
-        for v in 0..2 {
-            let weight = side[1][v][3];
-            side[1][v][0] += weight * 0.1;
+        for row in side {
+            let weight = row[1][3];
+            row[1][0] += weight * 0.1;
         }
     });
     let error = encode_scene(&[], std::slice::from_ref(&source))
@@ -577,9 +577,9 @@ fn same_topology_bulging_rim_is_refused() {
 fn sub_millimetre_error_at_a_far_origin_is_not_tolerated() {
     let source = mutated_cylinder(Vec3::new(1.0e6, -1.0e6, 1.0e6), Vec3::Z, 2.5, 7.0, |brep| {
         let side = first_rational_side_mut(brep);
-        for v in 0..2 {
-            let weight = side[1][v][3];
-            side[1][v][0] += weight * 1.0e-4;
+        for row in side {
+            let weight = row[1][3];
+            row[1][0] += weight * 1.0e-4;
         }
     });
     let error = encode_scene(&[], std::slice::from_ref(&source))
