@@ -1664,8 +1664,16 @@ fn triangulation_into_polymesh<'a>(
     let mut positions = Vec::<Point3>::new();
     let mut uv_coords = Vec::<Vector2>::new();
     let mut normals = Vec::<Vector3>::new();
+    // SolidCraft: a cancelled face stops evaluating its vertices and triangles (every 1024)
+    // and has an empty mesh (see `crate::cancel`).
+    let mut cut = false;
+    let mut going_on = |k: usize| {
+        cut = cut || (k % 1024 == 1023 && cancel::cancelled());
+        !cut
+    };
     let vmap: HashMap<_, _> = vertices
         .enumerate()
+        .take_while(|(k, _)| going_on(*k))
         .map(|(i, v)| {
             let p = scale.from_cdt(*v.as_ref());
             let uv = Vector2::new(p.x, p.y);
@@ -1676,7 +1684,9 @@ fn triangulation_into_polymesh<'a>(
         })
         .collect();
     let tri_faces: Vec<[StandardVertex; 3]> = triangles
-        .map(|tri| tri.vertices())
+        .enumerate()
+        .take_while(|(k, _)| going_on(*k))
+        .map(|(_, tri)| tri.vertices())
         .filter(|tri| {
             let tri = array![i => scale.from_cdt(*tri[i].as_ref()); 3];
             let (a, b) = (tri[1] - tri[0], tri[2] - tri[0]);
@@ -1689,6 +1699,9 @@ fn triangulation_into_polymesh<'a>(
             array![i => [idcs[i], idcs[i], idcs[i]].into(); 3]
         })
         .collect();
+    if cut {
+        return PolygonMesh::default();
+    }
     PolygonMesh::debug_new(
         StandardAttributes {
             positions,

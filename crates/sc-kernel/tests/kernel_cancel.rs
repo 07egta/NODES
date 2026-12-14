@@ -7,6 +7,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+/// The tests take turns: they share rayon's global pool, and a thread waiting on cancelled work
+/// may first finish a long job of another test that it stole (one face of an uncancelled
+/// tessellation), which is not the latency these tests measure.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Most time a cancelled call may still take after its check said stop. The calls below take
 /// about 2 s (the tessellation) and 13 s (the boolean) on a laptop core; the kernel looks at its
 /// check between grid rows, faces, curve probes and face pairs, and its guarded steps do not
@@ -57,6 +66,7 @@ fn torus() -> Body {
 
 #[test]
 fn heavy_tessellation_stops_soon_and_keeps_nothing() {
+    let _turn = one_at_a_time();
     const TOL: f64 = 0.004;
     let reference = {
         let t = Instant::now();
@@ -82,6 +92,7 @@ fn heavy_tessellation_stops_soon_and_keeps_nothing() {
 
 #[test]
 fn heavy_boolean_stops_soon() {
+    let _turn = one_at_a_time();
     let tool = sk::cylinder(Vec3::new(0.0, 0.0, -50.0), Vec3::new(0.3, 0.2, 1.0), 95.0, 100.0).unwrap();
     let stock = torus().keeping_meshes();
     for after in [0, 50, 400, 1500, 3000] {
@@ -95,6 +106,7 @@ fn heavy_boolean_stops_soon() {
 
 #[test]
 fn booleans_without_a_stop_are_unchanged() {
+    let _turn = one_at_a_time();
     let a = sk::box_solid(Vec3::new(-10.0, -8.0, -6.0), Vec3::new(10.0, 8.0, 6.0)).unwrap();
     let b = sk::cylinder(Vec3::new(2.0, 1.0, -20.0), Vec3::new(0.1, 0.0, 1.0), 4.0, 40.0).unwrap();
     let c = sk::sphere(Vec3::new(9.0, 2.0, 3.0), 5.0).unwrap();
