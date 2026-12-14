@@ -1,14 +1,7 @@
 name: Shortcut Help Registry Fixture
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/shortcut_help.rs'
-      - 'src/app.rs'
-      - 'src/command_palette.rs'
-      - 'src/ui_polish.rs'
-      - 'src/main.rs'
-      - '.github/workflows/shortcut-help-fixture.yml'
   workflow_dispatch:
 
 permissions:

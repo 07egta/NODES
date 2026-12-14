@@ -417,10 +417,18 @@ impl SurfaceAxis<3> {
     fn second(chart: AxisChart<'_>, count: usize, degree: usize) -> R<Self> {
         require_second_order_continuity(chart.knots, count, degree, chart.t)?;
         Ok(Self {
-            basis: basis_second(chart.knots, count, degree, chart.t),
-            support: support_window(chart.knots, count, degree, chart.t),
             scale: chart.scale,
+            ..Self::second_one_sided(chart.knots, chart.t, count, degree)
         })
+    }
+    /// Native-knot second basis with no continuity check: at a non-C2 knot the
+    /// second derivatives are the basis' one-sided values.
+    fn second_one_sided(knots: &[f64], t: f64, count: usize, degree: usize) -> Self {
+        Self {
+            basis: basis_second(knots, count, degree, t),
+            support: support_window(knots, count, degree, t),
+            scale: 1.,
+        }
     }
 }
 
@@ -843,6 +851,15 @@ impl NurbsSurface {
         let v = SurfaceAxis::second(v, self.nv, self.pv)?;
         let max_weight = self.weights.iter().copied().fold(0., f64::max);
         self.derivatives2_prepared(&u, &v, |k| self.weights[k] / max_weight, stop)
+    }
+    /// Native-knot second-order jet for closest-point Newton steps. At an
+    /// internal knot of lower continuity the second derivatives are the
+    /// basis' one-sided values, which is sufficient for a guarded step.
+    fn evaluate_native2(&self, tu: f64, tv: f64) -> R<SurfaceJet2> {
+        let u = SurfaceAxis::second_one_sided(&self.ku, tu, self.nu, self.pu);
+        let v = SurfaceAxis::second_one_sided(&self.kv, tv, self.nv, self.pv);
+        let max_weight = self.weights.iter().copied().fold(0., f64::max);
+        self.derivatives2_prepared(&u, &v, |k| self.weights[k] / max_weight, &|| false)
     }
 
     fn derivatives2_prepared(

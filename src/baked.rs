@@ -5,7 +5,7 @@
 //! 保持した値を返す（評価側は `decode_tree` を通す。結果はキャッシュされる）。
 //!
 //! 保存形式は `.morph` のノードの任意フィールド `baked`（末尾追加・既定では書かない）。
-//! 対応する値は数値・点・メッシュ（従来どおり）に加え、NURBS 曲線（非周期・らせん以外）、
+//! 対応する値は数値・点・メッシュ（従来どおり）・パス・Null に加え、NURBS 曲線（非周期・らせん以外）、
 //! 厳密な曲面（平面・NURBS（非周期）・円錐台・球・トーラス）、厳密 B-rep（STEP 文字列）、
 //! 多角形の SubD ケージ（格子・T-spline を除く）。ソリッド（閉じた箱）・Gコードは断る。
 //! 旧版は未知の値の種類を読めないため、こうした値を含む作品は旧版で開けない。
@@ -51,6 +51,13 @@ enum ItemJson {
     Mesh {
         vertices: Vec<[f64; 3]>,
         triangles: Vec<[u32; 3]>,
+    },
+    Path {
+        path: Vec<u32>,
+    },
+    Null,
+    Text {
+        text: String,
     },
     /// A NURBS curve (or point list) with the display points it had when fixed.
     Curve {
@@ -120,6 +127,13 @@ enum ItemRef<'a> {
     Mesh {
         vertices: &'a [[f64; 3]],
         triangles: &'a [[u32; 3]],
+    },
+    Path {
+        path: &'a [u32],
+    },
+    Null,
+    Text {
+        text: &'a str,
     },
     Curve {
         curve: CurveRef<'a>,
@@ -204,6 +218,11 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
                 triangles: &m.triangles,
             })
         }
+        Value::Path(p) => {
+            crate::data_tree::validate_path(p)?;
+            Ok(ItemRef::Path { path: p.as_slice() })
+        }
+        Value::Null => Ok(ItemRef::Null),
         Value::Curve(c) => encode_curve(c).map(|curve| ItemRef::Curve { curve }),
         Value::Surface(s) => {
             let surface = s
@@ -222,8 +241,14 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
             Ok(ItemRef::Brep { step })
         }
         Value::Cage(c) => encode_cage(c).map(|cage| ItemRef::Cage { cage }),
+        Value::Text(t) => {
+            if t.len() > crate::text_nodes::MAX_TEXT_BYTES {
+                return Err(crate::text_nodes::too_long_message());
+            }
+            Ok(ItemRef::Text { text: t })
+        }
         other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
+            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・文字列・パス・Null・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
             other.kind().label()
         )),
     }
@@ -294,6 +319,12 @@ fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, Strin
             vertices,
             triangles,
         })),
+        ItemJson::Path { path } => {
+            crate::data_tree::validate_path(&path)?;
+            Value::Path(path)
+        }
+        ItemJson::Null => Value::Null,
+        ItemJson::Text { text } => Value::Text(Arc::from(text)),
         ItemJson::Curve { curve } => Value::Curve(Arc::new(decode_curve(curve)?)),
         ItemJson::Surface { surface } => {
             let geometry = Surface::from_exact_form(surface)?;
@@ -347,7 +378,7 @@ fn size_error(bytes: usize) -> String {
 }
 
 /// Encodes a tree as the stored JSON. Returns the JSON and its serialized size in bytes.
-fn encode_data(tree: &Tree) -> Result<(serde_json::Value, usize), String> {
+pub(crate) fn encode_data(tree: &Tree) -> Result<(serde_json::Value, usize), String> {
     // Refuse invalid snapshots before encoding or cutting the node's wires.
     crate::data_tree::validate_topology(tree)?;
     let mut branches = Vec::with_capacity(tree.branches.len());
