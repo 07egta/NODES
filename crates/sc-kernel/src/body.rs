@@ -108,9 +108,8 @@ impl SharedDisplay {
     fn mesh_at(&self, tol: f64, angle: f64) -> Option<&Mesh> {
         let key = (tol.to_bits(), angle.to_bits());
         // Kept for every copy: made to the end whatever the caller's cancellation says.
-        let (cached, mesh) = self
-            .mesh
-            .get_or_init(|| (key, crate::watch::uncancellable(|| self.original.reference_display_mesh_angular(tol, angle).ok())));
+        let (cached, mesh) =
+            self.mesh.get_or_init(|| (key, crate::watch::uncancellable(|| self.original.reference_display_mesh_angular(tol, angle).ok())));
         // Keep one bounded shared entry. Other settings must tessellate the
         // requesting body rather than silently use the first resolution.
         if *cached == key { mesh.as_ref() } else { None }

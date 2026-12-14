@@ -65,19 +65,29 @@ fn heavy_boolean_node_stops_soon_after_cancel_and_recovers() {
                 Instant::now()
             });
             let check = stop.clone();
-            let evaluated = solidcraft_kernel::watch::cancellable(Arc::new(move || check.load(Ordering::Relaxed)), || {
-                evaluator.evaluate(&graph, &|| stop.load(Ordering::Relaxed))
-            });
+            let evaluated = solidcraft_kernel::watch::cancellable(
+                Arc::new(move || check.load(Ordering::Relaxed)),
+                || evaluator.evaluate(&graph, &|| stop.load(Ordering::Relaxed)),
+            );
             let done = Instant::now();
             let raised = setter.join().unwrap();
-            assert!(evaluated.cancelled, "cancel after {after:?} was not reported");
+            assert!(
+                evaluated.cancelled,
+                "cancel after {after:?} was not reported"
+            );
             done.saturating_duration_since(raised)
         });
         println!("cancel after {after:?}: evaluation returned {raised:?} later");
-        assert!(raised < STOPS_WITHIN, "cancel after {after:?} took {raised:?}");
+        assert!(
+            raised < STOPS_WITHIN,
+            "cancel after {after:?} took {raised:?}"
+        );
         assert!(!solidcraft_kernel::watch::is_cancelled());
     }
     // Nothing from the cancelled runs is cached: the same evaluator recomputes
     // the bit-identical result.
-    assert_eq!(volume(&mut evaluator, &graph, id).to_bits(), expected.to_bits());
+    assert_eq!(
+        volume(&mut evaluator, &graph, id).to_bits(),
+        expected.to_bits()
+    );
 }

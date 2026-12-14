@@ -2,7 +2,7 @@
 //! tessellation and a heavy boolean stop soon after their check says stop, leave nothing
 //! half-made in a body's caches, and give the same results as before while it says go on.
 use solidcraft_geom::Vec3;
-use solidcraft_kernel::{self as sk, BoolOp, Body, watch};
+use solidcraft_kernel::{self as sk, Body, BoolOp, watch};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -18,7 +18,10 @@ const BOOLEAN_STOPS_WITHIN: Duration = Duration::from_millis(1500);
 fn same_mesh(a: &solidcraft_geom::Mesh, b: &solidcraft_geom::Mesh) -> bool {
     a.triangles == b.triangles
         && a.positions.len() == b.positions.len()
-        && a.positions.iter().zip(&b.positions).all(|(p, q)| p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits() && p.z.to_bits() == q.z.to_bits())
+        && a.positions
+            .iter()
+            .zip(&b.positions)
+            .all(|(p, q)| p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits() && p.z.to_bits() == q.z.to_bits())
 }
 
 /// Run `work` with a check that says stop `after` it starts; how long the work took past that.
