@@ -1869,6 +1869,55 @@ fn unreadable_latest_recovery_continues_in_a_new_slot_and_keeps_the_old_snapshot
 }
 
 #[test]
+fn failed_write_after_rotation_preserves_latest_previous_bytes_and_listing() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    let second = templates::create(1);
+
+    // Latest is second; the known-good fallback is first.
+    slot.save(&first).unwrap();
+    let first_bytes = fs::read(slot.path()).unwrap();
+    slot.save(&second).unwrap();
+    let old_latest = slot.path().to_path_buf();
+    let old_previous = old_latest.with_file_name("previous.morph");
+    assert_eq!(fs::read(&old_previous).unwrap(), first_bytes);
+
+    // An unreadable latest forces the real rotation path. The replacement
+    // passes validation but exceeds the serialized 8 MB limit, so the write
+    // into the fresh slot fails without relying on OS permissions.
+    fs::write(&old_latest, b"{broken").unwrap();
+    let script_bytes = nodes::script::MAX_SCRIPT_BYTES;
+    let nodes_needed = MAX_PROJECT_BYTES / script_bytes + 1;
+    assert!(nodes_needed <= nodes::model::MAX_NODES);
+    let mut graph = Graph::default();
+    let script = "a".repeat(script_bytes);
+    for _ in 0..nodes_needed {
+        let id = graph.add(NodeKind::Expression, [0., 0.]).unwrap();
+        graph.node_mut(id).unwrap().script.clone_from(&script);
+    }
+    let oversized = Project::new("oversized", graph);
+    oversized.validate().unwrap();
+
+    let result = slot.save_rotating(&oversized);
+
+    // Rotation moved to a fresh slot, but the failed write published nothing.
+    assert!(result.is_err());
+    assert_ne!(slot.path(), &old_latest);
+    assert!(!slot.path().exists());
+    assert_eq!(fs::read(&old_latest).unwrap(), b"{broken");
+    assert_eq!(fs::read(&old_previous).unwrap(), first_bytes);
+    assert_eq!(persistence::load(&old_previous).unwrap(), first);
+
+    // Only the abandoned slot's latest and previous remain complete snapshots.
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.contains(&old_latest));
+    assert!(candidates.contains(&old_previous));
+}
+
+#[test]
 fn read_only_latest_recovery_continues_in_a_new_slot_without_replacing_it() {
     let temp = TempDir::new();
     let legacy = temp.file("recovery.morph");
