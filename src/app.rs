@@ -6499,10 +6499,8 @@ mod autosave_guidance_tests {
         }
         let project = Project::new("oversized autosave", graph);
         project.validate().unwrap();
-        assert!(
-            persistence::check_encoded_size(&project).is_err(),
-            "fixture must exceed the encoded project limit"
-        );
+        let error = persistence::encode_normal_copy(&project).unwrap_err();
+        assert!(persistence::is_project_too_large(&error), "{error}");
         project
     }
 
@@ -6518,7 +6516,7 @@ mod autosave_guidance_tests {
         )));
         fs::create_dir(&root.0).unwrap();
         let prior = Project::new("prior", Graph::default());
-        let mut slot = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        let slot = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
         slot.save(&prior).unwrap();
         let prior_path = slot.path().to_path_buf();
         let prior_bytes = fs::read(&prior_path).unwrap();
