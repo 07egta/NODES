@@ -98,7 +98,7 @@ fn document_cross_container_preserves_local_normals_and_hierarchy() {
             }
             assert_eq!(decoded.buffers(), original.buffers());
             // The original NORMAL accessor is 3 x float32 VEC3, starting at byte 36.
-            for chunk in decoded.buffers()[0][36..72].chunks_exact(12) {
+            for chunk in decoded.buffers()[0][36..72].as_chunks::<12>().0 {
                 let n = std::array::from_fn(|i| {
                     f32::from_le_bytes(chunk[4 * i..4 * i + 4].try_into().unwrap()) as f64
                 });
@@ -134,7 +134,9 @@ fn native_export_uses_expected_world_coordinates_and_correct_winding() {
         &document.buffers()[view["buffer"].as_u64().unwrap() as usize][offset..offset + len]
     };
     for (chunk, expected) in read_view(positions)
-        .chunks_exact(12)
+        .as_chunks::<12>()
+        .0
+        .iter()
         .zip(WORLD.into_iter().flatten())
     {
         let actual = std::array::from_fn(|i| {
@@ -143,8 +145,10 @@ fn native_export_uses_expected_world_coordinates_and_correct_winding() {
         close(actual, expected, 1e-6);
     }
     let actual_indices: Vec<u32> = read_view(indices)
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes(b.try_into().unwrap()) as u32)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b) as u32)
         .collect();
     assert_eq!(
         actual_indices,
