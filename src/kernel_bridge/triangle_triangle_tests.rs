@@ -466,6 +466,8 @@ fn disjoint_pairs_the_rounded_overlap_reported_are_rejected_exactly() {
     }
 }
 
+type PairFn = fn([P3; 3], [P3; 3]) -> Option<(P3, P3)>;
+
 /// Deterministic workloads timed against the exact-path oracle. Run with
 /// `--nocapture` (ideally optimised) to read the numbers; only agreement is
 /// asserted.
@@ -503,7 +505,7 @@ fn triangle_pair_workloads_timing() {
         ("coplanar/shared/nearly flat", flat),
     ] {
         // Best of seven rounds, so a busy machine only inflates the numbers.
-        let time = |f: fn([P3; 3], [P3; 3]) -> Option<(P3, P3)>| {
+        let time = |f: PairFn| {
             let mut best = f64::INFINITY;
             let mut found = 0;
             for _ in 0..7 {
