@@ -18,12 +18,14 @@ use crate::{
     viewport::{PreviewItem, Viewport, ViewportContextAction},
 };
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
+#[cfg(test)]
+use nodes::graph_clipboard::duplicate_selection;
 use nodes::{
     annotations, cad_parameter_reference, cluster,
     diagnostics::{self, DiagnosticReport},
     engine::{Evaluation, Evaluator},
     gcode,
-    graph_clipboard::{GraphClipboard, duplicate_selection, duplicate_selection_in_project},
+    graph_clipboard::{GraphClipboard, duplicate_selection_in_project},
     latest_channel::{self, LatestReceiver, LatestSender},
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
     persistence::{self, History, Project},
