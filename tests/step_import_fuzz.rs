@@ -793,10 +793,7 @@ fn malformed_step_never_panics_hangs_or_explodes() {
     let mut failures = Vec::new();
     let (mut count, mut slowest, mut slowest_name) = (0usize, Duration::ZERO, String::new());
     let (mut heaviest, mut largest) = (0usize, 0usize);
-    loop {
-        let Some((name, bytes)) = cases.pop().or_else(|| fixture_cases.next()) else {
-            break;
-        };
+    while let Some((name, bytes)) = cases.pop().or_else(|| fixture_cases.next()) {
         // Reproduction aids: run only cases whose name contains a filter, and write them out.
         if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
             continue;
