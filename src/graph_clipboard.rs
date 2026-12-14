@@ -7,6 +7,7 @@ use crate::{
     cluster::ClusterDef,
     model::{Graph, MAX_NODES, Node, NodeId, valid_position},
     multi_port::{PortProject, PortRef, Wire},
+    persistence::{Project, check_encoded_size},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,14 +90,39 @@ impl GraphClipboard {
         if self.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let min = self.nodes.iter().fold([f32::INFINITY; 2], |min, n| {
-            [min[0].min(n.position[0]), min[1].min(n.position[1])]
-        });
-        self.paste(graph, [at[0] - min[0], at[1] - min[1]])
+        self.paste(graph, self.paste_offset(at))
+    }
+
+    /// GUI paste: build and validate the whole candidate document, including
+    /// the file-size budget, before replacing `project`.
+    pub fn paste_at_project(
+        &self,
+        project: &mut Project,
+        at: [f32; 2],
+    ) -> Result<BTreeSet<NodeId>, String> {
+        if self.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        self.paste_project(project, self.paste_offset(at))
     }
 
     pub fn paste(&self, graph: &mut Graph, offset: [f32; 2]) -> Result<BTreeSet<NodeId>, String> {
         self.apply(graph, offset, false)
+    }
+
+    pub fn paste_project(
+        &self,
+        project: &mut Project,
+        offset: [f32; 2],
+    ) -> Result<BTreeSet<NodeId>, String> {
+        self.apply_project(project, offset, false)
+    }
+
+    fn paste_offset(&self, at: [f32; 2]) -> [f32; 2] {
+        let min = self.nodes.iter().fold([f32::INFINITY; 2], |min, n| {
+            [min[0].min(n.position[0]), min[1].min(n.position[1])]
+        });
+        [at[0] - min[0], at[1] - min[1]]
     }
 
     fn apply(
@@ -112,6 +138,29 @@ impl GraphClipboard {
         let mapping = self.insert(&mut candidate, offset, retain_external)?;
         candidate.validate()?;
         *graph = candidate;
+        Ok(mapping.into_values().collect())
+    }
+
+    fn apply_project(
+        &self,
+        project: &mut Project,
+        offset: [f32; 2],
+        retain_external: bool,
+    ) -> Result<BTreeSet<NodeId>, String> {
+        if self.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        // One document clone replaces the existing graph clone. The clipboard
+        // is published only after both validation and the save-size budget pass.
+        let mut candidate = project.clone();
+        let mapping = self.insert(&mut candidate.graph, offset, retain_external)?;
+        candidate.validate()?;
+        if let Err(error) = check_encoded_size(&candidate) {
+            return Err(format!(
+                "追加後の作品ファイルが上限（8 MB）を超えるため追加できません。追加するノードを減らすか、大きな値を削除してから再試行してください（{error}）"
+            ));
+        }
+        *project = candidate;
         Ok(mapping.into_values().collect())
     }
 
@@ -222,6 +271,16 @@ pub fn duplicate_selection(
     offset: [f32; 2],
 ) -> Result<BTreeSet<NodeId>, String> {
     GraphClipboard::capture(graph, selected)?.apply(graph, offset, true)
+}
+
+/// GUI duplicate: same atomic whole-document guard as paste, while retaining
+/// incoming graph wires from the duplicated selection.
+pub fn duplicate_selection_in_project(
+    project: &mut Project,
+    selected: &BTreeSet<NodeId>,
+    offset: [f32; 2],
+) -> Result<BTreeSet<NodeId>, String> {
+    GraphClipboard::capture(&project.graph, selected)?.apply_project(project, offset, true)
 }
 
 /// Fragment of a tagged document. Port IDs and input keys remain unchanged,
