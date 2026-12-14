@@ -127,8 +127,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::GcodeContour => spec!(
             "等高線パス",
-            "輪切りの輪郭から、壁（外壁・内壁）の経路を作ります。順序 0=外壁が先 1=内壁が先。底の層は底の充填密度（既定 100 % で中実。0 は充填なし）、上面の層は中実（線幅どおりに塗りつぶし）にします。その間の層は充填密度（0〜100 %。0 は充填なし）の間隔で埋めます。穴や空洞は別の輪郭として壁を作ります。壁を 2 本以上にする単純なオフセットは、尖った角や薄い部分で崩れることがあります。",
-            "contour perimeter walls extrude path infill density solid top bottom gcode 等高線 壁 パス 経路 充填 密度 上面 底面 中実",
+            "輪切りの輪郭から、壁（外壁・内壁）の経路を作ります。順序 0=外壁が先 1=内壁が先。底の層は底の充填密度（既定 100 % で中実。0 は充填なし）、上面の層は中実（線幅どおりに塗りつぶし）にします。その間の層は充填密度（0〜100 %。0 は充填なし）の間隔で埋めます。穴や空洞は別の輪郭として壁を作ります。初層だけに広がり補正（エレファントフット補正）を付けられます。壁を 2 本以上にする単純なオフセットは、尖った角や薄い部分で崩れることがあります。",
+            "contour perimeter walls extrude path infill density solid top bottom gcode 等高線 壁 パス 経路 充填 密度 上面 底面 中実 初層 広がり 補正 elephant foot",
             Gcode,
             [
                 JOB,
@@ -161,6 +161,21 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                     0.,
                     100.,
                     1.
+                ),
+                n(
+                    "elephant_foot",
+                    "初層の広がり補正 (mm、0=なし)",
+                    0.,
+                    0.,
+                    5.,
+                    0.05
+                ),
+                i(
+                    "elephant_target",
+                    "補正の対象（0=外形 1=穴 2=両方）",
+                    0.,
+                    0.,
+                    2.
                 )
             ]
         ),
@@ -684,12 +699,17 @@ fn apply(
                 top: index_of(inputs, 9)?.clamp(0, 50) as usize,
                 density: s(10)?,
                 bottom_density: s(11)?,
+                first: FirstLayer {
+                    elephant: s(12)?.clamp(0., 5.),
+                    target: index_of(inputs, 13)?.clamp(0, 2) as u8,
+                },
             };
             if !(0.0..=100.0).contains(&cfg.bottom_density) {
                 return Err("底の充填密度は 0〜100 % で指定してください。".into());
             }
-            job.paths = contour_paths(&job, cfg, cancel)?;
-            job.notes.clear();
+            let (paths, notes) = contour_paths(&job, cfg, cancel)?;
+            job.paths = paths;
+            job.notes = notes;
         }
         K::GcodeSpiral => {
             let bottom = index_of(inputs, 1)?.clamp(1, 50) as usize;
@@ -1255,6 +1275,25 @@ fn slice_mesh(
 // Paths from slices
 // ---------------------------------------------------------------------------
 
+/// First-layer-only elephant-foot correction. Zero keeps the old output.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct FirstLayer {
+    /// Inward move of outer contours and outward move of holes, mm.
+    elephant: f64,
+    /// 0 = outer contours, 1 = holes, 2 = both.
+    target: u8,
+}
+
+/// Move a first-layer ring toward the material's inside: inward for an outer loop,
+/// and outward for a reversed hole loop. `None` if the ring collapses or flips.
+fn first_layer_shift(ring: &[[f64; 2]], hole: bool, d: f64) -> Option<Vec<[f64; 2]>> {
+    let area = gcode::signed_area(ring);
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let shifted = offset_left(ring, if hole { -sign * d } else { sign * d })?;
+    let new_area = gcode::signed_area(&shifted);
+    (new_area * area > 0.0 && new_area.abs() > 0.5).then_some(shifted)
+}
+
 #[derive(Clone, Copy)]
 struct ContourConfig {
     walls: usize,
@@ -1272,6 +1311,7 @@ struct ContourConfig {
     /// Fill density in percent for the bottom layers. Line spacing is the line width divided
     /// by it; 0 fills nothing, 100 keeps them solid.
     bottom_density: f64,
+    first: FirstLayer,
 }
 
 /// Distance between infill lines for a density in percent. A solid layer uses the line width.
@@ -1359,7 +1399,7 @@ fn contour_paths(
     job: &GcodeJob,
     cfg: ContourConfig,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<PathSeg>, String> {
+) -> Result<(Vec<PathSeg>, Vec<Issue>), String> {
     if job.slices.is_empty() {
         return Err("輪切りがありません。「輪切り」のあとにつないでください。".into());
     }
@@ -1369,6 +1409,7 @@ fn contour_paths(
     let width = job.profile.width;
     let half = if cfg.inset { 0.5 } else { 0.0 };
     let mut paths: Vec<PathSeg> = Vec::new();
+    let mut notes: Vec<Issue> = Vec::new();
     let mut points = 0usize;
     let mut seam: Option<[f64; 2]> = None;
     for (layer, slice) in job.slices.iter().enumerate() {
@@ -1389,6 +1430,25 @@ fn contour_paths(
             let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
             if hole {
                 base.reverse();
+            }
+            if layer == 0 && cfg.first.elephant > 0.0 {
+                let applies = match cfg.first.target {
+                    0 => !hole,
+                    1 => hole,
+                    _ => true,
+                };
+                if applies {
+                    match first_layer_shift(&base, hole, cfg.first.elephant) {
+                        Some(shifted) => base = shifted,
+                        None => notes.push(Issue {
+                            error: false,
+                            text: format!(
+                                "1層目の輪郭 {} は広がり補正で消えるため、補正せずに出力しました。",
+                                loop_index + 1
+                            ),
+                        }),
+                    }
+                }
             }
             let area0 = gcode::signed_area(&base);
             let mut previous = area0.abs();
@@ -1489,7 +1549,7 @@ fn contour_paths(
     if paths.is_empty() {
         return Err("経路ができませんでした。壁の本数を減らすか、形状を確認してください。".into());
     }
-    Ok(paths)
+    Ok((paths, notes))
 }
 
 fn spiral_paths(
@@ -1742,6 +1802,7 @@ mod tests {
             top: 0,
             density: 0.,
             bottom_density: 100.,
+            first: FirstLayer::default(),
         };
         let infill_count = |bottom_density: f64| {
             let cfg = ContourConfig {
@@ -1750,6 +1811,7 @@ mod tests {
             };
             contour_paths(&j, cfg, &never)
                 .unwrap()
+                .0
                 .iter()
                 .filter(|p| p.kind == PathKind::Infill)
                 .count()
@@ -1788,8 +1850,9 @@ mod tests {
             top: 0,
             density: 0.,
             bottom_density: 100.,
+            first: FirstLayer::default(),
         };
-        let paths = contour_paths(&j, cfg, &never).unwrap();
+        let paths = contour_paths(&j, cfg, &never).unwrap().0;
         let outer = paths.iter().filter(|p| p.kind == PathKind::Outer).count();
         let inner = paths.iter().filter(|p| p.kind == PathKind::Inner).count();
         let infill = paths.iter().filter(|p| p.kind == PathKind::Infill).count();
@@ -1807,7 +1870,7 @@ mod tests {
             inner_first: true,
             ..cfg
         };
-        let swapped = contour_paths(&j, cfg, &never).unwrap();
+        let swapped = contour_paths(&j, cfg, &never).unwrap().0;
         assert_eq!(swapped[0].kind, PathKind::Inner);
     }
 
@@ -2058,8 +2121,9 @@ mod tests {
             top: 0,
             density: 0.,
             bottom_density: 100.,
+            first: FirstLayer::default(),
         };
-        let paths = contour_paths(&j, cfg, &never).unwrap();
+        let paths = contour_paths(&j, cfg, &never).unwrap().0;
         // Every layer: outer boundary (2 walls) and cavity boundary (2 walls).
         for layer in 0..j.slices.len() as u32 {
             let walls: Vec<&PathSeg> = paths
@@ -2114,8 +2178,9 @@ mod tests {
             top: 0,
             density: 0.,
             bottom_density: 100.,
+            first: FirstLayer::default(),
         };
-        let paths = contour_paths(&j, cfg, &never).unwrap();
+        let paths = contour_paths(&j, cfg, &never).unwrap().0;
         for layer in two_loop_layers {
             let walls = paths.iter().filter(|p| p.layer == layer as u32).count();
             assert_eq!(walls, 4, "layer {layer}");
@@ -2156,8 +2221,9 @@ mod tests {
             top,
             density,
             bottom_density: 100.,
+            first: FirstLayer::default(),
         };
-        (contour_paths(&j, cfg, &never).unwrap(), width)
+        (contour_paths(&j, cfg, &never).unwrap().0, width)
     }
 
     #[test]
@@ -2212,8 +2278,263 @@ mod tests {
                 top: 0,
                 density: bad,
                 bottom_density: 100.,
+                first: FirstLayer::default(),
             };
             assert!(contour_paths(&j, cfg, &never).is_err());
         }
+    }
+
+    fn first_layer_contour_cfg(first: FirstLayer) -> ContourConfig {
+        ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 0,
+            spacing: 1.0,
+            inset: false,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            top: 0,
+            density: 0.,
+            bottom_density: 0.,
+            first,
+        }
+    }
+
+    fn hollow_contour_job() -> GcodeJob {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let job = GcodeJob::new(printer);
+        let mesh = hollow_box(0.0, 20.0, 5.0, 15.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
+        let mut job = job;
+        job.slices = slices;
+        job.profile.layer_h = 1.0;
+        job
+    }
+
+    fn path_max_x(paths: &[PathSeg], layer: u32) -> f64 {
+        paths
+            .iter()
+            .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn outer_max_x(paths: &[PathSeg], layer: u32) -> f64 {
+        paths
+            .iter()
+            .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .fold(f64::MIN, f64::max)
+    }
+
+    #[test]
+    fn first_layer_ports_are_appended_and_disabled_by_default() {
+        let inputs = K::GcodeContour.spec().inputs;
+        let old = [
+            "job",
+            "walls",
+            "order",
+            "bottom_layers",
+            "spacing",
+            "inset",
+            "pattern",
+            "angle",
+            "alternate",
+            "top_layers",
+            "density",
+            "bottom_density",
+        ];
+        assert_eq!(inputs.len(), old.len() + 2);
+        for (input, key) in inputs.iter().zip(old) {
+            assert_eq!(input.key, key);
+        }
+        assert_eq!(inputs[12].key, "elephant_foot");
+        assert_eq!(inputs[12].default, Some(0.));
+        assert!(!inputs[12].integer);
+        assert_eq!(inputs[13].key, "elephant_target");
+        assert_eq!(inputs[13].default, Some(0.));
+        assert!(inputs[13].integer);
+    }
+
+    #[test]
+    fn first_layer_default_is_identical_to_zero_settings() {
+        let job = hollow_contour_job();
+        let (plain, _) =
+            contour_paths(&job, first_layer_contour_cfg(FirstLayer::default()), &never).unwrap();
+        let (explicit_zero, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.,
+                target: 2,
+            }),
+            &never,
+        )
+        .unwrap();
+        assert_eq!(plain, explicit_zero);
+    }
+
+    #[test]
+    fn elephant_foot_outer_hole_and_both_targets_are_first_layer_only() {
+        let job = hollow_contour_job();
+        let (plain, _) =
+            contour_paths(&job, first_layer_contour_cfg(FirstLayer::default()), &never).unwrap();
+        let (outer, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 0,
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!((outer_max_x(&plain, 0) - outer_max_x(&outer, 0) - 0.2).abs() < 1e-6);
+        assert!((path_max_x(&plain, 0) - path_max_x(&outer, 0)).abs() < 1e-9);
+        assert!((outer_max_x(&plain, 1) - outer_max_x(&outer, 1)).abs() < 1e-9);
+
+        let (holes, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 1,
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!((path_max_x(&holes, 0) - path_max_x(&plain, 0) - 0.2).abs() < 1e-6);
+        assert!((outer_max_x(&plain, 0) - outer_max_x(&holes, 0)).abs() < 1e-9);
+        assert!((path_max_x(&plain, 1) - path_max_x(&holes, 1)).abs() < 1e-9);
+
+        let (both, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 2,
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!((outer_max_x(&plain, 0) - outer_max_x(&both, 0) - 0.2).abs() < 1e-6);
+        assert!((path_max_x(&both, 0) - path_max_x(&plain, 0) - 0.2).abs() < 1e-6);
+        assert!((outer_max_x(&plain, 1) - outer_max_x(&both, 1)).abs() < 1e-9);
+        assert!((path_max_x(&plain, 1) - path_max_x(&both, 1)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn allowed_elephant_foot_collapse_warns_without_removing_the_wall() {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let mut job = GcodeJob::new(printer);
+        job.profile.layer_h = 1.0;
+        job.slices = vec![Slice {
+            z_top: 1.0,
+            loops: vec![vec![[0., 0.], [0.2, 0.], [0.2, 0.2], [0., 0.2]]],
+        }];
+        let cfg = ContourConfig {
+            spacing: 0.05,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 5.,
+                target: 0,
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("広がり補正"));
+        assert!(!paths.is_empty());
+    }
+
+    fn tolerance_graph_hole_x(hole_mm: f64, elephant: f64) -> (f64, f64) {
+        let mut g = Graph::default();
+        let source = g.add(K::Box, [0., 0.]).unwrap();
+        g.bake_node(
+            source,
+            &Tree::single(Value::Mesh(Arc::new(hollow_box(0., 20., 5., 15.)))),
+        )
+        .unwrap();
+
+        let tolerance = g.add(K::MeshTolerance, [200., 0.]).unwrap();
+        g.node_mut(tolerance).unwrap().params.extend([
+            ("sx".to_string(), 1.),
+            ("sy".to_string(), 1.),
+            ("sz".to_string(), 1.),
+            ("offset".to_string(), 0.),
+            ("hole".to_string(), hole_mm),
+        ]);
+        g.connect(source, tolerance, "mesh").unwrap();
+
+        let printer = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        let slice = g.add(K::GcodeSlice, [0., 0.]).unwrap();
+        g.connect(tolerance, slice, "mesh").unwrap();
+        g.connect(printer, slice, "job").unwrap();
+        g.node_mut(slice)
+            .unwrap()
+            .params
+            .insert("layer_height".into(), 2.);
+
+        let contour = g.add(K::GcodeContour, [0., 0.]).unwrap();
+        g.connect(slice, contour, "job").unwrap();
+        g.node_mut(contour).unwrap().params.extend([
+            ("walls".to_string(), 1.),
+            ("bottom_layers".to_string(), 0.),
+            ("spacing".to_string(), 1.),
+            ("inset".to_string(), 0.),
+            ("top_layers".to_string(), 0.),
+            ("density".to_string(), 0.),
+            ("bottom_density".to_string(), 0.),
+            ("elephant_foot".to_string(), elephant),
+            (
+                "elephant_target".to_string(),
+                if elephant > 0. { 1. } else { 0. },
+            ),
+        ]);
+
+        let tree = eval(&g, contour).unwrap();
+        let Some(Value::Gcode(job)) = tree.branches.values().flatten().next() else {
+            panic!("no gcode job");
+        };
+        let hole_x = |layer: u32| {
+            let xs: Vec<f64> = job
+                .paths
+                .iter()
+                .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+                .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+                .collect();
+            xs.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        let (first, second) = (hole_x(0), hole_x(1));
+        assert!(
+            first.is_finite() && second.is_finite(),
+            "missing hole contours"
+        );
+        (first, second)
+    }
+
+    #[test]
+    fn mesh_tolerance_hole_compensation_and_first_layer_apply_once() {
+        let base = tolerance_graph_hole_x(0., 0.);
+        let global = tolerance_graph_hole_x(0.2, 0.);
+        let combined = tolerance_graph_hole_x(0.2, 0.1);
+
+        // MeshTolerance.hole=0.2 changes the hole diameter by 0.2 mm
+        // (0.1 mm per wall), on both layers.
+        assert!(
+            (global.0 - base.0 - 0.1).abs() < 0.02,
+            "{base:?} {global:?}"
+        );
+        assert!(
+            (global.1 - base.1 - 0.1).abs() < 0.02,
+            "{base:?} {global:?}"
+        );
+        // The first-layer hole correction adds exactly one 0.1 mm wall shift on
+        // layer 0, not a second copy of the global compensation.
+        assert!(
+            (combined.0 - global.0 - 0.1).abs() < 0.02,
+            "{global:?} {combined:?}"
+        );
+        assert!(
+            (combined.1 - global.1).abs() < 1e-9,
+            "layer 1 must not receive the first-layer correction"
+        );
     }
 }
