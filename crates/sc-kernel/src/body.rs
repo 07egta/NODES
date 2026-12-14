@@ -1534,6 +1534,31 @@ impl Body {
         if d.is_finite() && d > 0.0 { d } else { 1.0 }
     }
 
+    /// The size ([`Body::size`]) of the largest of this body's shells, each measured on its own
+    /// vertices: no more than [`Body::size`], and less when the body is in pieces far apart
+    /// (two small cylinders 100 m from each other), where the gap between them is not the size
+    /// of any feature. A body with one shell, a mesh body, or one whose shells give no span of
+    /// their own answers [`Body::size`].
+    pub fn piece_size(&self) -> f64 {
+        let size = self.size();
+        if self.mesh.is_some() {
+            return size;
+        }
+        let shells = self.solid.boundaries();
+        if shells.len() < 2 {
+            return size;
+        }
+        let mut largest: f64 = 0.0;
+        for shell in shells {
+            let bounds: Aabb3 = shell.vertex_iter().map(|v| from_p3(v.point())).collect();
+            let span = if bounds.is_empty() { 0.0 } else { bounds.diagonal() };
+            if span.is_finite() {
+                largest = largest.max(span);
+            }
+        }
+        if largest > 0.0 { largest.min(size) } else { size }
+    }
+
     /// A box around the body worked out without meshing it: its vertices and its edges' control
     /// points (a spline lies in the hull of its controls; a face's surface does not count, as an
     /// imported face is often trimmed from a far larger one). A face curving out beyond all of

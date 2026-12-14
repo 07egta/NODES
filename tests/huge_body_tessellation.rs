@@ -11,9 +11,16 @@ fn go() -> bool {
     false
 }
 
-/// Generous for a debug build on a shared CI machine; the meshes themselves take well under
-/// a second (a sphere of radius 1e5 used to take about 9 s and then fail).
-const QUICK: Duration = Duration::from_secs(5);
+/// The work a huge body's mesh may take is bounded by its triangle count ([`FEW`]); the clock
+/// only catches a hang. It is generous because a debug build on a loaded machine runs several
+/// times slower than alone (the meshes themselves take well under a second; a sphere of radius
+/// 1e5 used to take about 9 s and then fail on the triangle budget).
+const QUICK: Duration = Duration::from_secs(60);
+
+/// Far fewer triangles than [`limits::MAX_TRIANGLES`]: with at most 10 000 chords across its
+/// diagonal ([`tol::CHORD_LARGE_FRACTION`]), the densest primitive (a torus) makes about
+/// 90 000, whatever its size.
+const FEW: usize = 150_000;
 
 fn node(kind: K, args: &[f64], stop: &dyn Fn() -> bool) -> Result<Arc<BrepValue>, String> {
     let values: Vec<Value> = args.iter().map(|&x| Value::Number(x)).collect();
@@ -27,7 +34,7 @@ fn node(kind: K, args: &[f64], stop: &dyn Fn() -> bool) -> Result<Arc<BrepValue>
 fn check_budget(name: &str, b: &BrepValue, took: Duration) {
     let m = b.preview();
     assert!(
-        !m.triangles.is_empty() && m.triangles.len() <= limits::MAX_TRIANGLES,
+        !m.triangles.is_empty() && m.triangles.len() <= FEW.min(limits::MAX_TRIANGLES),
         "{name}: {} triangles",
         m.triangles.len()
     );
@@ -194,4 +201,38 @@ fn bodies_up_to_two_and_a_half_metres_keep_their_meshes() {
         };
         assert_eq!(**b.preview(), expected, "{name}");
     }
+}
+
+/// The chord follows the size of a body's largest piece, not the gap between its pieces: two
+/// 10 mm cylinders 131 m apart mesh as finely as one of them alone, and their union keeps a
+/// closed preview of the right volume.
+#[test]
+fn far_apart_small_pieces_keep_their_own_chord() {
+    let at = |x: f64| kb::cylinder([x, 0., 0.], [0., 0., 1.], 5., 10., &go).unwrap();
+    let (left, right) = (at(-65536.), at(65536.));
+    let alone = tol::body_chord(left.body());
+    assert_eq!(alone, tol::chord(left.body().size()));
+    let both = kb::boolean(&left, &right, Bool::Union, &go).unwrap();
+    assert_eq!(both.body().shell_count(), 2);
+    assert!(both.body().size() > 1e5, "{}", both.body().size());
+    assert!(
+        both.body().piece_size() < 20.,
+        "{}",
+        both.body().piece_size()
+    );
+    // The gap would have made it 13 m, wider than the cylinders.
+    assert!(tol::chord(both.body().size()) > 10.);
+    assert_eq!(tol::body_chord(both.body()), tol::CHORD_MAX);
+    assert!(both.is_closed());
+    let exact = 2. * 250. * std::f64::consts::PI;
+    let volume = both.volume().unwrap();
+    assert!((volume - exact).abs() < exact * 1e-6, "{volume}");
+    // A piece size that means nothing falls back to the whole size.
+    for piece in [f64::NAN, 0., -1., 1e9] {
+        assert_eq!(tol::chord_in_pieces(1e6, piece), tol::chord(1e6), "{piece}");
+    }
+    assert_eq!(
+        tol::chord_in_pieces(1e6, 1e5),
+        1e5 * tol::CHORD_LARGE_FRACTION
+    );
 }
