@@ -136,6 +136,30 @@ impl Fixture {
         id
     }
 
+    fn write_same_id_copy(&self, file_name: &str, name: &str) -> PathBuf {
+        let copy = self.scratch.0.join(file_name);
+        let mut graph = Graph::default();
+        let id = graph.add(self.kind, [0., 0.]).unwrap();
+        assert_eq!(id, self.id);
+        graph.node_mut(id).unwrap().script = BEFORE.into();
+        persistence::save(&copy, &Project::new(name, graph)).unwrap();
+        copy
+    }
+
+    fn assert_no_stale_draft_dialog(&mut self) {
+        let painted = self.run(vec![], false);
+        for title in [
+            "上限を超えた未適用の下書きがあります",
+            "履歴を移動すると未適用の下書きが失われます",
+            "削除すると未適用の下書きが失われます",
+        ] {
+            assert!(
+                find_text(&painted, title).is_none(),
+                "stale dialog after replacement: {title}"
+            );
+        }
+    }
+
     fn checkpoint_with_script(&mut self, id: NodeId, script: &str) {
         let mut previous = self.app.project.clone();
         previous.graph.node_mut(id).unwrap().script = script.into();
@@ -441,6 +465,148 @@ fn same_id_replacement_drops_the_focused_script_draft() {
         &f.ctx, &mut graph
     ));
     assert_eq!(graph.node(f.id).unwrap().script, BEFORE);
+}
+
+#[test]
+fn same_id_replacement_clears_pending_delete_intent_and_preserves_new_node() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-replacement-delete"),
+        (NodeKind::GcodeStart, "nodes-gcode-replacement-delete"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.focus_editor();
+        f.paste(AFTER);
+        f.app_delete_selected();
+        let intent = f
+            .app
+            .delete_drafts_pending
+            .as_ref()
+            .expect("changed draft must arm the delete confirmation");
+        assert!(intent.targets.contains(&f.id));
+
+        let copy = f.write_same_id_copy("copy.morph", "Copy");
+        let copy_path = copy.clone();
+        let ctx = f.ctx.clone();
+        f.app.perform(PendingAction::Open(copy), &ctx);
+
+        assert!(f.app.delete_drafts_pending.is_none());
+        assert!(f.app.oversized_pending.is_none());
+        assert!(f.app.history_drafts_pending.is_none());
+        assert_eq!(f.app.project.name, "Copy");
+        assert_eq!(f.script(), BEFORE);
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert!(f.draft_text().is_none());
+        assert!(f.rendered_widget_id_at(f.id).is_none());
+
+        f.assert_no_stale_draft_dialog();
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert_eq!(f.script(), BEFORE);
+        assert!(f.app.save_with_drafts(false, &f.ctx));
+        assert_eq!(
+            persistence::load(&copy_path)
+                .unwrap()
+                .graph
+                .node(f.id)
+                .unwrap()
+                .script,
+            BEFORE
+        );
+
+        // The cleared intent must not block a normal cross-document departure.
+        let next = f.write_same_id_copy("next.morph", "Next");
+        let next_path = next.clone();
+        let ctx = f.ctx.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            f.app.request(PendingAction::Open(next), ctx)
+        });
+        assert_eq!(f.app.project.name, "Next");
+        assert_eq!(f.app.file_path.as_ref(), Some(&next_path));
+    }
+}
+
+#[test]
+fn same_id_replacement_clears_pending_oversized_and_history_intents() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-replacement-oversized"),
+        (NodeKind::GcodeStart, "nodes-gcode-replacement-oversized"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.focus_editor();
+        let oversized = "あ".repeat(3000);
+        f.paste(&oversized);
+        f.run(vec![save_key()], false);
+        assert!(f.app.oversized_pending.is_some());
+
+        let copy = f.write_same_id_copy("oversized-copy.morph", "Copy oversized");
+        let copy_path = copy.clone();
+        let ctx = f.ctx.clone();
+        f.app.perform(PendingAction::Open(copy), &ctx);
+
+        assert!(f.app.oversized_pending.is_none());
+        assert!(f.app.delete_drafts_pending.is_none());
+        assert!(f.app.history_drafts_pending.is_none());
+        assert_eq!(f.app.project.name, "Copy oversized");
+        assert_eq!(f.script(), BEFORE);
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert!(f.draft_text().is_none());
+        assert!(f.rendered_widget_id_at(f.id).is_none());
+
+        f.assert_no_stale_draft_dialog();
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert_eq!(f.script(), BEFORE);
+        assert!(f.app.save_with_drafts(false, &f.ctx));
+        assert_eq!(
+            persistence::load(&copy_path)
+                .unwrap()
+                .graph
+                .node(f.id)
+                .unwrap()
+                .script,
+            BEFORE
+        );
+    }
+
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-replacement-history"),
+        (NodeKind::GcodeStart, "nodes-gcode-replacement-history"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.checkpoint_with_script(f.id, "a * 1");
+        f.focus_editor();
+        f.paste(AFTER);
+        f.app_undo();
+        assert_eq!(f.app.history_drafts_pending, Some(HistoryNavigation::Undo));
+
+        let copy = f.write_same_id_copy("history-copy.morph", "Copy history");
+        let copy_path = copy.clone();
+        let ctx = f.ctx.clone();
+        f.app.perform(PendingAction::Open(copy), &ctx);
+
+        assert!(f.app.oversized_pending.is_none());
+        assert!(f.app.delete_drafts_pending.is_none());
+        assert!(f.app.history_drafts_pending.is_none());
+        assert_eq!(f.app.project.name, "Copy history");
+        assert_eq!(f.script(), BEFORE);
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert!(f.draft_text().is_none());
+        assert!(f.rendered_widget_id_at(f.id).is_none());
+        assert!(!f.app.history.can_undo());
+        assert!(!f.app.history.can_redo());
+
+        f.assert_no_stale_draft_dialog();
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert_eq!(f.script(), BEFORE);
+        assert!(f.app.save_with_drafts(false, &f.ctx));
+        assert_eq!(
+            persistence::load(&copy_path)
+                .unwrap()
+                .graph
+                .node(f.id)
+                .unwrap()
+                .script,
+            BEFORE
+        );
+    }
 }
 
 #[test]

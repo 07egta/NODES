@@ -1655,6 +1655,12 @@ impl NodesApp {
         self.file_picker = None;
         self.after_save = None;
         self.confirm_action = None;
+        // Pending draft dialogs belong to the outgoing document. Direct
+        // replacement is not reachable while they are active through the
+        // normal UI, but install must never carry that state to a new document.
+        self.oversized_pending = None;
+        self.delete_drafts_pending = None;
+        self.history_drafts_pending = None;
         self.gcode_node = None;
         self.step_export = None;
         self.part_target = None;
