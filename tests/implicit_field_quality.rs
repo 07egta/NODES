@@ -172,8 +172,8 @@ fn smallest_doubled_area(mesh: &Mesh) -> f64 {
 }
 
 /// A field that is exactly zero on lattice points (a box whose faces lie on
-/// sample planes) used to put several crossing vertices on the same grid
-/// point, so the mesh held zero-area triangles and the node failed.
+/// sample planes) used to put the crossings of every edge at such a point a
+/// nanometre from it, so the mesh held zero-area triangles and the node failed.
 #[test]
 fn grid_aligned_zero_samples_do_not_make_zero_area_faces() {
     // Extent 2 and resolution 16 sample at -2.125 + 0.25 i, so faces at
