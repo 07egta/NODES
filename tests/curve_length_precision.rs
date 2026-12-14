@@ -4,7 +4,9 @@ use nodes::curve_nodes;
 use nodes::kernel_bridge;
 use nodes::model::{NodeKind, Value};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
+use std::hint::black_box;
 use std::sync::Arc;
+use std::time::Instant;
 
 fn near(a: f64, b: f64, tolerance: f64) {
     assert!((a - b).abs() <= tolerance, "{a} != {b} (tol {tolerance})");
@@ -133,6 +135,129 @@ fn closed_curve_does_not_repeat_its_seam_mark() {
     assert_eq!(points.len(), 7, "{points:?}");
     assert_eq!(points[0], [0.; 3]);
     assert_ne!(points[6], points[0]);
+}
+
+// The literal r(t) = (t, t^2, t^3/3) has speed sqrt(1 + 4t^2 + t^4), not
+// 1 + t^2.  Using y = t^2/sqrt(2) gives r'(t) = (1, sqrt(2)t, t^2), whose
+// speed is 1 + t^2, so its [0, 1] arc length is exactly 4/3.
+fn ordinary_cubic_nurbs(scale: f64, translation: [f64; 3]) -> NurbsCurve {
+    let controls = [
+        [0., 0., 0.],
+        [1. / 3., 0., 0.],
+        [2. / 3., FRAC_1_SQRT_2 / 3., 0.],
+        [1., FRAC_1_SQRT_2, 1. / 3.],
+    ];
+    let points = controls
+        .into_iter()
+        .map(|p| {
+            [
+                translation[0] + scale * p[0],
+                translation[1] + scale * p[1],
+                translation[2] + scale * p[2],
+            ]
+        })
+        .collect();
+    NurbsCurve::new(3, points, vec![1.; 4], vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap()
+}
+
+fn ordinary_cubic(scale: f64, translation: [f64; 3]) -> CurveGeometry {
+    CurveGeometry::nurbs(ordinary_cubic_nurbs(scale, translation))
+}
+
+#[test]
+fn ordinary_unweighted_cubic_matches_analytic_arc_length() {
+    let curve = ordinary_cubic(1., [0.; 3]);
+    let t = 0.37;
+    let point = curve.point(t).unwrap();
+    near(point[0], t, 1e-12);
+    near(point[1], FRAC_1_SQRT_2 * t * t, 1e-12);
+    near(point[2], t * t * t / 3., 1e-12);
+
+    let expected = 4. / 3.;
+    near(
+        curve.length_table(&|| false).unwrap().total(),
+        expected,
+        1e-9,
+    );
+    near(curve.length_value(&|| false).unwrap(), expected, 1e-9);
+}
+
+#[test]
+fn ordinary_unweighted_cubic_survives_reversal_scale_and_translation() {
+    for (scale, translation) in [
+        (1., [0.; 3]),
+        (2.5, [5., -3., 2.]),
+        (0.125, [-11., 7., -2.]),
+    ] {
+        let curve = ordinary_cubic(scale, translation);
+        let expected = 4. / 3. * scale;
+        let tolerance = 1e-9 * expected.max(1.);
+        near(
+            curve.length_table(&|| false).unwrap().total(),
+            expected,
+            tolerance,
+        );
+        near(curve.length_value(&|| false).unwrap(), expected, tolerance);
+        near(
+            curve.reversed().length_value(&|| false).unwrap(),
+            expected,
+            tolerance,
+        );
+    }
+}
+
+#[test]
+fn ordinary_unweighted_cubic_survives_nonuniform_knot_insertion() {
+    let base = ordinary_cubic(1., [0.; 3]);
+    let inserted = ordinary_cubic_nurbs(1., [0.; 3])
+        .insert_knot(0.2)
+        .unwrap()
+        .insert_knot(0.55)
+        .unwrap()
+        .insert_knot(0.81)
+        .unwrap();
+    let curve = CurveGeometry::nurbs(inserted);
+    let expected = 4. / 3.;
+    near(
+        curve.length_table(&|| false).unwrap().total(),
+        expected,
+        1e-9,
+    );
+    near(curve.length_value(&|| false).unwrap(), expected, 1e-9);
+
+    let t = 0.43;
+    let original = base.point(t).unwrap();
+    let split = curve.point(t).unwrap();
+    for axis in 0..3 {
+        near(split[axis], original[axis], 1e-12);
+    }
+}
+
+#[test]
+#[ignore = "opt-in diagnostic benchmark; run explicitly in release mode"]
+fn ordinary_unweighted_cubic_diagnostic_benchmark() {
+    const REPEATS: u32 = 2000;
+    let curve = ordinary_cubic(1., [0.; 3]);
+    let table = curve.length_table(&|| false).unwrap();
+
+    let legacy_start = Instant::now();
+    for _ in 0..REPEATS {
+        black_box(black_box(&curve).length_table(&|| false).unwrap().total());
+    }
+    let legacy_elapsed = legacy_start.elapsed();
+
+    let scalar_start = Instant::now();
+    for _ in 0..REPEATS {
+        black_box(black_box(&curve).length_value(&|| false).unwrap());
+    }
+    let scalar_elapsed = scalar_start.elapsed();
+
+    eprintln!(
+        "ordinary cubic diagnostic: repeats={REPEATS} legacy_total={:.16} legacy_ns={:.1} scalar_ns={:.1}",
+        table.total(),
+        legacy_elapsed.as_secs_f64() * 1e9 / f64::from(REPEATS),
+        scalar_elapsed.as_secs_f64() * 1e9 / f64::from(REPEATS),
+    );
 }
 
 #[test]
