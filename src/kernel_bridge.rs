@@ -1914,7 +1914,6 @@ pub fn cap_holes(b: &BrepValue, stop: Stop) -> R<BrepValue> {
             loops.entry(root).or_default().push((pa, pc));
         }
     }
-    let size = b.body().size();
     let chord = tol::body_chord(b.body());
     let edges = kernel("稜線の取得", stop, || b.body().edges(chord))?;
     let near = chord * 4. + tol::ABS;

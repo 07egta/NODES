@@ -33,6 +33,7 @@ fn node(kind: K, args: &[f64], stop: &dyn Fn() -> bool) -> Result<Arc<BrepValue>
 
 fn check_budget(name: &str, b: &BrepValue, took: Duration) {
     let m = b.preview();
+    eprintln!("{name}: {} triangles in {took:?}", m.triangles.len());
     assert!(
         !m.triangles.is_empty() && m.triangles.len() <= FEW.min(limits::MAX_TRIANGLES),
         "{name}: {} triangles",

@@ -575,7 +575,7 @@ thread_local! {
 pub(crate) fn shell_volume(shell: &mt::Shell) -> Option<f64> {
     let bounds: Aabb3 = shell.vertex_iter().map(|v| from_p3(v.point())).collect();
     let span = if bounds.is_empty() { 1.0 } else { bounds.diagonal() };
-    let deflection = Deflection { display: true, ..Deflection::chord(orientation_tolerance(span)) };
+    let deflection = Deflection { display: true, ..Deflection::chord(orientation_tolerance(span, span)) };
     let v = guard("shell volume", || Ok(shell.robust_triangulation_within(deflection).to_polygon().volume())).ok()?;
     v.is_finite().then_some(v)
 }
@@ -607,14 +607,40 @@ fn signed_volume(solid: &Solid, tol: f64) -> Result<(f64, usize)> {
 /// Unlike [`shell_volume`], a negative coarse volume is checked again on a finer mesh.
 pub(crate) fn faces_inward(shell: &mt::Shell) -> Result<bool> {
     let solid = guard("shell", || Solid::try_new(vec![shell.clone()]).map_err(|e| KernelError::Failed(format!("shell: {e}"))))?;
-    Ok(signed_volume(&solid, orientation_tolerance(span_of(&solid)))?.0 < 0.0)
+    let span = span_of(&solid);
+    Ok(signed_volume(&solid, orientation_tolerance(span, span))?.0 < 0.0)
 }
 
 /// Deflection the orientation mesh uses: coarse enough for a large solid, fine enough that a
 /// small one still tessellates. `unmeshed_faces` counts at the same value, so the count the
 /// orientation mesh produced is reused instead of meshing the body again.
-fn orientation_tolerance(span: f64) -> f64 {
-    (span * 0.01).clamp(1e-3, 1.0)
+///
+/// Past 1 mm it grows again with `piece`, the span of the solid's largest shell
+/// ([`piece_span`]), at 1e-4 of it: at 1 mm alone the mesh grew with the solid (a torus 300 m
+/// across took seconds to orient), while a sign needs no more than 10 000 chords across. Up to
+/// a 10 m piece nothing changes, and pieces far apart do not coarsen each other.
+fn orientation_tolerance(span: f64, piece: f64) -> f64 {
+    let piece = if piece.is_finite() && piece > 0.0 { piece.min(span) } else { span };
+    let grown = if piece.is_finite() { piece * 1e-4 } else { 0.0 };
+    (span * 0.01).clamp(1e-3, 1.0).max(grown)
+}
+
+/// The span ([`span_of`]) of the largest of `solid`'s shells, each on its own vertices; `span`
+/// (the whole solid's) when it has one shell or its shells give none of their own.
+fn piece_span(solid: &Solid, span: f64) -> f64 {
+    let shells = solid.boundaries();
+    if shells.len() < 2 {
+        return span;
+    }
+    let mut largest: f64 = 0.0;
+    for shell in shells {
+        let bounds: Aabb3 = shell.vertex_iter().map(|v| from_p3(v.point())).collect();
+        let d = if bounds.is_empty() { 0.0 } else { bounds.diagonal() };
+        if d.is_finite() {
+            largest = largest.max(d);
+        }
+    }
+    if largest > 0.0 { largest.min(span) } else { span }
 }
 
 /// Bounding-box diagonal of a solid's vertices (1 when it has no finite extent).
@@ -1055,7 +1081,7 @@ impl Body {
         // Orient outward: a closed solid must have positive volume (meshed finely enough that
         // every face comes out: a face missing from a coarse mesh can flip the sign).
         let span = span_of(&solid);
-        let tol = orientation_tolerance(span);
+        let tol = orientation_tolerance(span, piece_span(&solid, span));
         #[cfg(test)]
         ORIENTED.with(|n| n.set(n.get() + 1));
         // The faces missing from the coarse mesh are the same whichever way the solid turns out
@@ -1541,22 +1567,7 @@ impl Body {
     /// their own answers [`Body::size`].
     pub fn piece_size(&self) -> f64 {
         let size = self.size();
-        if self.mesh.is_some() {
-            return size;
-        }
-        let shells = self.solid.boundaries();
-        if shells.len() < 2 {
-            return size;
-        }
-        let mut largest: f64 = 0.0;
-        for shell in shells {
-            let bounds: Aabb3 = shell.vertex_iter().map(|v| from_p3(v.point())).collect();
-            let span = if bounds.is_empty() { 0.0 } else { bounds.diagonal() };
-            if span.is_finite() {
-                largest = largest.max(span);
-            }
-        }
-        if largest > 0.0 { largest.min(size) } else { size }
+        if self.mesh.is_some() { size } else { piece_span(&self.solid, size) }
     }
 
     /// A box around the body worked out without meshing it: its vertices and its edges' control
@@ -1963,7 +1974,7 @@ impl Body {
         if self.is_mesh() {
             return 0;
         }
-        let tol = orientation_tolerance(self.size());
+        let tol = orientation_tolerance(self.size(), self.piece_size());
         // The count [`Body::new`] already took at this tolerance, else the same count made now.
         let missing = match self.coarse_missing {
             Some((cached_tol, missing)) if cached_tol == tol => missing,

@@ -2767,6 +2767,32 @@ fn orientation_mesh_reuses_missing_face_check_at_matching_tolerance() {
     }
 }
 
+/// The orientation mesh of a solid is no finer than 1e-4 of its largest piece: a torus 300 m
+/// across is oriented on about the mesh it is displayed with, not on one a hundred times
+/// denser. Up to a 10 m piece it stays at the 1 mm it always was, and pieces far apart keep
+/// the tolerance of the largest of them, not of the gap.
+#[test]
+fn orientation_mesh_follows_the_largest_piece_past_ten_metres() {
+    let torus = torus(Vec3::ZERO, 1e5, 5e4).unwrap();
+    let (tol, missing) = torus.coarse_missing.unwrap();
+    assert_eq!(tol, torus.size() * 1e-4);
+    assert_eq!(missing, 0);
+    assert!(measure_mass(&torus).unwrap().volume > 0.0);
+    for span in [1e3, 5e3] {
+        let block = box_solid(Vec3::ZERO, Vec3::splat(span)).unwrap();
+        assert!(block.size() <= 1e4, "{}", block.size());
+        assert_eq!(block.coarse_missing.map(|c| c.0), Some(1.0), "{span}");
+    }
+    let at = |x: f64| cylinder(Vec3::new(x, 0.0, 0.0), Vec3::Z, 5.0, 10.0).unwrap();
+    let apart = union_apart(&[at(-65536.0), at(65536.0)]).unwrap().unwrap();
+    assert_eq!(apart.shell_count(), 2);
+    assert!(apart.size() > 1e5);
+    assert!(apart.piece_size() < 20.0, "{}", apart.piece_size());
+    assert_eq!(apart.coarse_missing.map(|c| c.0), Some(1.0));
+    assert_eq!(apart.unmeshed_faces(), 0);
+    assert!(rel(measure_mass(&apart).unwrap().volume, 2.0 * 250.0 * PI) < 1e-6);
+}
+
 /// A trough whose floor falls about 1° toward a central drain, the fall starting right at the
 /// trough edges: four faces meet at each bottom corner (two walls, two fall facets) and at the
 /// drain (four facets). A tab on one end makes the body non-convex. The moved planes of four
