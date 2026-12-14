@@ -3028,6 +3028,12 @@ mod tests {
             v => panic!("mesh expected, got {:?}", v),
         }
     }
+    fn curve_len(values: &[Value]) -> usize {
+        match &values[0] {
+            Value::Curve(c) => c.points.len(),
+            v => panic!("curve expected, got {:?}", v),
+        }
+    }
     fn closed_positive(m: &Mesh) {
         let mut edges: BTreeMap<(u32, u32), (usize, i32)> = BTreeMap::new();
         for t in &m.triangles {
@@ -3745,6 +3751,117 @@ mod tests {
     fn vase_rejects_zero_or_overflowing_layer_counts() {
         assert!(vase(20., 80., 2., 0, 0., 64, 0, &|| false).is_err());
         assert!(vase(20., 80., 2., 0, 0., 64, usize::MAX, &|| false).is_err());
+    }
+
+    #[test]
+    fn generation_count_accepts_exact_limit_and_rejects_fractional_or_outside() {
+        assert_eq!(generation_count(0., 7).unwrap(), 0);
+        assert_eq!(generation_count(7., 7).unwrap(), 7);
+        assert_eq!(
+            generation_count(MAX_VERTICES as f64, MAX_VERTICES).unwrap(),
+            MAX_VERTICES
+        );
+        assert!(generation_count(8., 7).is_err());
+        assert!(generation_count(1.5, 7).is_err());
+        assert!(generation_count(-1., 7).is_err());
+        assert!(generation_count(f64::NAN, 7).is_err());
+        assert!(generation_count(f64::INFINITY, 7).is_err());
+    }
+
+    #[test]
+    fn curve_primitive_spec_boundaries_still_generate() {
+        let radius = Value::Number(10.);
+        for n in [8., 256.] {
+            let made = run(NodeKind::Circle, &[&radius, &Value::Number(n)], &|| false).unwrap();
+            assert_eq!(curve_len(&made), n as usize);
+        }
+        for n in [3., 64.] {
+            let made = run(NodeKind::Polygon, &[&radius, &Value::Number(n)], &|| false).unwrap();
+            assert_eq!(curve_len(&made), n as usize);
+        }
+        let inner = Value::Number(5.);
+        for n in [3., 48.] {
+            let made = run(
+                NodeKind::Star,
+                &[&radius, &inner, &Value::Number(n)],
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(curve_len(&made), (n as usize) * 2);
+        }
+        let (height, turns) = (Value::Number(10.), Value::Number(2.));
+        for n in [16., 1024.] {
+            let made = run(
+                NodeKind::Helix,
+                &[&radius, &height, &turns, &Value::Number(n)],
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(curve_len(&made), n as usize + 1);
+        }
+    }
+
+    #[test]
+    fn positive_minimum_counts_are_accepted_by_curve_guards() {
+        let radius = Value::Number(10.);
+        let one = Value::Number(1.);
+        let made = run(NodeKind::Circle, &[&radius, &one], &|| false).unwrap();
+        assert_eq!(curve_len(&made), 1);
+        let made = run(
+            NodeKind::Star,
+            &[&radius, &Value::Number(5.), &one],
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(curve_len(&made), 2);
+        let made = run(
+            NodeKind::Helix,
+            &[&radius, &Value::Number(10.), &Value::Number(1.), &one],
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(curve_len(&made), 2);
+    }
+
+    #[test]
+    fn fractional_count_is_rejected_by_normal_graph_before_generation() {
+        // The graph input contract already rejects fractions for integer ports;
+        // the generation guard never sees them. Keep that legacy behavior.
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        g.node_mut(number)
+            .unwrap()
+            .params
+            .insert("value".into(), 8.5);
+        let circle = add(&mut g, NodeKind::Circle);
+        g.connect(number, circle, "segments").unwrap();
+        let ev = Evaluator::default().evaluate(&g, &|| false);
+        let err = ev.outputs[&circle].as_ref().unwrap_err();
+        assert!(err.contains("整数"), "{err}");
+
+        // Stored parameters, including loaded-file values, use the same check.
+        let mut g = Graph::default();
+        let circle = add(&mut g, NodeKind::Circle);
+        g.node_mut(circle)
+            .unwrap()
+            .params
+            .insert("segments".into(), 8.5);
+        let ev = Evaluator::default().evaluate(&g, &|| false);
+        let err = ev.outputs[&circle].as_ref().unwrap_err();
+        assert!(err.contains("整数"), "{err}");
+    }
+
+    #[test]
+    fn out_of_range_count_is_rejected_before_generation_cap() {
+        let mut g = Graph::default();
+        let circle = add(&mut g, NodeKind::Circle);
+        g.node_mut(circle)
+            .unwrap()
+            .params
+            .insert("segments".into(), 1e300);
+        let ev = Evaluator::default().evaluate(&g, &|| false);
+        let err = ev.outputs[&circle].as_ref().unwrap_err();
+        assert!(err.contains("256"), "{err}");
     }
 
     #[test]
