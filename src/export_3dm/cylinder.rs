@@ -50,6 +50,19 @@ macro_rules! mint {
     };
 }
 
+/// A temporary quadratic Bezier span extracted from a side surface or rim.
+///
+/// The side surface itself is never rewritten: its original homogeneous rows and knots stay
+/// untouched for the exported carrier. These spans exist only for the algebraic proof, rim
+/// splitting and the pcurve intervals.
+#[derive(Clone)]
+struct BezierSpan {
+    u0: f64,
+    u1: f64,
+    /// One three-control row per V column.
+    controls: Vec<[[f64; 4]; 3]>,
+}
+
 /// One exact side surface of a right cylinder.
 struct SideSurface {
     face: usize,
@@ -57,6 +70,7 @@ struct SideSurface {
     v_knots: Vec<f64>,
     homogeneous: Vec<Vec<[f64; 4]>>,
     spans: usize,
+    bezier: Vec<BezierSpan>,
     v_domain: [f64; 2],
     #[allow(dead_code)]
     cap_for_v: [usize; 2],
@@ -64,24 +78,26 @@ struct SideSurface {
 
 impl SideSurface {
     fn u0(&self, span: usize) -> f64 {
-        self.u_knots[2 + 2 * span]
+        self.bezier[span].u0
     }
 
     fn u1(&self, span: usize) -> f64 {
-        self.u_knots[3 + 2 * span]
+        self.bezier[span].u1
     }
 
     fn row_control(&self, span: usize, v: usize) -> [[f64; 4]; 3] {
-        [
-            self.homogeneous[2 * span][v],
-            self.homogeneous[2 * span + 1][v],
-            self.homogeneous[2 * span + 2][v],
-        ]
+        self.bezier[span].controls[v]
     }
 
     fn row_boundary_points(&self, v: usize) -> Result<[[f64; 3]; 2], String> {
         let first = dehomogenize(self.homogeneous[0][v], "側面の境界点")?;
-        let last = dehomogenize(self.homogeneous[2 * self.spans][v], "側面の境界点")?;
+        let last = self
+            .homogeneous
+            .last()
+            .and_then(|row| row.get(v))
+            .copied()
+            .ok_or_else(|| "側面の制御格子が空です".to_string())?;
+        let last = dehomogenize(last, "側面の境界点")?;
         Ok([first, last])
     }
 }
@@ -233,7 +249,7 @@ impl<'a> Build<'a> {
             return Err("複数側面の円柱は同じ NURBS ノット構成だけを受理します".into());
         }
         if (sides.len() == 1 && sides[0].spans != 4)
-            || (sides.len() == 2 && sides.iter().any(|side| side.spans != 2))
+            || (sides.len() == 2 && sides.iter().any(|side| !matches!(side.spans, 2 | 4)))
         {
             return Err("円柱の側面 U スパン数が由来ごとの構造と一致しません".into());
         }
@@ -1317,33 +1333,18 @@ fn side_surface(
     v_knots: &[f64],
     homogeneous: &[Vec<[f64; 4]>],
 ) -> Result<SideSurface, String> {
-    if homogeneous.len() < 5
-        || homogeneous.len().is_multiple_of(2)
-        || homogeneous.iter().any(|row| row.len() != 2)
-    {
+    if homogeneous.len() < 5 || homogeneous.iter().any(|row| row.len() != 2) {
         return Err(format!("側面 {face} の制御格子が未対応です"));
     }
-    let poles = homogeneous.len();
-    let spans = (poles - 1) / 2;
-    if spans != 2 && spans != 4 {
-        return Err(format!("側面 {face} の U スパン数が未対応です（{spans}）"));
+    let degree = u_knots
+        .len()
+        .checked_sub(homogeneous.len() + 1)
+        .ok_or_else(|| format!("側面 {face} の U 次数が求まりません"))?;
+    if degree != 2 {
+        return Err(format!("側面 {face} の U 次数が未対応です（{degree}）"));
     }
-    if u_knots.len() != poles + 3 || v_knots.len() != 4 {
-        return Err(format!("側面 {face} のノット数が未対応です"));
-    }
-    if !(u_knots[0] == u_knots[1]
-        && u_knots[1] == u_knots[2]
-        && u_knots[u_knots.len() - 1] == u_knots[u_knots.len() - 2]
-        && u_knots[u_knots.len() - 2] == u_knots[u_knots.len() - 3])
-    {
-        return Err(format!("側面 {face} の U ノットがクランプされていません"));
-    }
-    for span in 0..spans - 1 {
-        let a = u_knots[3 + 2 * span];
-        let b = u_knots[4 + 2 * span];
-        if a != b || a.partial_cmp(&u_knots[5 + 2 * span]) != Some(std::cmp::Ordering::Less) {
-            return Err(format!("側面 {face} の内部 U ノットが未対応です"));
-        }
+    if v_knots.len() != 4 {
+        return Err(format!("側面 {face} の V ノット数が未対応です"));
     }
     if !(v_knots[0] == v_knots[1] && v_knots[2] == v_knots[3] && v_knots[1] < v_knots[2]) {
         return Err(format!("側面 {face} の V ノットが未対応です"));
@@ -1355,15 +1356,197 @@ fn side_surface(
             }
         }
     }
+    let bezier = bezier_spans(u_knots, homogeneous)
+        .map_err(|error| format!("側面 {face} の U ノットを分割できません: {error}"))?;
+    if !matches!(bezier.len(), 2 | 4) {
+        return Err(format!(
+            "側面 {face} の U スパン数が未対応です（{}）",
+            bezier.len()
+        ));
+    }
     Ok(SideSurface {
         face,
         u_knots: u_knots.to_vec(),
         v_knots: v_knots.to_vec(),
         homogeneous: homogeneous.to_vec(),
-        spans,
+        spans: bezier.len(),
+        bezier,
         v_domain: [v_knots[1], v_knots[2]],
         cap_for_v: [usize::MAX; 2],
     })
+}
+
+/// Extract the Bezier spans of a degree-2 homogeneous B-spline row.
+///
+/// Every existing simple interior knot is raised once (degree - multiplicity) so that each
+/// span becomes a quadratic Bezier segment. The caller keeps the original control net and knot
+/// vector for the exported surface; the returned spans are temporary and carry the actual U
+/// interval of each span.
+fn bezier_spans(knots: &[f64], homogeneous: &[Vec<[f64; 4]>]) -> Result<Vec<BezierSpan>, String> {
+    let poles = homogeneous.len();
+    if poles < 3 {
+        return Err("制御点が少なすぎます".into());
+    }
+    let degree = knots
+        .len()
+        .checked_sub(poles + 1)
+        .ok_or_else(|| "次数が求まりません".to_string())?;
+    if degree != 2 {
+        return Err(format!("次数 {degree} は未対応です"));
+    }
+    let v_count = homogeneous.first().map_or(0, Vec::len);
+    if v_count == 0 || homogeneous.iter().any(|row| row.len() != v_count) {
+        return Err("制御格子の列数が揃っていません".into());
+    }
+    if knots.iter().any(|k| !k.is_finite()) || knots.windows(2).any(|pair| pair[0] > pair[1]) {
+        return Err("ノットが有限の非減少列ではありません".into());
+    }
+    let p = 2usize;
+    let start = knots[p];
+    let end = knots[poles];
+    if !(start < end) {
+        return Err("定義域が不正です".into());
+    }
+    if knots[..=p].iter().any(|k| *k != start) || knots[poles..].iter().any(|k| *k != end) {
+        return Err("クランプされていません".into());
+    }
+
+    let mut interior = Vec::new();
+    let mut i = p + 1;
+    while i < poles {
+        let knot = knots[i];
+        if !(knot > start && knot < end) {
+            return Err("定義域内に不正な内部ノットがあります".into());
+        }
+        let mut next = i + 1;
+        while next < poles && knots[next] == knot {
+            next += 1;
+        }
+        let multiplicity = next - i;
+        if multiplicity > 2 {
+            return Err("内部ノットの重複が多すぎます".into());
+        }
+        interior.push((knot, multiplicity));
+        i = next;
+    }
+
+    let mut knots = knots.to_vec();
+    let mut rows = homogeneous.to_vec();
+    for (knot, multiplicity) in interior {
+        if multiplicity == 1 {
+            insert_homogeneous_knot(&mut knots, &mut rows, knot)?;
+        }
+    }
+
+    let mut bounds = Vec::new();
+    bounds.push(start);
+    let mut i = p + 1;
+    while i < rows.len() {
+        let knot = knots[i];
+        if knot > *bounds.last().expect("start") && knot < end {
+            bounds.push(knot);
+        }
+        i += 1;
+    }
+    bounds.push(end);
+    if rows.len() != 2 * (bounds.len() - 1) + 1 {
+        return Err("分割後の制御点数が不一致です".into());
+    }
+
+    let mut spans = Vec::with_capacity(bounds.len() - 1);
+    for span in 0..bounds.len() - 1 {
+        let mut controls = Vec::with_capacity(v_count);
+        for v in 0..v_count {
+            let base = 2 * span;
+            let c0 = rows
+                .get(base)
+                .and_then(|row| row.get(v))
+                .copied()
+                .ok_or_else(|| "分割制御点がありません".to_string())?;
+            let c1 = rows
+                .get(base + 1)
+                .and_then(|row| row.get(v))
+                .copied()
+                .ok_or_else(|| "分割制御点がありません".to_string())?;
+            let c2 = rows
+                .get(base + 2)
+                .and_then(|row| row.get(v))
+                .copied()
+                .ok_or_else(|| "分割制御点がありません".to_string())?;
+            controls.push([c0, c1, c2]);
+        }
+        spans.push(BezierSpan {
+            u0: bounds[span],
+            u1: bounds[span + 1],
+            controls,
+        });
+    }
+    Ok(spans)
+}
+
+/// Insert one copy of an existing simple interior knot into every V row.
+fn insert_homogeneous_knot(
+    knots: &mut Vec<f64>,
+    rows: &mut Vec<Vec<[f64; 4]>>,
+    knot: f64,
+) -> Result<(), String> {
+    let poles = rows.len();
+    if poles < 3 || knots.len() != poles + 3 {
+        return Err("ノット挿入の次数が不正です".into());
+    }
+    let mut k = None;
+    for (index, value) in knots.iter().enumerate() {
+        if *value <= knot {
+            k = Some(index);
+        }
+    }
+    let k = k.ok_or_else(|| "挿入位置がありません".to_string())?;
+    let s = knots.iter().filter(|value| **value == knot).count();
+    if s != 1 {
+        return Err("挿入対象の内部ノットが単純ではありません".into());
+    }
+    if k < 2 || (k - 1 + 2) >= knots.len() {
+        return Err("挿入位置が範囲外です".into());
+    }
+    let v_count = rows.first().map_or(0, Vec::len);
+    let mut inserted = Vec::with_capacity(poles + 1);
+    for row in rows.iter().take(k - 1) {
+        inserted.push(row.clone());
+    }
+    let mix = k - 1;
+    let denominator = knots[mix + 2] - knots[mix];
+    if !(denominator > 0.0) {
+        return Err("ノット挿入の分母が正ではありません".into());
+    }
+    let weight = (knot - knots[mix]) / denominator;
+    let mut row = Vec::with_capacity(v_count);
+    for v in 0..v_count {
+        row.push(lerp_homogeneous(rows[mix][v], rows[mix - 1][v], weight));
+    }
+    inserted.push(row);
+    for row in rows.iter().skip(mix) {
+        inserted.push(row.clone());
+    }
+    if inserted.len() != poles + 1 {
+        return Err("ノット挿入後の制御点数が不正です".into());
+    }
+    let position = knots
+        .iter()
+        .position(|value| *value > knot)
+        .unwrap_or(knots.len());
+    knots.insert(position, knot);
+    *rows = inserted;
+    Ok(())
+}
+
+fn lerp_homogeneous(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
+    let s = 1.0 - t;
+    [
+        a[0] * t + b[0] * s,
+        a[1] * t + b[1] * s,
+        a[2] * t + b[2] * s,
+        a[3] * t + b[3] * s,
+    ]
 }
 
 fn cap_surface(
@@ -1473,6 +1656,18 @@ fn prove_cylinder(
                 }
             }
             rows.push(first);
+        }
+        let expected_total = if sides.len() == 1 {
+            std::f64::consts::TAU
+        } else {
+            std::f64::consts::PI
+        };
+        let total: f64 = sweeps.iter().sum();
+        if (total - expected_total).abs() > tol.max(1.0e-9) {
+            return Err(format!(
+                "側面 {} の U スパン角度の合計が円柱の側面と一致しません",
+                side.face + 1
+            ));
         }
         let [bottom, top] = [rows[0], rows[1]];
         if length(sub(sub(top.center, bottom.center), mul(axis, height))) > tol {
@@ -1589,34 +1784,43 @@ fn rim_curve_matches_row(
                 .len()
                 .checked_sub(homogeneous.len() + 1)
                 .ok_or_else(|| "リム曲線の次数が求まりません".to_string())?;
-            if degree != 2 || homogeneous.len() != 2 * side.spans + 1 {
+            if degree != 2 {
                 return Err("リム曲線が側面境界と同じ有理二次曲線ではありません".into());
             }
-            let forward = (0..side.spans)
-                .map(|span| {
-                    same_rational_triple(
-                        &homogeneous[2 * span..2 * span + 3],
-                        &side.row_control(span, v),
-                        tol,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .all(|same| same);
-            let reversed = (0..side.spans)
-                .map(|span| {
-                    let mut control = side.row_control(side.spans - 1 - span, v);
-                    control.reverse();
-                    same_rational_triple(&homogeneous[2 * span..2 * span + 3], &control, tol)
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .all(|same| same);
-            match (forward, reversed) {
-                (true, _) => Ok(Some(true)),
-                (false, true) => Ok(Some(false)),
-                _ => Ok(None),
+            let source_spans = bezier_spans(knots, std::slice::from_ref(homogeneous))
+                .map_err(|error| format!("リム曲線のノットを分割できません: {error}"))?;
+            if source_spans.len() != side.spans {
+                return Err("リム曲線と側面境界のスパン数が一致しません".into());
             }
+            let source_breaks = normalized_breaks(knots, homogeneous.len())?;
+            let side_breaks = normalized_breaks(&side.u_knots, side.homogeneous.len())?;
+            for knot_reverse in [false, true] {
+                if !break_layout_matches(&source_breaks, &side_breaks, knot_reverse) {
+                    continue;
+                }
+                for control_reverse in [false, true] {
+                    let mut matches = true;
+                    for span in 0..side.spans {
+                        let side_span = if knot_reverse {
+                            side.spans - 1 - span
+                        } else {
+                            span
+                        };
+                        let mut control = side.row_control(side_span, v);
+                        if control_reverse {
+                            control.reverse();
+                        }
+                        if !same_rational_triple(&source_spans[span].controls[0], &control, tol)? {
+                            matches = false;
+                            break;
+                        }
+                    }
+                    if matches {
+                        return Ok(Some(!control_reverse));
+                    }
+                }
+            }
+            Err("リム曲線のノット構成が側面境界と一致しません".into())
         }
         SourceCurve::CircleArc {
             frame,
@@ -1691,6 +1895,67 @@ fn same_rational_triple(
     let min = ratios.iter().copied().fold(f64::INFINITY, f64::min);
     let max = ratios.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     Ok((max - min).abs() <= 1.0e-9 * max.max(1.0))
+}
+
+fn normalized_breaks(knots: &[f64], poles: usize) -> Result<Vec<(f64, usize)>, String> {
+    let degree = knots
+        .len()
+        .checked_sub(poles + 1)
+        .ok_or_else(|| "次数が求まりません".to_string())?;
+    if degree != 2 || poles < 3 {
+        return Err("有理二次曲線ではありません".into());
+    }
+    let p = 2usize;
+    if knots.iter().any(|k| !k.is_finite()) || knots.windows(2).any(|pair| pair[0] > pair[1]) {
+        return Err("ノットが有限の非減少列ではありません".into());
+    }
+    let start = knots[p];
+    let end = knots[poles];
+    if !(start < end) {
+        return Err("定義域が不正です".into());
+    }
+    if knots[..=p].iter().any(|k| *k != start) || knots[poles..].iter().any(|k| *k != end) {
+        return Err("クランプされていません".into());
+    }
+    let mut breaks = Vec::new();
+    let mut i = p + 1;
+    while i < poles {
+        let knot = knots[i];
+        if !(knot > start && knot < end) {
+            return Err("定義域内に不正な内部ノットがあります".into());
+        }
+        let mut next = i + 1;
+        while next < poles && knots[next] == knot {
+            next += 1;
+        }
+        let multiplicity = next - i;
+        if multiplicity > 2 {
+            return Err("内部ノットの重複が多すぎます".into());
+        }
+        breaks.push(((knot - start) / (end - start), multiplicity));
+        i = next;
+    }
+    Ok(breaks)
+}
+
+fn break_layout_matches(source: &[(f64, usize)], side: &[(f64, usize)], reversed: bool) -> bool {
+    source.len() == side.len()
+        && source
+            .iter()
+            .enumerate()
+            .all(|(index, (break_, multiplicity))| {
+                let side_index = if reversed {
+                    side.len() - 1 - index
+                } else {
+                    index
+                };
+                let expected = if reversed {
+                    1.0 - side[side_index].0
+                } else {
+                    side[side_index].0
+                };
+                (*break_ - expected).abs() <= 1.0e-9 && *multiplicity == side[side_index].1
+            })
 }
 
 fn curve_lies_on_plane(

@@ -96,6 +96,28 @@ fn first_rim_curve_mut(brep: &mut Brep) -> &mut PortableCurve {
         .expect("rational rim curve")
 }
 
+fn reverse_first_rim_edge(brep: &mut Brep) {
+    let mut first = None;
+    for (index, edge) in brep.shells[0].edges.iter_mut().enumerate() {
+        if let PortableCurve::RationalSpline { homogeneous, .. } = &mut edge.curve {
+            homogeneous.reverse();
+            edge.vertices.reverse();
+            first = Some(index as u32);
+            break;
+        }
+    }
+    let first = first.expect("rational rim edge");
+    for face in &mut brep.shells[0].faces {
+        for loop_ in &mut face.loops {
+            for use_ in loop_ {
+                if use_.edge == first {
+                    use_.forward = !use_.forward;
+                }
+            }
+        }
+    }
+}
+
 fn tilt_first_cap(brep: &mut Brep) {
     let mut tilted = false;
     for face in &mut brep.shells[0].faces {
@@ -208,19 +230,23 @@ fn assert_source_sides_preserved(brep: &BrepValue, model: &cadmpeg_ir::document:
 
 #[test]
 fn native_and_translated_tilted_cylinders_round_trip_closed_exactly() {
-    for (base, axis, radius, height) in [
-        (Vec3::ZERO, Vec3::Z, 5.0, 20.0),
+    for (base, axis, radius, height, expected_edges, expected_vertices) in [
+        (Vec3::ZERO, Vec3::Z, 5.0, 20.0, 10, 8),
         (
             Vec3::new(3.0, -2.0, 1.0),
             Vec3::new(0.6, 0.8, 0.0),
             2.5,
             7.0,
+            18,
+            16,
         ),
         (
             Vec3::new(-7.0, 4.0, 2.0),
             Vec3::new(0.0, 0.0, -1.0),
             1.25,
             3.5,
+            18,
+            16,
         ),
     ] {
         let source = native_cylinder(base, axis, radius, height);
@@ -238,8 +264,12 @@ fn native_and_translated_tilted_cylinders_round_trip_closed_exactly() {
         assert_eq!(model.bodies.len(), 1);
         assert_eq!(model.tessellations.len(), 0);
         assert_eq!(model.faces.len(), 4, "two source side faces plus two caps");
-        assert_eq!(model.edges.len(), 10, "eight quarter rims plus two seams");
-        assert_eq!(model.vertices.len(), 8);
+        assert_eq!(
+            model.edges.len(),
+            expected_edges,
+            "the rim spans follow the source side's Bezier spans"
+        );
+        assert_eq!(model.vertices.len(), expected_vertices);
         assert_eq!(model.pcurves.len(), model.coedges.len());
         assert_source_sides_preserved(&source, model);
 
@@ -251,9 +281,118 @@ fn native_and_translated_tilted_cylinders_round_trip_closed_exactly() {
         assert!(cylinder.is_closed());
         assert!(!cylinder.body().is_mesh(), "never replaced by a mesh");
         assert_eq!(cylinder.face_count(), 4);
-        assert_eq!(cylinder.edge_count(), 10);
-        assert_eq!(cylinder.body().vertex_count(), 8);
+        assert_eq!(cylinder.edge_count(), expected_edges);
+        assert_eq!(cylinder.body().vertex_count(), expected_vertices);
     }
+}
+
+fn side_pcurve_us(model: &cadmpeg_ir::document::Model) -> Vec<f64> {
+    let mut us = Vec::new();
+    for face in &model.faces {
+        let Some(surface) = model
+            .surfaces
+            .iter()
+            .find(|surface| surface.id == face.surface)
+        else {
+            continue;
+        };
+        let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) = &surface.geometry else {
+            continue;
+        };
+        if nurbs.u_degree() != 2 || nurbs.v_degree() != 1 {
+            continue;
+        }
+        for loop_id in face.loops.iter() {
+            let Some(loop_) = model.loops.iter().find(|loop_| loop_.id == *loop_id) else {
+                continue;
+            };
+            for coedge_id in loop_.coedges() {
+                let Some(coedge) = model.coedges.iter().find(|coedge| coedge.id == *coedge_id)
+                else {
+                    continue;
+                };
+                let [pcurve_use] = coedge.pcurves.as_slice() else {
+                    continue;
+                };
+                let Some(pcurve) = model
+                    .pcurves
+                    .iter()
+                    .find(|pcurve| pcurve.id == pcurve_use.pcurve)
+                else {
+                    continue;
+                };
+                let Some(edge) = model.edges.iter().find(|edge| edge.id == coedge.edge) else {
+                    continue;
+                };
+                let Some(range) = edge.carrier.param_range() else {
+                    continue;
+                };
+                let [start, end] = range.finite_components();
+                for parameter in [start.get(), end.get()] {
+                    let uv = pcurve_uv(EvaluationAdmission::Standard, &pcurve.geometry, parameter)
+                        .expect("side pcurve evaluates")
+                        .get();
+                    us.push(uv.u);
+                }
+            }
+        }
+    }
+    us.sort_by(f64::total_cmp);
+    us.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-9);
+    us
+}
+
+#[test]
+fn tilted_six_pole_native_cylinder_keeps_source_sides_and_actual_intervals() {
+    let source = native_cylinder(
+        Vec3::new(3.0, -2.0, 1.0),
+        Vec3::new(0.6, 0.8, 0.0),
+        2.5,
+        7.0,
+    );
+    let sides = source_side_surfaces(&source);
+    assert_eq!(sides.len(), 2, "two native side surfaces");
+    for (u_knots, v_knots, homogeneous) in &sides {
+        assert_eq!(
+            homogeneous.len(),
+            6,
+            "the generic half-circle side is six-pole"
+        );
+        assert_eq!(u_knots.len(), 9);
+        assert_eq!(v_knots.len(), 4);
+        assert!(
+            u_knots[3] < u_knots[4] && u_knots[4] < u_knots[5],
+            "the generic side has simple interior knots: {u_knots:?}"
+        );
+    }
+
+    let (bytes, summary) =
+        encode_scene(&[], std::slice::from_ref(&source)).expect("generic native cylinder encodes");
+    assert_eq!(summary.breps_written, 1);
+    assert_eq!(summary.breps_skipped, 0);
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("cylinder archive decodes");
+    let model = &decoded.ir().model;
+    assert_eq!(model.faces.len(), 4);
+    assert_eq!(
+        model.edges.len(),
+        18,
+        "sixteen quarter-ish rim spans plus two seams"
+    );
+    assert_eq!(model.vertices.len(), 16);
+    assert_source_sides_preserved(&source, model);
+
+    let us = side_pcurve_us(model);
+    for expected in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        assert!(
+            us.iter().any(|u| (*u - expected).abs() <= 1.0e-9),
+            "side pcurves use the original U interval {expected}: {us:?}"
+        );
+    }
+
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("cylinder reimports");
+    assert_measured(&imported[0], 2.5, 7.0);
 }
 
 #[test]
@@ -571,6 +710,51 @@ fn same_topology_bulging_rim_is_refused() {
         error.contains("円柱") || error.contains("リム") || error.contains("境界"),
         "{error}"
     );
+}
+
+#[test]
+fn rim_knot_spacing_mismatch_is_refused() {
+    let source = mutated_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0, |brep| {
+        let curve = first_rim_curve_mut(brep);
+        let PortableCurve::RationalSpline { knots, .. } = curve else {
+            panic!("rational rim");
+        };
+        assert_eq!(knots.len(), 8, "canonical half-circle knots");
+        knots[3] = 0.4;
+        knots[4] = 0.4;
+    });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("a different rim knot spacing changes the source rim");
+    assert!(
+        error.contains("円柱") || error.contains("ノット") || error.contains("リム"),
+        "{error}"
+    );
+}
+
+#[test]
+fn normalized_rim_knots_are_accepted() {
+    let source = mutated_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0, |brep| {
+        let curve = first_rim_curve_mut(brep);
+        let PortableCurve::RationalSpline { knots, .. } = curve else {
+            panic!("rational rim");
+        };
+        for knot in knots.iter_mut() {
+            *knot *= 2.0;
+        }
+    });
+    let (_, summary) = encode_scene(&[], std::slice::from_ref(&source))
+        .expect("an affine-scaled rim parameter must be accepted");
+    assert_eq!(summary.breps_written, 1);
+    assert_eq!(summary.breps_skipped, 0);
+}
+
+#[test]
+fn reversed_rim_control_order_is_accepted() {
+    let source = mutated_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0, reverse_first_rim_edge);
+    let (_, summary) = encode_scene(&[], std::slice::from_ref(&source))
+        .expect("a reversed rim control order must still match the same side boundary");
+    assert_eq!(summary.breps_written, 1);
+    assert_eq!(summary.breps_skipped, 0);
 }
 
 #[test]
