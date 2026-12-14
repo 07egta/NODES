@@ -216,9 +216,13 @@ fn closed_near_seam_polyline_keeps_exact_closure() {
 
 #[test]
 fn closed_analytic_near_seam_keeps_exact_closure() {
-    // The y radius is 1e-8, so the last preview sample is about 2e-10 from the
-    // seam. The exact appended seam must survive; the y=0 crossings still split.
-    let geometry = CurveGeometry::arc([0., 0., 0.], [R, 0., 0.], [0., 1e-8, 0.], 0., TAU).unwrap();
+    // Check the full seam gap at the splitter's sampling density, not just Δy.
+    let geometry = CurveGeometry::arc([0.; 3], [1e-5, 0., 0.], [0., 1e-8, 0.], 0., TAU).unwrap();
+    let samples = geometry.preview(512, &|| false).unwrap();
+    let first = samples[0];
+    let last = samples.last().unwrap();
+    let gap = (last[0] - first[0]).hypot(last[1] - first[1]);
+    assert!(gap > 0. && gap <= 1e-9, "seam gap: {gap}");
     let curve = Arc::new(Curve {
         points: geometry.preview(32, &|| false).unwrap(),
         closed: true,
