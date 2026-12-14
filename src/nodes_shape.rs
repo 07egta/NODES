@@ -1554,8 +1554,7 @@ fn gyroid(
         for j in 0..dims[1] {
             for i in 0..dims[0] {
                 let g = field(lattice.point_at(i, j, l));
-                // A value of exactly zero would put crossings on grid points.
-                lattice.values.push(if g.abs() < 1e-9 { 1e-9 } else { g });
+                lattice.values.push(break_tie(g, &lattice.step));
             }
         }
     }
@@ -1588,6 +1587,19 @@ fn gyroid(
 pub(crate) const EMPTY_SCALAR_BOUNDARY: &str = "指定範囲に陰関数の境界が見つかりません。";
 
 const MAX_SCALAR_RES: usize = 64;
+
+/// Push a sample off the surface. A value at or next to zero would put the
+/// crossings of every edge meeting at that grid point on (or within rounding of)
+/// the point itself, and the triangles between them would have zero area. Such
+/// samples count as just outside, by a thousandth of the grid pitch: the
+/// crossings then sit about that far from the point, still placed by the
+/// neighbouring values so the faces follow the field. (A fixed 1e-9 left them
+/// a nanometre apart, under the zero-area check, on any field that is exactly
+/// zero on grid points, such as a box whose faces lie on sample planes.)
+pub(crate) fn break_tie(value: f64, step: &[f64; 3]) -> f64 {
+    let tie = 1e-3 * step[0].min(step[1]).min(step[2]);
+    if value.abs() < tie { tie } else { value }
+}
 
 // All three axes of mesh_scalar_field have the same origin, pitch and count.
 // Cache the exact point_at expression (not repeated addition) and its box clip.
@@ -1623,9 +1635,7 @@ fn fill_scalar_plane(
             if !f.is_finite() || f.abs() > 1e100 {
                 return Err("陰関数が有限の評価範囲を超えました。".into());
             }
-            let v = f.max(clip);
-            // Consistent tie policy avoids an exactly zero endpoint.
-            *slot = if v.abs() < 1e-9 { 1e-9 } else { v };
+            *slot = break_tie(f.max(clip), &lattice.step);
         }
     }
     Ok(())
@@ -1845,7 +1855,7 @@ mod tests {
                 }
                 let v = f.max(clip);
                 let slot = grid.index(x, y, z) % grid.values.len();
-                grid.values[slot] = if v.abs() < 1e-9 { 1e-9 } else { v };
+                grid.values[slot] = break_tie(v, &grid.step);
             }
         }
         Ok(())
