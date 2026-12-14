@@ -100,7 +100,10 @@ fn refined_separated_xy(a: &Brep, b: &Brep, budget: &mut usize) -> Option<bool> 
         }
 
         fn new(spans: &[Patch], [x, y]: [f64; 2]) -> Option<Self> {
-            if !x.is_finite() || !y.is_finite() || (x == 0. && y == 0.) {
+            // The fixed 2e-8 endpoint allowance is expressed for direction
+            // components no larger than one. Reject larger candidates here so
+            // an accidental unnormalised direction cannot shrink that margin.
+            if !x.is_finite() || !y.is_finite() || x.abs() > 1. || y.abs() > 1. || (x == 0. && y == 0.) {
                 return None;
             }
             // The direction is only a candidate; the strict support
@@ -145,11 +148,12 @@ fn refined_separated_xy(a: &Brep, b: &Brep, budget: &mut usize) -> Option<bool> 
         })
     };
     // The two cap seams give each axial prism four vertices; their XY mean is
-    // the cap centre for the symmetric case and merely a candidate direction
-    // otherwise. Normalising keeps the existing absolute endpoint allowance
-    // in the same units as the original unit/diagonal directions. The strict
-    // interval support test still decides acceptance, so a bad candidate can
-    // only return an inconclusive fallback.
+    // the cap centre for the symmetric case. This average is only a direction
+    // proposal, not a centre certificate and never an acceptance criterion.
+    // Dividing by the largest component keeps both components inside the
+    // constructor's absolute-value <= 1 precondition for the fixed 2e-8
+    // endpoint allowance. The strict interval support test still decides
+    // acceptance, so a bad candidate can only return an inconclusive fallback.
     let center = |body: &Brep| -> Option<[f64; 2]> {
         let shell = body.shells.first()?;
         if shell.vertices.is_empty() {
@@ -168,9 +172,9 @@ fn refined_separated_xy(a: &Brep, b: &Brep, budget: &mut usize) -> Option<bool> 
     let mut directions = vec![[1., 0.], [-1., 0.], [0., 1.], [0., -1.], [1., 1.], [-1., -1.], [1., -1.], [-1., 1.]];
     if let (Some(a_center), Some(b_center)) = (center(a_body), center(b_body)) {
         let difference = [b_center[0] - a_center[0], b_center[1] - a_center[1]];
-        let norm = difference[0].hypot(difference[1]);
-        if norm.is_finite() && norm > 0. {
-            directions.push([difference[0] / norm, difference[1] / norm]);
+        let scale = difference[0].abs().max(difference[1].abs());
+        if scale.is_finite() && scale > 0. {
+            directions.push([difference[0] / scale, difference[1] / scale]);
         }
     }
     let a = span_set(a_body)?;
@@ -970,11 +974,18 @@ mod refined_asymmetric_cases {
                 for (a, b) in [(&a, &b), (&b, &a)] {
                     let (ab, bb) = (convex_edge_box(&a.shells[0]).unwrap(), convex_edge_box(&b.shells[0]).unwrap());
                     assert!(!ab.iter().zip(bb).any(|(u, v)| u.hi < v.lo || v.hi < u.lo));
-                    if good == 0. {
-                        // A zero-budget trial must not fabricate separation for
-                        // a touching or overlapping pair, including the new
-                        // centre-direction candidate.
-                        assert_ne!(refined_separated_xy(a, b, &mut 0), Some(true));
+                    let mut budget = 1024;
+                    let direct = refined_separated_xy(a, b, &mut budget);
+                    if good == 1. {
+                        // A direct, nonzero-budget proof must actually return
+                        // the positive result, not merely let the compound
+                        // fallback succeed.
+                        assert_eq!(direct, Some(true), "direct proof refused ({x},{y}) + ({dx},{dy})");
+                    } else {
+                        // Some(false) is no separation; None is the explicit
+                        // budget/depth inconclusive result. Neither may be
+                        // promoted to the positive proof.
+                        assert_ne!(direct, Some(true), "direct proof fabricated ({x},{y}) + ({dx},{dy})");
                     }
                     let box_pair = Brep { version: a.version, shells: vec![a.shells[0].clone(), b.shells[0].clone()] };
                     let r = certified_compound_interval(box_pair);

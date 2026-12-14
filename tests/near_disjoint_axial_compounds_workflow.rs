@@ -102,6 +102,8 @@ fn near_disjoint_axial_compounds_measure_both_materials_after_reopen() {
         ([0., 0., 0.], rotated(11.25)),
         ([65_536., -65_536., 32.], [8.1, 0.]),
         ([-65_536., 65_536., -64.], [5.7, 5.7]),
+        ([65_536., -65_536., 32.], rotated(22.5)),
+        ([-65_536., 65_536., -64.], rotated(11.25)),
         ([0., 0., 0.], [16., 0.]),
     ] {
         for reverse in [false, true] {
