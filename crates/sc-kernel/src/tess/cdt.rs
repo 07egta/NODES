@@ -835,9 +835,9 @@ mod tests {
         let out = (0..n).map(|i| i as f64 / n as f64).map(|t| [10.0 + 27_000.0 * t, 6.0 * t.powf(1.5)]);
         let back = (0..n).map(|i| 1.0 - i as f64 / n as f64).map(|t| [10.0 + 27_000.0 * t, 10.0 - 2.0 * (1.0 - t).powi(2)]);
         let b: Vec<[f64; 2]> = out.chain(back).collect();
-        let whole = std::slice::from_ref(&(0..b.len()));
+        let whole = [0..b.len()];
         let started = std::time::Instant::now();
-        let Some((extra, tris)) = triangulate(&b, whole, Fill { seeds: &[], refine: None, shape: false, lenient: false }) else { panic!("meshes") };
+        let Some((extra, tris)) = triangulate(&b, &whole, Fill { seeds: &[], refine: None, shape: false, lenient: false }) else { panic!("meshes") };
         let took = started.elapsed();
         // A simple polygon of m nodes and no inner points: m - 2 triangles, every side kept.
         assert!(extra.is_empty());
