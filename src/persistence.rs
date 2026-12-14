@@ -20,7 +20,8 @@ pub(crate) mod unique_json;
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const PROJECT_TOO_LARGE_MESSAGE: &str = "作品ファイルが大きすぎます。上限は 8 MB です。";
-pub(crate) fn is_project_too_large(error: &str) -> bool {
+/// Reports whether the recovery encoder rejected a project for exceeding its size limit.
+pub fn is_project_too_large(error: &str) -> bool {
     error == PROJECT_TOO_LARGE_MESSAGE
 }
 /// Maximum UTF-8 byte length of a project name, as enforced by `validate`.
