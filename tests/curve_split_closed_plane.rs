@@ -272,6 +272,27 @@ fn closed_coplanar_run_wrapping_the_seam_is_isolated() {
 }
 
 #[test]
+fn closed_repeated_planar_coordinate_keeps_distinct_visits() {
+    // The same world coordinate is visited at two different parameters. The
+    // classifier must not coordinate-dedup the two contacts.
+    let input = [[0., 0., 0.], [1., 0., 1.], [0., 0., 0.], [-1., 0., -1.]];
+    let expected = vec![
+        vec![[0., 0., 0.], [-1., 0., -1.], [0., 0., 0.]],
+        vec![[0., 0., 0.], [1., 0., 1.], [0., 0., 0.]],
+    ];
+    let (value, _) = closed_poly(&input);
+    assert_pieces(&split(&value, 2., 0.), &expected);
+
+    let reversed: Vec<P> = input.iter().rev().copied().collect();
+    let (value, _) = closed_poly(&reversed);
+    let output = split(&value, 2., 0.);
+    assert_cyclic_pieces(&output, 2, 2, 0.);
+    let all: Vec<P> = piece_points(&output).into_iter().flatten().collect();
+    assert!(all.contains(&[1., 0., 1.]));
+    assert!(all.contains(&[-1., 0., -1.]));
+}
+
+#[test]
 fn fully_coplanar_closed_path_is_a_no_op() {
     let (value, original) = closed_poly(&[[0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [3., 0., 0.]]);
     assert_original(&split(&value, 2., 0.), &original);
