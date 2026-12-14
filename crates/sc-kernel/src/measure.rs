@@ -522,6 +522,27 @@ mod tests {
         assert!(measure(&ring).unwrap().merged.faces > 0);
     }
 
+    /// A part under a millimetre measures as the same part at full size, wherever it lies: the
+    /// mesh floors in millimetres once measured a torus 0.44 mm across 7e-4 short in volume.
+    #[test]
+    fn a_part_under_a_millimetre_measures_as_its_full_size_copy() {
+        let full = measure_mass(&torus(Vec3::ZERO, 16.0, 6.0).unwrap()).unwrap();
+        let at = Vec3::new(500.0, -30.0, 7.0);
+        for s in [1e-2, 1e-3] {
+            let small = torus(at, 16.0 * s, 6.0 * s).unwrap();
+            let m = measure_mass(&small).unwrap();
+            let (volume, area) = (m.volume / s.powi(3), m.area / s.powi(2));
+            assert!((volume / full.volume - 1.0).abs() < 1e-9, "scale {s:e}: volume {volume} against {}", full.volume);
+            assert!((area / full.area - 1.0).abs() < 1e-9, "scale {s:e}: area {area} against {}", full.area);
+            assert!(m.centroid.dist(at) < 1e-7 * s, "scale {s:e}: centre {:?}", m.centroid);
+            assert!(m.bbox.min.dist(at - Vec3::new(22.0, 22.0, 6.0) * s) < 0.1 * s, "scale {s:e}: box {:?}", m.bbox);
+            // The full measure takes the same numbers, and counts the part's own topology.
+            let whole = measure(&small).unwrap();
+            assert_eq!((whole.volume.to_bits(), whole.area.to_bits()), (m.volume.to_bits(), m.area.to_bits()));
+            assert!(whole.merged.faces > 0);
+        }
+    }
+
     /// A 10 mm cube at `at`, each side in n × n squares of two triangles, one face per side;
     /// without its first `open` triangles.
     fn cube(at: Vec3, n: usize, open: usize) -> Mesh {
