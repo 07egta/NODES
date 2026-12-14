@@ -224,6 +224,139 @@ pub fn duplicate_selection(
     GraphClipboard::capture(graph, selected)?.apply(graph, offset, true)
 }
 
+/// GUI cluster-editor duplicate. The edited cluster view is installed into a
+/// copy of the parent root for validation and the save-size check, then only
+/// the view is published. A rejected duplicate leaves `view` and `root` intact.
+pub fn duplicate_selection_in_cluster(
+    parent: &crate::persistence::Project,
+    root: &Graph,
+    cluster_id: u64,
+    view: &mut Graph,
+    selected: &BTreeSet<NodeId>,
+    offset: [f32; 2],
+) -> Result<BTreeSet<NodeId>, String> {
+    if selected.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut candidate_view = view.clone();
+    candidate_view.clusters.clone_from(&root.clusters);
+    let mapping = duplicate_selection(&mut candidate_view, selected, offset)?;
+    candidate_view.clusters.clear();
+    candidate_view.validate()?;
+    let mut candidate_root = root.clone();
+    let index = candidate_root
+        .clusters
+        .iter()
+        .position(|definition| definition.id == cluster_id)
+        .ok_or("部品定義が見つかりません")?;
+    candidate_root.clusters[index].graph = candidate_view;
+    let candidate = parent.with_graph(candidate_root);
+    candidate.validate()?;
+    if let Err(error) = crate::persistence::check_encoded_size(&candidate) {
+        return Err(format!(
+            "部品内の複製後の作品ファイルが上限（8 MB）を超えるため複製できません。複製するノードを減らすか、大きな値を削除してから再試行してください（{error}）"
+        ));
+    }
+    let mut candidate_graph = candidate.graph;
+    let candidate_view =
+        std::mem::replace(&mut candidate_graph.clusters[index].graph, Graph::default());
+    *view = candidate_view;
+    Ok(mapping)
+}
+
+#[cfg(test)]
+mod cluster_size_tests {
+    use super::*;
+    use crate::model::NodeKind;
+    use crate::persistence::{MAX_PROJECT_BYTES, Project};
+
+    fn cluster_fixture(
+        count: usize,
+        reserve: usize,
+    ) -> (Project, Project, Graph, Graph, u64, BTreeSet<NodeId>) {
+        let mut payload = "// linked worksheet revision\n".repeat(265);
+        payload.push('1');
+        let mut graph = Graph::default();
+        let mut previous = None;
+        let mut selected = Vec::new();
+        for index in 0..count {
+            let id = graph.add(NodeKind::Add, [index as f32 * 220., 0.]).unwrap();
+            graph.node_mut(id).unwrap().script = payload.clone();
+            if let Some(previous) = previous {
+                graph.connect(previous, id, "a").unwrap();
+                graph.connect(previous, id, "b").unwrap();
+            }
+            selected.push(id);
+            previous = Some(id);
+        }
+        let instance = crate::cluster::group_nodes(&mut graph, &selected, "part").unwrap();
+        let cluster_id = graph.node(instance).unwrap().cluster.unwrap();
+        let view = graph
+            .clusters
+            .iter()
+            .find(|definition| definition.id == cluster_id)
+            .unwrap()
+            .graph
+            .clone();
+        let selected_inner = view.nodes.iter().map(|node| node.id).collect();
+        let mut project = Project::new("cluster size", graph);
+        if reserve > 0 {
+            let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
+            let size = serde_json::to_vec_pretty(&project).unwrap().len() + 1;
+            let needed = MAX_PROJECT_BYTES
+                .saturating_sub(reserve)
+                .saturating_sub(size);
+            project.graph.node_mut(id).unwrap().script = "x".repeat(needed);
+        }
+        project.validate().unwrap();
+        let encoded = crate::persistence::encode_normal_copy(&project).unwrap();
+        if reserve > 0 {
+            assert!(encoded.len() < MAX_PROJECT_BYTES);
+        }
+        let root = project.graph.clone();
+        let parent = project.with_graph(Graph::default());
+        (project, parent, view, root, cluster_id, selected_inner)
+    }
+
+    #[test]
+    fn cluster_duplicate_rejected_near_limit_keeps_view_and_root_unchanged() {
+        let (_project, parent, mut view, root, cluster_id, selected) = cluster_fixture(128, 64);
+        let view_before = view.clone();
+        let root_before = root.clone();
+        let error = duplicate_selection_in_cluster(
+            &parent,
+            &root,
+            cluster_id,
+            &mut view,
+            &selected,
+            [28., 28.],
+        )
+        .unwrap_err();
+        assert!(error.contains("8 MB"), "{error}");
+        assert_eq!(view, view_before);
+        assert_eq!(root, root_before);
+    }
+
+    #[test]
+    fn cluster_duplicate_normal_project_still_succeeds() {
+        let (_project, parent, mut view, root, cluster_id, selected) = cluster_fixture(8, 0);
+        let root_before = root.clone();
+        let ids = duplicate_selection_in_cluster(
+            &parent,
+            &root,
+            cluster_id,
+            &mut view,
+            &selected,
+            [28., 28.],
+        )
+        .unwrap();
+        assert_eq!(ids.len(), selected.len());
+        assert_eq!(view.nodes.len(), selected.len() * 2);
+        assert!(view.validate().is_ok());
+        assert_eq!(root, root_before);
+    }
+}
+
 /// Fragment of a tagged document. Port IDs and input keys remain unchanged,
 /// and the relative wire order is preserved. No new graph or file format.
 #[derive(Clone, Debug)]

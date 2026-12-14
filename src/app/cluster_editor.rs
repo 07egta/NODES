@@ -119,6 +119,8 @@ pub(super) struct ClusterEditor {
     zoom: f32,
     add_at: Option<[f32; 2]>,
     ime_composing: bool,
+    /// Parent document metadata, captured once when the editor opens.
+    parent: Option<Project>,
 }
 
 impl Default for ClusterEditor {
@@ -130,6 +132,7 @@ impl Default for ClusterEditor {
             zoom: 1.,
             add_at: None,
             ime_composing: false,
+            parent: None,
         }
     }
 }
@@ -150,7 +153,19 @@ impl ClusterEditor {
 
     pub(super) fn clear(&mut self) {
         self.path.clear();
+        self.parent = None;
         self.reset_canvas();
+    }
+
+    /// Open from the parent document, retaining its metadata for whole-project
+    /// size checks without cloning the parent graph.
+    pub(super) fn open(&mut self, project: &Project, id: NodeId) -> Result<(), String> {
+        self.parent = Some(project.with_graph(Graph::default()));
+        if let Err(error) = self.enter(&project.graph, id) {
+            self.parent = None;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(super) fn enter(&mut self, root: &Graph, id: NodeId) -> Result<(), String> {
@@ -357,16 +372,21 @@ impl ClusterEditor {
                         error = Some(message);
                     }
                     if outcome.duplicate {
-                        view.graph.clusters.clone_from(&root.clusters);
-                        match nodes::graph_clipboard::duplicate_selection(
-                            &mut view.graph,
-                            &self.canvas.selected,
-                            [28., 28.],
-                        ) {
-                            Ok(ids) => self.canvas.selected = ids,
-                            Err(message) => error = Some(message),
+                        if let Some(parent) = self.parent.as_ref() {
+                            match nodes::graph_clipboard::duplicate_selection_in_cluster(
+                                parent,
+                                root,
+                                step.definition,
+                                &mut view.graph,
+                                &self.canvas.selected,
+                                [28., 28.],
+                            ) {
+                                Ok(ids) => self.canvas.selected = ids,
+                                Err(message) => error = Some(message),
+                            }
+                        } else {
+                            error = Some("部品編集の親作品情報がありません".into());
                         }
-                        view.graph.clusters.clear();
                     }
                     if outcome.toggle_off {
                         for node in &mut view.graph.nodes {
