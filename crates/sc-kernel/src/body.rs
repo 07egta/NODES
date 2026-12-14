@@ -107,7 +107,9 @@ impl SharedDisplay {
 
     fn mesh_at(&self, tol: f64, angle: f64) -> Option<&Mesh> {
         let key = (tol.to_bits(), angle.to_bits());
-        let (cached, mesh) = self.mesh.get_or_init(|| (key, self.original.reference_display_mesh_angular(tol, angle).ok()));
+        // Kept for every copy: made to the end whatever the caller's cancellation says.
+        let (cached, mesh) =
+            self.mesh.get_or_init(|| (key, crate::watch::uncancellable(|| self.original.reference_display_mesh_angular(tol, angle).ok())));
         // Keep one bounded shared entry. Other settings must tessellate the
         // requesting body rather than silently use the first resolution.
         if *cached == key { mesh.as_ref() } else { None }
@@ -414,7 +416,11 @@ fn refined_with_cache(pm: &PolygonMesh, surf: &mt::Surface, tol: f64, memoize: b
         };
         let mut next = Vec::with_capacity(tris.len());
         let mut any = false;
-        for t in &tris {
+        for (k, t) in tris.iter().enumerate() {
+            // None once cancelled: the mesh is then thrown away (see `Body::tessellate_at`).
+            if k % 1024 == 0 && crate::watch::is_cancelled() {
+                return None;
+            }
             let [a, b, c] = t;
             let m = [at(a, b), at(b, c), at(c, a)];
             any |= m.iter().any(Option::is_some);
@@ -1653,7 +1659,14 @@ impl Body {
     fn tessellate_at(&self, tol: f64, angle: f64, refine: bool, size: f64) -> Result<Mesh> {
         let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
         let tol = tol.max(size * 1e-6);
-        let mesh = || crate::profile::timed(crate::profile::Kind::Tessellate, || self.tessellate_within_untimed(tol, angle, refine));
+        // A cancelled tessellation (see `crate::watch::cancellable`) is an error, never kept.
+        let mesh = || {
+            if crate::watch::is_cancelled() {
+                return Err(crate::watch::cancelled_error("tessellation"));
+            }
+            let made = crate::profile::timed(crate::profile::Kind::Tessellate, || self.tessellate_within_untimed(tol, angle, refine));
+            if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error("tessellation")) } else { made }
+        };
         let memo = self.meshes.as_ref().filter(|m| std::sync::Arc::ptr_eq(&m.solid, &self.solid));
         // Held while meshing: threads asking for the same mesh wait for it rather than make it too.
         let Some(Ok(mut made)) = memo.map(|m| m.made.lock()) else { return mesh() };
@@ -1687,6 +1700,10 @@ impl Body {
             return Some(m.clone());
         }
         let made = std::sync::Arc::new(guard("boolean meshes", || Ok(truck_shapeops::meshes(&*self.solid, tol))).ok()?);
+        // Cancelled meshing leaves faces unmeshed: never keep it.
+        if crate::watch::is_cancelled() {
+            return None;
+        }
         if shells.len() >= MEMO_MESHES {
             shells.remove(0);
         }
@@ -1727,7 +1744,8 @@ impl Body {
                 let flip = !face.orientation();
                 let base = u32::try_from(out.positions.len()).unwrap_or(u32::MAX);
                 // Curved faces: split triangles that cut through the surface.
-                let refinement = if refine {
+                // None once cancelled: the mesh is then thrown away (see `tessellate_at`).
+                let refinement = if refine && !crate::watch::is_cancelled() {
                     solid_faces.get(fi).and_then(|sf| {
                         let surface = sf.surface();
                         if matches!(surface, mt::Surface::Plane(_)) { None } else { refined(&pm, &surface, tol) }

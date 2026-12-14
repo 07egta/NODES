@@ -548,8 +548,14 @@ fn trivial(
     if ma.triangles.len() + mb.triangles.len() > 80_000 {
         return None;
     }
+    // Each of these steps takes up to a few hundred milliseconds on large meshes: none once
+    // cancelled (the answer is thrown away, see `crate::watch::cancellable`).
+    let going_on = || (!crate::watch::is_cancelled()).then_some(());
+    going_on()?;
     let (ia, ib) = (ma.inside_index(), mb.inside_index());
+    going_on()?;
     let (b_in_a, a_in_b) = overlap(ma, mb, &ia, &ib)?;
+    going_on()?;
     const ALL: f64 = 0.997;
     let disjoint = b_in_a < NONE && a_in_b < NONE;
     // The samples only say that nearly all of one body is clear of, or inside, the other. A
@@ -650,7 +656,16 @@ fn take_attempt() -> bool {
 /// whichever way it was made, or none where a step it took does not report one.
 pub fn boolean(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
     crate::profile::timed(crate::profile::Kind::Boolean, || {
-        let result = boolean_untimed(a, b, op)?;
+        // Retries call this again: once cancelled, none starts.
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("boolean"));
+        }
+        let result = boolean_untimed(a, b, op);
+        // Retries and fallbacks give up quickly once cancelled; what they made is not the answer.
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("boolean"));
+        }
+        let result = result?;
         check_certified_box_presence(a, b, op, result.is_some())?;
         result.map(|body| checked_near_tangent_candidate(a, b, op, body)).transpose()
     })
@@ -1948,10 +1963,13 @@ pub(crate) fn nudged(r: Body, nb: &Body, counts: &[(usize, usize)]) -> Body {
 /// copies) keep the operands' face and edge order, and so does moving the result back, so the
 /// history truck records holds for the operands themselves.
 pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Vector3>, tol: f64) -> Result<(Solid, Option<recorded::Shapeops>)> {
+    if crate::watch::is_cancelled() {
+        return Err(crate::watch::cancelled_error("boolean"));
+    }
     if !take_attempt() {
         return Err(KernelError::Failed("no result in the tries it was given".into()));
     }
-    guard("boolean", || {
+    let made = guard("boolean", || {
         let (mut sa, mut sb) = (a.deep_copy(), b.deep_copy());
         if let Some(shift) = shift {
             sa = mt::builder::translated(&sa, shift);
@@ -1975,7 +1993,9 @@ pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Ve
         let (s, h) = res.ok_or_else(|| KernelError::Failed("no result".into()))?;
         let h = h.and_then(|h| recorded::shapeops(&h, &sb, tool_edges.as_ref()));
         Ok((if let Some(shift) = shift { mt::builder::translated(&s, -shift) } else { s }, h))
-    })
+    });
+    // Cut short by a cancellation: not a result, whatever came out.
+    if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error("boolean")) } else { made }
 }
 
 /// A boolean of `a` and `b` given as their pieces (`la`, `lb`); the result's pieces in one body.

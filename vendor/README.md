@@ -77,6 +77,10 @@ Changes:
   holds what lies outside it. Faces with reversed surfaces (a revolved body's) counted the wrong
   way, and a void dropped every face outside it: a cut beside a sealed void came out empty or
   with the body gone. An OR keeps truck's count.
+- `lib.rs`, `transversal/{integrate,loops_store,divide_face,intersection_curve}/mod.rs`: a set
+  operation gives up (`None`) at its next face pair, face or intersection polyline once the
+  cancel check of `truck_meshalgo::cancel` says stop. Without a check, or while it says go on,
+  nothing changes. `crates/sc-kernel/tests/kernel_cancel.rs` holds it.
 
 ## truck-geometry 0.5.0 (Apache-2.0, © RICOS Co. Ltd., https://github.com/ricosjp/truck)
 
@@ -299,6 +303,12 @@ Changes:
   ears would overlap (the pinched face of #1648 is one): it stays as it was.
   `crates/kernel/src/thin_face_tests.rs` holds it, `crates/kernel/tests/tess_loop_fill.rs` the
   ear clipping (through the `test-hooks` feature).
+- `cancel.rs` (new), `tessellation/triangulation.rs`, `analyzers/collision.rs`: a per-thread
+  cancel check that the caller installs. Once it says stop, edges are their two ends, faces get
+  no mesh and collision searches find nothing more, so a heavy tessellation ends within
+  milliseconds; the caller throws such a result away. The check goes with each edge and face to
+  the thread that meshes it. Without a check the result is the same bit for bit.
+  `crates/sc-kernel/tests/kernel_cancel.rs` holds it.
 
 ## matext4cgmath 0.1.0 (Apache-2.0, © RICOS Co. Ltd., https://github.com/ricosjp/matext4cgmath)
 
