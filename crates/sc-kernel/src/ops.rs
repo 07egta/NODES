@@ -1957,9 +1957,20 @@ pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Ve
             sa = mt::builder::translated(&sa, shift);
             sb = mt::builder::translated(&sb, shift);
         }
+        // Operands far outside the sizes the intersection's fixed tolerances are made for are
+        // intersected at a working size and the result is placed back (see [`working_frame`]).
+        let frame = working_frame(&sa, &sb);
+        let tol = match &frame {
+            Some(frame) => {
+                sa = frame.placed(&sa, true);
+                sb = frame.placed(&sb, true);
+                tol * frame.scale
+            }
+            None => tol,
+        };
         let tool_edges = (op == BoolOp::Cut).then(|| record::edge_origins(&sb, 1));
         // A body that keeps its meshes is meshed once for all its booleans at this tolerance.
-        let meshed = shift.is_none().then(|| a.boolean_meshes(tol)).flatten();
+        let meshed = (shift.is_none() && frame.is_none()).then(|| a.boolean_meshes(tol)).flatten();
         let and = |sa: &Solid, sb: &Solid| match &meshed {
             Some(m) => truck_shapeops::and_with_history_meshed(sa, m, sb, tol),
             None => truck_shapeops::and_with_history(sa, sb, tol),
@@ -1974,8 +1985,100 @@ pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Ve
         };
         let (s, h) = res.ok_or_else(|| KernelError::Failed("no result".into()))?;
         let h = h.and_then(|h| recorded::shapeops(&h, &sb, tool_edges.as_ref()));
+        let s = match &frame {
+            Some(frame) => frame.placed(&s, false),
+            None => s,
+        };
         Ok((if let Some(shift) = shift { mt::builder::translated(&s, -shift) } else { s }, h))
     })
+}
+
+/// Largest size (bounding-box diagonal of the operands' vertices, mm) the intersection takes as
+/// it lies; larger operands are intersected at [`WORKING_SIZE`].
+pub(crate) const WORKING_SIZE_MAX: f64 = 1.0e4;
+/// The size operands larger than [`WORKING_SIZE_MAX`] are brought to.
+const WORKING_SIZE: f64 = 100.0;
+
+/// A uniform scaling about the operands' centre that brings them to [`WORKING_SIZE`], and its
+/// inverse.
+pub(crate) struct WorkingFrame {
+    into: mt::Matrix4,
+    back: mt::Matrix4,
+    scale: f64,
+}
+
+impl WorkingFrame {
+    /// `solid` taken into the frame (`into`) or back out of it.
+    ///
+    /// Two of its parts are moved by hand rather than by truck's `transformed`. An intersection
+    /// curve's tolerance is kept in proportion to its size: truck multiplies it by the matrix's
+    /// operator norm, which is at least 1 for any matrix that keeps `w`, so a curve shrunk a
+    /// thousandfold would keep its old tolerance. And a surface of revolution (a sphere's
+    /// patches, a torus) taken in is rebuilt from its moved profile: truck only records the
+    /// matrix with it and does every parameter search on the surface as it was, at the size the
+    /// frame is there to avoid. Taken back out, it keeps that record, so later searches on the
+    /// result run at the working size too.
+    fn placed(&self, solid: &Solid, into: bool) -> Solid {
+        use mt::{Invertible, One, Transform, Transformed};
+        let (matrix, factor) = if into { (self.into, self.scale) } else { (self.back, 1.0 / self.scale) };
+        solid.mapped(
+            &|p: &mt::Point3| matrix.transform_point(*p),
+            &|c: &mt::Curve| match c {
+                mt::Curve::IntersectionCurve(ic) => {
+                    let mut moved = ic.transformed(matrix);
+                    *moved.editor().tol = ic.tolerance() * factor;
+                    mt::Curve::IntersectionCurve(moved)
+                }
+                other => other.transformed(matrix),
+            },
+            &|surface: &mt::Surface| match surface {
+                mt::Surface::RevolutedCurve(p) if into && *p.transform() == mt::Matrix4::one() => {
+                    let entity = p.entity();
+                    let axis = matrix.transform_vector(entity.axis());
+                    let rebuilt = mt::RevolutedCurve::by_revolution(
+                        entity.entity_curve().transformed(matrix),
+                        matrix.transform_point(entity.origin()),
+                        axis,
+                    );
+                    let mut moved = mt::Processor::new(rebuilt);
+                    if !p.orientation() {
+                        moved.invert();
+                    }
+                    mt::Surface::RevolutedCurve(moved)
+                }
+                other => other.transformed(matrix),
+            },
+        )
+    }
+}
+
+/// The frame the intersection of `a` and `b` runs in, when they are much larger than the sizes
+/// it is made for. truck's intersection compares points with fixed tolerances (`TOLERANCE` =
+/// 1e-6 mm) and stops its projections onto a surface by tests whose residuals grow with the
+/// square of the surface's size: about right for parts up to a few metres, but at 100 m the
+/// projections of an intersection's points onto a sphere no longer settle within `TOLERANCE`
+/// and every intersection curve is refused ("no result" after seconds of retries), while the
+/// same boolean a thousand times smaller succeeds. So it runs at that size: one uniform scaling
+/// about the centre of the operands' vertex box (exact up to rounding, and the same for both,
+/// so nothing about where they meet changes), undone on the result. `None` up to
+/// [`WORKING_SIZE_MAX`], where the operands are taken exactly as before. Smaller operands are
+/// not scaled up: truck evaluates its intersection curves later, in the operands' own frame,
+/// with the same fixed tolerances, so a result made at a larger size would not evaluate there.
+pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
+    let mut bounds = solidcraft_geom::Aabb3::EMPTY;
+    for v in a.vertex_iter().chain(b.vertex_iter()) {
+        bounds.add(from_p3(v.point()));
+    }
+    let size = bounds.diagonal();
+    if !size.is_finite() || size <= WORKING_SIZE_MAX {
+        return None;
+    }
+    let scale = WORKING_SIZE / size;
+    let c = (bounds.min + bounds.max) * 0.5;
+    let centre = mt::Vector3::new(c.x, c.y, c.z);
+    let into = mt::Matrix4::from_scale(scale) * mt::Matrix4::from_translation(-centre);
+    let back = mt::Matrix4::from_translation(centre) * mt::Matrix4::from_scale(1.0 / scale);
+    Some(WorkingFrame { into, back, scale })
 }
 
 /// A boolean of `a` and `b` given as their pieces (`la`, `lb`); the result's pieces in one body.
