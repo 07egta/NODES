@@ -562,8 +562,10 @@ fn closed_pipe_rail_has_no_closing_twist() {
 /// one's length.
 fn closed_space_rails() -> Vec<(String, Curve, f64)> {
     use crate::curve_geometry::{CurveGeometry, NurbsCurve};
+    /// A named closed curve: the point at an angle, given the tilt.
+    type Shape = (&'static str, fn(f64, f64) -> P);
     let tilt = 30f64.to_radians();
-    let shapes: [(&str, fn(f64, f64) -> P); 3] = [
+    let shapes: [Shape; 3] = [
         ("trefoil", |t, _| {
             [
                 10. * (t.sin() + 2. * (2. * t).sin()),
