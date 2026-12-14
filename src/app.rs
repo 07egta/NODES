@@ -6761,12 +6761,16 @@ impl eframe::App for NodesApp {
                 self.open_dialog(ctx);
             }
         }
-        // The recovery prompt owns this frame. Dismissing it clears
-        // `self.recovery`; restoring it also installs the recovered document.
-        // Either way, a drop delivered in the same frame must not import into,
-        // or open behind, the document being dismissed or restored. Use the
-        // frame-start state, not the post-dialog state.
-        if !showing_recovery {
+        // A recovery or departure modal owns this frame. Dismissing the
+        // recovery prompt clears `self.recovery`; restoring it also installs
+        // the recovered document. A departure modal can likewise complete in
+        // this frame. A drop delivered in the same frame must not import into,
+        // or open behind, the document being dismissed or restored, and must
+        // not replace a confirmation or Save As action that is still pending.
+        // Use the frame-start departure state plus the live state for a modal
+        // opened earlier in this frame, not the post-dialog state.
+        let departure_blocked = departure_modal_at_start || self.departure_modal_active();
+        if !showing_recovery && !departure_blocked {
             // Handle geometry drops on the visible document before a project
             // replacement can change it. The OS order of a mixed drop should
             // not decide which project receives the geometry or discard the

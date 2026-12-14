@@ -149,6 +149,10 @@ impl Fixture {
     }
 
     fn click(&mut self, label: &str) -> egui::FullOutput {
+        self.click_with_drop(label, None)
+    }
+
+    fn click_with_drop(&mut self, label: &str, drop: Option<PathBuf>) -> egui::FullOutput {
         // The first modal frame registers its layer; use the following paint
         // output to locate the real localized button, not a fixed coordinate.
         self.frame(vec![], false, None);
@@ -162,7 +166,7 @@ impl Fixture {
             modifiers: egui::Modifiers::NONE,
         };
         self.frame(vec![button(true)], false, None);
-        self.frame(vec![button(false)], false, None)
+        self.frame(vec![button(false)], false, drop)
     }
 
     fn assert_kept(&self, edited: &Graph, path: Option<&Path>) {
@@ -361,4 +365,104 @@ fn deferred_untitled_save_retains_its_destination_through_close_and_drop() {
         }
         assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
     }
+}
+
+#[test]
+fn same_frame_confirmation_completion_drop_keeps_the_chosen_destination() {
+    for destination in [Destination::New, Destination::Open, Destination::Exit] {
+        for label in ["保存して進む", "保存せず進む"] {
+            let mut f = Fixture::new();
+            let edited = f.edit();
+            f.begin(destination);
+            let third = f.root.0.join("third.morph");
+            persistence::save(&third, &Project::new("Third", Graph::default())).unwrap();
+
+            let output = f.click_with_drop(label, Some(third));
+            f.assert_departed(destination, &output);
+            if label == "保存して進む" {
+                assert_eq!(persistence::load(&f.source).unwrap().graph, edited);
+            } else {
+                assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
+            }
+            if destination == Destination::Exit {
+                assert_eq!(f.app.project.graph, edited);
+                assert_eq!(f.app.file_path.as_deref(), Some(f.source.as_path()));
+            }
+        }
+    }
+}
+
+#[test]
+fn geometry_drop_does_not_edit_behind_a_confirmation_or_save_as() {
+    let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    f.begin(Destination::Open);
+    let confirmation = f.root.0.join("part.stl");
+    std::fs::write(&confirmation, stl).unwrap();
+    f.frame(vec![], false, Some(confirmation));
+    assert_eq!(f.app.project.graph, edited);
+    assert!(f.app.dirty);
+    assert!(matches!(
+        &f.app.confirm_action,
+        Some(PendingAction::Open(path)) if path == &f.other
+    ));
+
+    let mut f = Fixture::new();
+    f.request_new();
+    f.frame(vec![], false, None);
+    let edited = f.edit();
+    f.begin(Destination::Open);
+    f.click("保存して進む");
+    assert!(matches!(
+        &f.app.after_save,
+        Some(PendingAction::Open(path)) if path == &f.other
+    ));
+    assert!(
+        f.app
+            .file_picker
+            .as_ref()
+            .is_some_and(|picker| picker.task == FileTask::Save)
+    );
+    let save_as = f.root.0.join("save-as.stl");
+    std::fs::write(&save_as, stl).unwrap();
+    f.frame(vec![], false, Some(save_as));
+    assert_eq!(f.app.project.graph, edited);
+    assert!(f.app.dirty);
+    assert!(matches!(
+        &f.app.after_save,
+        Some(PendingAction::Open(path)) if path == &f.other
+    ));
+    assert!(
+        f.app
+            .file_picker
+            .as_ref()
+            .is_some_and(|picker| picker.task == FileTask::Save)
+    );
+}
+
+#[test]
+fn failed_save_with_same_frame_drop_keeps_the_pending_destination() {
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    f.begin(Destination::Open);
+    let parent = f.source.parent().unwrap().to_path_buf();
+    let moved = f.root.0.join("moved");
+    std::fs::rename(&parent, &moved).unwrap();
+    let third = f.root.0.join("third.morph");
+    persistence::save(&third, &Project::new("Third", Graph::default())).unwrap();
+
+    let output = f.click_with_drop("保存して進む", Some(third));
+    f.assert_kept(&edited, Some(&f.source));
+    assert!(matches!(
+        &f.app.confirm_action,
+        Some(PendingAction::Open(path)) if path == &f.other
+    ));
+    assert!(f.app.after_save.is_none());
+    assert!(!has_command(&output, false));
+    assert!(f.app.toast.active().is_some_and(|toast| toast.error));
+
+    std::fs::rename(&moved, &parent).unwrap();
+    assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
 }
