@@ -1290,6 +1290,8 @@ const SEGMENT_EPS: f64 = 1e-9;
 const RELATION_WARNING: &str =
     "1層目の輪郭の位置関係が広がり補正で崩れるため、1層目の補正を取り消して出力しました。";
 const UNPROVEN_WARNING: &str = "1層目の輪郭の確認が計算量上限を超えたため、安全を確認できないので1層目の補正を取り消して出力しました。";
+const WALL_RELATION_WARNING: &str = "1層目の壁が広がり補正で接触・交差・自己交差・欠落するため、1層目の補正を取り消して出力しました。";
+const WALL_UNPROVEN_WARNING: &str = "1層目の壁の確認が計算量上限を超えたため、安全を確認できないので1層目の補正を取り消して出力しました。";
 
 struct CheckBudget<'a> {
     remaining: usize,
@@ -1343,7 +1345,13 @@ enum ShiftOutcome {
 
 struct PreparedLoop {
     base: Vec<[f64; 2]>,
+    original: Vec<[f64; 2]>,
     relaxed: bool,
+}
+
+struct PreparedFirstLayer {
+    loops: Vec<Option<PreparedLoop>>,
+    corrected: bool,
 }
 
 fn cross2(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
@@ -1630,6 +1638,11 @@ fn first_wall_ok(base: &[[f64; 2]], hole: bool, width: f64, half: f64) -> bool {
     wall_ring_ok(base, &ring, area, area0, area0.abs(), hole, true)
 }
 
+/// Prepare first-layer rings for correction. A rejected correction keeps the
+/// original ring and still marks it `relaxed`: the active first-layer wall pass
+/// deliberately bypasses the old 0.5 mm² cutoff so the original exterior of a tiny
+/// ring is emitted with a warning, even when disabled mode would drop it.
+/// `elephant_foot = 0` never enters this path.
 fn prepare_first_layer(
     slice: &Slice,
     depth: &[usize],
@@ -1638,17 +1651,15 @@ fn prepare_first_layer(
     half: f64,
     notes: &mut Vec<Issue>,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<Option<PreparedLoop>>, String> {
+) -> Result<PreparedFirstLayer, String> {
     let mut budget = CheckBudget::new(cancel);
     let mut loops: Vec<Option<PreparedLoop>> = Vec::with_capacity(slice.loops.len());
-    let mut originals: Vec<Option<Vec<[f64; 2]>>> = Vec::with_capacity(slice.loops.len());
-    let mut shifted_any = false;
+    let mut corrected = false;
     let mut layer_warning: Option<&'static str> = None;
     for (loop_index, lp) in slice.loops.iter().enumerate() {
         let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
         let Some(mut base) = gcode::resample_ring(lp, cfg.spacing)? else {
             loops.push(None);
-            originals.push(None);
             continue;
         };
         if hole {
@@ -1665,7 +1676,7 @@ fn prepare_first_layer(
                 ShiftOutcome::Shifted(shifted) => {
                     if first_wall_ok(&shifted, hole, width, half) {
                         base = shifted;
-                        shifted_any = true;
+                        corrected = true;
                     } else {
                         notes.push(Issue {
                             error: false,
@@ -1690,20 +1701,18 @@ fn prepare_first_layer(
                 }
             }
         }
-        originals.push(Some(original));
         loops.push(Some(PreparedLoop {
             base,
+            original,
             relaxed: applies,
         }));
     }
-    if layer_warning.is_none() && shifted_any {
+    if layer_warning.is_none() && corrected {
         let mut before = Vec::new();
         let mut after = Vec::new();
-        for (prepared, original) in loops.iter().zip(&originals) {
-            if let (Some(prepared), Some(original)) = (prepared, original) {
-                before.push(original.clone());
-                after.push(prepared.base.clone());
-            }
+        for item in loops.iter().flatten() {
+            before.push(item.original.clone());
+            after.push(item.base.clone());
         }
         match first_layer_relationships(&before, &after, &mut budget)? {
             CheckOutcome::Safe => {}
@@ -1712,17 +1721,17 @@ fn prepare_first_layer(
         }
     }
     if let Some(text) = layer_warning {
-        for (prepared, original) in loops.iter_mut().zip(&originals) {
-            if let (Some(prepared), Some(original)) = (prepared, original) {
-                prepared.base.clone_from(original);
-            }
+        for item in loops.iter_mut().flatten() {
+            let PreparedLoop { base, original, .. } = item;
+            base.clone_from(original);
         }
+        corrected = false;
         notes.push(Issue {
             error: false,
             text: text.into(),
         });
     }
-    Ok(loops)
+    Ok(PreparedFirstLayer { loops, corrected })
 }
 
 #[derive(Clone, Copy)]
@@ -1822,8 +1831,180 @@ struct Wall {
     rank: u8,
     order_key: usize,
     loop_index: usize,
+    wall_index: usize,
     kind: PathKind,
     ring: Vec<[f64; 2]>,
+}
+
+/// Rebuild walls from the uncorrected rings for baseline comparison or rollback.
+/// With `respect_relaxed`, target loops keep the tiny-ring fallback policy.
+fn build_original_walls(
+    prepared: &[Option<PreparedLoop>],
+    depth: &[usize],
+    cfg: &ContourConfig,
+    width: f64,
+    half: f64,
+    respect_relaxed: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(Vec<Wall>, Vec<Vec<[f64; 2]>>), String> {
+    let mut walls: Vec<Wall> = Vec::new();
+    let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut points = 0usize;
+    for (loop_index, item) in prepared.iter().enumerate() {
+        cancelled(cancel)?;
+        let Some(item) = item else {
+            continue;
+        };
+        let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
+        let base = &item.original;
+        let relaxed = respect_relaxed && item.relaxed;
+        let area0 = gcode::signed_area(base);
+        let mut previous = area0.abs();
+        let mut last_good: Option<Vec<[f64; 2]>> = None;
+        for w in 0..cfg.walls {
+            cancelled(cancel)?;
+            let d = (w as f64 + half) * width;
+            let Some(ring) = offset_left(base, d) else {
+                break;
+            };
+            let area = gcode::signed_area(&ring);
+            if !wall_ring_ok(base, &ring, area, area0, previous, hole, relaxed) {
+                break;
+            }
+            points = points.saturating_add(ring.len());
+            if points > MAX_POINTS {
+                return Err("経路の点が多すぎます。サンプル間隔を大きくしてください。".into());
+            }
+            previous = area.abs();
+            last_good = Some(ring.clone());
+            let outer = w == 0;
+            let (rank, order_key) = match (cfg.inner_first, outer) {
+                (false, true) => (0, 0),
+                (false, false) => (1, w),
+                (true, true) => (1, 0),
+                (true, false) => (0, cfg.walls - w),
+            };
+            walls.push(Wall {
+                rank,
+                order_key,
+                loop_index,
+                wall_index: w,
+                kind: if outer {
+                    PathKind::Outer
+                } else {
+                    PathKind::Inner
+                },
+                ring,
+            });
+        }
+        if let Some(ring) = last_good {
+            innermost.push(ring);
+        }
+    }
+    Ok((walls, innermost))
+}
+
+/// Validate all emitted first-layer walls against the uncorrected baseline:
+/// no lost walls, no new self-intersections, no new boundary contacts/crossings,
+/// and no nesting change for wall pairs that existed in the baseline.
+fn validate_first_layer_walls(
+    baseline: &[Wall],
+    corrected: &[Wall],
+    budget: &mut CheckBudget,
+) -> Result<CheckOutcome, String> {
+    let mut base_map: BTreeMap<(usize, usize), &Wall> = BTreeMap::new();
+    for wall in baseline {
+        base_map.insert((wall.loop_index, wall.wall_index), wall);
+    }
+    let mut corrected_map: BTreeMap<(usize, usize), &Wall> = BTreeMap::new();
+    for wall in corrected {
+        corrected_map.insert((wall.loop_index, wall.wall_index), wall);
+    }
+    for key in base_map.keys() {
+        if !corrected_map.contains_key(key) {
+            return Ok(CheckOutcome::Invalid);
+        }
+    }
+    let corrected_walls: Vec<((usize, usize), &Wall)> = corrected_map.into_iter().collect();
+    for (key, wall) in &corrected_walls {
+        match ring_is_simple(&wall.ring, budget)? {
+            CheckOutcome::Safe => {}
+            CheckOutcome::Invalid => {
+                let baseline_invalid = match base_map.get(key) {
+                    Some(base_wall) => match ring_is_simple(&base_wall.ring, budget)? {
+                        CheckOutcome::Invalid => true,
+                        CheckOutcome::Safe => false,
+                        CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+                    },
+                    None => false,
+                };
+                if !baseline_invalid {
+                    return Ok(CheckOutcome::Invalid);
+                }
+            }
+            CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+        }
+    }
+    let boxes: Vec<[f64; 4]> = corrected_walls
+        .iter()
+        .map(|(_, wall)| ring_bbox(&wall.ring))
+        .collect();
+    for i in 0..corrected_walls.len() {
+        for j in (i + 1)..corrected_walls.len() {
+            if !budget.spend()? {
+                return Ok(CheckOutcome::Unproven);
+            }
+            let (ki, wi) = corrected_walls[i];
+            let (kj, wj) = corrected_walls[j];
+            match rings_boundaries_clear(&wi.ring, &wj.ring, boxes[i], boxes[j], budget)? {
+                CheckOutcome::Safe => {
+                    let Some((bi, bj)) = base_map.get(&ki).zip(base_map.get(&kj)) else {
+                        continue;
+                    };
+                    let before_i = ring_bbox(&bi.ring);
+                    let before_j = ring_bbox(&bj.ring);
+                    match rings_boundaries_clear(&bi.ring, &bj.ring, before_i, before_j, budget)? {
+                        CheckOutcome::Safe => {}
+                        CheckOutcome::Invalid => continue,
+                        CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+                    }
+                    let before_ij = point_in_checked(&bi.ring, bj.ring[0], budget)?;
+                    let before_ji = point_in_checked(&bj.ring, bi.ring[0], budget)?;
+                    let after_ij = point_in_checked(&wi.ring, wj.ring[0], budget)?;
+                    let after_ji = point_in_checked(&wj.ring, wi.ring[0], budget)?;
+                    let (Some(before_ij), Some(before_ji), Some(after_ij), Some(after_ji)) =
+                        (before_ij, before_ji, after_ij, after_ji)
+                    else {
+                        return Ok(CheckOutcome::Unproven);
+                    };
+                    if before_ij != after_ij || before_ji != after_ji {
+                        return Ok(CheckOutcome::Invalid);
+                    }
+                }
+                CheckOutcome::Invalid => {
+                    let preexisting = match base_map.get(&ki).zip(base_map.get(&kj)) {
+                        Some((bi, bj)) => {
+                            let before_i = ring_bbox(&bi.ring);
+                            let before_j = ring_bbox(&bj.ring);
+                            match rings_boundaries_clear(
+                                &bi.ring, &bj.ring, before_i, before_j, budget,
+                            )? {
+                                CheckOutcome::Invalid => true,
+                                CheckOutcome::Safe => false,
+                                CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+                            }
+                        }
+                        None => false,
+                    };
+                    if !preexisting {
+                        return Ok(CheckOutcome::Invalid);
+                    }
+                }
+                CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+            }
+        }
+    }
+    Ok(CheckOutcome::Safe)
 }
 
 fn contour_paths(
@@ -1859,12 +2040,13 @@ fn contour_paths(
         } else {
             None
         };
+        let points_before_walls = points;
         let mut walls: Vec<Wall> = Vec::new();
         let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
         for (loop_index, lp) in slice.loops.iter().enumerate() {
             let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
-            let (mut base, relaxed) = if let Some(prepared) = &prepared {
-                let Some(Some(item)) = prepared.get(loop_index) else {
+            let (base, relaxed) = if let Some(prepared) = &prepared {
+                let Some(Some(item)) = prepared.loops.get(loop_index) else {
                     continue;
                 };
                 (item.base.clone(), item.relaxed)
@@ -1912,6 +2094,7 @@ fn contour_paths(
                     rank,
                     order_key,
                     loop_index,
+                    wall_index: w,
                     kind: if outer {
                         PathKind::Outer
                     } else {
@@ -1922,6 +2105,34 @@ fn contour_paths(
             }
             if let Some(ring) = last_good {
                 innermost.push(ring);
+            }
+        }
+        if let Some(prepared) = &prepared
+            && prepared.corrected
+        {
+            let (baseline_walls, _) =
+                build_original_walls(&prepared.loops, &depth, &cfg, width, half, false, cancel)?;
+            let mut budget = CheckBudget::new(cancel);
+            let outcome = validate_first_layer_walls(&baseline_walls, &walls, &mut budget)?;
+            if outcome != CheckOutcome::Safe {
+                let (rollback_walls, rollback_innermost) =
+                    build_original_walls(&prepared.loops, &depth, &cfg, width, half, true, cancel)?;
+                let rollback_points: usize = rollback_walls.iter().map(|w| w.ring.len()).sum();
+                if points_before_walls.saturating_add(rollback_points) > MAX_POINTS {
+                    return Err("経路の点が多すぎます。サンプル間隔を大きくしてください。".into());
+                }
+                points = points_before_walls + rollback_points;
+                walls = rollback_walls;
+                innermost = rollback_innermost;
+                notes.push(Issue {
+                    error: false,
+                    text: if outcome == CheckOutcome::Invalid {
+                        WALL_RELATION_WARNING
+                    } else {
+                        WALL_UNPROVEN_WARNING
+                    }
+                    .into(),
+                });
             }
         }
         walls.sort_by_key(|w| (w.rank, w.order_key, w.loop_index));
@@ -2863,6 +3074,13 @@ mod tests {
         assert!(!notes[0].error);
         assert!(notes[0].text.contains("広がり補正"));
         assert!(!paths.is_empty());
+        // Tiny fallback policy: the rejected correction still emits the original
+        // ring with a warning, even though disabled mode would drop it by area.
+        let (min_x, max_x, min_y, max_y) = wall_bounds(&paths, 0);
+        assert!((min_x - 0.).abs() < 1e-6, "{min_x}");
+        assert!((max_x - 0.2).abs() < 1e-6, "{max_x}");
+        assert!((min_y - 0.).abs() < 1e-6, "{min_y}");
+        assert!((max_y - 0.2).abs() < 1e-6, "{max_y}");
     }
 
     fn tolerance_graph_hole_x(hole_mm: f64, elephant: f64) -> (f64, f64) {
@@ -2990,6 +3208,13 @@ mod tests {
             }
         }
         bounds
+    }
+
+    fn layer_wall_count(paths: &[PathSeg], layer: u32) -> usize {
+        paths
+            .iter()
+            .filter(|path| path.layer == layer && path.kind != PathKind::Infill)
+            .count()
     }
 
     #[test]
@@ -3305,5 +3530,167 @@ mod tests {
         let (min_x, max_x, _, _) = wall_bounds(&paths, 0);
         assert!((min_x - 0.).abs() < 1e-6, "{min_x}");
         assert!((max_x - 150.).abs() < 1e-6, "{max_x}");
+    }
+
+    #[test]
+    fn wall_validation_reverts_nozzle_crossing_with_two_walls_and_inset() {
+        let job = hollow_contour_job();
+        let base_cfg = ContourConfig {
+            walls: 2,
+            inset: true,
+            spacing: 5.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert_eq!(layer_wall_count(&baseline, 0), 4);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 2.4,
+                target: 2,
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("広がり補正"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_reverts_new_wall_crossing_and_keeps_baseline() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 20., 20.),
+            rect_ring(5., 4., 15., 14.),
+        ]);
+        let base_cfg = ContourConfig {
+            spacing: 5.0,
+            inset: true,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 1.8,
+                target: 2,
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("交差"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_reverts_new_self_intersection_and_keeps_baseline() {
+        let notch = vec![
+            [0., 0.],
+            [10., 0.],
+            [10., 10.],
+            [6., 10.],
+            [6., 1.],
+            [4., 1.],
+            [4., 10.],
+            [0., 10.],
+        ];
+        let job = contour_job_with_loops(vec![notch]);
+        let base_cfg = ContourConfig {
+            spacing: 1.0,
+            walls: 2,
+            inset: false,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert_eq!(layer_wall_count(&baseline, 0), 2);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 0.1,
+                target: 0,
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("自己交差"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_reverts_lost_inner_wall_and_keeps_baseline() {
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 3., 3.)]);
+        let base_cfg = ContourConfig {
+            spacing: 1.0,
+            walls: 2,
+            inset: false,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert_eq!(layer_wall_count(&baseline, 0), 2);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 0.8,
+                target: 0,
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("欠落"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn first_layer_wall_validation_is_bounded_and_cancellable() {
+        let wall = Wall {
+            rank: 0,
+            order_key: 0,
+            loop_index: 0,
+            wall_index: 0,
+            kind: PathKind::Outer,
+            ring: rect_ring(0., 0., 10., 10.),
+        };
+        let cancel = || false;
+        let mut normal = CheckBudget::new(&cancel);
+        assert_eq!(
+            validate_first_layer_walls(
+                std::slice::from_ref(&wall),
+                std::slice::from_ref(&wall),
+                &mut normal,
+            )
+            .unwrap(),
+            CheckOutcome::Safe
+        );
+        let mut limited = CheckBudget::with_limit(0, &cancel);
+        assert_eq!(
+            validate_first_layer_walls(
+                std::slice::from_ref(&wall),
+                std::slice::from_ref(&wall),
+                &mut limited,
+            )
+            .unwrap(),
+            CheckOutcome::Unproven
+        );
+        let calls = std::cell::Cell::new(0usize);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 1
+        };
+        let mut cancelled_budget = CheckBudget::new(&stop);
+        let error = validate_first_layer_walls(
+            std::slice::from_ref(&wall),
+            std::slice::from_ref(&wall),
+            &mut cancelled_budget,
+        )
+        .unwrap_err();
+        assert!(error.contains("計算を停止しました"), "{error}");
     }
 }
