@@ -1882,6 +1882,10 @@ fn failed_write_after_rotation_preserves_latest_previous_bytes_and_listing() {
     slot.save(&second).unwrap();
     let old_latest = slot.path().to_path_buf();
     let old_previous = old_latest.with_file_name("previous.morph");
+    let latest_checksum = old_latest.with_extension("morph.checksum");
+    let previous_checksum = old_previous.with_extension("morph.checksum");
+    let latest_digest = fs::read(&latest_checksum).unwrap();
+    let previous_digest = fs::read(&previous_checksum).unwrap();
     assert_eq!(fs::read(&old_previous).unwrap(), first_bytes);
 
     // An unreadable latest forces the real rotation path. The replacement
@@ -1900,17 +1904,21 @@ fn failed_write_after_rotation_preserves_latest_previous_bytes_and_listing() {
     let oversized = Project::new("oversized", graph);
     oversized.validate().unwrap();
 
-    let result = slot.save_rotating(&oversized);
+    let error = slot.save_rotating(&oversized).unwrap_err();
 
     // Rotation moved to a fresh slot, but the failed write published nothing.
-    assert!(result.is_err());
+    assert!(error.contains("8 MB"), "{error}");
     assert_ne!(slot.path(), &old_latest);
     assert!(!slot.path().exists());
+    assert!(!slot.path().with_extension("morph.checksum").exists());
     assert_eq!(fs::read(&old_latest).unwrap(), b"{broken");
     assert_eq!(fs::read(&old_previous).unwrap(), first_bytes);
-    assert_eq!(persistence::load(&old_previous).unwrap(), first);
+    assert_eq!(fs::read(latest_checksum).unwrap(), latest_digest);
+    assert_eq!(fs::read(previous_checksum).unwrap(), previous_digest);
+    assert!(persistence::load_recovery(&old_latest).is_err());
+    assert_eq!(persistence::load_recovery(&old_previous).unwrap(), first);
 
-    // Only the abandoned slot's latest and previous remain complete snapshots.
+    // Both the corrupt candidate and the valid fallback remain discoverable.
     let candidates = persistence::list_recovery_paths(&legacy).unwrap();
     assert_eq!(candidates.len(), 2);
     assert!(candidates.contains(&old_latest));

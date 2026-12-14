@@ -6518,7 +6518,8 @@ mod unexpected_exit_checkpoint_tests {
             .to_path_buf();
         assert_ne!(rotated, broken);
         assert_eq!(std::fs::read(&broken).unwrap(), b"{broken");
-        assert_eq!(persistence::load(&rotated).unwrap(), latest);
+        assert!(rotated.with_extension("morph.checksum").is_file());
+        assert_eq!(persistence::load_recovery(&rotated).unwrap(), latest);
         assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
         let candidates = persistence::list_recovery_paths(&legacy_path).unwrap();
         assert!(candidates.contains(&broken));
