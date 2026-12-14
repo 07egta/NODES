@@ -232,6 +232,99 @@ fn contour_orders_an_on_plane_closed_seam_at_the_start() {
 }
 
 #[test]
+fn contour_keeps_open_micro_edge_crossings() {
+    // 2d is below dense_path's old 1e-9 spacing cleanup. With start=0 and
+    // distance=10 the contour evaluates only the Z=0 plane.
+    let d = 2_f64.powi(-32);
+    let points = [[0., 0., -1.], [0., 0., -d], [0., 0., d], [0., 0., -1.]];
+    let hits = item(
+        K::CurveContour,
+        &[
+            poly(&points, false),
+            Value::Number(2.),
+            Value::Number(0.),
+            Value::Number(10.),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        hits,
+        vec![Value::Point([0., 0., 0.]), Value::Point([0., 0., 0.]),]
+    );
+}
+
+#[test]
+fn contour_reports_open_loop_endpoints_per_visit() {
+    // The open curve starts and ends at the same on-plane point. Both visits
+    // are retained, matching the public repeated-visit policy.
+    for side in [-1., 1.] {
+        let points = [[0., 0., 0.], [1., 0., side], [0., 0., 0.]];
+        let hits = item(
+            K::CurveContour,
+            &[
+                poly(&points, false),
+                Value::Number(2.),
+                Value::Number(0.),
+                Value::Number(10.),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            hits,
+            vec![Value::Point([0., 0., 0.]), Value::Point([0., 0., 0.]),]
+        );
+    }
+}
+
+#[test]
+fn contour_reports_successive_tangencies_once() {
+    // Two isolated touches are reported once each from either side. The only
+    // contour plane is Z=0 because start=0 and distance=10.
+    for side in [-1., 1.] {
+        let points = [
+            [-1., 0., side],
+            [0., 0., 0.],
+            [1., 0., side],
+            [2., 0., 0.],
+            [3., 0., side],
+        ];
+        let hits = item(
+            K::CurveContour,
+            &[
+                poly(&points, false),
+                Value::Number(2.),
+                Value::Number(0.),
+                Value::Number(10.),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            hits,
+            vec![Value::Point([0., 0., 0.]), Value::Point([2., 0., 0.]),]
+        );
+    }
+}
+
+#[test]
+fn contour_reports_closed_exact_seam_tangent_once() {
+    // Explicit duplicate start/end; the seam is one entry, not a duplicate.
+    for side in [-1., 1.] {
+        let points = [[0., 0., 0.], [1., 0., side], [-1., 0., side], [0., 0., 0.]];
+        let hits = item(
+            K::CurveContour,
+            &[
+                poly(&points, true),
+                Value::Number(2.),
+                Value::Number(0.),
+                Value::Number(10.),
+            ],
+        )
+        .unwrap();
+        assert_eq!(hits, vec![Value::Point([0., 0., 0.])]);
+    }
+}
+
+#[test]
 fn trim_extend_fillet_seam() {
     let line = poly(&[[0., 0., 0.], [10., 0., 0.]], false);
     let trimmed = item(
