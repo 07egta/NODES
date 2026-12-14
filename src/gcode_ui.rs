@@ -595,6 +595,63 @@ pub(crate) fn discard_affected_script_drafts(
     !retired.is_empty()
 }
 
+/// Actual changed G-code draft node IDs among the frozen delete targets.
+pub(crate) fn changed_script_draft_ids_for_nodes(
+    ctx: &egui::Context,
+    graph: &nodes::model::Graph,
+    targets: &std::collections::BTreeSet<nodes::model::NodeId>,
+) -> std::collections::BTreeSet<nodes::model::NodeId> {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        if edits.buffers.is_empty() {
+            return std::collections::BTreeSet::new();
+        }
+        graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                (targets.contains(&node.id)
+                    && edits.widgets.get(&node.id) == Some(&node.kind)
+                    && edits
+                        .buffers
+                        .get(&node.id)
+                        .is_some_and(|(draft, base)| base == &node.script && draft != base))
+                .then_some(node.id)
+            })
+            .collect()
+    })
+}
+
+/// Retire G-code editor state for deleted node IDs only. Call only after the
+/// graph deletion succeeded, so a refused delete keeps drafts and focus.
+pub(crate) fn retire_script_drafts_for_nodes(
+    ctx: &egui::Context,
+    targets: &std::collections::BTreeSet<nodes::model::NodeId>,
+) -> bool {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        let mut ids = Vec::new();
+        for &id in targets {
+            let had_widget = edits.widgets.remove(&id).is_some();
+            let had_buffer = edits.buffers.remove(&id).is_some();
+            if had_widget || had_buffer {
+                ids.push(id);
+            }
+        }
+        let retired: Vec<_> = ids
+            .into_iter()
+            .map(|id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    release_retired_script_focus(ctx, &retired);
+    !retired.is_empty()
+}
+
 fn release_retired_script_focus(ctx: &egui::Context, retired: &[egui::Id]) {
     if !retired.is_empty() {
         ctx.memory_mut(|memory| {

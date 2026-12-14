@@ -152,6 +152,25 @@ impl Fixture {
         let _ = ctx.run(RawInput::default(), |ctx| self.app.redo(ctx));
     }
 
+    fn app_delete_selected(&mut self) {
+        let ctx = self.ctx.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| self.app.delete_selected(ctx));
+    }
+
+    fn app_delete_node(&mut self, clicked: NodeId) {
+        let ctx = self.ctx.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            self.app.delete_nodes(Some(clicked), ctx)
+        });
+    }
+
+    fn rendered_widget_id_at(&self, id: NodeId) -> Option<egui::Id> {
+        match self.kind {
+            NodeKind::Script => crate::script_ui::rendered_script_widget_id(&self.ctx, id),
+            _ => crate::gcode_ui::rendered_script_widget_id(&self.ctx, id),
+        }
+    }
+
     fn paste(&mut self, text: &str) {
         let key = |key, modifiers| Event::Key {
             key,
@@ -794,5 +813,219 @@ fn existing_oversized_modal_keeps_precedence_over_history_decision() {
         f.click_text("編集に戻る（下書きを保持）");
         assert!(f.app.oversized_pending.is_none());
         assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+    }
+}
+
+#[test]
+fn direct_delete_with_changed_draft_requires_decision_and_uses_frozen_targets() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-delete-direct"),
+        (NodeKind::GcodeStart, "nodes-gcode-delete-direct"),
+    ] {
+        for oversized in [false, true] {
+            let mut f = Fixture::new_kind(&format!("{label}-{oversized}"), kind);
+            let other = f.add_script_node("other * 2");
+            let draft = if oversized {
+                "あ".repeat(3000)
+            } else {
+                AFTER.to_string()
+            };
+            let (expected_gcode, expected_script) = match kind {
+                NodeKind::Script => (0, 1),
+                _ => (1, 0),
+            };
+
+            f.select(f.id);
+            f.focus_editor();
+            f.paste(&draft);
+            f.select(other);
+            f.focus_editor_of(other);
+            f.paste("other * 3");
+            f.select(f.id);
+            let primary_widget = f
+                .rendered_widget_id_at(f.id)
+                .expect("primary script editor must be rendered");
+
+            // Delete key, menu, inspector, and 3D preview all share this path.
+            f.app_delete_selected();
+            let intent = f
+                .app
+                .delete_drafts_pending
+                .as_ref()
+                .expect("changed draft must block direct delete");
+            assert_eq!(intent.targets, std::collections::BTreeSet::from([f.id]));
+            assert_eq!(
+                (intent.gcode, intent.script),
+                (expected_gcode, expected_script)
+            );
+            assert!(f.app.project.graph.node(f.id).is_some());
+            assert!(f.app.project.graph.node(other).is_some());
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(draft.as_str()));
+            assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+
+            f.click_text("削除を中止（下書きを保持）");
+            assert!(f.app.delete_drafts_pending.is_none());
+            assert!(f.app.project.graph.node(f.id).is_some());
+            assert!(f.app.canvas.selected.contains(&f.id));
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(draft.as_str()));
+            assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+            assert_eq!(f.rendered_widget_id_at(f.id), Some(primary_widget));
+
+            f.app_delete_selected();
+            assert!(f.app.delete_drafts_pending.is_some());
+            // The confirmation must keep the targets frozen at request time.
+            f.app.canvas.select_only(other);
+            f.click_text("対象の下書きを破棄して削除");
+            assert!(f.app.delete_drafts_pending.is_none());
+            assert!(f.app.project.graph.node(f.id).is_none());
+            assert!(f.app.project.graph.node(other).is_some());
+            assert!(f.app.canvas.selected.contains(&other));
+            assert!(f.draft_text_at(f.id).is_none());
+            assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+            assert_eq!(f.script_at(other), "other * 2");
+            assert!(f.rendered_widget_id_at(f.id).is_none());
+
+            assert!(f.app.save_with_drafts(false, &f.ctx));
+            assert_eq!(f.script_at(other), "other * 3");
+        }
+    }
+}
+
+#[test]
+fn context_delete_protects_only_clicked_draft_and_keeps_selected_unrelated_draft() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-delete-context"),
+        (NodeKind::GcodeStart, "nodes-gcode-delete-context"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        let other = f.add_script_node("other * 2");
+        f.select(f.id);
+        f.focus_editor();
+        f.paste(AFTER);
+        f.select(other);
+        f.focus_editor_of(other);
+        f.paste("other * 3");
+
+        // Canvas and 3D context menus request deletion of the clicked node.
+        f.app_delete_node(f.id);
+        let intent = f
+            .app
+            .delete_drafts_pending
+            .as_ref()
+            .expect("clicked node draft must block context delete");
+        assert_eq!(intent.targets, std::collections::BTreeSet::from([f.id]));
+        assert_eq!(
+            (intent.gcode, intent.script),
+            match kind {
+                NodeKind::Script => (0, 1),
+                _ => (1, 0),
+            }
+        );
+        assert!(f.app.canvas.selected.contains(&other));
+        assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+
+        f.click_text("削除を中止（下書きを保持）");
+        assert!(f.app.delete_drafts_pending.is_none());
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert!(f.app.project.graph.node(other).is_some());
+        assert_eq!(f.draft_text_at(f.id).as_deref(), Some(AFTER));
+        assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+
+        f.app_delete_node(f.id);
+        f.click_text("対象の下書きを破棄して削除");
+        assert!(f.app.delete_drafts_pending.is_none());
+        assert!(f.app.project.graph.node(f.id).is_none());
+        assert!(f.app.project.graph.node(other).is_some());
+        assert!(f.app.canvas.selected.contains(&other));
+        assert!(f.draft_text_at(f.id).is_none());
+        assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+    }
+}
+
+#[test]
+fn ordinary_delete_without_changed_draft_needs_no_decision_and_retires_editor_state() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-delete-ordinary"),
+        (NodeKind::GcodeStart, "nodes-gcode-delete-ordinary"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.focus_editor();
+        let widget = f
+            .rendered_widget_id_at(f.id)
+            .expect("script editor must be rendered");
+        assert!(f.draft_text().is_none());
+
+        f.app_delete_selected();
+        assert!(f.app.delete_drafts_pending.is_none());
+        assert!(f.app.project.graph.node(f.id).is_none());
+        assert!(f.rendered_widget_id_at(f.id).is_none());
+        assert_ne!(f.ctx.memory(|memory| memory.focused()), Some(widget));
+    }
+}
+
+#[test]
+fn refused_delete_keeps_project_and_changed_draft() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-delete-refused"),
+        (NodeKind::GcodeStart, "nodes-gcode-delete-refused"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        let sender = f
+            .app
+            .project
+            .graph
+            .add(NodeKind::RemoteSend, [400., 0.])
+            .unwrap();
+        let clicked = f
+            .app
+            .project
+            .graph
+            .add(NodeKind::RemoteSend, [400., 100.])
+            .unwrap();
+        let receiver = f
+            .app
+            .project
+            .graph
+            .add(NodeKind::RemoteReceive, [600., 0.])
+            .unwrap();
+        let add = f
+            .app
+            .project
+            .graph
+            .add(NodeKind::Add, [600., 100.])
+            .unwrap();
+        for id in [sender, clicked, receiver] {
+            f.app.project.graph.node_mut(id).unwrap().script = "remote".into();
+        }
+        f.app.project.graph.connect(receiver, add, "a").unwrap();
+        f.app.project.graph.connect(add, sender, "value").unwrap();
+
+        f.select(f.id);
+        f.focus_editor();
+        f.paste(AFTER);
+        f.app.canvas.selected.insert(clicked);
+        let before = f.app.project.graph.clone();
+        let widget = f
+            .rendered_widget_id_at(f.id)
+            .expect("script editor must be rendered");
+
+        f.app_delete_selected();
+        let intent = f
+            .app
+            .delete_drafts_pending
+            .as_ref()
+            .expect("changed draft must block direct delete");
+        assert!(intent.targets.contains(&f.id));
+        assert!(intent.targets.contains(&clicked));
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert!(f.app.project.graph.node(clicked).is_some());
+
+        f.click_text("対象の下書きを破棄して削除");
+        assert!(f.app.delete_drafts_pending.is_none());
+        assert_eq!(f.app.project.graph, before);
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert!(f.app.project.graph.node(clicked).is_some());
+        assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+        assert_eq!(f.rendered_widget_id_at(f.id), Some(widget));
     }
 }

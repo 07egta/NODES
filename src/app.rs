@@ -355,6 +355,14 @@ impl HistoryNavigation {
     }
 }
 
+#[derive(Clone)]
+struct DeleteDraftIntent {
+    /// Node IDs frozen when the delete confirmation opened.
+    targets: BTreeSet<NodeId>,
+    gcode: usize,
+    script: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkspaceMode {
     Cad,
@@ -701,6 +709,8 @@ pub struct NodesApp {
     oversized_pending: Option<OversizedIntent>,
     /// An undo/redo waiting on an explicit decision for drafts it would retire.
     history_drafts_pending: Option<HistoryNavigation>,
+    /// A delete waiting on an explicit decision for the targets' changed drafts.
+    delete_drafts_pending: Option<DeleteDraftIntent>,
     /// A recovered document must first be published at a new, unused path.
     recovered_copy: bool,
     ui_scale: f32,
@@ -938,6 +948,7 @@ impl NodesApp {
             recovery_slot: None,
             oversized_pending: None,
             history_drafts_pending: None,
+            delete_drafts_pending: None,
             recovered_copy: false,
             ui_scale,
             screenshot,
@@ -1463,6 +1474,13 @@ impl NodesApp {
             || self.file_picker.is_some()
     }
 
+    fn delete_blocked_by_modal(&self) -> bool {
+        self.departure_modal_active()
+            || self.new_project_open
+            || self.project_properties_name.is_some()
+            || !self.recovery.is_empty()
+    }
+
     fn block_history_for_drafts(
         &mut self,
         ctx: &egui::Context,
@@ -1549,6 +1567,7 @@ impl NodesApp {
             || self.after_save.is_some()
             || self.oversized_pending.is_some()
             || self.history_drafts_pending.is_some()
+            || self.delete_drafts_pending.is_some()
             || self
                 .file_picker
                 .as_ref()
@@ -2246,11 +2265,41 @@ impl NodesApp {
             }
         }
     }
-    fn delete_selected(&mut self) {
-        self.delete_nodes(None);
+    fn delete_selected(&mut self, ctx: &egui::Context) {
+        self.delete_nodes(None, ctx);
     }
-    fn delete_nodes(&mut self, clicked: Option<NodeId>) {
-        match Self::apply_canvas_delete(&mut self.project.graph, &mut self.canvas, clicked) {
+    fn delete_nodes(&mut self, clicked: Option<NodeId>, ctx: &egui::Context) {
+        if self.delete_blocked_by_modal() {
+            return;
+        }
+        let targets = if let Some(id) = clicked {
+            BTreeSet::from([id])
+        } else {
+            self.canvas.selected.clone()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let gcode =
+            crate::gcode_ui::changed_script_draft_ids_for_nodes(ctx, &self.project.graph, &targets);
+        let script = crate::script_ui::changed_script_draft_ids_for_nodes(
+            ctx,
+            &self.project.graph,
+            &targets,
+        );
+        if !gcode.is_empty() || !script.is_empty() {
+            self.delete_drafts_pending = Some(DeleteDraftIntent {
+                targets,
+                gcode: gcode.len(),
+                script: script.len(),
+            });
+            ctx.request_repaint();
+            return;
+        }
+        self.delete_nodes_now(ctx, &targets);
+    }
+    fn delete_nodes_now(&mut self, ctx: &egui::Context, targets: &BTreeSet<NodeId>) {
+        match Self::apply_canvas_delete_ids(&mut self.project.graph, &mut self.canvas, targets) {
             Ok(true) => {
                 if self
                     .wire_source
@@ -2275,6 +2324,9 @@ impl NodesApp {
                 // The normal edit tracker still owns history and dirty state.
                 self.in_flight = None;
                 self.queue_compute();
+                // Retire editor state only after the graph deletion committed.
+                crate::gcode_ui::retire_script_drafts_for_nodes(ctx, targets);
+                crate::script_ui::retire_script_drafts_for_nodes(ctx, targets);
             }
             Ok(false) => {}
             Err(error) => self.notify(format!("削除できません。{error}"), true),
@@ -2285,13 +2337,18 @@ impl NodesApp {
         canvas: &mut GraphCanvas,
         clicked: Option<NodeId>,
     ) -> Result<bool, String> {
-        let single;
         let ids = if let Some(id) = clicked {
-            single = BTreeSet::from([id]);
-            &single
+            BTreeSet::from([id])
         } else {
-            &canvas.selected
+            canvas.selected.clone()
         };
+        Self::apply_canvas_delete_ids(graph, canvas, &ids)
+    }
+    fn apply_canvas_delete_ids(
+        graph: &mut Graph,
+        canvas: &mut GraphCanvas,
+        ids: &BTreeSet<NodeId>,
+    ) -> Result<bool, String> {
         let before = graph.nodes.len();
         graph.remove_nodes_checked(ids)?;
         if graph.nodes.len() == before {
@@ -2643,9 +2700,12 @@ impl NodesApp {
         self.suppress_history = true;
     }
     fn undo(&mut self, ctx: &egui::Context) {
-        // Existing confirmation, picker, and oversized-draft modals own the
-        // frame and must not be bypassed by a history shortcut.
-        if self.existing_modal_blocks_history() {
+        // Existing confirmation, picker, and draft modals own the frame and
+        // must not be bypassed by a history shortcut.
+        if self.existing_modal_blocks_history()
+            || self.history_drafts_pending.is_some()
+            || self.delete_drafts_pending.is_some()
+        {
             return;
         }
         // Seal an in-progress edit as one entry before traversing history.
@@ -2684,7 +2744,10 @@ impl NodesApp {
         }
     }
     fn redo(&mut self, ctx: &egui::Context) {
-        if self.existing_modal_blocks_history() {
+        if self.existing_modal_blocks_history()
+            || self.history_drafts_pending.is_some()
+            || self.delete_drafts_pending.is_some()
+        {
             return;
         }
         // A real pending edit forks the history. Do not replay an obsolete
@@ -2842,7 +2905,7 @@ impl NodesApp {
                 self.canvas.fit_requested = true;
             }
             if self.keyboard_bindings.take(ctx, A::Delete, false) {
-                self.delete_selected();
+                self.delete_selected(ctx);
             }
             if self.keyboard_bindings.take(ctx, A::SelectAll, false) {
                 self.canvas.select_all(&self.project.graph);
@@ -3187,7 +3250,7 @@ impl NodesApp {
                                 .add_enabled(selected, egui::Button::new("削除  Delete"))
                                 .clicked()
                             {
-                                self.delete_selected();
+                                self.delete_selected(ui.ctx());
                                 ui.close();
                             }
                         });
@@ -4845,7 +4908,7 @@ impl NodesApp {
                         self.duplicate_selected();
                     }
                     if ui.button("削除").clicked() {
-                        self.delete_selected();
+                        self.delete_selected(ui.ctx());
                     }
                     if ui
                         .button("グループ")
@@ -5187,7 +5250,7 @@ impl NodesApp {
                     self.duplicate_selected();
                 }
                 ViewportContextAction::DeleteSourceNode => {
-                    self.delete_selected();
+                    self.delete_selected(ui.ctx());
                 }
                 ViewportContextAction::ToggleSourcePreview => {
                     self.toggle_preview_selected();
@@ -5486,7 +5549,7 @@ impl NodesApp {
                     self.notify(e, true);
                 }
                 if let Some(id) = outcome.delete {
-                    self.delete_nodes(Some(id));
+                    self.delete_nodes(Some(id), ui.ctx());
                 }
                 if outcome.duplicate {
                     self.duplicate_selected();
@@ -6046,7 +6109,7 @@ impl NodesApp {
             Undo => self.undo(ctx),
             Redo => self.redo(ctx),
             Duplicate => self.duplicate_selected(),
-            Delete => self.delete_selected(),
+            Delete => self.delete_selected(ctx),
             DirectCad => self.cad_commands.open(),
             FitAll => {
                 self.canvas.fit_requested = true;
@@ -6442,7 +6505,7 @@ impl NodesApp {
             return;
         };
         // Existing confirmation, recovery, and oversized-draft modals keep precedence.
-        if self.existing_modal_blocks_history() {
+        if self.existing_modal_blocks_history() || self.delete_drafts_pending.is_some() {
             return;
         }
         let Some(target) = self.peek_history_target(direction) else {
@@ -6506,6 +6569,46 @@ impl NodesApp {
                 HistoryNavigation::Undo => self.undo_now(ctx, false),
                 HistoryNavigation::Redo => self.redo_now(ctx),
             }
+        }
+    }
+
+    fn delete_drafts_dialog(&mut self, ctx: &egui::Context) {
+        let Some(intent) = self.delete_drafts_pending.as_ref() else {
+            return;
+        };
+        if self.existing_modal_blocks_history() || self.history_drafts_pending.is_some() {
+            return;
+        }
+        let gcode = intent.gcode;
+        let script = intent.script;
+        let modal = egui::Modal::new(egui::Id::new("delete_script_drafts")).show(ctx, |ui| {
+            ui.set_width(500.);
+            ui.heading("削除すると未適用の下書きが失われます");
+            ui.label(format!(
+                "削除対象のノードに、未適用の下書きが Gコード {gcode} 件 / スクリプト {script} 件あります。"
+            ));
+            ui.label(
+                "保存済みの文章は変更していません。対象の下書きだけを破棄してノードを削除するか、削除を中止して編集を続けてください。",
+            );
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                let back = ui.button("削除を中止（下書きを保持）").clicked();
+                let discard = ui.button("対象の下書きを破棄して削除").clicked();
+                (back, discard)
+            })
+            .inner
+        });
+        let (back, discard) = modal.inner;
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.delete_drafts_pending = None;
+        } else if discard {
+            let Some(intent) = self.delete_drafts_pending.take() else {
+                return;
+            };
+            self.delete_nodes_now(ctx, &intent.targets);
         }
     }
 
@@ -6788,6 +6891,7 @@ impl eframe::App for NodesApp {
         if self.confirm_action.is_none()
             && self.oversized_pending.is_none()
             && self.history_drafts_pending.is_none()
+            && self.delete_drafts_pending.is_none()
             && !self.new_project_open
             && self.project_properties_name.is_none()
             && self.recovery.is_empty()
@@ -7039,10 +7143,12 @@ impl eframe::App for NodesApp {
         self.recovery_dialog(ctx);
         self.oversized_drafts_dialog(ctx);
         self.history_drafts_dialog(ctx);
+        self.delete_drafts_dialog(ctx);
         if !showing_recovery
             && self.confirm_action.is_none()
             && self.oversized_pending.is_none()
             && self.history_drafts_pending.is_none()
+            && self.delete_drafts_pending.is_none()
             && self.file_picker.is_none()
             && let Some(failure) = &self.external_open_failure
             && let Some(action) = failure.show(ctx)
