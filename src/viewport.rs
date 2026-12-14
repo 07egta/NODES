@@ -7665,7 +7665,21 @@ mod lod_motion_oracle_tests {
             let expected = reference.project(camera, rect, scale, ctx.style().visuals.dark_mode, 0);
             assert_eq!(projection.raster_size, expected.raster_size);
             assert!(owners(&expected).any(|owner| owner == Some(SUBJECT)));
-            if !owners(projection).eq(owners(&expected)) || view.pick(sample) != Some(SUBJECT) {
+            reference.projected = Some(expected);
+            let expected_pick = reference.pick(sample);
+            assert_eq!(
+                expected_pick,
+                Some(SUBJECT),
+                "full-detail reference must pick SUBJECT at the sample (frame {i})"
+            );
+            let actual_pick = view.pick(sample);
+            assert_eq!(
+                actual_pick,
+                Some(SUBJECT),
+                "painted projection must pick SUBJECT at the sample (frame {i})"
+            );
+            let expected = reference.projected.as_ref().expect("reference projection");
+            if !owners(projection).eq(owners(expected)) || actual_pick != expected_pick {
                 mismatched_frames.push(i);
             }
         }
@@ -7679,6 +7693,12 @@ mod lod_motion_oracle_tests {
         let dark = ctx.style().visuals.dark_mode;
         let actual = view.project(camera, rect, scale, dark, 0);
         let expected = reference.project(camera, rect, scale, dark, 0);
+        reference.projected = Some(expected);
+        let expected = reference.projected.as_ref().expect("reference projection");
+        assert!(
+            owners(&actual).eq(owners(expected)),
+            "final owners must match the full-detail reference"
+        );
         let rgba_matches = actual.image.as_ref().map(|im| &im.pixels)
             == expected.image.as_ref().map(|im| &im.pixels);
         (mismatched_frames, rgba_matches, view.frame_budget.reduced())
@@ -7691,54 +7711,44 @@ mod lod_motion_oracle_tests {
         }
     }
 
-    // Characterize legacy main in the normal suite as well. This is not
-    // an acceptance test: the strict test below remains the integration gate.
+    // Strict dense oracle in both budget modes. Zero-cost replay must match
+    // full detail exactly. A simulated overrun may change only presentation
+    // shading; owners and picking must still match the full-detail reference.
+    // This replaces the legacy mismatch allowance and the separate host-time
+    // flake replay so the expensive dense trace runs once per budget mode.
     #[test]
-    fn lod_motion_dense_legacy_baseline_or_fixed() {
-        for orthographic in [true, false] {
-            let (mismatches, rgba_matches) = replay(true, orthographic);
-            if mismatches.is_empty() {
-                assert!(rgba_matches);
-            } else {
-                assert_eq!(mismatches, [0, 2, 4, 6, 7, 8]);
-                assert!(!rgba_matches);
-            }
-        }
-    }
-
-    // Regression for a flake seen only under parallel load: one full projection
-    // over the 16.7 ms wall-clock budget switched the still-active gesture to
-    // reduced shading, so the final RGBA no longer equalled the full-detail
-    // reference although every owner did. Simulate that overrun exactly.
-    #[test]
-    fn lod_motion_oracle_does_not_depend_on_host_frame_time() {
+    fn lod_motion_dense_geometry_matches_full_detail_in_both_budget_modes() {
         for orthographic in [true, false] {
             let on_time = replay_with_cost(true, orthographic, std::time::Duration::ZERO);
+            assert!(
+                on_time.0.is_empty(),
+                "on-time owner/pick mismatches={:?} orthographic={orthographic}",
+                on_time.0
+            );
+            assert!(
+                on_time.1,
+                "on-time RGBA must match full detail; orthographic={orthographic}"
+            );
+            assert!(
+                !on_time.2,
+                "on-time replay must not use reduced shading; orthographic={orthographic}"
+            );
+
             let overrun =
                 replay_with_cost(true, orthographic, std::time::Duration::from_millis(30));
-            assert!(!on_time.2, "orthographic={orthographic}");
-            assert!(overrun.2, "orthographic={orthographic}");
-            // Reduced shading keeps ownership and picking identical.
-            assert_eq!(overrun.0, on_time.0, "orthographic={orthographic}");
-            if overrun.0.is_empty() {
-                // Only the presentation shading differs mid-gesture.
-                assert!(on_time.1 && !overrun.1, "orthographic={orthographic}");
-            }
-            // The default replay always takes the on-time path.
-            assert_eq!(
-                replay(true, orthographic),
-                (on_time.0, on_time.1),
-                "orthographic={orthographic}"
+            assert!(
+                overrun.0.is_empty(),
+                "overrun owner/pick mismatches={:?} orthographic={orthographic}",
+                overrun.0
             );
-        }
-    }
-
-    #[test]
-    #[ignore = "known failing legacy LOD; enable after the #1192 fix is integrated"]
-    fn lod_motion_dense_matches_full_detail_during_zoom_and_after_idle() {
-        for orthographic in [true, false] {
-            let result = replay(true, orthographic);
-            assert_eq!(result, (vec![], true), "orthographic={orthographic}");
+            assert!(
+                !overrun.1,
+                "overrun must differ only in presentation shading; orthographic={orthographic}"
+            );
+            assert!(
+                overrun.2,
+                "overrun replay must use reduced shading; orthographic={orthographic}"
+            );
         }
     }
 }
