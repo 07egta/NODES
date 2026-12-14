@@ -197,6 +197,11 @@ impl ClusterEditor {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn parent_name(&self) -> Option<&str> {
+        self.parent.as_ref().map(|parent| parent.name.as_str())
+    }
+
     pub(super) fn enter(&mut self, root: &Graph, id: NodeId) -> Result<(), String> {
         let step = child(root, &self.path, id)?;
         self.path.push(step);

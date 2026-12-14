@@ -73,6 +73,9 @@ impl NodesApp {
                 // File drops and close requests later in the frame must see
                 // this edit before the normal EditTracker checkpoint.
                 self.dirty = true;
+                // An open cluster editor keeps parent metadata for whole-project
+                // size preflight; keep that snapshot aligned after a rename.
+                self.cluster_editor.refresh_parent(&self.project);
             }
             return;
         }
@@ -256,6 +259,34 @@ mod tests {
         assert!(h.app.save(false));
         assert_eq!(persistence::load(&h.path).unwrap(), h.app.project);
         assert!(!h.app.dirty);
+    }
+
+    #[test]
+    fn committed_rename_refreshes_open_cluster_editor_parent_metadata() {
+        let mut h = Harness::new();
+        let mut graph = Graph::default();
+        let node = graph.add(nodes::model::NodeKind::Number, [0., 0.]).unwrap();
+        let instance = nodes::cluster::group_nodes(&mut graph, &[node], "部品").unwrap();
+        h.app.project = persistence::Project::new("変更前", graph);
+        h.app.cluster_editor.open(&h.app.project, instance).unwrap();
+        assert_eq!(h.app.cluster_editor.parent_name(), Some("変更前"));
+
+        h.open();
+        h.click("変更前");
+        h.run(vec![
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                modifiers: egui::Modifiers::COMMAND,
+                pressed: true,
+                repeat: false,
+            },
+            egui::Event::Text("変更後".into()),
+        ]);
+        h.click("適用");
+
+        assert_eq!(h.app.project.name, "変更後");
+        assert_eq!(h.app.cluster_editor.parent_name(), Some("変更後"));
     }
 
     #[test]
