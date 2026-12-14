@@ -1706,7 +1706,8 @@ impl Viewport {
             {
                 self.precision_measure.clear();
             }
-            self.precision_measure.paint(&painter, rect, camera, ink);
+            self.precision_measure
+                .paint(&painter, rect, camera, ink, self.generation);
         }
         if self.dimension_axes.iter().any(|&shown| shown)
             && let Some(bounds) = self.model_box()
@@ -2119,8 +2120,9 @@ impl Viewport {
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         self.snap.controls(ui);
-        egui::CollapsingHeader::new("精密計測（世界XYZ）")
-            .show(ui, |ui| self.precision_measure.controls(ui));
+        egui::CollapsingHeader::new("精密計測（世界XYZ）").show(ui, |ui| {
+            self.precision_measure.controls(ui, self.generation)
+        });
         ui.horizontal_wrapped(|ui| {
             let before = ui_polish::nav_preset();
             let mut preset = before;

@@ -41,6 +41,7 @@ pub(super) struct PrecisionMeasure {
     kind: Kind,
     inputs: [String; 3],
     result: Option<Measurement>,
+    result_generation: Option<u64>,
     error: Option<&'static str>,
     capture: Option<Capture>,
     allow_approximate: bool,
@@ -133,8 +134,14 @@ impl Measurement {
 impl PrecisionMeasure {
     pub(super) fn clear(&mut self) {
         self.result = None;
+        self.result_generation = None;
         self.error = None;
         self.capture = None;
+    }
+
+    fn confirm(&mut self, result: Measurement, generation: u64) {
+        self.result = Some(result);
+        self.result_generation = Some(generation);
     }
 
     pub(super) fn capturing(&self) -> bool {
@@ -190,14 +197,14 @@ impl PrecisionMeasure {
             match measure(self.kind, capture.points) {
                 Ok(mut result) => {
                     result.approximate = capture.approximate;
-                    self.result = Some(result);
+                    self.confirm(result, generation);
                 }
                 Err(error) => self.error = Some(error),
             }
         }
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, generation: u64) {
         let previous_kind = self.kind;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.kind, Kind::Distance, "距離");
@@ -244,7 +251,7 @@ impl PrecisionMeasure {
                     measure(self.kind, points)
                 };
                 match calculate() {
-                    Ok(result) => self.result = Some(result),
+                    Ok(result) => self.confirm(result, generation),
                     Err(error) => self.error = Some(error),
                 }
             }
@@ -263,12 +270,25 @@ impl PrecisionMeasure {
         }
     }
 
+    fn overlay_label(&self, result: Measurement, generation: u64) -> String {
+        let value = result.text(false);
+        if self
+            .result_generation
+            .is_some_and(|saved| saved != generation)
+        {
+            format!("確定時 {value}")
+        } else {
+            value
+        }
+    }
+
     pub(super) fn paint(
         &self,
         painter: &egui::Painter,
         rect: Rect,
         camera: Camera,
         color: Color32,
+        generation: u64,
     ) {
         let Some(result) = self.result else {
             return;
@@ -297,7 +317,7 @@ impl PrecisionMeasure {
         painter.text(
             rect.center_top() + egui::vec2(0.0, 12.0),
             Align2::CENTER_TOP,
-            result.text(false),
+            self.overlay_label(result, generation),
             FontId::proportional(13.0),
             color,
         );
@@ -368,6 +388,33 @@ mod tests {
         m.validate_capture(2, false);
         assert!(!m.capturing());
         assert!(m.result.is_none());
+    }
+
+    #[test]
+    fn confirmed_overlay_labels_only_after_scene_generation_changes() {
+        let mut m = PrecisionMeasure::default();
+        m.begin_capture();
+        m.capture_hit(Some(([0.; 3], false)), 7);
+        m.capture_hit(Some(([3., 4., 12.], false)), 7);
+        let result = m.result.expect("confirmed result");
+        assert_eq!(m.overlay_label(result, 7), "13.0 mm");
+        assert_eq!(m.overlay_label(result, 8), "確定時 13.0 mm");
+        assert_eq!(result.points[1], [3., 4., 12.]);
+        assert_eq!(result.value, 13.0);
+
+        m.begin_capture();
+        m.capture_hit(Some(([0.; 3], false)), 8);
+        m.capture_hit(Some(([0., 0., 5.], false)), 8);
+        let result = m.result.expect("replacement result");
+        assert_eq!(m.overlay_label(result, 8), "5.0 mm");
+        assert_eq!(m.overlay_label(result, 9), "確定時 5.0 mm");
+
+        m.clear();
+        let numeric = measure(Kind::Distance, [[0.; 3], [1., 0., 0.], [0.; 3]]).unwrap();
+        m.confirm(numeric, 9);
+        let result = m.result.expect("numeric result");
+        assert_eq!(m.overlay_label(result, 9), "1.0 mm");
+        assert_eq!(m.overlay_label(result, 10), "確定時 1.0 mm");
     }
 
     #[test]
