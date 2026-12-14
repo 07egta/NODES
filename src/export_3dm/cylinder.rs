@@ -346,6 +346,7 @@ impl<'a> Build<'a> {
     fn map_rims(&mut self) -> Result<(), String> {
         let tol = tolerance(self.shell.vertices.iter().flatten().copied());
         let mut seen = std::collections::HashSet::new();
+        let mut insertions = Vec::new();
         for side_number in 0..self.sides.len() {
             let side_face = self.sides[side_number].face;
             let face = self
@@ -397,7 +398,7 @@ impl<'a> Build<'a> {
                         use_.edge
                     ));
                 }
-                self.rim.insert(
+                insertions.push((
                     use_.edge,
                     RimMap {
                         side: side_number,
@@ -405,12 +406,13 @@ impl<'a> Build<'a> {
                         edge_u_forward,
                         subs: Vec::new(),
                     },
-                );
+                ));
             }
             if !rim_span[0] || !rim_span[1] || seam_count != 2 {
                 return Err(format!("側面 {} の境界構成が未対応です", side_face + 1));
             }
         }
+        self.rim.extend(insertions);
         let rim_edges = self
             .shell
             .edges
@@ -425,7 +427,8 @@ impl<'a> Build<'a> {
 
     fn map_seams(&mut self) -> Result<(), String> {
         let tol = tolerance(self.shell.vertices.iter().flatten().copied());
-        for (number, edge) in self.shell.edges.iter().enumerate() {
+        for number in 0..self.shell.edges.len() {
+            let edge = self.shell.edges[number].clone();
             let SourceCurve::Line { start, end } = &edge.curve else {
                 continue;
             };
@@ -443,13 +446,9 @@ impl<'a> Build<'a> {
                 return Err(format!("シーム稜線 {number} の端点が頂点と一致しません"));
             }
             let control = [[a[0], a[1], a[2], 1.0], [b[0], b[1], b[2], 1.0]];
-            let (curve_id, edge_id) = self.make_nurbs_line(
-                control,
-                [
-                    self.vertices[edge.vertices[0] as usize].clone(),
-                    self.vertices[edge.vertices[1] as usize].clone(),
-                ],
-            )?;
+            let start_vertex = self.vertices[edge.vertices[0] as usize].clone();
+            let end_vertex = self.vertices[edge.vertices[1] as usize].clone();
+            let (curve_id, edge_id) = self.make_nurbs_line(control, [start_vertex, end_vertex])?;
             let sub = self.split.len();
             self.split.push(SplitEdge {
                 curve: curve_id,
@@ -528,13 +527,16 @@ impl<'a> Build<'a> {
                     ],
                 )?;
                 let sub = self.split.len();
+                let u0 = self.sides[side_number].u0(span);
+                let u1 = self.sides[side_number].u1(span);
+                let v_coordinate = self.sides[side_number].v_domain[v];
                 self.split.push(SplitEdge {
                     curve: curve_id,
                     edge: edge_id,
                     control: control.to_vec(),
-                    u0: self.sides[side_number].u0(span),
-                    u1: self.sides[side_number].u1(span),
-                    v: self.sides[side_number].v_domain[v],
+                    u0,
+                    u1,
+                    v: v_coordinate,
                 });
                 subs.push(sub);
             }
@@ -720,11 +722,13 @@ impl<'a> Build<'a> {
         }
         self.attach_radial(&planned)?;
         for (number, coedge) in planned.iter().enumerate() {
+            let radial_next = self.radial_next(number, &planned)?;
+            let edge = self.split[coedge.edge].edge.clone();
             self.ir.model.coedges.push(Coedge {
                 id: coedge.id.clone(),
                 owner_loop: coedge.loop_id.clone(),
-                edge: self.split[coedge.edge].edge.clone(),
-                radial_next: self.radial_next(number, &planned)?,
+                edge,
+                radial_next,
                 sense: if coedge.forward {
                     Sense::Forward
                 } else {
@@ -759,12 +763,15 @@ impl<'a> Build<'a> {
                     },
                 ),
             };
+            let face_id = self.face_ids[number].clone();
+            let shell_id = self.shell_id.clone();
+            let loops = FaceLoops::unspecified(face_loops[number].clone());
             self.ir.model.faces.push(Face {
-                id: self.face_ids[number].clone(),
-                shell: self.shell_id.clone(),
+                id: face_id,
+                shell: shell_id,
                 surface,
                 sense,
-                loops: FaceLoops::unspecified(face_loops[number].clone()),
+                loops,
                 name: None,
                 color: None,
                 tolerance: None,
