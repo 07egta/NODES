@@ -1560,7 +1560,7 @@ impl Viewport {
                 PreviewPhases::record(start, |phase| &mut phase.upload_ms);
             }
             self.projected = Some(projection);
-            if self.frame_budget.observe_full(started.elapsed()) && active {
+            if self.frame_budget.observe_full_since(started) && active {
                 ui.ctx().request_repaint();
             }
         }
@@ -7522,6 +7522,19 @@ mod lod_motion_oracle_tests {
     }
 
     fn replay(dense: bool, orthographic: bool) -> (Vec<usize>, bool) {
+        let (mismatches, rgba_matches, _) =
+            replay_with_cost(dense, orthographic, std::time::Duration::ZERO);
+        (mismatches, rgba_matches)
+    }
+
+    /// `frame_cost` is the simulated time of every full projection, so the
+    /// adaptive-shading budget never depends on how busy the host is.
+    /// Also returns whether reduced shading was still active at the end.
+    fn replay_with_cost(
+        dense: bool,
+        orthographic: bool,
+        frame_cost: std::time::Duration,
+    ) -> (Vec<usize>, bool, bool) {
         let ctx = egui::Context::default();
         let mut view = Viewport {
             orthographic,
@@ -7531,6 +7544,7 @@ mod lod_motion_oracle_tests {
             first_fit: false,
             ..Default::default()
         };
+        view.frame_budget.simulate_full_cost(frame_cost);
         let modifiers = egui::Modifiers {
             ctrl: true,
             command: true,
@@ -7667,7 +7681,7 @@ mod lod_motion_oracle_tests {
         let expected = reference.project(camera, rect, scale, dark, 0);
         let rgba_matches = actual.image.as_ref().map(|im| &im.pixels)
             == expected.image.as_ref().map(|im| &im.pixels);
-        (mismatched_frames, rgba_matches)
+        (mismatched_frames, rgba_matches, view.frame_budget.reduced())
     }
 
     #[test]
@@ -7689,6 +7703,33 @@ mod lod_motion_oracle_tests {
                 assert_eq!(mismatches, [0, 2, 4, 6, 7, 8]);
                 assert!(!rgba_matches);
             }
+        }
+    }
+
+    // Regression for a flake seen only under parallel load: one full projection
+    // over the 16.7 ms wall-clock budget switched the still-active gesture to
+    // reduced shading, so the final RGBA no longer equalled the full-detail
+    // reference although every owner did. Simulate that overrun exactly.
+    #[test]
+    fn lod_motion_oracle_does_not_depend_on_host_frame_time() {
+        for orthographic in [true, false] {
+            let on_time = replay_with_cost(true, orthographic, std::time::Duration::ZERO);
+            let overrun =
+                replay_with_cost(true, orthographic, std::time::Duration::from_millis(30));
+            assert!(!on_time.2, "orthographic={orthographic}");
+            assert!(overrun.2, "orthographic={orthographic}");
+            // Reduced shading keeps ownership and picking identical.
+            assert_eq!(overrun.0, on_time.0, "orthographic={orthographic}");
+            if overrun.0.is_empty() {
+                // Only the presentation shading differs mid-gesture.
+                assert!(on_time.1 && !overrun.1, "orthographic={orthographic}");
+            }
+            // The default replay always takes the on-time path.
+            assert_eq!(
+                replay(true, orthographic),
+                (on_time.0, on_time.1),
+                "orthographic={orthographic}"
+            );
         }
     }
 
