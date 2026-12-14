@@ -852,8 +852,34 @@ fn perpendicular(t: [f64; 3]) -> Result<[f64; 3], String> {
 /// Tangent, normal and binormal of one path point.
 type Frame = ([f64; 3], [f64; 3], [f64; 3]);
 
+/// Rotates `v` by the minimal rotation taking unit `from` onto unit `to` (about
+/// `from x to`). Parallel or opposite tangents leave `v` unchanged; a frame normal is
+/// perpendicular to both in that case.
+fn rotate_onto(v: [f64; 3], from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    let axis = cross(from, to);
+    let s = length(axis);
+    if s < 1e-15 {
+        return v;
+    }
+    rotate_about(v, [axis[0] / s, axis[1] / s, axis[2] / s], s, dot(from, to))
+}
+
+/// Rodrigues rotation of `v` about unit `k` by the angle with sine `s` and cosine `c`.
+fn rotate_about(v: [f64; 3], k: [f64; 3], s: f64, c: f64) -> [f64; 3] {
+    let kv = cross(k, v);
+    let kd = dot(k, v) * (1. - c);
+    [
+        v[0] * c + kv[0] * s + k[0] * kd,
+        v[1] * c + kv[1] * s + k[1] * kd,
+        v[2] * c + kv[2] * s + k[2] * kd,
+    ]
+}
+
 /// Tangent, normal and binormal at each path point. The normal is carried from point to
-/// point by projection (a parallel-transport approximation), so a profile does not spin.
+/// point by the minimal rotation between neighbouring tangents (a discrete
+/// rotation-minimizing frame), so a profile does not spin. On a closed path the frame
+/// carried once around generally comes back rotated (holonomy); that angle is spread
+/// evenly over the points so the closing segment twists no more than any other.
 /// Requires at least two path points.
 fn tube_frames(path: &[[f64; 3]], closed: bool) -> Result<Vec<Frame>, String> {
     let n = path.len();
@@ -883,26 +909,41 @@ fn tube_frames(path: &[[f64; 3]], closed: bool) -> Result<Vec<Frame>, String> {
         };
         tangents.push(t);
     }
-    let mut out = Vec::with_capacity(n);
-    let mut previous: Option<[f64; 3]> = None;
-    for t in tangents {
-        let carried = previous.and_then(|p| {
-            let along = dot(p, t);
-            unit([
-                p[0] - t[0] * along,
-                p[1] - t[1] * along,
-                p[2] - t[2] * along,
-            ])
-        });
-        let normal = match carried {
+    let mut normals: Vec<[f64; 3]> = Vec::with_capacity(n);
+    for (i, &t) in tangents.iter().enumerate() {
+        let carried = match i.checked_sub(1) {
+            Some(prev) => {
+                let v = rotate_onto(normals[prev], tangents[prev], t);
+                let along = dot(v, t);
+                unit([
+                    v[0] - t[0] * along,
+                    v[1] - t[1] * along,
+                    v[2] - t[2] * along,
+                ])
+            }
+            None => None,
+        };
+        normals.push(match carried {
             Some(v) => v,
             None => perpendicular(t)?,
-        };
-        let binormal = cross(t, normal);
-        out.push((t, normal, binormal));
-        previous = Some(normal);
+        });
     }
-    Ok(out)
+    if closed {
+        let (t0, last) = (tangents[0], n - 1);
+        let carried = rotate_onto(normals[last], tangents[last], t0);
+        let angle = dot(cross(carried, normals[0]), t0).atan2(dot(carried, normals[0]));
+        if angle.is_finite() {
+            for i in 1..n {
+                let a = angle * i as f64 / n as f64;
+                normals[i] = rotate_about(normals[i], tangents[i], a.sin(), a.cos());
+            }
+        }
+    }
+    Ok(tangents
+        .into_iter()
+        .zip(normals)
+        .map(|(t, normal)| (t, normal, cross(t, normal)))
+        .collect())
 }
 
 /// Sweeps a counter-clockwise profile (in its own XY) along a path. Each ring is the
