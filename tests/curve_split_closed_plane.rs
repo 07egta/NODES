@@ -249,6 +249,29 @@ fn closed_coplanar_interval_is_isolated_as_nodes_policy() {
 }
 
 #[test]
+fn closed_coplanar_run_wrapping_the_seam_is_isolated() {
+    // The on-plane run [3,0,0] -> [0,0,0] spans the original seam. The rotated
+    // scan still treats it as one coincident interval.
+    let input = [[0., 0., 0.], [1., 0., 1.], [2., 0., -1.], [3., 0., 0.]];
+    let expected = vec![
+        vec![[1.5, 0., 0.], [2., 0., -1.], [3., 0., 0.]],
+        vec![[3., 0., 0.], [0., 0., 0.]],
+        vec![[0., 0., 0.], [1., 0., 1.], [1.5, 0., 0.]],
+    ];
+    let (value, _) = closed_poly(&input);
+    assert_pieces(&split(&value, 2., 0.), &expected);
+
+    let reversed: Vec<P> = input.iter().rev().copied().collect();
+    let (value, _) = closed_poly(&reversed);
+    let output = split(&value, 2., 0.);
+    assert_cyclic_pieces(&output, 3, 2, 0.);
+    let all = piece_points(&output);
+    let forward = vec![[3., 0., 0.], [0., 0., 0.]];
+    let backward = vec![[0., 0., 0.], [3., 0., 0.]];
+    assert!(all.contains(&forward) || all.contains(&backward));
+}
+
+#[test]
 fn fully_coplanar_closed_path_is_a_no_op() {
     let (value, original) = closed_poly(&[[0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [3., 0., 0.]]);
     assert_original(&split(&value, 2., 0.), &original);
