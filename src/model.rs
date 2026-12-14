@@ -30,6 +30,12 @@ pub enum DataType {
     Gcode,
     /// Native plane value (origin plus X and Y axes). See `Plane`.
     Plane,
+    /// A data-tree branch path as one item (`Value::Path`). See `data_tree_nodes`.
+    Path,
+    /// The explicit null item (`Value::Null`), distinct from an empty branch.
+    Null,
+    /// A text string (テキストパネル and the 文字列 nodes). See `text_nodes.rs`.
+    Text,
 }
 impl DataType {
     pub fn label(self) -> &'static str {
@@ -47,6 +53,9 @@ impl DataType {
             Self::Cage => "SubD ケージ",
             Self::Gcode => "Gコード",
             Self::Plane => "平面",
+            Self::Path => "パス",
+            Self::Null => "Null",
+            Self::Text => "文字列",
         }
     }
     pub fn accepts(self, source: Self) -> bool {
@@ -1177,6 +1186,79 @@ pub enum NodeKind {
     // Soft control-point moves for NURBS curves and surfaces, appended.
     CurveSoftMove,
     SurfaceSoftMove,
+    // Print preparation nodes (#1156), appended.
+    GcodeHeightColorPlan,
+    PrintAxisCompensation,
+    PrintCalibrationCoupon,
+    PrintSnapFit,
+    PrintScrewHole,
+    // Adaptive knot removal with a whole-curve position bound.
+    CurveReduceKnots,
+    // Cluster loop: repeats a definition N times, appended (see `cluster.rs`).
+    ClusterLoop,
+    // Curve/surface compatibility adapters, appended for saved ID stability.
+    CurveProjectToPlane,
+    CurveSplitAtCurve,
+    CurveTweenThrough,
+    BoundarySurfaces,
+    CurveExtremeInDirection,
+    CurveSideInPlane,
+    CurveFilletAtParameter,
+    // Cantilever snap-fit hook profile with a strain check, appended.
+    SnapFitHook,
+    // G-code path and travel optimisation (`gcode_job`), appended.
+    GcodeOptimize,
+    // Path and Null values (#401), appended.
+    NullValue,
+    ConstructPath,
+    PathCompare,
+    IsNull,
+    ReplaceNull,
+    ReplacePaths,
+    // Intersect component adapters (single-output companions, #405), appended.
+    ExactCurveCurveParamA,
+    ExactCurveCurveParamB,
+    ExactCurveCurveEventKind,
+    MeshRayFirst,
+    MeshRayHit,
+    BrepPlaneSectionApprox,
+    CurvePlaneFramePoints,
+    CurvePlaneFrameParams,
+    CurvePlaneFrameUv,
+    // Branch-local sample quantiles (Quartiles, Percentile), appended.
+    Quartiles,
+    Percentile,
+    // Session Data Recorder (#695), appended.
+    DataRecorder,
+    // Indexed mesh topology query outputs, appended.
+    MeshVertexValenceAt,
+    MeshFaceComponentIds,
+    MeshBoundaryLoopIndices,
+    // Stateful data barrier, appended for stable legacy registry order.
+    DataDam,
+    // Dense row-major matrix operations, appended.
+    MatrixAdd,
+    MatrixDeterminant,
+    // Scalar numeric rounding, appended to preserve existing serialized identities.
+    Truncate,
+    RoundToMultiple,
+    // GH1 Curve Extremes: plane-normal high/low selections (single-output compatibility mode).
+    CurveExtremes,
+    // Split a curve at its intersections with another curve, appended.
+    CurveSplitByCurve,
+    // Text values and the 文字列 nodes (`text_nodes.rs`), appended.
+    TextPanel,
+    TextJoin,
+    TextSplit,
+    TextLength,
+    TextCase,
+    TextReplace,
+    TextFormat,
+    TextJoinList,
+    TextSubstring,
+    TextMatch,
+    TextTrim,
+    TextFormatList,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2153,10 +2235,66 @@ impl NodeKind {
             Self::BoxMapOriented,
             Self::CurveSoftMove,
             Self::SurfaceSoftMove,
+            Self::GcodeHeightColorPlan,
+            Self::PrintAxisCompensation,
+            Self::PrintCalibrationCoupon,
+            Self::PrintSnapFit,
+            Self::PrintScrewHole,
+            Self::CurveReduceKnots,
+            Self::CurveProjectToPlane,
+            Self::CurveSplitAtCurve,
+            Self::CurveTweenThrough,
+            Self::BoundarySurfaces,
+            Self::CurveExtremeInDirection,
+            Self::CurveSideInPlane,
+            Self::CurveFilletAtParameter,
+            Self::SnapFitHook,
+            Self::GcodeOptimize,
+            Self::NullValue,
+            Self::ConstructPath,
+            Self::PathCompare,
+            Self::IsNull,
+            Self::ReplaceNull,
+            Self::ReplacePaths,
+            Self::ExactCurveCurveParamA,
+            Self::ExactCurveCurveParamB,
+            Self::ExactCurveCurveEventKind,
+            Self::MeshRayFirst,
+            Self::MeshRayHit,
+            Self::BrepPlaneSectionApprox,
+            Self::CurvePlaneFramePoints,
+            Self::CurvePlaneFrameParams,
+            Self::CurvePlaneFrameUv,
+            Self::Quartiles,
+            Self::Percentile,
+            Self::DataRecorder,
+            Self::MeshVertexValenceAt,
+            Self::MeshFaceComponentIds,
+            Self::MeshBoundaryLoopIndices,
+            Self::DataDam,
+            Self::MatrixAdd,
+            Self::MatrixDeterminant,
+            Self::Truncate,
+            Self::RoundToMultiple,
+            Self::CurveExtremes,
+            Self::CurveSplitByCurve,
+            Self::TextPanel,
+            Self::TextJoin,
+            Self::TextSplit,
+            Self::TextLength,
+            Self::TextCase,
+            Self::TextReplace,
+            Self::TextFormat,
+            Self::TextJoinList,
+            Self::TextSubstring,
+            Self::TextMatch,
+            Self::TextTrim,
+            Self::TextFormatList,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
         match self {
+            Self::DataDam => &crate::data_dam::SPEC,
             Self::Number => {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "数値",
@@ -2791,8 +2929,10 @@ impl NodeKind {
                 };
                 &SPEC
             }
+            Self::DataRecorder => &crate::data_session::RECORDER_SPEC,
             Self::Script => &crate::script::SCRIPT_SPEC,
             Self::Cluster => &crate::cluster::CLUSTER_SPEC,
+            Self::ClusterLoop => &crate::cluster::LOOP_SPEC,
             other if crate::curve_nodes::is_curve_kind(other) => crate::curve_nodes::spec(other),
             other if crate::surface_nodes::KINDS.contains(&other) => {
                 crate::surface_nodes::spec(other)
@@ -2800,6 +2940,7 @@ impl NodeKind {
             other if crate::remote_nodes::is_kind(other) => crate::remote_nodes::spec(other),
             other if crate::nurbs_nodes::is_kind(other) => crate::nurbs_nodes::spec(other),
             other if crate::gcode_nodes::is_kind(other) => crate::gcode_nodes::spec(other),
+            other if crate::text_nodes::is_kind(other) => crate::text_nodes::spec(other),
             other if crate::bio_patterns::is_kind(other) => crate::bio_patterns::spec(other),
             other if crate::field_nodes::is_kind(other) => crate::field_nodes::spec(other),
             other if crate::matter::is_kind(other) => crate::matter::spec(other),
@@ -2852,7 +2993,10 @@ impl NodeKind {
             Self::MeshVertexNeighbours
             | Self::MeshVertexFacets
             | Self::MeshEdgeFacets
-            | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
+            | Self::MeshFacetNeighbours
+            | Self::MeshVertexValenceAt
+            | Self::MeshFaceComponentIds
+            | Self::MeshBoundaryLoopIndices => crate::mesh_topology_queries::spec(self),
             other if crate::mesh_generation::is_kind(other) => crate::mesh_generation::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
@@ -2952,6 +3096,31 @@ pub struct Node {
     /// Value fixed into the work by 「値として固定」 (see `baked.rs`). Not written when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baked: Option<Baked>,
+}
+impl Node {
+    /// Checks the mutable, non-wiring fields that topology validation must still
+    /// inspect when an evaluator reuses a previously validated dependency order.
+    pub(crate) fn validate_topology_fields(
+        &self,
+        next_id: NodeId,
+        specs: &[InputSpec],
+    ) -> Result<(), String> {
+        if self.id >= next_id {
+            return Err("次のノード ID が無効です。".into());
+        }
+        if !valid_position(self.position) || self.name.len() > 512 {
+            return Err("ノードの位置または名前が無効です。".into());
+        }
+        for (key, value) in &self.params {
+            if crate::data_tree_nodes::validate_parameter(self.kind, key, *value)? {
+                continue;
+            }
+            if !value.is_finite() || !specs.iter().any(|s| s.key == key && s.default.is_some()) {
+                return Err(format!("「{}」のパラメータが無効です。", self.name));
+            }
+        }
+        Ok(())
+    }
 }
 /// A fixed output. `inputs` are the wires cut at fixing time and restored on unfix; `data`
 /// is the stored tree (JSON, see `baked.rs`). While present the node has no live inputs.
@@ -3263,7 +3432,10 @@ impl Graph {
                 }
                 // Cluster ports and Script inputs depend on the instance
                 // definition, not on `NodeKind::spec()`.
-                if matches!(node.kind, NodeKind::Cluster | NodeKind::Script) {
+                if matches!(
+                    node.kind,
+                    NodeKind::Cluster | NodeKind::ClusterLoop | NodeKind::Script
+                ) {
                     return None;
                 }
                 let key = node.kind.canonical_input_key(key);
@@ -3354,22 +3526,8 @@ impl Graph {
             }
         };
         for (index, &node) in nodes.iter().enumerate() {
-            if node.id >= self.next_id {
-                return Err("次のノード ID が無効です。".into());
-            }
-            if !valid_position(node.position) || node.name.len() > 512 {
-                return Err("ノードの位置または名前が無効です。".into());
-            }
             let specs = node.kind.spec().inputs;
-            for (key, value) in &node.params {
-                if crate::data_tree_nodes::validate_parameter(node.kind, key, *value)? {
-                    continue;
-                }
-                if !value.is_finite() || !specs.iter().any(|s| s.key == key && s.default.is_some())
-                {
-                    return Err(format!("「{}」のパラメータが無効です。", node.name));
-                }
-            }
+            node.validate_topology_fields(self.next_id, specs)?;
             // Children arrive in sorted ID order, so a parent's last edge is
             // enough to identify another port from that parent to this child.
             // Validate every actual wire, but release each dependency only once.
@@ -3539,6 +3697,12 @@ pub enum Value {
     Gcode(Arc<crate::gcode_job::GcodeJob>),
     /// Native plane: origin plus orthonormal X and Y axes (Z is X cross Y).
     Plane(Plane),
+    /// A branch path (indices, 1 to 32 entries) carried as one data item.
+    Path(Vec<u32>),
+    /// An explicit null item. An empty branch is not a null.
+    Null,
+    /// A text string. Length is limited by `text_nodes::MAX_TEXT_BYTES`.
+    Text(Arc<str>),
 }
 /// A plane stored as an origin and two axes. Missing fields in older saved data fall back
 /// to the world XY plane, so the type can grow without breaking earlier files.
@@ -3571,11 +3735,15 @@ impl Value {
             Self::Cage(_) => DataType::Cage,
             Self::Gcode(_) => DataType::Gcode,
             Self::Plane(_) => DataType::Plane,
+            Self::Path(_) => DataType::Path,
+            Self::Null => DataType::Null,
+            Self::Text(_) => DataType::Text,
         }
     }
     pub fn weight(&self) -> usize {
         match self {
-            Self::Number(_) | Self::Point(_) | Self::Plane(_) => 1,
+            Self::Number(_) | Self::Point(_) | Self::Plane(_) | Self::Null => 1,
+            Self::Path(p) => p.len().max(1),
             Self::Curve(c) => c
                 .points
                 .len()
@@ -3590,6 +3758,7 @@ impl Value {
             Self::Brep(b) => b.weight(),
             Self::Cage(c) => c.weight(),
             Self::Gcode(j) => j.weight(),
+            Self::Text(t) => t.len().max(1),
         }
     }
     pub fn number(&self) -> Result<f64, String> {
@@ -3914,6 +4083,8 @@ mod checked_delete_tests {
             name: "legacy empty".into(),
             color: [0; 3],
             nodes: Vec::new(),
+            description: String::new(),
+            collapsed: false,
         });
         graph.remove(first);
         assert_eq!(graph.groups[0].nodes, [keep, second]);

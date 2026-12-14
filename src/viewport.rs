@@ -30,9 +30,15 @@ mod touch_navigation;
 use touch_navigation::{TouchFrame, TouchNavigation, TouchSample};
 mod context_menu;
 pub(crate) use context_menu::ViewportContextAction;
+#[path = "viewport/frame_budget.rs"]
+mod frame_budget;
+
 mod camera_navigation;
 #[path = "viewport_dimensions.rs"]
 mod dimensions;
+#[cfg(test)]
+#[path = "viewport/frame_budget_tests.rs"]
+mod frame_budget_tests;
 pub(crate) mod gumball;
 mod lighting_controls;
 #[path = "viewport_orientation.rs"]
@@ -64,10 +70,11 @@ const MAX_RASTER_PIXELS: usize = 1_500_000;
 /// minimum on every wgpu/WebGL2 target, so a tall or wide preview is
 /// shrunk to it instead of crashing the frame.
 const MAX_RASTER_SIDE: usize = 2048;
-/// Scenes with more triangles than this thin out triangles smaller than one pixel (LOD).
+/// Dense scenes use a sample-exact micro-triangle LOD in the depth raster.
 const LOD_MIN_TRIANGLES: usize = 100_000;
-/// Of those sub-pixel triangles, every n-th one is still drawn so the shape does not vanish.
-const LOD_KEEP_EVERY: usize = 4; // must stay a power of two
+/// Only preflight triangles at most this wide and tall in actual raster pixels.
+/// Error budget: zero changed colour/depth/owner samples relative to full detail.
+const LOD_MAX_RASTER_EXTENT: f32 = 1.0;
 /// Build-plate grid spacing in mm.
 const BED_GRID_MM: f64 = 10.0;
 const PERSPECTIVE_DISTANCE_SPANS: f64 = 2.0;
@@ -445,6 +452,13 @@ impl NamedViews {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SceneDiagnostics {
+    pub triangles: usize,
+    pub segments: usize,
+    pub points: usize,
+}
+
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
@@ -515,6 +529,7 @@ pub struct Viewport {
     pub box_select_enabled: bool,
     precision_measure: precision_measure::PrecisionMeasure,
     touch_navigation: TouchNavigation,
+    frame_budget: frame_budget::FrameBudget,
     /// Set by the app before painting; search and modal controls take priority.
     pub keyboard_orbit_enabled: bool,
     #[cfg(test)]
@@ -572,6 +587,7 @@ impl Default for Viewport {
             box_select_enabled: true,
             precision_measure: precision_measure::PrecisionMeasure::default(),
             touch_navigation: TouchNavigation::default(),
+            frame_budget: frame_budget::FrameBudget::default(),
             keyboard_orbit_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
@@ -840,6 +856,7 @@ type PickResult = Option<(u64, ElementKind)>;
 
 struct Projection {
     hash: u64,
+    reduced_shading: bool,
     /// `true` when the solid surfaces are in `image`, not in `under`.
     raster: bool,
     rect: Rect,
@@ -1072,6 +1089,15 @@ impl Viewport {
 
     pub fn take_context_action(&mut self) -> Option<(u64, ViewportContextAction)> {
         self.pending_context_action.take()
+    }
+
+    /// O(1) read of retained scene counts; not a GPU/presentation measurement.
+    pub(crate) fn scene_diagnostics(&self) -> Option<SceneDiagnostics> {
+        self.geometry_hash.map(|_| SceneDiagnostics {
+            triangles: self.scene.triangles.len(),
+            segments: self.scene.segments.len(),
+            points: self.scene.points.len(),
+        })
     }
 
     /// Fill the remaining UI area and return the picked geometry's source node.
@@ -1494,10 +1520,33 @@ impl Viewport {
         let painter = ui.painter_at(rect);
         painter.add(background(rect, dark));
 
+        let (now, editing) = ui.input(|i| {
+            (
+                i.time,
+                (i.pointer.any_down() && i.pointer.delta() != Vec2::ZERO)
+                    || (response.hovered()
+                        && (i.smooth_scroll_delta != Vec2::ZERO
+                            || (i.zoom_delta() - 1.0).abs() > 1e-4)),
+            )
+        });
+        let active = !self.scene.triangles.is_empty()
+            && (editing || response.dragged() || self.auto_rotate || items.is_none());
+        self.frame_budget.update(now, active);
+        if let Some(delay) = self.frame_budget.recovery_delay(now, active) {
+            ui.ctx().request_repaint_after(delay);
+        }
+
         let camera = self.camera(rect);
         let scale = raster_scale(rect, ui.ctx().pixels_per_point());
         let projection_hash = self.projection_hash(rect, dark, scale);
-        if self.projected.as_ref().map(|p| p.hash) != Some(projection_hash) {
+        // Do not throw away an already complete full-quality projection just
+        // to downgrade its shading. Apply reduced shading to the next rebuild.
+        // Once idle, a reduced cached projection is rebuilt once at full quality.
+        // The geometry hash used by press/box selection never depends on shading.
+        if self.projected.as_ref().is_none_or(|p| {
+            p.hash != projection_hash || (p.reduced_shading && !self.frame_budget.reduced())
+        }) {
+            let started = std::time::Instant::now();
             #[cfg(test)]
             let start = PreviewPhases::mark();
             let mut projection = self.project(camera, rect, scale, dark, projection_hash);
@@ -1511,6 +1560,9 @@ impl Viewport {
                 PreviewPhases::record(start, |phase| &mut phase.upload_ms);
             }
             self.projected = Some(projection);
+            if self.frame_budget.observe_full(started.elapsed()) && active {
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(projection) = &self.projected {
             painter.extend(projection.under.iter().cloned());
@@ -1543,19 +1595,34 @@ impl Viewport {
         if gumball_available {
             self.gumball.paint(&painter, camera, rect);
         }
-        // Later input in this frame can change the cursor and modifiers.
-        let release = if box_drag_active && response.drag_stopped_by(PointerButton::Primary) {
-            ui.input(|i| {
-                i.events.iter().find_map(|event| match event {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: false,
-                        modifiers,
-                    } => Some((*pos, *modifiers)),
-                    _ => None,
+        // The raw release can precede another click in the same input batch.
+        // Only commit a uniquely attributable release, in the same local
+        // coordinate system as the captured press and the drawn rectangle.
+        let stopped = box_drag_active && response.drag_stopped_by(PointerButton::Primary);
+        let release_signal = stopped
+            || (box_drag_active
+                && ui.input(|i| {
+                    i.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::PointerButton {
+                                button: PointerButton::Primary,
+                                pressed: false,
+                                ..
+                            }
+                        )
+                    })
+                }));
+        let release = if stopped && !primary_down {
+            ui.input(|i| unique_box_release(&i.events))
+                .map(|(pos, modifiers)| {
+                    let pos = ui
+                        .ctx()
+                        .layer_transform_from_global(response.layer_id)
+                        .map_or(pos, |transform| transform * pos);
+                    (pos, modifiers)
                 })
-            })
+                .filter(|(pos, _)| pos.x.is_finite() && pos.y.is_finite())
         } else {
             None
         };
@@ -1563,6 +1630,7 @@ impl Viewport {
             let alt_held = release.map_or(alt, |(_, modifiers)| modifiers.alt);
             drag.cancelled |= !box_available
                 || !alt_held
+                || (release_signal && release.is_none())
                 || drag.geometry_hash != self.geometry_hash
                 || drag.camera != camera;
         }
@@ -1646,6 +1714,20 @@ impl Viewport {
             dimensions::paint(&painter, rect, bounds, self.dimension_axes, dark, |p| {
                 camera.project(p)
             });
+        }
+        if self
+            .projected
+            .as_ref()
+            .is_some_and(|projection| projection.reduced_shading)
+            && !self.scene.triangles.is_empty()
+        {
+            painter.text(
+                rect.right_top() + Vec2::new(-14.0, 12.0),
+                Align2::RIGHT_TOP,
+                "操作中：陰影を簡略化",
+                FontId::proportional(10.0),
+                muted,
+            );
         }
 
         if self.scene.bounds.is_none() {
@@ -1743,6 +1825,8 @@ impl Viewport {
                     && focused
                     && self.box_select_enabled
                     && labels_enabled
+                    && focused
+                    && !box_drag_active
                     && response.hovered()
                     && !cube_input
                     && !response.dragged()
@@ -1893,6 +1977,7 @@ impl Viewport {
         // The app already rejects stale IDs; avoid even issuing a pick when
         // displaying an adopted old result or processing a focus-loss batch.
         if cage_used
+            || box_drag_active
             || gumball_used
             || cube_input
             || touch.block_pointer
@@ -2003,7 +2088,8 @@ impl Viewport {
             }
             _ => {
                 self.yaw = -FRAC_PI_4;
-                self.pitch = 0.615_479_7;
+                // Equal inclination to all three world axes (true isometric).
+                self.pitch = 1.0_f64.atan2(2.0_f64.sqrt());
             }
         }
         self.preserve_framing(framed);
@@ -2597,6 +2683,15 @@ impl Viewport {
                                 v.to_bits().hash(&mut hasher);
                             }
                         }
+                        Value::Path(p) => {
+                            10u8.hash(&mut hasher);
+                            p.hash(&mut hasher);
+                        }
+                        Value::Null => 11u8.hash(&mut hasher),
+                        Value::Text(t) => {
+                            12u8.hash(&mut hasher);
+                            t.hash(&mut hasher);
+                        }
                     }
                 }
             }
@@ -2682,6 +2777,8 @@ impl Viewport {
                         Value::Gcode(job) => {
                             add_gcode(&mut scene, job, item.node_id, item.selected);
                         }
+                        // Text has no shape to draw; it is shown in the value view.
+                        Value::Path(_) | Value::Null | Value::Text(_) => {}
                     }
                 }
             }
@@ -2786,6 +2883,18 @@ impl Viewport {
     }
 
     fn project(&self, camera: Camera, rect: Rect, scale: f32, dark: bool, hash: u64) -> Projection {
+        self.project_with_lod(camera, rect, scale, dark, hash, true)
+    }
+
+    fn project_with_lod(
+        &self,
+        camera: Camera,
+        rect: Rect,
+        scale: f32,
+        dark: bool,
+        hash: u64,
+        allow_lod: bool,
+    ) -> Projection {
         let scene = self.display_scene();
         let mut under = Vec::new();
         let mut over = Vec::new();
@@ -2828,7 +2937,7 @@ impl Viewport {
             .compile(light, camera.eye)
             .ok()
             .flatten();
-        let lod = scene.triangles.len() > LOD_MIN_TRIANGLES;
+        let lod = allow_lod && raster_on && scene.triangles.len() > LOD_MIN_TRIANGLES;
         let mut projected: Vec<_> = scene
             .triangles
             .chunks(TRIANGLE_BLOCK_SIZE)
@@ -2846,16 +2955,13 @@ impl Viewport {
                     .enumerate()
                     .map(move |(offset, triangle)| (block * TRIANGLE_BLOCK_SIZE + offset, triangle))
             })
-            .filter_map(|(index, triangle)| {
+            .filter_map(|(_, triangle)| {
                 let p = triangle.p.map(|v| camera.project(v));
                 if p.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()) {
                     return None;
                 }
                 let bbox = Rect::from_points(&p);
                 if !bbox.intersects(rect) {
-                    return None;
-                }
-                if skip_tiny(lod, index, bbox.width(), bbox.height()) {
                     return None;
                 }
                 // Only the fallback painter needs a mean depth for sorting.
@@ -2898,7 +3004,29 @@ impl Viewport {
             triangles.reserve(projected.len());
         }
         let mut wires = Vec::new();
+        let reduced_shading = self.frame_budget.reduced();
         for (triangle, p, _) in projected {
+            // Camera distance/zoom enter through projection, and DPI through the
+            // actual rounded texture size. Use the SAME vertices for the coverage
+            // preflight and the raster so the decision cannot lose a pick sample.
+            let raster_vertices = raster_on.then(|| {
+                std::array::from_fn(|i| {
+                    let pos = raster_position(rect, raster_size, p[i]);
+                    RasterVertex {
+                        x: pos.x,
+                        y: pos.y,
+                        key: camera.key(triangle.p[i]) as f32,
+                        rgb: [0.0; 3],
+                    }
+                })
+            });
+            if lod
+                && raster_vertices
+                    .as_ref()
+                    .is_some_and(|v| !raster_triangle_may_cover_sample(*v, raster_size))
+            {
+                continue;
+            }
             let kind = if overhang_on
                 && !triangle.plate
                 && print_info::is_overhang_face(triangle.face, limit)
@@ -2909,9 +3037,7 @@ impl Viewport {
             } else {
                 SurfaceKind::Normal
             };
-            let mut colors = [Color32::BLACK; 3];
-            for (i, color) in colors.iter_mut().enumerate() {
-                let mut normal = triangle.normals[i];
+            let shade = |mut normal: V3, at: V3| -> Color32 {
                 if dot(normal, camera.eye) < 0.0 {
                     normal = mul(normal, -1.0);
                 }
@@ -2919,38 +3045,43 @@ impl Viewport {
                     && matches!(kind, SurfaceKind::Normal)
                     && let Some(lighting) = &lighting
                 {
-                    let brightness = lighting.brightness(normal, triangle.p[i]);
+                    let brightness = lighting.brightness(normal, at);
                     let base = surface_color(kind, dark, 1.0, false);
                     let rgb = [base.r(), base.g(), base.b()];
                     let rgb: [u8; 3] = std::array::from_fn(|j| {
                         (f64::from(rgb[j]) * brightness[j]).clamp(0.0, 255.0) as u8
                     });
-                    *color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                    continue;
+                    return Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                 }
                 let diffuse = dot(normal, light).max(0.0);
                 let facing = dot(normal, camera.eye).abs().clamp(0.0, 1.0);
-                let soft_specular = dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12;
+                let soft_specular = if reduced_shading {
+                    0.0
+                } else {
+                    dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12
+                };
                 let brightness = (0.42 + diffuse * 0.62 + soft_specular + (1.0 - facing) * 0.08)
                     .clamp(0.28, 1.15);
-                *color = surface_color(kind, dark, brightness, self.wireframe);
-            }
-            match frame.as_mut() {
-                Some(frame) => {
-                    let keys = triangle.p.map(|v| camera.key(v) as f32);
-                    let vertices: [RasterVertex; 3] = std::array::from_fn(|i| {
-                        let pos = raster_position(rect, raster_size, p[i]);
-                        RasterVertex {
-                            x: pos.x,
-                            y: pos.y,
-                            key: keys[i],
-                            rgb: [
-                                f32::from(colors[i].r()),
-                                f32::from(colors[i].g()),
-                                f32::from(colors[i].b()),
-                            ],
-                        }
-                    });
+                surface_color(kind, dark, brightness, self.wireframe)
+            };
+            // Reduced shading still submits every retained triangle at exactly
+            // the same screen positions, depth keys and source ownership.
+            let colors = if reduced_shading {
+                // One sample at the centroid keeps viewport lighting consistent.
+                let [a, b, c] = triangle.p;
+                [shade(triangle.face, mul(add(add(a, b), c), 1.0 / 3.0)); 3]
+            } else {
+                std::array::from_fn(|i| shade(triangle.normals[i], triangle.p[i]))
+            };
+            match (frame.as_mut(), raster_vertices) {
+                (Some(frame), Some(mut vertices)) => {
+                    for (vertex, color) in vertices.iter_mut().zip(colors) {
+                        vertex.rgb = [
+                            f32::from(color.r()),
+                            f32::from(color.g()),
+                            f32::from(color.b()),
+                        ];
+                    }
                     raster_nodes.push(triangle.node_id);
                     // Bounded by MAX_TRIANGLES; zero is reserved for background.
                     #[cfg(test)]
@@ -2961,7 +3092,7 @@ impl Viewport {
                         *elapsed += start.elapsed();
                     }
                 }
-                None => {
+                _ => {
                     let base = surface.vertices.len() as u32;
                     for (i, pos) in p.iter().enumerate() {
                         surface.vertices.push(egui::epaint::Vertex {
@@ -3090,6 +3221,7 @@ impl Viewport {
         }
         Projection {
             hash,
+            reduced_shading,
             raster: raster_on,
             rect,
             raster_size,
@@ -3722,11 +3854,35 @@ fn thin_evenly<T>(items: Vec<T>, cap: usize) -> Vec<T> {
     kept
 }
 
-/// Level of detail: in a big scene a triangle under one pixel in both directions is drawn only
-/// for every `LOD_KEEP_EVERY`-th index. Small scenes (`lod == false`) are never thinned.
-fn skip_tiny(lod: bool, index: usize, width: f32, height: f32) -> bool {
-    // `LOD_KEEP_EVERY` is a power of two, so the mask is the remainder.
-    lod && width < 1.0 && height < 1.0 && index & (LOD_KEEP_EVERY - 1) != 0
+/// Conservative raster LOD. Large/uncertain triangles take the normal path.
+/// For micro triangles, use the raster's own depth/coverage predicate at every
+/// sample it could visit. A miss cannot change RGBA, depth, or owner buffers.
+/// This deliberately does not use a geometric bounding-box-only rejection:
+/// floating-point edge rules and boundary pixels must match the raster.
+fn raster_triangle_may_cover_sample(v: [RasterVertex; 3], size: [usize; 2]) -> bool {
+    if !v.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        return true;
+    }
+    if size.contains(&0) {
+        return false;
+    }
+    let [a, b, c] = v;
+    let min_x = a.x.min(b.x).min(c.x);
+    let max_x = a.x.max(b.x).max(c.x);
+    let min_y = a.y.min(b.y).min(c.y);
+    let max_y = a.y.max(b.y).max(c.y);
+    if max_x - min_x > LOD_MAX_RASTER_EXTENT || max_y - min_y > LOD_MAX_RASTER_EXTENT {
+        return true;
+    }
+    let last_x = (size[0] as f32 - 1.0).max(0.0);
+    let last_y = (size[1] as f32 - 1.0).max(0.0);
+    let x0 = min_x.floor().clamp(0.0, last_x) as usize;
+    let x1 = max_x.ceil().clamp(0.0, last_x) as usize;
+    let y0 = min_y.floor().clamp(0.0, last_y) as usize;
+    let y1 = max_y.ceil().clamp(0.0, last_y) as usize;
+    (y0..=y1).any(|y| {
+        (x0..=x1).any(|x| nodes::raster::sample_key(v, x as f32 + 0.5, y as f32 + 0.5).is_some())
+    })
 }
 
 fn paint_grid(
@@ -4042,14 +4198,11 @@ fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
             shape.edges.push([a, b]);
         }
     }
-    let lod = scene.triangles.len() > LOD_MIN_TRIANGLES;
-    for (index, triangle) in scene.triangles.iter().enumerate() {
+    // Rectangle selection uses all retained scene triangles, regardless of
+    // raster LOD or whether a subpixel face covers a texture sample.
+    for triangle in &scene.triangles {
         let p = triangle.p.map(|v| camera.project(v));
         if !p.into_iter().all(finite) {
-            continue;
-        }
-        let bounds = Rect::from_points(&p);
-        if skip_tiny(lod, index, bounds.width(), bounds.height()) {
             continue;
         }
         let [a, b, c] = p;
@@ -4065,6 +4218,27 @@ fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
             shape
         })
         .collect()
+}
+
+/// A box drag owns one primary press; a new press or multiple releases in
+/// the same frame cannot be reliably matched to that ownership by egui.
+fn unique_box_release(events: &[egui::Event]) -> Option<(Pos2, egui::Modifiers)> {
+    let mut release = None;
+    for event in events {
+        if let egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        } = event
+        {
+            if *pressed || release.is_some() || !pos.x.is_finite() || !pos.y.is_finite() {
+                return None;
+            }
+            release = Some((*pos, *modifiers));
+        }
+    }
+    release
 }
 
 fn box_select_sense(start: Pos2, current: Pos2) -> BoxSelectSense {
@@ -4139,48 +4313,59 @@ fn screen_geometry_selected(shape: &ScreenGeometry, rect: Rect, sense: BoxSelect
                 rect.right_bottom(),
                 rect.left_bottom(),
             ];
-            shape
-                .triangles
-                .iter()
-                .any(|triangle| [a, b, c, d].iter().any(|p| in_triangle(*p, *triangle)))
+            shape.triangles.iter().any(|triangle| {
+                [a, b, c, d]
+                    .iter()
+                    .any(|p| box_triangle_contains(*p, *triangle))
+            })
         }
     }
 }
 
+// Widen before subtracting, so screen-space f32 coordinates are not
+// rounded again while computing orientation. No pixel-sized area tolerance:
+// marquee selection tests projected geometry, not a click's pick aperture.
+fn box_orientation(a: Pos2, b: Pos2, p: Pos2) -> f64 {
+    let x = f64::from(b.x) - f64::from(a.x);
+    let y = f64::from(b.y) - f64::from(a.y);
+    x * (f64::from(p.y) - f64::from(a.y)) - y * (f64::from(p.x) - f64::from(a.x))
+}
+
 fn segment_intersects_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
-    if rect.contains(a) || rect.contains(b) {
-        return true;
+    // Separating axes of a segment and an axis-aligned rectangle: X, Y,
+    // and the segment's normal. Closed boundaries count as intersections.
+    if a.x.max(b.x) < rect.min.x
+        || a.y.max(b.y) < rect.min.y
+        || a.x.min(b.x) > rect.max.x
+        || a.y.min(b.y) > rect.max.y
+    {
+        return false;
     }
-    let [p0, p1, p2, p3] = [
+    let sides = [
         rect.left_top(),
         rect.right_top(),
         rect.right_bottom(),
         rect.left_bottom(),
-    ];
-    [[p0, p1], [p1, p2], [p2, p3], [p3, p0]]
-        .iter()
-        .any(|edge| segments_intersect(a, b, edge[0], edge[1]))
+    ]
+    .map(|p| box_orientation(a, b, p));
+    sides.iter().any(|&s| s >= 0.0) && sides.iter().any(|&s| s <= 0.0)
 }
 
-fn segments_intersect(a: Pos2, b: Pos2, c: Pos2, d: Pos2) -> bool {
-    let orient = |p: Pos2, q: Pos2, r: Pos2| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
-    let on_segment = |p: Pos2, q: Pos2, r: Pos2| {
-        r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y)
-    };
-    let o1 = orient(a, b, c);
-    let o2 = orient(a, b, d);
-    let o3 = orient(c, d, a);
-    let o4 = orient(c, d, b);
-    const EPS: f32 = 1.0e-5;
-    if ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS))
-        && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS))
-    {
-        return true;
+fn box_triangle_contains(p: Pos2, v: [Pos2; 3]) -> bool {
+    let area = box_orientation(v[0], v[1], v[2]);
+    let sides = [
+        box_orientation(v[0], v[1], p),
+        box_orientation(v[1], v[2], p),
+        box_orientation(v[2], v[0], p),
+    ];
+    // Degenerate projected triangles have only their already-tested edges.
+    if area > 0.0 {
+        sides.iter().all(|&s| s >= 0.0)
+    } else if area < 0.0 {
+        sides.iter().all(|&s| s <= 0.0)
+    } else {
+        false
     }
-    (o1.abs() <= EPS && on_segment(a, b, c))
-        || (o2.abs() <= EPS && on_segment(a, b, d))
-        || (o3.abs() <= EPS && on_segment(c, d, a))
-        || (o4.abs() <= EPS && on_segment(c, d, b))
 }
 
 fn paint_box_selection(
@@ -6970,18 +7155,158 @@ mod display_sampling_tests {
 mod lod_tests {
     use super::*;
 
-    #[test]
-    fn small_scenes_and_big_triangles_are_never_thinned() {
-        assert!((0..64).all(|i| !skip_tiny(false, i, 0.1, 0.1)));
-        assert!((0..64).all(|i| !skip_tiny(true, i, 1.0, 0.1)));
-        assert!((0..64).all(|i| !skip_tiny(true, i, 0.1, 5.0)));
+    fn face(p: [V3; 3], node_id: u64) -> WorldTriangle {
+        WorldTriangle {
+            p,
+            normals: [[0.0, 0.0, 1.0]; 3],
+            face: [0.0, 0.0, 1.0],
+            plate: false,
+            node_id,
+            selected: node_id == 2,
+        }
+    }
+
+    fn dense_viewport(count: usize) -> Viewport {
+        let mut viewport = Viewport {
+            show_grid: false,
+            accurate_depth: true,
+            ..Default::default()
+        };
+        viewport.scene.triangles = (0..count - 2)
+            .map(|i| {
+                let x = (i % 100) as f64 - 50.0;
+                let y = ((i / 100) % 100) as f64 - 50.0;
+                face(
+                    [
+                        [x + 0.02, y - 0.02, 0.0],
+                        [x + 0.10, y - 0.02, 0.0],
+                        [x + 0.02, y - 0.10, 0.0],
+                    ],
+                    3,
+                )
+            })
+            .collect();
+        viewport.scene.triangles.push(face(
+            [[-3.0, 3.0, 0.0], [3.0, 3.0, 0.0], [0.0, -3.0, 0.0]],
+            1,
+        ));
+        viewport.scene.triangles.push(face(
+            [[0.2, -0.2, 1.0], [0.9, -0.2, 1.0], [0.2, -0.9, 1.0]],
+            2,
+        ));
+        viewport
+    }
+
+    fn test_camera(perspective: bool, zoom: f64, distance: f64) -> Camera {
+        Camera {
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            eye: [0.0, 0.0, 1.0],
+            target: [0.0; 3],
+            scale: zoom,
+            center: Pos2::new(64.0, 64.0),
+            perspective,
+            distance,
+        }
+    }
+
+    fn owner(projection: &Projection, index: u32) -> Option<u64> {
+        index
+            .checked_sub(1)
+            .and_then(|i| projection.raster_nodes.get(i as usize))
+            .copied()
     }
 
     #[test]
-    fn tiny_triangles_keep_every_fourth() {
-        let kept = (0..64).filter(|&i| !skip_tiny(true, i, 0.2, 0.2)).count();
-        assert_eq!(kept, 64 / LOD_KEEP_EVERY);
-        assert!(!skip_tiny(true, 0, 0.2, 0.2));
+    fn sample_exact_lod_matches_full_colour_and_pick_owners() {
+        let mut viewport = dense_viewport(LOD_MIN_TRIANGLES + 2);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(128.0));
+        for (perspective, zoom, distance, dpi) in [
+            (false, 1.0, 100.0, 1.0),
+            (false, 8.0, 100.0, 1.375),
+            (true, 0.5, 10.0, 1.375),
+            (true, 2.0, 1000.0, 0.73),
+        ] {
+            let camera = test_camera(perspective, zoom, distance);
+            let full = viewport.project_with_lod(camera, rect, dpi, true, 0, false);
+            let lod = viewport.project(camera, rect, dpi, true, 0);
+            assert_eq!(full.raster_size, lod.raster_size);
+            assert_eq!(
+                full.image.as_ref().map(|im| &im.pixels),
+                lod.image.as_ref().map(|im| &im.pixels)
+            );
+            assert_eq!(full.raster_owners.len(), lod.raster_owners.len());
+            for (&a, &b) in full.raster_owners.iter().zip(&lod.raster_owners) {
+                assert_eq!(owner(&full, a), owner(&lod, b));
+            }
+            if !perspective && zoom == 1.0 {
+                assert!(lod.raster_nodes.len() < full.raster_nodes.len());
+                viewport.projected = Some(lod);
+                assert_eq!(viewport.pick(Pos2::new(64.5, 64.5)), Some(2));
+            }
+        }
+        let shapes = screen_geometry(&viewport.scene, test_camera(false, 1.0, 100.0));
+        assert_eq!(
+            shapes.iter().map(|s| s.triangles.len()).sum::<usize>(),
+            viewport.scene.triangles.len()
+        );
+    }
+
+    #[test]
+    fn micro_lod_handles_pixel_boundary_winding_and_nonfinite_input() {
+        let v = |x, y| RasterVertex {
+            x,
+            y,
+            key: 1.0,
+            rgb: [0.0; 3],
+        };
+        let hit = [v(0.25, 0.25), v(0.75, 0.25), v(0.25, 0.75)];
+        assert!(raster_triangle_may_cover_sample(hit, [8, 8]));
+        assert!(raster_triangle_may_cover_sample(
+            [hit[0], hit[2], hit[1]],
+            [8, 8]
+        ));
+        assert!(!raster_triangle_may_cover_sample(
+            [v(0.01, 0.01), v(0.10, 0.01), v(0.01, 0.10)],
+            [8, 8]
+        ));
+        assert!(raster_triangle_may_cover_sample(
+            [v(f32::NAN, 0.0), hit[1], hit[2]],
+            [8, 8]
+        ));
+        assert!(raster_triangle_may_cover_sample(
+            [v(0.0, 0.0), v(3.0, 0.0), v(0.0, 3.0)],
+            [8, 8]
+        ));
+    }
+
+    #[test]
+    #[ignore = "manual CPU projection benchmark; not presentation FPS or physical VRAM"]
+    fn benchmark_sample_exact_lod() {
+        use std::time::Instant;
+
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(128.0));
+        for count in [100_001, 200_000] {
+            let viewport = dense_viewport(count);
+            for zoom in [0.5, 1.0, 8.0] {
+                let camera = test_camera(true, zoom, 100.0);
+                for repeat in 0..7 {
+                    for lod in [repeat % 2 == 0, repeat % 2 != 0] {
+                        let start = Instant::now();
+                        let projection = viewport.project_with_lod(camera, rect, 1.0, true, 0, lod);
+                        let seconds = start.elapsed().as_secs_f64();
+                        let submitted = projection.raster_nodes.len();
+                        let texture_bytes = projection.raster_size.iter().product::<usize>() * 4;
+                        std::hint::black_box(&projection);
+                        println!(
+                            "triangles={count} zoom={zoom} lod={lod} repeat={repeat} \
+                             cpu_ms={} submitted={submitted} rgba_texture_bytes={texture_bytes}",
+                            seconds * 1000.0
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -7165,9 +7490,233 @@ mod scene_normals_tests {
 mod near_depth_tests;
 
 #[cfg(test)]
+mod lod_motion_oracle_tests {
+    use super::*;
+
+    const SUBJECT: u64 = 42;
+
+    // A single face centered on a real raster sample; the other retained
+    // faces only activate dense-scene LOD and are well outside the view.
+    fn face(center: V3, node_id: u64) -> WorldTriangle {
+        let [x, y, z] = center;
+        WorldTriangle {
+            p: [
+                [x, y - 0.4, z - 0.4],
+                [x, y + 0.4, z - 0.4],
+                [x, y, z + 0.4],
+            ],
+            normals: [[1.0, 0.0, 0.0]; 3],
+            face: [1.0, 0.0, 0.0],
+            plate: false,
+            node_id,
+            selected: node_id == SUBJECT,
+        }
+    }
+
+    fn owners(projection: &Projection) -> impl Iterator<Item = Option<u64>> + '_ {
+        projection.raster_owners.iter().map(|&id| {
+            id.checked_sub(1)
+                .and_then(|index| projection.raster_nodes.get(index as usize))
+                .copied()
+        })
+    }
+
+    fn replay(dense: bool, orthographic: bool) -> (Vec<usize>, bool) {
+        let ctx = egui::Context::default();
+        let mut view = Viewport {
+            orthographic,
+            yaw: 0.0,
+            pitch: 0.0,
+            show_grid: false,
+            first_fit: false,
+            ..Default::default()
+        };
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let frame = |view: &mut Viewport, time, events, pending: bool| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(160.0))),
+                    time: Some(time),
+                    events,
+                    modifiers,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if pending {
+                            view.show_previous(ui);
+                        } else {
+                            // The fixture installs its retained scene directly.
+                            // The unchanged snapshot must reuse that scene.
+                            view.show_snapshot(ui, Some(&[]), true, false);
+                        }
+                    });
+                },
+            )
+        };
+        let _ = frame(
+            &mut view,
+            0.0,
+            vec![egui::Event::PointerMoved(Pos2::new(80.0, 80.0))],
+            false,
+        );
+        let initial = view.projected.as_ref().expect("warm projection");
+        let rect = initial.rect;
+        let size = initial.raster_size;
+        let center = view.camera(rect).center;
+        let pixel = raster_position(rect, size, center);
+        let sample = Pos2::new(
+            rect.min.x + (pixel.x.floor() + 0.5) * rect.width() / size[0] as f32,
+            rect.min.y + (pixel.y.floor() + 0.5) * rect.height() / size[1] as f32,
+        );
+        let offset = sample - center;
+        // At scale 1.25 the face's 0.8-unit extent is exactly one
+        // logical pixel. Keep the sample inside the face on both sides.
+        view.target = [0.0, -f64::from(offset.x) / 1.25, f64::from(offset.y) / 1.25];
+        view.span = f64::from(rect.width().min(rect.height())) / 1.20;
+        let mut reference = Viewport {
+            show_grid: false,
+            orthographic,
+            ..Default::default()
+        };
+        for p in face([0.0; 3], SUBJECT).p {
+            view.scene.include(p);
+            reference.scene.include(p);
+        }
+        reference.scene.triangles.push(face([0.0; 3], SUBJECT));
+        if dense {
+            view.scene
+                .triangles
+                .push(face([0.0, 10_000.0, 10_000.0], 7));
+        }
+        view.scene.triangles.push(face([0.0; 3], SUBJECT));
+        if dense {
+            view.scene
+                .triangles
+                .extend((1..LOD_MIN_TRIANGLES).map(|_| face([0.0, 10_000.0, 10_000.0], 7)));
+            assert_eq!(view.scene.triangles.len(), LOD_MIN_TRIANGLES + 1);
+        }
+        view.generation = view.generation.wrapping_add(1);
+        view.projected = None;
+
+        // Exercise the real Ctrl+wheel handler, alternating across the
+        // boundary while the previous completed scene remains installed.
+        let speed = ctx.options(|options| options.input_options.scroll_zoom_speed);
+        let wheel = ((1.30_f64 / 1.20).ln() / f64::from(speed)) as f32;
+        let mut widths = Vec::new();
+        let mut mismatched_frames = Vec::new();
+        for (i, (direction, pending)) in [
+            (0.0_f32, true),
+            (1.0, true),
+            (-1.0, true),
+            (1.0, true),
+            (-1.0, true),
+            (1.0, true),
+            (-1.0, true),
+            (0.0, false),
+            (0.0, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let events = if direction == 0.0 {
+                vec![]
+            } else {
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, direction * wheel),
+                    modifiers,
+                }]
+            };
+            let time = if i < 7 {
+                (i + 1) as f64 * 0.016
+            } else {
+                i as f64
+            };
+            let _ = frame(&mut view, time, events, pending);
+            let projection = view.projected.as_ref().expect("painted projection");
+            assert_eq!(projection.rect, rect);
+            assert!(projection.raster);
+            // Main skips the texture upload while no face survives the
+            // projection, so a texture is only required once one does.
+            assert!(projection.raster_nodes.is_empty() || view.texture.is_some());
+            let camera = view.camera(rect);
+            let bbox = Rect::from_points(&face([0.0; 3], SUBJECT).p.map(|p| camera.project(p)));
+            widths.push(bbox.width());
+            let scale = raster_scale(rect, ctx.pixels_per_point());
+            let expected = reference.project(camera, rect, scale, ctx.style().visuals.dark_mode, 0);
+            assert_eq!(projection.raster_size, expected.raster_size);
+            assert!(owners(&expected).any(|owner| owner == Some(SUBJECT)));
+            if !owners(projection).eq(owners(&expected)) || view.pick(sample) != Some(SUBJECT) {
+                mismatched_frames.push(i);
+            }
+        }
+        // The trace itself must cross the original threshold in both
+        // directions, and the last two stationary frames must be below it.
+        assert!(widths[..7].windows(2).any(|w| w[0] < 1.0 && w[1] > 1.0));
+        assert!(widths[..7].windows(2).any(|w| w[0] > 1.0 && w[1] < 1.0));
+        assert!(widths[7..].iter().all(|&width| width < 1.0));
+        let camera = view.camera(rect);
+        let scale = raster_scale(rect, ctx.pixels_per_point());
+        let dark = ctx.style().visuals.dark_mode;
+        let actual = view.project(camera, rect, scale, dark, 0);
+        let expected = reference.project(camera, rect, scale, dark, 0);
+        let rgba_matches = actual.image.as_ref().map(|im| &im.pixels)
+            == expected.image.as_ref().map(|im| &im.pixels);
+        (mismatched_frames, rgba_matches)
+    }
+
+    #[test]
+    fn lod_motion_sparse_oracle_is_visible_during_zoom_and_after_idle() {
+        for orthographic in [true, false] {
+            assert_eq!(replay(false, orthographic), (vec![], true));
+        }
+    }
+
+    // Characterize legacy main in the normal suite as well. This is not
+    // an acceptance test: the strict test below remains the integration gate.
+    #[test]
+    fn lod_motion_dense_legacy_baseline_or_fixed() {
+        for orthographic in [true, false] {
+            let (mismatches, rgba_matches) = replay(true, orthographic);
+            if mismatches.is_empty() {
+                assert!(rgba_matches);
+            } else {
+                assert_eq!(mismatches, [0, 2, 4, 6, 7, 8]);
+                assert!(!rgba_matches);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "known failing legacy LOD; enable after the #1192 fix is integrated"]
+    fn lod_motion_dense_matches_full_detail_during_zoom_and_after_idle() {
+        for orthographic in [true, false] {
+            let result = replay(true, orthographic);
+            assert_eq!(result, (vec![], true), "orthographic={orthographic}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod camera_switch_math_tests;
+
+#[cfg(test)]
+#[path = "viewport/interaction_boundary_tests.rs"]
+mod interaction_boundary_tests;
+
+#[cfg(test)]
 #[path = "viewport/grid_spacing_baseline_tests.rs"]
 mod grid_spacing_baseline_tests;
 
 #[cfg(test)]
 #[path = "viewport/frame_scaling_bench_tests.rs"]
 mod frame_scaling_bench_tests;
+
+#[cfg(test)]
+#[path = "viewport/lod_motion_tests.rs"]
+mod lod_motion_tests;

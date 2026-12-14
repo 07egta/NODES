@@ -4,11 +4,20 @@ use crate::data_tree as dt;
 use crate::engine::cancelled;
 use crate::model::{MAX_ITEMS, MAX_TOTAL_WEIGHT, Node, NodeKind, Tree, Value};
 
-fn requested_paths(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Vec<dt::Path>, String> {
+fn requested_paths(
+    tree: &Tree,
+    ignore_empty: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<dt::Path>, String> {
     let mut paths = Vec::with_capacity(tree.branches.len());
     for components in tree.branches.values() {
         cancelled(cancel)?;
         if components.is_empty() {
+            // A zero-item selector branch does not encode a Path. Keep the
+            // previous Tree Branch behavior for empty neighbors only.
+            if ignore_empty {
+                continue;
+            }
             return Err("パスの指定が空です。".into());
         }
         if components.len() > dt::MAX_DEPTH {
@@ -70,7 +79,11 @@ fn append_values(
     Ok(())
 }
 
-pub(super) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+pub(super) fn run<T: std::borrow::Borrow<Tree>>(
+    node: &Node,
+    inputs: &[T],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Tree, String> {
     cancelled(cancel)?;
     let specs = node.kind.spec().inputs;
     // Older direct callers supplied Tree, Path and Index before the Wrap port
@@ -80,15 +93,16 @@ pub(super) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Re
         return Err("入力数が一致しません。".into());
     }
     for (spec, input) in specs.iter().take(inputs.len()).zip(inputs) {
+        let input = input.borrow();
         dt::validate_topology(input)?;
         for values in input.branches.values() {
             super::validate_port(spec, values)?;
         }
     }
 
-    let tree = inputs.first().ok_or("ツリーがありません。")?;
-    let path_input = inputs.get(1).ok_or("パスを指定してください。")?;
-    let paths = requested_paths(path_input, cancel)?;
+    let tree = inputs.first().ok_or("ツリーがありません。")?.borrow();
+    let path_input = inputs.get(1).ok_or("パスを指定してください。")?.borrow();
+    let paths = requested_paths(path_input, node.kind == NodeKind::TreeBranch, cancel)?;
     let mut output = Tree::default();
     let mut item_count = 0usize;
     let mut weight = 0usize;
@@ -114,7 +128,7 @@ pub(super) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Re
             }
         }
         NodeKind::TreeItem => {
-            let index_input = inputs.get(2).ok_or("番号を指定してください。")?;
+            let index_input = inputs.get(2).ok_or("番号を指定してください。")?.borrow();
             let mut indices = Vec::new();
             for branch in index_input.branches.values() {
                 for value in branch {

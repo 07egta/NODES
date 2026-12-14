@@ -8,6 +8,16 @@ type Glyph = &'static [Part];
 const TRI: &[[f32; 2]] = &[[0.5, 0.12], [0.88, 0.82], [0.12, 0.82], [0.5, 0.12]];
 
 pub(crate) const GLYPHS: &[(K, Glyph)] = &[
+    // Data Dam: flow stops against a movable barrier.
+    (
+        K::DataDam,
+        &[
+            Part::Line(&[[0.12, 0.5], [0.48, 0.5]]),
+            Part::Line(&[[0.35, 0.37], [0.48, 0.5], [0.35, 0.63]]),
+            Part::Line(&[[0.55, 0.18], [0.55, 0.82]]),
+            Part::Line(&[[0.72, 0.5], [0.88, 0.5]]),
+        ],
+    ),
     // Whole-number slider: track with a knob and tick marks.
     (
         K::ParamInteger,
@@ -468,6 +478,40 @@ pub(crate) const GLYPHS: &[(K, Glyph)] = &[
             Part::Line(&[[0.05, 0.9], [0.5, 0.5], [0.95, 0.1]]),
             Part::Line(&[[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7], [0.3, 0.3]]),
             Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    // Ray stopping at the first plate it meets.
+    (
+        K::MeshRayFirst,
+        &[
+            Part::Line(&[[0.05, 0.9], [0.3, 0.65]]),
+            Part::Line(&[[0.3, 0.45], [0.3, 0.85]]),
+            Part::Line(&[[0.7, 0.15], [0.7, 0.55]]),
+            Part::Dot([0.3, 0.65]),
+        ],
+    ),
+    // Ray towards a plate, with a yes mark.
+    (
+        K::MeshRayHit,
+        &[
+            Part::Line(&[[0.05, 0.75], [0.55, 0.75]]),
+            Part::Line(&[[0.55, 0.5], [0.55, 0.95]]),
+            Part::Line(&[[0.55, 0.25], [0.7, 0.4], [0.95, 0.1]]),
+        ],
+    ),
+    // Solid cut by a tilted plane, rough outline of the cut.
+    (
+        K::BrepPlaneSectionApprox,
+        &[
+            Part::Line(&[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8], [0.2, 0.2]]),
+            Part::Line(&[[0.05, 0.7], [0.95, 0.3]]),
+            Part::Line(&[
+                [0.2, 0.63],
+                [0.35, 0.58],
+                [0.5, 0.5],
+                [0.65, 0.44],
+                [0.8, 0.37],
+            ]),
         ],
     ),
     // Point inside a box.

@@ -70,6 +70,7 @@ example_cases! {
     (circle_divisions, "curves/11-circle-divisions.morph", 0, "radius", 36.0, 1, Point, false),
     (helix_frames, "curves/12-helix-frames.morph", 0, "radius", 30.0, 2, Point, false),
     (furniture_profile, "curves/13-furniture-profile.morph", 2, "amp", 25.0, 4, Curve, false),
+    (adaptive_rebuild, "curves/18-adaptive-rebuild.morph", 5, "tolerance", 0.001, 6, Point, false),
     (offset_preview, "curves/14-offset-preview.morph", 1, "distance", 5.0, 1, Curve, false),
     (line_intersection, "curves/15-line-intersection.morph", 2, "x", -10.0, 6, Point, false),
     (seam_locator, "curves/20-seam-locator.morph", 1, "radius", 2.0, 4, Number, false),
@@ -114,6 +115,7 @@ example_cases! {
     (optimization_bounded_search, "optimization/01-bounded-search.morph", 2, "upper", 12.0, 2, Number, false),
     (printable_desk_token, "printable/desk-token-24x18x6.morph", 0, "width", 30.0, 1, Mesh, true),
     (offset_spherical_cover, "surface-offset-spherical-cover.morph", 0, "radius", 12.0, 2, Brep, false),
+    (scalar_compiler, "optimization/02-scalar-compiler.morph", 4, "b", 7.0, 4, Number, false),
     (revolved_nurbs_vase, "surface-vase.morph", 0, "middle", 42.0, 2, Surface, false),
     (mesh_topology_laboratory, "mesh-fabrication/topology-laboratory.morph", 0, "width", 48.0, 5, Mesh, false),
     (math_catenoid, "mathematical/catenoid.morph", 0, "radius", 28.0, 1, Mesh, false),
@@ -243,6 +245,10 @@ fn every_committed_example_has_an_explicit_parameter_edit_fixture() {
     );
 }
 
+// The scalar-compiler example deliberately demonstrates that division by zero is
+// an error. Keep asserting that exact failure while evaluating everything else.
+const EXPECTED_ERRORS: &[(&str, NodeId)] = &[("optimization/02-scalar-compiler.morph", 5)];
+
 fn verify_evaluation(project: &Project, result: &Evaluation, fixture: Fixture, phase: &str) {
     assert!(!result.cancelled, "{}: {phase} cancelled", fixture.path);
     assert_eq!(
@@ -252,6 +258,17 @@ fn verify_evaluation(project: &Project, result: &Evaluation, fixture: Fixture, p
         fixture.path
     );
     for (id, output) in &result.outputs {
+        if EXPECTED_ERRORS
+            .iter()
+            .any(|(path, node)| *path == fixture.path && node == id)
+        {
+            assert!(
+                output.is_err(),
+                "{}: {phase} node {id} must keep failing: {output:?}",
+                fixture.path
+            );
+            continue;
+        }
         assert!(
             output.is_ok(),
             "{}: {phase} node {id} failed: {output:?}",

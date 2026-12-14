@@ -209,11 +209,14 @@ fn full_metadata_and_nested_parameter_bits_survive_both_directions() {
     project.graph.notes.push(Note {
         text: "note".into(),
         position: [-0., 0.],
+        title: String::new(),
     });
     project.graph.groups.push(Group {
         name: "group".into(),
         color: [1, 2, 3],
         nodes: vec![id],
+        description: String::new(),
+        collapsed: false,
     });
     project.controls.push(id);
     project.pan = [-0., 1.];

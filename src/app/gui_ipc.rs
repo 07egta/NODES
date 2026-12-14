@@ -12,11 +12,12 @@ mod platform;
 
 use nodes::{
     graph_api::{self, Request as GraphRequest},
-    model::Graph,
+    model::{Graph, NodeId},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     io::{self, Read, Write},
     sync::{
         Arc,
@@ -54,6 +55,10 @@ struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     Inspect,
+    Select {
+        expected_revision: u64,
+        nodes: Vec<NodeId>,
+    },
     Edit {
         expected_revision: u64,
         request: GraphRequest,
@@ -62,10 +67,31 @@ enum Command {
 
 type Reply<T> = Result<T, &'static str>;
 
+/// Observed evaluator state, never a fabricated percentage or old geometry.
+#[derive(Clone, Default, Serialize)]
+pub(super) struct DocumentState {
+    pub(super) name: String,
+    pub(super) dirty: bool,
+    pub(super) evaluation_revision: u64,
+    pub(super) result_revision: Option<u64>,
+    pub(super) in_flight_revision: Option<u64>,
+    pub(super) queued: bool,
+    pub(super) worker_failed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Change {
+    None,
+    Graph,
+    Selection,
+}
+
 struct Snapshot {
     revision: u64,
     evaluation_pending: bool,
     graph: Graph,
+    selected_nodes: BTreeSet<NodeId>,
+    document: DocumentState,
 }
 
 // The cancellation/claim race has exactly one winner. If a client disappears
@@ -134,6 +160,12 @@ enum UiCommand {
         candidate: Graph,
         reply: SyncSender<Reply<u64>>,
     },
+    Select {
+        ticket: Ticket,
+        expected: u64,
+        nodes: BTreeSet<NodeId>,
+        reply: SyncSender<Reply<u64>>,
+    },
 }
 
 /// This bound runs before cloning on the GUI thread. Baked data and executable
@@ -175,6 +207,7 @@ pub(super) struct Session {
     descriptor: Option<Descriptor>,
     commands: Receiver<UiCommand>,
     revision: u64,
+    last_selection: Option<BTreeSet<NodeId>>,
 }
 
 impl Drop for Session {
@@ -204,6 +237,7 @@ impl Session {
             descriptor: None,
             commands,
             revision: 0,
+            last_selection: None,
         })
     }
 
@@ -217,13 +251,15 @@ impl Session {
     /// accounted for. No network/pipe I/O, blocking receive or evaluation.
     /// A successful commit replaces only the graph, not the document identity,
     /// file path, camera, controls, or history.
-    pub(super) fn tick(
+    pub(super) fn tick_live(
         &mut self,
         graph: &mut Graph,
+        selected: &mut BTreeSet<NodeId>,
         human_changed: bool,
         busy: bool,
         evaluation_pending: bool,
-    ) -> Result<bool, String> {
+        document: DocumentState,
+    ) -> Result<Change, String> {
         if self.descriptor.is_none() {
             match self.startup.try_recv() {
                 Ok(Ok(descriptor)) => self.descriptor = Some(descriptor),
@@ -235,27 +271,60 @@ impl Session {
         if self.thread.is_finished() {
             return Err("IPC が停止しました。".into());
         }
-        if human_changed {
+        let selection_changed = self
+            .last_selection
+            .as_ref()
+            .is_some_and(|old| old != &*selected);
+        if human_changed || selection_changed {
             self.revision = self
                 .revision
                 .checked_add(1)
                 .ok_or("IPC revision exhausted")?;
         }
+        if self.last_selection.as_ref() != Some(&*selected) {
+            self.last_selection = Some(selected.clone());
+        }
         let command = match self.commands.try_recv() {
             Ok(command) => command,
-            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Empty) => return Ok(Change::None),
             Err(TryRecvError::Disconnected) => return Err("IPC が停止しました。".into()),
         };
-        Ok(service(
+        let change = service_live(
             command,
             graph,
             &mut self.revision,
+            selected,
             busy,
             evaluation_pending,
-        ))
+            document,
+        );
+        if change != Change::None {
+            self.last_selection = Some(selected.clone());
+        }
+        Ok(change)
+    }
+
+    #[cfg(test)]
+    fn tick(
+        &mut self,
+        graph: &mut Graph,
+        human_changed: bool,
+        busy: bool,
+        evaluation_pending: bool,
+    ) -> Result<bool, String> {
+        self.tick_live(
+            graph,
+            &mut BTreeSet::new(),
+            human_changed,
+            busy,
+            evaluation_pending,
+            DocumentState::default(),
+        )
+        .map(|change| change == Change::Graph)
     }
 }
 
+#[cfg(test)]
 fn service(
     command: UiCommand,
     graph: &mut Graph,
@@ -263,10 +332,30 @@ fn service(
     busy: bool,
     evaluation_pending: bool,
 ) -> bool {
+    service_live(
+        command,
+        graph,
+        revision,
+        &mut BTreeSet::new(),
+        busy,
+        evaluation_pending,
+        DocumentState::default(),
+    ) == Change::Graph
+}
+
+fn service_live(
+    command: UiCommand,
+    graph: &mut Graph,
+    revision: &mut u64,
+    selected: &mut BTreeSet<NodeId>,
+    busy: bool,
+    evaluation_pending: bool,
+    document: DocumentState,
+) -> Change {
     match command {
         UiCommand::Snapshot { ticket, reply } => {
             if !ticket.claim() {
-                return false;
+                return Change::None;
             }
             let result = if busy {
                 Err("busy")
@@ -277,10 +366,16 @@ fn service(
                     revision: *revision,
                     evaluation_pending,
                     graph: graph.clone(),
+                    selected_nodes: selected
+                        .iter()
+                        .copied()
+                        .filter(|id| graph.node(*id).is_some())
+                        .collect(),
+                    document,
                 })
             };
             let _ = reply.try_send(result);
-            false
+            Change::None
         }
         UiCommand::Commit {
             ticket,
@@ -298,14 +393,49 @@ fn service(
                 revision.checked_add(1).ok_or("revision_exhausted")
             };
             if !ticket.claim() {
-                return false;
+                return Change::None;
             }
             let changed = if let Ok(next) = result {
                 *graph = candidate;
+                selected.retain(|id| graph.node(*id).is_some());
                 *revision = next;
-                true
+                Change::Graph
             } else {
-                false
+                Change::None
+            };
+            let _ = reply.try_send(result);
+            changed
+        }
+        UiCommand::Select {
+            ticket,
+            expected,
+            nodes,
+            reply,
+        } => {
+            let result = if expected != *revision {
+                Err("revision_conflict")
+            } else if busy {
+                Err("busy")
+            } else if !bounded(graph) {
+                Err("unsupported_or_large_graph")
+            } else if nodes.len() > MAX_NODES || nodes.iter().any(|id| graph.node(*id).is_none()) {
+                Err("invalid_selection")
+            } else if nodes == *selected {
+                Ok(*revision)
+            } else {
+                revision.checked_add(1).ok_or("revision_exhausted")
+            };
+            if !ticket.claim() {
+                return Change::None;
+            }
+            let changed = if let Ok(next) = result
+                && next != *revision
+            {
+                *selected = nodes;
+                *revision = next;
+                Change::Selection
+            } else {
+                Change::None
             };
             let _ = reply.try_send(result);
             changed
@@ -427,6 +557,8 @@ fn process(
         revision,
         evaluation_pending,
         mut graph,
+        selected_nodes,
+        document,
     } = snapshot;
     match request.command {
         Command::Inspect => {
@@ -434,7 +566,37 @@ fn process(
                 return error("unsupported_or_unsafe_graph");
             }
             json!({"ok": true, "revision": revision,
-                "evaluation_pending": evaluation_pending, "graph": graph})
+                "evaluation_pending": evaluation_pending, "graph": graph,
+                "selected_nodes": selected_nodes, "document": document})
+        }
+        Command::Select {
+            expected_revision,
+            nodes,
+        } => {
+            if expected_revision != revision {
+                return error("revision_conflict");
+            }
+            if graph_api::validate_safe(&graph).is_err() {
+                return error("unsupported_or_unsafe_graph");
+            }
+            let count = nodes.len();
+            let nodes: BTreeSet<_> = nodes.into_iter().collect();
+            if count > MAX_NODES || count != nodes.len() {
+                return error("invalid_selection");
+            }
+            let selected_nodes = nodes.clone();
+            match dispatch(stream, commands, stop, deadline, ctx, |ticket, reply| {
+                UiCommand::Select {
+                    ticket,
+                    expected: revision,
+                    nodes,
+                    reply,
+                }
+            }) {
+                Ok(revision) => json!({"ok": true, "revision": revision,
+                    "selected_nodes": selected_nodes}),
+                Err(code) => error(code),
+            }
         }
         Command::Edit {
             expected_revision,
@@ -970,6 +1132,25 @@ mod tests {
         assert_eq!(app.project.graph.nodes.len(), 1);
         assert!(app.dirty);
         assert!(app.history.can_undo());
+        let id = app.project.graph.nodes[0].id;
+        let (client, receive) = spawn_request(
+            &descriptor,
+            json!({"op": "select", "expected_revision": result["revision"], "nodes": [id]}),
+        );
+        let until = Instant::now() + DEADLINE;
+        let selection = loop {
+            frame(&mut app, vec![], vec![]);
+            match receive.try_recv() {
+                Ok(response) => break response,
+                Err(TryRecvError::Disconnected) => panic!("GUI IPC selection failed"),
+                Err(TryRecvError::Empty) => {}
+            }
+            assert!(Instant::now() < until, "GUI IPC selection timed out");
+            thread::sleep(POLL);
+        };
+        client.join().unwrap();
+        assert_eq!(selection["ok"], true, "{selection}");
+        assert_eq!(app.canvas.selected, BTreeSet::from([id]));
 
         let key = |key| egui::Event::Key {
             key,
@@ -1147,6 +1328,102 @@ mod tests {
         assert_eq!(session.revision, 1);
         assert_eq!(graph.nodes.len(), 1);
         assert_eq!(graph.nodes[0].position, position);
+    }
+
+    #[test]
+    fn selection_and_document_state_over_actual_ipc() {
+        let mut graph = candidate();
+        let original = graph.clone();
+        let id = graph.nodes[0].id;
+        let mut session = Session::start(eframe::egui::Context::default()).unwrap();
+        let descriptor = ready(&mut session, &mut graph);
+        let mut selected = BTreeSet::new();
+        let document = DocumentState {
+            name: "日本語の作品".into(),
+            dirty: true,
+            evaluation_revision: 12,
+            result_revision: Some(10),
+            in_flight_revision: Some(11),
+            queued: true,
+            worker_failed: false,
+        };
+        let mut request = |selected: &mut BTreeSet<NodeId>, command: Value| {
+            let (client, receive) = spawn_request(&descriptor, command);
+            let until = Instant::now() + DEADLINE;
+            loop {
+                let change = session
+                    .tick_live(&mut graph, selected, false, false, true, document.clone())
+                    .unwrap();
+                assert_ne!(change, Change::Graph);
+                match receive.try_recv() {
+                    Ok(response) => {
+                        client.join().unwrap();
+                        return response;
+                    }
+                    Err(TryRecvError::Disconnected) => panic!("client failed"),
+                    Err(TryRecvError::Empty) => {}
+                }
+                assert!(Instant::now() < until, "IPC request timed out");
+                thread::sleep(POLL);
+            }
+        };
+        let before = request(&mut selected, json!({"op": "inspect"}));
+        assert_eq!(before["revision"], 0);
+        assert_eq!(before["selected_nodes"], json!([]));
+        assert_eq!(before["document"]["name"], "日本語の作品");
+        assert_eq!(before["document"]["dirty"], true);
+        assert_eq!(before["document"]["evaluation_revision"], 12);
+        assert_eq!(before["document"]["result_revision"], 10);
+        assert_eq!(before["document"]["in_flight_revision"], 11);
+        assert_eq!(before["document"]["queued"], true);
+        assert_eq!(before["evaluation_pending"], true);
+        let select = |revision, nodes: Value| json!({"op": "select", "expected_revision": revision, "nodes": nodes});
+        let response = request(&mut selected, select(0, json!([id])));
+        assert_eq!(response["revision"], 1, "{response}");
+        assert_eq!(selected, BTreeSet::from([id]));
+        let response = request(&mut selected, select(1, json!([id])));
+        assert_eq!(response["revision"], 1, "{response}");
+        for nodes in [json!([id, id]), json!([u64::MAX])] {
+            let response = request(&mut selected, select(1, nodes));
+            assert_eq!(response["error"], "invalid_selection");
+            assert_eq!(selected, BTreeSet::from([id]));
+        }
+        selected.clear(); // Human selection wins before servicing a stale request.
+        let response = request(&mut selected, select(1, json!([id])));
+        assert_eq!(response["error"], "revision_conflict");
+        let after = request(&mut selected, json!({"op": "inspect"}));
+        assert_eq!(after["revision"], 2);
+        assert_eq!(after["selected_nodes"], json!([]));
+        assert_eq!(graph, original);
+    }
+
+    #[test]
+    fn cancelled_selection_does_not_change_revision_or_selection() {
+        let mut graph = candidate();
+        let id = graph.nodes[0].id;
+        let mut revision = 5;
+        let mut selected = BTreeSet::new();
+        let (reply, receive) = mpsc::sync_channel(1);
+        let ticket = Ticket::default();
+        ticket.cancel();
+        let change = service_live(
+            UiCommand::Select {
+                ticket,
+                expected: revision,
+                nodes: BTreeSet::from([id]),
+                reply,
+            },
+            &mut graph,
+            &mut revision,
+            &mut selected,
+            false,
+            false,
+            DocumentState::default(),
+        );
+        assert_eq!(change, Change::None);
+        assert!(receive.recv().is_err());
+        assert_eq!(revision, 5);
+        assert!(selected.is_empty());
     }
 
     #[test]

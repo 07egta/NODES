@@ -1,7 +1,9 @@
 //! Native curve nodes. Single-output adapters for NODES's existing graph and data trees.
 //! The geometry module is independent of the renderer. Only explicitly marked preview operations
 //! use sampled polylines. Node labels and semantics are original, not GH file compatibility.
-use crate::curve_geometry::{self as cg, CurveGeometry, KnotSide, NurbsCurve, Point3};
+use crate::curve_geometry::{
+    self as cg, CurveGeometry, InterpolationParameterization, KnotSide, NurbsCurve, Point3,
+};
 use crate::engine::{cancelled, num};
 use crate::model::*;
 use std::{f64::consts::TAU, sync::Arc};
@@ -97,11 +99,13 @@ pub fn is_curve_kind(k: NodeKind) -> bool {
             | CurveKnots
             | CurveDegree
             | CurveInsertKnot
+            | CurveReduceKnots
             | CurveOffsetPreview
             | CurveFrameX
             | CurveFrameY
             | CurveLineLine
             | CurveLinePlane
+            | CurveExtremes
     ) || primitive_generation::is_kind(k)
 }
 pub fn is_list_kind(k: NodeKind) -> bool {
@@ -236,10 +240,10 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         ),
         CurveInterpolate => spec!(
             "補間曲線",
-            "interpolate curve",
-            "枝内の点を通過する弦長パラメータB-spline（最大128点）。",
+            "interpolate curve uniform chord centripetal",
+            "枝内の点を通過する非周期B-spline（最大128点）。0=一様、1=弦長、2=弦長平方根。",
             Curve,
-            [P, DEG, SEG]
+            [P, DEG, SEG, i("knot_style", "ノット間隔", 1., 0., 2.)]
         ),
         CurveLength => spec!(
             "曲線長",
@@ -355,7 +359,7 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         CurveShatter => spec!(
             "曲線を分割",
             "shatter split curve",
-            "枝内のパラメータで曲線を分割。重複・端点は除く。",
+            "枝内の正規化パラメータで精密曲線を分割。重複・端点は除き、内部の分割点がなければ元の曲線を保持します。",
             Curve,
             [
                 C,
@@ -421,10 +425,17 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
             Curve,
             [C, T, SEG]
         ),
+        CurveReduceKnots => spec!(
+            "公差で曲線を単純化",
+            "adaptive rebuild reduce simplify remove knots nurbs ノット削除 制御点削減 再構築 許容差",
+            "1〜7 次の両端クランプ NURBS の制御点を削減します。全区間で位置のずれを許容差内に抑え、次数と向きを保ちます。",
+            Curve,
+            [C, n("tolerance", "許容差 (mm)", 0.01, 0., 1e6, 0.001), SEG]
+        ),
         CurveOffsetPreview => spec!(
             "XY 折れ線オフセット（近似）",
             "offset curve preview polyline",
-            "表示点列からXY平面でマイター結合を作る。一般NURBSの厳密Offsetではない。自己交差未検査。",
+            "距離0では元の曲線を保持する。それ以外は表示点列からXY平面でマイター結合を作る近似。自己交差未検査。",
             Curve,
             [C, n("distance", "左向き距離", 2., -10000., 10000., 0.1)]
         ),
@@ -465,8 +476,127 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
                 TOL
             ]
         ),
+        CurveExtremes => spec!(
+            "曲線の最高点・最低点",
+            "curve extremes highest lowest x-tremez plane normal",
+            "Grasshopper 1 Extremes互換: 平面法線方向の最高点(H)と最低点(L)。mode=0/1で選択。mode=2/3はNODES拡張の正規化曲線パラメータ。基準平面は原点と法線で指定。複数同値極値は最小パラメータを採用、全区間平坦時は始点を採用。解析保証は折れ線と低次数非有理NURBSに限り、それ以外は明示エラー。",
+            Any,
+            [
+                C,
+                g("origin", "基準平面の原点", DataType::Point),
+                g("normal", "基準平面の法線", DataType::Point),
+                i("mode", "0:最高点 1:最低点 2:最高t 3:最低t", 0., 0., 3.)
+            ]
+        ),
         _ => unreachable!("curve node dispatch"),
     }
+}
+/// Search exact stationary values of the plane-normal height on an admissible
+/// piecewise polynomial curve. GH1 only has H/L point outputs; t modes are
+/// NODES-specific adapters until the engine exposes two typed output trees.
+/// This intentionally does not invoke the bounding-box or general analysis APIs.
+fn curve_extremes(
+    c: &Curve,
+    normal: Point3,
+    mode: usize,
+    cancel: &dyn Fn() -> bool,
+) -> R<Vec<Value>> {
+    let normal = cg::unit(normal)?;
+    let g = geometry(c)?;
+    let nurbs = g
+        .as_nurbs()
+        .ok_or("Extremes: 非NURBS解析曲線は未対応です。")?;
+    let weights = nurbs.weights();
+    if weights
+        .iter()
+        .any(|w| (w - weights[0]).abs() > 1e-12 * weights[0].abs().max(1.))
+    {
+        return Err("Extremes: 有理NURBSは未対応です（円を含む）。".into());
+    }
+    if nurbs.degree() > 2 {
+        return Err("Extremes: 3次以上の曲線は未対応です。".into());
+    }
+    if mode > 3 {
+        return Err("Extremes: modeは0〜3です。".into());
+    }
+    // Split at internal knots in the oriented normalized parameter interval.
+    // Zero-length spans are discarded; endpoint knots are already in cuts.
+    let domain = g.domain();
+    let span = domain[1] - domain[0];
+    if !span.is_finite() || span == 0. {
+        return Err("Extremes: 曲線パラメータ区間が無効です。".into());
+    }
+    let mut cuts = vec![0., 1.];
+    for &k in nurbs.knots() {
+        let t = (k - domain[0]) / span;
+        if t.is_finite() && t > 0. && t < 1. {
+            cuts.push(t);
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut candidates = cuts.clone();
+    // For degree one the projection is linear per span: extrema only occur
+    // at knots. For degree two, the projected derivative is affine per span.
+    if nurbs.degree() == 2 {
+        for window in cuts.windows(2) {
+            cancelled(cancel)?;
+            let (a, b) = (window[0], window[1]);
+            let width = b - a;
+            if width <= 0. {
+                continue;
+            }
+            let t1 = a + width * 0.25;
+            let t2 = a + width * 0.75;
+            let d1 = cg::dot(g.derivatives(t1)?[1], normal);
+            let d2 = cg::dot(g.derivatives(t2)?[1], normal);
+            if !d1.is_finite() || !d2.is_finite() {
+                return Err("Extremes: 導関数が有限ではありません。".into());
+            }
+            let slope = (d2 - d1) / (t2 - t1);
+            if slope != 0. && slope.is_finite() {
+                let zero = t1 - d1 / slope;
+                if zero.is_finite() && zero > a && zero < b {
+                    candidates.push(zero);
+                }
+            }
+        }
+    }
+    candidates.sort_by(f64::total_cmp);
+    candidates.dedup();
+    let mut lo: Option<(f64, f64, Point3)> = None;
+    let mut hi: Option<(f64, f64, Point3)> = None;
+    for t in candidates {
+        cancelled(cancel)?;
+        let point = g.point(t)?;
+        let height = cg::dot(point, normal);
+        if !height.is_finite() {
+            return Err("Extremes: 高さが有限ではありません。".into());
+        }
+        // Earlier t wins ties (including a perfectly flat interval).
+        if lo
+            .as_ref()
+            .is_none_or(|(h, _, _)| height < *h - 1e-12 * h.abs().max(1.))
+        {
+            lo = Some((height, t, point));
+        }
+        if hi
+            .as_ref()
+            .is_none_or(|(h, _, _)| height > *h + 1e-12 * h.abs().max(1.))
+        {
+            hi = Some((height, t, point));
+        }
+    }
+    let (_, t, p) = if mode == 1 || mode == 3 {
+        lo.ok_or("Extremes: 候補点がありません。")?
+    } else {
+        hi.ok_or("Extremes: 候補点がありません。")?
+    };
+    Ok(vec![if mode >= 2 {
+        Value::Number(t)
+    } else {
+        Value::Point(p)
+    }])
 }
 fn point(v: &Value) -> R<Point3> {
     match v {
@@ -533,6 +663,13 @@ fn setting(l: &[&[Value]], k: usize) -> R<f64> {
         .ok_or("設定がありません。")?
         .number()
 }
+fn edit_preview_segments(value: f64) -> R<usize> {
+    if value.fract() != 0. || !(1. ..=cg::MAX_PREVIEW as f64).contains(&value) {
+        return Err("表示分割数は範囲内の整数にしてください。".into());
+    }
+    Ok(value as usize)
+}
+
 fn numbers(l: &[Value]) -> R<Vec<f64>> {
     l.iter().map(Value::number).collect()
 }
@@ -595,17 +732,35 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
             setting(l, 4)? as usize,
             cancel,
         )?],
-        CurveInterpolate => vec![preview(
-            CurveGeometry::nurbs(NurbsCurve::interpolate(
-                &pts(first)?,
-                setting(l, 1)? as usize,
+        CurveInterpolate => {
+            // The former three-input adapter used chord length unconditionally.
+            let parameterization = if l.len() == 3 {
+                InterpolationParameterization::ChordLength
+            } else {
+                match setting(l, 3)? {
+                    0. => InterpolationParameterization::Uniform,
+                    1. => InterpolationParameterization::ChordLength,
+                    2. => InterpolationParameterization::Centripetal,
+                    _ => return Err("ノット間隔は0、1、2から選んでください。".into()),
+                }
+            };
+            vec![preview(
+                CurveGeometry::nurbs(NurbsCurve::interpolate_with_parameterization(
+                    &pts(first)?,
+                    setting(l, 1)? as usize,
+                    parameterization,
+                    cancel,
+                )?),
+                setting(l, 2)? as usize,
                 cancel,
-            )?),
-            setting(l, 2)? as usize,
-            cancel,
-        )?],
+            )?]
+        }
         CurveShatter => {
-            let mut t = numbers(l[1])?;
+            if first.is_empty() {
+                return Ok(Vec::new());
+            }
+            let params = l.get(1).ok_or("分割パラメータの入力がありません。")?;
+            let mut t = numbers(params)?;
             if t.iter().any(|v| *v < 0. || *v > 1.) {
                 return Err("分割パラメータは0〜1にしてください。".into());
             }
@@ -615,14 +770,33 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
             if t.len() > 513 || first.len().saturating_mul(t.len() - 1) > MAX_ITEMS {
                 return Err("分割結果が多すぎます。".into());
             }
-            let seg = setting(l, 2)? as usize;
+            let segments = setting(l, 2)?;
+            if segments.fract() != 0. || !(1. ..=cg::MAX_PREVIEW as f64).contains(&segments) {
+                return Err(format!(
+                    "表示分割数は1〜{}の整数にしてください。",
+                    cg::MAX_PREVIEW
+                ));
+            }
+            let seg = segments as usize;
             let mut out = Vec::new();
             let mut weight = 0usize;
-            for v in first {
+            for (index, v) in first.iter().enumerate() {
+                cancelled(cancel)?;
                 let g = geometry(cv(v)?)?;
+                if t.len() == 2 {
+                    weight = weight.saturating_add(v.weight());
+                    if weight > MAX_TOTAL_WEIGHT / 2 {
+                        return Err("分割結果が大きすぎます。".into());
+                    }
+                    out.push(v.clone());
+                    continue;
+                }
                 for w in t.windows(2) {
                     cancelled(cancel)?;
-                    let result = preview(g.subcurve(w[0], w[1])?, seg, cancel)?;
+                    let piece = g.subcurve(w[0], w[1]).map_err(|err| {
+                        format!("曲線 {} の分割区間 {}〜{}: {err}", index + 1, w[0], w[1])
+                    })?;
+                    let result = preview(piece, seg, cancel)?;
                     weight = weight.saturating_add(result.weight());
                     if weight > MAX_TOTAL_WEIGHT / 2 {
                         return Err("分割結果が大きすぎます。".into());
@@ -1191,7 +1365,24 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         }
         CurveLineLine => return line_line(curve(a, 0)?, curve(a, 1)?, num(a, 2)?),
         CurveLinePlane => return line_plane(curve(a, 0)?, arg(a, 1)?, arg(a, 2)?, num(a, 3)?),
-        CurveOffsetPreview => offset(curve(a, 0)?, num(a, 1)?, cancel)?,
+        CurveExtremes => {
+            let raw_mode = num(a, 3)?;
+            if !raw_mode.is_finite() || raw_mode.fract() != 0. || !(0.0..=3.0).contains(&raw_mode) {
+                return Err("Extremes: modeは0〜3の整数です。".into());
+            }
+            // Origin shifts all projected heights equally; it cannot change the extrema.
+            let _origin = arg(a, 1)?;
+            return curve_extremes(curve(a, 0)?, arg(a, 2)?, raw_mode as usize, cancel);
+        }
+        CurveOffsetPreview => {
+            let c = curve(a, 0)?;
+            let distance = num(a, 1)?;
+            if distance == 0. {
+                Value::clone(a[0])
+            } else {
+                offset(c, distance, cancel)?
+            }
+        }
         CurveSoftMove => {
             let g = curve(a, 0)?
                 .geometry
@@ -1221,6 +1412,10 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
             let c = curve(a, 0)?;
             let g = geometry(c)?;
             match k {
+                CurveReduceKnots => {
+                    let (reduced, _) = g.reduce_knots(num(a, 1)?, cancel)?;
+                    preview(reduced, num(a, 2)? as usize, cancel)?
+                }
                 CurveLength => Value::Number(g.length_value(cancel)?),
                 CurveEvaluate => Value::Point(g.point(evaluation_parameter(&g, a, 2)?)?),
                 CurveEvaluateLength | CurveMiddle => {
@@ -1262,7 +1457,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                 }
                 CurveSubcurve => preview(
                     g.subcurve(num(a, 1)?, num(a, 2)?)?,
-                    num(a, 3)? as usize,
+                    edit_preview_segments(num(a, 3)?)?,
                     cancel,
                 )?,
                 CurveControls | CurveWeights | CurveKnots | CurveDegree | CurveInsertKnot => {

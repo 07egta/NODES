@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "name": "家具の輪郭を公差で単純化",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "range",
+        "name": "幅 100 mm",
+        "position": [
+          20,
+          10
+        ],
+        "params": {
+          "start": 0,
+          "end": 100,
+          "count": 65
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "range",
+        "name": "形状パラメータ",
+        "position": [
+          20,
+          270
+        ],
+        "params": {
+          "start": 0,
+          "end": 0.5,
+          "count": 65
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "sine",
+        "name": "輪郭のふくらみ",
+        "position": [
+          270,
+          270
+        ],
+        "params": {
+          "amp": 20,
+          "frequency": 1,
+          "phase": 0
+        },
+        "inputs": {
+          "x": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "point",
+        "name": "輪郭通過点",
+        "position": [
+          520,
+          10
+        ],
+        "params": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "inputs": {
+          "x": 0,
+          "y": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "curve_interpolate",
+        "name": "補間輪郭",
+        "position": [
+          770,
+          10
+        ],
+        "params": {
+          "degree": 3,
+          "segments": 96
+        },
+        "inputs": {
+          "points": 3
+        },
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "curve_reduce_knots",
+        "name": "公差で曲線を単純化",
+        "position": [
+          1020,
+          10
+        ],
+        "params": {
+          "tolerance": 0.01,
+          "segments": 160
+        },
+        "inputs": {
+          "curve": 4
+        },
+        "preview": true
+      },
+      {
+        "id": 6,
+        "kind": "curve_controls",
+        "name": "削減後の制御点",
+        "position": [
+          1270,
+          10
+        ],
+        "params": {},
+        "inputs": {
+          "curve": 5
+        },
+        "preview": true
+      },
+      {
+        "id": 7,
+        "kind": "curve_controls",
+        "name": "元の制御点",
+        "position": [
+          1020,
+          270
+        ],
+        "params": {},
+        "inputs": {
+          "curve": 4
+        },
+        "preview": false
+      }
+    ],
+    "next_id": 8
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

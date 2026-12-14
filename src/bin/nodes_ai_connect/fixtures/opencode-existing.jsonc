@@ -1,0 +1,18 @@
+{
+  // 既存設定を保持
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "timeout": {"startup": 45000},
+    "servers": {
+      "other": {
+        "type": "remote",
+        "url": "https://example.invalid/mcp",
+        "headers": {
+          "Authorization": "Bearer {env:OTHER_MCP_TOKEN}",
+          "X-Test": "FIXTURE_NOT_A_REAL_SECRET",
+        },
+      },
+    },
+  },
+  "model": "example/model",
+}

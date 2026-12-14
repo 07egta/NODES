@@ -1,13 +1,13 @@
 //! Sampled nearest-seed labels and distances for previews, not CAD Voronoi cells.
 //! Reuses the experimental engine's device, buffers, deadline and retirement flag.
 
-use super::{Failure, GpuEngine, Packed, WAIT, WORKGROUP, check_cancel};
+use super::{Failure, GpuEngine, Packed, WORKGROUP, check_cancel};
 use std::{
-    sync::{atomic::{AtomicBool, Ordering}, mpsc},
-    thread,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
+pub mod dense_gpu;
 pub mod voxel;
 
 const SHADER: &str = include_str!("nearest.wgsl");
@@ -48,9 +48,7 @@ impl Grid {
                 return Err(Failure::InvalidInput);
             }
             let end = o + s * (n - 1) as f64;
-            if !end.is_finite()
-                || (n > 1 && (o + s <= o || end <= o + s * (n - 2) as f64))
-            {
+            if !end.is_finite() || (n > 1 && (o + s <= o || end <= o + s * (n - 2) as f64)) {
                 return Err(Failure::InvalidInput);
             }
             count = count.checked_mul(n).ok_or(Failure::ResourceLimit)?;
@@ -77,7 +75,10 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { tile_samples: 32_768, host_scratch_bytes: 8 * 1024 * 1024 }
+        Self {
+            tile_samples: 32_768,
+            host_scratch_bytes: 8 * 1024 * 1024,
+        }
     }
 }
 
@@ -120,8 +121,13 @@ fn plan(count: usize, seeds: usize, limits: Limits) -> Result<usize, Failure> {
         return Err(Failure::ResourceLimit);
     }
     let seed_bytes = seeds * 16;
-    let remaining = limits.host_scratch_bytes.checked_sub(seed_bytes).ok_or(Failure::ResourceLimit)?;
-    let tile = limits.tile_samples.min(super::MAX_COUNT)
+    let remaining = limits
+        .host_scratch_bytes
+        .checked_sub(seed_bytes)
+        .ok_or(Failure::ResourceLimit)?;
+    let tile = limits
+        .tile_samples
+        .min(super::MAX_COUNT)
         .min(remaining / HOST_BYTES_PER_SAMPLE)
         .min(TILE_PAIRS / seeds);
     if tile == 0 {
@@ -144,14 +150,20 @@ fn pack(p: Point, origin: Point) -> Result<Packed, Failure> {
 
 fn cpu_one(p: Point, seeds: &[Point], cancel: &AtomicBool) -> Result<Nearest, Failure> {
     check_cancel(cancel)?;
-    let mut result = Nearest { seed: 0, distance: f64::INFINITY };
+    let mut result = Nearest {
+        seed: 0,
+        distance: f64::INFINITY,
+    };
     for (i, s) in seeds.iter().enumerate() {
         if i % 256 == 0 {
             check_cancel(cancel)?;
         }
         let d = (p[0] - s[0]).hypot(p[1] - s[1]).hypot(p[2] - s[2]);
         if d < result.distance {
-            result = Nearest { seed: i as u32, distance: d };
+            result = Nearest {
+                seed: i as u32,
+                distance: d,
+            };
         }
     }
     if !result.distance.is_finite() {
@@ -164,14 +176,24 @@ fn decode(values: Vec<Packed>, n: usize, seeds: usize) -> Result<Vec<Nearest>, F
     if values.len() != n {
         return Err(Failure::InvalidOutput);
     }
-    values.into_iter().map(|p| {
-        if !p[0].is_finite() || p[0] < 0.0 || !p[1].is_finite()
-            || p[1] < 0.0 || p[1].fract() != 0.0 || p[1] >= seeds as f32
-        {
-            return Err(Failure::InvalidOutput);
-        }
-        Ok(Nearest { seed: p[1] as u32, distance: f64::from(p[0]) })
-    }).collect()
+    values
+        .into_iter()
+        .map(|p| {
+            if !p[0].is_finite()
+                || p[0] < 0.0
+                || !p[1].is_finite()
+                || p[1] < 0.0
+                || p[1].fract() != 0.0
+                || p[1] >= seeds as f32
+            {
+                return Err(Failure::InvalidOutput);
+            }
+            Ok(Nearest {
+                seed: p[1] as u32,
+                distance: f64::from(p[0]),
+            })
+        })
+        .collect()
 }
 
 /// Optional kernel on a borrowed engine; never initializes another device or
@@ -206,10 +228,22 @@ impl<'a> NearestKernel<'a> {
             label: Some("NODES nearest-seed reused buffers"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: engine.lhs.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: engine.rhs.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: engine.output.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: engine.params.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: engine.lhs.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: engine.rhs.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: engine.output.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: engine.params.as_entire_binding(),
+                },
             ],
         });
         let validation = pollster::block_on(device.pop_error_scope());
@@ -217,19 +251,29 @@ impl<'a> NearestKernel<'a> {
         if validation.is_some() || allocation.is_some() || engine.retired.load(Ordering::Acquire) {
             return Err(Failure::DeviceError);
         }
-        Ok(Self { engine, pipeline, bindings })
+        Ok(Self {
+            engine,
+            pipeline,
+            bindings,
+        })
     }
 
-    fn dispatch(&mut self, points: &[Packed], seeds: &[Packed], cancel: &AtomicBool)
-        -> Result<Vec<Packed>, Failure>
-    {
+    fn dispatch(
+        &mut self,
+        points: &[Packed],
+        seeds: &[Packed],
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Packed>, Failure> {
         check_cancel(cancel)?;
         let e = &mut self.engine;
         if e.retired.load(Ordering::Acquire) {
             return Err(Failure::DeviceError);
         }
-        if points.is_empty() || seeds.is_empty() || points.len() > e.capacity
-            || seeds.len() > e.capacity || seeds.len() > MAX_SEEDS
+        if points.is_empty()
+            || seeds.is_empty()
+            || points.len() > e.capacity
+            || seeds.len() > e.capacity
+            || seeds.len() > MAX_SEEDS
             || points.len() * seeds.len() > TILE_PAIRS
         {
             return Err(Failure::ResourceLimit);
@@ -238,10 +282,14 @@ impl<'a> NearestKernel<'a> {
         words[0] = points.len() as u32;
         words[1] = seeds.len() as u32;
         let size = points.len() as u64 * 16;
-        e.queue.write_buffer(&e.lhs, 0, bytemuck::cast_slice(points));
+        e.queue
+            .write_buffer(&e.lhs, 0, bytemuck::cast_slice(points));
         e.queue.write_buffer(&e.rhs, 0, bytemuck::cast_slice(seeds));
-        e.queue.write_buffer(&e.params, 0, bytemuck::cast_slice(&words));
-        let mut encoder = e.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        e.queue
+            .write_buffer(&e.params, 0, bytemuck::cast_slice(&words));
+        let mut encoder = e
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             pass.set_pipeline(&self.pipeline);
@@ -250,44 +298,12 @@ impl<'a> NearestKernel<'a> {
         }
         encoder.copy_buffer_to_buffer(&e.output, 0, &e.readback, 0, size);
         e.queue.submit([encoder.finish()]);
-        let slice = e.readback.slice(0..size);
-        let (tx, rx) = mpsc::sync_channel(1);
-        slice.map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
-        let start = Instant::now();
-        let mapped = loop {
-            if cancel.load(Ordering::Relaxed) {
-                break Err(Failure::Cancelled);
-            }
-            if e.retired.load(Ordering::Acquire) || e.device.poll(wgpu::PollType::Poll).is_err() {
-                break Err(Failure::DeviceError);
-            }
-            match rx.try_recv() {
-                Ok(Ok(())) => break Ok(()),
-                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => break Err(Failure::Readback),
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-            if start.elapsed() >= WAIT {
-                break Err(Failure::Timeout);
-            }
-            thread::sleep(Duration::from_millis(1));
-        };
-        if let Err(reason) = mapped {
-            e.retired.store(true, Ordering::Release);
-            e.readback.unmap();
-            return Err(reason);
-        }
-        let bytes = slice.get_mapped_range();
-        let result = bytes.chunks_exact(16).map(bytemuck::pod_read_unaligned).collect();
-        drop(bytes);
-        e.readback.unmap();
-        check_cancel(cancel)?;
-        if e.retired.load(Ordering::Acquire) {
-            return Err(Failure::DeviceError);
-        }
-        Ok(result)
+        e.readback_packed(points.len(), cancel)
     }
 }
 
+// Keep the existing explicit streaming contract during integration.
+#[allow(clippy::too_many_arguments)]
 fn sample(
     count: usize,
     point: impl Fn(usize) -> Point,
@@ -318,7 +334,10 @@ fn sample(
     }
     let origin = seeds[0];
     let packed_seeds = if gpu.is_some() {
-        seeds.iter().map(|&p| pack(p, origin)).collect::<Result<Vec<_>, _>>()
+        seeds
+            .iter()
+            .map(|&p| pack(p, origin))
+            .collect::<Result<Vec<_>, _>>()
     } else {
         Ok(Vec::new())
     };
@@ -326,9 +345,15 @@ fn sample(
         check_cancel(cancel)?;
         let n = tile.min(count - offset);
         let mut report = TileReport {
-            route: Route::Cpu, checked: 0, max_checked_distance_error: None,
-            gpu_wall: None, validation_wall: Duration::ZERO, cpu_wall: Duration::ZERO,
-            logical_gpu_buffer_bytes: 0, uploaded_bytes: 0, readback_bytes: 0,
+            route: Route::Cpu,
+            checked: 0,
+            max_checked_distance_error: None,
+            gpu_wall: None,
+            validation_wall: Duration::ZERO,
+            cpu_wall: Duration::ZERO,
+            logical_gpu_buffer_bytes: 0,
+            uploaded_bytes: 0,
+            readback_bytes: 0,
             logical_host_scratch_bound: n * HOST_BYTES_PER_SAMPLE + seeds.len() * 16,
         };
         let mut accepted = None;
@@ -340,7 +365,8 @@ fn sample(
                 if packed_seeds.len() > k.engine.capacity {
                     return Err(Failure::ResourceLimit);
                 }
-                let points = (offset..offset+n).map(|i| pack(point(i), origin))
+                let points = (offset..offset + n)
+                    .map(|i| pack(point(i), origin))
                     .collect::<Result<Vec<_>, _>>()?;
                 check_cancel(cancel)?;
                 // Count attempted transfers conservatively, even if dispatch fails early.
@@ -365,7 +391,7 @@ fn sample(
                         if i % stride != 0 && i + 1 != n {
                             continue;
                         }
-                        let expected = cpu_one(point(offset+i), seeds, cancel)?;
+                        let expected = cpu_one(point(offset + i), seeds, cancel)?;
                         let error = (value.distance - expected.distance).abs();
                         max_error = max_error.max(error);
                         report.checked += 1;
@@ -392,7 +418,7 @@ fn sample(
             None => {
                 let start = Instant::now();
                 let mut values = Vec::with_capacity(n);
-                for i in offset..offset+n {
+                for i in offset..offset + n {
                     values.push(cpu_one(point(i), seeds, cancel)?);
                 }
                 report.cpu_wall = start.elapsed();
@@ -408,23 +434,57 @@ fn sample(
 /// x-fastest grid order; samples are generated from global indices so tile
 /// boundaries do not restart the grid. A sampled label is not a polyhedral cell.
 /// On error, discard any tiles previously delivered to the callback.
+// Keep the existing explicit streaming contract during integration.
+#[allow(clippy::too_many_arguments)]
 pub fn sample_grid(
-    grid: Grid, seeds: &[Point], limits: Limits, tolerance: f64, validation: Validation,
-    gpu: Option<&mut NearestKernel<'_>>, cancel: &AtomicBool,
+    grid: Grid,
+    seeds: &[Point],
+    limits: Limits,
+    tolerance: f64,
+    validation: Validation,
+    gpu: Option<&mut NearestKernel<'_>>,
+    cancel: &AtomicBool,
     sink: impl FnMut(usize, &[Nearest], &TileReport) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
-    sample(grid.count()?, |i| grid.point(i), seeds, limits, tolerance, validation, gpu, cancel, sink)
+    sample(
+        grid.count()?,
+        |i| grid.point(i),
+        seeds,
+        limits,
+        tolerance,
+        validation,
+        gpu,
+        cancel,
+        sink,
+    )
 }
 
 /// Arbitrary point-cloud queries, preserving input order. Distances are in model
 /// units. Does not mutate points, mesh topology or authoritative CAD geometry.
 /// On error, discard any tiles previously delivered to the callback.
+// Keep the existing explicit streaming contract during integration.
+#[allow(clippy::too_many_arguments)]
 pub fn sample_points(
-    points: &[Point], seeds: &[Point], limits: Limits, tolerance: f64, validation: Validation,
-    gpu: Option<&mut NearestKernel<'_>>, cancel: &AtomicBool,
+    points: &[Point],
+    seeds: &[Point],
+    limits: Limits,
+    tolerance: f64,
+    validation: Validation,
+    gpu: Option<&mut NearestKernel<'_>>,
+    cancel: &AtomicBool,
     sink: impl FnMut(usize, &[Nearest], &TileReport) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
-    sample(points.len(), |i| points[i], seeds, limits, tolerance, validation, gpu, cancel, sink)
+    sample(
+        points.len(),
+        |i| points[i],
+        seeds,
+        limits,
+        tolerance,
+        validation,
+        gpu,
+        cancel,
+        sink,
+    )
 }
 
 #[cfg(test)]
@@ -432,14 +492,22 @@ mod tests {
     use super::*;
 
     fn grid() -> Grid {
-        Grid { origin: [0.; 3], spacing: [1.; 3], dimensions: [5, 3, 2] }
+        Grid {
+            origin: [0.; 3],
+            spacing: [1.; 3],
+            dimensions: [5, 3, 2],
+        }
     }
 
     #[test]
     fn shader_is_valid_without_gpu() {
         let module = naga::front::wgsl::parse_str(SHADER).unwrap();
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
-            .validate(&module).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap();
     }
 
     #[test]
@@ -448,20 +516,44 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let run = |tile_samples| {
             let mut result = Vec::new();
-            sample_grid(grid(), &seeds, Limits { tile_samples, ..Limits::default() },
-                1e-5, Validation::Full, None, &cancel, |offset, values, report| {
+            sample_grid(
+                grid(),
+                &seeds,
+                Limits {
+                    tile_samples,
+                    ..Limits::default()
+                },
+                1e-5,
+                Validation::Full,
+                None,
+                &cancel,
+                |offset, values, report| {
                     assert_eq!(offset, result.len());
                     assert_eq!(report.route, Route::Cpu);
                     result.extend_from_slice(values);
                     Ok(())
-                }).unwrap();
+                },
+            )
+            .unwrap();
             result
         };
         let a = run(1);
         assert_eq!(a, run(7));
         assert_eq!(a, run(1024));
-        assert_eq!(a[2], Nearest { seed: 0, distance: 2. });
-        assert_eq!(a[3], Nearest { seed: 1, distance: 1. });
+        assert_eq!(
+            a[2],
+            Nearest {
+                seed: 0,
+                distance: 2.
+            }
+        );
+        assert_eq!(
+            a[3],
+            Nearest {
+                seed: 1,
+                distance: 1.
+            }
+        );
         assert!((a[29].distance - 5_f64.sqrt()).abs() < 1e-12);
     }
 
@@ -469,12 +561,36 @@ mod tests {
     fn original_f64_at_large_translation() {
         let cancel = AtomicBool::new(false);
         let o = 1e12;
-        let points = [[o+0.125, o, o], [o+0.875, o, o]];
-        let seeds = [[o, o, o], [o+1., o, o]];
+        let points = [[o + 0.125, o, o], [o + 0.875, o, o]];
+        let seeds = [[o, o, o], [o + 1., o, o]];
         let mut out = Vec::new();
-        sample_points(&points, &seeds, Limits::default(), 1e-5, Validation::Full,
-            None, &cancel, |_, values, _| { out.extend_from_slice(values); Ok(()) }).unwrap();
-        assert_eq!(out, [Nearest { seed: 0, distance: 0.125 }, Nearest { seed: 1, distance: 0.125 }]);
+        sample_points(
+            &points,
+            &seeds,
+            Limits::default(),
+            1e-5,
+            Validation::Full,
+            None,
+            &cancel,
+            |_, values, _| {
+                out.extend_from_slice(values);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            [
+                Nearest {
+                    seed: 0,
+                    distance: 0.125
+                },
+                Nearest {
+                    seed: 1,
+                    distance: 0.125
+                }
+            ]
+        );
         assert_eq!(pack(points[0], seeds[0]).unwrap()[0], 0.125);
     }
 
@@ -482,27 +598,82 @@ mod tests {
     fn bounds_and_invalid_inputs() {
         let cancel = AtomicBool::new(false);
         assert_eq!(plan(1, 0, Limits::default()), Err(Failure::InvalidInput));
-        assert_eq!(plan(MAX_SAMPLES, 4096, Limits::default()), Err(Failure::ResourceLimit));
-        assert_eq!(plan(1, 1, Limits { tile_samples: 1, host_scratch_bytes: 111 }), Err(Failure::ResourceLimit));
-        assert_eq!(plan(100, 1, Limits { tile_samples: 100, host_scratch_bytes: 16 + 96*3 }), Ok(3));
-        assert_eq!(Grid { origin: [1e20; 3], ..grid() }.count(), Err(Failure::InvalidInput));
-        let result = sample_points(&[[f64::NAN, 0., 0.]], &[[0.; 3]], Limits::default(),
-            1e-5, Validation::Full, None, &cancel, |_, _, _| panic!("invalid input delivered"));
+        assert_eq!(
+            plan(MAX_SAMPLES, 4096, Limits::default()),
+            Err(Failure::ResourceLimit)
+        );
+        assert_eq!(
+            plan(
+                1,
+                1,
+                Limits {
+                    tile_samples: 1,
+                    host_scratch_bytes: 111
+                }
+            ),
+            Err(Failure::ResourceLimit)
+        );
+        assert_eq!(
+            plan(
+                100,
+                1,
+                Limits {
+                    tile_samples: 100,
+                    host_scratch_bytes: 16 + 96 * 3
+                }
+            ),
+            Ok(3)
+        );
+        assert_eq!(
+            Grid {
+                origin: [1e20; 3],
+                ..grid()
+            }
+            .count(),
+            Err(Failure::InvalidInput)
+        );
+        let result = sample_points(
+            &[[f64::NAN, 0., 0.]],
+            &[[0.; 3]],
+            Limits::default(),
+            1e-5,
+            Validation::Full,
+            None,
+            &cancel,
+            |_, _, _| panic!("invalid input delivered"),
+        );
         assert_eq!(result, Err(Failure::InvalidInput));
-        assert_eq!(decode(vec![[1., 0.5, 0., 0.]], 1, 2), Err(Failure::InvalidOutput));
-        assert_eq!(decode(vec![[f32::NAN, 0., 0., 0.]], 1, 2), Err(Failure::InvalidOutput));
+        assert_eq!(
+            decode(vec![[1., 0.5, 0., 0.]], 1, 2),
+            Err(Failure::InvalidOutput)
+        );
+        assert_eq!(
+            decode(vec![[f32::NAN, 0., 0., 0.]], 1, 2),
+            Err(Failure::InvalidOutput)
+        );
     }
 
     #[test]
     fn cancellation_after_tile_stops_delivery() {
         let cancel = AtomicBool::new(false);
         let mut calls = 0;
-        let result = sample_grid(grid(), &[[0.; 3]], Limits { tile_samples: 3, ..Limits::default() },
-            1e-5, Validation::Full, None, &cancel, |_, _, _| {
+        let result = sample_grid(
+            grid(),
+            &[[0.; 3]],
+            Limits {
+                tile_samples: 3,
+                ..Limits::default()
+            },
+            1e-5,
+            Validation::Full,
+            None,
+            &cancel,
+            |_, _, _| {
                 calls += 1;
                 cancel.store(true, Ordering::Relaxed);
                 Ok(())
-            });
+            },
+        );
         assert_eq!(calls, 1);
         assert_eq!(result, Err(Failure::Cancelled));
     }
@@ -511,19 +682,35 @@ mod tests {
     #[ignore = "requires a physical DX12 or Vulkan GPU"]
     fn hardware_matches_cpu_at_translated_points() {
         let cancel = AtomicBool::new(false);
-        let mut e = GpuEngine::new(wgpu::Backends::VULKAN | wgpu::Backends::DX12, 1024, 1 << 20).unwrap();
+        let mut e =
+            GpuEngine::new(wgpu::Backends::VULKAN | wgpu::Backends::DX12, 1024, 1 << 20).unwrap();
         let mut k = NearestKernel::new(&mut e).unwrap();
-        let g = Grid { origin: [1e10; 3], ..grid() };
-        let seeds = [g.origin, [1e10+4., 1e10, 1e10], g.origin];
+        let g = Grid {
+            origin: [1e10; 3],
+            ..grid()
+        };
+        let seeds = [g.origin, [1e10 + 4., 1e10, 1e10], g.origin];
         let mut count = 0;
-        sample_grid(g, &seeds, Limits { tile_samples: 7, ..Limits::default() },
-            1e-5, Validation::Full, Some(&mut k), &cancel, |_, values, report| {
+        sample_grid(
+            g,
+            &seeds,
+            Limits {
+                tile_samples: 7,
+                ..Limits::default()
+            },
+            1e-5,
+            Validation::Full,
+            Some(&mut k),
+            &cancel,
+            |_, values, report| {
                 assert_eq!(report.route, Route::GpuVerified);
                 assert_eq!(report.checked, values.len());
                 assert!(report.max_checked_distance_error.unwrap() <= 1e-5);
                 count += values.len();
                 Ok(())
-            }).unwrap();
+            },
+        )
+        .unwrap();
         assert_eq!(count, g.count().unwrap());
     }
 }

@@ -1,0 +1,57 @@
+name: Shelf empty-canvas drop fixture
+
+on:
+  pull_request:
+    paths:
+      - 'src/node_shelf.rs'
+      - 'src/canvas.rs'
+      - 'src/app.rs'
+      - '.github/workflows/shelf-empty-drop.yml'
+  push:
+    branches:
+      - 'develop/shelf-empty-drop-fixtures-dec08'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drop-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Assert exact head SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          printf 'Verified source SHA: %s\n' "$EXPECTED_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Verify formatting
+        run: cargo fmt --all -- --check
+      - name: Run exact-head drop coordinate and cancellation fixtures
+        run: |
+          cargo test --locked --bin NODES shelf_drop_coordinate_fixture
+          cargo test --locked --bin NODES shelf_drop_cancellation_and_invalid_release_fixture
+          cargo test --locked --bin NODES shelf_drop_is_one_shot_even_after_second_click
+          cargo test --locked --bin NODES prior_drag_uses_first_primary_release_in_a_batched_frame

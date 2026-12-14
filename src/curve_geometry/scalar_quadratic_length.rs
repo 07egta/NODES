@@ -130,12 +130,15 @@ mod tests {
                 assert_eq!(try_length(&curve), None);
                 check(curve.length_value(&|| false).unwrap(), r * FRAC_PI_2);
                 // Excluded from the quadratic shortcut, the scalar value comes from
-                // the next dispatcher in line: the rational Gauss–Kronrod path when
-                // it accepts the arc, otherwise the legacy table.
-                let next =
-                    super::super::scalar_rational_length::try_length(&curve, &|| false, &mut 0)
-                        .unwrap()
-                        .unwrap_or_else(|| curve.length_table(&|| false).unwrap().total());
+                // the next dispatcher in line: the analytic circular-arc fast path
+                // (#1780), then the rational Gauss–Kronrod path when it accepts the
+                // arc, otherwise the legacy table.
+                let next = super::super::scalar_length_fast::try_length(&curve)
+                    .or_else(|| {
+                        super::super::scalar_rational_length::try_length(&curve, &|| false, &mut 0)
+                            .unwrap()
+                    })
+                    .unwrap_or_else(|| curve.length_table(&|| false).unwrap().total());
                 assert_eq!(
                     curve.length_value(&|| false).unwrap().to_bits(),
                     next.to_bits()
