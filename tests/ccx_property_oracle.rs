@@ -659,11 +659,15 @@ fn shallow_secants_across_piece_joints_find_both_crossings() {
 
 #[test]
 fn crossings_at_the_ends_of_high_degree_curves_converge() {
-    // Degree 7 to 12 graphs with roots at both ends. Above the spline
+    // Degree 7 to 12 graphs through both ends of the axis. Above the spline
     // kernel's degree 7 the curve used to be intersected as a polyline
-    // through its preview, about 1e-5 off at the ends.
+    // through its preview, and the end crossings stopped about 1e-5 short.
+    // The end controls are exactly on the axis, so the end roots are exact;
+    // interior roots of a degree-12 graph built from prescribed roots carry
+    // the construction's own round-off and are only matched.
     let mut rng = Rng(0x00de_9ee5);
-    let mut t = Tally::default();
+    let (mut cases, mut worst_end) = (0, 0f64);
+    let mut failures = Vec::new();
     for case in 0..240 {
         let m = Motion::random(&mut rng, if case % 2 == 0 { 10. } else { 1000. });
         let degree = 7 + case % 6;
@@ -671,8 +675,7 @@ fn crossings_at_the_ends_of_high_degree_curves_converge() {
         roots[0] = 0.;
         roots[1] = 1.;
         roots.sort_by(f64::total_cmp);
-        let gaps_ok = roots.windows(2).all(|w| w[1] - w[0] >= 0.02);
-        if !gaps_ok {
+        if roots.windows(2).any(|w| w[1] - w[0] < 0.02) {
             continue;
         }
         let value = |t: f64| roots.iter().map(|r| t - r).product::<f64>();
@@ -680,25 +683,41 @@ fn crossings_at_the_ends_of_high_degree_curves_converge() {
             .map(|i| value(i as f64 / 4000.).abs())
             .fold(0., f64::max);
         let g = graph(&roots, rng.range(0.5, 4.) / amplitude);
-        let expected: Vec<(P, bool)> = roots
-            .iter()
-            .map(|&x| (m.apply([x, 0., 0.]), false))
-            .collect();
-        check(
-            &mut t,
-            &format!("degree {degree} #{case} roots={roots:?}"),
-            &moved(g, &m),
-            &line([-0.25, 0., 0.], [1.25, 0., 0.], &m),
-            &expected,
+        let mut points = g.control_points();
+        let last = points.len() - 1;
+        (points[0][1], points[last][1]) = (0., 0.);
+        let g = NurbsCurve::bezier(points).unwrap();
+        let (ca, cb) = (
+            curve(moved(g, &m)),
+            curve(line([-0.25, 0., 0.], [1.25, 0., 0.], &m)),
         );
+        let ends = [m.apply([0.; 3]), m.apply([1., 0., 0.])];
+        for (x, y) in [(&ca, &cb), (&cb, &ca)] {
+            let hits = kb::curve_curve(x, y, &|| false).unwrap();
+            let nearest = |p: P| {
+                hits.iter()
+                    .map(|&h| dist(h, p))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            for e in ends {
+                worst_end = worst_end.max(nearest(e));
+            }
+            let missed = roots
+                .iter()
+                .filter(|&&r| nearest(m.apply([r, 0., 0.])) > 1e-5)
+                .count();
+            if hits.len() != roots.len() || missed > 0 || ends.iter().any(|&e| nearest(e) > 1e-9) {
+                failures.push(format!("degree {degree} #{case}: {hits:?} for {roots:?}"));
+            }
+        }
+        cases += 1;
     }
-    for f in &t.failures {
+    eprintln!("high degree: {cases} cases, worst end crossing {worst_end:e}");
+    for f in &failures {
         eprintln!("  {f}");
     }
-    eprintln!("high degree: {t:?}");
-    assert!(t.cases >= 60, "{}", t.cases);
-    assert_eq!((t.misses, t.duplicates, t.spurious), (0, 0, 0));
-    assert!(t.worst_transverse <= 1e-7, "{:e}", t.worst_transverse);
+    assert!(cases >= 60, "{cases}");
+    assert!(failures.is_empty(), "{} failures", failures.len());
 }
 
 #[test]
