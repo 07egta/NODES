@@ -262,13 +262,13 @@ fn closed_coplanar_run_wrapping_the_seam_is_isolated() {
     assert_pieces(&split(&value, 2., 0.), &expected);
 
     let reversed: Vec<P> = input.iter().rev().copied().collect();
+    let expected = vec![
+        vec![[1.5, 0., 0.], [1., 0., 1.], [0., 0., 0.]],
+        vec![[0., 0., 0.], [3., 0., 0.]],
+        vec![[3., 0., 0.], [2., 0., -1.], [1.5, 0., 0.]],
+    ];
     let (value, _) = closed_poly(&reversed);
-    let output = split(&value, 2., 0.);
-    assert_cyclic_pieces(&output, 3, 2, 0.);
-    let all = piece_points(&output);
-    let forward = vec![[3., 0., 0.], [0., 0., 0.]];
-    let backward = vec![[0., 0., 0.], [3., 0., 0.]];
-    assert!(all.contains(&forward) || all.contains(&backward));
+    assert_pieces(&split(&value, 2., 0.), &expected);
 }
 
 #[test]
