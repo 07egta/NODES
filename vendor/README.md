@@ -29,6 +29,26 @@ Changes:
   the polygon loops and followed by the geometry loops). Taking the first visit of each end
   joined wires that are different regions of a face and left a wire visiting a vertex twice.
   With no direction to go by, the edge goes where both of its ends are in one wire.
+- `transversal/polyline_construction/mod.rs`: interference points are one node of the chain when
+  they are within `TOLERANCE` (`near`), found by looking in the 27 hashing cells about a point,
+  instead of when they fall in one cell. Two coordinates of one point on either side of a cell
+  wall were two nodes (a loop came out in open pieces), and two points 1–2 `TOLERANCE`s apart in
+  one cell were one node with an edge to itself, which put that point into the chain twice (a
+  zero-length segment, so `try_new` dropped the whole intersection curve). At a branch point a
+  chain goes on along the segment closest to straight ahead (truck took any, in hash order), so
+  crossing branches stay smooth; chains start at nodes with an odd number of segments, so an open
+  branch is one chain end to end. A hidden re-export lets
+  `crates/sc-kernel/tests/intersection_polyline_topology.rs` exercise it.
+- `transversal/divide_face/mod.rs`: a wire's polygon in the face's parameters is found point by
+  point from its first vertex, whose parameter has no hint. On a periodic surface's seam that is
+  0 or 2π at random, and a wire beginning there started on the wrong side, jumped across the
+  domain and came out with the wrong area (a face piece read as a hole; the division failed).
+  Which vertex a wire begins at follows the direction its intersection curves were traced in, so
+  the Boolean depended on that direction. Where the walk jumps half the domain or more and does
+  not close in the parameters, it is done again from its last point's parameter (the first
+  vertex reached round the wire) and kept if it then closes without a jump. `with_reversed_intersection_chains` (hidden, in
+  `transversal/intersection_curve/mod.rs`) turns every traced chain round so that
+  `crates/sc-kernel/src/seam_faces_tests.rs` can hold Booleans to the same result both ways.
 - `transversal/divide_face/mod.rs`: a face piece whose wire is not simple makes the operation
   give up (`Face::try_new`) instead of panicking.
 - `transversal/divide_face/mod.rs`: a loop whose polygon in the face's parameters has no area
@@ -92,6 +112,20 @@ Changes:
   failure gives up the face division (`None`), so the Boolean attempt fails as quickly as the
   panic made it, and the kernel goes on to its other tries. Carrying the approximate points on
   made one test's Boolean run for minutes.
+- `decorators/intersection_curve.rs`: `double_projection` takes a point within `TOLERANCE` of
+  both surfaces as its answer only once its next Newton step is shorter than `TOLERANCE` too (at
+  most eight further steps, keeping the last such point if they run out or a search fails). The
+  residual alone let it stop about TOLERANCE / θ off the curve where the surfaces meet at a small
+  angle θ: 1.5e-4 for a plane 1e-5 below a cylinder's top. A projection that succeeded before
+  still succeeds. Where the Newton system is singular or nearly so (|det| below 1e-12 of its rows'
+  lengths, i.e. (nearly) tangent surfaces), or a step more than doubled the residual, it takes a
+  Levenberg–Marquardt step instead, solved in the plane orthogonal to the leader's direction so
+  the cutting plane is still kept exactly; a rejected step goes back to the last accepted point
+  with ten times the damping, an accepted one lowers it back towards plain Newton. It returns
+  only a point within `TOLERANCE` of both surfaces, or `None`, within `trials` iterations.
+  `crates/sc-kernel/tests/intersection_projection_accuracy.rs` holds it to the analytic
+  intersections of planes with a cylinder (down to a grazing angle of 4.5e-5), a sphere and a
+  torus, and to tangent line and point contacts.
 
 ### NODES kernel evolution Ω01: Monstertruck local support (Apache-2.0)
 

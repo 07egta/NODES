@@ -819,7 +819,16 @@ pub fn pipe(rail: &Curve, radius: f64, stop: Stop) -> R<BrepValue> {
     if is_polyline {
         reject_crossing_pipe_rail(&pts, stop)?;
     }
-    let tangent = unit(sub(next, start)).ok_or("レールの向きを決められません。")?;
+    // A closed non-planar rail (a knot, a saddle loop) has no corner at its start: the
+    // circle stands square to the tangent through it, as the sweep's stations do. Planar
+    // rails keep the leading chord, unchanged.
+    let before = match pts.as_slice() {
+        [.., before, last] if pts.len() > 3 && norm(sub(*last, start)) <= tol::ABS => Some(*before),
+        _ => None,
+    }
+    .filter(|_| kb::fit_plane(&pts, None).is_err());
+    let tangent =
+        unit(sub(next, before.unwrap_or(start))).ok_or("レールの向きを決められません。")?;
     let circle = CurveGeometry::circle(start, tangent, r)?;
     let profile = kb::curve_value(circle, stop)?;
     kb::sweep1(&profile, rail, stop)
@@ -895,6 +904,55 @@ pub fn planar_patch(c: &Curve, stop: Stop) -> R<BrepValue> {
     };
     let body = kernel("パッチ", stop, || sk::patch_region(&plane, &region))?;
     brep(body, stop)
+}
+
+/// Fill a picked, closed loop of native B-rep edges as a separate trimmed sheet.
+/// The kernel supports G0/G1/G2 per edge and interior points through `PatchSpec`.
+/// `max_sampled_curvature_mismatch` is an optional limit in 1/mm on the kernel's
+/// reported cross-boundary curvature residual (not a certification of full G2).
+/// Preview contact checks are bounded, approximate, and intentionally fail closed.
+/// Neither the source body nor the legacy planar ExactPatch node is changed.
+pub fn multi_sided_patch(
+    source: &BrepValue,
+    picks: &[P3],
+    spec: &sk::PatchSpec,
+    max_sampled_curvature_mismatch: Option<f64>,
+    stop: Stop,
+) -> R<(BrepValue, sk::PatchReport)> {
+    stopped(stop)?;
+    if picks.is_empty()
+        || picks.len() > solidcraft_geom::fill::MAX_LOOP_POINTS / 32
+        || picks.iter().flatten().any(|x| !x.is_finite())
+    {
+        return Err("多辺パッチ: 有効な閉じた境界の稜線を指定してください。".into());
+    }
+    if max_sampled_curvature_mismatch.is_some_and(|x| !x.is_finite() || x < 0.0) {
+        return Err("多辺パッチ: 曲率誤差の上限は有限の非負値を指定してください。".into());
+    }
+    let picks: Vec<Vec3> = picks.iter().copied().map(v3).collect();
+    let (body, report) = kernel("多辺パッチ", stop, || {
+        sk::patch_edges_report(source.body(), &picks, spec)
+    })?;
+    if let Some(limit) = max_sampled_curvature_mismatch
+        && (!report.general
+            || report.curvature_samples == 0
+            || !report.curvature_mismatch.is_finite()
+            || report.curvature_mismatch > limit)
+    {
+        return Err("多辺パッチ: 指定した曲率誤差上限を確認できません。".into());
+    }
+    let patch = brep(body, stop)?;
+    if patch.face_count() != 1 || patch.preview().triangles.is_empty() {
+        return Err("多辺パッチ: 有効な単一の面を生成できませんでした。".into());
+    }
+    let contacts = crate::mesh_geometry_checks::nonadjacent_contacts(patch.preview(), stop)?;
+    if contacts != 0 {
+        return Err(format!(
+            "多辺パッチ: プレビューに自己接触の候補が {contacts} 件あります。"
+        ));
+    }
+    stopped(stop)?;
+    Ok((patch, report))
 }
 
 // ---------------------------------------------------------------------------------------------

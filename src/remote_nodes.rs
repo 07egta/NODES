@@ -154,7 +154,7 @@ impl<'a> RemoteIndex<'a> {
     pub(crate) fn evaluate(
         &self,
         node: &Node,
-        outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+        outputs: &crate::engine::Outputs,
     ) -> Result<Tree, String> {
         evaluate_with(node, outputs, self.find(&node.script))
     }
@@ -242,10 +242,7 @@ fn key_extra_with(node: &Node, found: SenderMatch<'_>) -> String {
     format!("{}\u{1}{state}", node.script)
 }
 
-fn value_of(
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
-    source: NodeId,
-) -> Result<Tree, String> {
+fn value_of(outputs: &crate::engine::Outputs, source: NodeId) -> Result<Tree, String> {
     match outputs.get(&source) {
         Some(Ok(tree)) => Ok(tree.clone()),
         Some(Err(_)) => {
@@ -259,14 +256,14 @@ fn value_of(
 pub fn evaluate(
     graph: &Graph,
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
 ) -> Result<Tree, String> {
     evaluate_with(node, outputs, scan_senders(graph, &node.script))
 }
 
 fn evaluate_with(
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
     found: SenderMatch<'_>,
 ) -> Result<Tree, String> {
     match node.kind {

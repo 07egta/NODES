@@ -37,7 +37,55 @@ where
         .search_parameter(pt, None, 100)
         .or_else(|| surface.search_nearest_parameter(pt, None, 100))?
         .into();
-    let vec = wire.edge_iter().try_fold(vec![p], |mut vec, edge| {
+    let vec = parameter_walk(&surface, wire, polys, tol, lenient, p)?;
+    let (u, v) = surface.try_range_tuple();
+    let half = |r: Option<(f64, f64)>| r.map_or(f64::INFINITY, |(a, b)| (b - a).abs() / 2.0);
+    let (hu, hv) = (half(u), half(v));
+    let jumps = |vec: &[Point2]| vec.windows(2).any(|w| (w[1].x - w[0].x).abs() >= hu || (w[1].y - w[0].y).abs() >= hv);
+    let closes = |vec: &[Point2]| vec.first().zip(vec.last()).is_some_and(|(a, b)| a.near(b));
+    // SolidCraft: the walk's first point is found with no hint, every other one from the point
+    // before it. On a periodic surface's seam the first one is ambiguous (0 or 2π): a wire that
+    // begins at a vertex on the seam could start on the wrong side of it, jump across the domain
+    // where it leaves the seam and come out with the wrong area (a face piece read as a hole, and
+    // the division failed). Which vertex a wire begins at follows the direction its intersection
+    // curves were traced in, so the division depended on that direction. The wire is closed: its
+    // last point is its first vertex again, reached by following the wire round, so on the side
+    // the wire is on. A walk that jumps and does not close is done again from its last point's
+    // parameter, and the second walk is kept if it closes without a jump.
+    let vec = if vec.len() > 2 && jumps(&vec) && !closes(&vec) {
+        match parameter_walk(&surface, wire, polys, tol, lenient, *vec.last().unwrap()) {
+            Some(again) if closes(&again) && !jumps(&again) => again,
+            _ => vec,
+        }
+    } else {
+        vec
+    };
+    // SolidCraft: a lenient boundary whose points jump half the parameter range or more has been
+    // found across a periodic surface's seam by the whole-surface search (on a cylinder the
+    // points of one edge landed at both ends of its angle): it would divide the face wrongly, so
+    // the face is left undivided as before.
+    if lenient && jumps(&vec) {
+        return None;
+    }
+    Some(PolylineCurve(vec))
+}
+
+/// SolidCraft: the parameters of `wire`'s points on `surface`, edge by edge, each found from the
+/// one before it, the first being `start` (the parameter of the wire's first vertex).
+fn parameter_walk<P, C, S>(
+    surface: &S,
+    wire: &Wire<P, C>,
+    polys: &mut HashMap<EdgeID<C>, PolylineCurve<P>>,
+    tol: f64,
+    lenient: bool,
+    start: Point2,
+) -> Option<Vec<Point2>>
+where
+    P: Copy,
+    C: BoundedCurve<Point = P> + ParameterDivision1D<Point = P>,
+    S: Clone + ParametricSurface<Point = P> + SearchParameter<D2, Point = P> + SearchNearestParameter<D2, Point = P>,
+{
+    wire.edge_iter().try_fold(vec![start], |mut vec, edge| {
         // SolidCraft: an intersection curve with a point that projects onto neither surface
         // gives this division up (`take_projection_failure`), as its panic did (#5562).
         if !polys.contains_key(&edge.id()) {
@@ -57,7 +105,7 @@ where
             // method from the previous point's parameter then fails (or the surface bends away
             // from it). `lenient`, the second try after the first gave up: start from the hint
             // moved into the range, and as a last resort search the whole surface.
-            let hint = if lenient { clamped(&surface, p) } else { p };
+            let hint = if lenient { clamped(surface, p) } else { p };
             let found = surface
                 .search_parameter(*q, Some(hint.into()), 100)
                 .or_else(|| surface.search_nearest_parameter(*q, Some(hint.into()), 100));
@@ -77,20 +125,7 @@ where
         };
         vec.append(&mut add?);
         Some(vec)
-    })?;
-    // SolidCraft: a lenient boundary whose points jump half the parameter range or more has been
-    // found across a periodic surface's seam by the whole-surface search (on a cylinder the
-    // points of one edge landed at both ends of its angle): it would divide the face wrongly, so
-    // the face is left undivided as before.
-    if lenient {
-        let (u, v) = surface.try_range_tuple();
-        let half = |r: Option<(f64, f64)>| r.map_or(f64::INFINITY, |(a, b)| (b - a).abs() / 2.0);
-        let (hu, hv) = (half(u), half(v));
-        if vec.windows(2).any(|w| (w[1].x - w[0].x).abs() >= hu || (w[1].y - w[0].y).abs() >= hv) {
-            return None;
-        }
-    }
-    Some(PolylineCurve(vec))
+    })
 }
 
 /// SolidCraft: whether a loop's polygon in the parameter plane has no area to speak of: two

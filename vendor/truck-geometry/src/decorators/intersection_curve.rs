@@ -31,44 +31,142 @@ where
     if !finite_uv(uv0) || !finite_uv(uv1) {
         return None;
     }
+    // SolidCraft: a point within `TOLERANCE` of both surfaces is not yet within it of their
+    // intersection: where the surfaces meet at a small angle θ, it can lie about TOLERANCE / θ
+    // off the curve (1.5e-4 for a plane cutting a cylinder 1e-5 below its top). Such a point is
+    // kept as the answer of last resort, and Newton's steps go on until the next one is shorter
+    // than `TOLERANCE`: the step estimates the distance to the intersection, the residual
+    // does not. Newton's convergence is quadratic there, so a few steps settle it; the cap only
+    // bounds the work where the surfaces' own searches are noisier than that.
+    //
+    // Where the surfaces are (nearly) tangent the Newton system is singular or so ill-conditioned
+    // that its step is noise amplified by 1 / θ. There, and whenever a step multiplied the
+    // residual instead of reducing it, the step is a Levenberg–Marquardt one, solved in the
+    // plane orthogonal to `normal` so that the cutting plane is still kept exactly: it minimises
+    // d0² + d1² + λ‖δ‖² over the signed distances d0, d1 to the surfaces' tangent planes. A
+    // rejected step returns to the last accepted point and raises λ, an accepted one lowers it
+    // back towards plain Newton. Every iteration, rejected or not, counts against `trials`.
+    const REFINEMENTS: usize = 8;
+    // |det| of the Newton system over the product of its rows' lengths below which it is
+    // treated as singular: a Newton step would amplify rounding in d0, d1 by 1e12 or more.
+    const SINGULAR: f64 = 1.0e-12;
+    // A step may let the residual grow by this factor before it is rejected: Newton's iterates
+    // from a rough seed need not reduce it monotonically to converge.
+    const GROWTH: f64 = 2.0;
+    // With a zero `normal` there is no cutting plane to step in; as before, only a seed that is
+    // already on both surfaces can be returned.
+    let normal_length = normal.magnitude();
+    let axis = normal / normal_length;
+    let helper = if axis.x.abs() < 0.9 { Vector3::unit_x() } else { Vector3::unit_y() };
+    let e1 = axis.cross(helper).normalize();
+    let e2 = axis.cross(e1);
+    // The last accepted iterate: its point, its parameters, its residual, and the reduced
+    // system (rows n0, n1 in the e1, e2 frame) with its right-hand side (d0, d1).
+    let mut accepted: Option<(Point3, (f64, f64), (f64, f64), f64, Matrix2, Vector2)> = None;
+    let mut lambda = 0.0_f64;
+    let lm_step = |a: Matrix2, r: Vector2, lambda: f64| -> Option<Vector3> {
+        // Rows of `a` are n0, n1 in the e1, e2 frame: solve (aᵀa + λI) x = aᵀr.
+        if normal_length == 0.0 {
+            return None;
+        }
+        let at = a.transpose();
+        let normal_matrix = at * a + Matrix2::identity() * lambda;
+        let x = normal_matrix.invert()? * (at * r);
+        let delta = e1 * x.x + e2 * x.y;
+        (delta.x.is_finite() && delta.y.is_finite() && delta.z.is_finite()).then_some(delta)
+    };
+    let mut settled: Option<(Point3, Point2, Point2)> = None;
+    let mut refinements = 0;
     for _ in 0..trials {
         #[cfg(all(test, debug_assertions))]
         log.push((point, uv0, uv1));
-        uv0 = surface0.search_nearest_parameter(point, Some(uv0), 10)?;
-        if !finite_uv(uv0) {
-            return None;
+        let Some(next0) = surface0.search_nearest_parameter(point, Some(uv0), 10) else {
+            return settled;
+        };
+        let Some(next1) = surface1.search_nearest_parameter(point, Some(uv1), 10) else {
+            return settled;
+        };
+        if !finite_uv(next0) || !finite_uv(next1) {
+            return settled;
         }
-        let pt0 = surface0.subs(uv0.0, uv0.1);
-        uv1 = surface1.search_nearest_parameter(point, Some(uv1), 10)?;
-        if !finite_uv(uv1) {
-            return None;
-        }
-        let pt1 = surface1.subs(uv1.0, uv1.1);
+        let pt0 = surface0.subs(next0.0, next0.1);
+        let pt1 = surface1.subs(next1.0, next1.1);
         if !finite_point(pt0) || !finite_point(pt1) {
-            return None;
+            return settled;
         }
-        if point.near(&pt0) && point.near(&pt1) && pt0.near(&pt1) {
-            return Some((point, Point2::from(uv0), Point2::from(uv1)));
-        } else {
-            let n0 = surface0.normal(uv0.0, uv0.1);
-            let n1 = surface1.normal(uv1.0, uv1.1);
-            if !finite_vector(n0) || !finite_vector(n1) {
-                return None;
+        let residual = (pt0 - point).magnitude().max((pt1 - point).magnitude());
+        if let Some((prev, prev_uv0, prev_uv1, prev_residual, a, r)) = accepted {
+            if residual > TOLERANCE && residual > GROWTH * prev_residual {
+                // The step made things worse: go back and take a shorter, damped one.
+                lambda = if lambda == 0.0 {
+                    1.0e-3 * (a.x.magnitude2() + a.y.magnitude2()).max(TOLERANCE2)
+                } else {
+                    lambda * 10.0
+                };
+                let Some(delta) = lm_step(a, r, lambda) else {
+                    return settled;
+                };
+                point = prev + delta;
+                (uv0, uv1) = (prev_uv0, prev_uv1);
+                if !finite_point(point) {
+                    return settled;
+                }
+                continue;
             }
-            let mat = Matrix3::from_cols(n0, n1, normal).transpose();
-            let inv = mat.invert()?;
+        }
+        (uv0, uv1) = (next0, next1);
+        let on_both = point.near(&pt0) && point.near(&pt1) && pt0.near(&pt1);
+        if on_both {
+            settled = Some((point, Point2::from(uv0), Point2::from(uv1)));
+            refinements += 1;
+        }
+        let n0 = surface0.normal(uv0.0, uv0.1);
+        let n1 = surface1.normal(uv1.0, uv1.1);
+        if !finite_vector(n0) || !finite_vector(n1) {
+            return settled;
+        }
+        let (d0, d1) = ((pt0 - point).dot(n0), (pt1 - point).dot(n1));
+        let a = Matrix2::new(n0.dot(e1), n1.dot(e1), n0.dot(e2), n1.dot(e2));
+        let r = Vector2::new(d0, d1);
+        accepted = Some((point, uv0, uv1, residual, a, r));
+        let mat = Matrix3::from_cols(n0, n1, normal).transpose();
+        let scale = n0.magnitude() * n1.magnitude() * normal_length;
+        let well_posed = mat.determinant().abs() > SINGULAR * scale;
+        let newton = match well_posed.then(|| mat.invert()).flatten() {
             // Solve for a displacement in the current point's frame, not an absolute
             // world-space position. The third equation preserves the cutting plane.
             // This avoids multiplying and cancelling huge translated coordinates.
-            let delta = inv * Vector3::new((pt0 - point).dot(n0), (pt1 - point).dot(n1), 0.0);
-            if !finite_vector(delta) {
-                return None;
+            Some(inv) if lambda == 0.0 => Some(inv * Vector3::new(d0, d1, 0.0)),
+            _ => None,
+        };
+        let delta = match newton {
+            Some(delta) if finite_vector(delta) => delta,
+            _ => {
+                if lambda == 0.0 {
+                    lambda = 1.0e-3 * (a.x.magnitude2() + a.y.magnitude2()).max(TOLERANCE2);
+                }
+                let Some(delta) = lm_step(a, r, lambda) else {
+                    return settled;
+                };
+                // An accepted damped step earns a less damped next one; once λ is negligible
+                // and the system well posed, plain Newton takes over again.
+                lambda /= 10.0;
+                if well_posed && lambda < 1.0e-12 * (a.x.magnitude2() + a.y.magnitude2()) {
+                    lambda = 0.0;
+                }
+                delta
             }
-            point = point + delta;
-            if !finite_point(point) {
-                return None;
-            }
+        };
+        if on_both && (delta.magnitude2() <= TOLERANCE2 || refinements > REFINEMENTS) {
+            return settled;
         }
+        point += delta;
+        if !finite_point(point) {
+            return settled;
+        }
+    }
+    if settled.is_some() {
+        return settled;
     }
     #[cfg(all(test, debug_assertions))]
     {

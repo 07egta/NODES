@@ -1314,6 +1314,15 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::GcodeOptimize,
+        &[
+            // A short route through three stops, with the ends marked.
+            Part::Line(&[[0.12, 0.8], [0.5, 0.25], [0.3, 0.55], [0.88, 0.2]]),
+            Part::Dot([0.12, 0.8]),
+            Part::Dot([0.88, 0.2]),
+        ],
+    ),
+    (
         NodeKind::MeshBedFit,
         &[
             Part::Line(&[[0.1, 0.8], [0.9, 0.8]]),
@@ -1625,6 +1634,23 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.45, 0.5]),
             Part::Ring([0.75, 0.5, 0.12]),
             Part::Line(&[[0.62, 0.35], [0.88, 0.65]]),
+        ],
+    ),
+    (
+        NodeKind::CurveReduceKnots,
+        &[
+            Part::Line(&[
+                [0.1, 0.74],
+                [0.3, 0.45],
+                [0.5, 0.35],
+                [0.7, 0.45],
+                [0.9, 0.74],
+            ]),
+            Part::Line(&[[0.1, 0.74], [0.5, 0.1], [0.9, 0.74]]),
+            Part::Dot([0.1, 0.74]),
+            Part::Dot([0.5, 0.1]),
+            Part::Dot([0.9, 0.74]),
+            Part::Line(&[[0.35, 0.85], [0.65, 0.85]]),
         ],
     ),
     (
@@ -3145,6 +3171,119 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.1, 0.25], [0.5, 0.18], [0.9, 0.28]]),
             Part::Line(&[[0.5, 0.3], [0.5, 0.6]]),
             Part::Dot([0.5, 0.66]),
+        ],
+    ),
+    // 文字列 nodes: a text panel, joins, splits, a ruler for length, Aa for case,
+    // swapping arrows for replace and a fill-in mark for format.
+    (
+        NodeKind::TextPanel,
+        &[
+            Part::Line(&[
+                [0.18, 0.12],
+                [0.82, 0.12],
+                [0.82, 0.88],
+                [0.18, 0.88],
+                [0.18, 0.12],
+            ]),
+            Part::Line(&[[0.32, 0.36], [0.68, 0.36]]),
+            Part::Line(&[[0.32, 0.5], [0.68, 0.5]]),
+            Part::Line(&[[0.32, 0.64], [0.56, 0.64]]),
+        ],
+    ),
+    (
+        NodeKind::TextJoin,
+        &[
+            Part::Line(&[[0.12, 0.25], [0.45, 0.5], [0.12, 0.75]]),
+            Part::Line(&[[0.45, 0.5], [0.88, 0.5]]),
+        ],
+    ),
+    (
+        NodeKind::TextSplit,
+        &[
+            Part::Line(&[[0.12, 0.5], [0.45, 0.5]]),
+            Part::Line(&[[0.45, 0.5], [0.88, 0.25]]),
+            Part::Line(&[[0.45, 0.5], [0.88, 0.75]]),
+        ],
+    ),
+    (
+        NodeKind::TextLength,
+        &[
+            Part::Line(&[[0.12, 0.5], [0.88, 0.5]]),
+            Part::Line(&[[0.12, 0.36], [0.12, 0.64]]),
+            Part::Line(&[[0.5, 0.42], [0.5, 0.58]]),
+            Part::Line(&[[0.88, 0.36], [0.88, 0.64]]),
+        ],
+    ),
+    (
+        NodeKind::TextCase,
+        &[
+            Part::Line(&[[0.06, 0.8], [0.25, 0.2], [0.44, 0.8]]),
+            Part::Line(&[[0.13, 0.56], [0.37, 0.56]]),
+            Part::Ring([0.72, 0.62, 0.13]),
+            Part::Line(&[[0.85, 0.48], [0.85, 0.78]]),
+        ],
+    ),
+    (
+        NodeKind::TextReplace,
+        &[
+            Part::Line(&[[0.12, 0.35], [0.8, 0.35]]),
+            Part::Line(&[[0.66, 0.22], [0.8, 0.35], [0.66, 0.48]]),
+            Part::Line(&[[0.88, 0.65], [0.2, 0.65]]),
+            Part::Line(&[[0.34, 0.52], [0.2, 0.65], [0.34, 0.78]]),
+        ],
+    ),
+    (
+        NodeKind::TextFormat,
+        &[
+            Part::Line(&[[0.12, 0.28], [0.88, 0.28]]),
+            Part::Line(&[[0.12, 0.46], [0.5, 0.46]]),
+            Part::Ring([0.7, 0.66, 0.14]),
+            Part::Line(&[[0.12, 0.66], [0.4, 0.66]]),
+        ],
+    ),
+    (
+        NodeKind::NullValue,
+        &[
+            Part::Ring([0.5, 0.5, 0.34]),
+            Part::Line(&[[0.24, 0.76], [0.76, 0.24]]),
+        ],
+    ),
+    (
+        NodeKind::ConstructPath,
+        &[
+            Part::Line(&[[0.15, 0.3], [0.5, 0.5], [0.85, 0.7]]),
+            Part::Dot([0.15, 0.3]),
+            Part::Dot([0.5, 0.5]),
+            Part::Dot([0.85, 0.7]),
+        ],
+    ),
+    (
+        NodeKind::PathCompare,
+        &[
+            Part::Line(&[[0.12, 0.36], [0.88, 0.36]]),
+            Part::Line(&[[0.12, 0.64], [0.88, 0.64]]),
+        ],
+    ),
+    (
+        NodeKind::IsNull,
+        &[
+            Part::Ring([0.5, 0.5, 0.34]),
+            Part::Line(&[[0.3, 0.5], [0.45, 0.66], [0.72, 0.36]]),
+        ],
+    ),
+    (
+        NodeKind::ReplaceNull,
+        &[
+            Part::Ring([0.4, 0.5, 0.2]),
+            Part::Line(&[[0.66, 0.5], [0.9, 0.5]]),
+            Part::Line(&[[0.82, 0.42], [0.9, 0.5], [0.82, 0.58]]),
+        ],
+    ),
+    (
+        NodeKind::ReplacePaths,
+        &[
+            Part::Line(&[[0.1, 0.3], [0.45, 0.3], [0.45, 0.7], [0.8, 0.7]]),
+            Part::Line(&[[0.72, 0.62], [0.8, 0.7], [0.72, 0.78]]),
         ],
     ),
     (
