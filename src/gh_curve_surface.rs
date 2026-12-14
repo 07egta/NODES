@@ -1015,6 +1015,12 @@ fn sample_even(path: &[P], count: usize) -> Vec<P> {
 /// A new polyline curve value with exact degree-1 geometry.
 fn poly_value(mut points: Vec<P>, closed: bool) -> R<Value> {
     points.dedup_by(|cur, prev| dist(*cur, *prev) <= 1e-9);
+    poly_value_deduped(points, closed)
+}
+
+/// Validation and degree-1 build shared by tolerance-based and exact-repeat
+/// outputs. The caller has already removed its chosen adjacent duplicates.
+fn poly_value_deduped(mut points: Vec<P>, closed: bool) -> R<Value> {
     if closed
         && points.len() > 1
         && let (Some(&f), Some(&l)) = (points.first(), points.last())
@@ -2538,20 +2544,95 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                     last.extend(head.into_iter().skip(1));
                 }
             }
-            let mut out = Vec::new();
+            let original_value =
+                || -> R<Vec<Value>> { Ok(a.first().map(|v| (*v).clone()).into_iter().collect()) };
+            let mut usable: Vec<Vec<P>> = Vec::new();
+            let mut discarded = false;
             for piece in pieces {
                 if piece.len() >= 2 && piece.windows(2).any(|w| dist(w[0], w[1]) > 1e-9) {
-                    out.push(poly_value(piece, false)?);
+                    usable.push(piece);
+                } else {
+                    discarded = true;
                 }
             }
-            // An open split needs at least two usable pieces. When the
-            // 1e-9 resolution removes all but one (for example a crossing
-            // within 1e-9 of an endpoint), returning the shortened polyline
-            // would silently drop the other fragment. Keep the original exact
-            // Value instead. This is a NODES resolution policy, not a
-            // RhinoCommon claim. Closed paths keep their existing behavior.
-            if !c.closed && out.len() < 2 {
-                return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
+
+            if c.closed {
+                let mut out = Vec::new();
+                for piece in usable {
+                    out.push(poly_value(piece, false)?);
+                }
+                return Ok(out);
+            }
+
+            // An open split is all-or-nothing: a discarded fragment would
+            // shorten an end, bridge over a subthreshold spike, or disconnect
+            // the pieces. Return the original exact Value instead of a partial
+            // reconstruction. This is a NODES resolution policy, not a
+            // RhinoCommon claim.
+            if discarded || usable.len() < 2 {
+                return original_value();
+            }
+
+            // Usable open pieces keep distinct vertices that merely lie close
+            // to a cut point. Remove only exact adjacent repeats, then share
+            // the same validation and degree-1 build as poly_value.
+            let mut out = Vec::new();
+            for mut piece in usable {
+                piece.dedup();
+                out.push(poly_value_deduped(piece, false)?);
+            }
+
+            // Completeness: no fragment may be missing, consecutive pieces
+            // must share the exact cut point, and every interior boundary must
+            // sit exactly on the plane.
+            let mut complete = out.len() >= 2;
+            if complete {
+                let first = match out.first() {
+                    Some(Value::Curve(curve)) => curve.points.first(),
+                    _ => None,
+                };
+                let last = match out.last() {
+                    Some(Value::Curve(curve)) => curve.points.last(),
+                    _ => None,
+                };
+                complete &= first == path.first();
+                complete &= last == path.last();
+            }
+            if complete {
+                for pair in out.windows(2) {
+                    let end = match &pair[0] {
+                        Value::Curve(curve) => curve.points.last(),
+                        _ => None,
+                    };
+                    let start = match &pair[1] {
+                        Value::Curve(curve) => curve.points.first(),
+                        _ => None,
+                    };
+                    if end.is_none() || start.is_none() || end != start {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if complete {
+                for (i, value) in out.iter().enumerate() {
+                    let Value::Curve(curve) = value else {
+                        complete = false;
+                        break;
+                    };
+                    if i > 0 && curve.points.first().is_none_or(|p| p[axis] != position) {
+                        complete = false;
+                        break;
+                    }
+                    if i + 1 < out.len() && curve.points.last().is_none_or(|p| p[axis] != position)
+                    {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if !complete {
+                return original_value();
             }
             Ok(out)
         }

@@ -312,3 +312,111 @@ fn crossings_above_resolution_split_both_directions() {
         assert_piece(&output[1], &expected[1]);
     }
 }
+
+fn reversed(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    points.iter().rev().copied().collect()
+}
+
+fn assert_original_both_directions(points: &[[f64; 3]]) {
+    let (value, original) = precise(points);
+    assert_original(&split(&value, 2., 0.), &original);
+    let backward = reversed(points);
+    let (value, original) = precise(&backward);
+    assert_original(&split(&value, 2., 0.), &original);
+}
+
+#[test]
+fn discarded_open_fragments_return_the_original_value() {
+    // A: subthreshold fragment at the start.
+    assert_original_both_directions(&[[0., 0., -1e-10], [0., 0., 1.], [0., 0., -1.], [0., 0., 1.]]);
+    // B: subthreshold fragment at the end.
+    assert_original_both_directions(&[[0., 0., 1.], [0., 0., -1.], [0., 0., 1e-10]]);
+    // C: subthreshold fragments at both ends.
+    assert_original_both_directions(&[
+        [0., 0., -1e-10],
+        [0., 0., 1.],
+        [0., 0., -1.],
+        [0., 0., 1e-10],
+    ]);
+    // D: interior subthreshold spike between two long pieces.
+    assert_original_both_directions(&[[-1., 0., -1.], [0., 0., 1e-10], [1., 0., -1.]]);
+    // D': axis-aligned Q,V,Q spike.
+    assert_original_both_directions(&[[0., 0., -1.], [0., 0., 1e-10], [0., 0., -1.]]);
+    // F: combined end fragment plus a near-cut vertex.
+    assert_original_both_directions(&[
+        [0., 0., -1.],
+        [0., 0., -1e-10],
+        [0., 0., 1.],
+        [0., 0., -1.],
+        [0., 0., 1e-10],
+    ]);
+}
+
+#[test]
+fn near_cut_vertices_keep_the_exact_plane_and_vertex() {
+    // E: a long piece ends with a vertex 1e-10 below the plane, then the
+    // crossing. Exact-repeat dedup keeps both the vertex and the cut point.
+    let (value, _) = precise(&[[0., 0., -1.], [0., 0., -1e-10], [0., 0., 1.]]);
+    assert_pieces(
+        &split(&value, 2., 0.),
+        &[
+            vec![[0., 0., -1.], [0., 0., -1e-10], [0., 0., 0.]],
+            vec![[0., 0., 0.], [0., 0., 1.]],
+        ],
+    );
+    // The reversed traversal keeps the near-cut vertex on the second piece.
+    let (value, _) = precise(&[[0., 0., 1.], [0., 0., -1e-10], [0., 0., -1.]]);
+    assert_pieces(
+        &split(&value, 2., 0.),
+        &[
+            vec![[0., 0., 1.], [0., 0., 0.]],
+            vec![[0., 0., 0.], [0., 0., -1e-10], [0., 0., -1.]],
+        ],
+    );
+    // Mirror the near-cut vertex above the plane.
+    let (value, _) = precise(&[[0., 0., 1.], [0., 0., 1e-10], [0., 0., -1.]]);
+    assert_pieces(
+        &split(&value, 2., 0.),
+        &[
+            vec![[0., 0., 1.], [0., 0., 1e-10], [0., 0., 0.]],
+            vec![[0., 0., 0.], [0., 0., -1.]],
+        ],
+    );
+    let (value, _) = precise(&[[0., 0., -1.], [0., 0., 1e-10], [0., 0., 1.]]);
+    assert_pieces(
+        &split(&value, 2., 0.),
+        &[
+            vec![[0., 0., -1.], [0., 0., 0.]],
+            vec![[0., 0., 0.], [0., 0., 1e-10], [0., 0., 1.]],
+        ],
+    );
+}
+
+#[test]
+fn valid_open_cuts_are_not_rejected_by_the_completeness_check() {
+    // Ordinary crossing, both directions.
+    for (points, expected) in [
+        (
+            [[0., 0., -1.], [0., 0., 1.]],
+            [[[0., 0., -1.], [0., 0., 0.]], [[0., 0., 0.], [0., 0., 1.]]],
+        ),
+        (
+            [[0., 0., 1.], [0., 0., -1.]],
+            [[[0., 0., 1.], [0., 0., 0.]], [[0., 0., 0.], [0., 0., -1.]]],
+        ),
+    ] {
+        let (value, _) = precise(&points);
+        let output = split(&value, 2., 0.);
+        assert_eq!(output.len(), 2);
+        assert_piece(&output[0], &expected[0]);
+        assert_piece(&output[1], &expected[1]);
+    }
+
+    // Interior coplanar interval remains three pieces.
+    let (value, _) = precise(&[[-1., 0., -1.], [0., 0., 0.], [1., 0., 0.], [2., 0., 1.]]);
+    let output = split(&value, 2., 0.);
+    assert_eq!(output.len(), 3);
+    assert_piece(&output[0], &[[-1., 0., -1.], [0., 0., 0.]]);
+    assert_piece(&output[1], &[[0., 0., 0.], [1., 0., 0.]]);
+    assert_piece(&output[2], &[[1., 0., 0.], [2., 0., 1.]]);
+}
