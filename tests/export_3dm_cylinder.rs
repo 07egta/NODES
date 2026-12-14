@@ -10,6 +10,7 @@ use nodes::export_3dm::{encode_scene, write_scene};
 use nodes::import::parse_3dm_breps;
 use nodes::kernel_bridge::BrepValue;
 use solidcraft_geom::Vec3;
+use solidcraft_geom::brep::{Brep, Curve as PortableCurve, Surface as PortableSurface};
 use std::f64::consts::PI;
 use std::fs;
 use std::io::Cursor;
@@ -51,6 +52,68 @@ fn brep(body: solidcraft_kernel::Body) -> Arc<BrepValue> {
 
 fn native_cylinder(base: Vec3, axis: Vec3, radius: f64, height: f64) -> Arc<BrepValue> {
     brep(solidcraft_kernel::cylinder(base, axis, radius, height).expect("cylinder"))
+}
+
+fn mutated_cylinder(
+    base: Vec3,
+    axis: Vec3,
+    radius: f64,
+    height: f64,
+    mutate: impl FnOnce(&mut Brep),
+) -> Arc<BrepValue> {
+    let source = native_cylinder(base, axis, radius, height);
+    let (mut portable, _) = source
+        .body()
+        .inspection_topology()
+        .expect("native topology");
+    mutate(&mut portable);
+    let body = solidcraft_kernel::from_portable_brep(portable).expect("mutated portable B-rep");
+    brep(body)
+}
+
+fn first_rational_side_mut(brep: &mut Brep) -> &mut Vec<Vec<[f64; 4]>> {
+    brep.shells[0]
+        .faces
+        .iter_mut()
+        .find_map(|face| match &mut face.surface {
+            PortableSurface::RationalSpline { homogeneous, .. } => Some(homogeneous),
+            _ => None,
+        })
+        .expect("rational side surface")
+}
+
+fn first_rim_curve_mut(brep: &mut Brep) -> &mut PortableCurve {
+    brep.shells[0]
+        .edges
+        .iter_mut()
+        .find_map(|edge| {
+            if matches!(&edge.curve, PortableCurve::RationalSpline { .. }) {
+                Some(&mut edge.curve)
+            } else {
+                None
+            }
+        })
+        .expect("rational rim curve")
+}
+
+fn tilt_first_cap(brep: &mut Brep) {
+    let mut tilted = false;
+    for face in &mut brep.shells[0].faces {
+        match &mut face.surface {
+            PortableSurface::Plane { u_axis, .. } => {
+                u_axis[2] = 0.2;
+                tilted = true;
+                break;
+            }
+            PortableSurface::PlaneThrough { u_point, .. } => {
+                u_point[2] += 1.0;
+                tilted = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(tilted, "one planar cap");
 }
 
 fn assert_measured(brep: &BrepValue, radius: f64, height: f64) {
@@ -375,13 +438,13 @@ fn every_cylinder_pcurve_tracks_its_directed_trim() {
 
 #[test]
 fn rhino_fixture_cylinder_round_trips_through_native_export() {
-    let imported = parse_3dm_breps(RHINO_CYLINDER, &|| false).expect("Rhino cylinder imports");
+    let mut imported = parse_3dm_breps(RHINO_CYLINDER, &|| false).expect("Rhino cylinder imports");
     assert_eq!(imported.len(), 1);
-    let source = &imported[0];
+    let source = Arc::new(imported.remove(0));
     assert_eq!(source.face_count(), 3);
     assert_eq!(source.edge_count(), 3);
     let (bytes, summary) =
-        encode_scene(&[], std::slice::from_ref(source)).expect("Rhino-sourced cylinder encodes");
+        encode_scene(&[], std::slice::from_ref(&source)).expect("Rhino-sourced cylinder encodes");
     assert_eq!(summary.breps_written, 1);
     assert_eq!(summary.breps_skipped, 0);
     let decoded = RhinoCodec
@@ -423,6 +486,103 @@ fn cylinder_export_is_byte_identical_across_calls() {
         7.0,
     );
     let first = encode_scene(&[], std::slice::from_ref(&cylinder)).expect("first encode");
-    let second = encode_scene(&[], &[cylinder]).expect("second encode");
-    assert_eq!(first.0, second.0);
+    for _ in 0..5 {
+        let again = encode_scene(&[], std::slice::from_ref(&cylinder)).expect("repeat encode");
+        assert_eq!(first.0, again.0, "IDs and bytes stay deterministic");
+    }
+}
+
+#[test]
+fn rhino_cylinder_export_is_byte_identical_across_calls() {
+    let imported = parse_3dm_breps(RHINO_CYLINDER, &|| false).expect("Rhino cylinder imports");
+    let source = Arc::new(imported.into_iter().next().expect("one cylinder"));
+    let first = encode_scene(&[], std::slice::from_ref(&source)).expect("first encode");
+    for _ in 0..5 {
+        let again = encode_scene(&[], std::slice::from_ref(&source)).expect("repeat encode");
+        assert_eq!(first.0, again.0, "Rhino-sourced IDs stay deterministic");
+    }
+}
+
+#[test]
+fn far_origin_cylinder_round_trips_with_local_tolerance() {
+    let source = native_cylinder(Vec3::new(1.0e6, -1.0e6, 1.0e6), Vec3::Z, 2.5, 7.0);
+    let (bytes, summary) =
+        encode_scene(&[], std::slice::from_ref(&source)).expect("far-origin cylinder encodes");
+    assert_eq!(summary.breps_written, 1);
+    assert_eq!(summary.breps_skipped, 0);
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("far-origin cylinder reimports");
+    assert_eq!(imported.len(), 1);
+    assert_measured(&imported[0], 2.5, 7.0);
+    assert!(imported[0].native_is_closed());
+}
+
+#[test]
+fn same_topology_non_circular_side_is_refused() {
+    let source = mutated_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0, |brep| {
+        let side = first_rational_side_mut(brep);
+        for v in 0..2 {
+            let weight = side[1][v][3];
+            side[1][v][0] += weight * 0.1;
+        }
+    });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("a same-count ellipse is not a circular arc");
+    assert!(error.contains("円柱") || error.contains("円弧"), "{error}");
+}
+
+#[test]
+fn same_topology_tapered_side_is_refused() {
+    let source = mutated_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0, |brep| {
+        let side = first_rational_side_mut(brep);
+        for row in side {
+            row[1][0] *= 0.5;
+            row[1][1] *= 0.5;
+        }
+    });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("different bottom and top radii are not a cylinder");
+    assert!(error.contains("円柱") || error.contains("半径"), "{error}");
+}
+
+#[test]
+fn same_topology_skew_cap_is_refused() {
+    let source = mutated_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0, tilt_first_cap);
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("a cap not perpendicular to the axis is not a cylinder");
+    assert!(
+        error.contains("円柱") || error.contains("キャップ"),
+        "{error}"
+    );
+}
+
+#[test]
+fn same_topology_bulging_rim_is_refused() {
+    let source = mutated_cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0, |brep| {
+        let curve = first_rim_curve_mut(brep);
+        let PortableCurve::RationalSpline { homogeneous, .. } = curve else {
+            panic!("rational rim");
+        };
+        let weight = homogeneous[1][3];
+        homogeneous[1][0] += weight * 0.05;
+    });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("a rim with the same endpoints but a different control is refused");
+    assert!(
+        error.contains("円柱") || error.contains("リム") || error.contains("境界"),
+        "{error}"
+    );
+}
+
+#[test]
+fn sub_millimetre_error_at_a_far_origin_is_not_tolerated() {
+    let source = mutated_cylinder(Vec3::new(1.0e6, -1.0e6, 1.0e6), Vec3::Z, 2.5, 7.0, |brep| {
+        let side = first_rational_side_mut(brep);
+        for v in 0..2 {
+            let weight = side[1][v][3];
+            side[1][v][0] += weight * 1.0e-4;
+        }
+    });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("1e-4 mm cannot hide behind a 1 mm world-coordinate tolerance");
+    assert!(error.contains("円柱") || error.contains("円弧"), "{error}");
 }

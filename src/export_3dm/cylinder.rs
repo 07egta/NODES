@@ -39,6 +39,7 @@ use cadmpeg_ir::units::FinitePoint2;
 use solidcraft_geom::brep::{
     Curve as SourceCurve, EdgeUse as SourceEdgeUse, Surface as SourceSurface,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 const ROOT: &str = "nodes:brep:cylinder";
 
@@ -94,14 +95,33 @@ struct CapSurface {
     normal: [f64; 3],
 }
 
+/// One algebraically verified circular span of a side surface.
+#[derive(Clone, Copy)]
+struct ArcProof {
+    center: [f64; 3],
+    radius: f64,
+    normal: [f64; 3],
+    sweep: f64,
+}
+
+/// The right-cylinder geometry proved before any output entity is minted.
+struct CylinderProof {
+    axis: [f64; 3],
+    height: f64,
+    /// Per side surface, one verified arc for V=0 and V=1.
+    row_arcs: Vec<[ArcProof; 2]>,
+    /// Per side surface, the verified sweep of each U span.
+    span_sweeps: Vec<Vec<f64>>,
+}
+
 /// A split edge derived from one side-surface isocurve or source seam line.
 struct SplitEdge {
-    curve: CurveId,
     edge: EdgeId,
     control: Vec<[f64; 4]>,
     u0: f64,
     u1: f64,
     v: f64,
+    sweep: f64,
 }
 
 /// A source rim edge mapped to the side surface whose V boundary it is.
@@ -133,8 +153,10 @@ struct Build<'a> {
     sides: Vec<SideSurface>,
     caps: Vec<CapSurface>,
     faces: Vec<FacePlan>,
-    rim: std::collections::HashMap<u32, RimMap>,
-    seams: std::collections::HashMap<u32, SeamMap>,
+    proof: CylinderProof,
+    tol: f64,
+    rim: BTreeMap<u32, RimMap>,
+    seams: BTreeMap<u32, SeamMap>,
     split: Vec<SplitEdge>,
     surfaces: Vec<SurfaceId>,
     face_ids: Vec<FaceId>,
@@ -253,6 +275,9 @@ impl<'a> Build<'a> {
         let face_ids = (0..shell.faces.len())
             .map(|face| mint!(FaceId, index, "face", face))
             .collect::<Result<Vec<_>, String>>()?;
+        let local_origin = shell.vertices.first().copied().unwrap_or([0.0; 3]);
+        let tol = tolerance(shell, &sides, local_origin);
+        let proof = prove_cylinder(&sides, &caps, tol)?;
         Ok(Self {
             shell,
             index,
@@ -261,8 +286,10 @@ impl<'a> Build<'a> {
             sides,
             caps,
             faces,
-            rim: std::collections::HashMap::new(),
-            seams: std::collections::HashMap::new(),
+            proof,
+            tol,
+            rim: BTreeMap::new(),
+            seams: BTreeMap::new(),
             split: Vec::new(),
             surfaces: Vec::new(),
             face_ids,
@@ -318,20 +345,25 @@ impl<'a> Build<'a> {
     }
 
     fn map_caps_to_side_rows(&mut self) -> Result<(), String> {
-        let tol = tolerance(self.shell.vertices.iter().flatten().copied());
-        let caps: Vec<([f64; 3], [f64; 3])> = self
-            .caps
-            .iter()
-            .map(|cap| (cap.origin, cap.normal))
-            .collect();
+        let tol = self.tol;
+        let mut mapping: Option<[usize; 2]> = None;
+        let mut assignments = Vec::new();
         for side_number in 0..self.sides.len() {
+            let side = &self.sides[side_number];
+            let mut row_caps = [usize::MAX; 2];
             for v in 0..2 {
-                let points = self.sides[side_number].row_boundary_points(v)?;
                 let mut matches = Vec::new();
-                for (cap_number, (origin, normal)) in caps.iter().enumerate() {
-                    if points
+                for (cap_number, cap) in self.caps.iter().enumerate() {
+                    let all_controls_on_plane = side
+                        .homogeneous
                         .iter()
-                        .all(|point| dot(sub(*point, *origin), *normal).abs() <= tol)
+                        .map(|row| dehomogenize(row[v], "キャップ境界の制御点"))
+                        .collect::<Result<Vec<_>, _>>()?
+                        .into_iter()
+                        .all(|point| dot(sub(point, cap.origin), cap.normal).abs() <= tol);
+                    let center = self.proof.row_arcs[side_number][v].center;
+                    if all_controls_on_plane
+                        && dot(sub(center, cap.origin), cap.normal).abs() <= tol
                     {
                         matches.push(cap_number);
                     }
@@ -339,56 +371,68 @@ impl<'a> Build<'a> {
                 let [cap] = matches.as_slice() else {
                     return Err(format!(
                         "側面 {} の V={v} 境界が 1 枚の平面キャップ上にありません",
-                        self.sides[side_number].face + 1
+                        side.face + 1
                     ));
                 };
-                self.sides[side_number].cap_for_v[v] = *cap;
+                row_caps[v] = *cap;
             }
-            if self.sides[side_number].cap_for_v[0] == self.sides[side_number].cap_for_v[1] {
-                return Err(format!(
-                    "側面 {} の上下キャップが同じです",
-                    self.sides[side_number].face + 1
-                ));
+            if row_caps[0] == row_caps[1] {
+                return Err(format!("側面 {} の上下キャップが同じです", side.face + 1));
             }
+            match mapping {
+                Some(first) if first != row_caps => {
+                    return Err("円柱の側面ごとにキャップの割り当てが違います".into());
+                }
+                Some(_) => {}
+                None => mapping = Some(row_caps),
+            }
+            assignments.push((side_number, row_caps));
+        }
+        for (side_number, row_caps) in assignments {
+            self.sides[side_number].cap_for_v = row_caps;
         }
         Ok(())
     }
 
     fn map_rims(&mut self) -> Result<(), String> {
-        let tol = tolerance(self.shell.vertices.iter().flatten().copied());
-        let mut seen = std::collections::HashSet::new();
+        let tol = self.tol;
+        let mut seen = BTreeSet::new();
         let mut insertions = Vec::new();
         for side_number in 0..self.sides.len() {
             let side_face = self.sides[side_number].face;
-            let face = self
-                .shell
-                .faces
-                .get(side_face)
-                .ok_or_else(|| "円柱の側面が見つかりません".to_string())?;
-            let [loop_] = face.loops.as_slice() else {
-                return Err(format!("側面 {} に複数のループがあります", side_face + 1));
+            let loop_source = {
+                let face = self
+                    .shell
+                    .faces
+                    .get(side_face)
+                    .ok_or_else(|| "円柱の側面が見つかりません".to_string())?;
+                let [loop_] = face.loops.as_slice() else {
+                    return Err(format!("側面 {} に複数のループがあります", side_face + 1));
+                };
+                loop_.clone()
             };
-            if loop_.len() != 4 {
+            if loop_source.len() != 4 {
                 return Err(format!(
                     "側面 {} のループが 4 稜線ではありません（{}）",
                     side_face + 1,
-                    loop_.len()
+                    loop_source.len()
                 ));
             }
             let mut rim_span = [false; 2];
             let mut seam_count = 0usize;
-            for use_ in loop_ {
+            for use_ in &loop_source {
                 let edge = self
                     .shell
                     .edges
                     .get(use_.edge as usize)
-                    .ok_or_else(|| "側面が存在しない稜線を参照しています".to_string())?;
-                if matches!(edge.curve, SourceCurve::Line { .. }) {
+                    .ok_or_else(|| "側面が存在しない稜線を参照しています".to_string())?
+                    .clone();
+                if matches!(&edge.curve, SourceCurve::Line { .. }) {
                     seam_count += 1;
                     continue;
                 }
                 let Some((v, edge_u_forward)) =
-                    rim_orientation(&self.sides[side_number], &self.shell.vertices, edge, tol)?
+                    self.rim_orientation(side_number, &self.shell.vertices, &edge, tol)?
                 else {
                     return Err(format!(
                         "側面 {} の稜線 {} が側面の V 境界と一致しません",
@@ -433,11 +477,55 @@ impl<'a> Build<'a> {
         if self.rim.len() != rim_edges {
             return Err("円柱の全リム稜線を構造的に確認できませんでした".into());
         }
+        for (&source_edge, info) in &self.rim {
+            let edge = self
+                .shell
+                .edges
+                .get(source_edge as usize)
+                .ok_or_else(|| "円柱のリム稜線が見つかりません".to_string())?;
+            let cap_number = self.sides[info.side].cap_for_v[info.v];
+            let cap = &self.caps[cap_number];
+            if !curve_lies_on_plane(&edge.curve, cap.origin, cap.normal, tol)? {
+                return Err(format!(
+                    "リム稜線 {source_edge} の制御点がキャップ平面上にありません"
+                ));
+            }
+        }
         Ok(())
     }
 
+    fn rim_orientation(
+        &self,
+        side_number: usize,
+        vertices: &[[f64; 3]],
+        edge: &solidcraft_geom::brep::Edge,
+        tol: f64,
+    ) -> Result<Option<(usize, bool)>, String> {
+        let side = &self.sides[side_number];
+        let a = vertices
+            .get(edge.vertices[0] as usize)
+            .ok_or_else(|| "リム稜線の始点がありません".to_string())?;
+        let b = vertices
+            .get(edge.vertices[1] as usize)
+            .ok_or_else(|| "リム稜線の終点がありません".to_string())?;
+        for v in 0..2 {
+            let [first, last] = side.row_boundary_points(v)?;
+            if !(near(first, *a, tol) && near(last, *b, tol))
+                && !(near(first, *b, tol) && near(last, *a, tol))
+            {
+                continue;
+            }
+            if let Some(forward) =
+                rim_curve_matches_row(side, v, &edge.curve, &self.proof, side_number, tol)?
+            {
+                return Ok(Some((v, forward)));
+            }
+        }
+        Ok(None)
+    }
+
     fn map_seams(&mut self) -> Result<(), String> {
-        let tol = tolerance(self.shell.vertices.iter().flatten().copied());
+        let tol = self.tol;
         for number in 0..self.shell.edges.len() {
             let edge = self.shell.edges[number].clone();
             let SourceCurve::Line { start, end } = &edge.curve else {
@@ -456,18 +544,27 @@ impl<'a> Build<'a> {
             if !near(*start, *a, tol) || !near(*end, *b, tol) {
                 return Err(format!("シーム稜線 {number} の端点が頂点と一致しません"));
             }
+            let rail = sub(*b, *a);
+            if length(rail) <= tol
+                || (length(sub(rail, mul(self.proof.axis, self.proof.height))) > tol
+                    && length(add(rail, mul(self.proof.axis, self.proof.height))) > tol)
+            {
+                return Err(format!(
+                    "シーム稜線 {number} が円柱の軸方向の直線ではありません"
+                ));
+            }
             let control = [[a[0], a[1], a[2], 1.0], [b[0], b[1], b[2], 1.0]];
             let start_vertex = self.vertices[edge.vertices[0] as usize].clone();
             let end_vertex = self.vertices[edge.vertices[1] as usize].clone();
-            let (curve_id, edge_id) = self.make_nurbs_line(control, [start_vertex, end_vertex])?;
+            let (_, edge_id) = self.make_nurbs_line(control, [start_vertex, end_vertex])?;
             let sub = self.split.len();
             self.split.push(SplitEdge {
-                curve: curve_id,
                 edge: edge_id,
                 control: control.to_vec(),
                 u0: 0.0,
                 u1: 0.0,
                 v: 0.0,
+                sweep: 0.0,
             });
             self.seams.insert(
                 number as u32,
@@ -501,13 +598,9 @@ impl<'a> Build<'a> {
                 let a = self.shell.vertices[source_edge_value.vertices[0] as usize];
                 let b = self.shell.vertices[source_edge_value.vertices[1] as usize];
                 let [first, last] = side.row_boundary_points(v)?;
-                if near(first, a, tolerance(a.iter().copied()))
-                    && near(last, b, tolerance(b.iter().copied()))
-                {
+                if near(first, a, self.tol) && near(last, b, self.tol) {
                     (source_edge_value.vertices[0], source_edge_value.vertices[1])
-                } else if near(first, b, tolerance(b.iter().copied()))
-                    && near(last, a, tolerance(a.iter().copied()))
-                {
+                } else if near(first, b, self.tol) && near(last, a, self.tol) {
                     (source_edge_value.vertices[1], source_edge_value.vertices[0])
                 } else {
                     return Err(format!(
@@ -530,7 +623,7 @@ impl<'a> Build<'a> {
             let mut subs = Vec::with_capacity(spans);
             for span in 0..spans {
                 let control = self.sides[side_number].row_control(span, v);
-                let (curve_id, edge_id) = self.make_rational_edge(
+                let (_, edge_id) = self.make_rational_edge(
                     &control,
                     [
                         split_vertices[span].clone(),
@@ -541,13 +634,14 @@ impl<'a> Build<'a> {
                 let u0 = self.sides[side_number].u0(span);
                 let u1 = self.sides[side_number].u1(span);
                 let v_coordinate = self.sides[side_number].v_domain[v];
+                let sweep = self.proof.span_sweeps[side_number][span];
                 self.split.push(SplitEdge {
-                    curve: curve_id,
                     edge: edge_id,
                     control: control.to_vec(),
                     u0,
                     u1,
                     v: v_coordinate,
+                    sweep,
                 });
                 subs.push(sub);
             }
@@ -679,13 +773,15 @@ impl<'a> Build<'a> {
         let mut face_loops = vec![Vec::new(); self.shell.faces.len()];
         for face_number in 0..self.shell.faces.len() {
             let face_loops_source = self.shell.faces[face_number].loops.clone();
-            let face_forward = self.shell.faces[face_number].forward;
             let [loop_source] = face_loops_source.as_slice() else {
                 return Err(format!("面 {} に複数のループがあります", face_number + 1));
             };
             let expanded = self.expand_loop(face_number, loop_source)?;
             if expanded.len() < 3 {
                 return Err(format!("面 {} のループが 3 稜線未満です", face_number + 1));
+            }
+            if let Some(FacePlan::Cap(cap_number)) = self.faces.get(face_number).copied() {
+                self.check_cap_loop(face_number, cap_number, loop_source, &expanded)?;
             }
             let seam_u = if self.side_label(face_number).is_some() {
                 Some(self.seam_us(face_number, &expanded)?)
@@ -787,6 +883,73 @@ impl<'a> Build<'a> {
                 color: None,
                 tolerance: None,
             });
+        }
+        Ok(())
+    }
+
+    fn check_cap_loop(
+        &self,
+        face: usize,
+        cap_number: usize,
+        loop_: &[SourceEdgeUse],
+        expanded: &[ExpandedUse],
+    ) -> Result<(), String> {
+        let expected: BTreeSet<u32> = self
+            .rim
+            .iter()
+            .filter(|(_, info)| self.sides[info.side].cap_for_v[info.v] == cap_number)
+            .map(|(&edge, _)| edge)
+            .collect();
+        if expected.len() != if self.sides.len() == 1 { 1 } else { 2 } {
+            return Err(format!("キャップ {} のリム数が未対応です", cap_number + 1));
+        }
+        let mut seen = BTreeSet::new();
+        for use_ in loop_ {
+            let Some(info) = self.rim.get(&use_.edge) else {
+                return Err(format!(
+                    "キャップ面 {} の境界がリム稜線ではありません",
+                    face + 1
+                ));
+            };
+            if self.sides[info.side].cap_for_v[info.v] != cap_number {
+                return Err(format!(
+                    "キャップ面 {} が別のキャップのリムを使っています",
+                    face + 1
+                ));
+            }
+            if !seen.insert(use_.edge) {
+                return Err(format!(
+                    "キャップ面 {} が同じリム稜線を複数回使っています",
+                    face + 1
+                ));
+            }
+        }
+        if seen != expected {
+            return Err(format!(
+                "キャップ面 {} が全てのリム稜線を覆っていません",
+                face + 1
+            ));
+        }
+        let mut sweep = 0.0;
+        let mut subs = BTreeSet::new();
+        for use_ in expanded {
+            let split = self
+                .split
+                .get(use_.sub)
+                .ok_or_else(|| "キャップの分割稜線が見つかりません".to_string())?;
+            if split.sweep <= 0.0 || !subs.insert(use_.sub) {
+                return Err(format!(
+                    "キャップ面 {} のトリムが円弧全体を重複なく覆っていません",
+                    face + 1
+                ));
+            }
+            sweep += split.sweep;
+        }
+        if (sweep - std::f64::consts::TAU).abs() > self.tol.max(1.0e-9) {
+            return Err(format!(
+                "キャップ面 {} のトリム角度が 1 周ではありません（{sweep}）",
+                face + 1
+            ));
         }
         Ok(())
     }
@@ -1223,28 +1386,336 @@ fn cap_surface(
     })
 }
 
-fn rim_orientation(
-    side: &SideSurface,
-    vertices: &[[f64; 3]],
-    edge: &solidcraft_geom::brep::Edge,
+fn prove_cylinder(
+    sides: &[SideSurface],
+    caps: &[CapSurface],
     tol: f64,
-) -> Result<Option<(usize, bool)>, String> {
-    let a = vertices
-        .get(edge.vertices[0] as usize)
-        .ok_or_else(|| "リム稜線の始点がありません".to_string())?;
-    let b = vertices
-        .get(edge.vertices[1] as usize)
-        .ok_or_else(|| "リム稜線の終点がありません".to_string())?;
-    for v in 0..2 {
-        let [first, last] = side.row_boundary_points(v)?;
-        if near(first, *a, tol) && near(last, *b, tol) {
-            return Ok(Some((v, true)));
-        }
-        if near(first, *b, tol) && near(last, *a, tol) {
-            return Ok(Some((v, false)));
+) -> Result<CylinderProof, String> {
+    if sides.is_empty() || caps.len() != 2 {
+        return Err("円柱の側面またはキャップ数が未対応です".into());
+    }
+    let first_side = &sides[0];
+    let mut axis = None;
+    let mut height = 0.0;
+    for pole in 0..first_side.homogeneous.len() {
+        let p0 = dehomogenize(first_side.homogeneous[pole][0], "側面の制御点")?;
+        let p1 = dehomogenize(first_side.homogeneous[pole][1], "側面の制御点")?;
+        let rail = sub(p1, p0);
+        let rail_length = length(rail);
+        if rail_length > tol {
+            height = rail_length;
+            axis = unit(rail);
+            break;
         }
     }
-    Ok(None)
+    let axis = axis.ok_or_else(|| "円柱の軸方向を決められません".to_string())?;
+    for side in sides {
+        for pole in 0..side.homogeneous.len() {
+            let p0 = dehomogenize(side.homogeneous[pole][0], "側面の制御点")?;
+            let p1 = dehomogenize(side.homogeneous[pole][1], "側面の制御点")?;
+            let rail = sub(p1, p0);
+            if (length(rail) - height).abs() > tol || length(sub(rail, mul(axis, height))) > tol {
+                return Err(format!(
+                    "側面 {} の V 方向が共通軸の直線ではありません",
+                    side.face + 1
+                ));
+            }
+        }
+    }
+
+    let mut row_arcs: Vec<[ArcProof; 2]> = Vec::with_capacity(sides.len());
+    let mut span_sweeps = Vec::with_capacity(sides.len());
+    let mut common_radius = None;
+    for side in sides {
+        let mut rows = Vec::with_capacity(2);
+        let mut sweeps = Vec::with_capacity(side.spans);
+        for v in 0..2 {
+            let mut arcs = Vec::with_capacity(side.spans);
+            for span in 0..side.spans {
+                let control = side.row_control(span, v);
+                let arc = circular_span(&control, tol).map_err(|error| {
+                    format!(
+                        "側面 {} の V={v} スパン {span} が円弧ではありません: {error}",
+                        side.face + 1
+                    )
+                })?;
+                arcs.push(arc);
+            }
+            let first = arcs[0];
+            for (span, arc) in arcs.iter().enumerate().skip(1) {
+                if (arc.radius - first.radius).abs() > tol
+                    || length(sub(arc.center, first.center)) > tol
+                    || dot(arc.normal, first.normal) <= 0.0
+                {
+                    return Err(format!(
+                        "側面 {} の V={v} スパン {span} が同じ円弧ではありません",
+                        side.face + 1
+                    ));
+                }
+            }
+            if let Some(radius) = common_radius {
+                if (first.radius - radius).abs() > tol {
+                    return Err("円柱の側面で半径が一致しません".into());
+                }
+            } else {
+                common_radius = Some(first.radius);
+            }
+            if v == 0 {
+                sweeps = arcs.iter().map(|arc| arc.sweep).collect();
+            } else {
+                for (span, arc) in arcs.iter().enumerate() {
+                    if (arc.sweep - sweeps[span]).abs() > 1.0e-9 {
+                        return Err(format!(
+                            "側面 {} の V 方向でスパン角度が一致しません",
+                            side.face + 1
+                        ));
+                    }
+                }
+            }
+            rows.push(first);
+        }
+        let [bottom, top] = [rows[0], rows[1]];
+        if length(sub(sub(top.center, bottom.center), mul(axis, height))) > tol {
+            return Err(format!(
+                "側面 {} の上下円弧が共通軸の高さと一致しません",
+                side.face + 1
+            ));
+        }
+        span_sweeps.push(sweeps);
+        row_arcs.push([bottom, top]);
+    }
+    if common_radius.is_none() {
+        return Err("円柱の半径を決められません".into());
+    }
+    let axis_origin = row_arcs[0][0].center;
+    for rows in &row_arcs {
+        for arc in rows {
+            let delta = sub(arc.center, axis_origin);
+            let axial = dot(delta, axis);
+            if length(sub(delta, mul(axis, axial))) > tol || length(cross(arc.normal, axis)) > tol {
+                return Err("円柱の側面円弧が共通軸上にありません".into());
+            }
+        }
+    }
+
+    let mut offsets = Vec::with_capacity(caps.len());
+    for cap in caps {
+        if length(cross(cap.normal, axis)) > tol {
+            return Err(format!(
+                "キャップ {} の法線が円柱軸に平行ではありません",
+                cap.face + 1
+            ));
+        }
+        offsets.push(dot(sub(cap.origin, axis_origin), axis));
+    }
+    offsets.sort_by(|a, b| a.total_cmp(b));
+    if offsets.len() != 2
+        || offsets[0].abs() > tol
+        || (offsets[1] - height).abs() > tol
+        || offsets[1] - offsets[0] <= tol
+    {
+        return Err("円柱の 2 枚のキャップが平行で異なる位置にありません".into());
+    }
+
+    Ok(CylinderProof {
+        axis,
+        height,
+        row_arcs,
+        span_sweeps,
+    })
+}
+
+fn circular_span(control: &[[f64; 4]; 3], tol: f64) -> Result<ArcProof, String> {
+    let a = dehomogenize(control[0], "円弧の制御点")?;
+    let b = dehomogenize(control[1], "円弧の制御点")?;
+    let c = dehomogenize(control[2], "円弧の制御点")?;
+    let (alpha, beta, gamma) = (control[0][3], control[1][3], control[2][3]);
+    let ba = sub(a, b);
+    let bc = sub(c, b);
+    let la = length(ba);
+    let lc = length(bc);
+    if la <= tol || lc <= tol || (la - lc).abs() > tol {
+        return Err("接線長が等しい円弧ではありません".into());
+    }
+    let ua = mul(ba, 1.0 / la);
+    let uc = mul(bc, 1.0 / lc);
+    let cos_angle = dot(ua, uc).clamp(-1.0, 1.0);
+    if 1.0 - cos_angle <= 1.0e-12 {
+        return Err("180 度以上の円弧は未対応です".into());
+    }
+    let cos_half = ((1.0 + cos_angle) * 0.5).sqrt();
+    let sin_half = ((1.0 - cos_angle) * 0.5).sqrt();
+    let lhs = beta * beta;
+    let rhs = alpha * gamma * cos_half * cos_half;
+    let scale = lhs.abs().max(rhs.abs()).max(f64::MIN_POSITIVE);
+    if (lhs - rhs).abs() > 1.0e-10 * scale {
+        return Err("有理重みが円弧の条件を満たしません".into());
+    }
+    let bisector = unit(add(ua, uc)).ok_or_else(|| "円弧の中心方向がありません".to_string())?;
+    let t = (la + lc) * 0.5;
+    let radius = t * sin_half / cos_half;
+    let center = add(b, mul(bisector, t / cos_half));
+    let normal = unit(cross(ba, bc)).ok_or_else(|| "円弧の平面がありません".to_string())?;
+    let oa = sub(a, center);
+    let oc = sub(c, center);
+    let sweep = dot(oa, oc).clamp(-1.0, 1.0).acos();
+    if !(radius.is_finite() && radius > tol)
+        || (length(oa) - radius).abs() > tol
+        || (length(oc) - radius).abs() > tol
+    {
+        return Err("円弧の半径が制御点と一致しません".into());
+    }
+    Ok(ArcProof {
+        center,
+        radius,
+        normal,
+        sweep,
+    })
+}
+
+fn rim_curve_matches_row(
+    side: &SideSurface,
+    v: usize,
+    curve: &SourceCurve,
+    proof: &CylinderProof,
+    side_number: usize,
+    tol: f64,
+) -> Result<Option<bool>, String> {
+    match curve {
+        SourceCurve::RationalSpline { knots, homogeneous } => {
+            let degree = knots
+                .len()
+                .checked_sub(homogeneous.len() + 1)
+                .ok_or_else(|| "リム曲線の次数が求まりません".to_string())?;
+            if degree != 2 || homogeneous.len() != 2 * side.spans + 1 {
+                return Err("リム曲線が側面境界と同じ有理二次曲線ではありません".into());
+            }
+            let forward = (0..side.spans)
+                .map(|span| {
+                    same_rational_triple(
+                        &homogeneous[2 * span..2 * span + 3],
+                        &side.row_control(span, v),
+                        tol,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .all(|same| same);
+            let reversed = (0..side.spans)
+                .map(|span| {
+                    let mut control = side.row_control(side.spans - 1 - span, v);
+                    control.reverse();
+                    same_rational_triple(&homogeneous[2 * span..2 * span + 3], &control, tol)
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .all(|same| same);
+            match (forward, reversed) {
+                (true, _) => Ok(Some(true)),
+                (false, true) => Ok(Some(false)),
+                _ => Ok(None),
+            }
+        }
+        SourceCurve::CircleArc {
+            frame,
+            radius,
+            angle,
+        } => {
+            let arc = proof.row_arcs[side_number][v];
+            if (radius - arc.radius).abs() > tol || !near(frame.origin, arc.center, tol) {
+                return Ok(None);
+            }
+            let frame_normal = unit(cross(frame.x_axis, frame.y_axis))
+                .ok_or_else(|| "リム円弧の平面がありません".to_string())?;
+            let unit_axes = (dot(frame.x_axis, frame.x_axis) - 1.0).abs() <= tol
+                && (dot(frame.y_axis, frame.y_axis) - 1.0).abs() <= tol
+                && dot(frame.x_axis, frame.y_axis).abs() <= tol;
+            let total: f64 = proof.span_sweeps[side_number].iter().sum();
+            if !unit_axes
+                || length(cross(frame_normal, arc.normal)) > tol
+                || length(cross(frame_normal, proof.axis)) > tol
+                || ((angle[1] - angle[0]).abs() - total).abs() > 1.0e-9
+            {
+                return Ok(None);
+            }
+            let start = add(
+                frame.origin,
+                add(
+                    mul(frame.x_axis, *radius * angle[0].cos()),
+                    mul(frame.y_axis, *radius * angle[0].sin()),
+                ),
+            );
+            let end = add(
+                frame.origin,
+                add(
+                    mul(frame.x_axis, *radius * angle[1].cos()),
+                    mul(frame.y_axis, *radius * angle[1].sin()),
+                ),
+            );
+            let [first, last] = side.row_boundary_points(v)?;
+            if near(start, first, tol) && near(end, last, tol) {
+                Ok(Some(true))
+            } else if near(start, last, tol) && near(end, first, tol) {
+                Ok(Some(false))
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Err("リム曲線の種類が構造的円柱の境界として未対応です".into()),
+    }
+}
+
+fn same_rational_triple(
+    source: &[[f64; 4]],
+    side: &[[f64; 4]; 3],
+    tol: f64,
+) -> Result<bool, String> {
+    if source.len() != 3 {
+        return Ok(false);
+    }
+    let mut ratios = Vec::with_capacity(3);
+    for number in 0..3 {
+        let source_point = dehomogenize(source[number], "リムの制御点")?;
+        let side_point = dehomogenize(side[number], "側面の制御点")?;
+        if !near(source_point, side_point, tol) {
+            return Ok(false);
+        }
+        let ratio = source[number][3] / side[number][3];
+        if !(ratio.is_finite() && ratio > 0.0) {
+            return Ok(false);
+        }
+        ratios.push(ratio);
+    }
+    let min = ratios.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = ratios.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    Ok((max - min).abs() <= 1.0e-9 * max.max(1.0))
+}
+
+fn curve_lies_on_plane(
+    curve: &SourceCurve,
+    origin: [f64; 3],
+    normal: [f64; 3],
+    tol: f64,
+) -> Result<bool, String> {
+    match curve {
+        SourceCurve::RationalSpline { homogeneous, .. } => {
+            for value in homogeneous {
+                let point = dehomogenize(*value, "リムの制御点")?;
+                if dot(sub(point, origin), normal).abs() > tol {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        SourceCurve::Spline { points, .. } => Ok(points
+            .iter()
+            .all(|point| dot(sub(*point, origin), normal).abs() <= tol)),
+        SourceCurve::CircleArc { frame, .. } => Ok(dot(sub(frame.origin, origin), normal).abs()
+            <= tol
+            && dot(frame.x_axis, normal).abs() <= tol
+            && dot(frame.y_axis, normal).abs() <= tol),
+        _ => Err("リム曲線の種類がキャップ平面の確認に未対応です".into()),
+    }
 }
 
 fn rational_surface(
@@ -1308,9 +1779,40 @@ fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
     dot(sub(a, b), sub(a, b))
 }
 
-fn tolerance(values: impl Iterator<Item = f64>) -> f64 {
-    let scale = values.fold(1.0_f64, |scale, value| scale.max(value.abs()));
-    1.0e-9 * scale
+fn length(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn tolerance(
+    shell: &solidcraft_geom::brep::Shell,
+    sides: &[SideSurface],
+    local_origin: [f64; 3],
+) -> f64 {
+    let mut extent = 0.0_f64;
+    let mut magnitude = 0.0_f64;
+    let mut visit = |point: [f64; 3]| {
+        extent = extent.max(length(sub(point, local_origin)));
+        magnitude = magnitude.max(
+            point
+                .iter()
+                .fold(0.0_f64, |value, component| value.max(component.abs())),
+        );
+    };
+    for point in &shell.vertices {
+        visit(*point);
+    }
+    for side in sides {
+        for row in &side.homogeneous {
+            for value in row {
+                if let Ok(point) = dehomogenize(*value, "側面の制御点") {
+                    visit(point);
+                }
+            }
+        }
+    }
+    let extent = extent.max(f64::MIN_POSITIVE);
+    let roundoff = 32.0 * f64::EPSILON * magnitude.max(extent);
+    1.0e-9 * extent + roundoff
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
