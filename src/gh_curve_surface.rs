@@ -2544,6 +2544,15 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                     out.push(poly_value(piece, false)?);
                 }
             }
+            // An open split needs at least two usable pieces. When the
+            // 1e-9 resolution removes all but one (for example a crossing
+            // within 1e-9 of an endpoint), returning the shortened polyline
+            // would silently drop the other fragment. Keep the original exact
+            // Value instead. This is a NODES resolution policy, not a
+            // RhinoCommon claim. Closed paths keep their existing behavior.
+            if !c.closed && out.len() < 2 {
+                return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
+            }
             Ok(out)
         }
         K::CurveTrimEnds => {

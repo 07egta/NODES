@@ -252,3 +252,63 @@ fn no_hit_returns_the_original_curve_value() {
     let (value, original) = precise(&[[-1., 0., 1.], [1., 0., 2.]]);
     assert_original(&split(&value, 2., 0.), &original);
 }
+
+#[test]
+fn near_endpoint_crossings_below_resolution_return_the_original_value() {
+    // A crossing within 1e-9 of an endpoint leaves only one usable piece
+    // after the resolution filter. NODES returns the original exact Value
+    // rather than a single shortened polyline. This is a NODES policy, not a
+    // RhinoCommon claim.
+    for points in [
+        [[0., 0., -1e-10], [0., 0., 1.]],
+        [[0., 0., 1.], [0., 0., -1e-10]],
+        [[0., 0., 1e-10], [0., 0., -1.]],
+        [[0., 0., -1.], [0., 0., 1e-10]],
+    ] {
+        let (value, original) = precise(&points);
+        assert_original(&split(&value, 2., 0.), &original);
+    }
+}
+
+#[test]
+fn crossings_above_resolution_split_both_directions() {
+    // 2e-9 is above the split resolution, so the short near-endpoint piece is
+    // usable and both traversal directions produce a true two-piece split
+    // with the plane coordinate kept exact.
+    for (points, expected) in [
+        (
+            [[0., 0., -2e-9], [0., 0., 1.]],
+            [
+                [[0., 0., -2e-9], [0., 0., 0.]],
+                [[0., 0., 0.], [0., 0., 1.]],
+            ],
+        ),
+        (
+            [[0., 0., 1.], [0., 0., -2e-9]],
+            [
+                [[0., 0., 1.], [0., 0., 0.]],
+                [[0., 0., 0.], [0., 0., -2e-9]],
+            ],
+        ),
+        (
+            [[0., 0., 2e-9], [0., 0., -1.]],
+            [
+                [[0., 0., 2e-9], [0., 0., 0.]],
+                [[0., 0., 0.], [0., 0., -1.]],
+            ],
+        ),
+        (
+            [[0., 0., -1.], [0., 0., 2e-9]],
+            [
+                [[0., 0., -1.], [0., 0., 0.]],
+                [[0., 0., 0.], [0., 0., 2e-9]],
+            ],
+        ),
+    ] {
+        let (value, _) = precise(&points);
+        let output = split(&value, 2., 0.);
+        assert_eq!(output.len(), 2);
+        assert_piece(&output[0], &expected[0]);
+        assert_piece(&output[1], &expected[1]);
+    }
+}
