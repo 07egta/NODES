@@ -1539,12 +1539,14 @@ fn circular_span(control: &[[f64; 4]; 3], tol: f64) -> Result<ArcProof, String> 
     }
     let ua = mul(ba, 1.0 / la);
     let uc = mul(bc, 1.0 / lc);
+    // `cos_angle` is the angle at the tangent intersection B; the arc angle is
+    // pi minus that angle, so cos(theta/2) = sqrt((1 - cos_angle) / 2).
     let cos_angle = dot(ua, uc).clamp(-1.0, 1.0);
     if 1.0 - cos_angle <= 1.0e-12 {
         return Err("180 度以上の円弧は未対応です".into());
     }
-    let cos_half = ((1.0 + cos_angle) * 0.5).sqrt();
-    let sin_half = ((1.0 - cos_angle) * 0.5).sqrt();
+    let cos_half = ((1.0 - cos_angle) * 0.5).sqrt();
+    let sin_half = ((1.0 + cos_angle) * 0.5).sqrt();
     let lhs = beta * beta;
     let rhs = alpha * gamma * cos_half * cos_half;
     let scale = lhs.abs().max(rhs.abs()).max(f64::MIN_POSITIVE);
@@ -1553,8 +1555,8 @@ fn circular_span(control: &[[f64; 4]; 3], tol: f64) -> Result<ArcProof, String> 
     }
     let bisector = unit(add(ua, uc)).ok_or_else(|| "円弧の中心方向がありません".to_string())?;
     let t = (la + lc) * 0.5;
-    let radius = t * sin_half / cos_half;
-    let center = add(b, mul(bisector, t / cos_half));
+    let radius = t * cos_half / sin_half;
+    let center = add(b, mul(bisector, radius / sin_half));
     let normal = unit(cross(ba, bc)).ok_or_else(|| "円弧の平面がありません".to_string())?;
     let oa = sub(a, center);
     let oc = sub(c, center);
