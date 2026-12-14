@@ -538,10 +538,7 @@ fn evolution_method(inputs: &[Tree]) -> Result<usize, String> {
 /// Effective method for the inspector. A wired `method` value wins over the
 /// saved parameter, while a missing/stale evaluation falls back to the same
 /// default used by graph evaluation.
-pub(crate) fn evolution_editor_method(
-    node: &Node,
-    evaluation: Option<&crate::engine::Evaluation>,
-) -> f64 {
+pub fn evolution_editor_method(node: &Node, evaluation: Option<&crate::engine::Evaluation>) -> f64 {
     if node.kind != K::OptEvolution {
         return 0.;
     }
@@ -563,7 +560,7 @@ pub(crate) fn evolution_editor_method(
 
 /// Validate an NSGA-II objective script for the inspector. Empty lines are
 /// ignored; each remaining line is one objective (1–8 lines).
-pub(crate) fn validate_evolution_objectives(script: &str) -> Result<(), String> {
+pub fn validate_evolution_objectives(script: &str) -> Result<(), String> {
     objective_lines(script).map(|_| ())
 }
 
@@ -643,12 +640,13 @@ fn eigen_symmetric(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
 /// evaluation; the update uses the clamped steps.
 #[allow(clippy::needless_range_loop)] // dense matrix and vector index arithmetic
 fn cma_es(setup: &EvolutionSetup, f: &expr::Expr, budget: &Budget<'_>) -> Result<Vec<f64>, String> {
+    budget.check()?;
     let n = setup.bounds.len();
     let nf = n as f64;
     let lambda = setup.population;
     let mu = (lambda / 2).max(1);
     let mut weights: Vec<f64> = (1..=mu)
-        .map(|i| ((mu as f64 + 0.5).ln() - (i as f64).ln()))
+        .map(|i| (mu as f64 + 0.5).ln() - (i as f64).ln())
         .collect();
     let total: f64 = weights.iter().sum();
     for w in &mut weights {
@@ -777,6 +775,7 @@ fn nsga2(
     if setup.population < 4 {
         return Err("NSGA-II は個体数を4以上にしてください。".into());
     }
+    budget.check()?;
     let config = evolution_search::SearchConfig {
         bounds: setup
             .bounds
@@ -1206,6 +1205,53 @@ mod tests {
                 (l.min(x), h.max(x))
             });
         assert!(lo < 1.5 && hi > 2.5, "{front:?}");
+    }
+
+    #[test]
+    fn expired_budget_stops_cma_es_and_nsga2_without_partial_success() {
+        let expired = Budget {
+            deadline: Instant::now(),
+            cancel: &|| false,
+        };
+        let f = expr::parse("(x - 1)^2 + y^2 + z^2 + w^2").unwrap();
+        let cma = cma_es(&setup(&[-4.; 4], &[4.; 4], 64, 7), &f, &expired);
+        assert_eq!(cma.unwrap_err(), TIMEOUT_ERROR);
+
+        let objectives = objective_lines("x\ny\nz\nw\nx+y\nx+z\ny+w\nz+w").unwrap();
+        let nsga = nsga2(&setup(&[-4.; 4], &[4.; 4], 64, 7), &objectives, &expired);
+        assert_eq!(nsga.unwrap_err(), TIMEOUT_ERROR);
+    }
+
+    #[test]
+    fn counter_cancellation_stops_max_setting_cma_es_and_nsga2_without_partial_success() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cma_checks = AtomicUsize::new(0);
+        let cma_cancel = || cma_checks.fetch_add(1, Ordering::Relaxed) >= 30;
+        let cma_budget = Budget {
+            deadline: Instant::now() + Duration::from_secs(30),
+            cancel: &cma_cancel,
+        };
+        let f = expr::parse("(x - 1)^2 + y^2 + z^2 + w^2").unwrap();
+        assert!(cma_es(&setup(&[-4.; 4], &[4.; 4], 64, 7), &f, &cma_budget).is_err());
+        assert!(cma_checks.load(Ordering::Relaxed) >= 30);
+
+        let nsga_checks = AtomicUsize::new(0);
+        let nsga_cancel = || nsga_checks.fetch_add(1, Ordering::Relaxed) >= 30;
+        let nsga_budget = Budget {
+            deadline: Instant::now() + Duration::from_secs(30),
+            cancel: &nsga_cancel,
+        };
+        let objectives = objective_lines("x\ny\nz\nw\nx+y\nx+z\ny+w\nz+w").unwrap();
+        assert!(
+            nsga2(
+                &setup(&[-4.; 4], &[4.; 4], 64, 7),
+                &objectives,
+                &nsga_budget
+            )
+            .is_err()
+        );
+        assert!(nsga_checks.load(Ordering::Relaxed) >= 30);
     }
 
     #[test]
