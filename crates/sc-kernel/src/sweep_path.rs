@@ -1066,16 +1066,17 @@ mod tests {
     }
 
     /// Closed non-planar rails: a trefoil knot, a saddle-shaped loop and a tilted circle with a
-    /// wobble. Each has a holonomy (the rotation-minimising frame comes back turned).
+    /// wobble. Each has a holonomy (the rotation-minimising frame comes back turned, by about
+    /// 2.2, 0.17 and 0.87 rad); mirror-symmetric loops have none, so these have no mirror.
     fn closed_rails(n: usize) -> Vec<(&'static str, Vec<Vec3>)> {
         let tilt = 30f64.to_radians();
         vec![
             ("trefoil", closed_curve(n, |t| Vec3::new(t.sin() + 2.0 * (2.0 * t).sin(), t.cos() - 2.0 * (2.0 * t).cos(), -(3.0 * t).sin()) * 10.0)),
-            ("saddle", closed_curve(n, |t| Vec3::new(30.0 * t.cos(), 30.0 * t.sin(), 10.0 * (2.0 * t).cos()))),
+            ("saddle", closed_curve(n, |t| Vec3::new(30.0 * t.cos(), 30.0 * t.sin(), 15.0 * (2.0 * t).cos() + 8.0 * (3.0 * t).sin() + 6.0 * t.cos()))),
             (
                 "wobble",
                 closed_curve(n, |t| {
-                    let (x, y, z) = (25.0 * t.cos(), 25.0 * t.sin(), 3.0 * (5.0 * t).sin());
+                    let (x, y, z) = (25.0 * t.cos() + 3.0 * (2.0 * t).cos(), 25.0 * t.sin(), 6.0 * (3.0 * t).sin());
                     Vec3::new(x, y * tilt.cos() - z * tilt.sin(), y * tilt.sin() + z * tilt.cos())
                 }),
             ),

@@ -572,10 +572,15 @@ fn closed_space_rails() -> Vec<(String, Curve, f64)> {
             ]
         }),
         ("saddle", |t, _| {
-            [30. * t.cos(), 30. * t.sin(), 10. * (2. * t).cos()]
+            let z = 15. * (2. * t).cos() + 8. * (3. * t).sin() + 6. * t.cos();
+            [30. * t.cos(), 30. * t.sin(), z]
         }),
         ("wobble", |t, tilt| {
-            let (x, y, z) = (25. * t.cos(), 25. * t.sin(), 3. * (5. * t).sin());
+            let (x, y, z) = (
+                25. * t.cos() + 3. * (2. * t).cos(),
+                25. * t.sin(),
+                6. * (3. * t).sin(),
+            );
             [
                 x,
                 y * tilt.cos() - z * tilt.sin(),
