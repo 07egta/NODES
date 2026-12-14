@@ -2642,8 +2642,7 @@ fn polish_curve_pair(
         let Some((nu, nv, _)) = accepted else {
             break;
         };
-        let next = (nu, nv);
-        (u, v) = next;
+        (u, v) = (nu, nv);
     }
     Ok((u, v))
 }
