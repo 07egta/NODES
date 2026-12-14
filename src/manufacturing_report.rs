@@ -871,7 +871,7 @@ fn scan_intervals(loops: &[Vec<[f64; 2]>], axis: usize, line: f64) -> Option<Vec
         return None;
     }
     hits.sort_by(f64::total_cmp);
-    Some(hits.chunks_exact(2).map(|p| [p[0], p[1]]).collect())
+    Some(hits.as_chunks::<2>().0.to_vec())
 }
 
 /// Screens horizontal underside levels, rather than actual generated toolpaths.

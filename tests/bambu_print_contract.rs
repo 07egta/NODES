@@ -197,7 +197,7 @@ fn assert_closed_binary_stl(bytes: &[u8], expected: [f64; 3]) {
     let mut edges = BTreeMap::<Edge, (u32, i32)>::new();
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
-    for facet in bytes[84..].chunks_exact(50) {
+    for facet in bytes[84..].as_chunks::<50>().0 {
         let points: [Point; 3] = std::array::from_fn(|i| {
             std::array::from_fn(|axis| {
                 let off = 12 + 12 * i + 4 * axis;
