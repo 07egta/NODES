@@ -231,7 +231,7 @@ where
             if cancel::says_stop(&check) {
                 return (*id, (PolylineCurve(vec![curve.subs(t0), curve.subs(t1)]), 0));
             }
-            (*id, (bounded_polyline(&curve, (t0, t1), tol), 0))
+            (*id, (cancel::with(check.clone(), || bounded_polyline(&curve, (t0, t1), tol)), 0))
         })
         .collect();
     if !cancel::says_stop(&check) {
@@ -596,6 +596,10 @@ impl PolyBoundaryPiece {
             bdry3d
                 .into_iter()
                 .flat_map(|pt| {
+                    // SolidCraft: a cancelled face projects no more points (see `crate::cancel`).
+                    if cancel::cancelled() {
+                        return vec![None];
+                    }
                     let (mut u, mut v) = match sp(surface, pt, previous, accept) {
                         // SolidCraft: validate exact and nearest results alike, once per
                         // boundary point, including the bounded provisional preview.
@@ -1368,10 +1372,15 @@ pub(super) fn bounded_polyline<C: PolylineableCurve>(curve: &C, range: (f64, f64
     let (p0, p1) = (end(range.0), end(range.1));
     let mut out = vec![p0];
     let mut stack: Vec<(f64, f64, Point3, Point3, usize)> = vec![(range.0, range.1, p0, p1, 0)];
+    let (mut probes, mut stopped) = (0usize, false);
     while let Some((a, b, pa, pb, depth)) = stack.pop() {
+        // SolidCraft: a cancelled curve probes no more (see `crate::cancel`): each probe of an
+        // intersection curve can take milliseconds.
+        probes += 1;
+        stopped = stopped || (probes % 4 == 0 && cancel::cancelled());
         // Once forced to accept a segment, its interior probes cannot change
         // the result. Intersection-curve probes may each perform grid searches.
-        if depth >= 24 || out.len() + stack.len() >= MAX_EDGE_POINTS {
+        if stopped || depth >= 24 || out.len() + stack.len() >= MAX_EDGE_POINTS {
             out.push(pb);
             continue;
         }

@@ -417,7 +417,11 @@ fn refined_with_cache(pm: &PolygonMesh, surf: &mt::Surface, tol: f64, memoize: b
         };
         let mut next = Vec::with_capacity(tris.len());
         let mut any = false;
-        for t in &tris {
+        for (k, t) in tris.iter().enumerate() {
+            // None once cancelled: the mesh is then thrown away (see `Body::tessellate_at`).
+            if k % 1024 == 0 && crate::watch::is_cancelled() {
+                return None;
+            }
             let [a, b, c] = t;
             let m = [at(a, b), at(b, c), at(c, a)];
             any |= m.iter().any(Option::is_some);
@@ -1658,6 +1662,9 @@ impl Body {
         let tol = tol.max(size * 1e-6);
         // A cancelled tessellation (see `crate::watch::cancellable`) is an error, never kept.
         let mesh = || {
+            if crate::watch::is_cancelled() {
+                return Err(crate::watch::cancelled_error("tessellation"));
+            }
             let made = crate::profile::timed(crate::profile::Kind::Tessellate, || self.tessellate_within_untimed(tol, angle, refine));
             if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error("tessellation")) } else { made }
         };
@@ -1738,7 +1745,8 @@ impl Body {
                 let flip = !face.orientation();
                 let base = u32::try_from(out.positions.len()).unwrap_or(u32::MAX);
                 // Curved faces: split triangles that cut through the surface.
-                let refinement = if refine {
+                // None once cancelled: the mesh is then thrown away (see `tessellate_at`).
+                let refinement = if refine && !crate::watch::is_cancelled() {
                     solid_faces.get(fi).and_then(|sf| {
                         let surface = sf.surface();
                         if matches!(surface, mt::Surface::Plane(_)) { None } else { refined(&pm, &surface, tol) }

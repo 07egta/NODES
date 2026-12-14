@@ -7,9 +7,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// Most time a cancelled call may still take after its check said stop. The heavy calls below
-/// take seconds; the kernel looks at its check between grid rows, faces and face pairs.
-const STOP_WITHIN: Duration = Duration::from_millis(400);
+/// Most time a cancelled call may still take after its check said stop. The calls below take
+/// about 2 s (the tessellation) and 13 s (the boolean) on a laptop core; the kernel looks at its
+/// check between grid rows, faces, curve probes and face pairs, and its guarded steps do not
+/// start once cancelled. Measured: under 20 ms for the tessellation, mostly under 100 ms and at
+/// most about 300 ms for the boolean; the bounds leave room for a loaded test machine.
+const TESSELLATION_STOPS_WITHIN: Duration = Duration::from_millis(500);
+const BOOLEAN_STOPS_WITHIN: Duration = Duration::from_millis(1500);
 
 fn same_mesh(a: &solidcraft_geom::Mesh, b: &solidcraft_geom::Mesh) -> bool {
     a.triangles == b.triangles
@@ -64,7 +68,7 @@ fn heavy_tessellation_stops_soon_and_keeps_nothing() {
         println!("stop after {after} ms: late {late:?}, {calls} checks, ok={}", r.is_ok());
         let e = r.expect_err("cancelled tessellation");
         assert!(e.to_string().contains("cancelled"), "{e}");
-        assert!(late < STOP_WITHIN, "kept working {late:?} after the stop");
+        assert!(late < TESSELLATION_STOPS_WITHIN, "kept working {late:?} after the stop");
     }
     assert!(same_mesh(&kept.tessellate(TOL).unwrap(), &reference));
     // A check that never says stop changes nothing.
@@ -77,37 +81,36 @@ fn heavy_tessellation_stops_soon_and_keeps_nothing() {
 fn heavy_boolean_stops_soon() {
     let tool = sk::cylinder(Vec3::new(0.0, 0.0, -50.0), Vec3::new(0.3, 0.2, 1.0), 95.0, 100.0).unwrap();
     let stock = torus().keeping_meshes();
-    for after in [0, 50, 400, 1500] {
+    for after in [0, 50, 400, 1500, 3000] {
         let (r, late, calls) = stop_after(Duration::from_millis(after), || sk::boolean(&stock, &tool, BoolOp::Cut));
         println!("stop after {after} ms: late {late:?}, {calls} checks, ok={}", r.is_ok());
         let e = r.expect_err("cancelled boolean");
         assert!(e.to_string().contains("cancelled"), "{e}");
-        assert!(late < STOP_WITHIN, "kept working {late:?} after the stop");
+        assert!(late < BOOLEAN_STOPS_WITHIN, "kept working {late:?} after the stop");
     }
 }
 
 #[test]
 fn booleans_without_a_stop_are_unchanged() {
-    let a = sk::sphere(Vec3::ZERO, 10.0).unwrap();
+    let a = sk::box_solid(Vec3::new(-10.0, -8.0, -6.0), Vec3::new(10.0, 8.0, 6.0)).unwrap();
     let b = sk::cylinder(Vec3::new(2.0, 1.0, -20.0), Vec3::new(0.1, 0.0, 1.0), 4.0, 40.0).unwrap();
-    let c = sk::torus(Vec3::new(0.0, 0.0, 3.0), 8.0, 2.5).unwrap();
+    let c = sk::sphere(Vec3::new(9.0, 2.0, 3.0), 5.0).unwrap();
     let mesh = |b: &Body| b.tessellate(0.02).unwrap();
     for (x, y, op) in [(&a, &b, BoolOp::Cut), (&a, &c, BoolOp::Union), (&a, &c, BoolOp::Intersect)] {
+        let t = Instant::now();
         let plain = sk::boolean(x, y, op).unwrap().unwrap();
+        // A check that never says stop changes nothing.
         let never = Arc::new(|| false);
         let watched = watch::cancellable(never, || sk::boolean(x, y, op)).unwrap().unwrap();
         assert_eq!(plain.face_count(), watched.face_count());
         assert!(same_mesh(&mesh(&plain), &mesh(&watched)), "{op:?}");
-    }
-}
-
-#[test]
-fn zz_sample() {
-    let tool = sk::cylinder(Vec3::new(0.0, 0.0, -50.0), Vec3::new(0.3, 0.2, 1.0), 95.0, 100.0).unwrap();
-    let stock = torus().keeping_meshes();
-    for _ in 0..40 {
-        let t = Instant::now();
-        let r = watch::cancellable(Arc::new(|| true), || sk::boolean(&stock, &tool, BoolOp::Cut));
-        println!("{:?} {}", t.elapsed(), r.is_ok());
+        // An operand that keeps its meshes keeps none a cancelled boolean cut short.
+        let kept = x.keeping_meshes();
+        let stopped = watch::cancellable(Arc::new(|| true), || sk::boolean(&kept, y, op));
+        assert!(stopped.is_err_and(|e| e.to_string().contains("cancelled")));
+        assert!(!watch::is_cancelled());
+        let after = sk::boolean(&kept, y, op).unwrap().unwrap();
+        assert!(same_mesh(&mesh(&plain), &mesh(&after)), "{op:?} after a cancelled one");
+        println!("{op:?}: {:?}", t.elapsed());
     }
 }

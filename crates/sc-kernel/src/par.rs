@@ -10,10 +10,7 @@ use crate::{Result, guard};
 pub(crate) fn map<T: Sync, R: Send>(what: &'static str, items: &[T], parallel: bool, f: impl Fn(&T) -> Result<R> + Sync) -> Vec<Result<R>> {
     // Each item carries the caller's cancellation to the thread that runs it.
     let cancel = crate::watch::Cancel::current();
-    // A cancelled item is not started (see `crate::watch::cancellable`).
-    let one = |item: &T| {
-        cancel.run(|| if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error(what)) } else { guard(what, || f(item)) })
-    };
+    let one = |item: &T| cancel.run(|| guard(what, || f(item)));
     // The browser build has no worker pool: everything runs on the calling thread.
     #[cfg(target_arch = "wasm32")]
     let _ = parallel;

@@ -548,8 +548,14 @@ fn trivial(
     if ma.triangles.len() + mb.triangles.len() > 80_000 {
         return None;
     }
+    // Each of these steps takes up to a few hundred milliseconds on large meshes: none once
+    // cancelled (the answer is thrown away, see `crate::watch::cancellable`).
+    let going_on = || (!crate::watch::is_cancelled()).then_some(());
+    going_on()?;
     let (ia, ib) = (ma.inside_index(), mb.inside_index());
+    going_on()?;
     let (b_in_a, a_in_b) = overlap(ma, mb, &ia, &ib)?;
+    going_on()?;
     const ALL: f64 = 0.997;
     let disjoint = b_in_a < NONE && a_in_b < NONE;
     // The samples only say that nearly all of one body is clear of, or inside, the other. A
