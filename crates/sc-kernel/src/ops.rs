@@ -2035,11 +2035,8 @@ impl WorkingFrame {
                 mt::Surface::RevolutedCurve(p) if into && *p.transform() == mt::Matrix4::one() => {
                     let entity = p.entity();
                     let axis = matrix.transform_vector(entity.axis());
-                    let rebuilt = mt::RevolutedCurve::by_revolution(
-                        entity.entity_curve().transformed(matrix),
-                        matrix.transform_point(entity.origin()),
-                        axis,
-                    );
+                    let rebuilt =
+                        mt::RevolutedCurve::by_revolution(entity.entity_curve().transformed(matrix), matrix.transform_point(entity.origin()), axis);
                     let mut moved = mt::Processor::new(rebuilt);
                     if !p.orientation() {
                         moved.invert();

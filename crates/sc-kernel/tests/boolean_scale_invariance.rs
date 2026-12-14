@@ -29,9 +29,7 @@ fn v(x: f64, y: f64, z: f64, s: f64) -> Vec3 {
 // Scale 1 is a node's default box (40 mm); scale 1e5 is near the kernel's largest box (1e7 mm
 // across), scale 1e-2 a box 0.4 mm wide.
 const PAIRS: [Pair; 3] = [
-    ("box - sphere", BoolOp::Cut, |s| {
-        (box_solid(v(-20., -20., 0., s), v(20., 20., 40., s)).unwrap(), sphere(v(0., 0., 40., s), 16. * s).unwrap())
-    }),
+    ("box - sphere", BoolOp::Cut, |s| (box_solid(v(-20., -20., 0., s), v(20., 20., 40., s)).unwrap(), sphere(v(0., 0., 40., s), 16. * s).unwrap())),
     ("cylinder + box", BoolOp::Union, |s| {
         (cylinder(v(0., 0., -8., s), Vec3::Z, 12. * s, 40. * s).unwrap(), box_solid(v(4., -8., 0., s), v(28., 8., 20., s)).unwrap())
     }),
