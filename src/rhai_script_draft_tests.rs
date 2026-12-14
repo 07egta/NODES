@@ -321,7 +321,7 @@ fn focused_script_draft_is_applied_before_new_or_open() {
         } else {
             PendingAction::New
         };
-        ctx.run(RawInput::default(), |ctx| {
+        let _ = ctx.run(RawInput::default(), |ctx| {
             f.app.request(action.clone(), ctx)
         });
 
@@ -452,7 +452,7 @@ fn oversized_new_or_open_can_be_cancelled_or_explicitly_discarded() {
         } else {
             PendingAction::Open(other)
         };
-        ctx.run(RawInput::default(), |ctx| {
+        let _ = ctx.run(RawInput::default(), |ctx| {
             f.app.request(action.clone(), ctx)
         });
         assert!(f.app.oversized_pending.is_some());
@@ -470,7 +470,7 @@ fn oversized_new_or_open_can_be_cancelled_or_explicitly_discarded() {
         } else {
             PendingAction::Open(other_path.clone())
         };
-        ctx.run(RawInput::default(), |ctx| {
+        let _ = ctx.run(RawInput::default(), |ctx| {
             f.app.request(action.clone(), ctx)
         });
         assert!(f.app.oversized_pending.is_some());
