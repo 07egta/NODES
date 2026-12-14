@@ -12023,7 +12023,8 @@ mod bake_size_preflight_tests {
     /// A valid document just below the file limit: the same realistic
     /// script-heavy shape used by the persistence size fixture.
     fn near_limit_project(baked_bytes: usize) -> (Project, NodeId) {
-        let payload = format!("{}1", "// linked worksheet revision\n".repeat(265));
+        let mut payload = "// linked worksheet revision\n".repeat(265);
+        payload.push('1');
         let mut project = Project::new("near limit", Graph::default());
         let selected = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
         for _ in 0..900 {
