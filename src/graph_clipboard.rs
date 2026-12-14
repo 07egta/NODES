@@ -425,4 +425,42 @@ mod cluster_size_tests {
         assert!(view.validate().is_ok());
         assert_eq!(root, root_before);
     }
+
+    #[test]
+    fn cluster_duplicate_over_node_cap_is_rejected_before_view_mutation() {
+        let (_project, parent, mut view, root, cluster_id, selected) = cluster_fixture(129, 0);
+        let view_before = view.clone();
+        let root_before = root.clone();
+        let error = duplicate_selection_in_cluster(
+            &parent,
+            &root,
+            cluster_id,
+            &mut view,
+            &selected,
+            [28., 28.],
+        )
+        .unwrap_err();
+        assert!(error.contains("256"), "{error}");
+        assert_eq!(view, view_before);
+        assert_eq!(root, root_before);
+    }
+
+    #[test]
+    fn cluster_duplicate_to_exact_node_cap_remains_valid() {
+        let (_project, parent, mut view, root, cluster_id, selected) = cluster_fixture(128, 0);
+        let root_before = root.clone();
+        let ids = duplicate_selection_in_cluster(
+            &parent,
+            &root,
+            cluster_id,
+            &mut view,
+            &selected,
+            [28., 28.],
+        )
+        .unwrap();
+        assert_eq!(ids.len(), selected.len());
+        assert_eq!(view.nodes.len(), 256);
+        assert!(view.validate().is_ok());
+        assert_eq!(root, root_before);
+    }
 }

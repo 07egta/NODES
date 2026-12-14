@@ -7,6 +7,7 @@ use nodes::{
     model::{Graph, NodeId, NodeKind},
     persistence::{self, Project},
 };
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Step {
@@ -110,6 +111,26 @@ fn commit_inner(root: &mut Graph, path: &[Step], mut candidate: Graph) -> Result
         return Err(error);
     }
     Ok(())
+}
+
+/// Context-menu duplicate narrows the selection to the clicked node before
+/// the fallible edit runs. Restore the pre-frame selection when that edit is
+/// refused; a successful duplicate keeps selecting the new nodes.
+fn apply_cluster_duplicate(
+    selected: &mut BTreeSet<NodeId>,
+    selection_before: BTreeSet<NodeId>,
+    result: Result<BTreeSet<NodeId>, String>,
+) -> Result<(), String> {
+    match result {
+        Ok(ids) => {
+            *selected = ids;
+            Ok(())
+        }
+        Err(message) => {
+            *selected = selection_before;
+            Err(message)
+        }
+    }
 }
 
 pub(super) struct ClusterEditor {
@@ -366,6 +387,7 @@ impl ClusterEditor {
                     }
                     ui.separator();
                     self.canvas.allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+                    let selection_before = self.canvas.selected.clone();
                     let outcome = self.canvas.show(ui, &mut view, None, true);
                     if let Some(message) = outcome.error {
                         error = Some(message);
@@ -380,20 +402,24 @@ impl ClusterEditor {
                         error = Some(message);
                     }
                     if outcome.duplicate {
-                        if let Some(parent) = self.parent.as_ref() {
-                            match nodes::graph_clipboard::duplicate_selection_in_cluster(
+                        let result = if let Some(parent) = self.parent.as_ref() {
+                            nodes::graph_clipboard::duplicate_selection_in_cluster(
                                 parent,
                                 root,
                                 step.definition,
                                 &mut view.graph,
                                 &self.canvas.selected,
                                 [28., 28.],
-                            ) {
-                                Ok(ids) => self.canvas.selected = ids,
-                                Err(message) => error = Some(message),
-                            }
+                            )
                         } else {
-                            error = Some("部品編集の親作品情報がありません".into());
+                            Err("部品編集の親作品情報がありません".into())
+                        };
+                        if let Err(message) = apply_cluster_duplicate(
+                            &mut self.canvas.selected,
+                            selection_before.clone(),
+                            result,
+                        ) {
+                            error = Some(message);
                         }
                     }
                     if outcome.toggle_off {
@@ -672,5 +698,23 @@ mod tests {
         assert_eq!(label.chars().count(), 25);
         assert!(label.ends_with('…'));
         assert_eq!(short_name("短い"), "短い");
+    }
+
+    #[test]
+    fn refused_cluster_duplicate_restores_selection_from_before_canvas_action() {
+        let previous = BTreeSet::<NodeId>::from([1, 2]);
+        let mut selected = BTreeSet::<NodeId>::from([3]);
+        let result = apply_cluster_duplicate(&mut selected, previous.clone(), Err("8 MB".into()));
+        assert!(result.is_err());
+        assert_eq!(selected, previous);
+    }
+
+    #[test]
+    fn accepted_cluster_duplicate_keeps_new_node_selection() {
+        let mut selected = BTreeSet::<NodeId>::from([1, 2]);
+        let selection_before = selected.clone();
+        let fresh = BTreeSet::<NodeId>::from([7, 8]);
+        apply_cluster_duplicate(&mut selected, selection_before, Ok(fresh.clone())).unwrap();
+        assert_eq!(selected, fresh);
     }
 }
