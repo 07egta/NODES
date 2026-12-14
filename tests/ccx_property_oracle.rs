@@ -392,21 +392,20 @@ fn curve_curve_matches_analytic_references() {
             eprintln!("  {name}: {}", part.trim_start_matches(name));
         }
     }
-    // Fixed here: no reference point is reported twice, and a tangential
-    // contact is no longer displaced along its tangent by up to the square
-    // root of the residual allowance (was 9.3e-4 on this seed family).
+    // No reference point is reported twice, and a tangential contact is not
+    // displaced along its tangent by up to the square root of the residual
+    // allowance (was 9.3e-4 on this seed family).
     assert_eq!(t.duplicates, 0);
     assert!(t.worst_tangent <= 2e-5, "{:e}", t.worst_tangent);
-    // Still open and pinned so they cannot grow unnoticed: coincident arcs
-    // return a point every sample spacing instead of the overlap ends, one
-    // shallow line/circle crossing is missed, and degree-7/8 graphs with roots
-    // at both ends stop at the 1e-5 residual allowance instead of converging.
-    assert!(t.misses <= MISSES, "{}", t.misses);
+    // Coincident arcs are one overlap, not a point every sample spacing; the
+    // shallow line/circle secant is found across the piece joint; crossings
+    // at the ends of degree-8/9 graphs converge on the exact curve (were
+    // 1.3e-5 off on a polyline through the preview).
+    assert_eq!(t.clouds, 0);
+    assert_eq!(t.misses, 0);
     assert_eq!(t.spurious, 0);
-    assert!(t.worst_transverse <= 5e-5, "{:e}", t.worst_transverse);
+    assert!(t.worst_transverse <= 1e-7, "{:e}", t.worst_transverse);
 }
-
-const MISSES: usize = 2;
 
 #[test]
 fn tangent_just_past_a_piece_joint_is_one_exact_point() {
@@ -436,5 +435,299 @@ fn tangent_just_past_a_piece_joint_is_one_exact_point() {
             assert_eq!(hits.len(), 1, "delta {delta}: {hits:?}");
             assert!(dist(hits[0], touch) <= 1e-6, "delta {delta}: {hits:?}");
         }
+    }
+}
+
+/// Both orders: exactly one overlap whose ends match `want` (either order)
+/// within 1e-7, no isolated point, and the point API returns only the two
+/// ends. Returns the worst end error.
+fn overlap_check(
+    failures: &mut Vec<String>,
+    name: &str,
+    a: &CurveGeometry,
+    b: &CurveGeometry,
+    want: [P; 2],
+) -> f64 {
+    let (ca, cb) = (curve(a.clone()), curve(b.clone()));
+    let mut worst = 0f64;
+    let pair_error = |x: [P; 2]| {
+        let straight = dist(x[0], want[0]).max(dist(x[1], want[1]));
+        let crossed = dist(x[0], want[1]).max(dist(x[1], want[0]));
+        straight.min(crossed)
+    };
+    for (x, y) in [(&ca, &cb), (&cb, &ca)] {
+        let report = kb::curve_curve_report(x, y, &|| false).unwrap();
+        if report.overlaps.len() != 1 || !report.points.is_empty() {
+            failures.push(format!(
+                "{name}: {} overlaps and {} points",
+                report.overlaps.len(),
+                report.points.len()
+            ));
+            continue;
+        }
+        let o = &report.overlaps[0];
+        let e = pair_error([o.start, o.end]);
+        worst = worst.max(e);
+        let points = kb::curve_curve(x, y, &|| false).unwrap();
+        let ends_only = match points[..] {
+            [p, q] => pair_error([p, q]) <= 1e-7,
+            [p] => dist(want[0], want[1]) <= 1e-4 && dist(p, want[0]) <= 1e-7,
+            _ => false,
+        };
+        if e > 1e-7 || !ends_only {
+            failures.push(format!("{name}: ends {o:?} vs {want:?}, points {points:?}"));
+        }
+    }
+    worst
+}
+
+fn unit(v: P) -> P {
+    let n = dist(v, [0.; 3]);
+    v.map(|x| x / n)
+}
+
+#[test]
+fn coincident_arcs_segments_and_nurbs_spans_are_one_overlap_each() {
+    let mut rng = Rng(0x0b0e_57a7);
+    let mut failures = Vec::new();
+    let mut worst = 0f64;
+    let mut cases = 0;
+    for case in 0..120 {
+        let m = Motion::random(&mut rng, if case % 2 == 0 { 10. } else { 1000. });
+        let r = rng.range(0.5, 5.);
+        let c = [rng.range(-1., 1.), rng.range(-1., 1.), 0.];
+        let at = |t: f64| m.apply([c[0] + r * t.cos(), c[1] + r * t.sin(), 0.]);
+        // Two arcs of one circle with one common stretch of >= 0.05 rad
+        // (sweeps add up to less than a turn), B in either direction.
+        let sa = rng.range(0.3, 1.6 * PI);
+        let a0 = rng.range(-PI, PI);
+        let sb = rng.range(0.3, 2. * PI - sa - 0.1);
+        let b0 = a0 + rng.range(-sb + 0.05, sa - 0.05);
+        let b = if case % 2 == 0 {
+            arc(c, r, b0, sb, &m)
+        } else {
+            arc(c, r, b0 + sb, -sb, &m)
+        };
+        let want = [at(a0.max(b0)), at((a0 + sa).min(b0 + sb))];
+        worst = worst.max(overlap_check(
+            &mut failures,
+            &format!("arcs #{case}"),
+            &arc(c, r, a0, sa, &m),
+            &b,
+            want,
+        ));
+        // The whole circle against one of its arcs, often across its seam.
+        worst = worst.max(overlap_check(
+            &mut failures,
+            &format!("circle-arc #{case}"),
+            &circle(c, r, &m),
+            &b,
+            [at(b0), at(b0 + sb)],
+        ));
+        // Collinear segments, alone and as one span of a kinked polyline.
+        let d = unit(std::array::from_fn(|_| rng.range(-1., 1.)));
+        let o = m.apply([0.; 3]);
+        let along = |s: f64| std::array::from_fn(|i| o[i] + d[i] * s);
+        let (s0, s1) = (rng.range(-3., 0.), rng.range(0.5, 3.));
+        let t0 = rng.range(s0 - 1., s1 - 0.05);
+        let t1 = rng.range(t0.max(s0) + 0.05, s1 + 1.);
+        let seg_b = if case % 3 == 0 {
+            vec![along(t1), along(t0)]
+        } else {
+            vec![along(t0), along(t1)]
+        };
+        let off = unit(intersection_normal(d));
+        let kink = |s: f64, h: f64| std::array::from_fn(|i| along(s)[i] + off[i] * h);
+        let polyline = |p: Vec<P>| CurveGeometry::nurbs(NurbsCurve::polyline(p, false).unwrap());
+        let want = [along(s0.max(t0)), along(s1.min(t1))];
+        worst = worst.max(overlap_check(
+            &mut failures,
+            &format!("segments #{case}"),
+            &polyline(vec![along(s0), along(s1)]),
+            &polyline(seg_b.clone()),
+            want,
+        ));
+        worst = worst.max(overlap_check(
+            &mut failures,
+            &format!("kinked polyline #{case}"),
+            &polyline(vec![
+                kink(s0 - 1., 1.),
+                along(s0),
+                along(s1),
+                kink(s1 + 1., -1.),
+            ]),
+            &polyline(seg_b),
+            want,
+        ));
+        // A rational cubic and an exact sub-span of it (identical NURBS span).
+        let points: Vec<P> = (0..6)
+            .map(|i| m.apply([i as f64, rng.range(-2., 2.), rng.range(-2., 2.)]))
+            .collect();
+        let weights = (0..6).map(|_| rng.range(0.5, 2.)).collect();
+        let knots = vec![0., 0., 0., 0., 0.3, 0.6, 1., 1., 1., 1.];
+        let nurbs = NurbsCurve::new(3, points, weights, knots).unwrap();
+        let lo = rng.range(0.02, 0.6);
+        let hi = rng.range(lo + 0.05, 0.98);
+        let span = CurveGeometry::nurbs_on_interval(nurbs.clone(), [lo, hi]).unwrap();
+        let span = if case % 2 == 0 { span } else { span.reversed() };
+        worst = worst.max(overlap_check(
+            &mut failures,
+            &format!("nurbs span #{case} [{lo}, {hi}]"),
+            &CurveGeometry::nurbs(nurbs.clone()),
+            &span,
+            [nurbs.point(lo).unwrap(), nurbs.point(hi).unwrap()],
+        ));
+        cases += 5;
+    }
+    eprintln!("overlaps: {cases} cases, worst end error {worst:e}");
+    for f in &failures {
+        eprintln!("  {f}");
+    }
+    assert!(failures.is_empty(), "{} failures", failures.len());
+}
+
+/// Any unit vector perpendicular to `d`.
+fn intersection_normal(d: P) -> P {
+    let helper = if d[0].abs() < 0.9 {
+        [1., 0., 0.]
+    } else {
+        [0., 1., 0.]
+    };
+    let k = helper[0] * d[0] + helper[1] * d[1] + helper[2] * d[2];
+    std::array::from_fn(|i| helper[i] - k * d[i])
+}
+
+#[test]
+fn closed_curves_coinciding_everywhere_are_one_closed_overlap() {
+    // The same circle with its seam moved: no point cloud, one closed overlap.
+    let m = Motion {
+        r: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        t: [3., -2., 1.],
+    };
+    for seam in [0.4, 2.5, -1.] {
+        let a = curve(circle([0.; 3], 2., &m));
+        let b = curve(arc([0.; 3], 2., seam, TAU, &m));
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let report = kb::curve_curve_report(x, y, &|| false).unwrap();
+            assert_eq!(report.overlaps.len(), 1, "{report:?}");
+            assert!(report.overlaps[0].closed, "{report:?}");
+            assert!(report.points.is_empty(), "{report:?}");
+            assert_eq!(kb::curve_curve(x, y, &|| false).unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn shallow_secants_across_piece_joints_find_both_crossings() {
+    // A line cutting a shallow cap off a circle near one of its quarter-piece
+    // joints: both crossings can share one pair of dense segments, and the
+    // seeds of the neighbouring piece stop at the joint. The search now
+    // continues across the joint instead of dropping that candidate.
+    let mut rng = Rng(0x05a1_10e5);
+    let mut t = Tally::default();
+    for case in 0..240 {
+        let m = Motion::random(&mut rng, if case % 2 == 0 { 10. } else { 1000. });
+        let r = rng.range(0.5, 5.);
+        let joint = (case % 4) as f64 * PI / 2.;
+        let theta = joint + rng.range(-0.08, 0.08);
+        let half = rng.range(3e-3, 4e-2);
+        let h = r * half.cos();
+        let (n, d) = ([theta.cos(), theta.sin()], [-theta.sin(), theta.cos()]);
+        let at = |s: f64| [n[0] * h + d[0] * s, n[1] * h + d[1] * s, 0.];
+        let x = r * half.sin();
+        let expected = [(m.apply(at(x)), false), (m.apply(at(-x)), false)];
+        // A full turn from angle 0: quarter-piece joints at multiples of pi/2.
+        let circle = arc([0.; 3], r, 0., TAU, &m);
+        let line = CurveGeometry::nurbs(
+            NurbsCurve::polyline(vec![m.apply(at(-2. * r)), m.apply(at(2. * r))], false).unwrap(),
+        );
+        check(
+            &mut t,
+            &format!("shallow #{case} theta={theta} half={half}"),
+            &line,
+            &circle,
+            &expected,
+        );
+    }
+    for f in &t.failures {
+        eprintln!("  {f}");
+    }
+    eprintln!("shallow secants: {t:?}");
+    assert_eq!((t.misses, t.duplicates, t.spurious), (0, 0, 0));
+    assert!(t.worst_transverse <= 1e-7, "{:e}", t.worst_transverse);
+}
+
+#[test]
+fn crossings_at_the_ends_of_high_degree_curves_converge() {
+    // Degree 7 to 12 graphs with roots at both ends. Above the spline
+    // kernel's degree 7 the curve used to be intersected as a polyline
+    // through its preview, about 1e-5 off at the ends.
+    let mut rng = Rng(0x00de_9ee5);
+    let mut t = Tally::default();
+    for case in 0..240 {
+        let m = Motion::random(&mut rng, if case % 2 == 0 { 10. } else { 1000. });
+        let degree = 7 + case % 6;
+        let mut roots: Vec<f64> = (0..degree).map(|_| rng.range(0.05, 0.95)).collect();
+        roots[0] = 0.;
+        roots[1] = 1.;
+        roots.sort_by(f64::total_cmp);
+        let gaps_ok = roots.windows(2).all(|w| w[1] - w[0] >= 0.02);
+        if !gaps_ok {
+            continue;
+        }
+        let value = |t: f64| roots.iter().map(|r| t - r).product::<f64>();
+        let amplitude = (0..=4000)
+            .map(|i| value(i as f64 / 4000.).abs())
+            .fold(0., f64::max);
+        let g = graph(&roots, rng.range(0.5, 4.) / amplitude);
+        let expected: Vec<(P, bool)> = roots
+            .iter()
+            .map(|&x| (m.apply([x, 0., 0.]), false))
+            .collect();
+        check(
+            &mut t,
+            &format!("degree {degree} #{case} roots={roots:?}"),
+            &moved(g, &m),
+            &line([-0.25, 0., 0.], [1.25, 0., 0.], &m),
+            &expected,
+        );
+    }
+    for f in &t.failures {
+        eprintln!("  {f}");
+    }
+    eprintln!("high degree: {t:?}");
+    assert!(t.cases >= 60, "{}", t.cases);
+    assert_eq!((t.misses, t.duplicates, t.spurious), (0, 0, 0));
+    assert!(t.worst_transverse <= 1e-7, "{:e}", t.worst_transverse);
+}
+
+#[test]
+fn curve_curve_node_refuses_coincident_arcs_like_linear_overlaps() {
+    // The node's point-only contract refuses overlaps (#950). Arcs of one
+    // circle and identical NURBS spans used to slip through as a cloud.
+    use nodes::model::{NodeKind, Value};
+    let m = Motion {
+        r: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        t: [0.; 3],
+    };
+    let value = |g: CurveGeometry| Value::Curve(std::sync::Arc::new(curve(g)));
+    let a = value(arc([0.; 3], 2., 0., PI, &m));
+    let b = value(arc([0.; 3], 2., PI / 2., PI, &m));
+    let apart = value(arc([0.; 3], 2., PI * 1.2, 0.5, &m));
+    for kind in [
+        NodeKind::ExactCurveCurve,
+        NodeKind::ExactCurveCurveParamA,
+        NodeKind::ExactCurveCurveEventKind,
+    ] {
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let error = nodes::nurbs_nodes::run(kind, &[x, y], &|| false).unwrap_err();
+            assert!(error.contains("重複"), "{error}");
+        }
+        // Arcs of one circle that only meet nowhere stay a plain result.
+        assert!(
+            nodes::nurbs_nodes::run(kind, &[&a, &apart], &|| false)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

@@ -486,11 +486,19 @@ impl Piece {
 
 /// A curve as Bézier pieces in order, and whether it is closed.
 pub fn curve_pieces(c: &Curve, stop: Stop) -> R<(Vec<Piece>, bool)> {
+    curve_pieces_up_to(c, solidcraft_geom::bspline::MAX_SPLINE_DEGREE, stop)
+}
+
+/// [`curve_pieces`] with exact Bézier pieces for NURBS up to `degree`; a
+/// NURBS of higher degree (or another kind of geometry) becomes a polyline
+/// through its preview.
+fn curve_pieces_up_to(c: &Curve, degree: usize, stop: Stop) -> R<(Vec<Piece>, bool)> {
     let pieces = match c.geometry.as_ref() {
         Some(g) => match g.as_nurbs() {
             Some(n) if n.degree() <= solidcraft_geom::bspline::MAX_SPLINE_DEGREE => {
                 nurbs_pieces(n, g.domain(), stop)?
             }
+            Some(n) if n.degree() <= degree => nurbs_pieces_by_insertion(n, g.domain(), stop)?,
             _ => polyline_pieces(&g.preview(512, stop)?, g.closed()?)?,
         },
         None => polyline_pieces(&c.points, c.closed)?,
@@ -602,6 +610,84 @@ fn nurbs_pieces(n: &NurbsCurve, interval: [f64; 2], stop: Stop) -> R<Vec<Piece>>
             }
         }
         pieces.push(Piece { h: bez });
+    }
+    if reversed {
+        pieces.reverse();
+        for piece in &mut pieces {
+            piece.h.reverse();
+        }
+    }
+    Ok(pieces)
+}
+
+/// Exact Bézier decomposition of a NURBS of any degree over `interval`
+/// (reversed when it runs backwards): Boehm insertion of every break to
+/// multiplicity `degree` on the homogeneous control polygon, so each span's
+/// `degree + 1` controls are its Bézier controls. [`nurbs_pieces`] is limited
+/// to the spline kernel's degree; the curve-curve intersection uses this for
+/// higher degrees instead of a polyline through the preview.
+fn nurbs_pieces_by_insertion(n: &NurbsCurve, interval: [f64; 2], stop: Stop) -> R<Vec<Piece>> {
+    let p = n.degree();
+    let mut knots = n.knots().to_vec();
+    let mut h: Vec<[f64; 4]> = n
+        .control_points()
+        .into_iter()
+        .zip(n.weights())
+        .map(|(q, w)| [q[0] * w, q[1] * w, q[2] * w, w])
+        .collect();
+    let (lo, hi, reversed) = if interval[0] <= interval[1] {
+        (interval[0], interval[1], false)
+    } else {
+        (interval[1], interval[0], true)
+    };
+    let [start, end] = [knots[p], knots[h.len()]];
+    if !(lo.is_finite() && hi.is_finite() && hi > lo && lo >= start && hi <= end) {
+        return Err("曲線の定義域が空です。".into());
+    }
+    let mut breaks = vec![lo];
+    breaks.extend(knots.iter().copied().filter(|&k| k > lo && k < hi));
+    breaks.push(hi);
+    breaks.dedup();
+    if breaks.len() > limits::MAX_PIECES + 1 {
+        return Err(
+            "曲線のノットが多すぎます。「曲線を再構築」で制御点を減らしてください。".into(),
+        );
+    }
+    for &t in &breaks {
+        stopped(stop)?;
+        while knots.iter().filter(|&&k| k == t).count() < p {
+            // The non-empty span [knots[k], knots[k + 1]) holding `t`, or
+            // the last one for the domain's end.
+            let k = (p..h.len())
+                .rev()
+                .find(|&k| knots[k] < t || (knots[k] == t && t < end))
+                .ok_or("曲線の分解に失敗しました。")?;
+            let mut next = Vec::with_capacity(h.len() + 1);
+            for i in 0..=h.len() {
+                next.push(if i + p <= k {
+                    h[i]
+                } else if i > k {
+                    h[i - 1]
+                } else {
+                    let alpha = (t - knots[i]) / (knots[i + p] - knots[i]);
+                    std::array::from_fn(|d| h[i - 1][d] * (1. - alpha) + h[i][d] * alpha)
+                });
+            }
+            h = next;
+            knots.insert(k + 1, t);
+        }
+    }
+    let mut pieces = Vec::with_capacity(breaks.len());
+    for w in breaks.windows(2) {
+        // The last knot index at the span's start; its `p + 1` controls end there.
+        let k = knots
+            .iter()
+            .rposition(|&x| x == w[0])
+            .filter(|&k| k >= p && k < h.len())
+            .ok_or("曲線の分解に失敗しました。")?;
+        pieces.push(Piece {
+            h: h[k - p..=k].to_vec(),
+        });
     }
     if reversed {
         pieces.reverse();
@@ -2292,7 +2378,10 @@ pub fn rebuild_curve(c: &Curve, count: usize, degree: usize, stop: Stop) -> R<Cu
 type Sample = (usize, f64, P3);
 
 fn dense(c: &Curve, stop: Stop) -> R<(Vec<Piece>, Vec<Sample>)> {
-    let (pieces, _) = curve_pieces(c, stop)?;
+    dense_pieces(curve_pieces(c, stop)?.0)
+}
+
+fn dense_pieces(pieces: Vec<Piece>) -> R<(Vec<Piece>, Vec<Sample>)> {
     let mut out = Vec::new();
     for (i, piece) in pieces.iter().enumerate() {
         let k = if piece.degree() <= 1 {
@@ -2370,7 +2459,7 @@ fn segment_closest(a0: P3, a1: P3, b0: P3, b1: P3) -> (f64, f64, f64) {
 /// De Casteljau's penultimate row gives the homogeneous derivative. No finite
 /// differences of nearly equal world coordinates and no heap allocation per jet.
 fn intersection_jet(piece: &Piece, t: f64, origin: P3) -> Option<(P3, P3)> {
-    const CAP: usize = solidcraft_geom::bspline::MAX_SPLINE_DEGREE + 1;
+    const CAP: usize = crate::curve_geometry::MAX_DEGREE + 1;
     let n = piece.h.len();
     if !(2..=CAP).contains(&n) || !(0.0..=1.0).contains(&t) {
         return None;
@@ -2407,7 +2496,7 @@ fn intersection_jet(piece: &Piece, t: f64, origin: P3) -> Option<(P3, P3)> {
 /// Rational Bézier point with its first and second derivatives, in the same
 /// translated local frame as [`intersection_jet`].
 fn intersection_jet2(piece: &Piece, t: f64, origin: P3) -> Option<[P3; 3]> {
-    const CAP: usize = solidcraft_geom::bspline::MAX_SPLINE_DEGREE + 1;
+    const CAP: usize = crate::curve_geometry::MAX_DEGREE + 1;
     let n = piece.h.len();
     if !(2..=CAP).contains(&n) || !(0.0..=1.0).contains(&t) {
         return None;
@@ -2506,23 +2595,54 @@ fn polish_curve_pair(
         if !du.is_finite() || !dv.is_finite() {
             break;
         }
-        let mut factor: f64 = 1.;
-        let mut accepted = None;
-        for _ in 0..12 {
-            let nu = factor.mul_add(du, u).clamp(0., 1.);
-            let nv = factor.mul_add(dv, v).clamp(0., 1.);
-            if nu == u && nv == v {
-                break;
+        // When the step leaves one parameter's [0, 1], also try that
+        // parameter at the bound with the other one taking its own 1D Newton
+        // step there (the active set), and keep whichever decreases the gap
+        // more. Clamping the joint step alone pairs the bound with a partner
+        // parameter meant for an outside point; near a root at a curve end the
+        // gap then stops decreasing and the search stalls short of the root
+        // (about 1e-5 short on steep degree-7/8 ends).
+        let partner = |fixed: &Piece, at: f64, free: &Piece, s: f64| -> Option<f64> {
+            let [p, _, _] = intersection_jet2(fixed, at, origin)?;
+            let [q, dq, ddq] = intersection_jet2(free, s, origin)?;
+            let r = sub(p, q);
+            let h = dot(dq, dq) - dot(r, ddq);
+            let step = dot(r, dq) / h;
+            (h > 0. && step.is_finite()).then_some(step)
+        };
+        let search = |du: f64, dv: f64| -> Option<(f64, f64, f64)> {
+            let mut factor: f64 = 1.;
+            for _ in 0..12 {
+                let nu = factor.mul_add(du, u).clamp(0., 1.);
+                let nv = factor.mul_add(dv, v).clamp(0., 1.);
+                if nu == u && nv == v {
+                    return None;
+                }
+                if let Some(nf) = gap2(nu, nv).filter(|nf| *nf < f) {
+                    return Some((nu, nv, nf));
+                }
+                factor *= 0.5;
             }
-            if gap2(nu, nv).is_some_and(|nf| nf < f) {
-                accepted = Some((nu, nv));
-                break;
-            }
-            factor *= 0.5;
-        }
-        let Some(next) = accepted else {
+            None
+        };
+        let outside = |t: f64| !(0.0..=1.0).contains(&t);
+        let constrained = if outside(u + du) && !outside(v + dv) {
+            let bound = (u + du).clamp(0., 1.);
+            partner(a, bound, b, v).and_then(|step| search(bound - u, step))
+        } else if outside(v + dv) && !outside(u + du) {
+            let bound = (v + dv).clamp(0., 1.);
+            partner(b, bound, a, u).and_then(|step| search(step, bound - v))
+        } else {
+            None
+        };
+        let accepted = match (search(du, dv), constrained) {
+            (Some(x), Some(y)) => Some(if y.2 < x.2 { y } else { x }),
+            (x, y) => x.or(y),
+        };
+        let Some((nu, nv, _)) = accepted else {
             break;
         };
+        let next = (nu, nv);
         (u, v) = next;
     }
     Ok((u, v))
@@ -2630,6 +2750,8 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
     Ok(Refined {
         point: add(origin, add(scale(p, 0.5), scale(q, 0.5))),
         residual: intersection_norm(r),
+        u,
+        v,
         a_out: outward(a, u, b, v),
         b_out: outward(b, v, a, u),
     })
@@ -2640,6 +2762,8 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
 struct Refined {
     point: P3,
     residual: f64,
+    u: f64,
+    v: f64,
     a_out: (bool, bool),
     b_out: (bool, bool),
 }
@@ -2647,16 +2771,71 @@ struct Refined {
 /// True when a candidate clamped at a piece end could continue into an
 /// adjacent piece of the same curve, so that piece owns the contact.
 fn continues_past(out: (bool, bool), piece: usize, count: usize, closed: bool) -> bool {
-    (out.0 && (piece + 1 < count || closed)) || (out.1 && (piece > 0 || closed))
+    across_joint(out, piece, count, closed).is_some()
+}
+
+/// The adjacent piece and its parameter at the shared joint, for a candidate
+/// clamped at a piece end with the gap still decreasing past it.
+fn across_joint(
+    out: (bool, bool),
+    piece: usize,
+    count: usize,
+    closed: bool,
+) -> Option<(usize, f64)> {
+    if out.0 && (piece + 1 < count || closed) {
+        Some(((piece + 1) % count, 0.))
+    } else if out.1 && (piece > 0 || closed) {
+        Some(((piece + count - 1) % count, 1.))
+    } else {
+        None
+    }
+}
+
+mod ccx_overlap;
+
+/// A stretch over which two curves coincide (gap at round-off level), as its
+/// two end points on curve A in A's direction. `closed` marks two closed
+/// curves that coincide everywhere (then `start == end`, A's seam point).
+#[derive(Clone, Debug)]
+pub struct CurveOverlap {
+    pub start: P3,
+    pub end: P3,
+    pub closed: bool,
+}
+
+/// Curve-curve intersection events: isolated points and coincident
+/// stretches. Points inside or at the ends of a stretch are not repeated in
+/// `points`.
+#[derive(Clone, Debug, Default)]
+pub struct CurveCurveReport {
+    pub points: Vec<P3>,
+    pub overlaps: Vec<CurveOverlap>,
+}
+
+/// Isolated intersection points and coincident stretches of two curves.
+pub fn curve_curve_report(a: &Curve, b: &Curve, stop: Stop) -> R<CurveCurveReport> {
+    Ok(curve_curve_events(a, b, stop)?.0)
 }
 
 /// Candidate intersections, with a fixed maximum residual of ten times [`tol::ABS`]
-/// after refinement on the exact pieces.
+/// after refinement on the exact pieces. A coincident stretch (overlapping
+/// lines, arcs of one circle, identical NURBS spans) is not a cloud of points:
+/// it contributes only its two end points, in A's parameter order with the
+/// isolated points (one point for two closed curves that coincide
+/// everywhere). Use [`curve_curve_report`] to tell the two kinds apart.
 pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
-    let (pa, sa) = dense(a, stop)?;
-    let (pb, sb) = dense(b, stop)?;
-    let closed_a = curve_pieces(a, stop)?.1;
-    let closed_b = curve_pieces(b, stop)?.1;
+    Ok(curve_curve_events(a, b, stop)?.1)
+}
+
+fn curve_curve_events(a: &Curve, b: &Curve, stop: Stop) -> R<(CurveCurveReport, Vec<P3>)> {
+    // Exact pieces up to the curve model's own degree limit, not a polyline
+    // through the preview above the spline kernel's (crossings near the ends
+    // of degree-8/9 curves were 1e-5 off on that polyline).
+    let degree = crate::curve_geometry::MAX_DEGREE;
+    let (pa, closed_a) = curve_pieces_up_to(a, degree, stop)?;
+    let (pb, closed_b) = curve_pieces_up_to(b, degree, stop)?;
+    let (pa, sa) = dense_pieces(pa)?;
+    let (pb, sb) = dense_pieces(pb)?;
     // Keep the existing residual allowance for numerical refinement, without
     // loosening it as the same curves are moved farther from the world origin.
     let intersection_distance = tol::ABS * 10.;
@@ -2689,14 +2868,39 @@ pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
             };
             let u = x0.1 + (x1.1 - x0.1) * s;
             let v = y0.1 + (y1.1 - y0.1) * t;
-            let refined = refine_curve_pair(qa, qb, u, v, stop)?;
+            let mut refined = refine_curve_pair(qa, qb, u, v, stop)?;
+            // A search clamped at a piece joint with the gap still decreasing
+            // past it continues on the adjacent piece. Two roots can share one
+            // pair of dense segments (a shallow secant across a piece joint);
+            // the pair then seeds only one of them, and the other one is
+            // reached only from a neighbouring piece across the joint.
+            let (mut ia, mut ib) = (x0.0, y0.0);
+            for _ in 0..4 {
+                if refined.residual <= intersection_distance * 1e-5 {
+                    break;
+                }
+                let next_a = across_joint(refined.a_out, ia, pa.len(), closed_a);
+                let next_b = across_joint(refined.b_out, ib, pb.len(), closed_b);
+                if next_a.is_none() && next_b.is_none() {
+                    break;
+                }
+                let ((na, nu), (nb, nv)) = (
+                    next_a.unwrap_or((ia, refined.u)),
+                    next_b.unwrap_or((ib, refined.v)),
+                );
+                let (Some(qa), Some(qb)) = (pa.get(na), pb.get(nb)) else {
+                    break;
+                };
+                (ia, ib) = (na, nb);
+                refined = refine_curve_pair(qa, qb, nu, nv, stop)?;
+            }
             let (m, residual) = (refined.point, refined.residual);
             // A gap that is not yet at round-off level at a clamped piece
             // joint is a displaced near-duplicate of a tangential contact that
             // the adjacent piece's own seeds reach exactly.
             if residual > intersection_distance * 1e-5
-                && (continues_past(refined.a_out, x0.0, pa.len(), closed_a)
-                    || continues_past(refined.b_out, y0.0, pb.len(), closed_b))
+                && (continues_past(refined.a_out, ia, pa.len(), closed_a)
+                    || continues_past(refined.b_out, ib, pb.len(), closed_b))
             {
                 continue;
             }
@@ -2707,7 +2911,64 @@ pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
             }
         }
     }
-    Ok(found)
+    let da = ccx_overlap::Dense {
+        pieces: &pa,
+        samples: &sa,
+        closed: closed_a,
+    };
+    let db = ccx_overlap::Dense {
+        pieces: &pb,
+        samples: &sb,
+        closed: closed_b,
+    };
+    let runs = ccx_overlap::coincident_runs(&da, &db, stop)?;
+    if runs.is_empty() {
+        let report = CurveCurveReport {
+            points: found.clone(),
+            overlaps: Vec::new(),
+        };
+        return Ok((report, found));
+    }
+    let span = pa.len() as f64;
+    let ends: Vec<(f64, P3)> = runs
+        .iter()
+        .flat_map(|r| [r.g0, r.g1])
+        .map(|g| {
+            let g = if closed_a { g.rem_euclid(span) } else { g };
+            (g, da.point(g))
+        })
+        .collect();
+    let mut events: Vec<(f64, P3)> = Vec::new();
+    let mut points = Vec::new();
+    for p in found {
+        stopped(stop)?;
+        let g = da.project(p).0;
+        if ends.iter().any(|e| dist(e.1, p) <= tol::ABS * 100.)
+            || runs
+                .iter()
+                .any(|r| ccx_overlap::absorbed(&da, &db, r, g, intersection_distance))
+        {
+            continue;
+        }
+        points.push(p);
+        events.push((g, p));
+    }
+    for e in ends {
+        if !events.iter().any(|x| dist(x.1, e.1) <= tol::ABS * 100.) {
+            events.push(e);
+        }
+    }
+    events.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let overlaps = runs
+        .iter()
+        .map(|r| CurveOverlap {
+            start: da.point(r.g0),
+            end: da.point(r.g1),
+            closed: r.whole,
+        })
+        .collect();
+    let report = CurveCurveReport { points, overlaps };
+    Ok((report, events.into_iter().map(|e| e.1).collect()))
 }
 
 /// A numerical contact of an exact NURBS Bézier piece with an infinite plane.

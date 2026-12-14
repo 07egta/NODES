@@ -265,7 +265,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactCurveCurve => spec!(
             "曲線どうしの交点",
-            "既存の交差カーネルが返す交点座標候補です。同一・逆向き曲線と検出可能な直線重複区間はエラーです。同じ座標への複数訪問は点専用カーネルでは区別できません。",
+            "既存の交差カーネルが返す交点座標候補です。同一・逆向き曲線と検出可能な重複区間（直線・同じ円上の円弧・同一 NURBS 区間）はエラーです。同じ座標への複数訪問は点専用カーネルでは区別できません。",
             "curve curve intersection ccx 交点 交差",
             Point,
             [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
@@ -1182,12 +1182,15 @@ fn positive_linear_overlap(
     Ok(s.max(t).min(la) - s.min(t).max(0.) > tolerance)
 }
 
+const CURVE_OVERLAP_ERROR: &str =
+    "重複区間の交差イベントは未対応です。交点だけでは表現できません。";
+
 fn reject_known_curve_overlap(
     a: &crate::curve_geometry::CurveGeometry,
     b: &crate::curve_geometry::CurveGeometry,
     stop: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    let overlap_error = "重複区間の交差イベントは未対応です。交点だけでは表現できません。";
+    let overlap_error = CURVE_OVERLAP_ERROR;
     if a == b || a == &b.reversed() {
         return Err(overlap_error.into());
     }
@@ -1215,7 +1218,13 @@ fn curve_curve_points(
     let ga = crate::curve_nodes::geometry(a)?;
     let gb = crate::curve_nodes::geometry(b)?;
     reject_known_curve_overlap(&ga, &gb, stop)?;
-    kb::curve_curve(a, b, stop)
+    // Coincident stretches the kernel finds on any curve kind (arcs of one
+    // circle, identical NURBS spans) follow the same point-only contract.
+    let report = kb::curve_curve_report(a, b, stop)?;
+    if !report.overlaps.is_empty() {
+        return Err(CURVE_OVERLAP_ERROR.into());
+    }
+    Ok(report.points)
 }
 
 /// Recheck every degree-one knot span before publishing a recovered parameter.
