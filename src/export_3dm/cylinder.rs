@@ -2417,11 +2417,9 @@ fn circular_span(control: &[[f64; 4]; 3], tol: f64) -> Result<ArcProof, String> 
     let spatial_slack = tol / radius;
     let tangent_spatial = tol / la.min(lc);
     if !(spatial_slack.is_finite()
-        && spatial_slack >= 0.0
-        && spatial_slack <= MAX_ARC_SPATIAL_SLACK
+        && (0.0..=MAX_ARC_SPATIAL_SLACK).contains(&spatial_slack)
         && tangent_spatial.is_finite()
-        && tangent_spatial >= 0.0
-        && tangent_spatial <= MAX_TANGENT_SPATIAL_SLACK)
+        && (0.0..=MAX_TANGENT_SPATIAL_SLACK).contains(&tangent_spatial))
     {
         return Err("円弧の角度判定に必要な精度がありません".into());
     }
