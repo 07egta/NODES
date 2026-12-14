@@ -2477,7 +2477,52 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             if endpoint_only_touch {
                 return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
             }
-            let hits = plane_hits(&path, axis, position);
+            let hits = if c.closed {
+                plane_hits(&path, axis, position)
+            } else {
+                // Open curves classify an isolated on-plane vertex once and
+                // report each interior coincident-interval endpoint once.
+                // Closed paths keep the existing seam/split behavior.
+                fn open_split_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
+                    let mut hits = Vec::new();
+                    let mut k = 0usize;
+                    while k < path.len() {
+                        if path[k][axis] != position {
+                            if let Some(&next) = path.get(k + 1) {
+                                let (fa, fb) = (path[k][axis] - position, next[axis] - position);
+                                if (fa < 0. && fb > 0.) || (fa > 0. && fb < 0.) {
+                                    hits.push((
+                                        curve_plane_crossing_point(path[k], next, axis, position),
+                                        k,
+                                    ));
+                                }
+                            }
+                            k += 1;
+                            continue;
+                        }
+
+                        let start = k;
+                        let mut end = k;
+                        while end + 1 < path.len() && path[end + 1][axis] == position {
+                            end += 1;
+                        }
+                        if start > 0 && end + 1 < path.len() {
+                            hits.push((path[start], start - 1));
+                            if end > start {
+                                hits.push((path[end], end - 1));
+                            }
+                        } else if start == 0 && end + 1 < path.len() && end > start {
+                            hits.push((path[end], end - 1));
+                        } else if start > 0 && end + 1 == path.len() && end > start {
+                            hits.push((path[start], start - 1));
+                        }
+                        k = end + 1;
+                    }
+                    hits
+                }
+
+                open_split_hits(&path, axis, position)
+            };
             if hits.is_empty() {
                 return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
             }

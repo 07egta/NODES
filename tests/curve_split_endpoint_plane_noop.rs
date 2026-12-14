@@ -64,3 +64,70 @@ fn endpoint_touch_does_not_hide_an_interior_crossing() {
         assert!(!Arc::ptr_eq(&original, curve));
     }
 }
+
+fn points(value: &Value) -> Vec<[f64; 3]> {
+    match value {
+        Value::Curve(curve) => curve.points.clone(),
+        other => panic!("expected curve, got {other:?}"),
+    }
+}
+
+fn assert_piece(value: &Value, expected: &[[f64; 3]]) {
+    let points = points(value);
+    assert_eq!(points, expected);
+    assert!(points.windows(2).all(|w| w[0] != w[1]));
+}
+
+#[test]
+fn mirrored_tangent_contacts_split_both_sides() {
+    for (input, expected) in [
+        (
+            [[-1., 0., -1.], [0., 0., 0.], [1., 0., -1.]],
+            vec![
+                vec![[-1., 0., -1.], [0., 0., 0.]],
+                vec![[0., 0., 0.], [1., 0., -1.]],
+            ],
+        ),
+        (
+            [[-1., 0., 1.], [0., 0., 0.], [1., 0., 1.]],
+            vec![
+                vec![[-1., 0., 1.], [0., 0., 0.]],
+                vec![[0., 0., 0.], [1., 0., 1.]],
+            ],
+        ),
+    ] {
+        let (value, _) = precise(&input);
+        let output = split(&value, 2., 0.);
+        assert_eq!(output.len(), 2);
+        for (value, expected) in output.iter().zip(expected) {
+            assert_piece(value, &expected);
+        }
+    }
+}
+
+#[test]
+fn interior_coplanar_interval_is_isolated_for_both_exits() {
+    for exit in [-1., 1.] {
+        let (value, _) = precise(&[[-1., 0., -1.], [0., 0., 0.], [1., 0., 0.], [2., 0., exit]]);
+        let output = split(&value, 2., 0.);
+        assert_eq!(output.len(), 3);
+        assert_piece(&output[0], &[[-1., 0., -1.], [0., 0., 0.]]);
+        assert_piece(&output[1], &[[0., 0., 0.], [1., 0., 0.]]);
+        assert_piece(&output[2], &[[1., 0., 0.], [2., 0., exit]]);
+    }
+}
+
+#[test]
+fn crossing_still_matches_the_two_piece_control() {
+    let (value, _) = precise(&[[-1., 0., -1.], [1., 0., 1.]]);
+    let output = split(&value, 2., 0.);
+    assert_eq!(output.len(), 2);
+    assert_piece(&output[0], &[[-1., 0., -1.], [0., 0., 0.]]);
+    assert_piece(&output[1], &[[0., 0., 0.], [1., 0., 1.]]);
+}
+
+#[test]
+fn no_hit_returns_the_original_curve_value() {
+    let (value, original) = precise(&[[-1., 0., 1.], [1., 0., 2.]]);
+    assert_original(&split(&value, 2., 0.), &original);
+}
