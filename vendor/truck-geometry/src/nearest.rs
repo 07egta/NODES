@@ -126,6 +126,13 @@ where S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3> {
     if let Some(uv) = surface.search_nearest_parameter(point, hint, trials) {
         return Some(uv);
     }
+    // Truck's demand is out of reach only where speed times coordinate passes TOLERANCE over
+    // ROUNDING_ULPS rounding steps (4.5e6 mm); the grid search below costs thousands of
+    // evaluations, so a point within a metre of the origin, where that would take a
+    // parametrisation faster than 4.5 m per unit, gives up as truck did without it.
+    if hint.is_none() && coordinate(point) < 1.0e3 {
+        return None;
+    }
     let start = match (hint, surface.try_range_tuple()) {
         (Some(uv), _) => uv,
         (None, (Some(urange), Some(vrange))) => algo::surface::presearch(surface, point, (urange, vrange), crate::PRESEARCH_DIVISION),
