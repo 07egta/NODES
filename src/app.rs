@@ -2061,7 +2061,6 @@ impl NodesApp {
         let result = cluster::group_nodes_in_project(&mut self.project, &ids, &name);
         match result {
             Ok(id) => {
-                annotations::prune(&mut self.project.graph);
                 self.canvas.select_only(id);
                 self.notify("選択したノードを 1 つの部品にまとめました", false);
             }
@@ -2526,6 +2525,7 @@ impl NodesApp {
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.cluster_editor.reset_canvas();
+            self.cluster_editor.refresh_parent(&self.project);
             self.wire_source = None;
             self.cage_edit = Default::default();
         } else if recalculate {
@@ -2547,6 +2547,7 @@ impl NodesApp {
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.cluster_editor.reset_canvas();
+            self.cluster_editor.refresh_parent(&self.project);
             self.wire_source = None;
             self.cage_edit = Default::default();
         }

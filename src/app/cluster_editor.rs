@@ -168,6 +168,14 @@ impl ClusterEditor {
         Ok(())
     }
 
+    /// Undo/redo replaces the whole parent Project while the editor stays open.
+    /// Refresh the metadata snapshot so size checks use the current document.
+    pub(super) fn refresh_parent(&mut self, project: &Project) {
+        if self.is_open() {
+            self.parent = Some(project.with_graph(Graph::default()));
+        }
+    }
+
     pub(super) fn enter(&mut self, root: &Graph, id: NodeId) -> Result<(), String> {
         let step = child(root, &self.path, id)?;
         self.path.push(step);

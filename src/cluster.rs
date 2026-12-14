@@ -1092,6 +1092,11 @@ pub fn group_nodes_in_project(
 ) -> Result<NodeId, String> {
     let mut candidate = project.clone();
     let id = group_nodes(&mut candidate.graph, ids, name)?;
+    // Grouping removes the selected nodes, so prune their stale group
+    // memberships before validating or measuring the candidate. Otherwise a
+    // near-limit project can be rejected for bytes that the existing success
+    // path would immediately prune.
+    crate::annotations::prune(&mut candidate.graph);
     candidate.validate()?;
     if let Err(error) = check_encoded_size(&candidate) {
         return Err(format!(
@@ -1531,6 +1536,9 @@ mod group_size_tests {
             selected.push(id);
             previous = Some(id);
         }
+        if reserve == 0 && !selected.is_empty() {
+            crate::annotations::add_group(&mut graph, &selected, "grouped").unwrap();
+        }
         let mut project = Project::new("group size", graph);
         if reserve > 0 {
             let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
@@ -1565,6 +1573,7 @@ mod group_size_tests {
         let id = group_nodes_in_project(&mut project, &selected, "small part").unwrap();
         assert!(project.graph.node(id).is_some());
         assert_eq!(project.graph.clusters.len(), 1);
+        assert!(project.graph.groups.is_empty());
         project.validate().unwrap();
         assert!(crate::persistence::encode_normal_copy(&project).is_ok());
     }
