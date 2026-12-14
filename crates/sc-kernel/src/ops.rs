@@ -3295,4 +3295,48 @@ mod working_frame_tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn rigidly_moved_large_box_sphere_keeps_its_hemisphere_cut() -> Result<()> {
+        use std::f64::consts::PI;
+        // The 100 m box and 40 m sphere of the reported largest-node case: the sphere's centre
+        // lies on the box's top face, so the cut removes its lower hemisphere.
+        let s = 1e3;
+        let (side, radius) = (100. * s, 40. * s);
+        let block = || crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * side, Vec3::new(0.5, 0.5, 1.) * side);
+        let ball = || crate::sphere(Vec3::new(0., 0., side), radius);
+        // One rigid motion applied to both operands keeps their relative placement. It also
+        // leaves the sphere patches as Processors with a recorded transform, not identity ones.
+        let centre = Vec3::new(0., 0., 0.5 * side);
+        let motion = |b: Body| transform(&b, Vec3::new(12_345., -23_456., 34_567.), centre, Vec3::new(1., 2., 3.), 0.37);
+        let cut = |block: Body, ball: Body| -> Result<(f64, f64)> {
+            let body = boolean(&block, &ball, BoolOp::Cut)?.ok_or_else(|| KernelError::Failed("cut left no body".into()))?;
+            assert!(crate::boolean_checked::has_closed_native_shells(&body), "the cut is not a closed solid");
+            assert!(body.validity().is_empty(), "the cut is invalid: {:?}", body.validity());
+            let mass = crate::measure_mass(&body)?;
+            Ok((mass.volume, mass.area))
+        };
+
+        // Untransformed baseline, already covered by boolean_scale_invariance at this scale.
+        let (base_volume, base_area) = cut(block()?, ball()?)?;
+        // The same pair after translating and rotating both operands.
+        let (moved_volume, moved_area) = cut(motion(block()?)?, motion(ball()?)?)?;
+
+        // Removed volume is the lower hemisphere; the top disc leaves the box and the curved
+        // hemisphere takes its place, so the area gains one disc: 6 L^2 - pi r^2 + 2 pi r^2.
+        let expected_volume = side.powi(3) - 2. / 3. * PI * radius.powi(3);
+        let expected_area = 6. * side * side + PI * radius * radius;
+        let rel = |got: f64, want: f64| (got - want).abs() / want.abs().max(1e-12);
+
+        // Existing curved-mass checks accept 5e-4 relative (tests.rs cylinder volume/area,
+        // separated_mass_scale.rs analytic volume); finer exact checks use 1e-6 for volume
+        // (tests.rs transformed cut) and 1e-4 for area (separated_mass_scale.rs).
+        for (name, volume, area) in [("baseline", base_volume, base_area), ("moved", moved_volume, moved_area)] {
+            assert!(rel(volume, expected_volume) < 5e-4, "{name} volume {volume} against {expected_volume}");
+            assert!(rel(area, expected_area) < 5e-4, "{name} area {area} against {expected_area}");
+        }
+        assert!(rel(moved_volume, base_volume) < 1e-6, "moved volume {moved_volume} against baseline {base_volume}");
+        assert!(rel(moved_area, base_area) < 1e-4, "moved area {moved_area} against baseline {base_area}");
+        Ok(())
+    }
 }
