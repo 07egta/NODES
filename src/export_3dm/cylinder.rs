@@ -43,6 +43,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const ROOT: &str = "nodes:brep:cylinder";
 
+const WEIGHT_RELATIVE_TOLERANCE: f64 = 1.0e-10;
+const WEIGHT_ROUNDING_ULP_BUDGET: f64 = 32.0;
+const WEIGHT_ROUNDING_FACTOR: f64 = 8.0;
+const MAX_WEIGHT_ROUNDING_SLACK: f64 = 1.0e-9;
+const MAX_ARC_SPATIAL_SLACK: f64 = 1.0e-6;
+const MAX_TANGENT_SPATIAL_SLACK: f64 = 1.0e-4;
+
 macro_rules! mint {
     ($ty:ty, $index:expr, $kind:expr, $number:expr) => {
         <$ty>::mint(format!("{ROOT}#b{}.{}.{}", $index, $kind, $number))
@@ -2399,6 +2406,25 @@ fn circular_span(control: &[[f64; 4]; 3], tol: f64) -> Result<ArcProof, String> 
     if !(cos_half.is_finite() && sin_half.is_finite() && cos_half > 0.0 && sin_half > 0.0) {
         return Err("円弧の角度が退化しています".into());
     }
+    let t = (la + lc) * 0.5;
+    if !(t.is_finite() && t > 0.0) {
+        return Err("円弧の接線長が有限ではありません".into());
+    }
+    let radius = t * cos_half / sin_half;
+    if !(radius.is_finite() && radius > tol) {
+        return Err("円弧の半径が制御点と一致しません".into());
+    }
+    let spatial_slack = tol / radius;
+    let tangent_spatial = tol / la.min(lc);
+    if !(spatial_slack.is_finite()
+        && spatial_slack >= 0.0
+        && spatial_slack <= MAX_ARC_SPATIAL_SLACK
+        && tangent_spatial.is_finite()
+        && tangent_spatial >= 0.0
+        && tangent_spatial <= MAX_TANGENT_SPATIAL_SLACK)
+    {
+        return Err("円弧の角度判定に必要な精度がありません".into());
+    }
     let max_weight = alpha.max(beta).max(gamma);
     if !(max_weight.is_finite() && max_weight > 0.0) {
         return Err("有理重みの円弧条件が有限ではありません".into());
@@ -2412,18 +2438,33 @@ fn circular_span(control: &[[f64; 4]; 3], tol: f64) -> Result<ArcProof, String> 
         return Err("有理重みの円弧条件が未確定またはアンダーフローしました".into());
     }
     let scale = lhs.abs().max(rhs.abs()).max(f64::MIN_POSITIVE);
-    if (lhs - rhs).abs() > 1.0e-10 * scale {
+    let coordinate_scale = a
+        .iter()
+        .chain(b.iter())
+        .chain(c.iter())
+        .fold(0.0_f64, |value, component| value.max(component.abs()));
+    let coordinate_rounding = WEIGHT_ROUNDING_ULP_BUDGET * f64::EPSILON * coordinate_scale;
+    let relative_rounding = coordinate_rounding * (1.0 / la + 1.0 / lc);
+    let rounding_slack = WEIGHT_ROUNDING_FACTOR * relative_rounding;
+    let weight_slack = WEIGHT_RELATIVE_TOLERANCE
+        + rounding_slack
+            .min(spatial_slack)
+            .min(MAX_WEIGHT_ROUNDING_SLACK);
+    if !(coordinate_scale.is_finite()
+        && coordinate_rounding.is_finite()
+        && coordinate_rounding >= 0.0
+        && relative_rounding.is_finite()
+        && relative_rounding >= 0.0
+        && rounding_slack.is_finite()
+        && weight_slack.is_finite()
+        && weight_slack >= WEIGHT_RELATIVE_TOLERANCE)
+    {
+        return Err("有理重みの許容差を計算できません".into());
+    }
+    if (lhs - rhs).abs() > weight_slack * scale {
         return Err("有理重みが円弧の条件を満たしません".into());
     }
     let bisector = unit(add(ua, uc)).ok_or_else(|| "円弧の中心方向がありません".to_string())?;
-    let t = (la + lc) * 0.5;
-    if !(t.is_finite() && t > 0.0) {
-        return Err("円弧の接線長が有限ではありません".into());
-    }
-    let radius = t * cos_half / sin_half;
-    if !(radius.is_finite() && radius > tol) {
-        return Err("円弧の半径が制御点と一致しません".into());
-    }
     let center_distance = radius / cos_half;
     if !center_distance.is_finite() {
         return Err("円弧の中心距離が有限ではありません".into());
@@ -3068,6 +3109,17 @@ mod tests {
         ]
     }
 
+    fn with_scaled_weight(control: [f64; 4], factor: f64) -> [f64; 4] {
+        let point = dehomogenize(control, "テスト制御点").expect("test control weight");
+        let weight = control[3] * factor;
+        [
+            point[0] * weight,
+            point[1] * weight,
+            point[2] * weight,
+            weight,
+        ]
+    }
+
     fn assert_arc(proof: ArcProof, radius: f64, expected_sweep: f64) {
         assert!((proof.radius - radius).abs() <= 1.0e-12, "{}", proof.radius);
         assert!(length(proof.center) <= 1.0e-12, "{:?}", proof.center);
@@ -3132,6 +3184,86 @@ mod tests {
 
         let nonfinite_tolerance = circular_span(&valid, f64::NAN);
         assert!(nonfinite_tolerance.is_err());
+
+        assert!(circular_span(&valid, 1.0e-5).is_err());
+    }
+
+    #[test]
+    fn translated_unequal_weight_arc_and_reverse_use_bounded_rounding_slack() {
+        // Direct regression for the far-origin tilted constructor triple: the
+        // calibrated dimensionless residual is ~2.18e-10 (cos_angle ~= -0.8000000003836236).
+        let translated = [
+            [
+                999_999.345_705_445_5,
+                -999_999.509_279_084_2,
+                1_000_000.575_405_612_2,
+                1.0,
+            ],
+            [
+                749_999.624_340_637_6,
+                -749_999.718_250_586,
+                750_000.636_001_688_4,
+                0.749_999_999_980_431,
+            ],
+            [
+                624_999.845_445_052_8,
+                -624_999.884_076_451_2,
+                625_000.594_374_025,
+                0.624_999_999_970_646_4,
+            ],
+        ];
+        let tol = 1.0e-8;
+        let proof = circular_span(&translated, tol).expect("translated unequal-weight arc");
+        assert!((proof.radius - 1.0).abs() <= 1.0e-6);
+
+        let reversed = [translated[2], translated[1], translated[0]];
+        let opposite =
+            circular_span(&reversed, tol).expect("reversed translated unequal-weight arc");
+        assert!(dot(proof.normal, opposite.normal) < -0.999_999);
+    }
+
+    #[test]
+    fn invalid_weight_perturbation_preserving_positions_is_rejected() {
+        let translated = [
+            [
+                999_999.345_705_445_5,
+                -999_999.509_279_084_2,
+                1_000_000.575_405_612_2,
+                1.0,
+            ],
+            [
+                749_999.624_340_637_6,
+                -749_999.718_250_586,
+                750_000.636_001_688_4,
+                0.749_999_999_980_431,
+            ],
+            [
+                624_999.845_445_052_8,
+                -624_999.884_076_451_2,
+                625_000.594_374_025,
+                0.624_999_999_970_646_4,
+            ],
+        ];
+        let invalid = [
+            translated[0],
+            with_scaled_weight(translated[1], 1.0 + 1.0e-8),
+            translated[2],
+        ];
+        assert!(circular_span(&invalid, 1.0e-8).is_err());
+
+        let radius = 2.5;
+        let origin_valid = [
+            weighted([radius, 0.0, 0.0], 1.0),
+            weighted([radius, radius / 3.0, 0.0], 0.75),
+            weighted([0.8 * radius, 0.6 * radius, 0.0], 0.625),
+        ];
+        assert!(circular_span(&origin_valid, 1.0e-12).is_ok());
+        let origin_invalid = [
+            origin_valid[0],
+            with_scaled_weight(origin_valid[1], 1.0 + 1.0e-9),
+            origin_valid[2],
+        ];
+        assert!(circular_span(&origin_invalid, 1.0e-12).is_err());
     }
 
     #[test]
