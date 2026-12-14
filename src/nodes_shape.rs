@@ -1768,7 +1768,13 @@ fn crossing(
     }
     let g_in = lattice.value(inside);
     let g_out = lattice.value(outside);
-    let t = g_in / (g_in - g_out);
+    // A sample of exactly zero counts as outside, so the crossing would land on
+    // that grid point. Every edge meeting there would then put its own vertex
+    // at the same position and the triangles between them would have zero
+    // area. Keep each crossing a thousandth of the edge away from both ends:
+    // a negligible shift, but distinct edges give distinct points.
+    const END_GAP: f64 = 1e-3;
+    let t = (g_in / (g_in - g_out)).clamp(END_GAP, 1. - END_GAP);
     let (p, q) = (lattice.point(inside), lattice.point(outside));
     let v = [
         p[0] + (q[0] - p[0]) * t,

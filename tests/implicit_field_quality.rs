@@ -1,9 +1,10 @@
 //! Analytic CPU mesh fixtures for #165. Exercise the production mesher and
 //! topology audit, not a separate mesh extractor or GPU performance claim.
 use nodes::{
-    implicit::{mesh_field, sphere_sdf},
+    engine::Evaluator,
+    implicit::{box_sdf, mesh_field, sphere_sdf},
     mesh_fabrication::audit,
-    model::Mesh,
+    model::{Graph, Mesh, NodeKind, Value},
 };
 use std::f64::consts::{PI, TAU};
 
@@ -149,4 +150,68 @@ fn sampled_grid_handoff() {
         side.pow(3),
         elapsed.as_secs_f64() * 1000.0
     );
+}
+
+fn smallest_doubled_area(mesh: &Mesh) -> f64 {
+    mesh.triangles
+        .iter()
+        .map(|tri| {
+            let [a, b, c] = tri.map(|i| mesh.vertices[i as usize]);
+            let (u, v) = (
+                [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+            );
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A field that is exactly zero on lattice points (a box whose faces lie on
+/// sample planes) used to put several crossing vertices on the same grid
+/// point, so the mesh held zero-area triangles and the node failed.
+#[test]
+fn grid_aligned_zero_samples_do_not_make_zero_area_faces() {
+    // Extent 2 and resolution 16 sample at -2.125 + 0.25 i, so faces at
+    // +-1.125 are sampled exactly.
+    let half = [1.125; 3];
+    let mesh = mesh_field(2.0, 16, |p| Ok(box_sdf(p, half)), &|| false).unwrap();
+    check_topology(&mesh);
+    assert!(smallest_doubled_area(&mesh) > 1e-12);
+    // Marching tetrahedra cuts each of the 12 box edges by at most half a
+    // cell squared (0.25^2 / 2) along its length of 2.25.
+    let exact = 2.25_f64.powi(3);
+    let chamfer = 12. * 2.25 * 0.25 * 0.25 / 2.;
+    let measured = volume(&mesh).abs();
+    assert!(measured <= exact + 1e-9 && measured >= exact - chamfer, "{measured}");
+    for p in &mesh.vertices {
+        // Within half a cell; linear interpolation is inexact at the corners.
+        assert!(box_sdf(*p, half).abs() < 0.125, "{p:?}");
+    }
+}
+
+#[test]
+fn hollow_box_node_meshes_at_grid_aligned_resolutions() {
+    for resolution in [32., 64.] {
+        let mut graph = Graph::default();
+        let node = graph.add(NodeKind::ImplicitHollowBox, [0., 0.]).unwrap();
+        graph
+            .node_mut(node)
+            .unwrap()
+            .params
+            .insert("resolution".into(), resolution);
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        let tree = result.outputs[&node]
+            .as_ref()
+            .unwrap_or_else(|e| panic!("resolution {resolution}: {e}"));
+        let Some(Value::Mesh(mesh)) = tree.branches.values().flatten().next() else {
+            panic!("resolution {resolution}: no mesh");
+        };
+        check_topology(mesh);
+        assert!(smallest_doubled_area(mesh) > 1e-12);
+    }
 }
