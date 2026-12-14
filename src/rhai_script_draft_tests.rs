@@ -92,13 +92,26 @@ impl Fixture {
     }
 
     fn script(&self) -> &str {
-        &self.app.project.graph.node(self.id).unwrap().script
+        self.script_at(self.id)
+    }
+
+    fn script_at(&self, id: NodeId) -> &str {
+        &self.app.project.graph.node(id).unwrap().script
+    }
+
+    fn select(&mut self, id: NodeId) {
+        self.app.canvas.select_only(id);
+        self.run(vec![], false);
     }
 
     fn focus_editor(&mut self) {
+        self.focus_editor_of(self.id);
+    }
+
+    fn focus_editor_of(&mut self, id: NodeId) {
         let widget = match self.kind {
-            NodeKind::Script => crate::script_ui::rendered_script_widget_id(&self.ctx, self.id),
-            _ => crate::gcode_ui::rendered_script_widget_id(&self.ctx, self.id),
+            NodeKind::Script => crate::script_ui::rendered_script_widget_id(&self.ctx, id),
+            _ => crate::gcode_ui::rendered_script_widget_id(&self.ctx, id),
         }
         .expect("the script editor must be rendered");
         self.ctx.memory_mut(|memory| memory.request_focus(widget));
@@ -107,10 +120,36 @@ impl Fixture {
     }
 
     fn draft_text(&self) -> Option<String> {
+        self.draft_text_at(self.id)
+    }
+
+    fn draft_text_at(&self, id: NodeId) -> Option<String> {
         match self.kind {
-            NodeKind::Script => crate::script_ui::draft_text(&self.ctx, self.id),
-            _ => crate::gcode_ui::draft_text(&self.ctx, self.id),
+            NodeKind::Script => crate::script_ui::draft_text(&self.ctx, id),
+            _ => crate::gcode_ui::draft_text(&self.ctx, id),
         }
+    }
+
+    fn add_script_node(&mut self, script: &str) -> NodeId {
+        let id = self.app.project.graph.add(self.kind, [200., 0.]).unwrap();
+        self.app.project.graph.node_mut(id).unwrap().script = script.into();
+        id
+    }
+
+    fn checkpoint_with_script(&mut self, id: NodeId, script: &str) {
+        let mut previous = self.app.project.clone();
+        previous.graph.node_mut(id).unwrap().script = script.into();
+        self.app.history.checkpoint_owned(previous);
+    }
+
+    fn app_undo(&mut self) {
+        let ctx = self.ctx.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| self.app.undo(ctx));
+    }
+
+    fn app_redo(&mut self) {
+        let ctx = self.ctx.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| self.app.redo(ctx));
     }
 
     fn paste(&mut self, text: &str) {
@@ -151,6 +190,16 @@ fn save_key() -> Event {
         key: egui::Key::S,
         physical_key: Some(egui::Key::S),
         modifiers: Modifiers::COMMAND,
+        pressed: true,
+        repeat: false,
+    }
+}
+
+fn undo_key() -> Event {
+    Event::Key {
+        key: egui::Key::Z,
+        physical_key: Some(egui::Key::Z),
+        modifiers: Modifiers::COMMAND | Modifiers::CTRL,
         pressed: true,
         repeat: false,
     }
@@ -516,4 +565,234 @@ fn oversized_close_can_be_cancelled_or_explicitly_discarded() {
     assert!(f.app.allow_close);
     assert!(has_command(&output, false));
     assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+}
+
+#[test]
+fn destructive_history_draft_requires_decision_and_keeps_unaffected_draft() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-history-decision"),
+        (NodeKind::GcodeStart, "nodes-gcode-history-decision"),
+    ] {
+        for oversized in [false, true] {
+            let mut f = Fixture::new_kind(&format!("{label}-{oversized}"), kind);
+            let other = f.add_script_node("other * 2");
+            f.checkpoint_with_script(f.id, "a * 1");
+            let draft = if oversized {
+                "あ".repeat(3000)
+            } else {
+                AFTER.to_string()
+            };
+
+            f.select(f.id);
+            f.focus_editor();
+            f.paste(&draft);
+            f.select(other);
+            f.focus_editor_of(other);
+            f.paste("other * 3");
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(draft.as_str()));
+            assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+
+            f.app_undo();
+            assert_eq!(f.app.history_drafts_pending, Some(HistoryNavigation::Undo));
+            assert_eq!(f.script(), BEFORE);
+            assert_eq!(f.script_at(other), "other * 2");
+            assert!(f.app.history.can_undo());
+            assert!(!f.app.history.can_redo());
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(draft.as_str()));
+            assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+
+            f.click_text("履歴移動を中止（下書きを保持）");
+            assert!(f.app.history_drafts_pending.is_none());
+            assert_eq!(f.script(), BEFORE);
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(draft.as_str()));
+            assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+            assert!(f.app.history.can_undo());
+            assert!(!f.app.history.can_redo());
+
+            f.app_undo();
+            assert_eq!(f.app.history_drafts_pending, Some(HistoryNavigation::Undo));
+            f.click_text("対象の下書きを破棄して履歴移動");
+            assert!(f.app.history_drafts_pending.is_none());
+            assert_eq!(f.script(), "a * 1");
+            assert_eq!(f.script_at(other), "other * 2");
+            assert!(f.draft_text_at(f.id).is_none());
+            assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+            assert!(f.app.history.can_redo());
+
+            assert!(f.app.save_with_drafts(false, &f.ctx));
+            assert_eq!(f.script(), "a * 1");
+            assert_eq!(f.script_at(other), "other * 3");
+            assert!(f.draft_text_at(other).is_none());
+        }
+    }
+}
+
+#[test]
+fn unrelated_undo_and_redo_keep_changed_draft_without_modal() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-history-unrelated"),
+        (NodeKind::GcodeStart, "nodes-gcode-history-unrelated"),
+    ] {
+        for oversized in [false, true] {
+            let mut f = Fixture::new_kind(&format!("{label}-{oversized}"), kind);
+            let other = f.add_script_node("other * 2");
+            f.checkpoint_with_script(other, "other * 1");
+            let draft = if oversized {
+                "あ".repeat(3000)
+            } else {
+                AFTER.to_string()
+            };
+
+            f.select(f.id);
+            f.focus_editor();
+            f.paste(&draft);
+
+            f.app_undo();
+            assert!(f.app.history_drafts_pending.is_none());
+            assert_eq!(f.script(), BEFORE);
+            assert_eq!(f.script_at(other), "other * 1");
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(draft.as_str()));
+            assert!(f.app.history.can_redo());
+            f.run(vec![], false);
+            assert!(f.app.history_drafts_pending.is_none());
+
+            f.app_redo();
+            assert!(f.app.history_drafts_pending.is_none());
+            assert_eq!(f.script(), BEFORE);
+            assert_eq!(f.script_at(other), "other * 2");
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(draft.as_str()));
+            assert!(f.app.history.can_undo());
+        }
+    }
+}
+
+#[test]
+fn destructive_redo_draft_requires_decision_and_cancel_keeps_history() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-history-redo"),
+        (NodeKind::GcodeStart, "nodes-gcode-history-redo"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.checkpoint_with_script(f.id, "a * 1");
+        f.app_undo();
+        assert_eq!(f.script(), "a * 1");
+        assert!(f.app.history.can_redo());
+
+        f.select(f.id);
+        f.focus_editor();
+        f.paste(AFTER);
+        assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+
+        f.app_redo();
+        assert_eq!(f.app.history_drafts_pending, Some(HistoryNavigation::Redo));
+        assert_eq!(f.script(), "a * 1");
+        assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+        assert!(f.app.history.can_redo());
+
+        f.click_text("履歴移動を中止（下書きを保持）");
+        assert!(f.app.history_drafts_pending.is_none());
+        assert_eq!(f.script(), "a * 1");
+        assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+        assert!(f.app.history.can_redo());
+
+        f.app_redo();
+        assert_eq!(f.app.history_drafts_pending, Some(HistoryNavigation::Redo));
+        f.click_text("対象の下書きを破棄して履歴移動");
+        assert!(f.app.history_drafts_pending.is_none());
+        assert_eq!(f.script(), BEFORE);
+        assert!(f.draft_text().is_none());
+        assert!(f.app.history.can_undo());
+        assert!(!f.app.history.can_redo());
+    }
+}
+
+#[test]
+fn history_move_removing_draft_node_requires_decision() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-history-remove"),
+        (NodeKind::GcodeStart, "nodes-gcode-history-remove"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        let mut previous = f.app.project.clone();
+        previous.graph.remove(f.id);
+        f.app.history.checkpoint_owned(previous);
+        f.focus_editor();
+        let oversized = "あ".repeat(3000);
+        f.paste(&oversized);
+
+        f.app_undo();
+        assert_eq!(f.app.history_drafts_pending, Some(HistoryNavigation::Undo));
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+        assert!(f.app.history.can_undo());
+
+        f.click_text("履歴移動を中止（下書きを保持）");
+        assert!(f.app.history_drafts_pending.is_none());
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+        assert!(f.app.history.can_undo());
+
+        f.app_undo();
+        f.click_text("対象の下書きを破棄して履歴移動");
+        assert!(f.app.history_drafts_pending.is_none());
+        assert!(f.app.project.graph.node(f.id).is_none());
+        assert!(f.draft_text().is_none());
+        assert!(f.app.history.can_redo());
+    }
+}
+
+#[test]
+fn editor_local_undo_is_not_treated_as_destructive_history() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-history-local-undo"),
+        (NodeKind::GcodeStart, "nodes-gcode-history-local-undo"),
+    ] {
+        for oversized in [false, true] {
+            let mut f = Fixture::new_kind(&format!("{label}-{oversized}"), kind);
+            f.checkpoint_with_script(f.id, "a * 1");
+            f.focus_editor();
+            let draft = if oversized {
+                "あ".repeat(3000)
+            } else {
+                AFTER.to_string()
+            };
+            f.paste(&draft);
+            assert_eq!(f.draft_text().as_deref(), Some(draft.as_str()));
+
+            f.run(vec![undo_key()], false);
+            assert!(f.app.history_drafts_pending.is_none());
+            assert_eq!(f.script(), BEFORE);
+            assert!(f.draft_text().is_none());
+            assert!(f.app.history.can_undo());
+            assert!(!f.app.history.can_redo());
+        }
+    }
+}
+
+#[test]
+fn existing_oversized_modal_keeps_precedence_over_history_decision() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-history-modal-order"),
+        (NodeKind::GcodeStart, "nodes-gcode-history-modal-order"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.checkpoint_with_script(f.id, "a * 1");
+        f.focus_editor();
+        let oversized = "あ".repeat(3000);
+        f.paste(&oversized);
+        f.run(vec![save_key()], false);
+        assert!(f.app.oversized_pending.is_some());
+
+        f.app_undo();
+        assert!(f.app.oversized_pending.is_some());
+        assert!(f.app.history_drafts_pending.is_none());
+        assert_eq!(f.script(), BEFORE);
+        assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+        assert!(f.app.history.can_undo());
+        assert!(!f.app.history.can_redo());
+
+        f.click_text("編集に戻る（下書きを保持）");
+        assert!(f.app.oversized_pending.is_none());
+        assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+    }
 }

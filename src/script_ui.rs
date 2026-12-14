@@ -56,6 +56,33 @@ pub(crate) fn script_project_changed(ctx: &egui::Context) {
     release_retired_script_node_focus(ctx, &retired);
 }
 
+/// Node IDs whose edited Script draft can survive a history move from
+/// `previous` to `graph`: the same node, kind, and saved source must remain.
+fn retained_script_edit_ids(
+    edits: &ScriptNodeEdits,
+    previous: &Graph,
+    graph: &Graph,
+) -> std::collections::BTreeSet<NodeId> {
+    let scripts: std::collections::BTreeMap<_, _> = previous
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            edits
+                .widgets
+                .get(&node.id)
+                .is_some_and(|&kind| kind == node.kind)
+                .then_some((node.id, (node.kind, node.script.as_str())))
+        })
+        .collect();
+    graph
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            (scripts.get(&node.id) == Some(&(node.kind, node.script.as_str()))).then_some(node.id)
+        })
+        .collect()
+}
+
 /// A successful history step can retire one Script node and make its numeric
 /// ID reusable. Keep drafts for nodes still present with the same kind and
 /// saved source; otherwise an old TextEdit Undo can replay pre-history text.
@@ -66,25 +93,7 @@ pub(crate) fn script_graph_restored(ctx: &egui::Context, previous: &Graph, graph
         if edits.widgets.is_empty() {
             return Vec::new();
         }
-        let scripts: std::collections::BTreeMap<_, _> = previous
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                edits
-                    .widgets
-                    .get(&node.id)
-                    .is_some_and(|&kind| kind == node.kind)
-                    .then_some((node.id, (node.kind, node.script.as_str())))
-            })
-            .collect();
-        let retained: std::collections::BTreeSet<_> = graph
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                (scripts.get(&node.id) == Some(&(node.kind, node.script.as_str())))
-                    .then_some(node.id)
-            })
-            .collect();
+        let retained = retained_script_edit_ids(edits, previous, graph);
         let removed: Vec<_> = edits
             .widgets
             .keys()
@@ -105,6 +114,72 @@ pub(crate) fn script_graph_restored(ctx: &egui::Context, previous: &Graph, graph
         retired
     });
     release_retired_script_node_focus(ctx, &retired);
+}
+
+/// Count any unapplied Script drafts, valid or oversized.
+pub(crate) fn changed_script_draft_count(ctx: &egui::Context) -> usize {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key())
+            .buffers
+            .len()
+    })
+}
+
+/// Number of unapplied Script drafts that a history move from `previous` to
+/// `graph` would retire.
+pub(crate) fn affected_script_draft_count(
+    ctx: &egui::Context,
+    previous: &Graph,
+    graph: &Graph,
+) -> usize {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        if edits.widgets.is_empty() {
+            return 0;
+        }
+        let retained = retained_script_edit_ids(edits, previous, graph);
+        edits
+            .buffers
+            .keys()
+            .filter(|id| !retained.contains(id))
+            .count()
+    })
+}
+
+/// Explicitly discard only the Script drafts a history move would retire.
+/// Drafts that remain valid for the target graph are left untouched.
+pub(crate) fn discard_affected_script_drafts(
+    ctx: &egui::Context,
+    previous: &Graph,
+    graph: &Graph,
+) -> bool {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        let revision = edits.revision;
+        if edits.widgets.is_empty() {
+            return Vec::new();
+        }
+        let retained = retained_script_edit_ids(edits, previous, graph);
+        let ids: Vec<_> = edits
+            .buffers
+            .keys()
+            .filter(|id| !retained.contains(id))
+            .copied()
+            .collect();
+        for id in &ids {
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = ids
+            .into_iter()
+            .map(|id| script_node_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    release_retired_script_node_focus(ctx, &retired);
+    !retired.is_empty()
 }
 
 fn release_retired_script_node_focus(ctx: &egui::Context, retired: &[egui::Id]) {

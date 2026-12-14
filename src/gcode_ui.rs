@@ -463,6 +463,36 @@ pub(crate) fn discard_oversized_script_drafts(
     discarded
 }
 
+/// Node IDs whose edited G-code draft can survive a history move from
+/// `previous` to `graph`: the same node, kind, and saved source must remain.
+fn retained_script_edit_ids(
+    edits: &ScriptEditDocument,
+    previous: &nodes::model::Graph,
+    graph: &nodes::model::Graph,
+) -> std::collections::BTreeSet<nodes::model::NodeId> {
+    // Both history snapshots already exist. Compare saved scripts by borrowed
+    // text, and retire a same-kind widget if its base changed: otherwise the
+    // old local TextEdit Undo can replay pre-history text.
+    let scripts: std::collections::BTreeMap<_, _> = previous
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            edits
+                .widgets
+                .get(&node.id)
+                .is_some_and(|&kind| kind == node.kind)
+                .then_some((node.id, (node.kind, node.script.as_str())))
+        })
+        .collect();
+    graph
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            (scripts.get(&node.id) == Some(&(node.kind, node.script.as_str()))).then_some(node.id)
+        })
+        .collect()
+}
+
 /// A successful history step can retire one node and make its numeric ID
 /// reusable. Keep drafts for editor nodes still present with the same kind.
 pub(crate) fn script_graph_restored(
@@ -476,28 +506,7 @@ pub(crate) fn script_graph_restored(
         if edits.widgets.is_empty() {
             return Vec::new();
         }
-        // Both history snapshots already exist. Compare saved scripts by
-        // borrowed text, and retire a same-kind widget if its base changed:
-        // otherwise the old local TextEdit Undo can replay pre-history text.
-        let scripts: std::collections::BTreeMap<_, _> = previous
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                edits
-                    .widgets
-                    .get(&node.id)
-                    .is_some_and(|&kind| kind == node.kind)
-                    .then_some((node.id, (node.kind, node.script.as_str())))
-            })
-            .collect();
-        let retained: std::collections::BTreeSet<_> = graph
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                (scripts.get(&node.id) == Some(&(node.kind, node.script.as_str())))
-                    .then_some(node.id)
-            })
-            .collect();
+        let retained = retained_script_edit_ids(edits, previous, graph);
         let removed: Vec<_> = edits
             .widgets
             .keys()
@@ -518,6 +527,72 @@ pub(crate) fn script_graph_restored(
         retired
     });
     release_retired_script_focus(ctx, &retired);
+}
+
+/// Count any unapplied G-code drafts, valid or oversized.
+pub(crate) fn changed_script_draft_count(ctx: &egui::Context) -> usize {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key())
+            .buffers
+            .len()
+    })
+}
+
+/// Number of unapplied G-code drafts that a history move from `previous` to
+/// `graph` would retire.
+pub(crate) fn affected_script_draft_count(
+    ctx: &egui::Context,
+    previous: &nodes::model::Graph,
+    graph: &nodes::model::Graph,
+) -> usize {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        if edits.widgets.is_empty() {
+            return 0;
+        }
+        let retained = retained_script_edit_ids(edits, previous, graph);
+        edits
+            .buffers
+            .keys()
+            .filter(|id| !retained.contains(id))
+            .count()
+    })
+}
+
+/// Explicitly discard only the G-code drafts a history move would retire.
+/// Drafts that remain valid for the target graph are left untouched.
+pub(crate) fn discard_affected_script_drafts(
+    ctx: &egui::Context,
+    previous: &nodes::model::Graph,
+    graph: &nodes::model::Graph,
+) -> bool {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        if edits.widgets.is_empty() {
+            return Vec::new();
+        }
+        let retained = retained_script_edit_ids(edits, previous, graph);
+        let ids: Vec<_> = edits
+            .buffers
+            .keys()
+            .filter(|id| !retained.contains(id))
+            .copied()
+            .collect();
+        for id in &ids {
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = ids
+            .into_iter()
+            .map(|id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    release_retired_script_focus(ctx, &retired);
+    !retired.is_empty()
 }
 
 fn release_retired_script_focus(ctx: &egui::Context, retired: &[egui::Id]) {

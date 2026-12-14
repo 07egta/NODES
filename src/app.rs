@@ -341,6 +341,21 @@ enum OversizedIntent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryNavigation {
+    Undo,
+    Redo,
+}
+
+impl HistoryNavigation {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Undo => "元に戻る（Undo）",
+            Self::Redo => "やり直す（Redo）",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkspaceMode {
     Cad,
     Nodes,
@@ -684,6 +699,8 @@ pub struct NodesApp {
     recovery_slot: Option<persistence::RecoverySlot>,
     /// A save/departure waiting on an explicit oversized-draft decision.
     oversized_pending: Option<OversizedIntent>,
+    /// An undo/redo waiting on an explicit decision for drafts it would retire.
+    history_drafts_pending: Option<HistoryNavigation>,
     /// A recovered document must first be published at a new, unused path.
     recovered_copy: bool,
     ui_scale: f32,
@@ -920,6 +937,7 @@ impl NodesApp {
             recovery_inspection: None,
             recovery_slot: None,
             oversized_pending: None,
+            history_drafts_pending: None,
             recovered_copy: false,
             ui_scale,
             screenshot,
@@ -1412,6 +1430,61 @@ impl NodesApp {
             || crate::script_ui::oversized_script_draft_count(ctx, &self.project.graph) > 0
     }
 
+    fn has_changed_script_drafts(&self, ctx: &egui::Context) -> bool {
+        crate::gcode_ui::changed_script_draft_count(ctx) > 0
+            || crate::script_ui::changed_script_draft_count(ctx) > 0
+    }
+
+    fn peek_history_target(&self, direction: HistoryNavigation) -> Option<Project> {
+        match direction {
+            HistoryNavigation::Undo => self.history.peek_undo(),
+            HistoryNavigation::Redo => self.history.peek_redo(),
+        }
+    }
+
+    /// True when moving to `target` would make a changed Script or G-code
+    /// draft unusable. Only the same node, kind, and saved source may keep it.
+    fn history_retires_script_drafts(&self, ctx: &egui::Context, target: &Project) -> bool {
+        crate::gcode_ui::affected_script_draft_count(ctx, &self.project.graph, &target.graph) > 0
+            || crate::script_ui::affected_script_draft_count(
+                ctx,
+                &self.project.graph,
+                &target.graph,
+            ) > 0
+    }
+
+    fn existing_modal_blocks_history(&self) -> bool {
+        self.confirm_action.is_some()
+            || self.oversized_pending.is_some()
+            || self.after_save.is_some()
+            || self.new_project_open
+            || self.project_properties_name.is_some()
+            || !self.recovery.is_empty()
+            || self.file_picker.is_some()
+    }
+
+    fn block_history_for_drafts(
+        &mut self,
+        ctx: &egui::Context,
+        direction: HistoryNavigation,
+    ) -> bool {
+        if self.history_drafts_pending.is_some() {
+            return true;
+        }
+        if !self.has_changed_script_drafts(ctx) {
+            return false;
+        }
+        let Some(target) = self.peek_history_target(direction) else {
+            return false;
+        };
+        if !self.history_retires_script_drafts(ctx, &target) {
+            return false;
+        }
+        self.history_drafts_pending = Some(direction);
+        ctx.request_repaint();
+        true
+    }
+
     fn block_for_oversized_drafts(&mut self, ctx: &egui::Context, intent: OversizedIntent) -> bool {
         if self.oversized_pending.is_some() {
             return true;
@@ -1475,6 +1548,7 @@ impl NodesApp {
         self.confirm_action.is_some()
             || self.after_save.is_some()
             || self.oversized_pending.is_some()
+            || self.history_drafts_pending.is_some()
             || self
                 .file_picker
                 .as_ref()
@@ -2569,6 +2643,11 @@ impl NodesApp {
         self.suppress_history = true;
     }
     fn undo(&mut self, ctx: &egui::Context) {
+        // Existing confirmation, picker, and oversized-draft modals own the
+        // frame and must not be bypassed by a history shortcut.
+        if self.existing_modal_blocks_history() {
+            return;
+        }
         // Seal an in-progress edit as one entry before traversing history.
         // Otherwise Ctrl+Z can skip that edit and restore an older snapshot.
         let mut recalculate = false;
@@ -2579,6 +2658,15 @@ impl NodesApp {
             self.dirty |= edited;
             recalculate = needs_compute;
         }
+        if self.block_history_for_drafts(ctx, HistoryNavigation::Undo) {
+            if recalculate {
+                self.queue_compute();
+            }
+            return;
+        }
+        self.undo_now(ctx, recalculate);
+    }
+    fn undo_now(&mut self, ctx: &egui::Context, recalculate: bool) {
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             crate::script_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
@@ -2596,11 +2684,20 @@ impl NodesApp {
         }
     }
     fn redo(&mut self, ctx: &egui::Context) {
+        if self.existing_modal_blocks_history() {
+            return;
+        }
         // A real pending edit forks the history. Do not replay an obsolete
         // redo over it, and let the gesture finish normally as one entry.
         if self.pending_history_edit() {
             return;
         }
+        if self.block_history_for_drafts(ctx, HistoryNavigation::Redo) {
+            return;
+        }
+        self.redo_now(ctx);
+    }
+    fn redo_now(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             crate::script_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
@@ -6340,6 +6437,78 @@ impl NodesApp {
         }
     }
 
+    fn history_drafts_dialog(&mut self, ctx: &egui::Context) {
+        let Some(direction) = self.history_drafts_pending else {
+            return;
+        };
+        // Existing confirmation, recovery, and oversized-draft modals keep precedence.
+        if self.existing_modal_blocks_history() {
+            return;
+        }
+        let Some(target) = self.peek_history_target(direction) else {
+            self.history_drafts_pending = None;
+            return;
+        };
+        let gcode =
+            crate::gcode_ui::affected_script_draft_count(ctx, &self.project.graph, &target.graph);
+        let script =
+            crate::script_ui::affected_script_draft_count(ctx, &self.project.graph, &target.graph);
+        if gcode + script == 0 {
+            self.history_drafts_pending = None;
+            return;
+        }
+        let action = direction.label();
+        let modal = egui::Modal::new(egui::Id::new("history_script_drafts")).show(ctx, |ui| {
+            ui.set_width(500.);
+            ui.heading("履歴を移動すると未適用の下書きが失われます");
+            ui.label(format!(
+                "Gコード {gcode} 件 / スクリプト {script} 件の未適用の下書きが、{action} の移動先では使えません。"
+            ));
+            ui.label(
+                "保存済みの文章は変更していません。対象の下書きだけを破棄して履歴を移動するか、移動を中止して編集を続けてください。",
+            );
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                let back = ui
+                    .button("履歴移動を中止（下書きを保持）")
+                    .clicked();
+                let discard = ui
+                    .button("対象の下書きを破棄して履歴移動")
+                    .clicked();
+                (back, discard)
+            })
+            .inner
+        });
+        let (back, discard) = modal.inner;
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.history_drafts_pending = None;
+        } else if discard {
+            let Some(direction) = self.history_drafts_pending.take() else {
+                return;
+            };
+            let Some(target) = self.peek_history_target(direction) else {
+                return;
+            };
+            crate::gcode_ui::discard_affected_script_drafts(
+                ctx,
+                &self.project.graph,
+                &target.graph,
+            );
+            crate::script_ui::discard_affected_script_drafts(
+                ctx,
+                &self.project.graph,
+                &target.graph,
+            );
+            match direction {
+                HistoryNavigation::Undo => self.undo_now(ctx, false),
+                HistoryNavigation::Redo => self.redo_now(ctx),
+            }
+        }
+    }
+
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
         if self.recovery.is_empty() {
             return;
@@ -6618,6 +6787,7 @@ impl eframe::App for NodesApp {
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
             && self.oversized_pending.is_none()
+            && self.history_drafts_pending.is_none()
             && !self.new_project_open
             && self.project_properties_name.is_none()
             && self.recovery.is_empty()
@@ -6868,9 +7038,11 @@ impl eframe::App for NodesApp {
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
         self.oversized_drafts_dialog(ctx);
+        self.history_drafts_dialog(ctx);
         if !showing_recovery
             && self.confirm_action.is_none()
             && self.oversized_pending.is_none()
+            && self.history_drafts_pending.is_none()
             && self.file_picker.is_none()
             && let Some(failure) = &self.external_open_failure
             && let Some(action) = failure.show(ctx)
