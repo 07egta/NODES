@@ -303,12 +303,64 @@ pub fn measure_volume(b: &Body) -> Result<f64> {
 
 fn uncertified_mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     let size = b.size();
+    if let Some(measured) = small_mass(b, size) {
+        // Its topology counts take the body's own coarse mesh, made by `measure`.
+        return Ok((measured, None));
+    }
     if let Some(local) = separated_mass_scale(b, size)
         && let Ok(measured) = mass_at_size(b, topology, local, true)
     {
         return Ok(measured);
     }
     mass_at_size(b, topology, size, false)
+}
+
+/// Bodies smaller than this (mm, the diagonal of their vertices' box) are measured as a copy
+/// at [`MEASURE_SIZE`]: see [`small_mass`].
+const SMALL_MEASURE: f64 = 1.0;
+/// The size (mm) a body smaller than [`SMALL_MEASURE`] is measured at, at least.
+const MEASURE_SIZE: f64 = 100.0;
+
+/// The mass properties of a body smaller than [`SMALL_MEASURE`], measured on a copy scaled up by
+/// a power of two to at least [`MEASURE_SIZE`] about its box's centre, and scaled back.
+///
+/// The meshes [`mass_at_size`] measures with are made at chord tolerances in proportion to the
+/// body's size, down to floors in millimetres (1e-3, 2e-4 and 1e-4 mm) that keep a millimetre
+/// part from meshing to nothing; and the meshing itself compares points with truck's fixed
+/// `TOLERANCE` (1e-6 mm). A part 0.4 mm across meshes at those floors, several times coarser
+/// for its size than the same part at 40 mm, so a boolean whose result was the same shape to
+/// 1e-9 at either size measured 5e-4 apart in volume, as did a plain cylinder. Its copy at 100
+/// mm or more meshes exactly as a part that size does. The scaling by a power of two is exact,
+/// so the volume, area and centre divide back without rounding. `None` for bodies of 1 mm and
+/// more (measured as they lie, as before), mesh bodies, and if the copy cannot be measured.
+fn small_mass(b: &Body, size: f64) -> Option<MassMeasure> {
+    use truck_modeling as mt;
+    if !(size.is_finite() && size > 0.0 && size < SMALL_MEASURE) || b.triangle_mesh().is_some() {
+        return None;
+    }
+    let k = (MEASURE_SIZE / size).log2().ceil().exp2();
+    let mut bounds = Aabb3::EMPTY;
+    for v in b.solid.vertex_iter() {
+        bounds.add(crate::body::from_p3(v.point()));
+    }
+    let c = bounds.center();
+    if !(k.is_finite() && c.is_finite()) {
+        return None;
+    }
+    let into = mt::Matrix4::from_scale(k) * mt::Matrix4::from_translation(mt::Vector3::new(-c.x, -c.y, -c.z));
+    let copy = b.placed(&into).ok()?.with_boundary_tol(b.boundary_tol.map(|t| t * k));
+    if copy.size() < SMALL_MEASURE {
+        return None;
+    }
+    let (m, _) = uncertified_mass(&copy, false).ok()?;
+    let back = |p: Vec3| p / k + c;
+    let measured = MassMeasure {
+        volume: m.volume / (k * k * k),
+        area: m.area / (k * k),
+        centroid: back(m.centroid),
+        bbox: Aabb3 { min: back(m.bbox.min), max: back(m.bbox.max) },
+    };
+    (measured.volume.is_finite() && measured.area.is_finite() && measured.centroid.is_finite()).then_some(measured)
 }
 
 /// For a compact shell, the gap to another shell is not a feature size.
