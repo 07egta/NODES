@@ -96,6 +96,7 @@
         "params": {
           "alternate": 0.0,
           "angle": 0.0,
+          "bottom_density": 100.0,
           "bottom_layers": 2.0,
           "density": 0.0,
           "inset": 1.0,

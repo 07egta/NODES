@@ -137,6 +137,7 @@ fn nested_fixed_project() -> (Project, NodeId) {
     inner.notes.push(Note {
         text: "内部メモ".into(),
         position: [20., 30.],
+        title: String::new(),
     });
     let mut graph = Graph::default();
     graph.clusters.push(ClusterDef {
