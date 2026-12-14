@@ -97,6 +97,7 @@ mod mesh_convert;
 mod meshbody;
 #[cfg(test)]
 mod modify_history_tests;
+mod nearest_search;
 mod native;
 mod numbered;
 mod offset;

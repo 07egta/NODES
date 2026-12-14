@@ -9,11 +9,12 @@
 
 use std::collections::HashMap;
 
-use mt::{BoundedCurve, BoundedSurface, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
+use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
 use solidcraft_geom::{Grid, Vec3};
 use truck_modeling as mt;
 
 use crate::body::{Body, from_p3, p3};
+use crate::nearest_search::NearestSearch;
 use crate::build::interpolate_net;
 use crate::history::FaceOrigin;
 use crate::surfaces::{Offset, map_curve, map_surface, surface_body};
@@ -45,69 +46,8 @@ enum How {
     },
 }
 
-/// Truck's pre-search for a revolved surface (`Surface::search_nearest_parameter` with no
-/// hint) evaluates the surface on a 101 × 101 grid for every query point.
-const REVOLVED_PRESEARCH_DIVISION: usize = 100;
 /// Newton trials of every nearest-point search here.
 const SEARCH_TRIALS: usize = 100;
-
-/// `surface.search_nearest_parameter(p, None, 100)`, answer for answer, for many points on one
-/// surface. Truck evaluates a revolved surface (a sphere's patches, a lathe profile) on the
-/// same 101 × 101 pre-search grid for every query, which made fitting a moved edge (hundreds
-/// of queries) almost all of an offset or a thicken. Here that grid is evaluated once and kept;
-/// the nearest grid point is chosen in the same order with the same comparison, and the same
-/// Newton search follows, so every result is bit-identical. Other surfaces use truck's own
-/// search unchanged.
-pub(crate) struct NearestSearch {
-    surface: mt::Surface,
-    /// The revolved surface's pre-search grid: parameters and the point there, in truck's order.
-    grid: Vec<((f64, f64), mt::Point3)>,
-}
-
-impl NearestSearch {
-    pub(crate) fn new(surface: mt::Surface) -> NearestSearch {
-        let mut grid = Vec::new();
-        if let mt::Surface::RevolutedCurve(revolved) = &surface {
-            // As `truck_geotrait::algo::surface::presearch` walks its grid.
-            let ((u0, u1), (v0, v1)) = revolved.range_tuple();
-            let division = REVOLVED_PRESEARCH_DIVISION;
-            grid.reserve((division + 1) * (division + 1));
-            for i in 0..=division {
-                for j in 0..=division {
-                    let p = i as f64 / division as f64;
-                    let q = j as f64 / division as f64;
-                    let u = u0 * (1.0 - p) + u1 * p;
-                    let v = v0 * (1.0 - q) + v1 * q;
-                    grid.push(((u, v), revolved.subs(u, v)));
-                }
-            }
-        }
-        NearestSearch { surface, grid }
-    }
-
-    pub(crate) fn surface(&self) -> &mt::Surface {
-        &self.surface
-    }
-
-    /// The parameters on the surface nearest `point` (truck's answer, `None` where it fails).
-    pub(crate) fn nearest(&self, point: mt::Point3) -> Option<(f64, f64)> {
-        match &self.surface {
-            mt::Surface::RevolutedCurve(revolved) if !self.grid.is_empty() => {
-                let mut hint = (0.0, 0.0);
-                let mut min = f64::INFINITY;
-                for &(uv, at) in &self.grid {
-                    let dist = mt::MetricSpace::distance2(at, point);
-                    if dist < min {
-                        min = dist;
-                        hint = uv;
-                    }
-                }
-                mt::algo::surface::search_nearest_parameter(revolved, point, hint, SEARCH_TRIALS)
-            }
-            surface => surface.search_nearest_parameter(point, None, SEARCH_TRIALS),
-        }
-    }
-}
 
 impl FaceMover {
     /// A mover for `face` at each of `distances` (along its outward normal), refused where a
@@ -283,7 +223,7 @@ pub fn offset_surface(body: &Body, faces: &[usize], distance: f64, tolerance: f6
 /// The point `p` on `s` (absolute) moved by `d` along the surface's own normal there.
 fn offset_point(search: &NearestSearch, p: Vec3, d: f64) -> Result<Vec3> {
     let s = search.surface();
-    let hint = search.nearest(p3(p)).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
+    let hint = search.nearest(p3(p), SEARCH_TRIALS).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
     // Truck stops its search on an absolute determinant test. On a surface whose parameter
     // spans make a derivative tiny (a U span of 1e10 is enough) that test fires at once and
     // the coarse pre-search grid cell is returned, so every sample of a moved edge would jump
@@ -365,7 +305,7 @@ fn fit(f: &mt::Face, search: &NearestSearch, distance: f64, tolerance: f64) -> R
         let (t0, t1) = c.range_tuple();
         for k in 0..=16 {
             let q = c.subs(t0 + (t1 - t0) * k as f64 / 16.0);
-            if let Some((u, v)) = search.nearest(q) {
+            if let Some((u, v)) = search.nearest(q, SEARCH_TRIALS) {
                 (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
             }
         }
@@ -567,44 +507,6 @@ mod tests {
         let joined = offset_surface(&c, &halves, 0.0, 0.01).unwrap();
         assert_eq!(edges(&out), edges(&joined), "the halves still share their seams");
         assert!(offset_surface(&c, &halves, -10.5, 0.01).is_err());
-    }
-
-    /// The kept pre-search grid answers exactly as truck's own search, query for query: on a
-    /// sphere's patches (revolved surfaces) and a box's planes, for points on the face's edges
-    /// and inside it, moved off it either way, and far away.
-    #[test]
-    fn kept_presearch_grid_answers_bit_for_bit_as_truck() {
-        let bits = |uv: Option<(f64, f64)>| uv.map(|(u, v)| (u.to_bits(), v.to_bits()));
-        let centre = Vec3::new(1.0, -2.0, 0.5);
-        let ball = sphere(centre, 10.0).unwrap();
-        let block = box_solid(Vec3::new(-3.0, -4.0, -5.0), Vec3::new(6.0, 7.0, 8.0)).unwrap();
-        let (mut revolved, mut queries) = (0, 0);
-        for body in [&ball, &block] {
-            for face in body.solid.face_iter() {
-                let s = face.surface();
-                revolved += usize::from(matches!(s, mt::Surface::RevolutedCurve(_)));
-                let search = NearestSearch::new(s.clone());
-                let mut probes = Vec::new();
-                for e in face.absolute_boundaries().iter().flat_map(|w| w.edge_iter()) {
-                    let c = e.curve();
-                    let (t0, t1) = c.range_tuple();
-                    for k in 0..=12 {
-                        probes.push(from_p3(c.subs(t0 + (t1 - t0) * k as f64 / 12.0)));
-                    }
-                }
-                let n = probes.len() as f64;
-                probes.push(probes.iter().fold(Vec3::ZERO, |a, p| a + *p) * (1.0 / n));
-                for q in probes {
-                    let out = q - centre;
-                    for p in [q, centre + out * 1.05, centre + out * 0.95, q + Vec3::new(0.3, -0.2, 0.1), centre + out * 20.0] {
-                        let want = s.search_nearest_parameter(p3(p), None, 100);
-                        assert_eq!(bits(search.nearest(p3(p))), bits(want), "at {p:?}");
-                        queries += 1;
-                    }
-                }
-            }
-        }
-        assert!(revolved >= 6 && queries > 1000, "{revolved} revolved faces, {queries} queries");
     }
 
     /// A sphere (fitted faces) moved out by 2: area 4π·12², within the tolerance; moved in to
