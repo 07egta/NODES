@@ -4,7 +4,9 @@
 //! sides; sub-resolution fragments are all-or-nothing; usable pieces keep exact
 //! plane cut points and distinct near-cut vertices. A fully coplanar closed path
 //! is a no-op, while a maximal on-plane run is a coincident interval whose entry
-//! and exit visits are cut boundaries. This is not a RhinoCommon parity claim.
+//! and exit visits are cut boundaries. Near-seam sampling uses
+//! `curve_plane_sample_path` so the exact appended seam survives. This is not a
+//! RhinoCommon parity claim.
 
 use nodes::curve_geometry::{CurveGeometry, NurbsCurve};
 use nodes::gh_curve_surface::run_item;
@@ -185,6 +187,59 @@ fn closed_analytic_circle_contact_is_original_and_crossing_splits() {
     // A true crossing returns exactly two sampled pieces with exact cut planes.
     let output = split(&value, 0., 0.);
     assert_cyclic_pieces(&output, 2, 0, 0.);
+}
+
+#[test]
+fn closed_near_seam_polyline_keeps_exact_closure() {
+    // The last distinct vertex is 1e-10 from the seam. dense_path would drop the
+    // appended exact seam; curve_plane_sample_path keeps it while the two distant
+    // true crossings still split.
+    let input = [
+        [0., 0., -1.],
+        [1., 0., -2.],
+        [2., 0., 1.],
+        [3., 0., -1.],
+        [1e-10, 0., -1.],
+    ];
+    for direction in [
+        input.to_vec(),
+        input.iter().rev().copied().collect::<Vec<_>>(),
+    ] {
+        let (value, _) = closed_poly(&direction);
+        let output = split(&value, 2., 0.);
+        assert_cyclic_pieces(&output, 2, 2, 0.);
+        let all: Vec<P> = piece_points(&output).into_iter().flatten().collect();
+        assert!(all.contains(&[0., 0., -1.]));
+        assert!(all.contains(&[1e-10, 0., -1.]));
+    }
+}
+
+#[test]
+fn closed_analytic_near_seam_keeps_exact_closure() {
+    // The y radius is 1e-8, so the last preview sample is about 2e-10 from the
+    // seam. The exact appended seam must survive; the y=0 crossings still split.
+    let geometry = CurveGeometry::arc([0., 0., 0.], [R, 0., 0.], [0., 1e-8, 0.], 0., TAU).unwrap();
+    let curve = Arc::new(Curve {
+        points: geometry.preview(32, &|| false).unwrap(),
+        closed: true,
+        geometry: Some(geometry),
+    });
+    let value = Value::Curve(Arc::clone(&curve));
+    assert_cyclic_pieces(&split(&value, 1., 0.), 2, 1, 0.);
+}
+
+#[test]
+fn closed_flag_with_open_analytic_geometry_returns_original() {
+    // A closed flag on a genuinely open half-circle is inconsistent. Do not
+    // synthesize a closure; the helper must keep the original exact Value.
+    let geometry = CurveGeometry::arc([0., 0., 0.], [R, 0., 0.], [0., R, 0.], 0., PI).unwrap();
+    let curve = Arc::new(Curve {
+        points: geometry.preview(32, &|| false).unwrap(),
+        closed: true,
+        geometry: Some(geometry),
+    });
+    let value = Value::Curve(Arc::clone(&curve));
+    assert_original(&split(&value, 0., 0.), &curve);
 }
 
 #[test]

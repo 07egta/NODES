@@ -13,10 +13,13 @@
 //!   otherwise non-coplanar path is a coincident interval whose entry and exit
 //!   visits are cut boundaries.
 //!
-//! This is a NODES decision, not a RhinoCommon parity claim. Sampling,
-//! cancellation and point limits use the existing shared path.
+//! This is a NODES decision, not a RhinoCommon parity claim. Sampling uses
+//! `curve_plane_sample_path` (distinct vertices, exact-repeat removal) so a
+//! near seam does not erase the appended closure. An inconsistent analytic Value
+//! stays a no-op instead of receiving a synthetic closure. Cancellation and
+//! point limits use the existing shared path.
 
-use super::{MAX_POINTS, P, R, curve_plane_crossing_point, dense_path, dist};
+use super::{MAX_POINTS, P, R, curve_plane_crossing_point, curve_plane_sample_path, dist};
 use crate::curve_geometry::{CurveGeometry, NurbsCurve};
 use crate::engine::{cancelled, finite_point};
 use crate::model::{Curve, Value};
@@ -30,17 +33,17 @@ pub(super) fn run(
     stop: &dyn Fn() -> bool,
 ) -> R<Vec<Value>> {
     cancelled(stop)?;
-    let path = dense_path(c, stop)?;
+    let path = curve_plane_sample_path(c, stop)?;
     let original =
         || -> R<Vec<Value>> { Ok(a.first().map(|v| (*v).clone()).into_iter().collect()) };
 
+    // curve_plane_sample_path appends the seam only when the geometry is
+    // actually closed and removes only exact repeats. Do not synthesize a
+    // closure for an inconsistent analytic Value.
     if path.len() < 3 || path.first() != path.last() {
         return original();
     }
     let m = path.len() - 1;
-    if m < 2 {
-        return original();
-    }
 
     let side = |i: usize| -> i8 {
         let d = path[i][axis] - position;
@@ -115,11 +118,9 @@ pub(super) fn run(
     // Rejoin the head and tail across the original seam. When the seam itself is
     // a cut visit, the final `[seam, seam]` fragment is merged into the head and
     // then removed by exact adjacent-repeat dedup, so the seam stays a boundary.
-    if pieces.len() > 1 {
-        let head = pieces.remove(0);
-        if let Some(last) = pieces.last_mut() {
-            last.extend(head.into_iter().skip(1));
-        }
+    let head = pieces.remove(0);
+    if let Some(last) = pieces.last_mut() {
+        last.extend(head.into_iter().skip(1));
     }
 
     let mut usable: Vec<Vec<P>> = Vec::new();
@@ -136,12 +137,8 @@ pub(super) fn run(
     }
 
     let mut out = Vec::new();
-    for mut piece in usable {
-        piece.dedup();
+    for piece in usable {
         out.push(exact_poly_value(piece)?);
-    }
-    if out.len() < 2 {
-        return original();
     }
 
     // Completeness: consecutive pieces share the exact cut point cyclically, and
