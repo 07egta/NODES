@@ -184,7 +184,11 @@ fn guarded<T>(tally: &mut Tally, f: impl FnOnce() -> T) -> Option<T> {
     tally.cases += 1;
     let start = Instant::now();
     let out = catch_unwind(AssertUnwindSafe(f));
-    if start.elapsed() > Duration::from_secs(2) {
+    // This is a hang guard, not a benchmark. Each case takes about 0.2 s
+    // alone, but the whole test suite runs many test binaries in parallel,
+    // and on a busy 4-CPU machine one case took just over 2 s. 20 s still
+    // catches a runaway case without depending on how busy the machine is.
+    if start.elapsed() > Duration::from_secs(20) {
         tally.slow += 1;
     }
     match out {
