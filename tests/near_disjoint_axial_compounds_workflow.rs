@@ -91,9 +91,15 @@ fn near_disjoint_axial_compounds_measure_both_materials_after_reopen() {
     let saved = dir.0.join("reopen.morph");
     let edits = dir.0.join("noop.json");
     fs::write(&edits, br#"{"api_version":1,"edits":[]}"#).unwrap();
+    let rotated = |degrees: f64| {
+        let angle = degrees.to_radians();
+        [8.1 * angle.cos(), 8.1 * angle.sin()]
+    };
     for (xyz, delta) in [
         ([0., 0., 0.], [8.1, 0.]),
         ([0., 0., 0.], [5.7, 5.7]),
+        ([0., 0., 0.], rotated(22.5)),
+        ([0., 0., 0.], rotated(11.25)),
         ([65_536., -65_536., 32.], [8.1, 0.]),
         ([-65_536., 65_536., -64.], [5.7, 5.7]),
         ([0., 0., 0.], [16., 0.]),
