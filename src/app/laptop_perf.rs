@@ -348,6 +348,19 @@ struct TimingRow {
     cached: bool,
 }
 
+fn node_label(graph: &Graph, id: NodeId) -> String {
+    graph.node(id).map_or_else(
+        || format!("#{id}"),
+        |node| {
+            if node.name.is_empty() {
+                node.kind.spec().label.to_owned()
+            } else {
+                node.name.clone()
+            }
+        },
+    )
+}
+
 #[derive(Debug, PartialEq)]
 struct TimingRanking {
     serial: u64,
@@ -383,23 +396,11 @@ impl TimingRanking {
         });
         let rows = timings
             .into_iter()
-            .map(|(id, timing)| {
-                let label = graph.node(id).map_or_else(
-                    || format!("#{id}"),
-                    |node| {
-                        if node.name.is_empty() {
-                            node.kind.spec().label.to_owned()
-                        } else {
-                            node.name.clone()
-                        }
-                    },
-                );
-                TimingRow {
-                    id,
-                    label,
-                    elapsed_ms: timing.elapsed_ms,
-                    cached: timing.cached,
-                }
+            .map(|(id, timing)| TimingRow {
+                id,
+                label: node_label(graph, id),
+                elapsed_ms: timing.elapsed_ms,
+                cached: timing.cached,
             })
             .collect();
         Self {
@@ -420,15 +421,35 @@ impl TimingRanking {
     }
 }
 
+fn ranking_for_display(timing: Option<&TimingRanking>, stale: bool) -> Option<&TimingRanking> {
+    if stale { None } else { timing }
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) open: bool,
     pub(super) settings: Settings,
     pub(super) report: Option<Report>,
     timing: Option<TimingRanking>,
+    labels_dirty: bool,
 }
 
 impl Panel {
+    /// A display-name change is not a new evaluation, so keep the timing cache
+    /// and refresh only the labels of the bounded displayed rows.
+    pub(super) fn labels_changed(&mut self) {
+        self.labels_dirty = true;
+    }
+
+    fn refresh_labels(&mut self, graph: &Graph) {
+        if let Some(ranking) = &mut self.timing {
+            for row in &mut ranking.rows {
+                row.label = node_label(graph, row.id);
+            }
+        }
+        self.labels_dirty = false;
+    }
+
     fn refresh_timing(
         &mut self,
         evaluation_serial: u64,
@@ -437,10 +458,12 @@ impl Panel {
     ) {
         let Some(evaluation) = evaluation else {
             self.timing = None;
+            self.labels_dirty = false;
             return;
         };
         if self.report.is_none() {
             self.timing = None;
+            self.labels_dirty = false;
             return;
         }
         if self
@@ -448,9 +471,13 @@ impl Panel {
             .as_ref()
             .is_some_and(|ranking| ranking.serial == evaluation_serial)
         {
+            if self.labels_dirty {
+                self.refresh_labels(graph);
+            }
             return;
         }
         self.timing = Some(TimingRanking::new(graph, evaluation, evaluation_serial));
+        self.labels_dirty = false;
     }
 
     pub(super) fn show(
@@ -465,6 +492,7 @@ impl Panel {
             return false;
         }
         self.refresh_timing(evaluation_serial, evaluation, graph);
+        let ranking = ranking_for_display(self.timing.as_ref(), stale);
         let previous = self.settings;
         egui::Window::new("性能とメモリ予算")
             .open(&mut self.open)
@@ -520,7 +548,13 @@ impl Panel {
                     if let Some(bytes) = report.after.and_then(|m| m.resident_bytes) {
                         ui.label(format!("常駐メモリ: {:.1} MiB", bytes as f64 / MIB as f64));
                     }
-                    if let Some(ranking) = &self.timing {
+                    if stale && self.timing.is_some() {
+                        ui.separator();
+                        ui.label(theme::small(
+                            "ノード評価時間は更新待ちのため非表示（前回評価）",
+                        ));
+                    }
+                    if let Some(ranking) = ranking {
                         ui.separator();
                         ui.label(theme::small("ノード評価時間（遅い順）"));
                         ui.label(theme::small(format!(
@@ -760,6 +794,104 @@ mod tests {
         assert_eq!(panel.timing.as_ref().unwrap().rows[0].elapsed_ms, 3.0);
         panel.refresh_timing(6, Some(&evaluation), &graph);
         assert_eq!(panel.timing.as_ref().unwrap().rows[0].elapsed_ms, 8.0);
+    }
+
+    #[test]
+    fn timing_labels_refresh_only_after_a_rename_is_marked() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        graph.node_mut(id).unwrap().name = "Before".into();
+        let mut evaluation = Evaluation::default();
+        evaluation.node_timings.insert(
+            id,
+            NodeTiming {
+                elapsed_ms: 3.0,
+                cached: false,
+            },
+        );
+        let mut panel = Panel {
+            open: true,
+            report: Some(Report::default()),
+            ..Default::default()
+        };
+        panel.refresh_timing(5, Some(&evaluation), &graph);
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].label, "Before");
+        graph.node_mut(id).unwrap().name = "After".into();
+        panel.refresh_timing(5, Some(&evaluation), &graph);
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].label, "Before");
+        panel.labels_changed();
+        panel.refresh_timing(5, Some(&evaluation), &graph);
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].label, "After");
+        assert_eq!(panel.timing.as_ref().unwrap().serial, 5);
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].elapsed_ms, 3.0);
+        panel.open = false;
+        assert!(!panel.show(
+            &egui::Context::default(),
+            false,
+            5,
+            Some(&evaluation),
+            &graph
+        ));
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].label, "After");
+    }
+
+    #[test]
+    fn timing_ranking_clears_on_document_replacement_and_uses_new_nodes() {
+        let mut old_graph = Graph::default();
+        let old_id = old_graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        old_graph.node_mut(old_id).unwrap().name = "Old".into();
+        let mut old_evaluation = Evaluation::default();
+        old_evaluation.node_timings.insert(
+            old_id,
+            NodeTiming {
+                elapsed_ms: 3.0,
+                cached: false,
+            },
+        );
+        let mut panel = Panel {
+            report: Some(Report::default()),
+            ..Default::default()
+        };
+        panel.refresh_timing(5, Some(&old_evaluation), &old_graph);
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].id, old_id);
+        assert_eq!(panel.timing.as_ref().unwrap().rows[0].label, "Old");
+
+        // install_document clears evaluation and advances the serial.
+        let new_graph = Graph::default();
+        panel.refresh_timing(6, None, &new_graph);
+        assert!(panel.timing.is_none());
+
+        let mut new_graph = new_graph;
+        let new_id = new_graph.add(NodeKind::Sphere, [0., 0.]).unwrap();
+        new_graph.node_mut(new_id).unwrap().name = "New".into();
+        let mut new_evaluation = Evaluation::default();
+        new_evaluation.node_timings.insert(
+            new_id,
+            NodeTiming {
+                elapsed_ms: 9.0,
+                cached: false,
+            },
+        );
+        panel.refresh_timing(7, Some(&new_evaluation), &new_graph);
+        let row = &panel.timing.as_ref().unwrap().rows[0];
+        assert_eq!(new_id, old_id, "document replacement may reuse node ids");
+        assert_eq!(row.id, new_id);
+        assert_eq!(row.label, "New");
+        assert_eq!(row.elapsed_ms, 9.0);
+    }
+
+    #[test]
+    fn timing_ranking_is_hidden_while_stale() {
+        let graph = Graph::default();
+        let evaluation = Evaluation::default();
+        let mut panel = Panel {
+            report: Some(Report::default()),
+            ..Default::default()
+        };
+        panel.refresh_timing(5, Some(&evaluation), &graph);
+        assert!(panel.timing.is_some());
+        assert!(ranking_for_display(panel.timing.as_ref(), true).is_none());
+        assert!(ranking_for_display(panel.timing.as_ref(), false).is_some());
     }
 
     #[test]

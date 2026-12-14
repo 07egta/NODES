@@ -339,6 +339,8 @@ pub struct CanvasOutcome {
     pub error: Option<String>,
     pub duplicate: bool,
     pub delete: Option<NodeId>,
+    /// A node display name was edited in the canvas context menu.
+    pub name_changed: bool,
     /// Open the node dictionary on this kind.
     pub help: Option<NodeKind>,
     /// Open the node dictionary index.
@@ -3005,7 +3007,11 @@ impl GraphCanvas {
                     canvas_menu_placement::constrain_menu(ui);
                     ui.label(theme::small("このノード"));
                     let name = &mut p.graph.nodes[*node_index].name;
+                    let name_before = name.clone();
                     crate::app::inspector_node_name(ui, n.id, name);
+                    if *name != name_before {
+                        out.name_changed = true;
+                    }
                     if ui.button("このノードを選択").clicked() {
                         self.select_only(n.id);
                         ui.close();

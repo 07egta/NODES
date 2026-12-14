@@ -4674,11 +4674,17 @@ impl NodesApp {
             .id_salt("node_settings")
             .show(ui, |ui| {
                 if let Some(n) = self.project.graph.node_mut(id) {
+                    let name_before = n.name.clone();
                     node_name_edit::show(ui, id, self.revision, &mut n.name);
+                    if n.name != name_before {
+                        self.performance.labels_changed();
+                    }
                     ui.checkbox(&mut n.preview, "3D に出す（「表示中」モードで表示）");
                     ui.checkbox(&mut n.off, "無効にする（出力なし） · Ctrl+E");
                 }
-                node_default_name::show(ui, &mut self.project.graph, id);
+                if node_default_name::show(ui, &mut self.project.graph, id).clicked() {
+                    self.performance.labels_changed();
+                }
                 ui.horizontal(|ui| {
                     if ui.button("複製").clicked() {
                         self.duplicate_selected();
@@ -5326,6 +5332,9 @@ impl NodesApp {
                 }
                 if let Some(id) = outcome.delete {
                     self.delete_nodes(Some(id));
+                }
+                if outcome.name_changed {
+                    self.performance.labels_changed();
                 }
                 if outcome.duplicate {
                     self.duplicate_selected();
