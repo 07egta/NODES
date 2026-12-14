@@ -1,11 +1,8 @@
 name: Wire performance (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - src/canvas_perf.rs
-      - .github/workflows/wire-perf.yml
+  workflow_dispatch:
 
 permissions:
   contents: read

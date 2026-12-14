@@ -1,16 +1,8 @@
 name: Bounded scratch memory comparison
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'examples/bounded_scratch_benchmark.rs'
-      - 'scripts/compare_bounded_scratch.py'
-      - '.github/workflows/bounded-scratch-perf.yml'
-      - 'src/polygon_triangulation.rs'
-      - 'src/data_tree_nodes.rs'
-      - 'tests/bounded_scratch_contracts.rs'
-      - 'tests/compact_branch_experiment.rs'
+  workflow_dispatch:
 
 permissions:
   contents: read

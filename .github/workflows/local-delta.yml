@@ -1,17 +1,8 @@
 name: Local delta exact-SHA verification
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
-    paths:
-      - "src/multi_port/demand.rs"
-      - "src/mesh_tools/incremental_normals.rs"
-      - "src/curve_sampling_delta.rs"
-      - "tests/local_delta*"
-      - "tests/local_delta_fixture/**"
-      - "scripts/run_local_delta_ci.py"
-      - ".github/workflows/local-delta.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

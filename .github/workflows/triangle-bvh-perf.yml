@@ -2,14 +2,8 @@ name: Triangle BVH performance evidence
 
 # Keep this independent of evaluator performance and desktop CI. Only BVH changes
 # trigger the isolated geometry-only benchmark, including draft PRs.
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - crates/sc-geom/src/bvh.rs
-      - crates/sc-geom/src/bvh_triangles.rs
-      - crates/sc-geom/src/bvh_tests.rs
-      - .github/workflows/triangle-bvh-perf.yml
   workflow_dispatch:
 
 permissions:

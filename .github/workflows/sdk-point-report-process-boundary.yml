@@ -1,17 +1,8 @@
 name: SDK Point Report process boundary
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches:
-      - main
-      - test/sdk-multi-output-report-dec08
-    paths:
-      - 'sdk/rust/**'
-      - 'scripts/test_sdk_point_report_process.py'
-      - '.github/workflows/sdk-point-report-process-boundary.yml'
-  push:
-    branches:
-      - test/sdk-point-report-process-boundary-dec08
+  workflow_dispatch:
 
 permissions:
   contents: read

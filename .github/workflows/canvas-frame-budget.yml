@@ -1,15 +1,8 @@
 name: Canvas frame budget exact head
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
-    paths:
-      - 'src/canvas_frame_budget_tests.rs'
-      - 'src/viewport/frame_budget.rs'
-      - 'src/viewport/frame_budget_tests.rs'
-      - 'scripts/measure_canvas_frame_budget.py'
-      - '.github/workflows/canvas-frame-budget.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

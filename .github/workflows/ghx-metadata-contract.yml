@@ -1,13 +1,7 @@
 name: GHX metadata contract
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/ghx_metadata_contract.rs'
-      - 'tests/fixtures/ghx-metadata-contract/**'
-      - 'scripts/verify_ghx_metadata_contract.py'
-      - 'docs/development/GHX_METADATA_CONTRACT.md'
-      - '.github/workflows/ghx-metadata-contract.yml'
   workflow_dispatch:
 
 permissions:

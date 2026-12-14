@@ -1,13 +1,7 @@
 name: Spatial predicate performance
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/robust_geometry.rs'
-      - 'crates/sc-geom/src/bvh.rs'
-      - 'crates/sc-geom/tests/spatial_query_perf.rs'
-      - 'tests/spatial_predicate_perf.rs'
-      - 'scripts/spatial_perf_compare.py'
-      - '.github/workflows/spatial-predicate-perf.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

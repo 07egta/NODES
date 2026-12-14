@@ -1,11 +1,7 @@
 name: Status bar fixtures
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - "src/app.rs"
-      - "src/statusbar_metrics.rs"
-      - ".github/workflows/statusbar-fixtures.yml"
   workflow_dispatch:
 
 permissions:

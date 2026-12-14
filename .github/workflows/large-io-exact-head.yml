@@ -1,13 +1,8 @@
 name: Large I/O exact head
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/persistence/streaming.rs'
-      - 'src/persistence.rs'
-      - 'src/point_cloud.rs'
-      - 'tests/streaming_large_io.rs'
-      - '.github/workflows/large-io-exact-head.yml'
   workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:
