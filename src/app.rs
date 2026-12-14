@@ -6315,10 +6315,13 @@ impl NodesApp {
         // The shutdown checkpoint needs the same recovery guarantee as the
         // periodic autosave: never fail forever because the latest snapshot
         // became unreadable or read-only. Rotation keeps that old snapshot.
+        // There is no notification target during shutdown, so the rotation
+        // flag from the checksum-aware save is intentionally discarded.
         self.recovery_slot
             .as_mut()
             .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-            .save_rotating(&self.project)
+            .save_rotating(&self.project)?;
+        Ok(())
     }
 
     fn save_recovery(&mut self) {
