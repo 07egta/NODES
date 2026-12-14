@@ -631,7 +631,15 @@ fn fixed_cases() -> Vec<(String, Vec<u8>)> {
             ")".repeat(n)
         ))
     };
+    // One B-spline control point of a cylinder moved far out: a 27 m sliver face whose
+    // 20 000-node outline took over half a minute to triangulate.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/step-conformance");
+    let cylinder = std::fs::read_to_string(root.join("cylinder_nurbs.step")).expect("fixture");
+    let far = "#32=CARTESIAN_POINT('',(10.000000000000002,10.0,30.0));";
+    assert!(cylinder.contains(far), "cylinder_nurbs.step changed");
+    let far = cylinder.replace(far, "#32=CARTESIAN_POINT('',(65536,10.0,30.0));");
     vec![
+        ("far control point".into(), far.into_bytes()),
         ("empty".into(), Vec::new()),
         ("magic only".into(), b"ISO-10303-21;".to_vec()),
         ("header only".into(), head.as_bytes().to_vec()),
