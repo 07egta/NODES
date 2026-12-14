@@ -1783,7 +1783,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let axis = axis_of(a, 1)?;
             let (start, distance) = (num(a, 2)?, num(a, 3)?);
             let c = curve_at(a, 0)?;
-            let path = dense_path(c, stop)?;
+            // Use the same exact-repeat, short-edge-preserving path as
+            // Curve–Plane so closed seams and short edges reach the contact
+            // classifier with the closure invariant it expects.
+            let path = curve_plane_sample_path(c, stop)?;
             let lo = path.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
             let hi = path
                 .iter()

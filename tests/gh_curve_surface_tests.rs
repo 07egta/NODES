@@ -146,6 +146,92 @@ fn contour_reports_a_tangent_vertex_once_from_either_side() {
 }
 
 #[test]
+fn contour_keeps_a_short_closed_seam_edge() {
+    // 2d is above the 1e-12 vertex cleanup but below dense_path's old 1e-9
+    // spacing cleanup, so the closing edge must survive to the contact pass.
+    let d = 2_f64.powi(-32);
+    let points = [[-d, 0., 0.], [-d, 1., 0.], [d, 0., 0.]];
+    let hits = item(
+        K::CurveContour,
+        &[
+            poly(&points, true),
+            Value::Number(0.),
+            Value::Number(0.),
+            Value::Number(1.),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        hits,
+        vec![Value::Point([0., 0.5, 0.]), Value::Point([0., 0., 0.]),]
+    );
+}
+
+#[test]
+fn contour_reports_coplanar_interval_endpoints_once() {
+    let points = [
+        [-1., 2., 0.],
+        [0., 2., 0.],
+        [0., 1., 0.],
+        [0., 0., 0.],
+        [0., -1., 0.],
+        [1., -1., 0.],
+    ];
+    let hits = item(
+        K::CurveContour,
+        &[
+            poly(&points, false),
+            Value::Number(0.),
+            Value::Number(0.),
+            Value::Number(10.),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        hits,
+        vec![Value::Point([0., 2., 0.]), Value::Point([0., -1., 0.]),]
+    );
+}
+
+#[test]
+fn contour_preserves_repeated_plane_visits() {
+    let points = [[-1., 0., 0.], [0., 1., 0.], [1., 0., 0.], [0., 1., 0.]];
+    let hits = item(
+        K::CurveContour,
+        &[
+            poly(&points, false),
+            Value::Number(0.),
+            Value::Number(0.),
+            Value::Number(10.),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        hits,
+        vec![Value::Point([0., 1., 0.]), Value::Point([0., 1., 0.]),]
+    );
+}
+
+#[test]
+fn contour_orders_an_on_plane_closed_seam_at_the_start() {
+    let points = [[0., 0., 0.], [1., 1., 0.], [-1., 2., 0.]];
+    let hits = item(
+        K::CurveContour,
+        &[
+            poly(&points, true),
+            Value::Number(0.),
+            Value::Number(0.),
+            Value::Number(10.),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        hits,
+        vec![Value::Point([0., 0., 0.]), Value::Point([0., 1.5, 0.]),]
+    );
+}
+
+#[test]
 fn trim_extend_fillet_seam() {
     let line = poly(&[[0., 0., 0.], [10., 0., 0.]], false);
     let trimmed = item(
