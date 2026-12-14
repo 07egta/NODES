@@ -256,7 +256,45 @@ fn frames(pts: &[Vec3], tangents: &[Vec3]) -> Option<Vec<[Vec3; 3]>> {
         r = (r - tn * r.dot(tn)).normalized()?;
         out.push([tn, r, tn.cross(r)]);
     }
+    close_frames(pts, &mut out);
     Some(out)
+}
+
+/// On a closed path the rotation-minimising frame carried once round generally comes back
+/// turned about the tangent (the path's holonomy: any non-planar loop). Spread that turn evenly
+/// along the length run, so the last frame is the first again and the seam closes with no jump
+/// and the least twist. Paths that already close (planar loops) are left exactly as they were.
+fn close_frames(pts: &[Vec3], f: &mut [[Vec3; 3]]) {
+    if !closed_path(pts) || f.len() != pts.len() {
+        return;
+    }
+    let (Some(first), Some(last)) = (f.first().copied(), f.last().copied()) else { return };
+    // A closed path's first and last tangents are the same (see the tangent builders).
+    if first[0].dist(last[0]) > 1e-9 {
+        return;
+    }
+    let angle = last[1].cross(first[1]).dot(first[0]).atan2(last[1].dot(first[1]));
+    if !angle.is_finite() || angle.abs() <= 1e-9 {
+        return;
+    }
+    let total: f64 = pts.windows(2).map(|w| w[0].dist(w[1])).sum();
+    if !(total > 0.0) {
+        return;
+    }
+    let mut run = 0.0;
+    for (i, fi) in f.iter_mut().enumerate() {
+        if let Some(prev) = i.checked_sub(1).and_then(|j| pts.get(j)).zip(pts.get(i)) {
+            run += prev.0.dist(*prev.1);
+        }
+        let (sin, cos) = (angle * run / total).sin_cos();
+        let [t, r, _] = *fi;
+        let r = r * cos + t.cross(r) * sin;
+        *fi = [t, r, t.cross(r)];
+    }
+    // The end is the start again, exactly.
+    if let Some(end) = f.last_mut() {
+        *end = first;
+    }
 }
 
 /// Stations: each maps a world vector at the first station to the same vector at its own,
@@ -1018,6 +1056,95 @@ mod tests {
         // The path running along the direction is refused.
         let along = SweepControl { orientation: SweepOrientation::Direction(Vec3::Z), ..SweepControl::default() };
         assert!(crate::sweep_with(&Plane::XY, &square(3.0), &up(10.0), &along).is_err());
+    }
+
+    /// A closed space curve sampled at `n` points, the last the first again.
+    fn closed_curve(n: usize, f: impl Fn(f64) -> Vec3) -> Vec<Vec3> {
+        let mut out: Vec<Vec3> = (0..n).map(|i| f(std::f64::consts::TAU * i as f64 / n as f64)).collect();
+        out.extend(out.first().copied());
+        out
+    }
+
+    /// Closed non-planar rails: a trefoil knot, a saddle-shaped loop and a tilted circle with a
+    /// wobble. Each has a holonomy (the rotation-minimising frame comes back turned).
+    fn closed_rails(n: usize) -> Vec<(&'static str, Vec<Vec3>)> {
+        let tilt = 30f64.to_radians();
+        vec![
+            ("trefoil", closed_curve(n, |t| Vec3::new(t.sin() + 2.0 * (2.0 * t).sin(), t.cos() - 2.0 * (2.0 * t).cos(), -(3.0 * t).sin()) * 10.0)),
+            ("saddle", closed_curve(n, |t| Vec3::new(30.0 * t.cos(), 30.0 * t.sin(), 10.0 * (2.0 * t).cos()))),
+            (
+                "wobble",
+                closed_curve(n, |t| {
+                    let (x, y, z) = (25.0 * t.cos(), 25.0 * t.sin(), 3.0 * (5.0 * t).sin());
+                    Vec3::new(x, y * tilt.cos() - z * tilt.sin(), y * tilt.sin() + z * tilt.cos())
+                }),
+            ),
+        ]
+    }
+
+    fn length(p: &[Vec3]) -> f64 {
+        p.windows(2).map(|w| w[0].dist(w[1])).sum()
+    }
+
+    /// Along a closed non-planar path the frames' closing turn is spread evenly by length, the
+    /// last frame is the first exactly, and the turn is the least that closes (at most half a
+    /// turn).
+    #[test]
+    fn closed_path_frames_spread_the_holonomy() {
+        for (name, rail) in closed_rails(400) {
+            let pts = super::resample(&rail, 120);
+            let tangents = super::central_tangents(&pts).unwrap();
+            let closed = super::frames(&pts, &tangents).unwrap();
+            assert_eq!(closed.first(), closed.last(), "{name}: the seam frames differ");
+            // The same frames left open (the end nudged off the start): the plain carried frames.
+            let mut nudged = pts.clone();
+            *nudged.last_mut().unwrap() += Vec3::new(0.0, 0.0, 1e-6);
+            let open = super::frames(&nudged, &tangents).unwrap();
+            let about = |a: Vec3, b: Vec3, t: Vec3| a.cross(b).dot(t).atan2(a.dot(b));
+            let holonomy = about(open.last().unwrap()[1], open.first().unwrap()[1], tangents[0]);
+            assert!(holonomy.abs() > 1e-3, "{name}: holonomy {holonomy}");
+            let total = length(&pts);
+            let mut run = 0.0;
+            for i in 0..pts.len() {
+                if i > 0 {
+                    run += pts[i - 1].dist(pts[i]);
+                }
+                if i + 1 == pts.len() {
+                    break;
+                }
+                let turned = about(open[i][1], closed[i][1], tangents[i]);
+                // The nudge moves the measured holonomy by about 1e-8 rad.
+                assert!((turned - holonomy * run / total).abs() < 1e-7, "{name}: station {i} turned {turned}");
+                // Still square to the path and right-handed.
+                let [t, r, b] = closed[i];
+                assert!(t.dot(r).abs() < 1e-12 && (r.len() - 1.0).abs() < 1e-12 && b.dist(t.cross(r)) < 1e-12);
+            }
+        }
+    }
+
+    /// A circle and a square swept round closed non-planar paths close into watertight solids
+    /// with smooth walls sewn at one shared seam and no caps; volume and area match a dense
+    /// estimate (section area or perimeter times the path's length).
+    #[test]
+    fn closed_non_planar_paths_sweep_closed_solids() {
+        for (name, rail) in closed_rails(400) {
+            let dense = closed_rails(20_000).into_iter().find(|(n, _)| *n == name).map(|(_, p)| length(&p)).unwrap();
+            let t0 = (rail[1] - rail[rail.len() - 2]).normalized().unwrap();
+            let plane = Plane::from_normal(rail[0], t0).unwrap();
+            for (shape, region, perimeter) in [("circle", circle(1.5), std::f64::consts::TAU * 1.5), ("square", square(1.2), 9.6)] {
+                let b = sweep_path(&plane, &region, &rail).unwrap_or_else(|e| panic!("{name} {shape}: {e}"));
+                let mesh = b.tessellate(0.002).unwrap();
+                assert!(mesh.edge_faces.iter().all(|f| f.len() == 2), "{name} {shape}: an open edge");
+                let m = mesh.measure();
+                let (volume, area) = (region.area().abs() * dense, perimeter * dense);
+                assert!((m.volume - volume).abs() < 5e-3 * volume, "{name} {shape}: volume {} vs {volume}", m.volume);
+                assert!((m.area - area).abs() < 5e-3 * area, "{name} {shape}: area {} vs {area}", m.area);
+                // Smooth walls in two runs, no caps: no planar face anywhere.
+                let faces = b.faces(0.01).unwrap().len();
+                assert_eq!(faces, 2 * region.outer.segs.len(), "{name} {shape}: {faces} faces");
+                assert!((0..faces).all(|i| b.planar_face(i).is_none()), "{name} {shape}: a cap");
+            }
+        }
     }
 
     /// Out-of-range options are refused, never a panic; the default options are a plain sweep.
