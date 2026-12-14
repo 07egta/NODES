@@ -58,9 +58,16 @@ fn exact_sphere_meshes_at_its_largest_radii() {
             let r = (mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]).sqrt();
             assert!(radius - r <= chord * 1.5, "{radius}: sag {}", radius - r);
         }
-        let volume = b.volume().unwrap();
         let exact = 4. / 3. * std::f64::consts::PI * radius.powi(3);
+        let volume = b.volume().unwrap();
         assert!((volume - exact).abs() / exact < 1e-3, "{radius}: {volume}");
+        // `BrepValue::volume` is the kernel's exact volume; check the preview itself too.
+        let mesh_volume = kb::mesh_volume(m.as_ref());
+        let error = (mesh_volume - exact).abs() / exact;
+        assert!(
+            error < 1e-3,
+            "{radius}: preview mesh volume {mesh_volume} vs {exact} (error {error})"
+        );
     }
 }
 
@@ -132,6 +139,57 @@ fn cancelling_a_huge_sphere_stops_promptly() {
         );
         assert!(started.elapsed() < QUICK, "cancel at check {at}");
     }
+}
+
+/// Mirrors the private `CANCEL_STRIDE` in `src/kernel_bridge.rs`; the exact check count
+/// assertion below makes a drift in production visible here.
+const CANCEL_STRIDE: usize = 65_536;
+
+#[test]
+fn cancelling_a_huge_torus_stops_in_the_triangle_loop() {
+    let b = kb::torus(1e5, 5e4, &go).unwrap();
+    let size = b.body().size();
+    let raw = b.body().tessellate(tol::chord(size)).unwrap();
+    let triangles = raw.triangles.len();
+    let points = raw.positions.len();
+    // `Body::tessellate` expands to per-corner vertices, so the weld loop sees three points
+    // per triangle.
+    assert_eq!(points, triangles * 3, "per-corner expansion");
+    assert!(
+        triangles > CANCEL_STRIDE,
+        "torus has {triangles} triangles; the triangle loop is only checked above {CANCEL_STRIDE}"
+    );
+    let weld_polls = (points - 1) / CANCEL_STRIDE;
+    let triangle_polls = (triangles - 1) / CANCEL_STRIDE;
+    // Two checks around `kernel`, one per weld chunk, one per triangle chunk, and the final
+    // check after the triangle loop.
+    let expected_polls = 2 + weld_polls + triangle_polls + 1;
+
+    let polls = Cell::new(0usize);
+    let watch = || {
+        polls.set(polls.get() + 1);
+        false
+    };
+    kb::display_mesh(b.body(), &watch).unwrap();
+    assert_eq!(
+        polls.get(),
+        expected_polls,
+        "cancel check count changed; update the stride/phase assumptions"
+    );
+
+    // Stop at the first check in the triangle loop: after the two kernel checks and all
+    // point-weld checks.
+    let stop_at = 2 + weld_polls + 1;
+    let seen = Cell::new(0usize);
+    let stop = || {
+        seen.set(seen.get() + 1);
+        seen.get() >= stop_at
+    };
+    assert_eq!(
+        kb::display_mesh(b.body(), &stop).err().as_deref(),
+        Some(kb::STOPPED),
+        "cancel at the first triangle-loop check"
+    );
 }
 
 #[test]
