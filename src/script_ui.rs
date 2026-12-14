@@ -20,6 +20,153 @@ const HELP: &str = "入力 a〜d は数値、g はつないだ形状です（複
 点: point(x,y,z)   メッシュ: mesh_box(幅,奥行,高さ)  mesh_cylinder(半径,高さ,分割)  mesh_move(m,x,y,z)  mesh_rotate(m,度)  mesh_scale(m,倍率)  mesh_merge(m1,m2) または mesh_merge(リスト)\n\
 出力できるのは 数値・数値のリスト・点・メッシュ です。ファイルやネットは使えず、実行は 20万回・2秒までです。";
 
+#[derive(Clone, Default)]
+struct ScriptNodeEdits {
+    revision: u64,
+    widgets: std::collections::BTreeMap<NodeId, NodeKind>,
+    buffers: std::collections::BTreeMap<NodeId, (String, String)>,
+}
+
+fn script_node_edits_key() -> egui::Id {
+    egui::Id::new("script_node_edit_document")
+}
+
+fn script_node_widget_id(revision: u64, id: NodeId) -> egui::Id {
+    egui::Id::new(("script_node_widget", revision, id))
+}
+
+/// Clear Script drafts and the TextEdit identity on document replacement. A
+/// different project can reuse a node ID and the same last-saved source.
+pub(crate) fn script_project_changed(ctx: &egui::Context) {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        let revision = edits.revision;
+        let widgets = std::mem::take(&mut edits.widgets);
+        edits.revision = edits.revision.wrapping_add(1);
+        edits.buffers.clear();
+        let retired: Vec<_> = widgets
+            .into_keys()
+            .map(|id| script_node_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    release_retired_script_node_focus(ctx, &retired);
+}
+
+/// A successful history step can retire one Script node and make its numeric
+/// ID reusable. Keep drafts for nodes still present with the same kind and
+/// saved source; otherwise an old TextEdit Undo can replay pre-history text.
+pub(crate) fn script_graph_restored(ctx: &egui::Context, previous: &Graph, graph: &Graph) {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        let revision = edits.revision;
+        if edits.widgets.is_empty() {
+            return Vec::new();
+        }
+        let scripts: std::collections::BTreeMap<_, _> = previous
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                edits
+                    .widgets
+                    .get(&node.id)
+                    .is_some_and(|&kind| kind == node.kind)
+                    .then_some((node.id, (node.kind, node.script.as_str())))
+            })
+            .collect();
+        let retained: std::collections::BTreeSet<_> = graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                (scripts.get(&node.id) == Some(&(node.kind, node.script.as_str())))
+                    .then_some(node.id)
+            })
+            .collect();
+        let removed: Vec<_> = edits
+            .widgets
+            .keys()
+            .filter(|id| !retained.contains(id))
+            .copied()
+            .collect();
+        for id in &removed {
+            edits.widgets.remove(id);
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = removed
+            .into_iter()
+            .map(|id| script_node_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    release_retired_script_node_focus(ctx, &retired);
+}
+
+fn release_retired_script_node_focus(ctx: &egui::Context, retired: &[egui::Id]) {
+    if !retired.is_empty() {
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused()
+                && retired.contains(&id)
+            {
+                memory.surrender_focus(id);
+            }
+        });
+    }
+}
+
+/// Apply valid Script drafts to the departing graph. Only a draft whose node
+/// still exists with the same kind and whose base is the current saved source
+/// is applied. Oversized drafts stay in the editor for the separate oversized
+/// departure follow-up; they are never truncated here.
+pub(crate) fn apply_valid_script_drafts(ctx: &egui::Context, graph: &mut Graph) -> bool {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        if edits.buffers.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for node in &mut graph.nodes {
+            if edits.widgets.get(&node.id) != Some(&node.kind) {
+                continue;
+            }
+            let valid = edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
+                base == &node.script && draft != base && draft.len() <= script::MAX_SCRIPT_BYTES
+            });
+            if valid && let Some((draft, _)) = edits.buffers.remove(&node.id) {
+                node.script = draft;
+                changed = true;
+            }
+        }
+        changed
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn rendered_script_widget_id(ctx: &egui::Context, id: NodeId) -> Option<egui::Id> {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        edits
+            .widgets
+            .contains_key(&id)
+            .then(|| script_node_widget_id(edits.revision, id))
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn draft_text(ctx: &egui::Context, id: NodeId) -> Option<String> {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key())
+            .buffers
+            .get(&id)
+            .map(|(draft, _)| draft.clone())
+    })
+}
+
 /// Multi-line editor for a Script node. Edits are applied with the button or when the
 /// field loses focus, so each keystroke does not create an undo step or a recompute.
 pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
@@ -29,10 +176,13 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     ui.add_space(6.);
     ui.label(RichText::new("スクリプト").strong());
     ui.label(theme::small(HELP));
-    let key = egui::Id::new(("script_buffer", id));
-    let (mut buffer, mut base): (String, String) = ui
-        .data_mut(|d| d.get_temp::<(String, String)>(key))
-        .unwrap_or_else(|| (node.script.clone(), node.script.clone()));
+    let (revision, draft) = ui.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        edits.widgets.insert(id, node.kind);
+        (edits.revision, edits.buffers.remove(&id))
+    });
+    let (mut buffer, mut base) =
+        draft.unwrap_or_else(|| (node.script.clone(), node.script.clone()));
     if base != node.script {
         // Changed from outside (undo/redo, example button): drop the unsaved buffer.
         buffer = node.script.clone();
@@ -40,6 +190,7 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     }
     let response = ui.add(
         egui::TextEdit::multiline(&mut buffer)
+            .id(script_node_widget_id(revision, id))
             .code_editor()
             // One extra scalar lets an overlong ASCII paste stay visibly invalid, rather
             // than silently becoming an executable prefix. UTF-8 bytes are checked below.
@@ -85,7 +236,13 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
         node.script = buffer.clone();
         base = buffer.clone();
     }
-    ui.data_mut(|d| d.insert_temp(key, (buffer, base)));
+    if buffer != base {
+        ui.data_mut(|data| {
+            data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key())
+                .buffers
+                .insert(id, (buffer, base));
+        });
+    }
 }
 
 /// Names are taken from the parsed tree, not guessed from the source text.
@@ -758,5 +915,54 @@ mod formula_overflow_tests {
         assert!(painted(&draft, "使用変数: なし").is_some());
         edit.click("適用");
         assert_eq!(edit.applied(), "1 / 0");
+    }
+}
+
+#[cfg(test)]
+mod script_draft_policy_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_draft_is_retained_and_not_applied() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Script, [0., 0.]).unwrap();
+        graph.node_mut(id).unwrap().script = "old".into();
+        let oversized = "a".repeat(script::MAX_SCRIPT_BYTES + 1);
+        ctx.data_mut(|data| {
+            let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+            edits.widgets.insert(id, NodeKind::Script);
+            edits.buffers.insert(id, (oversized.clone(), "old".into()));
+        });
+
+        assert!(!apply_valid_script_drafts(&ctx, &mut graph));
+        assert_eq!(graph.node(id).unwrap().script, "old");
+        assert_eq!(draft_text(&ctx, id), Some(oversized));
+    }
+
+    #[test]
+    fn valid_draft_requires_a_matching_base_and_current_node() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Script, [0., 0.]).unwrap();
+        graph.node_mut(id).unwrap().script = "new".into();
+        ctx.data_mut(|data| {
+            let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+            edits.widgets.insert(id, NodeKind::Script);
+            edits.buffers.insert(id, ("draft".into(), "old".into()));
+        });
+
+        assert!(!apply_valid_script_drafts(&ctx, &mut graph));
+        assert_eq!(graph.node(id).unwrap().script, "new");
+        assert_eq!(draft_text(&ctx, id).as_deref(), Some("draft"));
+
+        ctx.data_mut(|data| {
+            data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key())
+                .buffers
+                .insert(id, ("draft".into(), "new".into()));
+        });
+        assert!(apply_valid_script_drafts(&ctx, &mut graph));
+        assert_eq!(graph.node(id).unwrap().script, "draft");
+        assert!(draft_text(&ctx, id).is_none());
     }
 }

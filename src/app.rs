@@ -1395,8 +1395,13 @@ impl NodesApp {
         }
     }
 
+    fn save_with_drafts(&mut self, save_as: bool, ctx: &egui::Context) -> bool {
+        self.apply_departing_script_drafts(ctx);
+        self.save(save_as)
+    }
+
     fn save_before_pending_action(&mut self, action: PendingAction, ctx: &egui::Context) {
-        if self.save(false) {
+        if self.save_with_drafts(false, ctx) {
             self.perform(action, ctx);
         } else if self.file_picker.is_some() {
             self.after_save = Some(action);
@@ -1405,8 +1410,10 @@ impl NodesApp {
         }
     }
 
-    fn apply_departing_gcode_drafts(&mut self, ctx: &egui::Context) {
-        if crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph) {
+    fn apply_departing_script_drafts(&mut self, ctx: &egui::Context) {
+        let mut changed = crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+        changed |= crate::script_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+        if changed {
             self.dirty = true;
             self.queue_compute();
         }
@@ -1429,7 +1436,7 @@ impl NodesApp {
             return;
         }
         self.new_project_open = false;
-        self.apply_departing_gcode_drafts(ctx);
+        self.apply_departing_script_drafts(ctx);
         // Menus, commands and drops can request departure before finish().
         self.refresh_dirty();
         if self.dirty {
@@ -1483,6 +1490,7 @@ impl NodesApp {
         ctx: &egui::Context,
     ) {
         crate::gcode_ui::script_project_changed(ctx);
+        crate::script_ui::script_project_changed(ctx);
         self.replaced_document_this_frame = true;
         self.study_window = Default::default();
         // An unaccepted picker or pending target still references the
@@ -1624,11 +1632,11 @@ impl NodesApp {
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
                     FileTask::SaveCopy => {
-                        self.apply_departing_gcode_drafts(ctx);
+                        self.apply_departing_script_drafts(ctx);
                         self.save_copy_to(path);
                     }
                     FileTask::ManualBackup => {
-                        self.apply_departing_gcode_drafts(ctx);
+                        self.apply_departing_script_drafts(ctx);
                         self.manual_backup_to(&path);
                     }
                     FileTask::Save => self.finish_save_picker(path, ctx),
@@ -2519,6 +2527,7 @@ impl NodesApp {
         }
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
+            crate::script_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
@@ -2540,6 +2549,7 @@ impl NodesApp {
         }
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
+            crate::script_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
@@ -2895,7 +2905,7 @@ impl NodesApp {
                                 }
                             });
                             if ui.button("保存  Ctrl+S").clicked() {
-                                self.save(false);
+                                self.save_with_drafts(false, ctx);
                                 ui.close();
                             }
                             if ui
@@ -2903,7 +2913,7 @@ impl NodesApp {
                                 .on_hover_text("保存後は新しいファイルを編集します。")
                                 .clicked()
                             {
-                                self.save(true);
+                                self.save_with_drafts(true, ctx);
                                 ui.close();
                             }
                             if ui
@@ -3230,7 +3240,7 @@ impl NodesApp {
                         )
                         .clicked()
                         {
-                            self.save(false);
+                            self.save_with_drafts(false, ctx);
                         }
                         if melt::tool_button(
                             ui,
@@ -5733,10 +5743,10 @@ impl NodesApp {
             New => self.open_new_project_dialog(),
             Open => self.open_dialog(ctx),
             Save => {
-                self.save(false);
+                self.save_with_drafts(false, ctx);
             }
             SaveAs => {
-                self.save(true);
+                self.save_with_drafts(true, ctx);
             }
             SaveCopy => self.open_save_copy(),
             Export => self.stl_export.open_dialog(),
@@ -5872,10 +5882,10 @@ impl NodesApp {
             NewProject => self.open_new_project_dialog(),
             OpenProject => self.open_dialog(ctx),
             SaveProject => {
-                self.save(false);
+                self.save_with_drafts(false, ctx);
             }
             SaveProjectAs => {
-                self.save(true);
+                self.save_with_drafts(true, ctx);
             }
             SaveProjectCopy => self.open_save_copy(),
             ExportStl => self.stl_export.open_dialog(),
@@ -6887,6 +6897,7 @@ impl eframe::App for NodesApp {
         });
         if save_shortcut.is_some() {
             crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+            crate::script_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
         }
         // The ordinary canvas edits Graph directly. Validate potential CAD
         // refresh dependencies before recording or evaluating the graph edit.
@@ -6914,7 +6925,7 @@ impl eframe::App for NodesApp {
         // Save their edits, not the previous frame. If another action opened
         // a modal or replaced the document, leave that action in control.
         if let Some(save_as) = save_shortcut {
-            self.save(save_as);
+            self.save_with_drafts(save_as, ctx);
             ctx.request_repaint();
         }
         // Include additions from help and other late-frame UI actions before saving.
@@ -6989,7 +7000,7 @@ impl eframe::App for NodesApp {
             // a concurrent native close as permission to abandon the document.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            self.apply_departing_gcode_drafts(ctx);
+            self.apply_departing_script_drafts(ctx);
             self.refresh_dirty();
             if self.dirty {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -11977,6 +11988,9 @@ mod coordinates_product_ui_tests;
 #[cfg(test)]
 #[path = "evaluation_cancel_recovery_tests.rs"]
 mod evaluation_cancel_recovery_tests;
+#[cfg(test)]
+#[path = "rhai_script_draft_tests.rs"]
+mod rhai_script_draft_tests;
 #[cfg(test)]
 mod save_copy_tests;
 #[cfg(test)]
