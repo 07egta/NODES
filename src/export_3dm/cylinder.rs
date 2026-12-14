@@ -2187,15 +2187,15 @@ fn prove_cylinder(
         } else {
             std::f64::consts::PI
         };
+        let [bottom, top] = [rows[0], rows[1]];
         let total: f64 = sweeps.iter().sum();
-        let angular = angular_tolerance(first.radius, tol)?;
+        let angular = angular_tolerance(bottom.radius, tol)?;
         if (total - expected_total).abs() > angular {
             return Err(format!(
                 "側面 {} の U スパン角度の合計が円柱の側面と一致しません",
                 side.face + 1
             ));
         }
-        let [bottom, top] = [rows[0], rows[1]];
         if length(sub(sub(top.center, bottom.center), mul(axis, height))) > tol {
             return Err(format!(
                 "側面 {} の上下円弧が共通軸の高さと一致しません",
