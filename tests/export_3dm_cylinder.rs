@@ -384,6 +384,41 @@ fn mutated_reimported_cylinder(
     brep(body)
 }
 
+fn first_polynomial_cap_mut(brep: &mut Brep) -> &mut Vec<Vec<[f64; 3]>> {
+    brep.shells[0]
+        .faces
+        .iter_mut()
+        .find_map(|face| match &mut face.surface {
+            PortableSurface::Spline { points, .. }
+                if points.len() == 2 && points.iter().all(|row| row.len() == 2) =>
+            {
+                Some(points)
+            }
+            _ => None,
+        })
+        .expect("reimported polynomial cap patch")
+}
+
+fn first_polynomial_seam_mut(brep: &mut Brep) -> &mut PortableCurve {
+    brep.shells[0]
+        .edges
+        .iter_mut()
+        .find_map(|edge| match &mut edge.curve {
+            PortableCurve::Spline { knots, points }
+                if knots.len() == 4
+                    && knots[0] == 0.0
+                    && knots[1] == 0.0
+                    && knots[2] == 1.0
+                    && knots[3] == 1.0
+                    && points.len() == 2 =>
+            {
+                Some(&mut edge.curve)
+            }
+            _ => None,
+        })
+        .expect("reimported polynomial seam line")
+}
+
 #[test]
 fn native_and_translated_tilted_cylinders_round_trip_closed_exactly() {
     for (base, axis, radius, height, expected_edges, expected_vertices) in [
@@ -466,6 +501,62 @@ fn reimported_native_cylinders_reexport_with_stable_topology() {
         let source = native_cylinder(base, axis, radius, height);
         assert_reimported_cylinder_reexports(
             &source,
+            radius,
+            height,
+            4,
+            expected_edges,
+            expected_vertices,
+        );
+    }
+}
+
+#[test]
+fn reimported_polynomial_seam_lines_reexport() {
+    for (base, axis, radius, height, expected_edges, expected_vertices) in [
+        (Vec3::ZERO, Vec3::Z, 5.0, 20.0, 10, 8),
+        (
+            Vec3::new(3.0, -2.0, 1.0),
+            Vec3::new(0.6, 0.8, 0.0),
+            2.5,
+            7.0,
+            18,
+            16,
+        ),
+    ] {
+        let source = reimported_cylinder(base, axis, radius, height);
+        let (topology, _) = source
+            .body()
+            .inspection_topology()
+            .expect("reimported seam topology");
+        let seams = topology.shells[0]
+            .edges
+            .iter()
+            .filter(|edge| {
+                matches!(
+                    &edge.curve,
+                    PortableCurve::Spline { knots, points }
+                        if knots.len() == 4
+                            && knots[0] == 0.0
+                            && knots[1] == 0.0
+                            && knots[2] == 1.0
+                            && knots[3] == 1.0
+                            && points.len() == 2
+                )
+            })
+            .count();
+        assert_eq!(
+            seams, 2,
+            "both reimported seams keep the exact polynomial line record"
+        );
+        let (bytes, summary) = encode_scene(&[], std::slice::from_ref(&source))
+            .expect("reimported polynomial seams export");
+        assert_eq!(summary.breps_written, 1);
+        assert_eq!(summary.breps_skipped, 0);
+        assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+        let imported = parse_3dm_breps(&bytes, &|| false).expect("seam round-trip imports");
+        assert_eq!(imported.len(), 1);
+        assert_cylinder_body(
+            &imported[0],
             radius,
             height,
             4,
@@ -1139,6 +1230,132 @@ fn split_cap_patch_off_plane_is_refused() {
         .expect_err("a non-planar reimported cap patch must be refused");
     assert!(
         error.contains("円柱") || error.contains("キャップ") || error.contains("平面"),
+        "{error}"
+    );
+}
+
+#[test]
+fn malformed_polynomial_seam_is_refused() {
+    let non_linear =
+        mutated_reimported_cylinder(Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), 2.5, 7.0, |brep| {
+            let curve = first_polynomial_seam_mut(brep);
+            let (a, b) = match &*curve {
+                PortableCurve::Spline { points, .. } => (points[0], points[1]),
+                _ => panic!("polynomial seam"),
+            };
+            let middle = [
+                (a[0] + b[0]) * 0.5 + 0.05,
+                (a[1] + b[1]) * 0.5,
+                (a[2] + b[2]) * 0.5,
+            ];
+            *curve = PortableCurve::Spline {
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                points: vec![a, middle, b],
+            };
+        });
+    let error = encode_scene(&[], std::slice::from_ref(&non_linear))
+        .expect_err("a curved polynomial seam must be refused");
+    assert!(
+        error.contains("シーム") || error.contains("円柱"),
+        "{error}"
+    );
+
+    let scaled_domain =
+        mutated_reimported_cylinder(Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), 2.5, 7.0, |brep| {
+            let curve = first_polynomial_seam_mut(brep);
+            let PortableCurve::Spline { knots, .. } = curve else {
+                panic!("polynomial seam");
+            };
+            *knots = vec![0.0, 0.0, 2.0, 2.0];
+        });
+    let error = encode_scene(&[], std::slice::from_ref(&scaled_domain))
+        .expect_err("a non-canonical full-domain seam knot vector must be refused");
+    assert!(
+        error.contains("シーム") || error.contains("円柱"),
+        "{error}"
+    );
+
+    let reversed_endpoints =
+        mutated_reimported_cylinder(Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), 2.5, 7.0, |brep| {
+            let curve = first_polynomial_seam_mut(brep);
+            let PortableCurve::Spline { points, .. } = curve else {
+                panic!("polynomial seam");
+            };
+            points.reverse();
+        });
+    let error = encode_scene(&[], std::slice::from_ref(&reversed_endpoints))
+        .expect_err("a seam curve reversed against its edge vertices must be refused");
+    assert!(
+        error.contains("シーム") || error.contains("円柱"),
+        "{error}"
+    );
+}
+
+#[test]
+fn folded_planar_cap_patch_is_refused() {
+    let source =
+        mutated_reimported_cylinder(Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), 2.5, 7.0, |brep| {
+            let points = first_polynomial_cap_mut(brep);
+            let p00 = points[0][0];
+            let p01 = points[0][1];
+            let p10 = points[1][0];
+            let p11 = points[1][1];
+            points[0][1] = p10;
+            points[1][0] = p11;
+            points[1][1] = p01;
+            points[0][0] = p00;
+        });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("a folded planar cap patch must be refused");
+    assert!(
+        error.contains("キャップ") || error.contains("円柱") || error.contains("矩形"),
+        "{error}"
+    );
+}
+
+#[test]
+fn undersized_cap_patch_extents_are_refused() {
+    let source =
+        mutated_reimported_cylinder(Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), 2.5, 7.0, |brep| {
+            let points = first_polynomial_cap_mut(brep);
+            let mut center = [0.0_f64; 3];
+            for point in points.iter().flatten() {
+                for (sum, value) in center.iter_mut().zip(point) {
+                    *sum += *value * 0.25;
+                }
+            }
+            for point in points.iter_mut().flatten() {
+                for (coordinate, middle) in point.iter_mut().zip(center) {
+                    *coordinate = middle + (*coordinate - middle) * 0.5;
+                }
+            }
+        });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("a cap patch that does not cover the full disk must be refused");
+    assert!(
+        error.contains("キャップ") || error.contains("円柱") || error.contains("範囲"),
+        "{error}"
+    );
+}
+
+#[test]
+fn cap_patch_effective_normal_sign_mismatch_is_refused() {
+    let source =
+        mutated_reimported_cylinder(Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), 2.5, 7.0, |brep| {
+            let mut flipped = false;
+            for face in &mut brep.shells[0].faces {
+                if matches!(&face.surface, PortableSurface::Spline { .. }) {
+                    face.forward = !face.forward;
+                    flipped = true;
+                    break;
+                }
+            }
+            assert!(flipped, "one reimported cap patch");
+        });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("opposite effective cap normals are required");
+    assert!(
+        error.contains("キャップ") || error.contains("円柱") || error.contains("向き"),
         "{error}"
     );
 }

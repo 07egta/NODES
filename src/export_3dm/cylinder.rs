@@ -102,6 +102,15 @@ impl SideSurface {
     }
 }
 
+/// The proven finite carrier rectangle of a reimported degree-1 cap patch.
+/// A native plane has no finite carrier extents and leaves this `None`.
+#[derive(Clone, Copy)]
+struct CapCarrierExtents {
+    origin: [f64; 3],
+    u_vector: [f64; 3],
+    v_vector: [f64; 3],
+}
+
 /// One planar cap carrier and its exact parameter frame.
 struct CapSurface {
     face: usize,
@@ -109,6 +118,8 @@ struct CapSurface {
     x_axis: [f64; 3],
     y_axis: [f64; 3],
     normal: [f64; 3],
+    forward: bool,
+    extents: Option<CapCarrierExtents>,
 }
 
 /// One algebraically verified circular span of a side surface.
@@ -436,7 +447,7 @@ impl<'a> Build<'a> {
                     .get(use_.edge as usize)
                     .ok_or_else(|| "側面が存在しない稜線を参照しています".to_string())?
                     .clone();
-                if matches!(&edge.curve, SourceCurve::Line { .. }) {
+                if seam_line_endpoints(&edge.curve)?.is_some() {
                     seam_uses += 1;
                     continue;
                 }
@@ -465,8 +476,7 @@ impl<'a> Build<'a> {
                 ));
             }
             let spans = self.sides[side_number].spans;
-            for v in 0..2 {
-                let entries = &by_v[v];
+            for (v, entries) in by_v.iter().enumerate() {
                 let (is_split, ordered): (bool, Vec<(u32, RimCoverage, bool)>) = if entries.len()
                     == 1
                 {
@@ -551,13 +561,13 @@ impl<'a> Build<'a> {
                         if first_start.is_none() {
                             first_start = Some(start);
                         }
-                        if let Some(expected) = previous_end {
-                            if expected != start {
-                                return Err(format!(
-                                    "側面 {} の V={v} 分割リムが頂点で連続していません",
-                                    side_face + 1
-                                ));
-                            }
+                        if let Some(expected) = previous_end
+                            && expected != start
+                        {
+                            return Err(format!(
+                                "側面 {} の V={v} 分割リムが頂点で連続していません",
+                                side_face + 1
+                            ));
                         }
                         previous_end = Some(end);
                     }
@@ -583,12 +593,12 @@ impl<'a> Build<'a> {
                 }
             }
         }
-        let rim_edges = self
-            .shell
-            .edges
-            .iter()
-            .filter(|edge| !matches!(edge.curve, SourceCurve::Line { .. }))
-            .count();
+        let mut rim_edges = 0usize;
+        for edge in &self.shell.edges {
+            if seam_line_endpoints(&edge.curve)?.is_none() {
+                rim_edges += 1;
+            }
+        }
         if maps.len() != rim_edges {
             return Err("円柱の全リム稜線を構造的に確認できませんでした".into());
         }
@@ -636,6 +646,11 @@ impl<'a> Build<'a> {
                     "リム稜線 {source_edge} の制御点がキャップ平面上にありません"
                 ));
             }
+            if !cap_carrier_covers_curve(cap, &edge.curve, tol)? {
+                return Err(format!(
+                    "リム稜線 {source_edge} がキャップ面のキャリア範囲を超えています"
+                ));
+            }
         }
         Ok(())
     }
@@ -655,10 +670,10 @@ impl<'a> Build<'a> {
         let b = vertices
             .get(edge.vertices[1] as usize)
             .ok_or_else(|| "リム稜線の終点がありません".to_string())?;
-        let Some((curve_start, curve_end)) = rim_curve_endpoints(&edge.curve)? else {
+        let Some(endpoints) = rim_curve_endpoints(&edge.curve)? else {
             return Ok(None);
         };
-        if !near(curve_start, *a, tol) || !near(curve_end, *b, tol) {
+        if !near(endpoints.start, *a, tol) || !near(endpoints.end, *b, tol) {
             return Err(format!(
                 "リム稜線 {edge_number} の端点が曲線の始点・終点と一致しません"
             ));
@@ -688,31 +703,19 @@ impl<'a> Build<'a> {
         let tol = self.tol;
         for number in 0..self.shell.edges.len() {
             let edge = self.shell.edges[number].clone();
-            let SourceCurve::Line { start, end } = &edge.curve else {
+            let Some(endpoints) = validated_seam_line(
+                number,
+                &edge.curve,
+                edge.vertices,
+                &self.shell.vertices,
+                self.proof.axis,
+                self.proof.height,
+                tol,
+            )?
+            else {
                 continue;
             };
-            let a = self
-                .shell
-                .vertices
-                .get(edge.vertices[0] as usize)
-                .ok_or_else(|| "円柱のシーム始点が見つかりません".to_string())?;
-            let b = self
-                .shell
-                .vertices
-                .get(edge.vertices[1] as usize)
-                .ok_or_else(|| "円柱のシーム終点が見つかりません".to_string())?;
-            if !near(*start, *a, tol) || !near(*end, *b, tol) {
-                return Err(format!("シーム稜線 {number} の端点が頂点と一致しません"));
-            }
-            let rail = sub(*b, *a);
-            if length(rail) <= tol
-                || (length(sub(rail, mul(self.proof.axis, self.proof.height))) > tol
-                    && length(add(rail, mul(self.proof.axis, self.proof.height))) > tol)
-            {
-                return Err(format!(
-                    "シーム稜線 {number} が円柱の軸方向の直線ではありません"
-                ));
-            }
+            let (a, b) = (endpoints.start, endpoints.end);
             let control = [[a[0], a[1], a[2], 1.0], [b[0], b[1], b[2], 1.0]];
             let start_vertex = self.vertices[edge.vertices[0] as usize].clone();
             let end_vertex = self.vertices[edge.vertices[1] as usize].clone();
@@ -1139,7 +1142,7 @@ impl<'a> Build<'a> {
             return Ok(());
         }
         let spans = self.sides[0].spans;
-        let mut chains: BTreeMap<(usize, usize), Vec<(usize, usize, bool)>> = BTreeMap::new();
+        let mut chains: BTreeMap<RimBoundaryKey, Vec<LoopRimSpan>> = BTreeMap::new();
         for (position, use_) in loop_.iter().enumerate() {
             let Some(info) = self.rim.get(&use_.edge) else {
                 continue;
@@ -1150,14 +1153,20 @@ impl<'a> Build<'a> {
                     face + 1
                 ));
             };
-            chains.entry((info.side, info.v)).or_default().push((
-                position,
-                index,
-                use_.forward == info.edge_u_forward,
-            ));
+            chains
+                .entry(RimBoundaryKey {
+                    side: info.side,
+                    v: info.v,
+                })
+                .or_default()
+                .push(LoopRimSpan {
+                    position,
+                    span: index,
+                    forward: use_.forward == info.edge_u_forward,
+                });
         }
         let length = loop_.len();
-        for ((side, v), occurrences) in chains {
+        for (RimBoundaryKey { side, v }, occurrences) in chains {
             if occurrences.len() != spans {
                 return Err(format!(
                     "面 {} の側面 {} V={v} 分割リムが全スパンを覆っていません",
@@ -1171,11 +1180,11 @@ impl<'a> Build<'a> {
             } else {
                 let positions: BTreeSet<usize> = occurrences
                     .iter()
-                    .map(|(position, _, _)| *position)
+                    .map(|occurrence| occurrence.position)
                     .collect();
                 let starts: Vec<usize> = (0..occurrences.len())
                     .filter(|&index| {
-                        let previous = (occurrences[index].0 + length - 1) % length;
+                        let previous = (occurrences[index].position + length - 1) % length;
                         !positions.contains(&previous)
                     })
                     .collect();
@@ -1186,15 +1195,15 @@ impl<'a> Build<'a> {
                         side + 1
                     ));
                 };
-                let first_position = occurrences[*start].0;
+                let first_position = occurrences[*start].position;
                 let contiguous = occurrences
                     .iter()
                     .cycle()
                     .skip(*start)
                     .take(occurrences.len())
                     .enumerate()
-                    .all(|(offset, (position, _, _))| {
-                        *position == (first_position + offset) % length
+                    .all(|(offset, occurrence)| {
+                        occurrence.position == (first_position + offset) % length
                     });
                 if !contiguous {
                     return Err(format!(
@@ -1210,7 +1219,7 @@ impl<'a> Build<'a> {
                 .cycle()
                 .skip(start)
                 .take(occurrences.len())
-                .map(|(_, span, forward)| (*span, *forward))
+                .map(|occurrence| (occurrence.span, occurrence.forward))
                 .collect();
             let forward = ordered[0].1;
             if ordered.iter().any(|(_, direction)| *direction != forward) {
@@ -1647,6 +1656,24 @@ struct ExpandedUse {
     forward: bool,
 }
 
+#[derive(Clone, Copy)]
+struct CurveEndpoints {
+    start: [f64; 3],
+    end: [f64; 3],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct RimBoundaryKey {
+    side: usize,
+    v: usize,
+}
+
+struct LoopRimSpan {
+    position: usize,
+    span: usize,
+    forward: bool,
+}
+
 struct PlannedCoedge {
     id: CoedgeId,
     loop_id: LoopId,
@@ -1677,6 +1704,7 @@ fn classify_surfaces(
                         u_knots,
                         v_knots,
                         homogeneous,
+                        face.forward,
                     )?),
                     _ => return Err(format!("円柱の面 {face_number} のキャリアが未対応です")),
                 }
@@ -1693,6 +1721,7 @@ fn classify_surfaces(
                         u_knots,
                         v_knots,
                         points,
+                        face.forward,
                     )?),
                     _ => return Err(format!("円柱の面 {face_number} のキャリアが未対応です")),
                 }
@@ -1704,13 +1733,27 @@ fn classify_surfaces(
             } => {
                 let u_axis = sub(*u_point, *origin);
                 let v_axis = sub(*v_point, *origin);
-                caps.push(cap_surface(face_number, *origin, u_axis, v_axis)?);
+                caps.push(cap_surface(
+                    face_number,
+                    *origin,
+                    u_axis,
+                    v_axis,
+                    face.forward,
+                    None,
+                )?);
             }
             SourceSurface::Plane {
                 origin,
                 u_axis,
                 v_axis,
-            } => caps.push(cap_surface(face_number, *origin, *u_axis, *v_axis)?),
+            } => caps.push(cap_surface(
+                face_number,
+                *origin,
+                *u_axis,
+                *v_axis,
+                face.forward,
+                None,
+            )?),
             _ => return Err(format!("円柱の面 {face_number} のキャリアが未対応です")),
         }
     }
@@ -1747,12 +1790,13 @@ fn cap_patch_surface(
     u_knots: &[f64],
     v_knots: &[f64],
     grid: &[Vec<[f64; 3]>],
+    forward: bool,
 ) -> Result<CapSurface, String> {
     let u_count = grid.len();
     let v_count = grid.first().map_or(0, Vec::len);
-    if u_count < 2 || v_count < 2 || grid.iter().any(|row| row.len() != v_count) {
+    if u_count != 2 || v_count != 2 || grid.iter().any(|row| row.len() != v_count) {
         return Err(format!(
-            "円柱のキャップ面 {face} の次数 1 パッチの制御格子が不正です"
+            "円柱のキャップ面 {face} の次数 1 パッチが 2×2 の制御格子ではありません"
         ));
     }
     if surface_degrees(u_knots, v_knots, u_count, v_count) != Some((1, 1))
@@ -1773,9 +1817,9 @@ fn cap_patch_surface(
         ));
     }
     let origin = grid[0][0];
-    let u_axis = sub(grid[1][0], origin);
-    let v_axis = sub(grid[0][1], origin);
-    let normal = unit(cross(u_axis, v_axis))
+    let u_vector = sub(grid[1][0], origin);
+    let v_vector = sub(grid[0][1], origin);
+    let normal = unit(cross(u_vector, v_vector))
         .ok_or_else(|| format!("円柱のキャップ面 {face} の次数 1 パッチが退化しています"))?;
     let mut extent = 0.0_f64;
     let mut magnitude = 0.0_f64;
@@ -1792,18 +1836,40 @@ fn cap_patch_surface(
             "円柱のキャップ面 {face} の範囲が有限ではありません"
         ));
     }
-    let planarity_tol =
+    let local_tol =
         1.0e-9 * extent.max(f64::MIN_POSITIVE) + 64.0 * f64::EPSILON * magnitude.max(extent);
+    if length(u_vector) <= local_tol || length(v_vector) <= local_tol {
+        return Err(format!(
+            "円柱のキャップ面 {face} の次数 1 パッチが退化しています"
+        ));
+    }
+    let closure = sub(sub(grid[1][1], grid[1][0]), sub(grid[0][1], grid[0][0]));
+    if length(closure) > local_tol {
+        return Err(format!(
+            "円柱のキャップ面 {face} の次数 1 パッチが折れた平面アフィン矩形ではありません"
+        ));
+    }
     if grid
         .iter()
         .flatten()
-        .any(|point| dot(sub(*point, origin), normal).abs() > planarity_tol)
+        .any(|point| dot(sub(*point, origin), normal).abs() > local_tol)
     {
         return Err(format!(
             "円柱のキャップ面 {face} の次数 1 パッチが平面上にありません"
         ));
     }
-    cap_surface(face, origin, u_axis, v_axis)
+    cap_surface(
+        face,
+        origin,
+        u_vector,
+        v_vector,
+        forward,
+        Some(CapCarrierExtents {
+            origin,
+            u_vector,
+            v_vector,
+        }),
+    )
 }
 
 fn rational_cap_surface(
@@ -1811,15 +1877,17 @@ fn rational_cap_surface(
     u_knots: &[f64],
     v_knots: &[f64],
     homogeneous: &[Vec<[f64; 4]>],
+    forward: bool,
 ) -> Result<CapSurface, String> {
     let u_count = homogeneous.len();
     let v_count = homogeneous.first().map_or(0, Vec::len);
-    if u_count < 2 || v_count < 2 || homogeneous.iter().any(|row| row.len() != v_count) {
+    if u_count != 2 || v_count != 2 || homogeneous.iter().any(|row| row.len() != v_count) {
         return Err(format!(
-            "円柱のキャップ面 {face} の次数 1 有理パッチの制御格子が不正です"
+            "円柱のキャップ面 {face} の次数 1 有理パッチが 2×2 の制御格子ではありません"
         ));
     }
     let mut grid = Vec::with_capacity(u_count);
+    let mut common_weight = None;
     for row in homogeneous {
         let mut points = Vec::with_capacity(v_count);
         for value in row {
@@ -1828,11 +1896,26 @@ fn rational_cap_surface(
                     "円柱のキャップ面 {face} の有理制御点が有限ではありません"
                 ));
             }
+            let weight = value[3];
+            if !(weight.is_finite() && weight > 0.0) {
+                return Err(format!(
+                    "円柱のキャップ面 {face} の有理重みが正の有限値ではありません"
+                ));
+            }
+            if let Some(expected) = common_weight {
+                if weight != expected {
+                    return Err(format!(
+                        "円柱のキャップ面 {face} の有理パッチの重みが均一ではありません"
+                    ));
+                }
+            } else {
+                common_weight = Some(weight);
+            }
             points.push(dehomogenize(*value, "キャップの制御点")?);
         }
         grid.push(points);
     }
-    cap_patch_surface(face, u_knots, v_knots, &grid)
+    cap_patch_surface(face, u_knots, v_knots, &grid, forward)
 }
 
 fn polynomial_cap_surface(
@@ -1840,15 +1923,16 @@ fn polynomial_cap_surface(
     u_knots: &[f64],
     v_knots: &[f64],
     points: &[Vec<[f64; 3]>],
+    forward: bool,
 ) -> Result<CapSurface, String> {
     let u_count = points.len();
     let v_count = points.first().map_or(0, Vec::len);
-    if u_count < 2 || v_count < 2 || points.iter().any(|row| row.len() != v_count) {
+    if u_count != 2 || v_count != 2 || points.iter().any(|row| row.len() != v_count) {
         return Err(format!(
-            "円柱のキャップ面 {face} の次数 1 パッチの制御格子が不正です"
+            "円柱のキャップ面 {face} の次数 1 パッチが 2×2 の制御格子ではありません"
         ));
     }
-    cap_patch_surface(face, u_knots, v_knots, points)
+    cap_patch_surface(face, u_knots, v_knots, points, forward)
 }
 
 fn side_surface(
@@ -2078,6 +2162,8 @@ fn cap_surface(
     origin: [f64; 3],
     u_axis: [f64; 3],
     v_axis: [f64; 3],
+    forward: bool,
+    extents: Option<CapCarrierExtents>,
 ) -> Result<CapSurface, String> {
     let normal = cross(u_axis, v_axis);
     let normal = unit(normal).ok_or_else(|| format!("キャップ {face} の法線がありません"))?;
@@ -2090,6 +2176,8 @@ fn cap_surface(
         x_axis,
         y_axis,
         normal,
+        forward,
+        extents,
     })
 }
 
@@ -2149,10 +2237,12 @@ fn prove_cylinder(
                 arcs.push(arc);
             }
             let first = arcs[0];
+            let angular = angular_tolerance(first.radius, tol)?;
             for (span, arc) in arcs.iter().enumerate().skip(1) {
                 if (arc.radius - first.radius).abs() > tol
                     || length(sub(arc.center, first.center)) > tol
                     || dot(arc.normal, first.normal) <= 0.0
+                    || length(cross(arc.normal, first.normal)) > angular
                 {
                     return Err(format!(
                         "側面 {} の V={v} スパン {span} が同じ円弧ではありません",
@@ -2167,7 +2257,6 @@ fn prove_cylinder(
             } else {
                 common_radius = Some(first.radius);
             }
-            let angular = angular_tolerance(first.radius, tol)?;
             if v == 0 {
                 sweeps = arcs.iter().map(|arc| arc.sweep).collect();
             } else {
@@ -2205,29 +2294,42 @@ fn prove_cylinder(
         span_sweeps.push(sweeps);
         row_arcs.push([bottom, top]);
     }
-    if common_radius.is_none() {
-        return Err("円柱の半径を決められません".into());
-    }
+    let radius = common_radius.ok_or_else(|| "円柱の半径を決められません".to_string())?;
+    let angular = angular_tolerance(radius, tol)?;
     let axis_origin = row_arcs[0][0].center;
     for rows in &row_arcs {
         for arc in rows {
             let delta = sub(arc.center, axis_origin);
             let axial = dot(delta, axis);
-            if length(sub(delta, mul(axis, axial))) > tol || length(cross(arc.normal, axis)) > tol {
+            if length(sub(delta, mul(axis, axial))) > tol
+                || length(cross(arc.normal, axis)) > angular
+            {
                 return Err("円柱の側面円弧が共通軸上にありません".into());
             }
         }
     }
 
     let mut offsets = Vec::with_capacity(caps.len());
+    let mut effective_normals = Vec::with_capacity(caps.len());
     for cap in caps {
-        if length(cross(cap.normal, axis)) > tol {
+        let effective = if cap.forward {
+            cap.normal
+        } else {
+            mul(cap.normal, -1.0)
+        };
+        if length(cross(effective, axis)) > angular {
             return Err(format!(
-                "キャップ {} の法線が円柱軸に平行ではありません",
+                "円柱のキャップ面 {} の有効な法線が円柱軸に平行ではありません",
                 cap.face + 1
             ));
         }
+        effective_normals.push(effective);
         offsets.push(dot(sub(cap.origin, axis_origin), axis));
+    }
+    if dot(effective_normals[0], effective_normals[1]) >= 0.0
+        || length(cross(effective_normals[0], effective_normals[1])) > angular
+    {
+        return Err("円柱の 2 枚のキャップの有効な向きが逆ではありません".into());
     }
     offsets.sort_by(|a, b| a.total_cmp(b));
     if offsets.len() != 2
@@ -2418,8 +2520,8 @@ fn rim_curve_matches_row(
             let total: f64 = proof.span_sweeps[side_number].iter().sum();
             let angular = angular_tolerance(arc.radius, tol)?;
             if !unit_axes
-                || length(cross(frame_normal, arc.normal)) > tol
-                || length(cross(frame_normal, proof.axis)) > tol
+                || length(cross(frame_normal, arc.normal)) > angular
+                || length(cross(frame_normal, proof.axis)) > angular
                 || ((angle[1] - angle[0]).abs() - total).abs() > angular
             {
                 return Ok(None);
@@ -2451,7 +2553,76 @@ fn rim_curve_matches_row(
     }
 }
 
-fn rim_curve_endpoints(curve: &SourceCurve) -> Result<Option<([f64; 3], [f64; 3])>, String> {
+/// Exact seam carrier: an analytic line, or the writer's full-domain degree-1
+/// two-pole polynomial record `[0, 0, 1, 1]`. Any other polynomial spline is a
+/// malformed seam candidate, while non-seam carriers return `None`.
+fn seam_line_endpoints(curve: &SourceCurve) -> Result<Option<CurveEndpoints>, String> {
+    match curve {
+        SourceCurve::Line { start, end } => {
+            if !is_finite_vec(*start) || !is_finite_vec(*end) {
+                return Err("シーム直線の端点が有限ではありません".into());
+            }
+            Ok(Some(CurveEndpoints {
+                start: *start,
+                end: *end,
+            }))
+        }
+        SourceCurve::Spline { knots, points } => {
+            let full_domain = [0.0_f64, 0.0, 1.0, 1.0];
+            if points.len() != 2
+                || knots.as_slice() != full_domain.as_slice()
+                || !points.iter().all(|point| is_finite_vec(*point))
+            {
+                return Err(
+                    "シームの多項式 B-spline が 2 制御点・次数 1・フルドメイン [0,1] の直線ではありません"
+                        .into(),
+                );
+            }
+            Ok(Some(CurveEndpoints {
+                start: points[0],
+                end: points[1],
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn validated_seam_line(
+    number: usize,
+    curve: &SourceCurve,
+    edge_vertices: [u32; 2],
+    vertices: &[[f64; 3]],
+    axis: [f64; 3],
+    height: f64,
+    tol: f64,
+) -> Result<Option<CurveEndpoints>, String> {
+    let Some(endpoints) = seam_line_endpoints(curve)? else {
+        return Ok(None);
+    };
+    let a = *vertices
+        .get(edge_vertices[0] as usize)
+        .ok_or_else(|| "円柱のシーム始点が見つかりません".to_string())?;
+    let b = *vertices
+        .get(edge_vertices[1] as usize)
+        .ok_or_else(|| "円柱のシーム終点が見つかりません".to_string())?;
+    if !near(endpoints.start, a, tol) || !near(endpoints.end, b, tol) {
+        return Err(format!(
+            "シーム稜線 {number} の端点が頂点と向きを一致させていません"
+        ));
+    }
+    let rail = sub(b, a);
+    if length(rail) <= tol
+        || (length(sub(rail, mul(axis, height))) > tol
+            && length(add(rail, mul(axis, height))) > tol)
+    {
+        return Err(format!(
+            "シーム稜線 {number} が円柱の軸方向の直線ではありません"
+        ));
+    }
+    Ok(Some(CurveEndpoints { start: a, end: b }))
+}
+
+fn rim_curve_endpoints(curve: &SourceCurve) -> Result<Option<CurveEndpoints>, String> {
     match curve {
         SourceCurve::RationalSpline { homogeneous, .. } => {
             let first = homogeneous
@@ -2460,10 +2631,10 @@ fn rim_curve_endpoints(curve: &SourceCurve) -> Result<Option<([f64; 3], [f64; 3]
             let last = homogeneous
                 .last()
                 .ok_or_else(|| "リム曲線の制御点がありません".to_string())?;
-            Ok(Some((
-                dehomogenize(*first, "リム曲線の制御点")?,
-                dehomogenize(*last, "リム曲線の制御点")?,
-            )))
+            Ok(Some(CurveEndpoints {
+                start: dehomogenize(*first, "リム曲線の制御点")?,
+                end: dehomogenize(*last, "リム曲線の制御点")?,
+            }))
         }
         SourceCurve::Spline { points, .. } => {
             let first = points
@@ -2472,7 +2643,10 @@ fn rim_curve_endpoints(curve: &SourceCurve) -> Result<Option<([f64; 3], [f64; 3]
             let last = points
                 .last()
                 .ok_or_else(|| "リム曲線の制御点がありません".to_string())?;
-            Ok(Some((*first, *last)))
+            Ok(Some(CurveEndpoints {
+                start: *first,
+                end: *last,
+            }))
         }
         SourceCurve::CircleArc {
             frame,
@@ -2493,7 +2667,7 @@ fn rim_curve_endpoints(curve: &SourceCurve) -> Result<Option<([f64; 3], [f64; 3]
                     mul(frame.y_axis, *radius * angle[1].sin()),
                 ),
             );
-            Ok(Some((start, end)))
+            Ok(Some(CurveEndpoints { start, end }))
         }
         _ => Ok(None),
     }
@@ -2656,6 +2830,77 @@ fn curve_lies_on_plane(
             && dot(frame.y_axis, normal).abs() <= tol),
         _ => Err("リム曲線の種類がキャップ平面の確認に未対応です".into()),
     }
+}
+
+fn cap_carrier_covers_curve(
+    cap: &CapSurface,
+    curve: &SourceCurve,
+    tol: f64,
+) -> Result<bool, String> {
+    let Some(extents) = cap.extents else {
+        return Ok(true);
+    };
+    match curve {
+        SourceCurve::RationalSpline { homogeneous, .. } => {
+            for value in homogeneous {
+                let point = dehomogenize(*value, "キャップ範囲確認のリム制御点")?;
+                if !cap_carrier_covers_point(&extents, point, tol)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        SourceCurve::Spline { points, .. } => {
+            for point in points {
+                if !is_finite_vec(*point) {
+                    return Err("キャップ範囲確認のリム制御点が有限ではありません".into());
+                }
+                if !cap_carrier_covers_point(&extents, *point, tol)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Err("有限キャリアのキャップに対するリム曲線の種類が未対応です".into()),
+    }
+}
+
+fn cap_carrier_covers_point(
+    extents: &CapCarrierExtents,
+    point: [f64; 3],
+    tol: f64,
+) -> Result<bool, String> {
+    let u_vector = extents.u_vector;
+    let v_vector = extents.v_vector;
+    let uu = dot(u_vector, u_vector);
+    let vv = dot(v_vector, v_vector);
+    let uv = dot(u_vector, v_vector);
+    let denominator = uu * vv - uv * uv;
+    let u_length = length(u_vector);
+    let v_length = length(v_vector);
+    if !(uu.is_finite()
+        && vv.is_finite()
+        && uv.is_finite()
+        && denominator.is_finite()
+        && denominator > 0.0
+        && u_length.is_finite()
+        && v_length.is_finite()
+        && u_length > tol
+        && v_length > tol)
+    {
+        return Err("キャップ面のキャリア矩形が退化しています".into());
+    }
+    let delta = sub(point, extents.origin);
+    let along_u = dot(delta, u_vector);
+    let along_v = dot(delta, v_vector);
+    let s = (along_u * vv - along_v * uv) / denominator;
+    let t = (along_v * uu - along_u * uv) / denominator;
+    if !(s.is_finite() && t.is_finite()) {
+        return Err("キャップ面のキャリア座標が有限ではありません".into());
+    }
+    let margin_u = tol / u_length;
+    let margin_v = tol / v_length;
+    Ok(s >= -margin_u && s <= 1.0 + margin_u && t >= -margin_v && t <= 1.0 + margin_v)
 }
 
 fn rational_surface(
@@ -2918,5 +3163,148 @@ mod tests {
         assert!(angular_tolerance(1.0, 1.0e-3).is_err());
         assert!(angular_tolerance(0.0, 1.0e-9).is_err());
         assert!(angular_tolerance(1.0, f64::NAN).is_err());
+    }
+
+    #[test]
+    fn seam_classifier_accepts_only_exact_line_records() {
+        let a = [0.0, 0.0, 0.0];
+        let b = [0.0, 0.0, 2.0];
+        let line = SourceCurve::Line { start: a, end: b };
+        assert!(matches!(
+            seam_line_endpoints(&line),
+            Ok(Some(endpoints)) if endpoints.start == a && endpoints.end == b
+        ));
+        let polynomial = SourceCurve::Spline {
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            points: vec![a, b],
+        };
+        assert!(matches!(
+            seam_line_endpoints(&polynomial),
+            Ok(Some(endpoints)) if endpoints.start == a && endpoints.end == b
+        ));
+
+        let malformed = [
+            SourceCurve::Spline {
+                knots: vec![0.0, 0.0, 2.0, 2.0],
+                points: vec![a, b],
+            },
+            SourceCurve::Spline {
+                knots: vec![0.0, 1.0, 2.0, 3.0],
+                points: vec![a, b],
+            },
+            SourceCurve::Spline {
+                knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                points: vec![a, [1.0, 0.0, 1.0], b],
+            },
+            SourceCurve::Spline {
+                knots: vec![0.0, 0.0, 1.0, 1.0],
+                points: vec![a, [f64::NAN, 0.0, 1.0]],
+            },
+        ];
+        for curve in &malformed {
+            assert!(seam_line_endpoints(curve).is_err());
+        }
+        let rational = SourceCurve::RationalSpline {
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            homogeneous: vec![[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 2.0, 1.0]],
+        };
+        assert!(matches!(seam_line_endpoints(&rational), Ok(None)));
+    }
+
+    #[test]
+    fn cap_patch_validation_requires_affine_rectangle_and_extent_coverage() {
+        let knots = [0.0_f64, 0.0, 1.0, 1.0];
+        let rectangle = vec![
+            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        ];
+        let cap = cap_patch_surface(0, &knots, &knots, &rectangle, true)
+            .expect("affine rectangle cap patch");
+        assert!(cap.extents.is_some());
+        let inside = SourceCurve::RationalSpline {
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            homogeneous: vec![[0.2, 0.2, 0.0, 1.0], [0.8, 0.8, 0.0, 1.0]],
+        };
+        assert!(cap_carrier_covers_curve(&cap, &inside, 1.0e-9).expect("coverage"));
+        let outside = SourceCurve::RationalSpline {
+            knots: vec![0.0, 0.0, 1.0, 1.0],
+            homogeneous: vec![[1.2, 0.5, 0.0, 1.0], [0.8, 0.8, 0.0, 1.0]],
+        };
+        assert!(!cap_carrier_covers_curve(&cap, &outside, 1.0e-9).expect("coverage"));
+        let unbounded = cap_surface(
+            0,
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            true,
+            None,
+        )
+        .expect("unbounded plane");
+        assert!(cap_carrier_covers_curve(&unbounded, &outside, 1.0e-9).expect("unbounded"));
+
+        let folded = vec![
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            vec![[1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        ];
+        assert!(cap_patch_surface(0, &knots, &knots, &folded, true).is_err());
+        let partial = vec![
+            vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 2.0, 0.0]],
+            vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 0.0]],
+        ];
+        assert!(cap_patch_surface(0, &knots, &knots, &partial, true).is_err());
+
+        let equal_weights = vec![
+            vec![[0.0, 0.0, 0.0, 2.0], [0.0, 2.0, 0.0, 2.0]],
+            vec![[2.0, 0.0, 0.0, 2.0], [2.0, 2.0, 0.0, 2.0]],
+        ];
+        assert!(rational_cap_surface(0, &knots, &knots, &equal_weights, true).is_ok());
+        let mut unequal_weights = equal_weights;
+        unequal_weights[1][1][3] = 3.0;
+        assert!(rational_cap_surface(0, &knots, &knots, &unequal_weights, true).is_err());
+    }
+
+    #[test]
+    fn seam_validation_checks_endpoint_orientation_and_axis() {
+        let a = [0.0, 0.0, 0.0];
+        let b = [0.0, 0.0, 2.0];
+        let vertices = [a, b];
+        let axis = [0.0, 0.0, 1.0];
+        let tolerance = 1.0e-9;
+        let line = SourceCurve::Line { start: a, end: b };
+        assert!(matches!(
+            validated_seam_line(0, &line, [0, 1], &vertices, axis, 2.0, tolerance),
+            Ok(Some(endpoints)) if endpoints.start == a && endpoints.end == b
+        ));
+        let reversed = SourceCurve::Line { start: b, end: a };
+        assert!(
+            validated_seam_line(0, &reversed, [0, 1], &vertices, axis, 2.0, tolerance).is_err()
+        );
+        let shifted = SourceCurve::Line {
+            start: [0.1, 0.0, 0.0],
+            end: b,
+        };
+        assert!(validated_seam_line(0, &shifted, [0, 1], &vertices, axis, 2.0, tolerance).is_err());
+        let skew_vertices = [[0.0, 0.0, 0.0], [2.0, 0.0, 2.0]];
+        let skew = SourceCurve::Line {
+            start: skew_vertices[0],
+            end: skew_vertices[1],
+        };
+        assert!(
+            validated_seam_line(0, &skew, [0, 1], &skew_vertices, axis, 2.0, tolerance).is_err()
+        );
+        let downward_vertices = [b, a];
+        let downward = SourceCurve::Line { start: b, end: a };
+        assert!(matches!(
+            validated_seam_line(
+                0,
+                &downward,
+                [0, 1],
+                &downward_vertices,
+                axis,
+                2.0,
+                tolerance
+            ),
+            Ok(Some(_))
+        ));
     }
 }
