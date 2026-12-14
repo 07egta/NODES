@@ -1,9 +1,9 @@
 name: Scheduler 1357 paired release
 
 # Opt-in exact-head verification branch; do not double builds on unrelated PRs.
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  push:
-    branches: ["develop/verify-scheduler-1357-*"]
+  workflow_dispatch:
 
 permissions:
   contents: read

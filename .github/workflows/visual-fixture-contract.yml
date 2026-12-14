@@ -1,14 +1,7 @@
 name: Visual fixture contract
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/visual_regression_tests.rs'
-      - 'src/main.rs'
-      - 'scripts/compare_visual_baselines.py'
-      - 'tests/visual/**'
-      - 'docs/development/VISUAL_REGRESSION_BASELINE.md'
-      - '.github/workflows/visual-fixture-contract.yml'
   workflow_dispatch:
 
 permissions:

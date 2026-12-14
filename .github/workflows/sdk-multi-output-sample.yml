@@ -1,17 +1,7 @@
 name: SDK multi-output sample
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches:
-      - main
-      - feat/rust-plugin-sdk-contract-dec07
-    paths:
-      - 'sdk/rust/**'
-      - 'examples/rust_sdk_multi_output_report.rs'
-      - '.github/workflows/sdk-multi-output-sample.yml'
-  push:
-    branches:
-      - test/sdk-multi-output-report-dec08
   workflow_dispatch:
 
 permissions:

@@ -1,11 +1,8 @@
 name: AI diagnostic evidence (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - src/bin/nodes-ai-diagnose.rs
-      - tests/ai_diagnostic_evidence.rs
-      - .github/workflows/ai-diagnostic-evidence.yml
+  workflow_dispatch:
 
 permissions:
   contents: read

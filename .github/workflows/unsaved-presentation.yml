@@ -1,11 +1,7 @@
 name: Unsaved document presentation fixtures
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - "src/app.rs"
-      - "src/app/unsaved_presentation.rs"
-      - ".github/workflows/unsaved-presentation.yml"
   workflow_dispatch:
 
 permissions:

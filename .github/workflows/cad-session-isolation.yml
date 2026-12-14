@@ -1,11 +1,6 @@
 name: CAD session isolation exact-head fixture
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/cad_isolation.rs'
-      - 'src/lib.rs'
-      - 'tests/cad_session_isolation.rs'
-      - '.github/workflows/cad-session-isolation.yml'
   workflow_dispatch:
 
 permissions:
