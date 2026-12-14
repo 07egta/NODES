@@ -1993,9 +1993,9 @@ pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Ve
     })
 }
 
-/// Largest size (bounding-box diagonal of the operands' vertices, mm) the intersection takes as
+/// Largest operand size (diagonal of its vertices' bounding box, mm) the intersection takes as
 /// it lies; larger operands are intersected at [`WORKING_SIZE`].
-pub(crate) const WORKING_SIZE_MAX: f64 = 1.0e4;
+const WORKING_SIZE_MAX: f64 = 1.0e4;
 /// The size operands larger than [`WORKING_SIZE_MAX`] are brought to.
 const WORKING_SIZE: f64 = 100.0;
 
@@ -2058,23 +2058,31 @@ impl WorkingFrame {
 /// square of the surface's size: about right for parts up to a few metres, but at 100 m the
 /// projections of an intersection's points onto a sphere no longer settle within `TOLERANCE`
 /// and every intersection curve is refused ("no result" after seconds of retries), while the
-/// same boolean a thousand times smaller succeeds. So it runs at that size: one uniform scaling
-/// about the centre of the operands' vertex box (exact up to rounding, and the same for both,
-/// so nothing about where they meet changes), undone on the result. `None` up to
-/// [`WORKING_SIZE_MAX`], where the operands are taken exactly as before. Smaller operands are
-/// not scaled up: truck evaluates its intersection curves later, in the operands' own frame,
-/// with the same fixed tolerances, so a result made at a larger size would not evaluate there.
+/// same boolean a thousand times smaller succeeds. So it runs at that size: one uniform scaling,
+/// taking the larger operand to [`WORKING_SIZE`], about the centre of both operands' vertex box
+/// (exact up to rounding, and the same for both, so nothing about where they meet changes),
+/// undone on the result. `None` up to [`WORKING_SIZE_MAX`], where the operands are taken
+/// exactly as before. The result's intersection curves are evaluated later in the operands' own
+/// frame, where the vendored truck-geometry's `nearest` searches keep them evaluating at large
+/// sizes. Small operands are not scaled up: at a hundredth of a millimetre the same evaluation
+/// compares points with `TOLERANCE` itself, and a result made at a larger size would not
+/// evaluate back there.
 pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
-    let mut bounds = solidcraft_geom::Aabb3::EMPTY;
-    for v in a.vertex_iter().chain(b.vertex_iter()) {
-        bounds.add(from_p3(v.point()));
-    }
-    let size = bounds.diagonal();
+    let bounds = |s: &Solid| {
+        let mut bounds = solidcraft_geom::Aabb3::EMPTY;
+        for v in s.vertex_iter() {
+            bounds.add(from_p3(v.point()));
+        }
+        bounds
+    };
+    let (ba, bb) = (bounds(a), bounds(b));
+    // The larger operand's own size: two small parts far apart are not one large one.
+    let size = ba.diagonal().max(bb.diagonal());
     if !size.is_finite() || size <= WORKING_SIZE_MAX {
         return None;
     }
     let scale = WORKING_SIZE / size;
-    let c = (bounds.min + bounds.max) * 0.5;
+    let c = ba.union(&bb).center();
     let centre = mt::Vector3::new(c.x, c.y, c.z);
     let into = mt::Matrix4::from_scale(scale) * mt::Matrix4::from_translation(-centre);
     let back = mt::Matrix4::from_translation(centre) * mt::Matrix4::from_scale(1.0 / scale);
@@ -3217,6 +3225,57 @@ mod certified_box_presence_tests {
         }
         let plane = solidcraft_geom::Plane::from_normal(Vec3::ZERO, Vec3::new(1., 1., 0.)).unwrap();
         assert!(check_certified_box_half_space_presence(&a, &plane, true, false).is_ok());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod working_frame_tests {
+    use super::*;
+
+    #[test]
+    fn only_operands_larger_than_ten_metres_are_moved() -> Result<()> {
+        let cube = |at: Vec3, side: f64| crate::box_solid(at, at + Vec3::new(side, side, side));
+        // Parts up to the limit, and small parts far apart, are taken as they lie.
+        assert!(working_frame(&cube(Vec3::ZERO, 5e3)?.solid, &cube(Vec3::X * 1e3, 10.)?.solid).is_none());
+        assert!(working_frame(&cube(Vec3::ZERO, 10.)?.solid, &cube(Vec3::X * 1e6, 10.)?.solid).is_none());
+        // A larger one brings the larger operand to the working size, and back exactly enough.
+        let (a, b) = (cube(Vec3::ZERO, 1e5)?, cube(Vec3::X * 3e4, 1e4)?);
+        let frame = working_frame(&a.solid, &b.solid).expect("1e5 mm is outside");
+        let moved = frame.placed(&a.solid, true);
+        let size = moved.vertex_iter().fold(solidcraft_geom::Aabb3::EMPTY, |mut x, v| {
+            x.add(from_p3(v.point()));
+            x
+        });
+        assert!((size.diagonal() / WORKING_SIZE - 1.).abs() < 1e-12);
+        let back = frame.placed(&moved, false);
+        for (p, q) in a.solid.vertex_iter().zip(back.vertex_iter()) {
+            assert!(from_p3(p.point()).dist(from_p3(q.point())) < 1e-9);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn intersection_curves_keep_their_tolerance_in_proportion() -> Result<()> {
+        let s = 1e5;
+        let block = crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * s, Vec3::new(0.5, 0.5, 1.) * s)?;
+        let ball = crate::sphere(Vec3::new(0., 0., 1.) * s, 0.4 * s)?;
+        let tol = s * 2e-3;
+        // truck's own result, before healing turns its curves into exact arcs.
+        let (cut, _) = truck_boolean(&block, &ball, BoolOp::Cut, None, tol)?;
+        let tolerances: Vec<f64> = cut
+            .edge_iter()
+            .filter_map(|e| match e.curve() {
+                mt::Curve::IntersectionCurve(c) => Some(c.tolerance()),
+                _ => None,
+            })
+            .collect();
+        assert!(!tolerances.is_empty(), "the cut meets the sphere along intersection curves");
+        // At the tolerance they were made with: truck's own transform scales it by the matrix's
+        // operator norm, which the frame's translation (6e4 mm here) inflates many times over.
+        for t in tolerances {
+            assert!((t / tol - 1.).abs() < 1e-9, "tolerance {t} against {tol}");
+        }
         Ok(())
     }
 }

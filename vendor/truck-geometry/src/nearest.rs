@@ -8,10 +8,10 @@
 //! within 1e-11 mm of a point whose coordinates are only rounded to about that much. The search
 //! then runs out of trials on a point that is long settled, and every intersection curve
 //! evaluated on such a surface fails. These searches take truck's answer where it gives one, so
-//! nothing that worked changes, and otherwise search again from the same hint, stopping once
-//! the point is within `TOLERANCE` of its projection - but only where truck's demand was within
-//! [`ROUNDING_ULPS`] rounding steps of the coordinates, the one case its test cannot meet. Below
-//! that (any part up to tens of metres across) the second search fails just as the first did.
+//! nothing that worked changes, and otherwise search again from the same start, stopping once
+//! the point is within `TOLERANCE` of its projection - but only where truck's demand there was
+//! within [`ROUNDING_ULPS`] rounding steps of the coordinates, the one case its test cannot
+//! meet. Anywhere else (any part up to tens of metres across) they fail as truck's did.
 use crate::base::*;
 
 /// How many rounding steps of a coordinate truck's demanded distance may come within before
@@ -33,15 +33,28 @@ where
     (p - P::origin()).magnitude()
 }
 
-/// [`algo::curve::search_nearest_parameter`], then the search to `TOLERANCE` as a distance.
+/// [`algo::curve::search_nearest_parameter`], then [`curve_by_distance`] from the same hint.
 pub fn curve<C>(curve: &C, point: C::Point, hint: f64, trials: usize) -> Option<f64>
 where
     C: ParametricCurve,
     C::Point: EuclideanSpace<Scalar = f64, Diff = C::Vector>,
     C::Vector: InnerSpace<Scalar = f64> + Tolerance,
 {
-    if let Some(t) = algo::curve::search_nearest_parameter(curve, point, hint, trials) {
-        return Some(t);
+    algo::curve::search_nearest_parameter(curve, point, hint, trials).or_else(|| curve_by_distance(curve, point, hint, trials))
+}
+
+/// truck's Newton search for the parameter of `curve` nearest `point`, stopped once the point is
+/// within `TOLERANCE` of its projection; `None` at once where truck's own demand at `hint` is
+/// within reach of the coordinates' rounding (there it is truck's search, which has failed).
+fn curve_by_distance<C>(curve: &C, point: C::Point, hint: f64, trials: usize) -> Option<f64>
+where
+    C: ParametricCurve,
+    C::Point: EuclideanSpace<Scalar = f64, Diff = C::Vector>,
+    C::Vector: InnerSpace<Scalar = f64> + Tolerance,
+{
+    let reach = |pt: C::Point| coordinate(pt).max(coordinate(point));
+    if !demand_out_of_reach(curve.der(hint).magnitude(), reach(curve.subs(hint))) {
+        return None;
     }
     let mut t = hint;
     for _ in 0..=trials {
@@ -49,9 +62,7 @@ where
         let der = curve.der(t);
         let f = der.dot(pt - point);
         let fprime = curve.der2(t).dot(pt - point) + der.magnitude2();
-        let speed = der.magnitude();
-        let reach = coordinate(pt).max(coordinate(point));
-        if (f64::abs(f) < TOLERANCE * speed && demand_out_of_reach(speed, reach)) || fprime.so_small() {
+        if f64::abs(f) < TOLERANCE * der.magnitude() || fprime.so_small() {
             return Some(t);
         }
         t -= f / fprime;
@@ -62,15 +73,28 @@ where
     None
 }
 
-/// [`algo::surface::search_nearest_parameter`], then the search to `TOLERANCE` as a distance.
+/// [`algo::surface::search_nearest_parameter`], then [`surface_by_distance`] from the same
+/// hint.
 pub fn surface<S>(surface: &S, point: S::Point, hint: (f64, f64), trials: usize) -> Option<(f64, f64)>
 where
     S: ParametricSurface,
     S::Point: EuclideanSpace<Scalar = f64, Diff = S::Vector>,
     S::Vector: InnerSpace<Scalar = f64> + Tolerance,
 {
-    if let Some(uv) = algo::surface::search_nearest_parameter(surface, point, hint, trials) {
-        return Some(uv);
+    algo::surface::search_nearest_parameter(surface, point, hint, trials).or_else(|| surface_by_distance(surface, point, hint, trials))
+}
+
+/// [`curve_by_distance`] for a surface: speed is the slower of its two parametric directions.
+fn surface_by_distance<S>(surface: &S, point: S::Point, hint: (f64, f64), trials: usize) -> Option<(f64, f64)>
+where
+    S: ParametricSurface,
+    S::Point: EuclideanSpace<Scalar = f64, Diff = S::Vector>,
+    S::Vector: InnerSpace<Scalar = f64> + Tolerance,
+{
+    let speed = |u: f64, v: f64| f64::min(surface.uder(u, v).magnitude(), surface.vder(u, v).magnitude());
+    let reach = coordinate(surface.subs(hint.0, hint.1)).max(coordinate(point));
+    if !demand_out_of_reach(speed(hint.0, hint.1), reach) {
+        return None;
     }
     let (mut u, mut v) = hint;
     for _ in 0..=trials {
@@ -81,9 +105,7 @@ where
         let c = surface.uvder(u, v).dot(s - point) + ud.dot(vd);
         let b = surface.vvder(u, v).dot(s - point) + vd.dot(vd);
         let fprime = Matrix2::new(a, c, c, b);
-        let speed = f64::min(ud.magnitude(), vd.magnitude());
-        let reach = coordinate(s).max(coordinate(point));
-        if (f.magnitude() < TOLERANCE * speed && demand_out_of_reach(speed, reach)) || fprime.determinant().so_small() {
+        if f.magnitude() < TOLERANCE * speed(u, v) || fprime.determinant().so_small() {
             return Some((u, v));
         }
         let step = fprime.invert()? * f;
@@ -95,10 +117,10 @@ where
     None
 }
 
-/// The surface's own nearest-parameter search, then, where it fails, [`surface`]'s search from
-/// `hint` or from the nearest of a grid of samples over the surface's parameter range. For
-/// searches through types whose own search goes straight to truck's (a surface of revolution
-/// inside `truck_modeling::Surface`), so the intersection curves on them evaluate at any size.
+/// The surface's own nearest-parameter search, then, where it fails, [`surface_by_distance`]
+/// from `hint` or from the nearest of a grid of samples over the surface's parameter range: for
+/// surfaces whose own search goes straight to truck's (a surface of revolution inside
+/// `truck_modeling::Surface`), so that intersection curves on them evaluate at any size.
 pub fn project<S>(surface: &S, point: Point3, hint: Option<(f64, f64)>, trials: usize) -> Option<(f64, f64)>
 where S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3> {
     if let Some(uv) = surface.search_nearest_parameter(point, hint, trials) {
@@ -109,5 +131,5 @@ where S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3> {
         (None, (Some(urange), Some(vrange))) => algo::surface::presearch(surface, point, (urange, vrange), crate::PRESEARCH_DIVISION),
         (None, _) => return None,
     };
-    self::surface(surface, point, start, trials)
+    surface_by_distance(surface, point, start, trials)
 }
