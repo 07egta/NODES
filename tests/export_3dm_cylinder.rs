@@ -155,7 +155,9 @@ fn assert_measured(brep: &BrepValue, radius: f64, height: f64) {
     );
 }
 
-fn source_side_surfaces(brep: &BrepValue) -> Vec<(Vec<f64>, Vec<f64>, Vec<Vec<[f64; 4]>>)> {
+type SideSurfaceRecord = (Vec<f64>, Vec<f64>, Vec<Vec<[f64; 4]>>);
+
+fn source_side_surfaces(brep: &BrepValue) -> Vec<SideSurfaceRecord> {
     let (source, _) = brep.body().inspection_topology().expect("source topology");
     source
         .shells
@@ -172,9 +174,7 @@ fn source_side_surfaces(brep: &BrepValue) -> Vec<(Vec<f64>, Vec<f64>, Vec<Vec<[f
         .collect()
 }
 
-fn output_side_surfaces(
-    model: &cadmpeg_ir::document::Model,
-) -> Vec<(Vec<f64>, Vec<f64>, Vec<Vec<[f64; 4]>>)> {
+fn output_side_surfaces(model: &cadmpeg_ir::document::Model) -> Vec<SideSurfaceRecord> {
     model
         .surfaces
         .iter()
@@ -1358,6 +1358,23 @@ fn cap_patch_effective_normal_sign_mismatch_is_refused() {
         error.contains("キャップ") || error.contains("円柱") || error.contains("向き"),
         "{error}"
     );
+}
+
+#[test]
+fn both_inward_cap_patches_are_refused() {
+    let source = mutated_reimported_cylinder(Vec3::ZERO, Vec3::Z, 2.5, 7.0, |brep| {
+        let mut flipped = 0;
+        for face in &mut brep.shells[0].faces {
+            if matches!(&face.surface, PortableSurface::Spline { .. }) {
+                face.forward = !face.forward;
+                flipped += 1;
+            }
+        }
+        assert_eq!(flipped, 2);
+    });
+    let error = encode_scene(&[], std::slice::from_ref(&source))
+        .expect_err("mutually opposite inward normals must not pass");
+    assert!(error.contains("外向き"), "{error}");
 }
 
 #[test]

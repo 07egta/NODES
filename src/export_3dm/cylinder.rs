@@ -2323,8 +2323,19 @@ fn prove_cylinder(
                 cap.face + 1
             ));
         }
+        let offset = dot(sub(cap.origin, axis_origin), axis);
+        // Opposite normals alone also admit two inward-facing caps.
+        let axial = dot(effective, axis);
+        if !((offset.abs() <= tol && axial < 0.0)
+            || ((offset - height).abs() <= tol && axial > 0.0))
+        {
+            return Err(format!(
+                "円柱のキャップ面 {} が外向きではありません",
+                cap.face + 1
+            ));
+        }
         effective_normals.push(effective);
-        offsets.push(dot(sub(cap.origin, axis_origin), axis));
+        offsets.push(offset);
     }
     if dot(effective_normals[0], effective_normals[1]) >= 0.0
         || length(cross(effective_normals[0], effective_normals[1])) > angular
