@@ -2463,25 +2463,17 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let position = num(a, 2)?;
             let c = curve_at(a, 0)?;
             let path = dense_path(c, stop)?;
-            // An open curve that only touches the plane at an endpoint has no
-            // interior split. Return the original value so both sides preserve
-            // exact curve geometry; tangent and overlap policy stay unchanged.
-            let endpoint_only_touch = !c.closed
-                && (path.first().is_some_and(|p| p[axis] == position)
-                    || path.last().is_some_and(|p| p[axis] == position))
-                && path[1..path.len() - 1].iter().all(|p| p[axis] != position)
-                && path.windows(2).all(|w| {
-                    let (fa, fb) = (w[0][axis] - position, w[1][axis] - position);
-                    !((fa < 0. && fb > 0.) || (fa > 0. && fb < 0.)) && !(fa == 0. && fb == 0.)
-                });
-            if endpoint_only_touch {
-                return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
-            }
+            // Empty event lists below cover no-hit, endpoint-only contacts and
+            // fully coplanar open paths: those return the original exact Value.
             let hits = if c.closed {
                 plane_hits(&path, axis, position)
             } else {
                 // Open curves classify an isolated on-plane vertex once and
-                // report each interior coincident-interval endpoint once.
+                // isolate every coincident interval, including a start/end
+                // boundary overlap. Boundary-overlap symmetry is a NODES
+                // decision, not a RhinoCommon claim. Strict crossings keep the
+                // plane coordinate exact. Sampling is still dense_path, so
+                // adjacent samples within 1e-9 are merged before this pass.
                 // Closed paths keep the existing seam/split behavior.
                 fn open_split_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
                     let mut hits = Vec::new();

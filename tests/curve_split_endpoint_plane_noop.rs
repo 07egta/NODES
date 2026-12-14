@@ -78,6 +78,127 @@ fn assert_piece(value: &Value, expected: &[[f64; 3]]) {
     assert!(points.windows(2).all(|w| w[0] != w[1]));
 }
 
+fn assert_pieces(output: &[Value], expected: &[Vec<[f64; 3]>]) {
+    assert_eq!(output.len(), expected.len());
+    for (value, expected) in output.iter().zip(expected) {
+        assert_piece(value, expected);
+    }
+}
+
+#[test]
+fn boundary_overlaps_are_symmetric() {
+    for exit in [-1., 1.] {
+        let (start_value, _) = precise(&[[0., 0., 0.], [1., 0., 0.], [2., 0., exit]]);
+        assert_pieces(
+            &split(&start_value, 2., 0.),
+            &[
+                vec![[0., 0., 0.], [1., 0., 0.]],
+                vec![[1., 0., 0.], [2., 0., exit]],
+            ],
+        );
+
+        let (end_value, _) = precise(&[[-1., 0., exit], [0., 0., 0.], [1., 0., 0.]]);
+        assert_pieces(
+            &split(&end_value, 2., 0.),
+            &[
+                vec![[-1., 0., exit], [0., 0., 0.]],
+                vec![[0., 0., 0.], [1., 0., 0.]],
+            ],
+        );
+    }
+}
+
+#[test]
+fn multi_vertex_overlap_keeps_every_plane_vertex() {
+    for exit in [-1., 1.] {
+        let (value, _) = precise(&[
+            [-1., 0., -1.],
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [2., 0., 0.],
+            [3., 0., exit],
+        ]);
+        assert_pieces(
+            &split(&value, 2., 0.),
+            &[
+                vec![[-1., 0., -1.], [0., 0., 0.]],
+                vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]],
+                vec![[2., 0., 0.], [3., 0., exit]],
+            ],
+        );
+    }
+}
+
+#[test]
+fn successive_tangencies_split_each_contact() {
+    for side in [-1., 1.] {
+        let (value, _) = precise(&[
+            [-1., 0., side],
+            [0., 0., 0.],
+            [1., 0., side],
+            [2., 0., 0.],
+            [3., 0., side],
+        ]);
+        assert_pieces(
+            &split(&value, 2., 0.),
+            &[
+                vec![[-1., 0., side], [0., 0., 0.]],
+                vec![[0., 0., 0.], [1., 0., side], [2., 0., 0.]],
+                vec![[2., 0., 0.], [3., 0., side]],
+            ],
+        );
+    }
+}
+
+#[test]
+fn reversal_preserves_piece_geometry() {
+    let forward = [
+        [-1., 0., -1.],
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [2., 0., 0.],
+        [3., 0., -1.],
+    ];
+    let (value, _) = precise(&forward);
+    assert_pieces(
+        &split(&value, 2., 0.),
+        &[
+            vec![[-1., 0., -1.], [0., 0., 0.]],
+            vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]],
+            vec![[2., 0., 0.], [3., 0., -1.]],
+        ],
+    );
+
+    let reversed = forward.iter().rev().copied().collect::<Vec<_>>();
+    let (value, _) = precise(&reversed);
+    assert_pieces(
+        &split(&value, 2., 0.),
+        &[
+            vec![[3., 0., -1.], [2., 0., 0.]],
+            vec![[2., 0., 0.], [1., 0., 0.], [0., 0., 0.]],
+            vec![[0., 0., 0.], [-1., 0., -1.]],
+        ],
+    );
+}
+
+#[test]
+fn fully_coplanar_open_path_returns_original() {
+    let (value, original) = precise(&[[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]]);
+    assert_original(&split(&value, 2., 0.), &original);
+}
+
+#[test]
+fn crossing_keeps_exact_plane_axis() {
+    let (value, _) = precise(&[[0., 0., -1.], [0., 0., 1.]]);
+    assert_pieces(
+        &split(&value, 2., 0.1),
+        &[
+            vec![[0., 0., -1.], [0., 0., 0.1]],
+            vec![[0., 0., 0.1], [0., 0., 1.]],
+        ],
+    );
+}
+
 #[test]
 fn mirrored_tangent_contacts_split_both_sides() {
     for (input, expected) in [
