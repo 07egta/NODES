@@ -534,7 +534,7 @@ mod tests {
             let (volume, area) = (m.volume / s.powi(3), m.area / s.powi(2));
             assert!((volume / full.volume - 1.0).abs() < 1e-9, "scale {s:e}: volume {volume} against {}", full.volume);
             assert!((area / full.area - 1.0).abs() < 1e-9, "scale {s:e}: area {area} against {}", full.area);
-            assert!(m.centroid.dist(at) < 1e-7 * s, "scale {s:e}: centre {:?}", m.centroid);
+            assert!(m.centroid.dist(at + full.centroid * s) < 1e-9 * s, "scale {s:e}: centre {:?} against {:?}", m.centroid, full.centroid);
             assert!(m.bbox.min.dist(at - Vec3::new(22.0, 22.0, 6.0) * s) < 0.1 * s, "scale {s:e}: box {:?}", m.bbox);
             // The full measure takes the same numbers, and counts the part's own topology.
             let whole = measure(&small).unwrap();
