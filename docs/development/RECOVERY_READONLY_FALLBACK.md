@@ -31,3 +31,9 @@
 - `tests/recovery_safety.rs` に、読み取り専用の検証済み通常 fallback で回転し、旧ファイルと属性を保持したまま新しいスロットで継続保存できる回帰を追加する。読み取り専用属性はテスト内で必ず元に戻す。
 - 同一スナップショットでは回転しないこと、symlink の先を変更・回転しないこと、既存の fallback ディレクトリの非回転契約を維持することを確認する。
 - 指示により `cargo` / build / test は実行しない。scoped rustfmt と `git diff --check` のみ実行し、結果を PR に記録する。
+
+## 実行済み検証
+
+- `rustup run 1.100.0 rustfmt --edition 2024 --config skip_children=true --check src/persistence.rs tests/recovery_safety.rs`: 成功。
+- `git diff --check`: 成功。
+- `cargo` / build / test: 指示により未実行。CI で確認する。
