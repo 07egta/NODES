@@ -1587,27 +1587,37 @@ mod tests {
         let edge = model.edges[index].clone();
         let expected_start = vertex_position(&model, &edge.start).expect("seam start");
         let expected_end = vertex_position(&model, &edge.end).expect("seam end");
-        let curve = model
-            .curves
-            .iter_mut()
-            .find(|curve| curve.id == id)
-            .expect("seam curve");
-        let CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(nurbs)) = &mut curve.geometry else {
-            panic!("the seam is a NURBS curve");
+        let (reversed_domain, reversed_start, reversed_end) = {
+            let curve = model
+                .curves
+                .iter_mut()
+                .find(|curve| curve.id == id)
+                .expect("seam curve");
+            let CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(nurbs)) = &mut curve.geometry
+            else {
+                panic!("the seam is a NURBS curve");
+            };
+            assert_ne!(
+                nurbs.knots().as_slice(),
+                [0.0, 0.0, 1.0, 1.0].as_slice(),
+                "the Rhino seam uses its own non-canonical domain"
+            );
+            nurbs.reverse_parameterization();
+            let domain = cadmpeg_ir::eval::nurbs_curve_parameter_domain(nurbs)
+                .expect("the reversed seam has a full domain")
+                .endpoints();
+            let poles = nurbs.control_points();
+            let pole = |index| point3(poles[index].get()).expect("finite reversed pole");
+            (domain, pole(0), pole(1))
         };
-        assert_ne!(
-            nurbs.knots().as_slice(),
-            [0.0, 0.0, 1.0, 1.0].as_slice(),
-            "the Rhino seam uses its own non-canonical domain"
-        );
-        nurbs.reverse_parameterization();
-        let poles = nurbs.control_points();
-        let reversed_start = point3(poles[0].get()).expect("finite reversed start pole");
-        let reversed_end = point3(poles[1].get()).expect("finite reversed end pole");
         assert!(
             reversed_start.dist(expected_end) <= 1e-12
                 && reversed_end.dist(expected_start) <= 1e-12,
             "the reversed curve runs from the edge end vertex to its start vertex"
+        );
+        model.edges[index].carrier = EdgeCarrier::Bounded(
+            id,
+            ParameterInterval::new(reversed_domain).expect("reversed full domain"),
         );
         let brep = curved_brep(&model, &model.bodies[0]).expect("a reversed seam still maps");
         let shell = &brep.shells[0];

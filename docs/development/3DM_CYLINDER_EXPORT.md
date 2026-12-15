@@ -179,3 +179,23 @@ NODES の `cylinder` と Rhino 取り込みの円柱だけを対象にする。
 - 実行済み検証: scoped `rustfmt +1.100.0 --edition 2024 --check src/import/rhino_brep.rs` 成功、
   `git diff --check` 成功。ローカル cargo/build/test は未実行のため、単体テスト実行結果は
   このコミットの CI で確認する。書き出し側 `src/export_3dm/cylinder.rs` の厳格なシーム検証は未変更。
+
+### 追補（36188643f 以降）
+
+- 基点: `36188643ff1cd0dc5bf3154b2a632779d7ed05ca`。CI `49495978075` の lib テストで
+  `a_reversed_whole_line_is_oriented_from_edge_vertices` が `src/import/rhino_brep.rs:1612` で
+  `稜線の範囲 [0.000000, 20.000000] の端点が稜線の頂点と一致しない` により失敗。
+- 原因: テストがシーム曲線だけを `reverse_parameterization` し、`EdgeCarrier::Bounded` の範囲を
+  `[0,20]` のまま残したため、型上は部分範囲扱いになり `trimmed_line` へ流れていた。本番の
+  full-domain 正規化経路の失敗ではない。
+- 方針: 反転した曲線の新しい full domain を `IncreasingParameterInterval` から取得し、
+  同じ稜線の carrier 範囲もその反転 domain に更新して全定義域のまま試験する。曲線・頂点の
+  向きと厳密な極保存は変えず、既存の部分範囲ロジックと書き出し側の厳格検証も変更しない。
+- 対象範囲: `src/import/rhino_brep.rs` の当該単体テストと本作業記録のみ。ローカルでは
+  scoped `rustfmt +1.100.0 --edition 2024 --check` と `git diff --check` のみ実行する。
+- 修正: 反転後の `nurbs_curve_parameter_domain` を取得し、同じ edge の
+  `EdgeCarrier::Bounded` を新しい full domain に置き換えてから `curved_brep` を評価する。
+  曲線の極・頂点・Line の向きの厳密性は変えない。
+- 実行済み検証: scoped `rustfmt +1.100.0 --edition 2024 --check src/import/rhino_brep.rs` 成功、
+  `git diff --check` 成功。ローカル cargo/build/test は未実行のため、当該 lib テストと
+  `export_3dm_cylinder` はこのコミットの Check で確認する。
