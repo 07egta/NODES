@@ -25,6 +25,10 @@ struct Row {
     default_mass: (f64, f64),
     fixed_mass: (f64, f64),
     trace: ToleranceTrace,
+    invariant_scale: f64,
+    invariant_vertices: usize,
+    invariant_mass: (f64, f64),
+    invariant_trace: ToleranceTrace,
 }
 
 // Diagnostic copy of `measure.rs::min_edge_radius` at this diagnostic commit.
@@ -50,26 +54,30 @@ fn min_edge_radius(m: &Mesh) -> Option<f64> {
     best
 }
 
-// Diagnostic copy of the per-face area term in `measure.rs::face_sums`.
-fn face_areas(m: &Mesh, faces: usize) -> Vec<f64> {
-    let mut areas = vec![0.0; faces];
+// Diagnostic copy of the per-face area and 6*volume sums in `measure.rs::face_sums`.
+fn face_sums_about(m: &Mesh, faces: usize, origin: Vec3) -> Vec<(f64, f64)> {
+    let mut out = vec![(0.0, 0.0); faces];
     for (t, &f) in m.triangles.iter().zip(&m.tri_face) {
         let Some([a, b, c]) = m.tri(t) else {
             continue;
         };
-        if let Some(slot) = areas.get_mut(f as usize) {
-            *slot += (b - a).cross(c - a).len() * 0.5;
+        let n = (b - a).cross(c - a) * 0.5;
+        let (a, b, c) = (a - origin, b - origin, c - origin);
+        let d = a.dot(b.cross(c));
+        if let Some(slot) = out.get_mut(f as usize) {
+            slot.0 += n.len();
+            slot.1 += d;
         }
     }
-    areas
+    out
 }
 
-// Mirrors `mass_at_size` in `measure.rs`: because `size = body.size()`, public
-// `tessellate_with(tol, true)` invokes the same `tessellate_at(tol, INF, true, size)` as
-// `tessellate_mass_at(tol, size)`. No production code is modified.
-fn mass_tolerance_trace(body: &Body) -> ToleranceTrace {
+// Mirrors `mass_at_size` in `measure.rs` with an explicit `size` in place of `body.size()`:
+// public `tessellate_with(tol, true)` invokes `tessellate_at(tol, INF, true, body.size())`,
+// which matches `tessellate_mass_at(tol, size)` up to the negligible `size*1e-6` chord floor
+// whenever `tol` (and `coarse_tol`) is above that floor. No production code is modified.
+fn mass_tolerance(body: &Body, size: f64) -> (ToleranceTrace, (f64, f64)) {
     let faces = body.face_count();
-    let size = body.size();
     let coarse_tol = (size * 1e-3).max(1e-3);
     let coarse = body
         .tessellate_with(coarse_tol, true)
@@ -87,24 +95,28 @@ fn mass_tolerance_trace(body: &Body) -> ToleranceTrace {
     let medium = body
         .tessellate_with(medium_tol, true)
         .expect("medium tessellation");
-    let (fine_areas, medium_areas, coarse_areas) = (
-        face_areas(&fine, faces),
-        face_areas(&medium, faces),
-        face_areas(&coarse, faces),
+    let origin = fine.bounds().center();
+    let (fine_sums, medium_sums, coarse_sums) = (
+        face_sums_about(&fine, faces, origin),
+        face_sums_about(&medium, faces, origin),
+        face_sums_about(&coarse, faces, origin),
     );
     let close = |x: f64, y: f64| (x - y).abs() <= 0.01 * x.abs().max(y.abs()) + 1e-9;
-    let labels: Vec<&'static str> = (0..faces)
-        .map(|i| {
-            if close(fine_areas[i], medium_areas[i]) {
-                "fine"
-            } else if close(medium_areas[i], coarse_areas[i]) {
-                "medium"
-            } else {
-                "fine"
-            }
-        })
-        .collect();
-    ToleranceTrace {
+    let mut labels = Vec::with_capacity(faces);
+    let (mut area, mut volume6) = (0.0, 0.0);
+    for i in 0..faces {
+        let (label, pick) = if close(fine_sums[i].0, medium_sums[i].0) {
+            ("fine", fine_sums[i])
+        } else if close(medium_sums[i].0, coarse_sums[i].0) {
+            ("medium", medium_sums[i])
+        } else {
+            ("fine", fine_sums[i])
+        };
+        labels.push(label);
+        area += pick.0;
+        volume6 += pick.1;
+    }
+    let trace = ToleranceTrace {
         size,
         coarse_tol,
         coarse_min_radius,
@@ -119,7 +131,45 @@ fn mass_tolerance_trace(body: &Body) -> ToleranceTrace {
             fine.triangles.len(),
             medium.triangles.len(),
         ),
+    };
+    (trace, (volume6 / 6.0, area))
+}
+
+fn fixed_mass(body: &Body, tol: f64) -> (f64, f64) {
+    let mesh = body
+        .tessellate_with(tol, true)
+        .expect("fixed tolerance tessellation");
+    let mass = mesh.measure();
+    (mass.volume, mass.area)
+}
+
+// O(V) rotation/translation-invariant, bounded diameter scale from the body's existing B-rep
+// vertices (endpoints of its edges): `2 * max |v - mean(v)|`. Every vertex lies inside this
+// ball, so it is an upper bound on the diameter and stays fixed under rigid motions.
+fn bounded_vertex_scale(body: &Body) -> (f64, usize) {
+    let sample_tol = (body.size() * 1e-3).max(1.0);
+    let edges = body.edges(sample_tol).expect("edges for vertex scale");
+    let mut seen = std::collections::HashSet::new();
+    let mut vertices = Vec::new();
+    for edge in &edges {
+        for point in [edge.points.first(), edge.points.last()]
+            .into_iter()
+            .flatten()
+        {
+            if seen.insert([point.x.to_bits(), point.y.to_bits(), point.z.to_bits()]) {
+                vertices.push(*point);
+            }
+        }
     }
+    if vertices.is_empty() {
+        return (body.size(), 0);
+    }
+    let mean = vertices.iter().fold(Vec3::ZERO, |acc, &p| acc + p) * (1.0 / vertices.len() as f64);
+    let radius = vertices
+        .iter()
+        .map(|p| p.dist(mean))
+        .fold(0.0_f64, f64::max);
+    (2.0 * radius, vertices.len())
 }
 
 fn diagnose_case(name: &'static str, result: &Body) -> Row {
@@ -127,18 +177,22 @@ fn diagnose_case(name: &'static str, result: &Body) -> Row {
     let issues = result.validity();
     let issues_empty = issues.is_empty();
     let mass = measure_mass(result).expect("mass");
-    let fixed_mesh = result
-        .tessellate_with(FIXED_TOL, true)
-        .expect("fixed tolerance tessellation");
-    let fixed = fixed_mesh.measure();
+    let fixed = fixed_mass(result, FIXED_TOL);
+    let (trace, _) = mass_tolerance(result, result.size());
+    let (invariant_scale, invariant_vertices) = bounded_vertex_scale(result);
+    let (invariant_trace, invariant_mass) = mass_tolerance(result, invariant_scale);
     Row {
         name,
         closed,
         issues_empty,
         issues_text: format!("{issues:?}"),
         default_mass: (mass.volume, mass.area),
-        fixed_mass: (fixed.volume, fixed.area),
-        trace: mass_tolerance_trace(result),
+        fixed_mass: fixed,
+        trace,
+        invariant_scale,
+        invariant_vertices,
+        invariant_mass,
+        invariant_trace,
     }
 }
 
@@ -197,18 +251,21 @@ fn diagnose_rigid_cut() {
         ("post_cut_shift_rotation", control_shift_rotation),
     ];
     let rows: Vec<Row> = cases
-        .into_iter()
-        .map(|(name, body)| diagnose_case(name, &body))
+        .iter()
+        .map(|case| diagnose_case(case.0, &case.1))
         .collect();
     let base_default = rows[0].default_mass;
     let base_fixed = rows[0].fixed_mass;
+    let base_invariant = rows[0].invariant_mass;
     let rel = |got: f64, want: f64| (got - want).abs() / want.abs().max(1e-12);
 
     // Print every diagnostic before any strict assertion.
     for row in &rows {
         let trace = &row.trace;
+        let inv = &row.invariant_trace;
         let (v, a) = row.default_mass;
         let (fv, fa) = row.fixed_mass;
+        let (iv, ia) = row.invariant_mass;
         eprintln!(
             "[{}] closed={} issues={}",
             row.name, row.closed, row.issues_text
@@ -247,6 +304,54 @@ fn diagnose_rigid_cut() {
             rel(a, expected.1),
             rel(fv, expected.0),
             rel(fa, expected.1)
+        );
+        eprintln!(
+            "[{}] invariant_scale={:?} invariant_vertices={} invariant_coarse_tol={:?} invariant_min_edge_radius={:?} invariant_tight={:?} invariant_fine_tol={:?} invariant_medium_tol={:?} invariant_triangles(coarse,fine,medium)={:?}",
+            row.name,
+            row.invariant_scale,
+            row.invariant_vertices,
+            inv.coarse_tol,
+            inv.coarse_min_radius,
+            inv.tight,
+            inv.fine_tol,
+            inv.medium_tol,
+            inv.triangles
+        );
+        eprintln!(
+            "[{}] invariant_selected_faces=[{}] invariant_fine_faces={} invariant_medium_faces={} invariant_mass=(volume={:.17e}, area={:.17e}) invariant_rel_base=(volume={:.6e}, area={:.6e}) invariant_rel_expected=(volume={:.6e}, area={:.6e})",
+            row.name,
+            inv.selection,
+            inv.fine_faces,
+            inv.medium_faces,
+            iv,
+            ia,
+            rel(iv, base_invariant.0),
+            rel(ia, base_invariant.1),
+            rel(iv, expected.0),
+            rel(ia, expected.1)
+        );
+    }
+
+    // Finer-resolution convergence of the remaining pre-cut shift+rotation discrepancy.
+    eprintln!("[sweep] fixed absolute tolerance convergence: baseline vs shift_rotation");
+    for tol in [8.0, 4.0, 2.0, 1.0, 0.5] {
+        let (baseline_mass, shifted_rotated_mass) = if tol == FIXED_TOL {
+            (rows[0].fixed_mass, rows[3].fixed_mass)
+        } else {
+            (fixed_mass(&cases[0].1, tol), fixed_mass(&cases[3].1, tol))
+        };
+        eprintln!(
+            "[sweep] tol={tol:?} baseline=(volume={:.17e}, area={:.17e}) shift_rotation=(volume={:.17e}, area={:.17e}) rel_volume={:.6e} rel_area={:.6e} baseline_rel_expected=(volume={:.6e}, area={:.6e}) shift_rotation_rel_expected=(volume={:.6e}, area={:.6e})",
+            baseline_mass.0,
+            baseline_mass.1,
+            shifted_rotated_mass.0,
+            shifted_rotated_mass.1,
+            rel(shifted_rotated_mass.0, baseline_mass.0),
+            rel(shifted_rotated_mass.1, baseline_mass.1),
+            rel(baseline_mass.0, expected.0),
+            rel(baseline_mass.1, expected.1),
+            rel(shifted_rotated_mass.0, expected.0),
+            rel(shifted_rotated_mass.1, expected.1)
         );
     }
 
