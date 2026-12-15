@@ -16,6 +16,7 @@ use crate::surface_kernel::{ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod closed_split;
 mod compat;
 pub mod pcx_output;
 mod planar_containment;
@@ -2468,6 +2469,9 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let axis = axis_of(a, 1)?;
             let position = num(a, 2)?;
             let c = curve_at(a, 0)?;
+            if c.closed {
+                return closed_split::run(a, c, axis, position, stop);
+            }
             let path = dense_path(c, stop)?;
             // Empty event lists below cover no-hit, endpoint-only contacts and
             // fully coplanar open paths: those return the original exact Value.
