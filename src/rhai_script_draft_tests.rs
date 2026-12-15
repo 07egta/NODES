@@ -133,6 +133,9 @@ impl Fixture {
     fn add_script_node(&mut self, script: &str) -> NodeId {
         let id = self.app.project.graph.add(self.kind, [200., 0.]).unwrap();
         self.app.project.graph.node_mut(id).unwrap().script = script.into();
+        // Fixture setup is not a user edit: keep the next frame from recording
+        // this insertion as a stray history checkpoint ahead of the test's.
+        self.app.edits = EditTracker::new(&self.app.project);
         id
     }
 
@@ -517,7 +520,7 @@ fn same_id_replacement_clears_pending_delete_intent_and_preserves_new_node() {
         let next_path = next.clone();
         let ctx = f.ctx.clone();
         let _ = ctx.run(RawInput::default(), |ctx| {
-            f.app.request(PendingAction::Open(next), ctx)
+            f.app.request(PendingAction::Open(next.clone()), ctx)
         });
         assert_eq!(f.app.project.name, "Next");
         assert_eq!(f.app.file_path.as_ref(), Some(&next_path));
@@ -636,6 +639,8 @@ fn utf8_oversized_draft_blocks_save_preserves_cancel_and_corrects() {
         assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
         assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
 
+        // Let egui retire the closed modal layer before refocusing the editor.
+        f.run(vec![], false);
         f.focus_editor();
         f.paste(AFTER);
         f.run(vec![save_key()], false);
@@ -653,10 +658,10 @@ fn oversized_save_can_be_explicitly_discarded_and_resumed() {
         (NodeKind::GcodeStart, "nodes-gcode-discard-save"),
     ] {
         let mut f = Fixture::new_kind(label, kind);
+        let before_graph = f.app.project.graph.clone();
         f.focus_editor();
         let oversized = "あ".repeat(3000);
         f.paste(&oversized);
-        let before_file = std::fs::read(&f.path).unwrap();
 
         f.run(vec![save_key()], false);
         assert!(f.app.oversized_pending.is_some());
@@ -664,7 +669,9 @@ fn oversized_save_can_be_explicitly_discarded_and_resumed() {
         assert!(f.app.oversized_pending.is_none());
         assert!(f.draft_text().is_none());
         assert_eq!(f.script(), BEFORE);
-        assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+        // The resumed save legitimately writes the current canvas pan/zoom;
+        // the persisted graph, including the script, must match the baseline.
+        assert_eq!(persistence::load(&f.path).unwrap().graph, before_graph);
         assert!(!f.app.dirty);
     }
 }
