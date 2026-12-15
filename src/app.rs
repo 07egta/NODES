@@ -964,6 +964,9 @@ impl NodesApp {
     fn notify(&mut self, message: impl Into<String>, error: bool) {
         self.toast.notify(message, error, Instant::now());
     }
+    fn notify_latest_success(&mut self, message: impl Into<String>) {
+        self.toast.notify_latest_success(message, Instant::now());
+    }
     fn stale(&self) -> bool {
         stale_state(
             self.worker_failed,
@@ -2220,10 +2223,10 @@ impl NodesApp {
         match self.clipboard.paste_at_project(&mut self.project, at) {
             Ok(ids) => {
                 self.canvas.selected = ids;
-                self.notify(
-                    format!("{} ノードを貼り付けました", self.canvas.selected.len()),
-                    false,
-                );
+                self.notify_latest_success(format!(
+                    "{} ノードを貼り付けました",
+                    self.canvas.selected.len()
+                ));
             }
             Err(e) => self.notify(e, true),
         }
