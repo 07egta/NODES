@@ -767,14 +767,24 @@ impl RecoverySlot {
         // Stage and sync the new payload before changing either generation.
         // The sidecar accepts the old and pending digests so an interrupted
         // metadata/payload publication still recognizes the old checkpoint.
+        let readonly_fallback = std::cell::Cell::new(false);
         atomic_write_after_staging(
             &self.path,
             |file| write_payload(file, &next),
             || {
-                let older = if previous.is_some() && writable_target(&fallback)? {
-                    let bytes = read_verified_recovery_bytes(&fallback)?;
-                    decode_project(&bytes)?;
-                    Some(bytes)
+                let older = if previous.is_some() {
+                    match writable_target(&fallback) {
+                        Ok(true) => {
+                            let bytes = read_verified_recovery_bytes(&fallback)?;
+                            decode_project(&bytes)?;
+                            Some(bytes)
+                        }
+                        Ok(false) => None,
+                        Err(error) => {
+                            readonly_fallback.set(readonly_verified_recovery_file(&fallback));
+                            return Err(error);
+                        }
+                    }
                 } else {
                     None
                 };
@@ -790,8 +800,11 @@ impl RecoverySlot {
             },
         )
         .map_err(|error| {
-            // A damaged fallback is never overwritten; continue elsewhere.
-            if damaged_recovery_checkpoint(&fallback) {
+            // A damaged or verified read-only regular fallback is never
+            // overwritten; keep it untouched and continue in a new slot.
+            // Other fallback errors (directories, links, transient I/O) keep
+            // the current slot.
+            if readonly_fallback.get() || damaged_recovery_checkpoint(&fallback) {
                 SlotSaveError::Unusable(error)
             } else {
                 SlotSaveError::Write(error)
@@ -966,6 +979,19 @@ fn write_recovery_checksum(
         None => format!("{RECOVERY_CHECKSUM_HEADER}\n{next:016x}\n"),
     };
     save_bytes_atomic(&recovery_checksum_path(path), record.as_bytes())
+}
+
+/// A regular, checksum-verified recovery checkpoint whose read-only attribute
+/// prevents replacing it. Symlinks are rejected without following the target.
+fn readonly_verified_recovery_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    metadata.file_type().is_file()
+        && metadata.permissions().readonly()
+        && read_verified_recovery_bytes(path)
+            .and_then(|bytes| decode_project(&bytes).map(|_| ()))
+            .is_ok()
 }
 
 fn damaged_recovery_checkpoint(path: &Path) -> bool {
