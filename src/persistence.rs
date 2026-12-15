@@ -246,11 +246,23 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
 struct ProjectWriter<W> {
     inner: W,
     remaining: usize,
+    size_exhausted: bool,
+}
+
+impl<W: Write> ProjectWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            remaining: MAX_PROJECT_BYTES,
+            size_exhausted: false,
+        }
+    }
 }
 
 impl<W: Write> Write for ProjectWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.len() > self.remaining {
+            self.size_exhausted = true;
             return Err(std::io::Error::other(
                 "作品ファイルが大きすぎます。上限は 8 MB です。",
             ));
@@ -268,25 +280,38 @@ impl<W: Write> Write for ProjectWriter<W> {
 /// Check the existing pretty-printed project size without allocating a copy.
 /// The caller has already validated the candidate document.
 pub(crate) fn check_encoded_size(project: &Project) -> Result<(), String> {
-    let mut writer = ProjectWriter {
-        inner: std::io::sink(),
-        remaining: MAX_PROJECT_BYTES,
-    };
+    let mut writer = ProjectWriter::new(std::io::sink());
     serde_json::to_writer_pretty(&mut writer, project).map_err(|e| e.to_string())?;
     writer.write_all(b"\n").map_err(|e| e.to_string())
+}
+
+struct EncodeFailure {
+    message: String,
+    size_exhausted: bool,
+}
+
+fn encode_pretty_project(project: &Project) -> Result<Vec<u8>, EncodeFailure> {
+    let mut writer = ProjectWriter::new(Vec::new());
+    if let Err(error) = serde_json::to_writer_pretty(&mut writer, project) {
+        return Err(EncodeFailure {
+            message: error.to_string(),
+            size_exhausted: writer.size_exhausted,
+        });
+    }
+    if let Err(error) = writer.write_all(b"\n") {
+        return Err(EncodeFailure {
+            message: error.to_string(),
+            size_exhausted: writer.size_exhausted,
+        });
+    }
+    Ok(writer.inner)
 }
 
 /// Encode the same bounded ordinary v1 bytes as manual save, for a caller
 /// that will publish an independent, non-overwriting copy.
 pub fn encode_normal_copy(project: &Project) -> Result<Vec<u8>, String> {
     project.validate()?;
-    let mut writer = ProjectWriter {
-        inner: Vec::new(),
-        remaining: MAX_PROJECT_BYTES,
-    };
-    serde_json::to_writer_pretty(&mut writer, project).map_err(|e| e.to_string())?;
-    writer.write_all(b"\n").map_err(|e| e.to_string())?;
-    Ok(writer.inner)
+    encode_pretty_project(project).map_err(|failure| failure.message)
 }
 
 pub fn save(path: &Path, project: &Project) -> Result<(), String> {
@@ -302,10 +327,7 @@ fn save_after_staging(
     atomic_write_after_staging(
         path,
         |file| {
-            let mut bounded = ProjectWriter {
-                inner: file,
-                remaining: MAX_PROJECT_BYTES,
-            };
+            let mut bounded = ProjectWriter::new(file);
             serde_json::to_writer_pretty(&mut bounded, project).map_err(std::io::Error::other)?;
             bounded.write_all(b"\n")
         },
@@ -641,31 +663,33 @@ impl SlotSaveError {
     }
 }
 
-/// `ProjectWriter`'s exact size-limit message. Recovery fallback checks only this
-/// value, so validation and serialization errors are returned without retrying.
-const RECOVERY_SIZE_LIMIT_MESSAGE: &str = "作品ファイルが大きすぎます。上限は 8 MB です。";
-
 /// Compact recovery payload with the same streaming cap as the pretty encoder.
 /// No trailing newline is appended: exactly `MAX_PROJECT_BYTES` compact bytes fit.
-fn encode_compact_recovery_snapshot(project: &Project) -> Result<Vec<u8>, String> {
-    let mut writer = ProjectWriter {
-        inner: Vec::new(),
-        remaining: MAX_PROJECT_BYTES,
-    };
-    serde_json::to_writer(&mut writer, project).map_err(|error| error.to_string())?;
+fn encode_compact_recovery_snapshot(project: &Project) -> Result<Vec<u8>, EncodeFailure> {
+    let mut writer = ProjectWriter::new(Vec::new());
+    if let Err(error) = serde_json::to_writer(&mut writer, project) {
+        return Err(EncodeFailure {
+            message: error.to_string(),
+            size_exhausted: writer.size_exhausted,
+        });
+    }
     Ok(writer.inner)
 }
 
 /// Recovery-only encoder. Normal snapshots keep the exact pretty bytes produced
-/// by `encode_normal_copy`; compact JSON is attempted only when pretty output
-/// exceeds the 8 MiB limit. Compact overflow returns the same size-limit error.
+/// by `encode_normal_copy`; compact JSON is attempted only when the bounded
+/// writer reports size exhaustion. Non-size failures are returned unchanged,
+/// and compact overflow returns the original size-limit error.
 fn encode_recovery_snapshot(project: &Project) -> Result<Vec<u8>, String> {
-    match encode_normal_copy(project) {
+    project.validate()?;
+    match encode_pretty_project(project) {
         Ok(bytes) => Ok(bytes),
-        Err(error) if error == RECOVERY_SIZE_LIMIT_MESSAGE => {
-            encode_compact_recovery_snapshot(project)
-        }
-        Err(error) => Err(error),
+        Err(failure) if failure.size_exhausted => match encode_compact_recovery_snapshot(project) {
+            Ok(bytes) => Ok(bytes),
+            Err(compact) if compact.size_exhausted => Err(failure.message),
+            Err(compact) => Err(compact.message),
+        },
+        Err(failure) => Err(failure.message),
     }
 }
 
@@ -2096,6 +2120,7 @@ mod atomic_save_regression {
         slot.save(&first).unwrap();
         slot.save(&second).unwrap();
 
+        let target = MAX_PROJECT_BYTES - 512 * 1024;
         let mut graph = Graph::default();
         let script = format!("//{}", "x".repeat(720));
         for index in 0..8_000 {
@@ -2107,9 +2132,22 @@ mod atomic_save_regression {
                 .unwrap();
             graph.node_mut(id).unwrap().script = script.clone();
         }
-        let compact = Project::new("compact fallback", graph);
+        let mut compact = Project::new("compact fallback", graph);
+        let base_len = serde_json::to_vec(&compact).unwrap().len();
+        assert!(base_len <= target, "{base_len} > {target}");
+        let mut remaining = target - base_len;
+        for node in &mut compact.graph.nodes {
+            if remaining == 0 {
+                break;
+            }
+            let room = crate::script::MAX_SCRIPT_BYTES - node.script.len();
+            let add = remaining.min(room);
+            node.script.extend(std::iter::repeat('x').take(add));
+            remaining -= add;
+        }
+        assert_eq!(remaining, 0, "fixture capacity exhausted");
         compact.validate().unwrap();
-        assert!(serde_json::to_vec(&compact).unwrap().len() <= MAX_PROJECT_BYTES);
+        assert_eq!(serde_json::to_vec(&compact).unwrap().len(), target);
         assert!(encode_normal_copy(&compact).is_err());
         assert!(encode_compact_recovery_snapshot(&compact).is_ok());
 
