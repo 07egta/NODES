@@ -1392,7 +1392,7 @@ impl Viewport {
             && self.cage_overlay.is_none()
             && !gumball_used;
         self.precision_measure
-            .validate_capture(self.generation, box_available);
+            .validate_capture(self.geometry_generation, box_available);
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -2003,7 +2003,6 @@ impl Viewport {
             if !response.double_clicked() && !alt && measuring {
                 self.precision_measure.capture_hit(
                     measurement_hit,
-                    self.generation,
                     self.geometry_generation,
                     self.geometry_hash,
                 );
@@ -4675,18 +4674,16 @@ mod box_select_gesture_tests {
     fn selection_generation_does_not_mark_confirmed_overlay_but_geometry_does() {
         let mut fixture = BoxGestureFixture::new();
         let geometry = fixture.view.geometry_generation;
-        let capture_generation = fixture.view.generation;
+        let legacy_generation = fixture.view.generation;
         let fingerprint = fixture.view.geometry_hash;
         fixture.view.precision_measure.begin_capture();
         fixture.view.precision_measure.capture_hit(
             Some(([0., 0., 0.], false)),
-            capture_generation,
             geometry,
             fingerprint,
         );
         fixture.view.precision_measure.capture_hit(
             Some(([60., 0., 0.], false)),
-            capture_generation,
             geometry,
             fingerprint,
         );
@@ -4700,7 +4697,7 @@ mod box_select_gesture_tests {
         // and section caches, but the geometry fingerprint is unchanged.
         fixture.items[0].selected = true;
         fixture.view.ensure_scene(&fixture.items);
-        assert_ne!(fixture.view.generation, capture_generation);
+        assert_ne!(fixture.view.generation, legacy_generation);
         assert_eq!(fixture.view.geometry_generation, geometry);
         assert_eq!(overlay(&fixture.view).as_deref(), Some("60.0 mm"));
 
@@ -4725,18 +4722,15 @@ mod box_select_gesture_tests {
         assert_eq!(overlay(&fixture.view).as_deref(), Some("確定時 60.0 mm"));
 
         let new_geometry = fixture.view.geometry_generation;
-        let new_capture = fixture.view.generation;
         let new_fingerprint = fixture.view.geometry_hash;
         fixture.view.precision_measure.begin_capture();
         fixture.view.precision_measure.capture_hit(
             Some(([10., 0., 0.], false)),
-            new_capture,
             new_geometry,
             new_fingerprint,
         );
         fixture.view.precision_measure.capture_hit(
             Some(([10., 0., 5.], false)),
-            new_capture,
             new_geometry,
             new_fingerprint,
         );
@@ -4748,17 +4742,13 @@ mod box_select_gesture_tests {
         let mut fixture = BoxGestureFixture::new();
         let geometry = fixture.view.geometry_generation;
         let old_hash = fixture.view.geometry_hash;
-        let capture_generation = fixture.view.generation;
         fixture.view.precision_measure.begin_capture();
-        fixture.view.precision_measure.capture_hit(
-            Some(([0., 0., 0.], false)),
-            capture_generation,
-            geometry,
-            old_hash,
-        );
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([0., 0., 0.], false)), geometry, old_hash);
         fixture.view.precision_measure.capture_hit(
             Some(([60., 0., 0.], false)),
-            capture_generation,
             geometry,
             old_hash,
         );
@@ -4792,18 +4782,15 @@ mod box_select_gesture_tests {
         // The rebuilt fingerprint is now current: a fresh confirmation clears
         // the label and repeating the same fingerprint does not advance it.
         let new_geometry = fixture.view.geometry_generation;
-        let new_capture = fixture.view.generation;
         let new_hash = fixture.view.geometry_hash;
         fixture.view.precision_measure.begin_capture();
         fixture.view.precision_measure.capture_hit(
             Some(([0., 0., 0.], false)),
-            new_capture,
             new_geometry,
             new_hash,
         );
         fixture.view.precision_measure.capture_hit(
             Some(([60., 0., 0.], false)),
-            new_capture,
             new_geometry,
             new_hash,
         );
@@ -4813,6 +4800,55 @@ mod box_select_gesture_tests {
         assert_eq!(fixture.view.geometry_hash, same_hash);
         assert_eq!(fixture.view.geometry_generation, new_geometry);
         assert_eq!(overlay(&fixture.view).as_deref(), Some("60.0 mm"));
+    }
+
+    #[test]
+    fn active_capture_continues_on_selection_change_and_aborts_on_geometry_change() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.precision_measure.begin_capture();
+        fixture.view.precision_measure.capture_hit(
+            Some(([0., 0., 0.], false)),
+            fixture.view.geometry_generation,
+            fixture.view.geometry_hash,
+        );
+        assert!(fixture.view.precision_measure.capturing());
+        let legacy_generation = fixture.view.generation;
+
+        // Selection-only updates advance the legacy generation but must keep
+        // the in-progress capture alive and allow the second point.
+        fixture.items[0].selected = true;
+        fixture.frame(egui::Modifiers::NONE, vec![]);
+        assert_ne!(fixture.view.generation, legacy_generation);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.view.precision_measure.captured_value().is_none());
+        fixture.view.precision_measure.capture_hit(
+            Some(([60., 0., 0.], false)),
+            fixture.view.geometry_generation,
+            fixture.view.geometry_hash,
+        );
+        assert!(!fixture.view.precision_measure.capturing());
+        assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.0));
+
+        // A real geometry change still cancels capture; the next click must
+        // start a new measurement instead of completing the abandoned one.
+        let geometry_generation = fixture.view.geometry_generation;
+        fixture.view.precision_measure.begin_capture();
+        fixture.view.precision_measure.capture_hit(
+            Some(([0., 0., 0.], false)),
+            fixture.view.geometry_generation,
+            fixture.view.geometry_hash,
+        );
+        fixture.items[0].tree = Tree::single(Value::Point([10., 0., 0.]));
+        fixture.frame(egui::Modifiers::NONE, vec![]);
+        assert!(fixture.view.geometry_generation > geometry_generation);
+        assert!(!fixture.view.precision_measure.capturing());
+        assert!(fixture.view.precision_measure.captured_value().is_none());
+        fixture.view.precision_measure.capture_hit(
+            Some(([60., 0., 0.], false)),
+            fixture.view.geometry_generation,
+            fixture.view.geometry_hash,
+        );
+        assert!(fixture.view.precision_measure.captured_value().is_none());
     }
 
     impl BoxGestureFixture {

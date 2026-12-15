@@ -32,7 +32,7 @@ struct Measurement {
 struct Capture {
     points: [V3; 3],
     count: usize,
-    generation: Option<u64>,
+    geometry_generation: Option<u64>,
     approximate: bool,
 }
 
@@ -180,9 +180,12 @@ impl PrecisionMeasure {
         if self.kind == Kind::Angle { 3 } else { 2 }
     }
 
-    pub(super) fn validate_capture(&mut self, generation: u64, fresh: bool) {
+    pub(super) fn validate_capture(&mut self, geometry_generation: u64, fresh: bool) {
         if self.capture.as_ref().is_some_and(|capture| {
-            !fresh || capture.generation.is_some_and(|saved| saved != generation)
+            !fresh
+                || capture
+                    .geometry_generation
+                    .is_some_and(|saved| saved != geometry_generation)
         }) {
             self.capture = None;
             self.error = Some("表示形状またはフォーカスが変化したため計測を中止しました");
@@ -192,12 +195,11 @@ impl PrecisionMeasure {
     pub(super) fn capture_hit(
         &mut self,
         point: Option<(V3, bool)>,
-        generation: u64,
         geometry_generation: u64,
         geometry_fingerprint: Option<u64>,
     ) {
         let needed = self.required();
-        self.validate_capture(generation, true);
+        self.validate_capture(geometry_generation, true);
         let Some(capture) = &mut self.capture else {
             return;
         };
@@ -209,7 +211,7 @@ impl PrecisionMeasure {
             self.error = Some("近似候補です。近似点を許可するか厳密な候補を選んでください");
             return;
         }
-        capture.generation = Some(generation);
+        capture.geometry_generation = Some(geometry_generation);
         capture.points[capture.count] = point;
         capture.count += 1;
         capture.approximate |= approximate;
@@ -399,12 +401,12 @@ mod tests {
     fn click_capture_uses_candidate_positions_and_distinguishes_approximation() {
         let mut m = PrecisionMeasure::default();
         m.begin_capture();
-        m.capture_hit(Some(([0.; 3], false)), 7, 3, Some(10));
-        m.capture_hit(Some(([3., 4., 12.], true)), 7, 3, Some(10));
+        m.capture_hit(Some(([0.; 3], false)), 3, Some(10));
+        m.capture_hit(Some(([3., 4., 12.], true)), 3, Some(10));
         assert!(m.capturing());
         assert!(m.result.is_none());
         m.allow_approximate = true;
-        m.capture_hit(Some(([3., 4., 12.], true)), 7, 3, Some(10));
+        m.capture_hit(Some(([3., 4., 12.], true)), 3, Some(10));
         let result = m.result.unwrap();
         assert_eq!(result.value, 13.0);
         assert!(result.approximate);
@@ -413,13 +415,13 @@ mod tests {
     }
 
     #[test]
-    fn capture_rejects_missing_candidates_and_geometry_revision_changes() {
+    fn capture_rejects_missing_candidates_and_geometry_generation_changes() {
         let mut m = PrecisionMeasure::default();
         m.begin_capture();
-        m.capture_hit(None, 1, 1, Some(1));
+        m.capture_hit(None, 1, Some(1));
         assert_eq!(m.capture.as_ref().unwrap().count, 0);
-        m.capture_hit(Some(([0.; 3], false)), 1, 1, Some(1));
-        m.capture_hit(Some(([3., 4., 12.], false)), 2, 1, Some(1));
+        m.capture_hit(Some(([0.; 3], false)), 1, Some(1));
+        m.capture_hit(Some(([3., 4., 12.], false)), 2, Some(2));
         assert!(!m.capturing());
         assert!(m.result.is_none());
         m.begin_capture();
@@ -432,8 +434,8 @@ mod tests {
     fn confirmed_overlay_labels_only_after_geometry_generation_changes() {
         let mut m = PrecisionMeasure::default();
         m.begin_capture();
-        m.capture_hit(Some(([0.; 3], false)), 99, 7, Some(70));
-        m.capture_hit(Some(([3., 4., 12.], false)), 99, 7, Some(70));
+        m.capture_hit(Some(([0.; 3], false)), 7, Some(70));
+        m.capture_hit(Some(([3., 4., 12.], false)), 7, Some(70));
         let result = m.result.expect("confirmed result");
         assert_eq!(m.overlay_label(result, 7, Some(70)), "13.0 mm");
         assert_eq!(m.overlay_label(result, 8, Some(80)), "確定時 13.0 mm");
@@ -442,8 +444,8 @@ mod tests {
         assert_eq!(result.value, 13.0);
 
         m.begin_capture();
-        m.capture_hit(Some(([0.; 3], false)), 100, 8, Some(80));
-        m.capture_hit(Some(([0., 0., 5.], false)), 100, 8, Some(80));
+        m.capture_hit(Some(([0.; 3], false)), 8, Some(80));
+        m.capture_hit(Some(([0., 0., 5.], false)), 8, Some(80));
         let result = m.result.expect("replacement result");
         assert_eq!(m.overlay_label(result, 8, Some(80)), "5.0 mm");
         assert_eq!(m.overlay_label(result, 9, Some(90)), "確定時 5.0 mm");
