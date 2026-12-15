@@ -2314,8 +2314,22 @@ impl NodesApp {
         self.delete_nodes_now(ctx, &targets);
     }
     fn delete_nodes_now(&mut self, ctx: &egui::Context, targets: &BTreeSet<NodeId>) {
+        // `nodes_deleted` clears canvas gestures and selection for atomicity.
+        // Keep any unrelated nodes that were selected while a frozen delete
+        // confirmation targeted only other nodes.
+        let surviving_selection: BTreeSet<NodeId> = self
+            .canvas
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| !targets.contains(id))
+            .collect();
         match Self::apply_canvas_delete_ids(&mut self.project.graph, &mut self.canvas, targets) {
             Ok(true) => {
+                self.canvas.selected = surviving_selection
+                    .into_iter()
+                    .filter(|&id| self.project.graph.node(id).is_some())
+                    .collect();
                 if self
                     .wire_source
                     .is_some_and(|id| self.project.graph.node(id).is_none())
