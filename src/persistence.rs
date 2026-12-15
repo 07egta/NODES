@@ -2142,7 +2142,7 @@ mod atomic_save_regression {
             }
             let room = crate::script::MAX_SCRIPT_BYTES - node.script.len();
             let add = remaining.min(room);
-            node.script.extend(std::iter::repeat('x').take(add));
+            node.script.extend(std::iter::repeat_n('x', add));
             remaining -= add;
         }
         assert_eq!(remaining, 0, "fixture capacity exhausted");
