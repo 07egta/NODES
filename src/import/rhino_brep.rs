@@ -1607,7 +1607,7 @@ mod tests {
                 .expect("the reversed seam has a full domain")
                 .endpoints();
             let poles = nurbs.control_points();
-            let pole = |index| point3(poles[index].get()).expect("finite reversed pole");
+            let pole = |index: usize| point3(poles[index].get()).expect("finite reversed pole");
             (domain, pole(0), pole(1))
         };
         assert!(
