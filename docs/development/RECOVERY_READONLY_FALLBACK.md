@@ -32,8 +32,16 @@
 - 同一スナップショットでは回転しないこと、symlink の先を変更・回転しないこと、既存の fallback ディレクトリの非回転契約を維持することを確認する。
 - 指示により `cargo` / build / test は実行しない。scoped rustfmt と `git diff --check` のみ実行し、結果を PR に記録する。
 
+## #2277 との競合回避（2026-12-15）
+
+- 対象: `src/persistence.rs` の `readonly_fallback` 宣言位置とこの作業記録のみ。#2277 側の変更（`encode_recovery_snapshot` への差し替え）は変更しない。
+- 背景: `93154a1b7` と #2277 の `3d7f9042d` の merge-tree で `src/persistence.rs` の `let next` 付近が競合した。
+- 対応: `let readonly_fallback = std::cell::Cell::new(false);` を `let next` の直後から、既存 staging コメントの直後・`atomic_write_after_staging` の直前へ移動した。初期化位置のみの変更で、読み取り専用 fallback の回転・検証・エラー分類の意味は変えない。
+- 確認: 修正後の merge-tree は競合なし。読み取り専用 fallback の回転（#2272）と compact JSON fallback（#2277）の両方の意図をコード上で維持している。
+
 ## 実行済み検証
 
 - `rustup run 1.100.0 rustfmt --edition 2024 --config skip_children=true --check src/persistence.rs tests/recovery_safety.rs`: 成功。
 - `git diff --check`: 成功。
+- `git merge-tree --write-tree --name-only <修正後> 3d7f9042d`: 競合なし。
 - `cargo` / build / test: 指示により未実行。CI で確認する。

@@ -764,10 +764,10 @@ impl RecoverySlot {
             Ok(false) => None,
         };
         let next = encode_normal_copy(project).map_err(SlotSaveError::Write)?;
-        let readonly_fallback = std::cell::Cell::new(false);
         // Stage and sync the new payload before changing either generation.
         // The sidecar accepts the old and pending digests so an interrupted
         // metadata/payload publication still recognizes the old checkpoint.
+        let readonly_fallback = std::cell::Cell::new(false);
         atomic_write_after_staging(
             &self.path,
             |file| write_payload(file, &next),
