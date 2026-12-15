@@ -88,4 +88,4 @@ cargo clippy --lib --test import_3dm_brep_tests -- -D warnings -A clippy::needle
 - 球のような閉じた 1 面は、カーネルのメッシュ化の都合で 2 面に細分される。
 - 曲がった NURBS 稜線の部分範囲、周期的な NURBS 稜線、複合曲線、配置付き曲面は未対応。
 - 平面経路（`PlanarBodyInput`）は従来どおりで、本変更は曲面経路を追加するだけ。
-- 3DM 書き出し側・archive 90 コンテナは対象外。
+- 3DM 書き出し側は、構造的に確認できた単一の直円柱だけを別経路で対応する（[3DM_CYLINDER_EXPORT.md](3DM_CYLINDER_EXPORT.md)）。archive 90 コンテナは対象外。
