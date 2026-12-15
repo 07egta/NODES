@@ -157,3 +157,25 @@ NODES の `cylinder` と Rhino 取り込みの円柱だけを対象にする。
     拒否し、有限キャリアの被覆とネイティブ無限平面の非制約を確認すること
 - この追補はローカルで cargo を実行していないため、追加したテストの実行結果は CI で確認する。
   基点 SHA と確認した CI の状態は PR #2258 の本文・作業記録を正とする。
+
+## 作業記録（604192b5c 以降）
+
+- 基点: `604192b5cf40f6e996ad0b420c3e01eef43aa40d`（`feat/3dm-cylinder-export-20261214`、PR #2258）。
+- 目的: 非正準 full-domain 多項式直線の正規化で、反転した全定義域の Line が頂点順と逆になる問題と、
+  頂点・極の不一致時に従来の Spline 取り込みを拒否へ変えてしまう問題を修正する。
+- 方針: 円柱・非円柱を問わず、クランプ済み非正準 2 極 1 次多項式線が頂点と順方向または逆方向に
+  一致する場合だけ、頂点順に向き付けた厳密な `Curve::Line` へ正規化する。一致しない場合や
+  正規化の厳密性を証明できない場合は、従来の `nurbs_curve`（元の Spline）へフォールバックする。
+  既存の部分範囲（`EdgeCarrier::Bounded` の非全定義域）の `trimmed_nurbs_edge` / `trimmed_line`
+  経路は変更しない。書き出し側の厳格なシーム検証も変更しない。
+- 対象範囲: `src/import/rhino_brep.rs` と本作業記録のみ。回帰テストは同ファイルの単体テストに
+  反転 full-domain と頂点不一致の 2 件を追加する。ローカルでは cargo/build/test を実行せず、
+  scoped `rustfmt +1.100.0 --edition 2024 --check` と `git diff --check` だけを確認する。
+- 追加した単体テスト:
+  - `a_reversed_whole_line_is_oriented_from_edge_vertices`（Rhino 円柱のシーム曲線を
+    `reverse_parameterization` で反転し、Line が `edge.start`→`edge.end` と頂点順に向くこと）
+  - `a_whole_line_with_vertices_off_its_poles_keeps_the_spline`（シーム端点の頂点を 1e-3 mm
+    ずらしても拒否せず、元の非正準ノット・制御点の `Spline` を取り込むこと）
+- 実行済み検証: scoped `rustfmt +1.100.0 --edition 2024 --check src/import/rhino_brep.rs` 成功、
+  `git diff --check` 成功。ローカル cargo/build/test は未実行のため、単体テスト実行結果は
+  このコミットの CI で確認する。書き出し側 `src/export_3dm/cylinder.rs` の厳格なシーム検証は未変更。
