@@ -73,6 +73,9 @@ impl NodesApp {
                 // File drops and close requests later in the frame must see
                 // this edit before the normal EditTracker checkpoint.
                 self.dirty = true;
+                // An open cluster editor keeps parent metadata for whole-project
+                // size preflight; keep that snapshot aligned after a rename.
+                self.cluster_editor.refresh_parent(&self.project);
             }
             return;
         }
