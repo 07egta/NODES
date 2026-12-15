@@ -19,6 +19,11 @@ pub(crate) mod unique_json;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const PROJECT_TOO_LARGE_MESSAGE: &str = "作品ファイルが大きすぎます。上限は 8 MB です。";
+/// Reports whether the recovery encoder rejected a project for exceeding its size limit.
+pub fn is_project_too_large(error: &str) -> bool {
+    error == PROJECT_TOO_LARGE_MESSAGE
+}
 /// Maximum UTF-8 byte length of a project name, as enforced by `validate`.
 pub const MAX_PROJECT_NAME_BYTES: usize = 1024;
 /// Lowest positive overview zoom needed for the supported node coordinate range.
@@ -193,7 +198,7 @@ pub(crate) fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| format!("作品を読み込めませんでした: {e}"))?;
     if bytes.len() > MAX_PROJECT_BYTES {
-        return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
+        return Err(PROJECT_TOO_LARGE_MESSAGE.into());
     }
     Ok(bytes)
 }
@@ -215,7 +220,7 @@ pub fn load_with_bytes(path: &Path) -> Result<(Project, Vec<u8>), String> {
 /// leave the original file untouched on error.
 pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     if bytes.len() > MAX_PROJECT_BYTES {
-        return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
+        return Err(PROJECT_TOO_LARGE_MESSAGE.into());
     }
     #[derive(Deserialize)]
     struct Header {
@@ -251,9 +256,7 @@ struct ProjectWriter<W> {
 impl<W: Write> Write for ProjectWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.len() > self.remaining {
-            return Err(std::io::Error::other(
-                "作品ファイルが大きすぎます。上限は 8 MB です。",
-            ));
+            return Err(std::io::Error::other(PROJECT_TOO_LARGE_MESSAGE));
         }
         let written = self.inner.write(bytes)?;
         self.remaining -= written;
@@ -767,14 +770,24 @@ impl RecoverySlot {
         // Stage and sync the new payload before changing either generation.
         // The sidecar accepts the old and pending digests so an interrupted
         // metadata/payload publication still recognizes the old checkpoint.
+        let readonly_fallback = std::cell::Cell::new(false);
         atomic_write_after_staging(
             &self.path,
             |file| write_payload(file, &next),
             || {
-                let older = if previous.is_some() && writable_target(&fallback)? {
-                    let bytes = read_verified_recovery_bytes(&fallback)?;
-                    decode_project(&bytes)?;
-                    Some(bytes)
+                let older = if previous.is_some() {
+                    match writable_target(&fallback) {
+                        Ok(true) => {
+                            let bytes = read_verified_recovery_bytes(&fallback)?;
+                            decode_project(&bytes)?;
+                            Some(bytes)
+                        }
+                        Ok(false) => None,
+                        Err(error) => {
+                            readonly_fallback.set(readonly_verified_recovery_file(&fallback));
+                            return Err(error);
+                        }
+                    }
                 } else {
                     None
                 };
@@ -790,8 +803,11 @@ impl RecoverySlot {
             },
         )
         .map_err(|error| {
-            // A damaged fallback is never overwritten; continue elsewhere.
-            if damaged_recovery_checkpoint(&fallback) {
+            // A damaged or verified read-only regular fallback is never
+            // overwritten; keep it untouched and continue in a new slot.
+            // Other fallback errors (directories, links, transient I/O) keep
+            // the current slot.
+            if readonly_fallback.get() || damaged_recovery_checkpoint(&fallback) {
                 SlotSaveError::Unusable(error)
             } else {
                 SlotSaveError::Write(error)
@@ -966,6 +982,19 @@ fn write_recovery_checksum(
         None => format!("{RECOVERY_CHECKSUM_HEADER}\n{next:016x}\n"),
     };
     save_bytes_atomic(&recovery_checksum_path(path), record.as_bytes())
+}
+
+/// A regular, checksum-verified recovery checkpoint whose read-only attribute
+/// prevents replacing it. Symlinks are rejected without following the target.
+fn readonly_verified_recovery_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    metadata.file_type().is_file()
+        && metadata.permissions().readonly()
+        && read_verified_recovery_bytes(path)
+            .and_then(|bytes| decode_project(&bytes).map(|_| ()))
+            .is_ok()
 }
 
 fn damaged_recovery_checkpoint(path: &Path) -> bool {
