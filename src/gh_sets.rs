@@ -972,6 +972,19 @@ mod tests {
             list(K::SetSift, &[&items, &groups, &nums(&[9.])]),
             Ok(Vec::new())
         );
+        // Negative labels are non-matching slots, not malformed input.
+        assert_eq!(
+            list(K::SetSift, &[&items, &nums(&[0., -1.]), &nums(&[0.])]),
+            Ok(nums(&[1., 3., 5.]))
+        );
+        // An all-negative pattern labels no item for output 0.
+        assert_eq!(
+            list(K::SetSift, &[&items, &nums(&[-1.]), &nums(&[0.])]),
+            Ok(Vec::new())
+        );
+        // Fractional and out-of-range labels remain rejected.
+        assert!(list(K::SetSift, &[&items, &nums(&[0.5]), &nums(&[0.])]).is_err());
+        assert!(list(K::SetSift, &[&items, &nums(&[1e10]), &nums(&[0.])]).is_err());
     }
 
     #[test]

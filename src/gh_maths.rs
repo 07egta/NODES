@@ -446,6 +446,261 @@ fn numbers(list: &[Value]) -> Result<Vec<f64>, String> {
     list.iter().map(Value::number).collect()
 }
 
+const EXACT_LIMBS: usize = 68;
+type Exact = [u64; EXACT_LIMBS];
+const NUMERATOR_BASE_EXPONENT: i64 = -2148;
+const WEIGHT_BASE_EXPONENT: i64 = -1074;
+
+/// Exact integer significand and power-of-two exponent of a finite nonzero f64.
+fn dyadic_parts(value: f64) -> (u64, i64) {
+    let bits = value.abs().to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i64;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    if exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1_u64 << 52), exponent - 1023 - 52)
+    }
+}
+
+/// Add `value * 2^shift` to an exact little-endian integer.
+fn exact_add(words: &mut Exact, value: u128, shift: usize) -> Result<(), String> {
+    let base = shift / 64;
+    let offset = shift % 64;
+    for (i, chunk) in [(value as u64), (value >> 64) as u64]
+        .into_iter()
+        .enumerate()
+    {
+        if chunk == 0 {
+            continue;
+        }
+        let mut carry = (chunk as u128) << offset;
+        let mut position = base + i;
+        while carry != 0 {
+            let word = words
+                .get_mut(position)
+                .ok_or("重み付き平均の合計が内部容量を超えました。")?;
+            let total = *word as u128 + (carry & 0xffff_ffff_ffff_ffff);
+            *word = total as u64;
+            carry = (carry >> 64) + (total >> 64);
+            position += 1;
+        }
+    }
+    Ok(())
+}
+
+fn exact_subtract(a: &mut Exact, b: &Exact) {
+    let mut borrow = false;
+    for (word, other) in a.iter_mut().zip(b) {
+        let (value, first) = word.overflowing_sub(*other);
+        let (value, second) = value.overflowing_sub(u64::from(borrow));
+        *word = value;
+        borrow = first || second;
+    }
+    debug_assert!(!borrow);
+}
+
+fn exact_cmp(a: &Exact, b: &Exact) -> std::cmp::Ordering {
+    for (left, right) in a.iter().rev().zip(b.iter().rev()) {
+        match left.cmp(right) {
+            std::cmp::Ordering::Equal => {}
+            order => return order,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn exact_bits(a: &Exact) -> usize {
+    a.iter()
+        .rposition(|word| *word != 0)
+        .map_or(0, |i| i * 64 + 64 - a[i].leading_zeros() as usize)
+}
+
+fn exact_shifted(a: &Exact, shift: usize) -> Result<Exact, String> {
+    let mut out = [0; EXACT_LIMBS];
+    if shift == 0 {
+        return Ok(*a);
+    }
+    for (i, word) in a.iter().enumerate() {
+        if *word != 0 {
+            exact_add(&mut out, *word as u128, shift + i * 64)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Round `numerator / divisor` to the nearest integer, ties to even.
+fn exact_div_rounded(numerator: &Exact, divisor: &Exact) -> Result<u64, String> {
+    let numerator_bits = exact_bits(numerator);
+    let divisor_bits = exact_bits(divisor);
+    if divisor_bits == 0 {
+        return Err("重みの合計が 0 です。".into());
+    }
+    let mut remainder = *numerator;
+    let mut quotient = 0_u64;
+    if numerator_bits >= divisor_bits {
+        let shift = numerator_bits - divisor_bits;
+        if shift >= 64 {
+            return Err("重み付き平均が浮動小数点数の範囲を超えました。".into());
+        }
+        for bit in (0..=shift).rev() {
+            let shifted = exact_shifted(divisor, bit)?;
+            if exact_cmp(&remainder, &shifted) != std::cmp::Ordering::Less {
+                exact_subtract(&mut remainder, &shifted);
+                quotient |= 1_u64 << bit;
+            }
+        }
+    }
+    let twice = exact_shifted(&remainder, 1)?;
+    let order = exact_cmp(&twice, divisor);
+    if order == std::cmp::Ordering::Greater
+        || (order == std::cmp::Ordering::Equal && quotient & 1 == 1)
+    {
+        quotient += 1;
+    }
+    Ok(quotient)
+}
+
+fn exact_ratio_exponent(numerator: &Exact, divisor: &Exact) -> Result<i64, String> {
+    let numerator_bits = exact_bits(numerator) as i64;
+    let divisor_bits = exact_bits(divisor) as i64;
+    if divisor_bits == 0 {
+        return Err("重みの合計が 0 です。".into());
+    }
+    let candidate = numerator_bits - divisor_bits;
+    if candidate >= 0 {
+        let shifted = exact_shifted(divisor, candidate as usize)?;
+        if exact_cmp(numerator, &shifted) != std::cmp::Ordering::Less {
+            Ok(candidate)
+        } else {
+            Ok(candidate - 1)
+        }
+    } else if candidate <= -2 {
+        Ok(-2)
+    } else {
+        let shifted = exact_shifted(numerator, 1)?;
+        if exact_cmp(&shifted, divisor) != std::cmp::Ordering::Less {
+            Ok(-1)
+        } else {
+            Ok(-2)
+        }
+    }
+}
+
+/// Convert an exact ratio whose numerator and denominator use the fixed bases
+/// above, rounded once to nearest, ties to even.
+fn exact_weighted_ratio(
+    numerator: &Exact,
+    denominator: &Exact,
+    negative: bool,
+) -> Result<f64, String> {
+    let sign = u64::from(negative) << 63;
+    let exponent = exact_ratio_exponent(numerator, denominator)?;
+    if exponent <= -2 {
+        return Ok(f64::from_bits(sign));
+    }
+    if exponent < 52 {
+        let significand = exact_div_rounded(numerator, denominator)?;
+        return Ok(f64::from_bits(sign | significand));
+    }
+    if exponent > 2097 {
+        return Err("重み付き平均が浮動小数点数の範囲を超えました。".into());
+    }
+    let scaled = exact_shifted(denominator, (exponent - 52) as usize)?;
+    let mut significand = exact_div_rounded(numerator, &scaled)?;
+    let mut exponent = exponent;
+    if significand == 1_u64 << 53 {
+        significand >>= 1;
+        exponent += 1;
+    }
+    if exponent > 2097 {
+        return Err("重み付き平均が浮動小数点数の範囲を超えました。".into());
+    }
+    let bits = sign | (((exponent - 51) as u64) << 52) | (significand & ((1_u64 << 52) - 1));
+    Ok(f64::from_bits(bits))
+}
+
+fn weighted_average(
+    values: &[f64],
+    weights: &[f64],
+    stop: &dyn Fn() -> bool,
+) -> Result<f64, String> {
+    let mut positive_weights = [0; EXACT_LIMBS];
+    let mut negative_weights = [0; EXACT_LIMBS];
+    let mut positive_terms = [0; EXACT_LIMBS];
+    let mut negative_terms = [0; EXACT_LIMBS];
+    for (&value, &weight) in values.iter().zip(weights) {
+        cancelled(stop)?;
+        if weight == 0. {
+            continue;
+        }
+        let (weight_significand, weight_exponent) = dyadic_parts(weight);
+        let weight_shift = (weight_exponent - WEIGHT_BASE_EXPONENT) as usize;
+        let weight_target = if weight.is_sign_negative() {
+            &mut negative_weights
+        } else {
+            &mut positive_weights
+        };
+        exact_add(weight_target, weight_significand as u128, weight_shift)?;
+        if value == 0. {
+            continue;
+        }
+        let (value_significand, value_exponent) = dyadic_parts(value);
+        let product = value_significand as u128 * weight_significand as u128;
+        let product_exp = value_exponent + weight_exponent;
+        let term_shift = (product_exp - NUMERATOR_BASE_EXPONENT) as usize;
+        let term_target = if value.is_sign_negative() ^ weight.is_sign_negative() {
+            &mut negative_terms
+        } else {
+            &mut positive_terms
+        };
+        exact_add(term_target, product, term_shift)?;
+    }
+    cancelled(stop)?;
+    let weight_order = exact_cmp(&positive_weights, &negative_weights);
+    if weight_order == std::cmp::Ordering::Equal {
+        return Err("重みの合計が 0 です。".into());
+    }
+    let mut denominator = if weight_order == std::cmp::Ordering::Greater {
+        positive_weights
+    } else {
+        negative_weights
+    };
+    let smaller_weights = if weight_order == std::cmp::Ordering::Greater {
+        negative_weights
+    } else {
+        positive_weights
+    };
+    exact_subtract(&mut denominator, &smaller_weights);
+    // MAX + 2^970 is the nearest-even overflow threshold: the tie is between
+    // MAX (odd significand) and 2^1024 (infinite exponent, even significand).
+    // Smaller totals, including MAX + 1, round to finite MAX, while the exact
+    // denominator stays unrounded for the final ratio.
+    let mut overflow_threshold = [0; EXACT_LIMBS];
+    exact_add(&mut overflow_threshold, ((1_u64 << 54) - 1) as u128, 2044)?;
+    if exact_cmp(&denominator, &overflow_threshold) != std::cmp::Ordering::Less {
+        return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
+    }
+    let term_order = exact_cmp(&positive_terms, &negative_terms);
+    if term_order == std::cmp::Ordering::Equal {
+        return Ok(0.);
+    }
+    let mut numerator = if term_order == std::cmp::Ordering::Greater {
+        positive_terms
+    } else {
+        negative_terms
+    };
+    let smaller_terms = if term_order == std::cmp::Ordering::Greater {
+        negative_terms
+    } else {
+        positive_terms
+    };
+    exact_subtract(&mut numerator, &smaller_terms);
+    let negative =
+        (term_order == std::cmp::Ordering::Less) ^ (weight_order == std::cmp::Ordering::Less);
+    exact_weighted_ratio(&numerator, &denominator, negative)
+}
+
 /// First value of list input `index` (a scalar setting next to a list input).
 fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
     lists
@@ -886,27 +1141,7 @@ pub fn run_list(
             if values.is_empty() {
                 return Ok(Vec::new());
             }
-            let total: f64 = weights.iter().sum();
-            if !total.is_finite() {
-                return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
-            }
-            if total == 0. {
-                return Err("重みの合計が 0 です。".into());
-            }
-            // Equal nonzero weights cancel algebraically. Avoid forming products
-            // that can underflow or overflow even when the mean is representable.
-            if weights
-                .first()
-                .is_some_and(|first| weights.iter().all(|weight| weight == first))
-            {
-                return number(crate::number_aggregates::sum_divided(
-                    &values,
-                    values.len(),
-                    stop,
-                )?);
-            }
-            let weighted: f64 = values.iter().zip(&weights).map(|(v, w)| v * w).sum();
-            many(vec![weighted / total])
+            many(vec![weighted_average(&values, &weights, stop)?])
         }
         K::MathBlur => {
             let mut v = numbers(list)?;
@@ -1395,6 +1630,124 @@ mod tests {
         });
         assert!(interrupted.is_err());
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn weighted_average_scales_representable_large_results() {
+        // Direct products overflow while the weighted mean itself is finite.
+        for value in [1e308, f64::MAX] {
+            let got = list(K::MathWeightedAverage, &[&[value, value], &[1., 2.]]).unwrap();
+            assert_eq!(got.len(), 1);
+            assert!((got[0] / value - 1.).abs() < 1e-12, "{got:?}");
+        }
+    }
+
+    #[test]
+    fn weighted_average_keeps_mixed_magnitude_products() {
+        // Normalizing both operands separately underflows both products here,
+        // although the weighted mean is representable.
+        let got = list(
+            K::MathWeightedAverage,
+            &[&[1e-308, 1e308], &[1e308, 1e-308]],
+        )
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        assert!((got[0] / 2e-308 - 1.).abs() < 1e-12, "{got:?}");
+    }
+
+    #[test]
+    fn weighted_average_accepts_totals_that_round_to_finite_max() {
+        let max = f64::MAX;
+        let half_ulp = 2_f64.powi(970);
+        let below = half_ulp - 2_f64.powi(917);
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[1., 1.], &[max, 1.]]),
+            Ok(vec![1.])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[1., 1.], &[max, below]]),
+            Ok(vec![1.])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[1., 1.], &[-max, -below]]),
+            Ok(vec![1.])
+        );
+        assert!(list(K::MathWeightedAverage, &[&[1., 1.], &[max, half_ulp]]).is_err());
+        assert!(list(K::MathWeightedAverage, &[&[1., 1.], &[-max, -half_ulp]]).is_err());
+        assert!(list(K::MathWeightedAverage, &[&[1., 1.], &[max, max]]).is_err());
+    }
+
+    #[test]
+    fn weighted_average_rounds_adjacent_ties_to_even() {
+        let lower = f64::from_bits(0x3ff0_0000_0000_0000);
+        let upper = f64::from_bits(0x3ff0_0000_0000_0001);
+        let next = f64::from_bits(0x3ff0_0000_0000_0002);
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[lower, upper], &[1., 1.]]),
+            Ok(vec![lower])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[upper, next], &[1., 1.]]),
+            Ok(vec![next])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[-lower, -upper], &[1., 1.]]),
+            Ok(vec![-lower])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[-upper, -next], &[1., 1.]]),
+            Ok(vec![-next])
+        );
+    }
+
+    #[test]
+    fn weighted_average_handles_subnormal_and_min_normal_rounding() {
+        let min_subnormal = f64::from_bits(1);
+        let twice_subnormal = f64::from_bits(2);
+        let max_subnormal = f64::from_bits((1_u64 << 52) - 1);
+        assert_eq!(
+            list(
+                K::MathWeightedAverage,
+                &[&[min_subnormal, min_subnormal], &[1., 1.]]
+            ),
+            Ok(vec![min_subnormal])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[0., min_subnormal], &[1., 1.]]),
+            Ok(vec![0.])
+        );
+        assert_eq!(
+            list(
+                K::MathWeightedAverage,
+                &[&[min_subnormal, twice_subnormal], &[1., 1.]]
+            ),
+            Ok(vec![twice_subnormal])
+        );
+        assert_eq!(
+            list(
+                K::MathWeightedAverage,
+                &[&[max_subnormal, f64::MIN_POSITIVE], &[1., 1.]]
+            ),
+            Ok(vec![f64::MIN_POSITIVE])
+        );
+    }
+
+    #[test]
+    fn weighted_average_handles_signed_cancellation() {
+        let cancelled = list(K::MathWeightedAverage, &[&[1., -1.], &[1., 1.]]).unwrap();
+        assert_eq!(cancelled.len(), 1);
+        assert_eq!(cancelled[0].to_bits(), 0);
+        let reversed = list(K::MathWeightedAverage, &[&[1., -1.], &[-1., -1.]]).unwrap();
+        assert_eq!(reversed.len(), 1);
+        assert_eq!(reversed[0].to_bits(), 0);
+        assert_eq!(
+            list(
+                K::MathWeightedAverage,
+                &[&[1., 1., 7.], &[f64::MAX, -f64::MAX, 1.]]
+            ),
+            Ok(vec![7.])
+        );
+        assert!(list(K::MathWeightedAverage, &[&[1., 2.], &[f64::MAX, -f64::MAX]]).is_err());
     }
 
     #[test]
