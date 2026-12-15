@@ -1996,7 +1996,7 @@ fn compact_fixture(target_bytes: usize) -> Project {
         let script = &mut node.script;
         let room = nodes::script::MAX_SCRIPT_BYTES - script.len();
         let add = remaining.min(room);
-        script.extend(std::iter::repeat('x').take(add));
+        script.extend(std::iter::repeat_n('x', add));
         remaining -= add;
     }
     assert_eq!(remaining, 0, "fixture capacity exhausted");
