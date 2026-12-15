@@ -420,3 +420,37 @@ fn valid_open_cuts_are_not_rejected_by_the_completeness_check() {
     assert_piece(&output[1], &[[0., 0., 0.], [1., 0., 0.]]);
     assert_piece(&output[2], &[[1., 0., 0.], [2., 0., 1.]]);
 }
+
+#[test]
+fn open_on_plane_subresolution_samples_are_preserved() {
+    // Both interior on-plane vertices are distinct input samples 1e-10 apart.
+    // dense_path merges that pair at 1e-9 and drops one of them; open split
+    // sampling must keep all distinct vertices on the coincident interval.
+    let forward = [
+        [-1., 0., -1.],
+        [0., 0., 0.],
+        [1e-10, 0., 0.],
+        [1., 0., 0.],
+        [2., 0., 1.],
+    ];
+    let (value, _) = precise(&forward);
+    assert_pieces(
+        &split(&value, 2., 0.),
+        &[
+            vec![[-1., 0., -1.], [0., 0., 0.]],
+            vec![[0., 0., 0.], [1e-10, 0., 0.], [1., 0., 0.]],
+            vec![[1., 0., 0.], [2., 0., 1.]],
+        ],
+    );
+
+    let backward = reversed(&forward);
+    let (value, _) = precise(&backward);
+    assert_pieces(
+        &split(&value, 2., 0.),
+        &[
+            vec![[2., 0., 1.], [1., 0., 0.]],
+            vec![[1., 0., 0.], [1e-10, 0., 0.], [0., 0., 0.]],
+            vec![[0., 0., 0.], [-1., 0., -1.]],
+        ],
+    );
+}
