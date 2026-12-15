@@ -1520,6 +1520,35 @@ pub fn load_part(path: &Path, graph: &mut Graph) -> Result<u64, String> {
 mod group_size_tests {
     use super::*;
 
+    fn pad_project_near_limit(project: &mut Project, reserve: usize) {
+        let max_script = crate::script::MAX_SCRIPT_BYTES;
+        let target = crate::persistence::MAX_PROJECT_BYTES.saturating_sub(reserve);
+        let before = serde_json::to_vec_pretty(project).unwrap().len() + 1;
+        assert!(before < target);
+        let count = (target - before).div_ceil(max_script - 1);
+        let mut padding = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
+            project.graph.node_mut(id).unwrap().script = "x".into();
+            padding.push(id);
+        }
+        let size = serde_json::to_vec_pretty(project).unwrap().len() + 1;
+        let mut needed = target.saturating_sub(size);
+        for id in padding {
+            if needed == 0 {
+                break;
+            }
+            let take = needed.min(max_script - 1);
+            project.graph.node_mut(id).unwrap().script = "x".repeat(take + 1);
+            needed -= take;
+        }
+        assert_eq!(needed, 0);
+        assert_eq!(
+            serde_json::to_vec_pretty(project).unwrap().len() + 1,
+            target
+        );
+    }
+
     fn grouping_fixture(count: usize, reserve: usize) -> (Project, Vec<NodeId>) {
         let mut graph = Graph::default();
         let mut previous = None;
@@ -1541,12 +1570,7 @@ mod group_size_tests {
         }
         let mut project = Project::new("group size", graph);
         if reserve > 0 {
-            let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
-            let size = serde_json::to_vec_pretty(&project).unwrap().len() + 1;
-            let needed = crate::persistence::MAX_PROJECT_BYTES
-                .saturating_sub(reserve)
-                .saturating_sub(size);
-            project.graph.node_mut(id).unwrap().script = "x".repeat(needed);
+            pad_project_near_limit(&mut project, reserve);
         }
         project.validate().unwrap();
         let size = crate::persistence::encode_normal_copy(&project)

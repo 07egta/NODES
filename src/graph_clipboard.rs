@@ -340,6 +340,35 @@ mod cluster_size_tests {
     use crate::model::NodeKind;
     use crate::persistence::{MAX_PROJECT_BYTES, Project};
 
+    fn pad_project_near_limit(project: &mut Project, reserve: usize) {
+        let max_script = crate::script::MAX_SCRIPT_BYTES;
+        let target = MAX_PROJECT_BYTES.saturating_sub(reserve);
+        let before = serde_json::to_vec_pretty(project).unwrap().len() + 1;
+        assert!(before < target);
+        let count = (target - before).div_ceil(max_script - 1);
+        let mut padding = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
+            project.graph.node_mut(id).unwrap().script = "x".into();
+            padding.push(id);
+        }
+        let size = serde_json::to_vec_pretty(project).unwrap().len() + 1;
+        let mut needed = target.saturating_sub(size);
+        for id in padding {
+            if needed == 0 {
+                break;
+            }
+            let take = needed.min(max_script - 1);
+            project.graph.node_mut(id).unwrap().script = "x".repeat(take + 1);
+            needed -= take;
+        }
+        assert_eq!(needed, 0);
+        assert_eq!(
+            serde_json::to_vec_pretty(project).unwrap().len() + 1,
+            target
+        );
+    }
+
     fn cluster_fixture(
         count: usize,
         reserve: usize,
@@ -371,12 +400,7 @@ mod cluster_size_tests {
         let selected_inner: BTreeSet<NodeId> = view.nodes.iter().map(|node| node.id).collect();
         let mut project = Project::new("cluster size", graph);
         if reserve > 0 {
-            let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
-            let size = serde_json::to_vec_pretty(&project).unwrap().len() + 1;
-            let needed = MAX_PROJECT_BYTES
-                .saturating_sub(reserve)
-                .saturating_sub(size);
-            project.graph.node_mut(id).unwrap().script = "x".repeat(needed);
+            pad_project_near_limit(&mut project, reserve);
         }
         project.validate().unwrap();
         let encoded = crate::persistence::encode_normal_copy(&project).unwrap();
