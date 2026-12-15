@@ -684,12 +684,12 @@ fn whole_line_following_vertices(
         vertex_position(model, &edge.start)?,
         vertex_position(model, &edge.end)?,
     );
-    let tolerance = 1e-9 * (1.0 + start.dist(end));
-    if !(first.dist(last) > tolerance) {
+    // A tolerance match would silently move the original carrier to the vertices.
+    if first == last {
         return None;
     }
-    let forward = first.dist(start) <= tolerance && last.dist(end) <= tolerance;
-    let reversed = first.dist(end) <= tolerance && last.dist(start) <= tolerance;
+    let forward = first == start && last == end;
+    let reversed = first == end && last == start;
     if !forward && !reversed {
         return None;
     }
@@ -1646,6 +1646,12 @@ mod tests {
     /// longer match its poles: the previous polynomial Spline import is kept unchanged.
     #[test]
     fn a_whole_line_with_vertices_off_its_poles_keeps_the_spline() {
+        for offset in [1.0e-3, 1.0e-10] {
+            assert_seam_poles_preserved(offset);
+        }
+    }
+
+    fn assert_seam_poles_preserved(offset: f64) {
         let bytes = include_bytes!("../../tests/fixtures/rhino/cylinder_r5_h20_a80.3dm");
         let ir = decode_3dm_archive(bytes).expect("Rhino cylinder decodes");
         let mut model = ir.model;
@@ -1686,7 +1692,8 @@ mod tests {
             .find(|point| point.id == point_id)
             .expect("seam start point");
         let position = point.position().get();
-        point.set_position(finite_point([position.x + 1.0e-3, position.y, position.z]));
+        assert_ne!(position.x + offset, position.x);
+        point.set_position(finite_point([position.x + offset, position.y, position.z]));
         let brep = curved_brep(&model, &model.bodies[0])
             .expect("a mismatched vertex keeps the original Spline import");
         let shell = &brep.shells[0];
