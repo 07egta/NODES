@@ -446,46 +446,255 @@ fn numbers(list: &[Value]) -> Result<Vec<f64>, String> {
     list.iter().map(Value::number).collect()
 }
 
-/// Multiply by 2^exponent in chunks so a representable final value is not lost
-/// to an intermediate overflow or underflow.
-fn scaled_by_power_of_two(mut value: f64, mut exponent: i64) -> f64 {
-    if value == 0. || !value.is_finite() {
-        return value;
+const EXACT_LIMBS: usize = 68;
+type Exact = [u64; EXACT_LIMBS];
+const NUMERATOR_BASE_EXPONENT: i64 = -2148;
+const WEIGHT_BASE_EXPONENT: i64 = -1074;
+
+/// Exact integer significand and power-of-two exponent of a finite nonzero f64.
+fn dyadic_parts(value: f64) -> (u64, i64) {
+    let bits = value.abs().to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i64;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    if exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1_u64 << 52), exponent - 1023 - 52)
     }
-    while exponent > 1023 {
-        value *= f64::from_bits(2046_u64 << 52);
-        exponent -= 1023;
-        if !value.is_finite() {
-            return value;
-        }
-    }
-    while exponent < -1022 {
-        value *= f64::from_bits(1_u64 << 52);
-        exponent += 1022;
-        if value == 0. || !value.is_finite() {
-            return value;
-        }
-    }
-    value * f64::from_bits(((exponent + 1023) as u64) << 52)
 }
 
-/// Return `value * weight / weight_scale` as a signed mantissa and binary
-/// exponent. Keeping the exponent separate avoids squashing a small value and
-/// a small weight before their product, which can underflow even when the
-/// weighted mean itself is representable.
-fn scaled_weighted_term(value: f64, weight: f64, weight_scale: (f64, i64)) -> Option<(f64, i64)> {
-    if value == 0. || weight == 0. {
-        return None;
+/// Add `value * 2^shift` to an exact little-endian integer.
+fn exact_add(words: &mut Exact, value: u128, shift: usize) -> Result<(), String> {
+    let base = shift / 64;
+    let offset = shift % 64;
+    for (i, chunk) in [(value as u64), (value >> 64) as u64]
+        .into_iter()
+        .enumerate()
+    {
+        if chunk == 0 {
+            continue;
+        }
+        let mut carry = (chunk as u128) << offset;
+        let mut position = base + i;
+        while carry != 0 {
+            let word = words
+                .get_mut(position)
+                .ok_or("重み付き平均の合計が内部容量を超えました。")?;
+            let total = *word as u128 + (carry & 0xffff_ffff_ffff_ffff);
+            *word = total as u64;
+            carry = (carry >> 64) + (total >> 64);
+            position += 1;
+        }
     }
-    let (value_mantissa, value_exponent) = crate::math_nodes::binary_parts(value.abs());
-    let (weight_mantissa, weight_exponent) = crate::math_nodes::binary_parts(weight.abs());
-    let magnitude = value_mantissa * weight_mantissa / weight_scale.0;
-    let mantissa = if value.is_sign_negative() ^ weight.is_sign_negative() {
-        -magnitude
+    Ok(())
+}
+
+fn exact_subtract(a: &mut Exact, b: &Exact) {
+    let mut borrow = false;
+    for (word, other) in a.iter_mut().zip(b) {
+        let (value, first) = word.overflowing_sub(*other);
+        let (value, second) = value.overflowing_sub(u64::from(borrow));
+        *word = value;
+        borrow = first || second;
+    }
+    debug_assert!(!borrow);
+}
+
+fn exact_cmp(a: &Exact, b: &Exact) -> std::cmp::Ordering {
+    for (left, right) in a.iter().rev().zip(b.iter().rev()) {
+        match left.cmp(right) {
+            std::cmp::Ordering::Equal => {}
+            order => return order,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn exact_bits(a: &Exact) -> usize {
+    a.iter()
+        .rposition(|word| *word != 0)
+        .map_or(0, |i| i * 64 + 64 - a[i].leading_zeros() as usize)
+}
+
+fn exact_shifted(a: &Exact, shift: usize) -> Result<Exact, String> {
+    let mut out = [0; EXACT_LIMBS];
+    if shift == 0 {
+        return Ok(*a);
+    }
+    for (i, word) in a.iter().enumerate() {
+        if *word != 0 {
+            exact_add(&mut out, *word as u128, shift + i * 64)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Round `numerator / divisor` to the nearest integer, ties to even.
+fn exact_div_rounded(numerator: &Exact, divisor: &Exact) -> Result<u64, String> {
+    let numerator_bits = exact_bits(numerator);
+    let divisor_bits = exact_bits(divisor);
+    if divisor_bits == 0 {
+        return Err("重みの合計が 0 です。".into());
+    }
+    let mut remainder = *numerator;
+    let mut quotient = 0_u64;
+    if numerator_bits >= divisor_bits {
+        let shift = numerator_bits - divisor_bits;
+        if shift >= 64 {
+            return Err("重み付き平均が浮動小数点数の範囲を超えました。".into());
+        }
+        for bit in (0..=shift).rev() {
+            let shifted = exact_shifted(divisor, bit)?;
+            if exact_cmp(&remainder, &shifted) != std::cmp::Ordering::Less {
+                exact_subtract(&mut remainder, &shifted);
+                quotient |= 1_u64 << bit;
+            }
+        }
+    }
+    let twice = exact_shifted(&remainder, 1)?;
+    let order = exact_cmp(&twice, divisor);
+    if order == std::cmp::Ordering::Greater
+        || (order == std::cmp::Ordering::Equal && quotient & 1 == 1)
+    {
+        quotient += 1;
+    }
+    Ok(quotient)
+}
+
+fn exact_ratio_exponent(numerator: &Exact, divisor: &Exact) -> Result<i64, String> {
+    let numerator_bits = exact_bits(numerator) as i64;
+    let divisor_bits = exact_bits(divisor) as i64;
+    if divisor_bits == 0 {
+        return Err("重みの合計が 0 です。".into());
+    }
+    let candidate = numerator_bits - divisor_bits;
+    if candidate >= 0 {
+        let shifted = exact_shifted(divisor, candidate as usize)?;
+        if exact_cmp(numerator, &shifted) != std::cmp::Ordering::Less {
+            Ok(candidate)
+        } else {
+            Ok(candidate - 1)
+        }
+    } else if candidate <= -2 {
+        Ok(-2)
     } else {
-        magnitude
+        let shifted = exact_shifted(numerator, 1)?;
+        if exact_cmp(&shifted, divisor) != std::cmp::Ordering::Less {
+            Ok(-1)
+        } else {
+            Ok(-2)
+        }
+    }
+}
+
+/// Convert an exact ratio whose numerator and denominator use the fixed bases
+/// above, rounded once to nearest, ties to even.
+fn exact_weighted_ratio(
+    numerator: &Exact,
+    denominator: &Exact,
+    negative: bool,
+) -> Result<f64, String> {
+    let sign = u64::from(negative) << 63;
+    let exponent = exact_ratio_exponent(numerator, denominator)?;
+    if exponent <= -2 {
+        return Ok(f64::from_bits(sign));
+    }
+    if exponent < 52 {
+        let significand = exact_div_rounded(numerator, denominator)?;
+        return Ok(f64::from_bits(sign | significand));
+    }
+    if exponent > 2097 {
+        return Err("重み付き平均が浮動小数点数の範囲を超えました。".into());
+    }
+    let scaled = exact_shifted(denominator, (exponent - 52) as usize)?;
+    let mut significand = exact_div_rounded(numerator, &scaled)?;
+    let mut exponent = exponent;
+    if significand == 1_u64 << 53 {
+        significand >>= 1;
+        exponent += 1;
+    }
+    if exponent > 2097 {
+        return Err("重み付き平均が浮動小数点数の範囲を超えました。".into());
+    }
+    let bits = sign | (((exponent - 51) as u64) << 52) | (significand & ((1_u64 << 52) - 1));
+    Ok(f64::from_bits(bits))
+}
+
+fn weighted_average(
+    values: &[f64],
+    weights: &[f64],
+    stop: &dyn Fn() -> bool,
+) -> Result<f64, String> {
+    let mut positive_weights = [0; EXACT_LIMBS];
+    let mut negative_weights = [0; EXACT_LIMBS];
+    let mut positive_terms = [0; EXACT_LIMBS];
+    let mut negative_terms = [0; EXACT_LIMBS];
+    for (&value, &weight) in values.iter().zip(weights) {
+        cancelled(stop)?;
+        if weight == 0. {
+            continue;
+        }
+        let (weight_significand, weight_exponent) = dyadic_parts(weight);
+        let weight_shift = (weight_exponent - WEIGHT_BASE_EXPONENT) as usize;
+        let weight_target = if weight.is_sign_negative() {
+            &mut negative_weights
+        } else {
+            &mut positive_weights
+        };
+        exact_add(weight_target, weight_significand as u128, weight_shift)?;
+        if value == 0. {
+            continue;
+        }
+        let (value_significand, value_exponent) = dyadic_parts(value);
+        let product = value_significand as u128 * weight_significand as u128;
+        let product_exp = value_exponent + weight_exponent;
+        let term_shift = (product_exp - NUMERATOR_BASE_EXPONENT) as usize;
+        let term_target = if value.is_sign_negative() ^ weight.is_sign_negative() {
+            &mut negative_terms
+        } else {
+            &mut positive_terms
+        };
+        exact_add(term_target, product, term_shift)?;
+    }
+    cancelled(stop)?;
+    let weight_order = exact_cmp(&positive_weights, &negative_weights);
+    if weight_order == std::cmp::Ordering::Equal {
+        return Err("重みの合計が 0 です。".into());
+    }
+    let mut denominator = if weight_order == std::cmp::Ordering::Greater {
+        positive_weights
+    } else {
+        negative_weights
     };
-    Some((mantissa, value_exponent + weight_exponent - weight_scale.1))
+    let smaller_weights = if weight_order == std::cmp::Ordering::Greater {
+        negative_weights
+    } else {
+        positive_weights
+    };
+    exact_subtract(&mut denominator, &smaller_weights);
+    let mut max_total = [0; EXACT_LIMBS];
+    exact_add(&mut max_total, ((1_u64 << 53) - 1) as u128, 2045)?;
+    if exact_cmp(&denominator, &max_total) == std::cmp::Ordering::Greater {
+        return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
+    }
+    let term_order = exact_cmp(&positive_terms, &negative_terms);
+    if term_order == std::cmp::Ordering::Equal {
+        return Ok(0.);
+    }
+    let mut numerator = if term_order == std::cmp::Ordering::Greater {
+        positive_terms
+    } else {
+        negative_terms
+    };
+    let smaller_terms = if term_order == std::cmp::Ordering::Greater {
+        negative_terms
+    } else {
+        positive_terms
+    };
+    exact_subtract(&mut numerator, &smaller_terms);
+    let negative =
+        (term_order == std::cmp::Ordering::Less) ^ (weight_order == std::cmp::Ordering::Less);
+    exact_weighted_ratio(&numerator, &denominator, negative)
 }
 
 /// First value of list input `index` (a scalar setting next to a list input).
@@ -928,93 +1137,7 @@ pub fn run_list(
             if values.is_empty() {
                 return Ok(Vec::new());
             }
-            let weight_scale = weights.iter().map(|w| w.abs()).fold(0., f64::max);
-            if weight_scale == 0. {
-                return Err("重みの合計が 0 です。".into());
-            }
-            let weight_parts = crate::math_nodes::binary_parts(weight_scale);
-            let scaled_weights = weights
-                .iter()
-                .map(|weight| {
-                    if *weight == 0. {
-                        return 0.;
-                    }
-                    let (mantissa, exponent) = crate::math_nodes::binary_parts(weight.abs());
-                    let magnitude = scaled_by_power_of_two(
-                        mantissa / weight_parts.0,
-                        exponent - weight_parts.1,
-                    );
-                    if weight.is_sign_negative() {
-                        -magnitude
-                    } else {
-                        magnitude
-                    }
-                })
-                .collect::<Vec<_>>();
-            let scaled_total = crate::number_aggregates::sum_divided(&scaled_weights, 1, stop)?;
-            let total = weight_scale * scaled_total;
-            if !total.is_finite() {
-                return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
-            }
-            if scaled_total == 0. || total == 0. {
-                return Err("重みの合計が 0 です。".into());
-            }
-            // Equal nonzero weights cancel algebraically. Avoid forming products
-            // that can underflow or overflow even when the mean is representable.
-            if weights
-                .first()
-                .is_some_and(|first| weights.iter().all(|weight| weight == first))
-            {
-                return number(crate::number_aggregates::sum_divided(
-                    &values,
-                    values.len(),
-                    stop,
-                )?);
-            }
-            let mut terms = Vec::with_capacity(values.len());
-            let mut numerator_exponent = i64::MIN;
-            for (&value, &weight) in values.iter().zip(&weights) {
-                if let Some((mantissa, exponent)) =
-                    scaled_weighted_term(value, weight, weight_parts)
-                {
-                    numerator_exponent = numerator_exponent.max(exponent);
-                    terms.push((mantissa, exponent));
-                }
-            }
-            if terms.is_empty() {
-                return number(0.);
-            }
-            let scaled_terms = terms
-                .iter()
-                .map(|&(mantissa, exponent)| {
-                    scaled_by_power_of_two(mantissa, exponent - numerator_exponent)
-                })
-                .collect::<Vec<_>>();
-            let scaled_numerator = crate::number_aggregates::sum_divided(&scaled_terms, 1, stop)?;
-            if scaled_numerator == 0. {
-                return number(0.);
-            }
-            // Combine the two scale factors before the final power-of-two step,
-            // so neither a tiny quotient nor a near-overflowing numerator is
-            // rounded away in an intermediate f64.
-            let (numerator_mantissa, numerator_exponent_part) =
-                crate::math_nodes::binary_parts(scaled_numerator.abs());
-            let (total_mantissa, total_exponent_part) =
-                crate::math_nodes::binary_parts(scaled_total.abs());
-            let magnitude = scaled_by_power_of_two(
-                numerator_mantissa / total_mantissa,
-                numerator_exponent_part + numerator_exponent - total_exponent_part,
-            );
-            let weighted = if scaled_numerator.is_sign_negative() ^ scaled_total.is_sign_negative()
-            {
-                -magnitude
-            } else {
-                magnitude
-            };
-            if !weighted.is_finite() {
-                return Err("重み付き平均が浮動小数点数の範囲を超えました。".into());
-            }
-            many(vec![weighted])
+            many(vec![weighted_average(&values, &weights, stop)?])
         }
         K::MathBlur => {
             let mut v = numbers(list)?;
