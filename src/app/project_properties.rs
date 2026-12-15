@@ -262,37 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn committed_rename_refreshes_open_cluster_editor_parent_metadata() {
-        let mut h = Harness::new();
-        let mut graph = Graph::default();
-        let node = graph.add(nodes::model::NodeKind::Number, [0., 0.]).unwrap();
-        let instance = nodes::cluster::group_nodes(&mut graph, &[node], "部品").unwrap();
-        h.app.project = persistence::Project::new("変更前", graph);
-        h.app.cluster_editor.open(&h.app.project, instance).unwrap();
-        assert_eq!(h.app.cluster_editor.parent_name(), Some("変更前"));
-
-        // The cluster editor replaces the main topbar, so its File menu is not
-        // reachable while open. Drive the existing properties dialog with the
-        // state the File > Project properties action normally sets.
-        h.app.project_properties_name = Some(h.app.project.name.clone());
-        h.click("変更前");
-        h.run(vec![
-            egui::Event::Key {
-                key: egui::Key::A,
-                physical_key: Some(egui::Key::A),
-                modifiers: egui::Modifiers::COMMAND,
-                pressed: true,
-                repeat: false,
-            },
-            egui::Event::Text("変更後".into()),
-        ]);
-        h.click("適用");
-
-        assert_eq!(h.app.project.name, "変更後");
-        assert_eq!(h.app.cluster_editor.parent_name(), Some("変更後"));
-    }
-
-    #[test]
     fn project_properties_invalid_cancel_and_replacement_do_not_edit_project() {
         let mut h = Harness::new();
         h.open();

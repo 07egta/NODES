@@ -696,6 +696,52 @@ mod tests {
         assert_eq!(editor.path.len(), 1);
     }
 
+    fn assert_parent_metadata(editor: &ClusterEditor, project: &Project) {
+        let parent = editor.parent.as_ref().expect("parent metadata snapshot");
+        assert_eq!(parent.schema_version, project.schema_version);
+        assert_eq!(parent.name, project.name);
+        assert_eq!(parent.pan, project.pan);
+        assert_eq!(parent.zoom, project.zoom);
+        assert_eq!(parent.controls, project.controls);
+        assert_eq!(parent.cad_scene, project.cad_scene);
+        assert!(parent.graph.nodes.is_empty());
+        assert!(parent.graph.clusters.is_empty());
+    }
+
+    #[test]
+    fn open_and_refresh_parent_track_parent_metadata_while_open() {
+        let (root, instance, _) = fixture();
+        let mut project = Project::new("変更前", root);
+        project.pan = [12., 34.];
+        project.zoom = 2.;
+        project.controls = vec![instance];
+
+        let mut editor = ClusterEditor::default();
+        editor.refresh_parent(&project);
+        assert!(editor.parent.is_none());
+
+        editor.open(&project, instance).unwrap();
+        assert_parent_metadata(&editor, &project);
+        assert_eq!(editor.parent_name(), Some("変更前"));
+
+        project.name = "変更後".into();
+        project.pan = [56., 78.];
+        project.zoom = 1.5;
+        project.controls.clear();
+        editor.refresh_parent(&project);
+        assert_parent_metadata(&editor, &project);
+        assert_eq!(editor.parent_name(), Some("変更後"));
+
+        editor.clear();
+        assert!(editor.parent.is_none());
+        editor.refresh_parent(&project);
+        assert!(editor.parent.is_none());
+
+        let mut rejected = ClusterEditor::default();
+        assert!(rejected.open(&project, 999_999).is_err());
+        assert!(rejected.parent.is_none());
+    }
+
     #[test]
     fn names_are_truncated_on_character_boundaries() {
         let name = "長".repeat(30);
