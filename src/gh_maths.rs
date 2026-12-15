@@ -672,9 +672,13 @@ fn weighted_average(
         positive_weights
     };
     exact_subtract(&mut denominator, &smaller_weights);
-    let mut max_total = [0; EXACT_LIMBS];
-    exact_add(&mut max_total, ((1_u64 << 53) - 1) as u128, 2045)?;
-    if exact_cmp(&denominator, &max_total) == std::cmp::Ordering::Greater {
+    // MAX + 2^970 is the nearest-even overflow threshold: the tie is between
+    // MAX (odd significand) and 2^1024 (infinite exponent, even significand).
+    // Smaller totals, including MAX + 1, round to finite MAX, while the exact
+    // denominator stays unrounded for the final ratio.
+    let mut overflow_threshold = [0; EXACT_LIMBS];
+    exact_add(&mut overflow_threshold, ((1_u64 << 54) - 1) as u128, 2044)?;
+    if exact_cmp(&denominator, &overflow_threshold) != std::cmp::Ordering::Less {
         return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
     }
     let term_order = exact_cmp(&positive_terms, &negative_terms);
@@ -1649,6 +1653,101 @@ mod tests {
         .unwrap();
         assert_eq!(got.len(), 1);
         assert!((got[0] / 2e-308 - 1.).abs() < 1e-12, "{got:?}");
+    }
+
+    #[test]
+    fn weighted_average_accepts_totals_that_round_to_finite_max() {
+        let max = f64::MAX;
+        let half_ulp = 2_f64.powi(970);
+        let below = half_ulp - 2_f64.powi(917);
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[1., 1.], &[max, 1.]]),
+            Ok(vec![1.])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[1., 1.], &[max, below]]),
+            Ok(vec![1.])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[1., 1.], &[-max, -below]]),
+            Ok(vec![1.])
+        );
+        assert!(list(K::MathWeightedAverage, &[&[1., 1.], &[max, half_ulp]]).is_err());
+        assert!(list(K::MathWeightedAverage, &[&[1., 1.], &[-max, -half_ulp]]).is_err());
+        assert!(list(K::MathWeightedAverage, &[&[1., 1.], &[max, max]]).is_err());
+    }
+
+    #[test]
+    fn weighted_average_rounds_adjacent_ties_to_even() {
+        let lower = f64::from_bits(0x3ff0_0000_0000_0000);
+        let upper = f64::from_bits(0x3ff0_0000_0000_0001);
+        let next = f64::from_bits(0x3ff0_0000_0000_0002);
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[lower, upper], &[1., 1.]]),
+            Ok(vec![lower])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[upper, next], &[1., 1.]]),
+            Ok(vec![next])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[-lower, -upper], &[1., 1.]]),
+            Ok(vec![-lower])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[-upper, -next], &[1., 1.]]),
+            Ok(vec![-next])
+        );
+    }
+
+    #[test]
+    fn weighted_average_handles_subnormal_and_min_normal_rounding() {
+        let min_subnormal = f64::from_bits(1);
+        let twice_subnormal = f64::from_bits(2);
+        let max_subnormal = f64::from_bits((1_u64 << 52) - 1);
+        assert_eq!(
+            list(
+                K::MathWeightedAverage,
+                &[&[min_subnormal, min_subnormal], &[1., 1.]]
+            ),
+            Ok(vec![min_subnormal])
+        );
+        assert_eq!(
+            list(K::MathWeightedAverage, &[&[0., min_subnormal], &[1., 1.]]),
+            Ok(vec![0.])
+        );
+        assert_eq!(
+            list(
+                K::MathWeightedAverage,
+                &[&[min_subnormal, twice_subnormal], &[1., 1.]]
+            ),
+            Ok(vec![twice_subnormal])
+        );
+        assert_eq!(
+            list(
+                K::MathWeightedAverage,
+                &[&[max_subnormal, f64::MIN_POSITIVE], &[1., 1.]]
+            ),
+            Ok(vec![f64::MIN_POSITIVE])
+        );
+    }
+
+    #[test]
+    fn weighted_average_handles_signed_cancellation() {
+        let cancelled = list(K::MathWeightedAverage, &[&[1., -1.], &[1., 1.]]).unwrap();
+        assert_eq!(cancelled.len(), 1);
+        assert_eq!(cancelled[0].to_bits(), 0);
+        let reversed = list(K::MathWeightedAverage, &[&[1., -1.], &[-1., -1.]]).unwrap();
+        assert_eq!(reversed.len(), 1);
+        assert_eq!(reversed[0].to_bits(), 0);
+        assert_eq!(
+            list(
+                K::MathWeightedAverage,
+                &[&[1., 1., 7.], &[f64::MAX, -f64::MAX, 1.]]
+            ),
+            Ok(vec![7.])
+        );
+        assert!(list(K::MathWeightedAverage, &[&[1., 2.], &[f64::MAX, -f64::MAX]]).is_err());
     }
 
     #[test]
