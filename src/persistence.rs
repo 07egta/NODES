@@ -276,6 +276,21 @@ pub fn check_encoded_size(project: &Project) -> Result<(), String> {
     writer.write_all(b"\n").map_err(|e| e.to_string())
 }
 
+/// Apply one confirmed GUI edit to a candidate copy of the whole document.
+/// The edit and its checks never touch `project`; only a candidate that passes
+/// document validation and the manual-save size check replaces it.
+pub fn commit_candidate<T>(
+    project: &mut Project,
+    edit: impl FnOnce(&mut Project) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut candidate = project.clone();
+    let result = edit(&mut candidate)?;
+    candidate.validate()?;
+    check_encoded_size(&candidate)?;
+    *project = candidate;
+    Ok(result)
+}
+
 /// Encode the same bounded ordinary v1 bytes as manual save, for a caller
 /// that will publish an independent, non-overwriting copy.
 pub fn encode_normal_copy(project: &Project) -> Result<Vec<u8>, String> {
