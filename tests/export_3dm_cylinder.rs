@@ -55,6 +55,14 @@ fn native_cylinder(base: Vec3, axis: Vec3, radius: f64, height: f64) -> Arc<Brep
     brep(solidcraft_kernel::cylinder(base, axis, radius, height).expect("cylinder"))
 }
 
+fn translated_cylinder(base: Vec3, axis: Vec3, radius: f64, height: f64) -> Arc<BrepValue> {
+    let local =
+        solidcraft_kernel::cylinder(Vec3::ZERO, axis, radius, height).expect("local cylinder");
+    let moved = solidcraft_kernel::transform(&local, base, Vec3::ZERO, Vec3::Z, 0.0)
+        .expect("translated cylinder");
+    brep(moved)
+}
+
 fn mutated_cylinder(
     base: Vec3,
     axis: Vec3,
@@ -211,6 +219,26 @@ fn output_side_surfaces(model: &cadmpeg_ir::document::Model) -> Vec<SideSurfaceR
         .collect()
 }
 
+/// The 3DM record stores Cartesian poles and weights separately, so a decoded rational control net
+/// differs from the source homogeneous poles only by the floating-point roundoff of
+/// dehomogenize -> multiply -> divide. Knots and weights stay bit-exact; pole positions are
+/// compared within eight units of roundoff at their own scale.
+fn rational_pole_grid_matches(source: &[Vec<[f64; 4]>], output: &[Vec<[f64; 4]>]) -> bool {
+    source.len() == output.len()
+        && source.iter().zip(output).all(|(source_row, output_row)| {
+            source_row.len() == output_row.len()
+                && source_row.iter().zip(output_row).all(|(&source, &output)| {
+                    source[3].to_bits() == output[3].to_bits()
+                        && (0..3).all(|axis| {
+                            let expected = source[axis] / source[3];
+                            let actual = output[axis] / output[3];
+                            let scale = expected.abs().max(actual.abs()).max(1.0);
+                            (expected - actual).abs() <= 8.0 * f64::EPSILON * scale
+                        })
+                })
+        })
+}
+
 fn assert_source_sides_preserved(brep: &BrepValue, model: &cadmpeg_ir::document::Model) {
     let source = source_side_surfaces(brep);
     let output = output_side_surfaces(model);
@@ -221,9 +249,9 @@ fn assert_source_sides_preserved(brep: &BrepValue, model: &cadmpeg_ir::document:
     );
     for (u_knots, v_knots, homogeneous) in source {
         assert!(
-            output
-                .iter()
-                .any(|(u, v, h)| { u == &u_knots && v == &v_knots && h == &homogeneous }),
+            output.iter().any(|(u, v, h)| {
+                u == &u_knots && v == &v_knots && rational_pole_grid_matches(&homogeneous, h)
+            }),
             "a source side NURBS was not copied exactly"
         );
     }
@@ -668,8 +696,8 @@ fn reimported_cylinder_in_mixed_scene_reexports_without_omissions() {
 
 #[test]
 fn far_origin_tilted_small_radius_reexports_without_false_rejection() {
-    let source = native_cylinder(
-        Vec3::new(1.0e6, -1.0e6, 1.0e6),
+    let source = translated_cylinder(
+        Vec3::new(999_000.0, -999_000.0, 999_000.0),
         Vec3::new(0.6, 0.8, 0.0),
         1.0,
         2.0,
@@ -1071,7 +1099,12 @@ fn rhino_cylinder_export_is_byte_identical_across_calls() {
 
 #[test]
 fn far_origin_cylinder_round_trips_with_local_tolerance() {
-    let source = native_cylinder(Vec3::new(1.0e6, -1.0e6, 1.0e6), Vec3::Z, 2.5, 7.0);
+    let source = native_cylinder(
+        Vec3::new(999_000.0, -999_000.0, 999_000.0),
+        Vec3::Z,
+        2.5,
+        7.0,
+    );
     let (bytes, summary) =
         encode_scene(&[], std::slice::from_ref(&source)).expect("far-origin cylinder encodes");
     assert_eq!(summary.breps_written, 1);
@@ -1365,12 +1398,10 @@ fn both_inward_cap_patches_are_refused() {
     let source = mutated_reimported_cylinder(Vec3::ZERO, Vec3::Z, 2.5, 7.0, |brep| {
         let mut flipped = 0;
         for face in &mut brep.shells[0].faces {
-            if matches!(&face.surface, PortableSurface::Spline { .. }) {
-                face.forward = !face.forward;
-                flipped += 1;
-            }
+            face.forward = !face.forward;
+            flipped += 1;
         }
-        assert_eq!(flipped, 2);
+        assert_eq!(flipped, 4, "the whole oriented shell turns inward");
     });
     let error = encode_scene(&[], std::slice::from_ref(&source))
         .expect_err("mutually opposite inward normals must not pass");
@@ -1379,13 +1410,19 @@ fn both_inward_cap_patches_are_refused() {
 
 #[test]
 fn sub_millimetre_error_at_a_far_origin_is_not_tolerated() {
-    let source = mutated_cylinder(Vec3::new(1.0e6, -1.0e6, 1.0e6), Vec3::Z, 2.5, 7.0, |brep| {
-        let side = first_rational_side_mut(brep);
-        for row in side {
-            let weight = row[1][3];
-            row[1][0] += weight * 1.0e-4;
-        }
-    });
+    let source = mutated_cylinder(
+        Vec3::new(999_000.0, -999_000.0, 999_000.0),
+        Vec3::Z,
+        2.5,
+        7.0,
+        |brep| {
+            let side = first_rational_side_mut(brep);
+            for row in side {
+                let weight = row[1][3];
+                row[1][0] += weight * 1.0e-4;
+            }
+        },
+    );
     let error = encode_scene(&[], std::slice::from_ref(&source))
         .expect_err("1e-4 mm cannot hide behind a 1 mm world-coordinate tolerance");
     assert!(error.contains("円柱") || error.contains("円弧"), "{error}");

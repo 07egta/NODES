@@ -601,10 +601,13 @@ fn singular_edge(lookup: &Lookup<'_>, edge: &Edge) -> bool {
 
 /// The exact curve record of one edge.
 ///
-/// A carrier range that is the curve's own domain uses the whole curve unchanged. A proper
-/// subrange is only represented when that is exact: a straight degree-1 segment becomes the exact
-/// segment between the range's evaluated endpoints, and a circle or ellipse range becomes the
-/// corresponding arc. Every other trimmed curve is refused; the whole curve is never substituted.
+/// A carrier range that is the curve's own domain uses the whole curve unchanged, except a
+/// full-domain two-pole degree-1 polynomial line outside the exporter's canonical `[0,0,1,1]`
+/// record, which becomes its exact analytic segment when its vertices match the control points. A
+/// proper subrange is only represented when that is exact: a straight degree-1 segment becomes the
+/// exact segment between the range's evaluated endpoints, and a circle or ellipse range becomes
+/// the corresponding arc. Every other trimmed curve is refused; the whole curve is never
+/// substituted.
 fn portable_edge_curve(
     model: &Model,
     lookup: &Lookup<'_>,
@@ -629,6 +632,12 @@ fn portable_edge_curve(
             if range.is_some_and(|range| !whole_nurbs_domain(nurbs, range)) {
                 return trimmed_nurbs_edge(model, edge, nurbs, range.expect("checked"));
             }
+            if straight_whole_line_needs_normalizing(nurbs) {
+                let domain = cadmpeg_ir::eval::nurbs_curve_parameter_domain(nurbs)
+                    .ok_or("直線の NURBS 稜線の定義域が求まりません")?
+                    .endpoints();
+                return trimmed_line(model, edge, nurbs, domain);
+            }
             nurbs_curve(nurbs)
         }
         SolvedCurveGeometry::Degenerate(_) => Err("長さのない退化した稜線は未対応です".into()),
@@ -637,6 +646,18 @@ fn portable_edge_curve(
             curve_kind(other)
         )),
     }
+}
+
+/// A full-domain straight NURBS line in a clamped domain other than the exporter's canonical
+/// `[0, 0, 1, 1]` record is kept as its exact analytic segment. The canonical two-pole record
+/// stays a polynomial `Spline` so writer-produced seams reimport unchanged.
+fn straight_whole_line_needs_normalizing(nurbs: &NurbsCurve) -> bool {
+    let canonical = [0.0_f64, 0.0, 1.0, 1.0];
+    nurbs.degree() == 1
+        && nurbs.pole_count() == 2
+        && !nurbs.periodic()
+        && nurbs.pole_rows().weights().is_none()
+        && nurbs.knots().as_slice() != canonical.as_slice()
 }
 
 /// Whitespace-separated warning pieces stay Japanese-first and name the exact unsupported case.
@@ -686,7 +707,13 @@ fn trimmed_line(
         }
         let first = point3(first.get())?;
         let last = point3(last.get())?;
-        Some(first + (last - first) * t)
+        Some(if t == 0.0 {
+            first
+        } else if t == 1.0 {
+            last
+        } else {
+            first + (last - first) * t
+        })
     };
     let (Some(start), Some(end)) = (at(range[0]), at(range[1])) else {
         return Err("直線の NURBS 稜線の範囲を評価できません".into());
