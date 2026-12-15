@@ -641,6 +641,34 @@ impl SlotSaveError {
     }
 }
 
+/// `ProjectWriter`'s exact size-limit message. Recovery fallback checks only this
+/// value, so validation and serialization errors are returned without retrying.
+const RECOVERY_SIZE_LIMIT_MESSAGE: &str = "作品ファイルが大きすぎます。上限は 8 MB です。";
+
+/// Compact recovery payload with the same streaming cap as the pretty encoder.
+/// No trailing newline is appended: exactly `MAX_PROJECT_BYTES` compact bytes fit.
+fn encode_compact_recovery_snapshot(project: &Project) -> Result<Vec<u8>, String> {
+    let mut writer = ProjectWriter {
+        inner: Vec::new(),
+        remaining: MAX_PROJECT_BYTES,
+    };
+    serde_json::to_writer(&mut writer, project).map_err(|error| error.to_string())?;
+    Ok(writer.inner)
+}
+
+/// Recovery-only encoder. Normal snapshots keep the exact pretty bytes produced
+/// by `encode_normal_copy`; compact JSON is attempted only when pretty output
+/// exceeds the 8 MiB limit. Compact overflow returns the same size-limit error.
+fn encode_recovery_snapshot(project: &Project) -> Result<Vec<u8>, String> {
+    match encode_normal_copy(project) {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if error == RECOVERY_SIZE_LIMIT_MESSAGE => {
+            encode_compact_recovery_snapshot(project)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl RecoverySlot {
     pub fn new(legacy_path: &Path) -> Result<Self, String> {
         Self::create_in(recovery_root(legacy_path))
@@ -763,7 +791,7 @@ impl RecoverySlot {
             }
             Ok(false) => None,
         };
-        let next = encode_normal_copy(project).map_err(SlotSaveError::Write)?;
+        let next = encode_recovery_snapshot(project).map_err(SlotSaveError::Write)?;
         // Stage and sync the new payload before changing either generation.
         // The sidecar accepts the old and pending digests so an interrupted
         // metadata/payload publication still recognizes the old checkpoint.
@@ -2051,6 +2079,74 @@ mod atomic_save_regression {
         slot.save(&third).unwrap();
         assert_eq!(load_recovery(&slot.path).unwrap(), third);
         assert_eq!(load_recovery(&fallback).unwrap(), second);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn compact_fallback_storage_error_preserves_generations_and_checksums() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-autosave-compact-full-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let slot = RecoverySlot::new(&directory.join("recovery.morph")).unwrap();
+        let first = Project::new("First", Graph::default());
+        let second = Project::new("Second", Graph::default());
+        slot.save(&first).unwrap();
+        slot.save(&second).unwrap();
+
+        let mut graph = Graph::default();
+        let script = format!("//{}", "x".repeat(720));
+        for index in 0..8_000 {
+            let id = graph
+                .add(
+                    crate::model::NodeKind::Script,
+                    [(index % 128) as f32 * 200., (index / 128) as f32 * 100.],
+                )
+                .unwrap();
+            graph.node_mut(id).unwrap().script = script.clone();
+        }
+        let compact = Project::new("compact fallback", graph);
+        compact.validate().unwrap();
+        assert!(serde_json::to_vec(&compact).unwrap().len() <= MAX_PROJECT_BYTES);
+        assert!(encode_normal_copy(&compact).is_err());
+        assert!(encode_compact_recovery_snapshot(&compact).is_ok());
+
+        let fallback = slot.path.with_file_name("previous.morph");
+        let paths = [
+            slot.path.clone(),
+            fallback.clone(),
+            recovery_checksum_path(&slot.path),
+            recovery_checksum_path(&fallback),
+        ];
+        let old_bytes = paths.each_ref().map(|path| fs::read(path).unwrap());
+        let mut write_calls = 0;
+        let result = slot.save_with_fault_boundaries(
+            &compact,
+            |file, bytes| {
+                write_calls += 1;
+                file.write_all(&bytes[..bytes.len() / 2])?;
+                file.flush()?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "injected compact autosave disk full",
+                ))
+            },
+            || panic!("failed staging must not publish metadata"),
+        );
+        assert!(result.is_err());
+        assert_eq!(write_calls, 1);
+        assert_eq!(
+            paths.each_ref().map(|path| fs::read(path).unwrap()),
+            old_bytes
+        );
+        assert_eq!(load_recovery(&slot.path).unwrap(), second);
+        assert_eq!(load_recovery(&fallback).unwrap(), first);
+        assert_eq!(
+            fs::read_dir(slot.path.parent().unwrap()).unwrap().count(),
+            4
+        );
         fs::remove_dir_all(directory).unwrap();
     }
 
