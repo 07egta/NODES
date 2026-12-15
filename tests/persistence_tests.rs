@@ -1912,6 +1912,193 @@ fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
     assert_eq!(persistence::load(slot.path()).unwrap(), first);
 }
 
+const COMPACT_FIXTURE_NODES: usize = 8_000;
+
+/// A valid project whose compact JSON is exactly `target_bytes` long.
+/// Every script is a line comment, so ASCII padding needs no JSON escaping.
+fn compact_fixture(target_bytes: usize) -> Project {
+    let mut graph = Graph::default();
+    let base_script = format!("//{}", "x".repeat(720));
+    for index in 0..COMPACT_FIXTURE_NODES {
+        let id = graph
+            .add(
+                NodeKind::Script,
+                [(index % 128) as f32 * 200., (index / 128) as f32 * 100.],
+            )
+            .unwrap();
+        graph.node_mut(id).unwrap().script = base_script.clone();
+    }
+    let mut project = Project::new("compact recovery fixture", graph);
+    let base_len = serde_json::to_vec(&project).unwrap().len();
+    assert!(base_len <= target_bytes, "{base_len} > {target_bytes}");
+    let mut remaining = target_bytes - base_len;
+    for node in &mut project.graph.nodes {
+        if remaining == 0 {
+            break;
+        }
+        let script = &mut node.script;
+        let room = nodes::script::MAX_SCRIPT_BYTES - script.len();
+        let add = remaining.min(room);
+        script.extend(std::iter::repeat('x').take(add));
+        remaining -= add;
+    }
+    assert_eq!(remaining, 0, "fixture capacity exhausted");
+    project.validate().unwrap();
+    assert_eq!(serde_json::to_vec(&project).unwrap().len(), target_bytes);
+    project
+}
+
+fn assert_no_recovery_staging(directory: &std::path::Path) {
+    assert!(fs::read_dir(directory).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".morphlet-")
+    }));
+}
+
+#[test]
+fn compact_recovery_fallback_protects_current_and_emergency_snapshots() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    let second = templates::create(1);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let fallback = slot.path().with_file_name("previous.morph");
+    let first_bytes = fs::read(&fallback).unwrap();
+    let second_bytes = fs::read(slot.path()).unwrap();
+    assert_eq!(
+        first_bytes,
+        persistence::encode_normal_copy(&first).unwrap()
+    );
+    assert_eq!(
+        second_bytes,
+        persistence::encode_normal_copy(&second).unwrap()
+    );
+
+    let compact = compact_fixture(MAX_PROJECT_BYTES - 512 * 1024);
+    let compact_bytes = serde_json::to_vec(&compact).unwrap();
+    assert!(compact_bytes.len() <= MAX_PROJECT_BYTES);
+    let pretty_error = persistence::encode_normal_copy(&compact).unwrap_err();
+    assert!(pretty_error.contains("8 MB"), "{pretty_error}");
+
+    // The emergency save path (`save`) accepts the compact snapshot.
+    slot.save(&compact).unwrap();
+    let latest = slot.path().to_path_buf();
+    let latest_bytes = fs::read(&latest).unwrap();
+    assert_eq!(latest_bytes, compact_bytes);
+    assert_ne!(latest_bytes.last(), Some(&b'\n'));
+    assert_eq!(fs::read(&fallback).unwrap(), second_bytes);
+    assert!(latest.with_extension("morph.checksum").is_file());
+    assert_eq!(persistence::load_recovery(&latest).unwrap(), compact);
+    assert_eq!(persistence::load_recovery(&fallback).unwrap(), second);
+
+    // The current periodic path (`save_rotating`) also rotates compact bytes.
+    let mut edited = compact.clone();
+    edited.name = "compact recovery edited".into();
+    let edited_bytes = serde_json::to_vec(&edited).unwrap();
+    assert!(!slot.save_rotating(&edited).unwrap());
+    assert_eq!(slot.path(), latest.as_path());
+    assert_eq!(fs::read(&fallback).unwrap(), latest_bytes);
+    assert_eq!(fs::read(&latest).unwrap(), edited_bytes);
+    assert_ne!(edited_bytes.last(), Some(&b'\n'));
+    assert_eq!(persistence::load_recovery(&latest).unwrap(), edited);
+    assert_eq!(persistence::load_recovery(&fallback).unwrap(), compact);
+    assert_no_recovery_staging(latest.parent().unwrap());
+    assert_eq!(persistence::list_recovery_paths(&legacy).unwrap().len(), 2);
+}
+
+#[test]
+fn recovery_accepts_compact_snapshot_exactly_at_limit_without_newline() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let project = compact_fixture(MAX_PROJECT_BYTES);
+    let compact = serde_json::to_vec(&project).unwrap();
+    assert_eq!(compact.len(), MAX_PROJECT_BYTES);
+    let pretty_error = persistence::encode_normal_copy(&project).unwrap_err();
+    assert!(pretty_error.contains("8 MB"), "{pretty_error}");
+
+    slot.save(&project).unwrap();
+    let bytes = fs::read(slot.path()).unwrap();
+    assert_eq!(bytes, compact);
+    assert_eq!(bytes.len(), MAX_PROJECT_BYTES);
+    assert_ne!(bytes.last(), Some(&b'\n'));
+    assert!(slot.path().with_extension("morph.checksum").is_file());
+    assert_eq!(persistence::load_recovery(slot.path()).unwrap(), project);
+}
+
+#[test]
+fn recovery_rejects_compact_overflow_and_preserves_old_generation() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    let second = templates::create(1);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let latest = slot.path().to_path_buf();
+    let fallback = latest.with_file_name("previous.morph");
+    let files = [
+        latest.clone(),
+        fallback.clone(),
+        latest.with_extension("morph.checksum"),
+        fallback.with_extension("morph.checksum"),
+    ];
+    let before = files.each_ref().map(|path| fs::read(path).unwrap());
+
+    let too_large = compact_fixture(MAX_PROJECT_BYTES + 1);
+    assert_eq!(
+        serde_json::to_vec(&too_large).unwrap().len(),
+        MAX_PROJECT_BYTES + 1
+    );
+    let error = slot.save(&too_large).unwrap_err();
+    assert!(error.contains("8 MB"), "{error}");
+    assert_eq!(slot.path(), latest.as_path());
+    assert_eq!(files.each_ref().map(|path| fs::read(path).unwrap()), before);
+    assert_eq!(persistence::load_recovery(&latest).unwrap(), second);
+    assert_eq!(persistence::load_recovery(&fallback).unwrap(), first);
+    assert_no_recovery_staging(latest.parent().unwrap());
+
+    let error = slot.save_rotating(&too_large).unwrap_err();
+    assert!(error.contains("8 MB"), "{error}");
+    assert_eq!(slot.path(), latest.as_path());
+    assert_eq!(files.each_ref().map(|path| fs::read(path).unwrap()), before);
+    assert_eq!(persistence::load_recovery(&latest).unwrap(), second);
+    assert_eq!(persistence::load_recovery(&fallback).unwrap(), first);
+    assert_no_recovery_staging(latest.parent().unwrap());
+    assert_eq!(persistence::list_recovery_paths(&legacy).unwrap().len(), 2);
+}
+
+#[test]
+fn recovery_does_not_fallback_for_validation_errors() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let mut invalid = templates::create(0);
+    invalid.name = "x".repeat(MAX_PROJECT_NAME_BYTES + 1);
+    let expected = persistence::encode_normal_copy(&invalid).unwrap_err();
+    assert!(!expected.contains("8 MB"), "{expected}");
+
+    let error = slot.save(&invalid).unwrap_err();
+    assert_eq!(error, expected);
+    assert!(!slot.path().exists());
+    assert!(!slot.path().with_extension("morph.checksum").exists());
+
+    let error = slot.save_rotating(&invalid).unwrap_err();
+    assert_eq!(error, expected);
+    assert!(!slot.path().exists());
+    assert!(!slot.path().with_extension("morph.checksum").exists());
+    assert!(
+        persistence::list_recovery_paths(&legacy)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[test]
 fn project_name_byte_limit_matches_save_validation_and_handles_japanese() {
     let temp = TempDir::new();
