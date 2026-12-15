@@ -271,7 +271,10 @@ mod tests {
         h.app.cluster_editor.open(&h.app.project, instance).unwrap();
         assert_eq!(h.app.cluster_editor.parent_name(), Some("変更前"));
 
-        h.open();
+        // The cluster editor replaces the main topbar, so its File menu is not
+        // reachable while open. Drive the existing properties dialog with the
+        // state the File > Project properties action normally sets.
+        h.app.project_properties_name = Some(h.app.project.name.clone());
         h.click("変更前");
         h.run(vec![
             egui::Event::Key {
