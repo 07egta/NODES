@@ -32,7 +32,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
-| 2026-12-14 | `crates/sc-kernel/src/measure/exact_volume.rs` | near-disjoint axial prism の support 分離証明を任意の有限方向へ拡張。頂点平均差は候補のみで、方向成分の絶対値は 1 以下に制限 | 22.5°/11.25° の回転配置を exact volume で証明。既存の 2e-8 端点余裕と受理不等式は変更なし。数値結果は未検証 |
+| 2026-12-14 | `crates/sc-kernel/src/measure/exact_volume.rs` | near-disjoint axial prism の support 分離証明に、頂点 XY 平均差に基づく候補方向を追加（任意方向の探索ではない）。候補は最大成分で正規化し、方向成分の絶対値を 1 以下に制限。既存 8 方向と併用 | 候補方向により 22.5°/11.25° の回転配置を exact volume で証明。既存の 2e-8 端点余裕と受理不等式は変更なし。数値結果は未検証 |
 | 2026-12-07 | `crates/sc-geom/src/bvh{,_triangles,_tests}.rs` | 三角形専用 BVH の分割、探索、Refit、点・領域検索とベンチマーク | f64 と既存 API を維持し、依存を増やさず大規模メッシュを扱う |
 | 2026-12-07 | `crates/sc-geom/src/mass_quadrature.rs` | 非トリムNURBSの求積格子で軸基底と局所同次制御格子を再利用 | 評価位置・加算順・許容誤差・細分規則を変えずに曲面偏導関数の重複計算を削減 |
 | 2026-11-27 | `crates/sc-geom/Cargo.toml`, `crates/sc-kernel/Cargo.toml` | `workspace = true` の継承を明示値に置き換え、`publish = false`、`rust-version = "1.88"`。lint 設定は SolidCraft の workspace と同じ内容を各 crate に複写 | NODES の workspace は SolidCraft の workspace 定義を持たないため |

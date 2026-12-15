@@ -958,7 +958,7 @@ mod refined_asymmetric_cases {
     }
 
     #[test]
-    fn proves_near_separation_but_refuses_tangent_overlap_and_exhaustion() {
+    fn proves_near_separation_but_refuses_tangent_and_overlap() {
         let d = 2f64.powi(-12);
         let mut cases = vec![[8. + d, 0., 1.], [8., 0., 0.], [8. - d, 0., 0.], [5.7, 5.7, 1.]];
         for degrees in [22.5_f64, 11.25] {
@@ -995,6 +995,32 @@ mod refined_asymmetric_cases {
                     } else {
                         assert!(r.is_none(), "added tangent/overlap at ({x},{y}) + ({dx},{dy})");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_budget_exhaustion_refuses_near_disjoint_pairs() {
+        let d = 2f64.powi(-12);
+        let mut gaps = vec![[8. + d, 0.], [5.7, 5.7]];
+        for degrees in [22.5_f64, 11.25] {
+            let angle = degrees.to_radians();
+            gaps.push([8.1 * angle.cos(), 8.1 * angle.sin()]);
+        }
+        for [x, y] in [[0., 0.], [512., -512.], [65536., -65536.]] {
+            let a = cylinder(x, y, 5., 10.);
+            for &[dx, dy] in &gaps {
+                let b = cylinder(x + dx, y + dy, 3., 4.);
+                for (a, b) in [(&a, &b), (&b, &a)] {
+                    // No refinement budget remains: even though these pairs are
+                    // genuinely separated, the direct proof must not promote
+                    // its unrefined candidate to Some(true). Keep this
+                    // exhaustion negative separate from tangent/overlap.
+                    let mut exhausted = 0;
+                    let direct = refined_separated_xy(a, b, &mut exhausted);
+                    assert_ne!(direct, Some(true), "zero-budget exhaustion fabricated separation ({x},{y}) + ({dx},{dy})");
+                    assert_eq!(exhausted, 0, "zero budget was consumed ({x},{y}) + ({dx},{dy})");
                 }
             }
         }
