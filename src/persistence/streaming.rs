@@ -311,18 +311,15 @@ pub fn save_project(
     atomic_write_after_staging(
         path,
         |file| {
-            let mut writer = ProjectWriter {
-                inner: ProgressWriter {
-                    inner: file,
-                    completed: &completed,
-                    reported: 0,
-                    interval: budget.chunk_bytes as u64,
-                    cap: budget.project_cap() as u64,
-                    cancel,
-                    progress,
-                },
-                remaining: MAX_PROJECT_BYTES,
-            };
+            let mut writer = ProjectWriter::new(ProgressWriter {
+                inner: file,
+                completed: &completed,
+                reported: 0,
+                interval: budget.chunk_bytes as u64,
+                cap: budget.project_cap() as u64,
+                cancel,
+                progress,
+            });
             serde_json::to_writer_pretty(&mut writer, project).map_err(io::Error::other)?;
             writer.write_all(b"\n")?;
             notify(progress, Phase::WritingProject, completed.get(), None);
