@@ -2393,7 +2393,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         K::CurveContour => {
             let axis = axis_of(a, 1)?;
             let (start, distance) = (num(a, 2)?, num(a, 3)?);
-            let path = dense_path(curve_at(a, 0)?, stop)?;
+            let c = curve_at(a, 0)?;
+            // Use the same exact-repeat, short-edge-preserving path as
+            // Curve–Plane so closed seams and short edges reach the contact
+            // classifier with the closure invariant it expects.
+            let path = curve_plane_sample_path(c, stop)?;
             let lo = path.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
             let hi = path
                 .iter()
@@ -2408,7 +2412,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let mut k = first;
             while k <= last {
                 cancelled(stop)?;
-                for (p, _) in plane_hits(&path, axis, start + k * distance) {
+                // Classify on-plane vertices once, exactly like Curve–Plane
+                // intersection. A tangent contact below the plane used to emit
+                // the same vertex twice, while a contact above emitted none.
+                for p in plane_contact_points(&path, c.closed, axis, start + k * distance) {
                     out.push(point_value(p)?);
                 }
                 k += 1.;

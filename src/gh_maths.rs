@@ -446,6 +446,48 @@ fn numbers(list: &[Value]) -> Result<Vec<f64>, String> {
     list.iter().map(Value::number).collect()
 }
 
+/// Multiply by 2^exponent in chunks so a representable final value is not lost
+/// to an intermediate overflow or underflow.
+fn scaled_by_power_of_two(mut value: f64, mut exponent: i64) -> f64 {
+    if value == 0. || !value.is_finite() {
+        return value;
+    }
+    while exponent > 1023 {
+        value *= f64::from_bits(2046_u64 << 52);
+        exponent -= 1023;
+        if !value.is_finite() {
+            return value;
+        }
+    }
+    while exponent < -1022 {
+        value *= f64::from_bits(1_u64 << 52);
+        exponent += 1022;
+        if value == 0. || !value.is_finite() {
+            return value;
+        }
+    }
+    value * f64::from_bits(((exponent + 1023) as u64) << 52)
+}
+
+/// Return `value * weight / weight_scale` as a signed mantissa and binary
+/// exponent. Keeping the exponent separate avoids squashing a small value and
+/// a small weight before their product, which can underflow even when the
+/// weighted mean itself is representable.
+fn scaled_weighted_term(value: f64, weight: f64, weight_scale: (f64, i64)) -> Option<(f64, i64)> {
+    if value == 0. || weight == 0. {
+        return None;
+    }
+    let (value_mantissa, value_exponent) = crate::math_nodes::binary_parts(value.abs());
+    let (weight_mantissa, weight_exponent) = crate::math_nodes::binary_parts(weight.abs());
+    let magnitude = value_mantissa * weight_mantissa / weight_scale.0;
+    let mantissa = if value.is_sign_negative() ^ weight.is_sign_negative() {
+        -magnitude
+    } else {
+        magnitude
+    };
+    Some((mantissa, value_exponent + weight_exponent - weight_scale.1))
+}
+
 /// First value of list input `index` (a scalar setting next to a list input).
 fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
     lists
@@ -886,11 +928,35 @@ pub fn run_list(
             if values.is_empty() {
                 return Ok(Vec::new());
             }
-            let total: f64 = weights.iter().sum();
+            let weight_scale = weights.iter().map(|w| w.abs()).fold(0., f64::max);
+            if weight_scale == 0. {
+                return Err("重みの合計が 0 です。".into());
+            }
+            let weight_parts = crate::math_nodes::binary_parts(weight_scale);
+            let scaled_weights = weights
+                .iter()
+                .map(|weight| {
+                    if *weight == 0. {
+                        return 0.;
+                    }
+                    let (mantissa, exponent) = crate::math_nodes::binary_parts(weight.abs());
+                    let magnitude = scaled_by_power_of_two(
+                        mantissa / weight_parts.0,
+                        exponent - weight_parts.1,
+                    );
+                    if weight.is_sign_negative() {
+                        -magnitude
+                    } else {
+                        magnitude
+                    }
+                })
+                .collect::<Vec<_>>();
+            let scaled_total = crate::number_aggregates::sum_divided(&scaled_weights, 1, stop)?;
+            let total = weight_scale * scaled_total;
             if !total.is_finite() {
                 return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
             }
-            if total == 0. {
+            if scaled_total == 0. || total == 0. {
                 return Err("重みの合計が 0 です。".into());
             }
             // Equal nonzero weights cancel algebraically. Avoid forming products
@@ -905,8 +971,50 @@ pub fn run_list(
                     stop,
                 )?);
             }
-            let weighted: f64 = values.iter().zip(&weights).map(|(v, w)| v * w).sum();
-            many(vec![weighted / total])
+            let mut terms = Vec::with_capacity(values.len());
+            let mut numerator_exponent = i64::MIN;
+            for (&value, &weight) in values.iter().zip(&weights) {
+                if let Some((mantissa, exponent)) =
+                    scaled_weighted_term(value, weight, weight_parts)
+                {
+                    numerator_exponent = numerator_exponent.max(exponent);
+                    terms.push((mantissa, exponent));
+                }
+            }
+            if terms.is_empty() {
+                return number(0.);
+            }
+            let scaled_terms = terms
+                .iter()
+                .map(|&(mantissa, exponent)| {
+                    scaled_by_power_of_two(mantissa, exponent - numerator_exponent)
+                })
+                .collect::<Vec<_>>();
+            let scaled_numerator = crate::number_aggregates::sum_divided(&scaled_terms, 1, stop)?;
+            if scaled_numerator == 0. {
+                return number(0.);
+            }
+            // Combine the two scale factors before the final power-of-two step,
+            // so neither a tiny quotient nor a near-overflowing numerator is
+            // rounded away in an intermediate f64.
+            let (numerator_mantissa, numerator_exponent_part) =
+                crate::math_nodes::binary_parts(scaled_numerator.abs());
+            let (total_mantissa, total_exponent_part) =
+                crate::math_nodes::binary_parts(scaled_total.abs());
+            let magnitude = scaled_by_power_of_two(
+                numerator_mantissa / total_mantissa,
+                numerator_exponent_part + numerator_exponent - total_exponent_part,
+            );
+            let weighted = if scaled_numerator.is_sign_negative() ^ scaled_total.is_sign_negative()
+            {
+                -magnitude
+            } else {
+                magnitude
+            };
+            if !weighted.is_finite() {
+                return Err("重み付き平均が浮動小数点数の範囲を超えました。".into());
+            }
+            many(vec![weighted])
         }
         K::MathBlur => {
             let mut v = numbers(list)?;
@@ -1395,6 +1503,29 @@ mod tests {
         });
         assert!(interrupted.is_err());
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn weighted_average_scales_representable_large_results() {
+        // Direct products overflow while the weighted mean itself is finite.
+        for value in [1e308, f64::MAX] {
+            let got = list(K::MathWeightedAverage, &[&[value, value], &[1., 2.]]).unwrap();
+            assert_eq!(got.len(), 1);
+            assert!((got[0] / value - 1.).abs() < 1e-12, "{got:?}");
+        }
+    }
+
+    #[test]
+    fn weighted_average_keeps_mixed_magnitude_products() {
+        // Normalizing both operands separately underflows both products here,
+        // although the weighted mean is representable.
+        let got = list(
+            K::MathWeightedAverage,
+            &[&[1e-308, 1e308], &[1e308, 1e-308]],
+        )
+        .unwrap();
+        assert_eq!(got.len(), 1);
+        assert!((got[0] / 2e-308 - 1.).abs() < 1e-12, "{got:?}");
     }
 
     #[test]
