@@ -19,6 +19,11 @@ pub(crate) mod unique_json;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const PROJECT_TOO_LARGE_MESSAGE: &str = "作品ファイルが大きすぎます。上限は 8 MB です。";
+/// Reports whether the recovery encoder rejected a project for exceeding its size limit.
+pub fn is_project_too_large(error: &str) -> bool {
+    error == PROJECT_TOO_LARGE_MESSAGE
+}
 /// Maximum UTF-8 byte length of a project name, as enforced by `validate`.
 pub const MAX_PROJECT_NAME_BYTES: usize = 1024;
 /// Lowest positive overview zoom needed for the supported node coordinate range.
@@ -193,7 +198,7 @@ pub(crate) fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| format!("作品を読み込めませんでした: {e}"))?;
     if bytes.len() > MAX_PROJECT_BYTES {
-        return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
+        return Err(PROJECT_TOO_LARGE_MESSAGE.into());
     }
     Ok(bytes)
 }
@@ -215,7 +220,7 @@ pub fn load_with_bytes(path: &Path) -> Result<(Project, Vec<u8>), String> {
 /// leave the original file untouched on error.
 pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     if bytes.len() > MAX_PROJECT_BYTES {
-        return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
+        return Err(PROJECT_TOO_LARGE_MESSAGE.into());
     }
     #[derive(Deserialize)]
     struct Header {
@@ -251,9 +256,7 @@ struct ProjectWriter<W> {
 impl<W: Write> Write for ProjectWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.len() > self.remaining {
-            return Err(std::io::Error::other(
-                "作品ファイルが大きすぎます。上限は 8 MB です。",
-            ));
+            return Err(std::io::Error::other(PROJECT_TOO_LARGE_MESSAGE));
         }
         let written = self.inner.write(bytes)?;
         self.remaining -= written;
