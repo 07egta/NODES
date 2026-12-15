@@ -37,7 +37,8 @@ fn min_edge_radius(m: &Mesh) -> Option<f64> {
             };
             let (ab, bc, ca) = (b - a, c - b, a - c);
             let cross = ab.cross(bc).len();
-            if !(cross > 1e-12 * ab.len() * bc.len()) {
+            let threshold = 1e-12 * ab.len() * bc.len();
+            if cross.partial_cmp(&threshold) != Some(std::cmp::Ordering::Greater) {
                 continue;
             }
             let r = ab.len() * bc.len() * ca.len() / (2.0 * cross);
