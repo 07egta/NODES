@@ -74,9 +74,12 @@ matext4cgmath = { path = "vendor/matext4cgmath" }
 
 [profile.release]
 opt-level = 3
-lto = "fat"
+# Thin LTO and parallel code generation keep the release build inside the
+# hosted Check's 60-minute job budget. Runtime measurements must be recorded
+# separately before making any performance claim about this profile.
+lto = "thin"
 strip = true
-codegen-units = 1
+codegen-units = 16
 
 [profile.dev]
 opt-level = 1
