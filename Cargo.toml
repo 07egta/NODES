@@ -74,10 +74,10 @@ matext4cgmath = { path = "vendor/matext4cgmath" }
 
 [profile.release]
 opt-level = 3
-# Thin LTO and parallel code generation keep the release build inside the
-# hosted Check's 60-minute job budget. Runtime measurements must be recorded
-# separately before making any performance claim about this profile.
-lto = "thin"
+# Parallel code generation without cross-crate LTO keeps the release build
+# inside the hosted Check's 60-minute job budget. Runtime measurements must be
+# recorded separately before making any performance claim about this profile.
+lto = false
 strip = true
 codegen-units = 16
 
