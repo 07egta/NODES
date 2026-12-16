@@ -32,6 +32,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
+| 2026-12-16 | `crates/sc-kernel/src/ops.rs` | `WorkingFrame::placed` が、向きを保つ相似変換（平行移動・回転・一様正スケール）を記録した回転面 Processor（球・円柱・円錐・トーラス等）も、作業フレームの変換と合成してプロファイルから再構築する。鏡映・負スケール・非一様スケール・せん断は従来の行列記録経路へフォールバックし、回帰テストを追加 | 変換済みの大きな回転面を入力時の巨大な姿勢のまま残さず、ベースラインと同じ作業サイズ経路でブーリアンするため。変換済み形状で工具ナッジへ落ちる 0.393 mm のずれを避ける。未変換・非相似変換・他演算の挙動は変えない |
 | 2026-12-14 | `crates/sc-kernel/src/{watch,lib,par,body,ops,offset,heal,boolean_record}.rs`, `crates/sc-kernel/src/step_in/mod.rs`, `vendor/truck-meshalgo`, `vendor/truck-shapeops` | `watch::cancellable` と `watch::Cancel` を追加し、テッセレーション（面の三角形分割の途中を含む）とブーリアン（面の組・面の分割・交線ごと）の中で取り消しを確かめる。取り消し後の結果は捨て、本体のキャッシュにも残さない。truck 側の変更は `vendor/README.md` | パラメータ変更のあとも重いノードが数秒〜数十秒 CPU を使い続けたため。取り消しが無いときの結果はビット単位で同じ |
 | 2026-12-07 | `crates/sc-geom/src/bvh{,_triangles,_tests}.rs` | 三角形専用 BVH の分割、探索、Refit、点・領域検索とベンチマーク | f64 と既存 API を維持し、依存を増やさず大規模メッシュを扱う |
 | 2026-12-07 | `crates/sc-geom/src/mass_quadrature.rs` | 非トリムNURBSの求積格子で軸基底と局所同次制御格子を再利用 | 評価位置・加算順・許容誤差・細分規則を変えずに曲面偏導関数の重複計算を削減 |
