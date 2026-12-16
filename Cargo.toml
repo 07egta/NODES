@@ -73,10 +73,14 @@ truck-meshalgo = { path = "vendor/truck-meshalgo" }
 matext4cgmath = { path = "vendor/matext4cgmath" }
 
 [profile.release]
-opt-level = 3
-lto = "fat"
+# Opt-level 2, parallel code generation and no cross-crate LTO keep the
+# release build inside the hosted Check's 60-minute job budget. Runtime
+# measurements must be recorded separately before making any performance
+# claim about this profile.
+opt-level = 2
+lto = false
 strip = true
-codegen-units = 1
+codegen-units = 16
 
 [profile.dev]
 opt-level = 1
