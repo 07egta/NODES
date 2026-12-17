@@ -620,6 +620,108 @@ mod tests {
     }
 
     #[test]
+    fn cad_properties_popup_keeps_precise_coordinates_inside_content_clip() {
+        fn right_edge(shape: &egui::Shape, text: &str) -> Option<f32> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.pos.x + t.galley.mesh_bounds.max.x)
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| right_edge(s, text)),
+                _ => None,
+            }
+        }
+        let xyz = [123456.789012345, -98765.4321098765, 0.00000001234567];
+        let coordinates = format!("位置 X={} Y={} Z={} mm", xyz[0], xyz[1], xyz[2]);
+        for width in [320.0, 540.0] {
+            let ctx = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "nodes-jp".into(),
+                std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+                    "../../assets/MorphletJP.ttf"
+                ))),
+            );
+            fonts
+                .families
+                .get_mut(&egui::FontFamily::Proportional)
+                .unwrap()
+                .insert(0, "nodes-jp".into());
+            ctx.set_fonts(fonts);
+            let mut project = Project::new("展示", Graph::default());
+            let a = project
+                .cad_insert(
+                    &Value::Point(xyz),
+                    CadMetadata {
+                        name: "点".into(),
+                        attributes: [("精密部品識別子".repeat(8), "値".into())].into(),
+                        ..Default::default()
+                    },
+                    &|| false,
+                )
+                .unwrap();
+            let pre = project.clone();
+            let mut selection = BTreeSet::from([a]);
+            let mut state = ObjectListState::default();
+            let frame = |project: &mut Project,
+                         state: &mut ObjectListState,
+                         selection: &mut BTreeSet<_>,
+                         events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 600.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let _ = show(ui, project, state, selection);
+                        });
+                    },
+                )
+            };
+            let menu_probe = frame(&mut project, &mut state, &mut selection, vec![]);
+            let pos =
+                find_text(&menu_probe, "CAD レイヤー・属性（作品保存）").expect("menu button");
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut project,
+                    &mut state,
+                    &mut selection,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            for _ in 0..3 {
+                let _ = frame(&mut project, &mut state, &mut selection, vec![]);
+            }
+            let popup = frame(&mut project, &mut state, &mut selection, vec![]);
+            let (right, clip) = popup
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    right_edge(&s.shape, &coordinates).map(|right| (right, s.clip_rect.max.x))
+                })
+                .expect("the open popup paints full coordinate text");
+            assert!(
+                right <= clip && right <= width,
+                "{width}pt: {right} > clip {clip}"
+            );
+            assert_eq!(pre, project);
+            assert_eq!(selection, BTreeSet::from([a]));
+        }
+    }
+
+    #[test]
     fn cad_object_filter_max_scene_perf() {
         // Construct a capacity fixture from an actual inserted point and
         // validate once. Transactional insertion time is not filter time.
