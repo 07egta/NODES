@@ -500,6 +500,9 @@ pub fn parse(text: &str) -> Result<Exchange, String> {
     if text.len() > MAX_BYTES {
         return err(format!("STEP file too large ({} MB, limit {} MB)", text.len() >> 20, MAX_BYTES >> 20));
     }
+    // Tolerate the UTF-8 signature some text editors prepend to STEP files.
+    // Strip exactly one marker before lexing, not any in entity strings.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lx = Lexer { s: text.as_bytes(), i: 0 };
     let magic = lx.keyword()?;
     if magic != "ISO-10303-21" {
@@ -626,6 +629,14 @@ pub fn parse(text: &str) -> Result<Exchange, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_one_leading_utf8_bom_without_changing_entity_strings() {
+        let source = "ISO-10303-21;DATA;#1=LABEL('\u{feff}source');ENDSEC;END-ISO-10303-21;";
+        let exchange = parse(&format!("\u{feff}{source}")).unwrap();
+        assert_eq!(exchange.get(1).unwrap().params()[0].as_str(), Some("\u{feff}source"));
+        assert!(parse(&format!("\u{feff}\u{feff}{source}")).is_err());
+    }
 
     #[test]
     fn parses_simple_and_complex() {
