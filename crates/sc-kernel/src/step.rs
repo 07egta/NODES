@@ -147,12 +147,8 @@ pub fn step_export(bodies: &[&Body], system: &str) -> Result<String> {
 fn step_cubic_keeps_distinct_close_knots_when_grouping_would_be_invalid() {
     let left = 0.5;
     let right = 0.5000006;
-    let points = (0..10)
-        .map(|i| mt::Point3::new(f64::from(i), f64::from(i % 3), 0.))
-        .collect::<Vec<_>>();
-    let knots = mt::KnotVec::from(vec![
-        0., 0., 0., 0., left, left, left, right, right, right, 1., 1., 1., 1.,
-    ]);
+    let points = (0..10).map(|i| mt::Point3::new(f64::from(i), f64::from(i % 3), 0.)).collect::<Vec<_>>();
+    let knots = mt::KnotVec::from(vec![0., 0., 0., 0., left, left, left, right, right, right, 1., 1., 1., 1.]);
     let curve = mt::BSplineCurve::try_new(knots, points).unwrap();
     assert_eq!(curve.knot_vec().to_single_multi().1, [4, 6, 4]);
     let step = format!("{}", out::StepDisplay::new(&curve, 1));
@@ -165,19 +161,14 @@ fn step_cubic_keeps_distinct_close_knots_when_grouping_would_be_invalid() {
 fn step_cubic_rejects_exact_invalid_multiplicity_and_preserves_distinct_small_knots() {
     use std::fmt::Write;
     let poles = |n| (0..n).map(|i| mt::Point3::new(f64::from(i), 0., 0.)).collect::<Vec<_>>();
-    let impossible = mt::BSplineCurve::try_new(
-        mt::KnotVec::from(vec![0., 0., 0., 0., 0.5, 0.5, 0.5, 0.5, 1., 1., 1., 1.]),
-        poles(8),
-    ).unwrap();
+    let impossible = mt::BSplineCurve::try_new(mt::KnotVec::from(vec![0., 0., 0., 0., 0.5, 0.5, 0.5, 0.5, 1., 1., 1., 1.]), poles(8)).unwrap();
     let mut text = String::new();
     assert!(write!(&mut text, "{}", out::StepDisplay::new(&impossible, 1)).is_err());
 
     let left = 0.005_f64;
     let right = f64::from_bits(left.to_bits() + 1);
-    let very_close = mt::BSplineCurve::try_new(
-        mt::KnotVec::from(vec![0., 0., 0., 0., left, left, left, right, right, right, 1., 1., 1., 1.]),
-        poles(10),
-    ).unwrap();
+    let very_close =
+        mt::BSplineCurve::try_new(mt::KnotVec::from(vec![0., 0., 0., 0., left, left, left, right, right, right, 1., 1., 1., 1.]), poles(10)).unwrap();
     let step = format!("{}", out::StepDisplay::new(&very_close, 1));
     let marker = "(4, 3, 3, 4), (";
     let (_, tail) = step.split_once(marker).expect("preserved knot multiplicities");
@@ -191,17 +182,18 @@ fn step_cubic_rejects_exact_invalid_multiplicity_and_preserves_distinct_small_kn
 #[test]
 fn step_cubic_allows_unclamped_and_near_boundary_distinct_knots() {
     let poles = |n| (0..n).map(|i| mt::Point3::new(f64::from(i), 0., 0.)).collect::<Vec<_>>();
-    let unclamped = mt::BSplineCurve::try_new(
-        mt::KnotVec::from(vec![0.,1.,2.,3.,4.,5.,6.,7.]), poles(4)
-    ).unwrap();
+    let unclamped = mt::BSplineCurve::try_new(mt::KnotVec::from(vec![0., 1., 2., 3., 4., 5., 6., 7.]), poles(4)).unwrap();
     let a = format!("{}", out::StepDisplay::new(&unclamped, 1));
     assert!(a.contains("(1, 1, 1, 1, 1, 1, 1, 1), (0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)"));
-    let clamped = mt::BSplineCurve::try_new(
-        mt::KnotVec::from(vec![0.,0.,0.,0.,6e-7,1.,1.,1.,1.]), poles(5)
-    ).unwrap();
-    assert_eq!(clamped.knot_vec().to_single_multi().1, [5,4]);
+    let clamped = mt::BSplineCurve::try_new(mt::KnotVec::from(vec![0., 0., 0., 0., 6e-7, 1., 1., 1., 1.]), poles(5)).unwrap();
+    assert_eq!(clamped.knot_vec().to_single_multi().1, [5, 4]);
     let b = format!("{}", out::StepDisplay::new(&clamped, 1));
-    assert!(b.contains("(4, 1, 4), (0.0, 5.9999999999999997E-7, 1.0)")
-        || b.split_once("(4, 1, 4), (").and_then(|(_, t)| t.split_once(')'))
-            .is_some_and(|(k, _)| k.split(',').map(|v| v.trim().parse::<f64>().unwrap()).collect::<Vec<_>>() == [0.,6e-7,1.]));
+    assert!(
+        b.contains("(4, 1, 4), (0.0, 5.9999999999999997E-7, 1.0)")
+            || b.split_once("(4, 1, 4), (").and_then(|(_, t)| t.split_once(')')).is_some_and(|(k, _)| k
+                .split(',')
+                .map(|v| v.trim().parse::<f64>().unwrap())
+                .collect::<Vec<_>>()
+                == [0., 6e-7, 1.])
+    );
 }
