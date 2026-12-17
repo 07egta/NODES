@@ -2729,3 +2729,4 @@
 ### 2026-12-18 05:25 JST — #2285の整形と実モデル再確認
 - [#2285](https://github.com/07egta/NODES/pull/2285)の初回必須CIはLinuxのフォーマット検査で失敗。テストファイルだけ整形し、現main上の候補で `cargo fmt --all -- --check` が通過した状態を `3c7c2476e7e76ade07e0339d9e91fbbe92a1b47d` として追記。新しい[必須CI](https://github.com/07egta/NODES/actions/runs/50149016491)は実行中。Draftのまま。
 - PRと同じ書き出しコードに試験専用の係数切替だけを重ね、斜交円柱を4設定で再出力。NODESとOCCTの両方で全4設定が閉じた2面ソリッド。不正なノット多重度は0、標準と中間2設定のDATA部は前回と同一。最細ファイルは486,408バイト。既定のコード経路・係数は変更しない。Windowsは未検証。
+- 05:28 JST追記：整形済みの正確なDraft headでのLinuxノット試験は3/3合格。[必須CI](https://github.com/07egta/NODES/actions/runs/50149016491)はフォーマットを通過した後、mainにもある `src/bin/nodes_ai_files/mod.rs:78` の `clippy::needless_bool` で停止。Windowsはスキップ。変更を別PRに混ぜず、このDraftは保留。
