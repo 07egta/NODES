@@ -191,6 +191,47 @@ fn dist_to(s: &Seg2, p: Vec2) -> f64 {
     }
 }
 
+// Positive root of a*d² + 2*vt*d - vv = 0 (a > 0).
+fn positive_cut_root(a: f64, vt: f64, vv: f64) -> f64 {
+    let disc = (vt * vt + a * vv).max(0.0).sqrt();
+    if vt > 0.0 {
+        // Rationalize before subtracting almost equal numbers for shallow
+        // forward biarcs. With vt <= 0 the original numerator is well conditioned.
+        vv / (disc + vt)
+    } else {
+        (disc - vt) / a
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shallow_forward_biarc_cut_satisfies_its_quadratic() {
+    let vv = 100.0;
+    for a in [1e-12, 3e-12, 1e-10, 1e-8] {
+        let v = 10.0;
+        let vt = v + v * (1.0 - a * 0.5);
+        let d = positive_cut_root(a, vt, vv);
+        assert!((a * d * d + 2.0 * vt * d - vv).abs() < 1e-12, "a={a}, d={d}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shallow_biarc_keeps_analytic_cut_radii() {
+    let theta = 1.1e-6_f64;
+    let length = 10.0;
+    let d0 = Vec2::X;
+    let d1 = Vec2::from_angle(theta);
+    let two = biarc(Vec2::ZERO, d0, Vec2::new(length, 0.0), d1).unwrap();
+    let [Seg2::Arc { radius: r0, .. }, Seg2::Arc { radius: r1, .. }] = two.as_slice() else {
+        panic!("the shallow join still has two finite circular pieces");
+    };
+    // For a small theta, d ~ length/4, J ~ (length/2, -length*theta/8).
+    // The resulting radii are length/theta and length/(3*theta), up to O(theta²).
+    assert!((*r0 / (length / theta) - 1.0).abs() < 1e-10);
+    assert!((*r1 / (length / (3.0 * theta)) - 1.0).abs() < 1e-10);
+}
+
 /// The two arcs (or lines) from `p0` leaving along unit `d0` to `p1` arriving along unit `d1`,
 /// meeting tangentially: the tangent lines from both ends are cut at one length `d`, and the
 /// arcs join at the middle of the line between the two cut points (which is `2 d` long).
@@ -215,7 +256,7 @@ fn biarc(p0: Vec2, d0: Vec2, p1: Vec2, d1: Vec2) -> Option<Vec<Seg2>> {
         }
         vv / (2.0 * vt)
     } else {
-        (-vt + (vt * vt + a * vv).max(0.0).sqrt()) / a
+        positive_cut_root(a, vt, vv)
     };
     if !(d.is_finite() && d > 0.0) {
         return None;
@@ -324,6 +365,38 @@ mod tests {
         }
         assert!((total - FRAC_PI_2).abs() < 1e-9, "{total}");
         chained(&q, &arcs);
+    }
+
+    #[test]
+    fn shallow_circular_conics_keep_their_radius_through_public_fit() {
+        // Symmetric rational quadratic circle segment, formed without subtracting
+        // nearly equal cosine values to get the tangent-intersection height.
+        for radius in [1.0, 10.0, 100.0] {
+            for half in [0.55e-6_f64, 0.71e-6, 1.0e-6] {
+                let (s, c) = half.sin_cos();
+                let x = radius * s;
+                let center = Vec2::new(0.0, radius * c);
+                let conic = Seg2::Conic {
+                    a: Vec2::new(-x, 0.0),
+                    apex: Vec2::new(0.0, -radius * s * s / c),
+                    b: Vec2::new(x, 0.0),
+                    w: c,
+                };
+                for curve in [conic, conic.reversed()] {
+                    let pieces = curve.fit_arcs(1e-9).unwrap();
+                    assert_eq!(pieces.len(), 2);
+                    chained(&curve, &pieces);
+                    assert!(max_dev(&curve, &pieces) < 1e-9);
+                    for piece in pieces {
+                        let Seg2::Arc { center: actual, radius: r, .. } = piece else {
+                            panic!("circular conic must fit with arcs");
+                        };
+                        assert!((r / radius - 1.0).abs() < 1e-10, "r={r}, radius={radius}, half={half}");
+                        assert!(actual.dist(center) < radius * 1e-10);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
