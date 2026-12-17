@@ -41,6 +41,17 @@ fn mesh_of(tree: &Tree) -> Mesh {
         .expect("the result should contain a mesh")
 }
 
+fn curve_points(tree: &Tree) -> Vec<[f64; 3]> {
+    tree.branches
+        .values()
+        .flatten()
+        .find_map(|v| match v {
+            Value::Curve(c) => Some(c.points.clone()),
+            _ => None,
+        })
+        .expect("the result should contain a curve")
+}
+
 /// Every undirected edge is used by exactly two faces.
 fn is_closed(m: &Mesh) -> bool {
     let mut uses: BTreeMap<(u32, u32), u32> = BTreeMap::new();
@@ -222,6 +233,49 @@ fn every_new_node_is_finite_and_non_empty() {
             }
         }
     }
+}
+
+#[test]
+fn smooth_curve_closed_samples_two_is_rejected_without_rewriting_params() {
+    let (mut g, out) = sample(NodeKind::SmoothCurve);
+    let node = g.node_mut(out).unwrap();
+    node.params.insert("samples".into(), 2.);
+    node.params.insert("closed".into(), 1.);
+    let before = g.node(out).unwrap().params.clone();
+
+    let err = result(&g, out).unwrap_err();
+    assert!(err.contains("閉じた"), "{err}");
+    assert!(err.contains("サンプル数 3 以上"), "{err}");
+    assert_eq!(
+        g.node(out).unwrap().params,
+        before,
+        "a rejected saved parameter must not be rewritten"
+    );
+}
+
+#[test]
+fn smooth_curve_open_two_and_closed_three_samples_still_generate() {
+    let (mut g, open) = sample(NodeKind::SmoothCurve);
+    g.node_mut(open)
+        .unwrap()
+        .params
+        .insert("samples".into(), 2.);
+    g.node_mut(open).unwrap().params.insert("closed".into(), 0.);
+    let open_points = curve_points(&result(&g, open).unwrap());
+    assert_eq!(open_points.len(), 2);
+
+    let (mut g, closed) = sample(NodeKind::SmoothCurve);
+    g.node_mut(closed)
+        .unwrap()
+        .params
+        .insert("samples".into(), 3.);
+    g.node_mut(closed)
+        .unwrap()
+        .params
+        .insert("closed".into(), 1.);
+    let closed_points = curve_points(&result(&g, closed).unwrap());
+    assert_eq!(closed_points.len(), 3);
+    assert!(closed_points.iter().flatten().all(|v| v.is_finite()));
 }
 
 #[test]
