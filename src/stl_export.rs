@@ -1455,7 +1455,7 @@ fn write_file(
         OutputFormat::ThreeMf => {
             // Validate everything first, then stream the package straight into
             // the staged file: no whole-model string or archive copy in memory.
-            let triangles = validate_3mf(bodies)?;
+            let triangles = validate_3mf(bodies, color_bodies)?;
             persistence::atomic_write(path, |file| {
                 write_3mf_package(file, bodies, color_bodies, ply_palette_start)
             })?;
@@ -1538,7 +1538,7 @@ fn encode_3mf_inner(
     colored: bool,
     palette_start: usize,
 ) -> Result<Vec<u8>, String> {
-    validate_3mf(bodies)?;
+    validate_3mf(bodies, colored)?;
     let mut out = Cursor::new(Vec::new());
     write_3mf_package(&mut out, bodies, colored, palette_start).map_err(|e| e.to_string())?;
     Ok(out.into_inner())
@@ -1546,9 +1546,16 @@ fn encode_3mf_inner(
 
 /// Every check runs before the first byte is written, so a refused model never
 /// reaches the destination. Returns the triangle count.
-fn validate_3mf(bodies: &[Mesh]) -> Result<usize, String> {
+fn validate_3mf(bodies: &[Mesh], colored: bool) -> Result<usize, String> {
     if bodies.is_empty() {
         return Err("3MFに書き出せるモデルがありません。".into());
+    }
+    // Objects and the optional palette share the reader's resource ID budget.
+    let max_bodies = crate::threemf_import::MAX_RESOURCES - usize::from(colored);
+    if bodies.len() > max_bodies {
+        return Err(format!(
+            "NODES で再読込できるよう、3MF は 1 ファイルあたり {max_bodies} 部品以下に分けてください。"
+        ));
     }
     let triangles = ensure_writable(bodies)?;
     // 3MF text keeps binary64 digits, but slicers (lib3mf, PrusaSlicer,

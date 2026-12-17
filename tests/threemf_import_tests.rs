@@ -784,3 +784,27 @@ fn component_archive_rejects_unsafe_and_duplicate_unused_entry_names() {
     duplicate.push(("Metadata/notes.txt", b"different"));
     assert!(parse_3mf(&zip_stored(&duplicate).unwrap(), &|| false).is_err());
 }
+
+#[test]
+fn export_reserves_one_resource_for_the_optional_palette() {
+    let mut bodies = vec![tetra(); 4097];
+    for (index, body) in bodies.iter_mut().enumerate() {
+        for vertex in &mut body.vertices {
+            vertex[0] += 2.0 * index as f64;
+        }
+    }
+    assert!(encode_3mf(&bodies).unwrap_err().contains("4096"));
+    assert!(
+        encode_3mf_colored(&bodies[..4096])
+            .unwrap_err()
+            .contains("4095")
+    );
+    for (count, archive) in [
+        (4096, encode_3mf(&bodies[..4096]).unwrap()),
+        (4095, encode_3mf_colored(&bodies[..4095]).unwrap()),
+    ] {
+        let mesh = parse_3mf(&archive, &|| false).unwrap();
+        assert_eq!(mesh.triangles.len(), count * 4);
+        assert_eq!(mesh.vertices.len(), count * 4);
+    }
+}
