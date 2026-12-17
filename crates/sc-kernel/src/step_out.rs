@@ -856,6 +856,12 @@ fn horn_seams(ex: &p21::Exchange) -> HashMap<u64, V3> {
     out
 }
 
+/// Positive finite weights make the dehomogenized control points a valid
+/// convex-hull certificate. Exact equality is intentionally conservative.
+fn is_positive_weighted_pole([x, y, z, w]: [f64; 4], pole: V3) -> bool {
+    w.is_finite() && w > 0. && [x / w, y / w, z / w] == pole
+}
+
 /// Zero-length edges (truck sweeps a profile point on the axis into one) removed and their
 /// vertices joined: other systems reject a pole written as an ordinary edge.
 fn collapse_short_edges(ex: &mut p21::Exchange) {
@@ -868,26 +874,28 @@ fn collapse_short_edges(ex: &mut p21::Exchange) {
         let Some(e) = ex.get(id) else { continue };
         let Some((a, b)) = ends(e) else { continue };
         let (Some(pa), Some(pb)) = (vertex_point(ex, a), vertex_point(ex, b)) else { continue };
-        if a == b || norm(sub(pa, pb)) > 1e-6 * (1.0 + norm(pa)) {
+        if a == b || pa != pb || pa.iter().any(|v| !v.is_finite()) {
             continue;
         }
-        // The curve itself must be short too (not a whole circle between two coincident vertices).
+        // Coincident vertices do not imply a zero-length curve: a closed
+        // spline can depart and return to the same point. Only a curve whose
+        // whole supported control hull is exactly the pole can be discarded.
         let short = e.params().get(3).and_then(Param::as_ref_id).and_then(|c| {
-            use truck_modeling::{BoundedCurve, ParametricCurve};
             let cx = crate::step_in::Ctx { ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
-            let mid = match crate::step_in::geom::curve(&cx, c, 0).ok()? {
-                // A LINE segment is bounded by its topological vertices.
-                // Distinct serialized points define a real edge even when
-                // a large world offset dwarfs their separation. Preserve
-                // that geometry; only the coincident pole case is short.
-                crate::step_in::geom::CurveGeo::Line { .. } => return Some(pa == pb),
-                crate::step_in::geom::CurveGeo::BSpline(c) => c.subs((c.range_tuple().0 + c.range_tuple().1) / 2.0),
-                crate::step_in::geom::CurveGeo::Nurbs(c) => c.subs((c.range_tuple().0 + c.range_tuple().1) / 2.0),
-                crate::step_in::geom::CurveGeo::Conic { .. }
-                | crate::step_in::geom::CurveGeo::Hyperbola { .. }
-                | crate::step_in::geom::CurveGeo::Parabola { .. } => return Some(false),
-            };
-            Some(norm(sub([mid.x, mid.y, mid.z], pa)) <= 1e-6 * (1.0 + norm(pa)))
+            use crate::step_in::geom::CurveGeo;
+            Some(match crate::step_in::geom::curve(&cx, c, 0).ok()? {
+                CurveGeo::Line { .. } => true,
+                CurveGeo::BSpline(c) => {
+                    let pts = c.control_points();
+                    !pts.is_empty() && pts.iter().all(|q| [q.x, q.y, q.z] == pa)
+                }
+                CurveGeo::Nurbs(c) => {
+                    let support = c.non_rationalized();
+                    let pts = support.control_points();
+                    !pts.is_empty() && pts.iter().all(|q| is_positive_weighted_pole([q.x, q.y, q.z, q.w], pa))
+                }
+                CurveGeo::Conic { .. } | CurveGeo::Hyperbola { .. } | CurveGeo::Parabola { .. } => false,
+            })
         });
         if short != Some(true) {
             continue;
@@ -2607,4 +2615,126 @@ fn step_line_cleanup_still_joins_distinct_vertex_ids_at_one_exact_pole() {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn step_cleanup_preserves_rounded_edges_after_z_translation() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2};
+    use std::collections::BTreeSet;
+    use std::f64::consts::{FRAC_PI_2, PI};
+    fn active(ex: &p21::Exchange) -> (Vec<usize>, BTreeSet<u64>, BTreeSet<u64>) {
+        let mut loops = Vec::new();
+        let mut edges = BTreeSet::new();
+        let mut vertices = BTreeSet::new();
+        for e in ex.entities.values().filter(|e| e.name() == "EDGE_LOOP") {
+            let list = e.params()[1].as_list().unwrap();
+            loops.push(list.len());
+            for oe in list {
+                let edge = ex.get(oe.as_ref_id().unwrap()).unwrap().params()[3].as_ref_id().unwrap();
+                let entity = ex.get(edge).unwrap();
+                edges.insert(edge);
+                vertices.extend([entity.params()[1].as_ref_id().unwrap(), entity.params()[2].as_ref_id().unwrap()]);
+            }
+        }
+        loops.sort_unstable();
+        (loops, edges, vertices)
+    }
+    fn capture(tag: &str, stage: &str, step: &str) {
+        if let Some(dir) = std::env::var_os("NODES_TEST_FAR_ARC_ARTIFACTS") {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(std::path::PathBuf::from(dir).join(format!("{tag}-{stage}.step")))
+                .unwrap()
+                .write_all(step.as_bytes())
+                .unwrap();
+        }
+    }
+
+    let z = 2.;
+    let r = 0.125;
+    let p = Vec2::new;
+    let inset = 10. - r;
+    let corner = Seg2::Arc { center: p(inset, inset), radius: r, start: 0., sweep: FRAC_PI_2 };
+    let line = |a, b| Seg2::Line { a, b };
+    let region = Region2 {
+        outer: Loop2 {
+            segs: vec![
+                line(p(0., 0.), p(10., 0.)),
+                line(p(10., 0.), p(10., inset)),
+                corner,
+                line(p(inset, 10.), p(0., 10.)),
+                line(p(0., 10.), p(0., 0.)),
+            ],
+        },
+        holes: vec![],
+    };
+    let volume = 2. * (100. - r * r * (1. - PI / 4.));
+    let near = crate::extrude(&Plane::XY, &[region], 0., z).unwrap().pop().unwrap();
+    let far = crate::ops::transform_matrix(&near, [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [0., 0., 1_000_000., 1.]]).unwrap();
+    assert!(crate::boolean_checked::has_closed_native_shells(&near));
+    assert!(crate::boolean_checked::has_closed_native_shells(&far));
+    for (tag, body) in [("origin", &near), ("translated", &far)] {
+        let bytes = crate::encode_native_body(body).unwrap();
+        let text = crate::step::truck_step(&[body], "rounded profile diagnostic").unwrap();
+        capture(tag, "raw", &text);
+        let mut raw = p21::parse(&text).unwrap();
+        let (before, edges, verts) = active(&raw);
+        assert_eq!(before, [4, 4, 4, 4, 4, 5, 5]);
+        assert_eq!((edges.len(), verts.len()), (15, 10));
+        let mut rational = BTreeSet::new();
+        for &id in &edges {
+            let entity = raw.get(id).unwrap();
+            let c = entity.params()[3].as_ref_id().unwrap();
+            let ctx = crate::step_in::Ctx { ex: &raw, len: 1., ang: 1., tol: 1e-6, snap: 1e-6 };
+            if matches!(crate::step_in::geom::curve(&ctx, c, 0), Ok(crate::step_in::geom::CurveGeo::Nurbs(_))) {
+                rational.insert(id);
+                let a = vertex_point(&raw, entity.params()[1].as_ref_id().unwrap()).unwrap();
+                let b = vertex_point(&raw, entity.params()[2].as_ref_id().unwrap()).unwrap();
+                let pts = edge_points(&raw, id, 4).unwrap();
+                let chord_center = a.map(|x| x / 2.);
+                let chord_center = [chord_center[0] + b[0] / 2., chord_center[1] + b[1] / 2., chord_center[2] + b[2] / 2.];
+                let sag = norm(sub(pts[pts.len() / 2], chord_center));
+                assert!((norm(sub(a, b)) - 2_f64.sqrt() * r).abs() < 1e-8);
+                assert!((sag - r * (1. - 1. / 2_f64.sqrt())).abs() < 1e-8, "{tag} sag={sag}");
+            }
+        }
+        assert_eq!(rational.len(), 2, "fixture must reach genuine rational-curve cleanup");
+        collapse_short_edges(&mut raw);
+        let (loops, kept, vs) = active(&raw);
+        let missing: Vec<_> = edges.difference(&kept).copied().collect();
+        println!(
+            "{tag} raw loops={before:?} rational={rational:?}; cleanup loops={loops:?} missing={missing:?} active edges/vertices={}/{}; expected volume={volume:.15}",
+            kept.len(),
+            vs.len()
+        );
+        assert!(missing.is_empty(), "{tag} lost active rounded edge IDs {missing:?}");
+        assert_eq!(loops, before);
+        assert_eq!((kept.len(), vs.len()), (15, 10));
+        let step = crate::step_export(&[body], "rounded profile diagnostic").unwrap();
+        capture(tag, "public", &step);
+        let scene = crate::step_import(&step).unwrap();
+        assert!(scene.warnings.is_empty(), "{tag}: {:?}", scene.warnings);
+        assert_eq!(scene.bodies.len(), 1);
+        assert!(scene.bodies[0].closed);
+        assert_eq!(scene.bodies[0].body.face_count(), 7);
+        let measured = crate::measure(&scene.bodies[0].body).unwrap().volume;
+        assert!((volume - measured).abs() < 2e-5, "{tag} measured {measured}");
+        println!("{tag} native STEP roundtrip volume={measured:.15}");
+        assert_eq!(crate::encode_native_body(body).unwrap(), bytes);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rational_pole_certificate_rejects_an_excursion_or_invalid_weight() {
+    let p = [4., 0., 1_000_000.];
+    assert!(is_positive_weighted_pole([8., 0., 2_000_000., 2.], p));
+    assert!(is_positive_weighted_pole([2., -0., 500_000., 0.5], p));
+    assert!(!is_positive_weighted_pole([8., 0.125, 2_000_000., 2.], p));
+    assert!(!is_positive_weighted_pole([-4., -0., -1_000_000., -1.], p));
+    assert!(!is_positive_weighted_pole([0., 0., 0., 0.], p));
+    assert!(!is_positive_weighted_pole([4., 0., 1_000_000., f64::INFINITY], p));
 }
