@@ -376,12 +376,7 @@ mod tests {
                 let (s, c) = half.sin_cos();
                 let x = radius * s;
                 let center = Vec2::new(0.0, radius * c);
-                let conic = Seg2::Conic {
-                    a: Vec2::new(-x, 0.0),
-                    apex: Vec2::new(0.0, -radius * s * s / c),
-                    b: Vec2::new(x, 0.0),
-                    w: c,
-                };
+                let conic = Seg2::Conic { a: Vec2::new(-x, 0.0), apex: Vec2::new(0.0, -radius * s * s / c), b: Vec2::new(x, 0.0), w: c };
                 for curve in [conic, conic.reversed()] {
                     let pieces = curve.fit_arcs(1e-9).unwrap();
                     assert_eq!(pieces.len(), 2);
