@@ -121,6 +121,7 @@ impl LibraryPurpose {
             | SurfaceClosestPoint
             | SurfaceGaussianCurvature
             | SurfaceMeanCurvature
+            | SurfaceGeodesic
             | SurfacePrincipalCurvatures
             | ExactSeamEdges
             | ExactSeamMarkers
