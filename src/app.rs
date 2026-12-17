@@ -4544,14 +4544,61 @@ impl NodesApp {
             crate::script_ui::expression_editor(ui, &mut self.project.graph, id, self.revision);
         }
         if nodes::optimization_nodes::default_expression(node.kind).is_some() {
-            ui.label(theme::small(
-                "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
-            ));
+            let editor_node = self
+                .project
+                .graph
+                .node(id)
+                .cloned()
+                .unwrap_or_else(|| node.clone());
+            // A wired method must keep selecting the multiline editor while the
+            // script itself is being edited; only a document replacement makes
+            // the previous evaluation unsafe to consult.
+            let evaluation = if self.replaced_document_this_frame {
+                None
+            } else {
+                self.evaluation.as_ref()
+            };
+            let multiline = node.kind == NodeKind::OptEvolution
+                && nodes::optimization_nodes::evolution_editor_method(&editor_node, evaluation)
+                    == 2.;
+            if multiline {
+                ui.label(theme::small(
+                    "NSGA-II: 目的式を1行に1つ、1〜8行で入力します。空行は無視され、パレート前線を枝ごとに返します。",
+                ));
+            } else if node.kind == NodeKind::OptEvolution {
+                ui.label(theme::small(
+                    "最適化: x は探索変数。method が 2 のときは複数目的を改行で入力します。",
+                ));
+            } else {
+                ui.label(theme::small(
+                    "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
+                ));
+            }
             if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(
-                    egui::TextEdit::singleline(&mut n.script).char_limit(nodes::expr::MAX_EXPR_LEN),
-                );
-                if let Err(err) = nodes::expr::parse(&n.script) {
+                // Keep one stable id so switching single-line/multiline keeps
+                // the keyboard focus and text-edit state on the same node.
+                let editor_id = ui.make_persistent_id(("optimization_script", id));
+                if multiline {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut n.script)
+                            .id(editor_id)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3)
+                            .char_limit(nodes::expr::MAX_EXPR_LEN),
+                    );
+                } else {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.script)
+                            .id(editor_id)
+                            .char_limit(nodes::expr::MAX_EXPR_LEN),
+                    );
+                }
+                let validation = if multiline {
+                    nodes::optimization_nodes::validate_evolution_objectives(&n.script).err()
+                } else {
+                    nodes::expr::parse(&n.script).err()
+                };
+                if let Some(err) = validation {
                     ui.label(theme::small(err));
                 }
             }
