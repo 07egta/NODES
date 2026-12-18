@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 
 const KEY: &str = "recent_projects_v1";
 const LIMIT: usize = 12;
+const MALFORMED_HISTORY: &str = "履歴を読み込めません。元の設定は変更していません。";
 
 pub struct RecentProjects {
     paths: Vec<PathBuf>,
     persist: bool,
+    malformed_on_load: bool,
 }
 
 pub enum Action {
@@ -48,12 +50,9 @@ fn unique(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn parse(raw: &str) -> Vec<PathBuf> {
+fn parse(raw: &str) -> Result<Vec<PathBuf>, serde_json::Error> {
     serde_json::from_str::<Vec<String>>(raw)
-        .unwrap_or_default()
-        .into_iter()
-        .map(PathBuf::from)
-        .collect()
+        .map(|paths| paths.into_iter().map(PathBuf::from).collect())
 }
 
 impl RecentProjects {
@@ -62,9 +61,12 @@ impl RecentProjects {
     }
 
     fn from_setting(raw: Option<&str>, persist: bool) -> Self {
+        let parsed = raw.map(parse).transpose();
+        let malformed_on_load = parsed.is_err();
         Self {
-            paths: unique(raw.map(parse).unwrap_or_default()),
+            paths: unique(parsed.ok().flatten().unwrap_or_default()),
             persist,
+            malformed_on_load,
         }
     }
 
@@ -94,7 +96,13 @@ impl RecentProjects {
             // Another window may have updated or removed rows since startup.
             // Apply this operation to its latest saved list, not our cache.
             let next = ui_polish::update_setting_value(KEY, |raw| {
-                let current = unique(raw.map(parse).unwrap_or_default());
+                // A stale window must not rewrite a key it cannot interpret.
+                // The menu can display an empty history on startup, but writing
+                // requires a valid stored array (or an absent key).
+                let paths = raw.map(parse).transpose().map_err(
+                    |_| "最近開いた作品の履歴を読み込めないため、元の設定は変更していません。",
+                )?;
+                let current = unique(paths.unwrap_or_default());
                 let next = change(&current);
                 let value = (next != current).then(|| Self::encode(&next)).transpose()?;
                 Ok((value, next))
@@ -106,6 +114,7 @@ impl RecentProjects {
             let next = change(&self.paths);
             self.replace_with(next, |_| Ok(()))?;
         }
+        self.malformed_on_load = false;
         Ok(())
     }
 
@@ -134,7 +143,11 @@ impl RecentProjects {
 
     pub fn menu(&self, ui: &mut egui::Ui) -> Option<Action> {
         if self.paths.is_empty() {
-            ui.label("最近開いた作品はありません");
+            if self.malformed_on_load {
+                ui.label(MALFORMED_HISTORY);
+            } else {
+                ui.label("最近開いた作品はありません");
+            }
             return None;
         }
         let mut action = None;
@@ -580,6 +593,131 @@ mod tests {
             )
         );
         assert!(saved.lines().any(|line| line == "fixture_unrelated=keep"));
+    }
+
+    #[test]
+    fn recent_menu_distinguishes_corrupt_history_from_empty_history() {
+        fn painted_label(shape: &egui::Shape, label: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text() == label,
+                egui::Shape::Vec(children) => {
+                    children.iter().any(|child| painted_label(child, label))
+                }
+                _ => false,
+            }
+        }
+        let empty_label = "最近開いた作品はありません";
+        for (raw, label, absent) in [
+            (None, empty_label, MALFORMED_HISTORY),
+            (Some("[]"), empty_label, MALFORMED_HISTORY),
+            (Some("[42]"), MALFORMED_HISTORY, empty_label),
+        ] {
+            let history = RecentProjects::from_setting(raw, false);
+            let ctx = egui::Context::default();
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(history.menu(ui).is_none());
+                });
+            });
+            assert!(
+                out.shapes.iter().any(|s| painted_label(&s.shape, label)),
+                "{label}"
+            );
+            assert!(
+                !out.shapes.iter().any(|s| painted_label(&s.shape, absent)),
+                "{absent}"
+            );
+            assert!(
+                !out.shapes
+                    .iter()
+                    .any(|s| painted_label(&s.shape, "履歴をすべて消去"))
+            );
+        }
+    }
+
+    #[test]
+    fn recent_malformed_json_preserves_raw_history_and_stale_menus() {
+        const PROFILE: &str = "NODES_RECENT_JSON_AUDIT_PROFILE";
+        if let Some(profile) = std::env::var_os(PROFILE) {
+            let root = PathBuf::from(profile);
+            assert_eq!(
+                std::fs::read(root.join("json-audit-marker")).unwrap(),
+                b"isolated"
+            );
+            let path = ui_polish::settings_path().unwrap();
+            assert!(path.starts_with(&root));
+            let first = root.join("旧作品.morph");
+            let second = root.join("新作品.morph");
+            std::fs::write(&first, b"project A").unwrap();
+            std::fs::write(&second, b"project B").unwrap();
+            ui_polish::save_setting_line("unrelated=keep").unwrap();
+            let load = || RecentProjects::load(&SettingsSnapshot::load(), true);
+            let encoded = serde_json::to_string(&first).unwrap();
+            for (kind, malformed) in [
+                ("syntax", format!("[{encoded},")),
+                ("shape", format!("[{encoded},42]")),
+            ] {
+                load().clear().unwrap();
+                load().record(&first).unwrap();
+                let mut stale_remove = load();
+                let mut stale_clear = load();
+                let mut stale_record = load();
+                let broken = format!("unrelated=keep\r\n{KEY}={malformed}\r\n");
+                std::fs::write(&path, &broken).unwrap();
+                let (snapshot, warning) = SettingsSnapshot::load_with_warning();
+                assert!(warning.is_none());
+                let cold = load();
+                assert!(cold.malformed_on_load && cold.paths.is_empty());
+                assert_eq!(snapshot.get(KEY).as_deref(), Some(malformed.as_str()));
+
+                for error in [
+                    stale_remove.remove(&first).unwrap_err(),
+                    stale_clear.clear().unwrap_err(),
+                    stale_record.record(&second).unwrap_err(),
+                ] {
+                    assert!(error.contains("元の設定は変更していません"), "{error}");
+                }
+                for stale in [&stale_remove, &stale_clear, &stale_record] {
+                    assert_eq!(stale.paths.as_slice(), std::slice::from_ref(&first));
+                }
+                assert_eq!(std::fs::read(&path).unwrap(), broken.as_bytes(), "{kind}");
+                ui_polish::save_setting_line(&format!("{KEY}=[{encoded}]")).unwrap();
+                stale_record.record(&second).unwrap();
+                assert_eq!(stale_record.paths, [second.clone(), first.clone()]);
+                assert!(!stale_record.malformed_on_load);
+                assert_eq!(
+                    SettingsSnapshot::load().get("unrelated").as_deref(),
+                    Some("keep")
+                );
+            }
+            assert_eq!(std::fs::read(&first).unwrap(), b"project A");
+            assert_eq!(std::fs::read(&second).unwrap(), b"project B");
+            std::fs::write(root.join("json-audit-passed"), b"yes").unwrap();
+            return;
+        }
+        let scratch = Scratch::new();
+        std::fs::write(scratch.0.join("json-audit-marker"), b"isolated").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "recent_projects_ui::tests::recent_malformed_json_preserves_raw_history_and_stale_menus",
+                "--nocapture",
+            ])
+            .env(PROFILE, &scratch.0)
+            .env("LOCALAPPDATA", &scratch.0)
+            .env("XDG_DATA_HOME", &scratch.0)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        print!("{}", String::from_utf8_lossy(&child.stdout));
+        assert_eq!(
+            std::fs::read(scratch.0.join("json-audit-passed")).unwrap(),
+            b"yes"
+        );
     }
 
     #[cfg(windows)]
