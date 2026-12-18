@@ -1311,12 +1311,8 @@ impl NodesApp {
         // Reuse the manual-save codec, atomic replacement and destination
         // backup, but do not change the active document, dirty flag, autosave
         // timer, history or recovery slot.
-        let result = match approved_revision {
-            Some(bytes) => {
-                persistence::save_with_backup_checked(&path, &self.project, Some(bytes)).map(|_| ())
-            }
-            None => persistence::save_with_backup(&path, &self.project),
-        };
+        let result = persistence::save_with_backup_checked(&path, &self.project, approved_revision)
+            .map(|_| ());
         match result {
             Ok(()) => {
                 self.notify(
