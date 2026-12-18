@@ -1,5 +1,5 @@
 //! A small filesystem picker that needs no desktop portal or native dialog.
-//! This module only reads directories and returns a chosen path; the caller writes.
+//! The picker reads paths and save confirmation bytes; the caller writes.
 
 use eframe::egui::{self, RichText};
 use std::ffi::OsStr;
@@ -207,6 +207,23 @@ impl egui::Plugin for ReturnFocus {
 pub enum PickerEvent {
     Cancelled,
     Chosen(PathBuf),
+    SaveChosen(PathBuf, SaveDestination),
+}
+
+/// What this ordinary Save picker actually authorized.
+#[derive(Debug)]
+pub enum SaveDestination {
+    Unused,
+    Confirmed(Vec<u8>),
+}
+
+impl SaveDestination {
+    pub fn expected_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Unused => None,
+            Self::Confirmed(bytes) => Some(bytes),
+        }
+    }
 }
 
 struct Entry {
@@ -230,6 +247,7 @@ pub struct FilePicker {
     error: Option<String>,
     truncated: bool,
     overwrite: Option<PathBuf>,
+    save_overwrite_bytes: Option<Vec<u8>>,
     focus_filename: bool,
     focus_overwrite_back: bool,
     capture_return_focus: bool,
@@ -256,6 +274,7 @@ impl FilePicker {
             error: None,
             truncated: false,
             overwrite: None,
+            save_overwrite_bytes: None,
             focus_filename: true,
             focus_overwrite_back: false,
             capture_return_focus: true,
@@ -351,6 +370,7 @@ impl FilePicker {
                         }
                         if back.clicked() {
                             self.overwrite = None;
+                            self.save_overwrite_bytes = None;
                             self.focus_filename = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -665,6 +685,7 @@ impl FilePicker {
                 self.selected_file = None;
                 self.error = None;
                 self.overwrite = None;
+                self.save_overwrite_bytes = None;
                 if self.task.picks_existing() {
                     self.filename.clear();
                 }
@@ -813,6 +834,9 @@ impl FilePicker {
                 }
             };
         }
+        if self.task == FileTask::Save {
+            return self.choose_save(path);
+        }
         match path.try_exists() {
             Ok(true) if !path.is_file() => {
                 self.error = Some(
@@ -835,8 +859,43 @@ impl FilePicker {
         }
     }
 
+    fn choose_save(&mut self, path: PathBuf) -> Option<PickerEvent> {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                // Validate and retain exactly what is present when we ask,
+                // using the normal project codec's bounded read (8 MiB).
+                match nodes::persistence::load_with_bytes(&path) {
+                    Ok((_, bytes)) => {
+                        self.overwrite = Some(path);
+                        self.save_overwrite_bytes = Some(bytes);
+                        self.focus_overwrite_back = true;
+                        self.error = None;
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            Ok(_) => {
+                self.error = Some("保存先には通常のファイル名を指定してください。".into());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Some(PickerEvent::SaveChosen(path, SaveDestination::Unused));
+            }
+            Err(error) => {
+                self.error = Some(format!("保存先を確認できませんでした: {error}"));
+            }
+        }
+        None
+    }
+
     fn confirm_overwrite(&mut self) -> Option<PickerEvent> {
         let path = self.overwrite.take()?;
+        if self.task == FileTask::Save {
+            let bytes = self.save_overwrite_bytes.take()?;
+            return Some(PickerEvent::SaveChosen(
+                path,
+                SaveDestination::Confirmed(bytes),
+            ));
+        }
         if self.task.is_geometry_export()
             && let Err(error) = export_destination_exists(&path)
         {
@@ -1308,17 +1367,29 @@ mod directory_listing_tests {
     fn project_save_copy_uses_the_existing_overwrite_confirmation() {
         let directory = temp_directory("project-copy");
         let existing = directory.0.join("copy.morph");
-        fs::write(&existing, b"previous").unwrap();
+        let original = nodes::persistence::encode_normal_copy(&nodes::persistence::Project::new(
+            "previous",
+            nodes::model::Graph::default(),
+        ))
+        .unwrap();
+        fs::write(&existing, &original).unwrap();
 
         for task in [FileTask::Save, FileTask::SaveCopy] {
             let mut picker = FilePicker::new(task, directory.0.clone(), "copy".into());
             assert!(picker.choose().is_none());
             assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
-            assert_eq!(fs::read(&existing).unwrap(), b"previous");
+            assert_eq!(fs::read(&existing).unwrap(), original);
 
             let mut picker = FilePicker::new(task, directory.0.clone(), "new-copy".into());
-            assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path))
-                if path == directory.0.join("new-copy.morph")));
+            let new = directory.0.join("new-copy.morph");
+            if task == FileTask::Save {
+                assert!(matches!(
+                    picker.choose(),
+                    Some(PickerEvent::SaveChosen(path, SaveDestination::Unused)) if path == new
+                ));
+            } else {
+                assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == new));
+            }
             assert!(!directory.0.join("new-copy.morph").exists());
         }
         assert_ne!(FileTask::Save.title(), FileTask::SaveCopy.title());
@@ -1427,7 +1498,7 @@ mod directory_listing_tests {
         assert!(matches!(open.choose(), Some(PickerEvent::Chosen(path)) if path == project));
         let mut save = FilePicker::new(FileTask::Save, nested.clone(), "別名 🧩 data".into());
         assert!(
-            matches!(save.choose(), Some(PickerEvent::Chosen(path)) if path == nested.join("別名 🧩 data.morph"))
+            matches!(save.choose(), Some(PickerEvent::SaveChosen(path, SaveDestination::Unused)) if path == nested.join("別名 🧩 data.morph"))
         );
         let asset = nested.join("素材 🧩 data.OBJ");
         fs::write(&asset, b"picker fixture").unwrap();
@@ -1450,7 +1521,12 @@ mod directory_listing_tests {
         let folder = directory.0.join("保存 data");
         fs::create_dir(&folder).unwrap();
         let expected = folder.join("作品.MORPH");
-        fs::write(&expected, b"original").unwrap();
+        let original = nodes::persistence::encode_normal_copy(&nodes::persistence::Project::new(
+            "original",
+            nodes::model::Graph::default(),
+        ))
+        .unwrap();
+        fs::write(&expected, &original).unwrap();
         let quoted = |path: &Path| format!("\"{}\"", path.display());
 
         let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), quoted(&expected));
@@ -1502,7 +1578,7 @@ mod directory_listing_tests {
             );
         }
         assert!(matches!(event, Some(PickerEvent::Cancelled)));
-        assert_eq!(fs::read(&expected).unwrap(), b"original");
+        assert_eq!(fs::read(&expected).unwrap(), original);
     }
 
     #[cfg(not(windows))]
@@ -1592,11 +1668,18 @@ mod directory_listing_tests {
         );
     }
 
+    fn write_morph_fixture(path: &Path, name: &str) -> Vec<u8> {
+        let project = nodes::persistence::Project::new(name, nodes::model::Graph::default());
+        let bytes = nodes::persistence::encode_normal_copy(&project).unwrap();
+        fs::write(path, &bytes).unwrap();
+        bytes
+    }
+
     #[test]
     fn project_save_as_path_and_overwrite_fixture() {
         let directory = temp_directory("project-save-as");
         let existing = directory.0.join("既存作品.morph");
-        fs::write(&existing, b"do not change before confirmation").unwrap();
+        let original = write_morph_fixture(&existing, "do not change before confirmation");
 
         for (name, expected) in [
             ("新規作品", "新規作品.morph"),
@@ -1605,7 +1688,7 @@ mod directory_listing_tests {
         ] {
             let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
             assert!(
-                matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join(expected))
+                matches!(picker.choose(), Some(PickerEvent::SaveChosen(path, SaveDestination::Unused)) if path == directory.0.join(expected))
             );
             assert!(picker.overwrite.is_none());
         }
@@ -1615,10 +1698,26 @@ mod directory_listing_tests {
             assert!(picker.choose().is_none());
             assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
             assert_eq!(
-                fs::read(&existing).unwrap(),
-                b"do not change before confirmation"
+                picker.save_overwrite_bytes.as_deref(),
+                Some(original.as_slice())
             );
+            assert_eq!(fs::read(&existing).unwrap(), original);
         }
+
+        // The ordinary Save route checks project validity before showing
+        // overwrite consent, rather than implying a broken target is writable.
+        let broken = directory.0.join("broken.morph");
+        fs::write(&broken, b"{broken").unwrap();
+        let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), "broken".into());
+        assert!(picker.choose().is_none());
+        assert!(
+            picker
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("作品の内容"))
+        );
+        assert!(picker.overwrite.is_none() && picker.save_overwrite_bytes.is_none());
+        assert_eq!(fs::read(broken).unwrap(), b"{broken");
 
         for name in ["other.stl", "trailing.morph.bak", "invalid.txt"] {
             let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
@@ -1639,7 +1738,7 @@ mod directory_listing_tests {
     fn save_as_overwrite_escape_retains_existing_bytes() {
         let directory = temp_directory("save-as-cancel");
         let existing = directory.0.join("作品.morph");
-        fs::write(&existing, b"unchanged").unwrap();
+        let original = write_morph_fixture(&existing, "unchanged");
         let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), "作品".into());
         assert!(picker.choose().is_none());
         assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
@@ -1652,7 +1751,7 @@ mod directory_listing_tests {
             vec![picker_key_event(egui::Key::Escape, egui::Modifiers::NONE)],
         );
         assert!(matches!(cancelled, Some(PickerEvent::Cancelled)));
-        assert_eq!(fs::read(existing).unwrap(), b"unchanged");
+        assert_eq!(fs::read(existing).unwrap(), original);
     }
 
     #[test]
@@ -1676,9 +1775,15 @@ mod directory_listing_tests {
             assert!(picker.error.is_some());
             assert!(picker.overwrite.is_none());
             let mut picker = FilePicker::new(task, directory.0.clone(), bare.into());
-            assert!(
-                matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join(expected))
-            );
+            let actual = picker.choose();
+            let destination = directory.0.join(expected);
+            if task == FileTask::Save {
+                assert!(
+                    matches!(actual, Some(PickerEvent::SaveChosen(path, SaveDestination::Unused)) if path == destination)
+                );
+            } else {
+                assert!(matches!(actual, Some(PickerEvent::Chosen(path)) if path == destination));
+            }
         }
         let mut picker = FilePicker::new(
             FileTask::ExportStep,
@@ -2033,7 +2138,7 @@ mod directory_listing_tests {
     fn focused_save_row_enter_only_selects_and_cannot_confirm_overwrite() {
         let directory = temp_directory("save-focused-file");
         let path = directory.0.join("既存.morph");
-        fs::write(&path, b"original").unwrap();
+        let original = write_morph_fixture(&path, "original");
         let ctx = egui::Context::default();
         let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), String::new());
         focus_previous_file_row(&ctx, &mut picker);
@@ -2048,7 +2153,7 @@ mod directory_listing_tests {
         );
         assert_eq!(picker.selected_file.as_ref(), Some(&path));
         assert!(picker.overwrite.is_none());
-        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read(path).unwrap(), original);
     }
 
     #[test]
@@ -2116,7 +2221,7 @@ mod directory_listing_tests {
     fn keyboard_overwrite_starts_on_back_and_returns_to_filename() {
         let directory = temp_directory("overwrite-keyboard-back");
         let path = directory.0.join("test.morph");
-        fs::write(&path, b"original").unwrap();
+        let original = write_morph_fixture(&path, "original");
         let ctx = egui::Context::default();
         let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), "test.morph".into());
         let frame = |picker: &mut FilePicker, events| {
@@ -2137,9 +2242,10 @@ mod directory_listing_tests {
         // Enter activates Back, not the destructive overwrite action.
         assert!(frame(&mut picker, vec![enter()]).is_none());
         assert!(picker.overwrite.is_none());
+        assert!(picker.save_overwrite_bytes.is_none());
         assert!(frame(&mut picker, vec![release]).is_none());
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(filename));
-        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert_eq!(fs::read(path).unwrap(), original);
     }
 
     #[test]
