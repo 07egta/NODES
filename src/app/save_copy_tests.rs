@@ -166,8 +166,8 @@ fn copy_overwrite_retains_destination_backup_and_refuses_active_path() {
     assert!(app.file_picker.is_none());
     assert_eq!(std::fs::read(&target).unwrap(), previous_copy_bytes);
 
-    // save_copy_to is the same handler used after explicit overwrite approval.
-    assert!(app.save_copy_to(target.clone()));
+    // Use the explicitly approved revision through checked persistence.
+    assert!(app.save_copy_to_revision(target.clone(), Some(&previous_copy_bytes)));
     assert_eq!(persistence::load(&target).unwrap().graph, app.project.graph);
     assert_eq!(
         std::fs::read(root.path(".nodes-backups/copy.morph/previous.morph")).unwrap(),
@@ -232,4 +232,113 @@ fn failures_preserve_editing_state_for_save_as_and_copy() {
     app.dirty = false;
     assert!(app.save_copy_to(root.path("clean-copy.morph")));
     assert!(!app.dirty);
+}
+
+#[test]
+fn copy_approval_cannot_publish_over_same_size_change_after_picker_accepts() {
+    let root = Scratch::new();
+    let ctx = egui::Context::default();
+    let source = fixture(&root, "source.morph");
+    let original = std::fs::read(&source).unwrap();
+    let target = root.path("作品の控え.morph");
+    let backup = root.path(".nodes-backups/作品の控え.morph/previous.morph");
+    persistence::save(&target, &Project::new("Revision A", Graph::default())).unwrap();
+    let (_, approved) = persistence::load_with_bytes(&target).unwrap();
+    let mut app = app_for(&ctx, &root, Some(source.clone()));
+    edit(&mut app);
+
+    // Simulate a change after the picker has captured its approved bytes but
+    // before the application enters the checked persistence transaction.
+    persistence::save(&target, &Project::new("Revision B", Graph::default())).unwrap();
+    let (_, newer) = persistence::load_with_bytes(&target).unwrap();
+    assert_ne!(approved, newer);
+    assert_eq!(approved.len(), newer.len());
+    assert!(!app.save_copy_to_revision(target.clone(), Some(&approved)));
+    assert_eq!(std::fs::read(&target).unwrap(), newer);
+    assert!(!backup.exists());
+    assert!(app.dirty);
+    assert_eq!(app.file_path.as_ref(), Some(&source));
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+
+    assert!(app.save_copy_to_revision(target.clone(), Some(&newer)));
+    assert_eq!(persistence::load(&target).unwrap().graph, app.project.graph);
+    assert_eq!(std::fs::read(&backup).unwrap(), newer);
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert!(app.dirty);
+    assert_eq!(app.file_path.as_ref(), Some(&source));
+}
+
+#[test]
+fn fresh_save_copy_does_not_overwrite_destination_created_after_picker_selection() {
+    let root = Scratch::new();
+    let ctx = egui::Context::default();
+    let source = fixture(&root, "source.morph");
+    let source_bytes = std::fs::read(&source).unwrap();
+    let target = root.path("控え.morph");
+    let mut app = app_for(&ctx, &root, Some(source.clone()));
+    edit(&mut app);
+    let edited = app.project.clone();
+    let last_autosave = app.last_autosave;
+    let slot = persistence::RecoverySlot::new(&root.path("autosave.morph")).unwrap();
+    slot.save(&app.project).unwrap();
+    let recovery = slot.path().to_path_buf();
+    let recovery_bytes = std::fs::read(&recovery).unwrap();
+    app.recovery_slot = Some(slot);
+
+    assert!(!target.exists());
+    let mut picker = FilePicker::new(FileTask::SaveCopy, root.0.clone(), "控え.morph".into());
+    let mut selection = None;
+    for events in [
+        vec![],
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    ] {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                if let Some(event) = picker.show(ctx) {
+                    selection = Some(event);
+                }
+            },
+        );
+    }
+    let Some(PickerEvent::Chosen(path)) = selection else {
+        panic!("real Save Copy picker must select the unused path");
+    };
+    assert_eq!(path, target);
+    assert!(!target.exists());
+    persistence::save(&target, &Project::new("Another window", Graph::default())).unwrap();
+    let competitor = std::fs::read(&target).unwrap();
+
+    // Same save branch as dispatch of Chosen for FileTask::SaveCopy,
+    // after the path was picked and before app persistence begins.
+    let result = app.save_copy_to(path);
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        competitor,
+        "unused Copy target overwrote a file created after picker selection"
+    );
+    assert!(!result);
+    let backup = root.path(".nodes-backups/控え.morph");
+    assert!(!backup.join("previous.morph").exists());
+    assert!(!backup.join("save.lock").exists());
+    assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+    assert_eq!(std::fs::read(&recovery).unwrap(), recovery_bytes);
+    assert_eq!(app.project, edited);
+    assert_eq!(app.file_path.as_ref(), Some(&source));
+    assert_eq!(app.last_autosave, last_autosave);
+    assert!(app.dirty);
 }
