@@ -3126,3 +3126,7 @@
 - [Draft #2302](https://github.com/07egta/NODES/pull/2302) `1baf78f9e0f847739e0af7515ae1a8f5db5b39c0`。作品内を検索したままファイル選択を開くと、背後の検索がEnterやEscを受け取って候補を選んだり閉じたりする問題を修正。手前の画面にキーを渡し、検索に戻っても確定した検索語と選択を保持。手前でない検索欄の未確定IME状態だけを解除した。Linux本体の検索6件・選択画面27件・IME5件、計38件成功。ローカルfmt/厳格Clippy合格（mainの既存lint修正はDraftに含めない）。必須CI・Windows未確認、main未統合。
 - [Draft #2299](https://github.com/07egta/NODES/pull/2299) の履歴保護の新しい必須CI、および最新の [#2296](https://github.com/07egta/NODES/pull/2296)・[#2301](https://github.com/07egta/NODES/pull/2301) はいずれもmainの既存Linux Clippy指摘で停止し、Windowsはスキップ。保護キューもmainの成功チェック待ち。
 - 有理BスプラインのSTEPトリムは、指定範囲の数値が合っていても、節点に近すぎると形状までわずかに変わる別の例を再現した。誤差を黙って受け入れず、危険な切断点を拒否する候補を分離テストで確認。アプリ側のテストは進行中で、修正はまだGitHubに反映していない。
+
+### 15:29 日本時間：STEPのBスプラインのトリムを修正
+
+- [Draft #2303](https://github.com/07egta/NODES/pull/2303) `fdad7dcca4bcafb71c862948ccf170dc4c3e209c`。明示された開いたクランプ付きBスプラインのパラメータ範囲・向きを反映。指定端点が別の節点やもう一方の端点と極端に近く、切断で曲線が変わる場合は拒否。孤立した節点上の切断は引き続き扱う。STEP実取り込み95件成功・既存3件無視。ローカルの厳格Clippy（#2231だけ別に重ねた）とfmt合格。Windows未確認、main未統合。
