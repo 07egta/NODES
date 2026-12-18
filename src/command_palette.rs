@@ -705,6 +705,7 @@ impl CommandPalette {
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt("command_palette_rows")
+                    .animated(!theme::reduce_motion(ctx))
                     .max_height(list_height)
                     .show(ui, |ui| {
                         for (index, item) in results.iter().enumerate() {
@@ -1281,6 +1282,83 @@ mod tests {
             "the save-as row must be visible: {texts:?}"
         );
         assert!(!texts.iter().any(|text| text.contains("一致する")));
+    }
+
+    #[test]
+    fn reduced_motion_reveals_wrapped_keyboard_selection_without_scroll_tween() {
+        fn visible(output: &egui::FullOutput, expected: &str) -> bool {
+            fn contains(clip: egui::Rect, shape: &egui::Shape, expected: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        text.galley.text() == expected
+                            && clip.contains(text.pos + text.galley.size() * 0.5)
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().any(|shape| contains(clip, shape, expected))
+                    }
+                    _ => false,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .any(|shape| contains(shape.clip_rect, &shape.shape, expected))
+        }
+        fn probe(enabled: bool) -> (bool, bool) {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            theme::set_reduce_motion(&ctx, enabled);
+            let context = sample_context();
+            let mut palette = CommandPalette::default();
+            palette.request_open();
+            let items = palette.results(&context);
+            let last = items
+                .last()
+                .expect("palette must contain commands")
+                .label_ja;
+            let frame = |palette: &mut CommandPalette, time, events| {
+                ctx.run(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(530., 320.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| assert_eq!(palette.show(ctx, &context), None),
+                )
+            };
+            for time in [0., 0.01, 0.02] {
+                assert!(!visible(&frame(&mut palette, time, vec![]), last));
+            }
+            let key = |pressed| egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: Some(egui::Key::ArrowUp),
+                modifiers: egui::Modifiers::NONE,
+                pressed,
+                repeat: false,
+            };
+            frame(&mut palette, 0.03, vec![key(true)]);
+            assert_eq!(palette.cursor, items.len() - 1);
+            // Both branches redraw on the next frame. 1 ms is far earlier than
+            // egui's default scroll rendezvous, not a wall-clock estimate.
+            let immediate = visible(&frame(&mut palette, 0.031, vec![key(false)]), last);
+            let _ = frame(&mut palette, 0.499, vec![]);
+            let settled = visible(&frame(&mut palette, 0.5, vec![]), last);
+            (immediate, settled)
+        }
+        assert_eq!(
+            probe(false),
+            (false, true),
+            "default smooth scroll must stay"
+        );
+        assert_eq!(
+            probe(true),
+            (true, true),
+            "reduced motion should reveal at next draw"
+        );
     }
 
     #[test]
