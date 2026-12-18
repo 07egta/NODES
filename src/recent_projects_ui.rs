@@ -70,37 +70,51 @@ impl RecentProjects {
 
     pub fn record(&mut self, path: &Path) -> Result<(), String> {
         let path = absolute_path(path)?;
-        let next = unique(std::iter::once(path).chain(self.paths.iter().cloned()));
-        self.replace(next)
+        self.mutate(|current| unique(std::iter::once(path).chain(current.iter().cloned())))
     }
 
     pub fn remove(&mut self, path: &Path) -> Result<(), String> {
         // Remove exactly the displayed row, not the current filesystem target
         // (which could have changed since this entry was recorded).
-        let next = self
-            .paths
-            .iter()
-            .filter(|candidate| candidate.as_path() != path)
-            .cloned()
-            .collect();
-        self.replace(next)
+        self.mutate(|current| {
+            current
+                .iter()
+                .filter(|candidate| candidate.as_path() != path)
+                .cloned()
+                .collect()
+        })
     }
 
     pub fn clear(&mut self) -> Result<(), String> {
-        self.replace(Vec::new())
+        self.mutate(|_| Vec::new())
     }
 
-    fn replace(&mut self, next: Vec<PathBuf>) -> Result<(), String> {
-        let persist = self.persist;
-        self.replace_with(next, |line| {
-            if persist {
-                ui_polish::save_setting_line(line)
-            } else {
-                // Screenshot and headless UI fixtures must not write the
-                // user's actual recent-project history.
-                Ok(())
-            }
-        })
+    fn mutate(&mut self, change: impl FnOnce(&[PathBuf]) -> Vec<PathBuf>) -> Result<(), String> {
+        if self.persist {
+            // Another window may have updated or removed rows since startup.
+            // Apply this operation to its latest saved list, not our cache.
+            let next = ui_polish::update_setting_value(KEY, |raw| {
+                let current = unique(raw.map(parse).unwrap_or_default());
+                let next = change(&current);
+                let value = (next != current).then(|| Self::encode(&next)).transpose()?;
+                Ok((value, next))
+            })?;
+            self.paths = next;
+        } else {
+            // Screenshot and headless UI fixtures must not write the
+            // user's actual recent-project history.
+            let next = change(&self.paths);
+            self.replace_with(next, |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
+    fn encode(paths: &[PathBuf]) -> Result<String, String> {
+        let values = paths
+            .iter()
+            .map(|path| path.to_str().ok_or("作品パスを保存できません。"))
+            .collect::<Result<Vec<_>, _>>()?;
+        serde_json::to_string(&values).map_err(|e| e.to_string())
     }
 
     fn replace_with(
@@ -111,11 +125,7 @@ impl RecentProjects {
         if self.paths == next {
             return Ok(());
         }
-        let values = next
-            .iter()
-            .map(|path| path.to_str().ok_or("作品パスを保存できません。"))
-            .collect::<Result<Vec<_>, _>>()?;
-        let value = serde_json::to_string(&values).map_err(|e| e.to_string())?;
+        let value = Self::encode(&next)?;
         write(&format!("{KEY}={value}"))?;
         // A failed settings write leaves the previous menu intact.
         self.paths = next;
@@ -478,6 +488,97 @@ mod tests {
         // A zero-test child invocation must not count as success.
         let saved = std::fs::read_to_string(expected).unwrap();
         assert!(saved.lines().any(|line| line == "recent_projects_v1=[]"));
+        assert!(saved.lines().any(|line| line == "fixture_unrelated=keep"));
+    }
+
+    #[test]
+    fn recent_project_operations_rebase_on_latest_other_window_settings() {
+        const PROFILE: &str = "NODES_RECENT_REBASE_TEST_PROFILE";
+        if let Some(profile) = std::env::var_os(PROFILE) {
+            let root = PathBuf::from(profile);
+            assert_eq!(
+                std::fs::read(root.join("recent-rebase-marker")).unwrap(),
+                b"isolated"
+            );
+            let expected = if cfg!(windows) {
+                root.join("NODES/settings.txt")
+            } else {
+                root.join("morphlet/settings.txt")
+            };
+            assert_eq!(
+                ui_polish::settings_path().as_deref(),
+                Some(expected.as_path())
+            );
+            assert!(!expected.exists());
+
+            let [seed, a, b, c] = ["最初.morph", "作品 A.morph", "作品 B.morph", "作品 C.morph"]
+                .map(|name| {
+                    let path = root.join(name);
+                    let document =
+                        nodes::persistence::Project::new(name, nodes::model::Graph::default());
+                    nodes::persistence::save(&path, &document).unwrap();
+                    path
+                });
+            let original = [&seed, &a, &b, &c].map(|path| std::fs::read(path).unwrap());
+            let load = || RecentProjects::load(&SettingsSnapshot::load(), true);
+            ui_polish::save_setting_line("fixture_unrelated=keep").unwrap();
+            load().record(&seed).unwrap();
+            let mut first = load();
+            let mut second = load();
+
+            first.record(&a).unwrap();
+            second.record(&b).unwrap();
+            assert_eq!(load().paths, [b.clone(), a.clone(), seed.clone()]);
+            first.remove(&a).unwrap();
+            assert_eq!(load().paths, [b.clone(), seed.clone()]);
+            second.record(&c).unwrap();
+            assert_eq!(load().paths, [c.clone(), b.clone(), seed.clone()]);
+            first.clear().unwrap();
+            assert!(load().paths.is_empty());
+            second.record(&a).unwrap();
+            assert_eq!(load().paths, [a.clone()]);
+            assert_eq!(
+                [&seed, &a, &b, &c].map(|path| std::fs::read(path).unwrap()),
+                original
+            );
+            assert_eq!(
+                SettingsSnapshot::load().get("fixture_unrelated").as_deref(),
+                Some("keep")
+            );
+            return;
+        }
+
+        let scratch = Scratch::new();
+        std::fs::write(scratch.0.join("recent-rebase-marker"), b"isolated").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "recent_projects_ui::tests::recent_project_operations_rebase_on_latest_other_window_settings",
+                "--nocapture",
+            ])
+            .env(PROFILE, &scratch.0)
+            .env("LOCALAPPDATA", &scratch.0)
+            .env("XDG_DATA_HOME", &scratch.0)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "child test failed: {}\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr),
+        );
+        let expected = if cfg!(windows) {
+            scratch.0.join("NODES/settings.txt")
+        } else {
+            scratch.0.join("morphlet/settings.txt")
+        };
+        // A zero-test subprocess cannot claim success.
+        let saved = std::fs::read_to_string(expected).unwrap();
+        assert!(
+            saved.lines().any(
+                |line| line.starts_with("recent_projects_v1=") && line.contains("作品 A.morph")
+            )
+        );
         assert!(saved.lines().any(|line| line == "fixture_unrelated=keep"));
     }
 
