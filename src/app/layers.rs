@@ -339,6 +339,17 @@ impl Layers {
         }
     }
 
+    fn refresh_chosen_fields(&mut self, previous: Option<LayerId>) {
+        let selected = self.one_chosen();
+        if selected == previous {
+            return;
+        }
+        if let Some(layer) = selected.and_then(|id| self.book.layers.get(&id)) {
+            self.name.clone_from(&layer.name);
+            self.color = layer.color;
+        }
+    }
+
     /// Returns whether visibility, locking, membership, hierarchy, or the
     /// panel's node selection changed, so an in-flight viewport cage edit
     /// can be cancelled without touching the graph.
@@ -386,6 +397,7 @@ impl Layers {
                     counts.entry(self.book.layer_of(node.id)).or_default()[category] += 1;
                 }
                 ui.label("生成 / 固定値 / ケージ編集（ノード数）");
+                let previous_single = self.one_chosen();
                 egui::ScrollArea::vertical()
                     .id_salt("layer_rows")
                     .max_height(260.)
@@ -459,6 +471,7 @@ impl Layers {
                         self.chosen.clear();
                     }
                 });
+                self.refresh_chosen_fields(previous_single);
                 ui.horizontal(|ui| {
                     for (label, visible, locked) in [
                         ("表示", Some(true), None),
@@ -526,7 +539,9 @@ impl Layers {
                                 Ok(did_change) => {
                                     changed |= did_change;
                                     self.move_source = None;
+                                    let previous_single = self.one_chosen();
                                     self.chosen = BTreeSet::from([source]);
+                                    self.refresh_chosen_fields(previous_single);
                                     self.message.clear();
                                 }
                                 Err(error) => self.message = error.into(),
@@ -603,6 +618,177 @@ impl Layers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Use the actual window and painted controls, not direct selection/rename helpers.
+    struct LayerPointer {
+        ctx: eframe::egui::Context,
+        time: f64,
+        layers: Layers,
+        graph: Graph,
+        selection: BTreeSet<NodeId>,
+    }
+
+    impl LayerPointer {
+        fn new(layers: Layers) -> Self {
+            Self {
+                ctx: eframe::egui::Context::default(),
+                time: 0.0,
+                layers,
+                graph: Graph::default(),
+                selection: BTreeSet::new(),
+            }
+        }
+
+        fn frame(&mut self, events: Vec<eframe::egui::Event>) -> eframe::egui::FullOutput {
+            use eframe::egui;
+            self.time += 0.2;
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    focused: true,
+                    time: Some(self.time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    self.layers.show(ctx, &self.graph, &mut self.selection);
+                },
+            )
+        }
+
+        fn click(&mut self, label: &str) {
+            use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Shape};
+
+            fn center(shape: &Shape, label: &str) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    Shape::Vec(items) => items.iter().find_map(|item| center(item, label)),
+                    _ => None,
+                }
+            }
+
+            let _ = self.frame(vec![]);
+            let output = self.frame(vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    center(&shape.shape, label).filter(|&pos| shape.clip_rect.contains(pos))
+                })
+                .unwrap_or_else(|| panic!("control is not visible: {label}"));
+            for pressed in [true, false] {
+                let _ = self.frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+    }
+
+    #[test]
+    fn layer_selection_clearing_default_does_not_discard_new_layer_draft() {
+        let mut ui = LayerPointer::new(Layers {
+            open: true,
+            name: "新規外装".into(),
+            query: "既定".into(),
+            ..Layers::default()
+        });
+
+        ui.click("検索結果を選択");
+        assert_eq!(ui.layers.one_chosen(), Some(DEFAULT_LAYER));
+        assert_eq!(ui.layers.name, "新規外装");
+
+        ui.click("選択解除");
+        assert!(ui.layers.chosen.is_empty());
+        ui.click("新規レイヤー");
+        assert!(
+            ui.layers
+                .book
+                .layers
+                .values()
+                .any(|layer| layer.name == "新規外装"),
+            "clearing layer selection discarded a pending new-layer name"
+        );
+        assert_eq!(ui.layers.book.layers[&DEFAULT_LAYER].name, "既定");
+    }
+
+    #[test]
+    fn layer_selection_search_does_not_rename_other_layer_with_previous_draft() {
+        let mut layers = Layers {
+            open: true,
+            ..Layers::default()
+        };
+        let a = layers.book.add("外装", None).unwrap();
+        let b = layers.book.add("内装", None).unwrap();
+        let color = [61, 79, 191];
+        layers.book.layers.get_mut(&b).unwrap().color = color;
+        layers.chosen = BTreeSet::from([a]);
+        layers.name = "外装の下書き".into();
+        layers.query = "内装".into();
+        let mut ui = LayerPointer::new(layers);
+
+        ui.click("検索結果を選択");
+        assert_eq!(ui.layers.one_chosen(), Some(b));
+        ui.click("名称変更");
+
+        assert_eq!(
+            ui.layers.book.layers[&b].name, "内装",
+            "wrong layer renamed"
+        );
+        assert_eq!(ui.layers.book.layers[&a].name, "外装");
+        assert_eq!(ui.layers.color, color);
+    }
+
+    fn exercise_move_and_unchanged_rename(already_child: bool) {
+        let mut layers = Layers {
+            open: true,
+            ..Layers::default()
+        };
+        let b = layers.book.add("内装", None).unwrap();
+        let a = layers.book.add("外装", already_child.then_some(b)).unwrap();
+        let source_color = [79, 61, 191];
+        layers.book.layers.get_mut(&a).unwrap().color = source_color;
+        layers.chosen = BTreeSet::from([a]);
+        layers.name = "外装の下書き".into();
+        let mut ui = LayerPointer::new(layers);
+
+        ui.click("親を変更…");
+        assert_eq!(ui.layers.move_source, Some(a));
+        ui.click("内装");
+        assert_eq!(ui.layers.one_chosen(), Some(b));
+        ui.click("選択先の子へ");
+        assert_eq!(ui.layers.book.layers[&a].parent, Some(b));
+        assert_eq!(ui.layers.one_chosen(), Some(a));
+        assert_eq!(ui.layers.move_source, None);
+        ui.click("名称変更");
+
+        assert_eq!(
+            ui.layers.book.layers[&a].name, "外装",
+            "move target's name leaked into reselected source"
+        );
+        assert_eq!(ui.layers.book.layers[&b].name, "内装");
+        assert_eq!(ui.layers.color, source_color);
+    }
+
+    #[test]
+    fn layer_selection_move_rebinds_draft_to_reselected_source() {
+        exercise_move_and_unchanged_rename(false);
+    }
+
+    #[test]
+    fn layer_selection_noop_move_rebinds_draft_to_reselected_source() {
+        exercise_move_and_unchanged_rename(true);
+    }
 
     #[test]
     fn hierarchy_inherits_flags_and_preserves_child_preferences() {
