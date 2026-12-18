@@ -536,7 +536,7 @@ mod tests {
             first.clear().unwrap();
             assert!(load().paths.is_empty());
             second.record(&a).unwrap();
-            assert_eq!(load().paths, [a.clone()]);
+            assert_eq!(load().paths.as_slice(), std::slice::from_ref(&a));
             assert_eq!(
                 [&seed, &a, &b, &c].map(|path| std::fs::read(path).unwrap()),
                 original
