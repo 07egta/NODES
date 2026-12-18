@@ -519,7 +519,33 @@ fn conic_cartesian_witness(f: &Frame, a: f64, b: f64, p: mt::Point3, snap: f64) 
     let from_x = x.clamp(-1.0, 1.0).acos().copysign(y);
     let angle = y.clamp(-1.0, 1.0).asin();
     let from_y = if x.is_sign_negative() { (PI - angle.abs()).copysign(y) } else { angle };
-    [from_x, from_y].into_iter().map(|t| (t, distance(t))).filter(|&(_, error)| error <= snap).min_by(|l, r| l.1.total_cmp(&r.1)).map(|(t, _)| t)
+    let coordinate_witness =
+        [from_x, from_y].into_iter().map(|t| (t, distance(t))).filter(|&(_, error)| error <= snap).min_by(|l, r| l.1.total_cmp(&r.1)).map(|(t, _)| t);
+    coordinate_witness.or_else(|| {
+        // On a thin ellipse both coordinate candidates can miss even a nearby
+        // point. Try just one local step, not a nearest-point solver. Reject
+        // nonconvex, large or seam-crossing steps, then verify the world point
+        // independently of the derivative computation.
+        let (s, c) = radial.sin_cos();
+        let offset = f.at(a * c, b * s, 0.0) - p;
+        let first = f.x * (-a * s) + f.y * (b * c);
+        let second = f.x * (-a * c) + f.y * (-b * s);
+        let curvature = first.dot(first) + offset.dot(second);
+        if !curvature.is_finite() || curvature <= 0.0 {
+            return None;
+        }
+        let step = offset.dot(first) / curvature;
+        if !step.is_finite() || step.abs() > 1e-3 {
+            return None;
+        }
+        let candidate = radial - step;
+        if !(-PI..=PI).contains(&candidate) {
+            return None;
+        }
+        let before = distance(radial);
+        let after = distance(candidate);
+        (before.is_finite() && after < before && after <= snap).then_some(candidate)
+    })
 }
 
 /// Resolve one STEP conic trimming selector. Cartesian selectors are in model

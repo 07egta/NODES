@@ -364,6 +364,34 @@ fn authored_eccentric_ellipse_cartesian_trim_uses_only_verified_distance_witness
 }
 
 #[test]
+fn authored_thin_ellipse_near_axis_has_a_bounded_monotone_trim_witness() {
+    use mt::MetricSpace;
+
+    let input = conic_trim_document("ELLIPSE('',#4,1000.,1.)", "(#6),(#7),.T.,.CARTESIAN.")
+        .replace("#7=CARTESIAN_POINT('',(0.,-10.,0.));", "#7=CARTESIAN_POINT('',(0.,1.,0.));");
+    for sign in [1., -1.] {
+        for (z, expect_accepted) in [(0., true), (2e-6, false)] {
+            let y = sign * 0.001000699750000062;
+            let text = input.replace("#6=CARTESIAN_POINT('',(10.,0.,0.));", &format!("#6=CARTESIAN_POINT('',(999.999500700125,{y:.17},{z:.17}));"));
+            let ex = p21::parse(&text).unwrap();
+            let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+            let curve = geom::curve(&cx, 8, 0);
+            if expect_accepted {
+                let geom::CurveGeo::Nurbs(curve) = curve.unwrap() else { panic!("exact rational arc expected") };
+                let (lo, hi) = curve.range_tuple();
+                // Verify the authored and reconstructed endpoints in model space.
+                let start = curve.subs(lo);
+                assert!(start.distance(mt::Point3::new(999.999500700125, y, z)) <= cx.snap);
+                assert_eq!(start.y.signum(), sign);
+                assert!(curve.subs(hi).distance(mt::Point3::new(0., 1., 0.)) < 1e-10);
+            } else {
+                assert!(curve.unwrap_err().contains("conic trim point is off"));
+            }
+        }
+    }
+}
+
+#[test]
 fn authored_conic_trim_rejects_off_curve_point_and_zero_interval() {
     for (basis, trim) in
         [("ELLIPSE('',#4,10.,3.)", "(#6),(#7),.F.,.CARTESIAN."), ("CIRCLE('',#4,10.)", "(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(0.)),.T.,.PARAMETER.")]
