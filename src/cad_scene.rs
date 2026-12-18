@@ -108,6 +108,127 @@ pub struct CadObject {
     revision: u64,
 }
 
+/// Read-only geometry fields used by the CAD properties panel.
+/// A failed world transform must not erase a successfully decoded local kind.
+pub struct CadGeometryProperties {
+    pub kind: DataType,
+    pub world_point: Result<Option<[f64; 3]>, String>,
+}
+
+#[cfg(test)]
+mod geometry_properties_tests {
+    use super::*;
+    use crate::model::Mesh;
+    use std::cell::Cell;
+
+    thread_local! {
+        static WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    pub(super) fn record_decode() {
+        WORK.with(|work| {
+            let (decode, transform) = work.get();
+            work.set((decode + 1, transform));
+        });
+    }
+
+    pub(super) fn record_transform() {
+        WORK.with(|work| {
+            let (decode, transform) = work.get();
+            work.set((decode, transform + 1));
+        });
+    }
+
+    fn measured<T>(f: impl FnOnce() -> T) -> (T, (usize, usize)) {
+        WORK.with(|work| work.set((0, 0)));
+        let result = f();
+        (result, WORK.with(Cell::get))
+    }
+
+    type View = Result<(DataType, Result<Option<[f64; 3]>, String>), String>;
+
+    fn world_point(value: Value) -> Option<[f64; 3]> {
+        if let Value::Point(point) = value {
+            Some(point)
+        } else {
+            None
+        }
+    }
+
+    fn former_panel(object: &CadObject) -> View {
+        let kind = object.local_value(&|| false).map(|value| value.kind());
+        let world = object.world_value(&|| false).map(world_point);
+        kind.map(|kind| (kind, world))
+    }
+
+    fn fused_panel(object: &CadObject) -> View {
+        object
+            .geometry_properties()
+            .map(|display| (display.kind, display.world_point))
+    }
+
+    fn fixture(value: &Value) -> CadObject {
+        let mut transform = IDENTITY_TRANSFORM;
+        transform[0][3] = 10.0;
+        transform[1][3] = -20.0;
+        transform[2][3] = 30.0;
+        CadObject {
+            id: ObjectId(0),
+            geometry: encode_geometry(value, &|| false).unwrap(),
+            metadata: CadMetadata::default(),
+            presentation: CadObjectPresentation::default(),
+            transform,
+            source: None,
+            revision: 0,
+        }
+    }
+
+    #[test]
+    fn geometry_properties_decode_once_for_transformed_point_and_mesh() {
+        let point = fixture(&Value::Point([1.0, 2.0, 3.0]));
+        let mesh = fixture(&Value::Mesh(Arc::new(Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        })));
+        for (object, expected) in [
+            (point, (DataType::Point, Some([11.0, -18.0, 33.0]))),
+            (mesh, (DataType::Mesh, None)),
+        ] {
+            let before = object.clone();
+            let (old, old_work) = measured(|| former_panel(&object));
+            let (fused, fused_work) = measured(|| fused_panel(&object));
+            assert_eq!(fused, Ok((expected.0, Ok(expected.1))));
+            assert_eq!(fused, old);
+            assert_eq!(old_work, (2, 1));
+            assert_eq!(fused_work, (1, 1));
+            assert_eq!(object, before);
+        }
+    }
+
+    #[test]
+    fn geometry_properties_preserve_malformed_and_world_error_boundaries() {
+        let mut bad_geometry = fixture(&Value::Point([1.0, 2.0, 3.0]));
+        Arc::make_mut(&mut bad_geometry.geometry)["branches"][0]["items"][0]["point"] =
+            serde_json::json!([1.0]);
+        assert_eq!(bad_geometry.geometry_type(), Some(DataType::Point));
+        let (old, old_work) = measured(|| former_panel(&bad_geometry));
+        let (fused, fused_work) = measured(|| fused_panel(&bad_geometry));
+        assert!(old.is_err());
+        assert_eq!(fused, old);
+        assert_eq!(old_work, (2, 0));
+        assert_eq!(fused_work, (1, 0));
+
+        let mut bad_world = fixture(&Value::Point([1.0, 2.0, 3.0]));
+        bad_world.transform[1][1] = 0.0;
+        let (old, old_work) = measured(|| former_panel(&bad_world));
+        let (fused, fused_work) = measured(|| fused_panel(&bad_world));
+        assert!(matches!(&old, Ok((DataType::Point, Err(_)))));
+        assert_eq!(fused, old);
+        assert_eq!(old_work, (2, 1));
+        assert_eq!(fused_work, (1, 1));
+    }
+}
+
 impl CadObject {
     pub fn id(&self) -> ObjectId {
         self.id
@@ -164,6 +285,22 @@ impl CadObject {
     pub fn world_value(&self, cancel: &dyn Fn() -> bool) -> Result<Value, String> {
         let local = self.local_value(cancel)?;
         transform_value(&local, self.transform, cancel)
+    }
+
+    /// Inspect one immutable object with a single decode and the same checked
+    /// world transform as `world_value`. Only points have a displayed position.
+    pub fn geometry_properties(&self) -> Result<CadGeometryProperties, String> {
+        let cancel = &|| false;
+        let local = self.local_value(cancel)?;
+        let kind = local.kind();
+        let world_point = transform_value(&local, self.transform, cancel).map(|value| {
+            if let Value::Point(point) = value {
+                Some(point)
+            } else {
+                None
+            }
+        });
+        Ok(CadGeometryProperties { kind, world_point })
     }
 
     fn advance_revision(&mut self) -> Result<(), String> {
@@ -432,6 +569,8 @@ fn compatible_geometry(old: &Value, new: &Value) -> Result<(), String> {
 }
 
 fn decode_geometry(data: &serde_json::Value, cancel: &dyn Fn() -> bool) -> Result<Value, String> {
+    #[cfg(test)]
+    geometry_properties_tests::record_decode();
     if serde_json::to_vec(data).map_err(|e| e.to_string())?.len() > baked::MAX_BAKED_BYTES {
         return Err("CAD 形状のサイズが 1 MiB を超えます。".into());
     }
@@ -484,6 +623,8 @@ fn transform_value(
     m: Transform,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
+    #[cfg(test)]
+    geometry_properties_tests::record_transform();
     validate_transform(m)?;
     engine::cancelled(cancel)?;
     if m == IDENTITY_TRANSFORM {
