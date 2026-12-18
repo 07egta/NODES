@@ -1215,6 +1215,7 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
     if depth > MAX_GEOM_DEPTH {
         return Err("surface definitions nested too deeply".into());
     }
+    let source_id = id;
     let (id, offset) = offset_basis(cx, id, depth)?;
     let e = entity(cx, id)?;
     if e.is_complex() {
@@ -1248,9 +1249,26 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             }
             let t = a.tan();
             let (mut lo, mut hi) = span_along(extent, f.o, f.z);
+            // ISO 10303-42 permits a signed radial law on either side of the apex.
+            // Recognize the negative nappe only from the authored boundary, not
+            // the padded profile range. Keep wrapped/offset and mixed cases on
+            // the existing path.
+            let negative_nappe = if depth == 0 && source_id == id && offset == 0.0 {
+                let mut negative = false;
+                let all_nonpositive = extent.iter().all(|q| {
+                    let axial_radius = (q - f.o).dot(f.z) * t;
+                    let signed_radius = r + axial_radius;
+                    let rounding = 32.0 * f64::EPSILON * (r.abs() + axial_radius.abs());
+                    negative |= signed_radius < -rounding;
+                    signed_radius.is_finite() && signed_radius <= 0.0
+                });
+                all_nonpositive && negative
+            } else {
+                false
+            };
             // Stop at the apex.
             let apex = -r / t;
-            if t > 0.0 {
+            if (t > 0.0) != negative_nappe {
                 lo = lo.max(apex);
             } else {
                 hi = hi.min(apex);
@@ -1258,8 +1276,10 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             if hi - lo <= 1e-9 {
                 return Err("cone face has no extent".into());
             }
-            let line = mt::Curve::Line(mt::Line(f.at(r + lo * t, 0.0, lo), f.at(r + hi * t, 0.0, hi)));
-            Ok(revolved_oriented(line, f.o, f.z, 0.5, (f.x * a.cos() - f.z * a.sin()) * sign))
+            let (radius_lo, radius_hi, normal_z) =
+                if negative_nappe { ((-r - lo * t).max(0.0), (-r - hi * t).max(0.0), a.sin()) } else { (r + lo * t, r + hi * t, -a.sin()) };
+            let line = mt::Curve::Line(mt::Line(f.at(radius_lo, 0.0, lo), f.at(radius_hi, 0.0, hi)));
+            Ok(revolved_oriented(line, f.o, f.z, 0.5, (f.x * a.cos() + f.z * normal_z) * sign))
         }
         "SPHERICAL_SURFACE" => {
             let f = placement()?;
@@ -1367,5 +1387,127 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             surface(cx, p.get(1).and_then(Param::as_ref_id).ok_or("trimmed surface without basis")?, extent, seam, sense, depth + 1)
         }
         n => Err(format!("unsupported surface {n}")),
+    }
+}
+
+#[cfg(test)]
+mod cone_nappe_tests {
+    use super::*;
+    use mt::ParametricSurface;
+    use solidcraft_geom::Vec3;
+    use std::f64::consts::FRAC_PI_4;
+
+    #[test]
+    fn conical_surface_preserves_a_quarter_frustum_on_the_negative_nappe() {
+        let source = |side: i32, axis: i32| {
+            let (z2, z4) = (2 * side, 4 * side);
+            // For decreasing world Z the loop order is reversed, so the
+            // exterior normal still points away from the axis.
+            let (su, order) = if side > 0 { ("T", "#31,#32,#33,#34") } else { ("F", "#34,#33,#32,#31") };
+            format!(
+                "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Conical surface nappe witness'),'2;1');
+FILE_NAME('cone-quarter-frustum.step','',(''),(''),'','hand','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=DIRECTION('',(0.,0.,{axis}.));
+#5=AXIS2_PLACEMENT_3D('',#1,#4,#3);
+#6=CONICAL_SURFACE('',#5,0.,{FRAC_PI_4:.16E});
+#7=DIRECTION('',(0.,1.,{side}.));
+#8=DIRECTION('',(1.,0.,{side}.));
+#9=VECTOR('',#7,1.);
+#10=VECTOR('',#8,1.);
+#11=CARTESIAN_POINT('',(2.,0.,{z2}.));
+#12=CARTESIAN_POINT('',(0.,2.,{z2}.));
+#13=CARTESIAN_POINT('',(0.,4.,{z4}.));
+#14=CARTESIAN_POINT('',(4.,0.,{z4}.));
+#15=VERTEX_POINT('',#11);
+#16=VERTEX_POINT('',#12);
+#17=VERTEX_POINT('',#13);
+#18=VERTEX_POINT('',#14);
+#19=CARTESIAN_POINT('',(0.,0.,{z2}.));
+#20=CARTESIAN_POINT('',(0.,0.,{z4}.));
+#21=AXIS2_PLACEMENT_3D('',#19,#2,#3);
+#22=AXIS2_PLACEMENT_3D('',#20,#2,#3);
+#23=CIRCLE('',#21,2.);
+#24=CIRCLE('',#22,4.);
+#25=LINE('',#12,#9);
+#26=LINE('',#11,#10);
+#27=EDGE_CURVE('',#15,#16,#23,.T.);
+#28=EDGE_CURVE('',#16,#17,#25,.T.);
+#29=EDGE_CURVE('',#17,#18,#24,.F.);
+#30=EDGE_CURVE('',#18,#15,#26,.F.);
+#31=ORIENTED_EDGE('',*,*,#27,.{su}.);
+#32=ORIENTED_EDGE('',*,*,#28,.{su}.);
+#33=ORIENTED_EDGE('',*,*,#29,.{su}.);
+#34=ORIENTED_EDGE('',*,*,#30,.{su}.);
+#35=EDGE_LOOP('',({order}));
+#36=FACE_OUTER_BOUND('',#35,.T.);
+#37=ADVANCED_FACE('',(#36),#6,.T.);
+#38=OPEN_SHELL('',(#37));
+#39=SHELL_BASED_SURFACE_MODEL('Quarter cone',(#38));
+#40=SHAPE_REPRESENTATION('',(#39),#41);
+#41=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#42))GLOBAL_UNIT_ASSIGNED_CONTEXT((#43,#44))REPRESENTATION_CONTEXT('',''));
+#42=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#43,'','');
+#43=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#44=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#45=APPLICATION_CONTEXT('configuration controlled 3d designs of mechanical parts and assemblies');
+#46=PRODUCT_CONTEXT('',#45,'mechanical');
+#47=PRODUCT('CONE-NAPPE','Quarter cone','',(#46));
+#48=PRODUCT_DEFINITION_FORMATION('','',#47);
+#49=PRODUCT_DEFINITION_CONTEXT('part definition',#45,'design');
+#50=PRODUCT_DEFINITION('design','',#48,#49);
+#51=PRODUCT_DEFINITION_SHAPE('','',#50);
+#52=SHAPE_DEFINITION_REPRESENTATION(#51,#40);
+ENDSEC;
+END-ISO-10303-21;
+"
+            )
+        };
+        let support = |text: &str| {
+            assert_eq!(crate::step_validate(text).unwrap(), 52);
+            let ex = super::super::p21::parse(text).unwrap();
+            let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+            let trim = [11, 12, 13, 14].map(|id| point(&cx, id).unwrap());
+            surface(&cx, 6, &trim, &[], true, 0)
+        };
+        let check_surface = |surface: &mt::Surface, side: f64| {
+            let h = std::f64::consts::FRAC_1_SQRT_2;
+            let q = mt::Point3::new(3.0 * h, 3.0 * h, 3.0 * side);
+            let uv = truck_meshalgo::tessellation::project_trim_point(surface, q, None, 1e-6).unwrap();
+            assert!(surface.subs(uv.0, uv.1).distance(q) < 1e-6);
+            let normal = mt::Vector3::new(h, h, -side).normalize();
+            assert!(surface.normal(uv.0, uv.1).dot(normal) > 0.99);
+        };
+        let check_import = |text: &str, side: i32| {
+            let doc = crate::step_import(text).unwrap();
+            let [body] = doc.bodies.as_slice() else { panic!("expected one conical sheet: {:?}", doc.warnings) };
+            assert!(doc.warnings.is_empty() && !body.closed && body.file_faces == 1, "{:?}", doc.warnings);
+            assert_eq!((body.body.face_count(), body.body.edge_count(), body.body.vertex_count()), (1, 4, 4));
+            let m = crate::measure(&body.body).unwrap();
+            // ∫[2,4] ∫[0,π/2] |z|√2 du d|z| = 3π√2.
+            let area = 3.0 * PI * 2.0_f64.sqrt();
+            assert!((m.area - area).abs() < 3e-2, "actual area={} expected={area}", m.area);
+            let (lo, hi) = if side > 0 { (2., 4.) } else { (-4., -2.) };
+            assert!(m.bbox.min.dist(Vec3::new(0., 0., lo)) < 1e-5 && m.bbox.max.dist(Vec3::new(4., 4., hi)) < 1e-5);
+        };
+        // Positive reference, and exactly the intended negative-world-Z
+        // geometry on the positive nappe of an explicitly reversed axis.
+        for (side, axis) in [(1, 1), (-1, -1)] {
+            let text = source(side, axis);
+            check_surface(&support(&text).unwrap(), f64::from(side));
+            check_import(&text, side);
+        }
+
+        // With +Z authored, the ISO 10303-42 axial parameter v may be negative.
+        // Radius R+v*tan(α) is then signed; u shifts by π, not the physical face.
+        let text = source(-1, 1);
+        check_surface(&support(&text).expect("valid lower-nappe conical support"), -1.);
+        check_import(&text, -1);
     }
 }
