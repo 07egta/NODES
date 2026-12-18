@@ -204,7 +204,7 @@ impl ControlPanelWindow {
         self.open = open;
         match pending {
             Some(Pending::Move(id, offset)) => {
-                project.move_control(id, offset);
+                project.move_visible_control(id, offset);
             }
             Some(Pending::Remove(id)) => {
                 project.remove_control(id);
@@ -247,6 +247,115 @@ mod tests {
         );
         assert_eq!(rows[0].name, "高さ");
         assert_eq!(rows[1].name, format!("数値 #{first:02}"));
+    }
+
+    #[test]
+    fn control_reorder_arrows_move_between_visible_rows_across_hidden_marks() {
+        let mut graph = Graph::default();
+        let width = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let height = graph.add(NodeKind::Number, [0., 120.]).unwrap();
+        let ignored = graph.add(NodeKind::Add, [0., 240.]).unwrap();
+        let deleted = graph.add(NodeKind::Number, [0., 360.]).unwrap();
+        graph.remove(deleted);
+        graph.node_mut(width).unwrap().name = "幅".into();
+        graph.node_mut(height).unwrap().name = "高さ".into();
+        let before_graph = graph.clone();
+        let mut project = Project::new("操作盤", graph);
+        let original = vec![width, deleted, ignored, height];
+        project.controls.clone_from(&original);
+        project.validate().unwrap();
+        let roundtrip = nodes::persistence::decode_project(
+            &nodes::persistence::encode_normal_copy(&project).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(roundtrip.controls, original);
+
+        fn find_text(output: &egui::FullOutput, label: &str) -> Vec<egui::Pos2> {
+            fn visit(shape: &egui::Shape, label: &str, out: &mut Vec<egui::Pos2>) {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        out.push(text.pos + text.galley.size() * 0.5);
+                    }
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            visit(item, label, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .flat_map(|shape| {
+                    let mut centers = Vec::new();
+                    visit(&shape.shape, label, &mut centers);
+                    centers
+                        .into_iter()
+                        .filter(move |&pos| shape.clip_rect.contains(pos))
+                })
+                .collect()
+        }
+
+        let ctx = egui::Context::default();
+        let time = std::cell::Cell::new(0.0);
+        let mut window = ControlPanelWindow { open: true };
+        let frame = |window: &mut ControlPanelWindow, project: &mut Project, events| {
+            time.set(time.get() + 0.2);
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    time: Some(time.get()),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| window.show(ctx, project),
+            )
+        };
+        let click = |window: &mut ControlPanelWindow, project: &mut Project, row, arrow| {
+            let _ = frame(window, project, vec![]);
+            let output = frame(window, project, vec![]);
+            let y = find_text(&output, row)[0].y;
+            let arrow = find_text(&output, arrow)
+                .into_iter()
+                .min_by(|a, b| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
+                .expect("visible row arrow");
+            for pressed in [true, false] {
+                let _ = frame(
+                    window,
+                    project,
+                    vec![
+                        egui::Event::PointerMoved(arrow),
+                        egui::Event::PointerButton {
+                            pos: arrow,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+
+        click(&mut window, &mut project, "幅", "↓");
+        assert_eq!(
+            project.controls,
+            vec![height, deleted, ignored, width],
+            "Control Panel Down did not move the visible row"
+        );
+        let drawn = frame(&mut window, &mut project, vec![]);
+        assert!(find_text(&drawn, "高さ")[0].y < find_text(&drawn, "幅")[0].y);
+        assert_eq!(project.graph, before_graph);
+
+        click(&mut window, &mut project, "幅", "↑");
+        assert_eq!(project.controls, original);
+        let drawn = frame(&mut window, &mut project, vec![]);
+        assert!(find_text(&drawn, "幅")[0].y < find_text(&drawn, "高さ")[0].y);
+        assert_eq!(project.graph, before_graph);
     }
 
     #[test]
