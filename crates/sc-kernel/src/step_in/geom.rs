@@ -497,6 +497,57 @@ pub(crate) fn curve(cx: &Ctx, id: u64, depth: usize) -> R<CurveGeo> {
     }
 }
 
+// A radial projection works for circles and most selectors, but is not the Euclidean
+// projection on an eccentric ellipse. If it fails, try points that match either frame
+// coordinate and accept only a concrete point within the original three-dimensional snap.
+// This is a bounded witness search, not a claim to find every nearby point.
+fn conic_cartesian_witness(f: &Frame, a: f64, b: f64, p: mt::Point3, snap: f64) -> Option<f64> {
+    let distance = |t: f64| p.distance(f.at(a * t.cos(), b * t.sin(), 0.0));
+    let radial = conic_angle(f, a, b, p);
+    if radial.is_finite() && distance(radial) <= snap {
+        return Some(radial);
+    }
+    // Large snaps relative to the minor axis can make the quadrant ambiguous.
+    if a == b || !a.is_finite() || !b.is_finite() || !(snap > 0.0 && snap < a.min(b) * 0.01) {
+        return None;
+    }
+    let d = p - f.o;
+    let (x, y) = (d.dot(f.x) / a, d.dot(f.y) / b);
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    let from_x = x.clamp(-1.0, 1.0).acos().copysign(y);
+    let angle = y.clamp(-1.0, 1.0).asin();
+    let from_y = if x.is_sign_negative() { (PI - angle.abs()).copysign(y) } else { angle };
+    let coordinate_witness =
+        [from_x, from_y].into_iter().map(|t| (t, distance(t))).filter(|&(_, error)| error <= snap).min_by(|l, r| l.1.total_cmp(&r.1)).map(|(t, _)| t);
+    coordinate_witness.or_else(|| {
+        // On a thin ellipse both coordinate candidates can miss even a nearby
+        // point. Try just one local step, not a nearest-point solver. Reject
+        // nonconvex, large or seam-crossing steps, then verify the world point
+        // independently of the derivative computation.
+        let (s, c) = radial.sin_cos();
+        let offset = f.at(a * c, b * s, 0.0) - p;
+        let first = f.x * (-a * s) + f.y * (b * c);
+        let second = f.x * (-a * c) + f.y * (-b * s);
+        let curvature = first.dot(first) + offset.dot(second);
+        if !curvature.is_finite() || curvature <= 0.0 {
+            return None;
+        }
+        let step = offset.dot(first) / curvature;
+        if !step.is_finite() || step.abs() > 1e-3 {
+            return None;
+        }
+        let candidate = radial - step;
+        if !(-PI..=PI).contains(&candidate) {
+            return None;
+        }
+        let before = distance(radial);
+        let after = distance(candidate);
+        (before.is_finite() && after < before && after <= snap).then_some(candidate)
+    })
+}
+
 /// Resolve one STEP conic trimming selector. Cartesian selectors are in model
 /// length units; parameter selectors use the representation's plane angle unit.
 fn conic_trim_angle(cx: &Ctx, trim: Option<&Param>, master: &str, f: &Frame, a: f64, b: f64) -> R<f64> {
@@ -507,11 +558,7 @@ fn conic_trim_angle(cx: &Ctx, trim: Option<&Param>, master: &str, f: &Frame, a: 
         match entry {
             Param::Ref(id) if cartesian.is_none() => {
                 let p = point(cx, *id)?;
-                let t = conic_angle(f, a, b, p);
-                if p.distance(f.at(a * t.cos(), b * t.sin(), 0.0)) > cx.snap {
-                    return Err("conic trim point is off its basis curve".into());
-                }
-                cartesian = Some(t);
+                cartesian = Some(conic_cartesian_witness(f, a, b, p, cx.snap).ok_or("conic trim point is off its basis curve")?);
             }
             Param::Typed(name, _) if name == "PARAMETER_VALUE" && angle.is_none() => {
                 angle = entry.as_f64().map(|t| t * cx.ang).filter(|t| t.is_finite());
