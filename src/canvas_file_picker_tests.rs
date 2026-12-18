@@ -9,6 +9,66 @@ impl Drop for Scratch {
     }
 }
 
+/// Both app-level gestures can mark the project dirty and start timed recovery.
+/// Run the real UI update in an isolated profile rather than writing the test
+/// graph into a developer's normal recovery directory.
+fn enter_isolated_canvas_fixture(test_name: &str) -> bool {
+    const CHILD: &str = "NODES_TEST_CANVAS_FILE_PICKER_PROFILE";
+    if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
+        assert!(root.is_absolute());
+        assert_eq!(
+            std::fs::read(root.join("fixture.marker")).unwrap(),
+            test_name.as_bytes()
+        );
+        for key in ["XDG_DATA_HOME", "LOCALAPPDATA", "HOME", "USERPROFILE"] {
+            assert_eq!(
+                std::env::var_os(key).map(PathBuf::from),
+                Some(root.join("profile"))
+            );
+        }
+        return true;
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = Scratch(
+        std::path::absolute(std::env::temp_dir().join(format!(
+            "nodes-canvas-picker-profile-{}-{nonce}",
+            std::process::id()
+        )))
+        .unwrap(),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    std::fs::write(scratch.0.join("fixture.marker"), test_name.as_bytes()).unwrap();
+    let profile = scratch.0.join("profile");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    for key in [
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "HOME",
+        "USERPROFILE",
+    ] {
+        child.env(key, &profile);
+    }
+    let output = child
+        .env(CHILD, &scratch.0)
+        .args(["--exact", test_name, "--nocapture"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 struct Fixture {
     ctx: egui::Context,
     frame: eframe::Frame,
@@ -138,6 +198,11 @@ impl Fixture {
 
 #[test]
 fn ordinary_drag_still_takes_release_and_has_one_undo_step() {
+    if !enter_isolated_canvas_fixture(
+        "app::canvas_file_picker_tests::ordinary_drag_still_takes_release_and_has_one_undo_step",
+    ) {
+        return;
+    }
     let mut fixture = Fixture::new();
     let start = fixture.begin_drag();
     fixture.motion(start + egui::vec2(80., 20.));
@@ -148,6 +213,11 @@ fn ordinary_drag_still_takes_release_and_has_one_undo_step() {
 
 #[test]
 fn ctrl_o_stops_held_canvas_drag_until_a_new_press() {
+    if !enter_isolated_canvas_fixture(
+        "app::canvas_file_picker_tests::ctrl_o_stops_held_canvas_drag_until_a_new_press",
+    ) {
+        return;
+    }
     for release_in_picker in [false, true] {
         let mut fixture = Fixture::new();
         let on_disk = std::fs::read(&fixture.source).unwrap();
