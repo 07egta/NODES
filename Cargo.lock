@@ -458,6 +458,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "clipper2-rust"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a819bf1ac62433c3cafaa74a58450ddc961539fc17f6a380c7977c68f0660ca5"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1684,7 +1693,7 @@ version = "0.19.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7595f7f4c6d6c1d2ae9b23fe472408e229890b1bf0a2424258f4f677e1b12a90"
 dependencies = [
- "clipper2-rust",
+ "clipper2-rust 1.3.0",
  "dashu-int",
  "dashu-ratio",
  "num-traits",
@@ -1907,7 +1916,7 @@ dependencies = [
  "cadmpeg-codec-rhino",
  "cadmpeg-core",
  "cadmpeg-ir",
- "clipper2-rust",
+ "clipper2-rust 2.0.2",
  "eframe",
  "getrandom 0.2.17",
  "image",
