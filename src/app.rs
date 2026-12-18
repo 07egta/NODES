@@ -6020,9 +6020,23 @@ impl NodesApp {
         }
     }
     fn template_dialog(&mut self, ctx: &egui::Context) {
-        if !self.template_open {
+        if !self.template_open
+            || self.departure_modal_active()
+            || self.new_project_open
+            || self.project_properties_name.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.project_open_failure.is_some()
+            || self.file_picker.is_some()
+            || ctx.input(|input| input.viewport().close_requested())
+        {
             return;
         }
+        let keyboard_allowed = !self.keyboard_bindings.ime_blocked
+            && !self.find_open
+            && !egui::Popup::is_any_open(ctx);
+        let focus_was_taken = ctx.wants_keyboard_input();
+        let mut gallery_has_focus = false;
         let mut open = true;
         let mut chosen = None;
         let viewport = ctx.content_rect();
@@ -6051,7 +6065,30 @@ impl NodesApp {
                                 .show(ui, |ui| {
                                     // Reserve the action's width before wrapping the description.
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.button("開く →").clicked() {
+                                        let button = ui.button("開く →");
+                                        let focused = button.has_focus();
+                                        gallery_has_focus |= focused;
+                                        let clip = ui.clip_rect();
+                                        let keyboard_activation = ui.input(|input| {
+                                            input.key_pressed(egui::Key::Enter)
+                                                || input.key_pressed(egui::Key::Space)
+                                        });
+                                        if keyboard_allowed
+                                            && focused
+                                            && !clip.contains_rect(button.rect)
+                                            && (button.gained_focus() || keyboard_activation)
+                                        {
+                                            button.scroll_to_me_animation(
+                                                None,
+                                                egui::style::ScrollAnimation::none(),
+                                            );
+                                        }
+                                        if button.clicked_by(egui::PointerButton::Primary)
+                                            || (button.clicked()
+                                                && (!keyboard_activation
+                                                    || (keyboard_allowed
+                                                        && clip.contains(button.rect.center()))))
+                                        {
                                             chosen = Some(index);
                                         }
                                         ui.vertical(|ui| {
@@ -6064,8 +6101,30 @@ impl NodesApp {
                         }
                     });
             });
-        self.template_open = open;
-        if let Some(index) = chosen {
+        let escape = keyboard_allowed
+            && (!focus_was_taken || gallery_has_focus)
+            && ctx.input_mut(|input| {
+                let mut fresh = false;
+                input.events.retain(|event| {
+                    let matched = matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Escape,
+                            modifiers: egui::Modifiers::NONE,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    );
+                    fresh |= matched;
+                    !matched
+                });
+                fresh
+            });
+        self.template_open = open && !escape;
+        if self.template_open
+            && let Some(index) = chosen
+        {
             self.template_open = false;
             self.request(PendingAction::Template(index), ctx);
         }
@@ -10317,6 +10376,9 @@ mod document_lifecycle_tests;
 #[cfg(test)]
 #[path = "graph_find_tests.rs"]
 mod graph_find_tests;
+#[cfg(test)]
+#[path = "template_gallery_ui_tests.rs"]
+mod template_gallery_ui_tests;
 
 #[cfg(test)]
 #[path = "live_preview_tests.rs"]
