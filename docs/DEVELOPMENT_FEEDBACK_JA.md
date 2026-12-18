@@ -3212,3 +3212,9 @@
 - [Draft #2312](https://github.com/07egta/NODES/pull/2312) `5f412039cd676af2b4471325089bc604cb39c7ec` はexact main `f93ed85618167e61418785838eb4047b034923ec` に対する1ファイル変更。変換を取り消したEscを押し続けても、直接モデリングの点・入力・編集中の形状が残る。離して押し直したEscだけで通常のキャンセルになる。
 - Linuxの実アプリ15件が合格。fmtとローカル必須CI範囲のClippy合格（既存のmain警告に対する一時差分 #2231 は復元し、PRに含めない）。GitHub必須Check、Windowsの実機入力とmainへの統合は未確認。
 - 保存して切り替える途中の形状ドロップは既存 [#2250](https://github.com/07egta/NODES/pull/2250) と重複しているため新PRを作らない。現在のmainにその既存差分を載せた検証版に、実際の日本語名Save As画面・同時ドロップ・保存の読み返しだけを追加して別途検証する。
+
+### 17:23 日本時間：STEPの切り取り修正を既存Draftに更新
+
+- 3Dラッパー付きの明示トリムを尊重する修正を [Draft #2308](https://github.com/07egta/NODES/pull/2308) に反映。`801b52a43680c95b94f2f76fb38710c0252edbe8` から `23d909257aa6442b6968951960e7bd5ee4c93913` への非強制更新。追加差分はgeomとテスト2ファイルだけで、PR全体は従来の7ファイル。PCURVE優先と入れ子は従来経路。
+- #2308単体のLinux試験は98件合格、失敗0、既存の手動3件見送り。fmtと必須CI範囲のローカルClippy合格。既存のClippy警告への一時差分 #2231 は復元済み。17:10の合成版103件とは別の結果。Windows・GitHub必須Check・main統合はこれから。
+- [Draft #2312](https://github.com/07egta/NODES/pull/2312) のCheckは既存mainのClippy指摘で停止し、Windowsスキップ。保護キューは既存mainの必須Check待ちで、main変更なし。
