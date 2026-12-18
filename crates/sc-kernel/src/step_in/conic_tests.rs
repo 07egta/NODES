@@ -348,3 +348,68 @@ fn reversed_trim_behind_surface_curve_keeps_closed_cone_piece() {
     assert_ne!(authored, control);
     import_piece(&authored, hyperbola_piece_volume());
 }
+
+#[test]
+fn open_rational_spline_uses_authored_trim_domain_and_sense() {
+    let reversed = include_str!("fixtures/rational-spline-trim-sheet.step");
+    let ascending = reversed
+        .replace("(PARAMETER_VALUE(25.)),(PARAMETER_VALUE(15.)),.F.,.PARAMETER.", "(PARAMETER_VALUE(15.)),(PARAMETER_VALUE(25.)),.T.,.PARAMETER.")
+        .replace("#22=EDGE_CURVE('',#10,#11,#5,.T.);", "#22=EDGE_CURVE('',#10,#11,#5,.F.);");
+    let short_span = reversed
+        .replace("(10.,30.),.UNSPECIFIED.", "(10.,10.000020),.UNSPECIFIED.")
+        .replace("PARAMETER_VALUE(25.)", "PARAMETER_VALUE(10.000015)")
+        .replace("PARAMETER_VALUE(15.)", "PARAMETER_VALUE(10.000005)");
+    let outside = ascending.replace("PARAMETER_VALUE(15.)", "PARAMETER_VALUE(16.)").replace("PARAMETER_VALUE(25.)", "PARAMETER_VALUE(24.)");
+    assert_ne!(ascending, reversed);
+    assert_ne!(short_span, reversed);
+    assert_ne!(outside, ascending);
+    for text in [reversed, ascending.as_str(), short_span.as_str()] {
+        assert_eq!(step_validate(text).unwrap(), 49);
+        let parsed = step_import(text).unwrap();
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let [sheet] = parsed.bodies.as_slice() else { panic!("expected one open sheet") };
+        assert!(!sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 4, 4));
+        assert!((measure::measure(&sheet.body).unwrap().area - 80.0 / 11.0).abs() < 1e-8);
+    }
+    assert_eq!(step_validate(&outside).unwrap(), 49);
+    let err = step_import(&outside).unwrap_err().to_string();
+    assert!(err.contains("edge vertices") && err.contains("off their curve"), "{err}");
+}
+
+#[test]
+fn explicit_spline_trim_refuses_distinct_near_knots_but_keeps_exact_knot_cut() {
+    // At the million-millimetre coordinate scale, Truck's knot epsilon can
+    // otherwise preserve the numeric domain at 4-1e-8 but move this curve by
+    // over 0.01 mm. Check both sides, both trim endpoints and domain ends.
+    let input = |start, end| {
+        format!(
+            "{HEAD}#1=CARTESIAN_POINT('',(0.,-1000000.,0.));
+#2=CARTESIAN_POINT('',(3000000.,2000000.,500000.));
+#3=CARTESIAN_POINT('',(5000000.,-3000000.,2000000.));
+#4=CARTESIAN_POINT('',(8000000.,1000000.,1000000.));
+#5=(BOUNDED_CURVE()B_SPLINE_CURVE(2,(#1,#2,#3,#4),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,1,3),(2.,4.,6.),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,3.,2.,1.))REPRESENTATION_ITEM(''));
+#6=TRIMMED_CURVE('',#5,(PARAMETER_VALUE({start})),(PARAMETER_VALUE({end})),.T.,.PARAMETER.);
+{TAIL}"
+        )
+    };
+    for (start, end) in
+        [(3.99999999, 5.), (4.00000001, 5.), (3., 3.99999999), (3., 4.00000001), (2.00000001, 5.), (3., 5.99999999), (4.5, 4.50000001)]
+    {
+        let ex = p21::parse(&input(start, end)).unwrap();
+        let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-3, snap: 1e-3 };
+        let err = geom::curve(&cx, 6, 0).unwrap_err();
+        assert!(err.contains("too close to a distinct knot"), "{start}..{end}: {err}");
+    }
+    for (start, end) in [(2., 4.), (4., 6.), (2., 6.)] {
+        let ex = p21::parse(&input(start, end)).unwrap();
+        let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-3, snap: 1e-3 };
+        let geom::CurveGeo::Nurbs(basis) = geom::curve(&cx, 5, 0).unwrap() else { panic!("rational basis expected") };
+        let geom::CurveGeo::Nurbs(cut) = geom::curve(&cx, 6, 0).unwrap() else { panic!("rational cut expected") };
+        assert_eq!(cut.range_tuple(), (start, end));
+        for i in 0..=8 {
+            let u = start + (end - start) * f64::from(i) / 8.;
+            assert!((cut.subs(u) - basis.subs(u)).magnitude() < 1e-7);
+        }
+    }
+}

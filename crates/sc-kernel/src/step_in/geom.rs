@@ -256,8 +256,8 @@ const MIN_KNOT_RANGE: f64 = 1.0;
 /// millionths, as if in metres of a part drawn in millimetres), and the kernel tells parameters
 /// apart only to a fixed tolerance (1e-6): over such a range it took distinct knots for one, and
 /// trimming an edge to its vertices dropped a control point. Stretching the knots changes the
-/// parameters, never the curve (every point is where it was), and nothing read from the file
-/// refers to them: edges are trimmed by their vertices.
+/// parameters, never the curve (every point is where it was). Explicit authored spline trim
+/// parameters must use the same transform; vertex-based trimming instead uses model-space points.
 fn spanning_one(knots: Vec<f64>) -> Vec<f64> {
     let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
         return knots;
@@ -525,12 +525,128 @@ fn conic_trim_angle(cx: &Ctx, trim: Option<&Param>, master: &str, f: &Frame, a: 
     if master == "CARTESIAN" { cartesian.or(angle) } else { angle.or(cartesian) }.ok_or_else(|| "conic trimming information missing".into())
 }
 
-fn trimmed_curve(cx: &Ctx, p: &[Param], depth: usize) -> R<CurveGeo> {
-    let basis = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?, depth + 1)?;
-    // This slice covers circle/ellipse only. In particular, do not map spline
-    // parameter values to conic angles or alter existing non-conic behavior.
-    let CurveGeo::Conic { f, a, b } = basis else {
+/// Authored endpoint domain for a directly named, open clamped B-spline. The
+/// kernel's tiny-span normalisation uses these outer knots, not model units.
+fn open_clamped_spline_span(e: &Entity) -> Option<(f64, f64)> {
+    let (degree, closed, mults, knots) = if e.is_complex() {
+        let base = e.record("B_SPLINE_CURVE")?;
+        let knots = e.record("B_SPLINE_CURVE_WITH_KNOTS")?;
+        (base.first()?, base.get(3)?, knots.first()?, knots.get(1)?)
+    } else if e.name() == "B_SPLINE_CURVE_WITH_KNOTS" {
+        let p = e.params();
+        (p.get(1)?, p.get(4)?, p.get(6)?, p.get(7)?)
+    } else {
+        return None;
+    };
+    if closed.as_bool() != Some(false) {
+        return None;
+    }
+    let ends = degree.as_i64()?.checked_add(1)?;
+    let mults = mults.as_list()?;
+    if mults.first()?.as_i64()? != ends || mults.last()?.as_i64()? != ends {
+        return None;
+    }
+    let knots = knots.as_list()?;
+    Some((knots.first()?.as_f64()?, knots.last()?.as_f64()?))
+}
+
+fn one_spline_parameter(trim: Option<&Param>) -> Option<&Param> {
+    let [value @ Param::Typed(name, _)] = trim?.as_list()? else {
+        return None;
+    };
+    (name == "PARAMETER_VALUE").then_some(value)
+}
+
+/// Truck's knot insertion treats separations up to TOLERANCE as equal. A
+/// requested cut can keep the same numeric range while changing the curve
+/// near such a knot, so exclude distinct neighbors on either side, including
+/// at an end or next to an exact cut on a tightly spaced internal knot.
+fn has_distinct_near_spline_knot(knots: &mt::KnotVec, at: f64) -> bool {
+    let knots: &[f64] = knots.as_ref();
+    let left = knots.partition_point(|&k| k < at);
+    let right = knots.partition_point(|&k| k <= at);
+    left.checked_sub(1).is_some_and(|i| at - knots[i] <= mt::TOLERANCE) || knots.get(right).is_some_and(|&k| k - at <= mt::TOLERANCE)
+}
+
+fn clipped_open_spline<C: BoundedCurve + Cut + Invertible>(
+    mut c: C,
+    span: (f64, f64),
+    start: f64,
+    end: f64,
+    sense: bool,
+    knots: impl Fn(&C) -> &mt::KnotVec,
+) -> R<C> {
+    let (first, last) = span;
+    let range = last - first;
+    if !range.is_finite() || range <= 0.0 || !(first..=last).contains(&start) || !(first..=last).contains(&end) {
+        return Err("spline trim parameter is outside its basis domain".into());
+    }
+    if (sense && start >= end) || (!sense && start <= end) {
+        return Err("spline trim sense disagrees with its endpoints".into());
+    }
+    // The source's B-spline parameter is dimensionless. Use the same affine
+    // transformation as spanning_one(), not length or plane-angle units.
+    let to_kernel = |t: f64| {
+        if range >= MIN_KNOT_RANGE || t == first {
+            t
+        } else if t == last {
+            first + MIN_KNOT_RANGE
+        } else {
+            first + (t - first) * (MIN_KNOT_RANGE / range)
+        }
+    };
+    let (lo, hi) = (to_kernel(start.min(end)), to_kernel(start.max(end)));
+    let kernel_span = c.range_tuple();
+    if kernel_span != (first, to_kernel(last)) || !(kernel_span.0 <= lo && lo < hi && hi <= kernel_span.1) {
+        return Err("spline trim parameter cannot be represented on its basis".into());
+    }
+    // Check both cuts against the original knots before changing the curve.
+    // Also exclude a second cut near the knot introduced by the first cut.
+    if hi - lo <= mt::TOLERANCE
+        || (lo > kernel_span.0 && has_distinct_near_spline_knot(knots(&c), lo))
+        || (hi < kernel_span.1 && has_distinct_near_spline_knot(knots(&c), hi))
+    {
+        return Err("spline trim cut is too close to a distinct knot".into());
+    }
+    if lo > kernel_span.0 {
+        c = c.cut(lo);
+    }
+    if hi < kernel_span.1 {
+        let _ = c.cut(hi);
+    }
+    if c.range_tuple() != (lo, hi) {
+        return Err("spline trim cut snapped away from its authored endpoints".into());
+    }
+    if !sense {
+        c.invert();
+    }
+    Ok(c)
+}
+
+fn trim_explicit_open_spline(e: &Entity, p: &[Param], basis: CurveGeo) -> R<CurveGeo> {
+    // Keep the existing basis fallback for other spline forms, periodic or
+    // unclamped bases, Cartesian selectors and mixed/ambiguous selectors.
+    if p.get(5).and_then(Param::as_enum) != Some("PARAMETER") {
         return Ok(basis);
+    }
+    let (Some(span), Some(start), Some(end)) = (open_clamped_spline_span(e), one_spline_parameter(p.get(2)), one_spline_parameter(p.get(3))) else {
+        return Ok(basis);
+    };
+    let start = start.as_f64().ok_or("nonfinite or invalid spline trim start")?;
+    let end = end.as_f64().ok_or("nonfinite or invalid spline trim end")?;
+    let sense = p.get(4).and_then(Param::as_bool).ok_or("spline trim without a sense")?;
+    match basis {
+        CurveGeo::BSpline(c) => clipped_open_spline(c, span, start, end, sense, mt::BSplineCurve::knot_vec).map(CurveGeo::BSpline),
+        CurveGeo::Nurbs(c) => clipped_open_spline(c, span, start, end, sense, mt::NurbsCurve::knot_vec).map(CurveGeo::Nurbs),
+        basis => Ok(basis),
+    }
+}
+
+fn trimmed_curve(cx: &Ctx, p: &[Param], depth: usize) -> R<CurveGeo> {
+    let basis_id = p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?;
+    let basis = curve(cx, basis_id, depth + 1)?;
+    let CurveGeo::Conic { f, a, b } = basis else {
+        return trim_explicit_open_spline(entity(cx, basis_id)?, p, basis);
     };
     let sense = p.get(4).and_then(Param::as_bool).ok_or("conic trim without a sense")?;
     let master = p
