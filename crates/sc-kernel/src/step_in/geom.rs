@@ -674,6 +674,23 @@ fn open_conic_explicit_trim_entity<'a>(cx: &Ctx<'a>, id: u64) -> R<&'a Entity> {
     Ok(source)
 }
 
+/// A singleton STEP parameter selector is strictly a finite real or integer,
+/// not a nested measure and not an alternate Cartesian/parameter pair.
+fn explicit_single_parameter(entry: Option<&Param>) -> Option<f64> {
+    let [Param::Typed(name, values)] = entry?.as_list()? else {
+        return None;
+    };
+    if name != "PARAMETER_VALUE" {
+        return None;
+    }
+    let parameter = match values.as_slice() {
+        [Param::Int(n)] => *n as f64,
+        [Param::Real(n)] => *n,
+        _ => return None,
+    };
+    parameter.is_finite().then_some(parameter)
+}
+
 /// Respect the explicitly authored interval before building a legacy open-
 /// parabola edge from its vertices. Other trim forms keep their old route;
 /// this does not convert swept profiles or reinterpret an edge's direction.
@@ -683,20 +700,40 @@ pub(super) fn validate_explicit_parabola_edge_trim(cx: &Ctx, id: u64, basis: &Cu
     };
     let curve = open_conic_explicit_trim_entity(cx, id)?;
     let p = curve.params();
-    if curve.name() != "TRIMMED_CURVE" || p.get(5).and_then(Param::as_enum) != Some("CARTESIAN") {
+    if curve.name() != "TRIMMED_CURVE" {
         return Ok(());
     }
-    let (Some(inner), Some(first), Some(second)) =
-        (p.get(1).and_then(Param::as_ref_id), explicit_cartesian_trim_ref(p.get(2)), explicit_cartesian_trim_ref(p.get(3)))
-    else {
+    let Some(inner) = p.get(1).and_then(Param::as_ref_id) else {
         return Ok(());
     };
-    if entity(cx, inner)?.name() != "PARABOLA" {
-        return Ok(());
-    }
-    let sense = p.get(4).and_then(Param::as_bool).ok_or("parabola trim without a sense")?;
-    let selector = |id| open_conic_param(basis, point(cx, id)?, cx.snap).map_err(|err| format!("parabola trim selector is off its basis: {err}"));
-    let (start, end) = (selector(first)?, selector(second)?);
+    let master = p.get(5).and_then(Param::as_enum);
+    let (start, end, sense) = match master {
+        Some("CARTESIAN") => {
+            let (Some(first), Some(second)) = (explicit_cartesian_trim_ref(p.get(2)), explicit_cartesian_trim_ref(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "PARABOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("parabola trim without a sense")?;
+            let selector =
+                |id| open_conic_param(basis, point(cx, id)?, cx.snap).map_err(|err| format!("parabola trim selector is off its basis: {err}"));
+            (selector(first)?, selector(second)?, sense)
+        }
+        // A directly authored PARABOLA parameter is dimensionless in STEP:
+        // P(u)=C+F(u²x+2uy). Do not convert it with the angle-unit scale.
+        Some("PARAMETER") if entity(cx, id)?.name() == "TRIMMED_CURVE" => {
+            let (Some(first), Some(second)) = (explicit_single_parameter(p.get(2)), explicit_single_parameter(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "PARABOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("parabola trim without a sense")?;
+            (first, second, sense)
+        }
+        _ => return Ok(()),
+    };
     if (sense && start >= end) || (!sense && start <= end) {
         return Err("parabola trim sense disagrees with its endpoints".into());
     }
