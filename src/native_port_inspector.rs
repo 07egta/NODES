@@ -123,12 +123,27 @@ impl View {
                                         ("接続", d.outgoing[j - d.incoming.len()])
                                     };
                                     let wire = &self.document.graph.wires()[index];
+                                    let signed_label = self
+                                        .document
+                                        .graph
+                                        .extra_outputs()
+                                        .get(&wire.from.node)
+                                        .and_then(|ports| {
+                                            ports.iter().find(|port| port.id == wire.from.port)
+                                        })
+                                        .map(|port| port.label);
+                                    let endpoint = if let Some(label) = signed_label {
+                                        format!(
+                                            "#{}:{label} [ID {}]",
+                                            wire.from.node, wire.from.port
+                                        )
+                                    } else {
+                                        format!("#{}:{}", wire.from.node, wire.from.port)
+                                    };
                                     mono_row(
                                         ui,
                                         format!(
-                                            "{name}  #{}:{} → #{}:{}",
-                                            wire.from.node,
-                                            wire.from.port,
+                                            "{name}  {endpoint} → #{}:{}",
                                             wire.to,
                                             clip(&wire.input)
                                         ),
@@ -462,7 +477,7 @@ mod tests {
     fn selecting_native_nodes_paints_read_only_connection_metadata() {
         use super::{View, egui, open};
         use nodes::model::{Graph, NodeKind};
-        use nodes::multi_port::{PortRef, list_item, native_file::NativePortProject};
+        use nodes::multi_port::{PortRef, X_PORT, list_item, native_file::NativePortProject};
         use nodes::persistence::{Project, ports::native::save_copy};
         use std::{
             fs,
@@ -501,6 +516,7 @@ mod tests {
         let mut graph = Graph::default();
         let list = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
         let add = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
         let mut doc = NativePortProject::from_legacy(Project::new("端子確認", graph)).unwrap();
         list_item::resize(&mut doc.graph, list, (0, 0), (1, 1)).unwrap();
         let previous = PortRef {
@@ -512,6 +528,17 @@ mod tests {
             port: list_item::port_id(1).unwrap(),
         };
         doc.graph.connect(previous, add, "a").unwrap();
+        assert_eq!(next.port, X_PORT, "the ordinary port shares the +1 ID");
+        doc.graph
+            .connect(
+                PortRef {
+                    node: point,
+                    port: X_PORT,
+                },
+                add,
+                "a",
+            )
+            .unwrap();
         doc.graph.connect(next, add, "b").unwrap();
         save_copy(&path, &doc).unwrap();
         let initial = fs::read(&path).unwrap();
@@ -616,15 +643,22 @@ mod tests {
         assert!(
             target
                 .iter()
-                .any(|s| s == "出力 1 件｜入力接続 2 件｜出力接続 0 件")
+                .any(|s| s == "出力 1 件｜入力接続 3 件｜出力接続 0 件")
         );
-        for (expected, input) in [(previous, "a"), (next, "b")] {
-            assert!(target.iter().any(|s| s
-                == &format!(
-                    "入力  #{}:{} → #{}:{input}",
-                    expected.node, expected.port, add
-                )));
+        for (expected, label, input) in [(previous, "-1", "a"), (next, "+1", "b")] {
+            let full = format!(
+                "入力  #{}:{label} [ID {}] → #{add}:{input}",
+                expected.node, expected.port
+            );
+            let old = format!(
+                "入力  #{}:{} → #{add}:{input}",
+                expected.node, expected.port
+            );
+            assert!(target.contains(&full), "missing signed lane: {full}");
+            assert!(!target.contains(&old), "numeric-only signed lane: {old}");
         }
+        let ordinary = format!("入力  #{point}:{X_PORT} → #{add}:a");
+        assert!(target.contains(&ordinary));
         assert!(!target.iter().any(|s| s.contains("出力  +1  [ID ")));
         assert_eq!(view.document, doc);
         assert_eq!(fs::read(&path).unwrap(), initial);
