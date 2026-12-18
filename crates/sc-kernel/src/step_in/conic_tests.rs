@@ -536,3 +536,88 @@ fn parabola_parameter_master_must_not_silently_widen_its_authored_interval() {
         }
     }
 }
+
+#[test]
+fn hyperbola_parameter_master_must_not_silently_widen_its_authored_interval() {
+    // Fresh rooted AP214 exchange, with dense IDs. The second edge is the
+    // closing vertical chord, independently joining the same two vertices.
+    let cap = |extent_x: f64, extent_y: f64, parameter: f64| {
+        format!(
+            "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=HYPERBOLA('',#4,4.,4.);
+#6=CARTESIAN_POINT('',({extent_x:.16E},{:.16E},0.));
+#7=CARTESIAN_POINT('',({extent_x:.16E},{extent_y:.16E},0.));
+#8=VERTEX_POINT('',#6);
+#9=VERTEX_POINT('',#7);
+#10=TRIMMED_CURVE('',#5,(PARAMETER_VALUE({:.16E})),(PARAMETER_VALUE({parameter:.16E})),.T.,.PARAMETER.);
+#11=DIRECTION('',(0.,-1.,0.));
+#12=VECTOR('',#11,1.);
+#13=LINE('',#7,#12);
+#14=EDGE_CURVE('',#8,#9,#10,.T.);
+#15=EDGE_CURVE('',#9,#8,#13,.T.);
+#16=ORIENTED_EDGE('',*,*,#14,.T.);
+#17=ORIENTED_EDGE('',*,*,#15,.T.);
+#18=EDGE_LOOP('',(#16,#17));
+#19=FACE_OUTER_BOUND('',#18,.T.);
+#20=ADVANCED_FACE('',(#19),#21,.F.);
+#21=PLANE('',#4);
+#22=OPEN_SHELL('',(#20));
+#23=SHELL_BASED_SURFACE_MODEL('Hyperbola parameter cap',(#22));
+#24=SHAPE_REPRESENTATION('',(#23),#25);
+#25=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#26))GLOBAL_UNIT_ASSIGNED_CONTEXT((#27,#28))REPRESENTATION_CONTEXT('',''));
+#26=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#27,'','');
+#27=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#28=(NAMED_UNIT(*)PLANE_ANGLE_UNIT($,.RADIAN.));
+#29=APPLICATION_CONTEXT('configuration controlled 3d designs of mechanical parts and assemblies');
+#30=PRODUCT_CONTEXT('',#29,'mechanical');
+#31=PRODUCT('HYPERBOLA-PARAMETER','Hyperbola parameter','',(#30));
+#32=PRODUCT_DEFINITION_FORMATION('','',#31);
+#33=PRODUCT_DEFINITION_CONTEXT('part definition',#29,'design');
+#34=PRODUCT_DEFINITION('design','',#32,#33);
+#35=PRODUCT_DEFINITION_SHAPE('','',#34);
+#36=SHAPE_DEFINITION_REPRESENTATION(#35,#24);
+{TAIL}",
+            -extent_y, -parameter
+        )
+    };
+
+    let wide_parameter = std::f64::consts::LN_2;
+    let narrow_parameter = 1.5_f64.ln();
+    let wide = cap(5.0, 3.0, wide_parameter);
+    let matched_narrow = cap(13.0 / 3.0, 5.0 / 3.0, narrow_parameter);
+    let mismatched = cap(5.0, 3.0, narrow_parameter);
+    for source in [&wide, &matched_narrow, &mismatched] {
+        assert_eq!(step_validate(source).unwrap(), 36);
+    }
+    let area = |source: &str| {
+        let imported = step_import(source).unwrap();
+        let [sheet] = imported.bodies.as_slice() else { panic!("expected one open hyperbola sheet") };
+        assert!(imported.warnings.is_empty() && !sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 2, 2));
+        measure::measure(&sheet.body).unwrap().area
+    };
+    // For x=4 cosh(u), y=4 sinh(u), integrate the gap to the chord
+    // x=4 cosh(t) over y∈[-4 sinh(t), 4 sinh(t)].
+    let expected_wide = 15.0 - 16.0 * wide_parameter;
+    let expected_narrow = 65.0 / 9.0 - 16.0 * narrow_parameter;
+    let wide_area = area(&wide);
+    assert!((wide_area - expected_wide).abs() < 1.5e-3);
+    assert!((area(&matched_narrow) - expected_narrow).abs() < 1.5e-3);
+
+    match step_import(&mismatched) {
+        Ok(_) => {
+            // Gate the intended old failure on an actual warning-free,
+            // geometrically wide cap, not a merely different import.
+            let measured = area(&mismatched);
+            assert!((measured - wide_area).abs() < 1e-9);
+            panic!("direct PARAMETER hyperbola silently widened the narrower trim: area={measured:.12} mm^2");
+        }
+        Err(error) => {
+            let message = error.to_string();
+            assert!(message.contains("hyperbola edge vertex lies outside its declared trim interval"), "{message}");
+        }
+    }
+}

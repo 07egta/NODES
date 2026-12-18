@@ -760,7 +760,7 @@ fn open_conic_curve(g: &CurveGeo, t0: f64, t1: f64) -> R<mt::Curve> {
     }
 }
 
-/// Validate the direct, explicit Cartesian trim of an open hyperbola edge.
+/// Validate an explicit Cartesian or directly authored parameter trim of an open hyperbola edge.
 /// Existing geometry stays vertex-built, and ORIENTED_EDGE use remains separate.
 pub(super) fn validate_explicit_hyperbola_edge_trim(
     cx: &Ctx,
@@ -775,20 +775,39 @@ pub(super) fn validate_explicit_hyperbola_edge_trim(
     };
     let curve = open_conic_explicit_trim_entity(cx, id)?;
     let p = curve.params();
-    if curve.name() != "TRIMMED_CURVE" || p.get(5).and_then(Param::as_enum) != Some("CARTESIAN") {
+    if curve.name() != "TRIMMED_CURVE" {
         return Ok(());
     }
-    let (Some(inner), Some(first), Some(second)) =
-        (p.get(1).and_then(Param::as_ref_id), explicit_cartesian_trim_ref(p.get(2)), explicit_cartesian_trim_ref(p.get(3)))
-    else {
+    let Some(inner) = p.get(1).and_then(Param::as_ref_id) else {
         return Ok(());
     };
-    if entity(cx, inner)?.name() != "HYPERBOLA" {
-        return Ok(());
-    }
-    let trim_sense = p.get(4).and_then(Param::as_bool).ok_or("hyperbola trim without a sense")?;
-    let selector = |id| open_conic_param(basis, point(cx, id)?, cx.snap).map_err(|err| format!("hyperbola trim selector is off its basis: {err}"));
-    let (start, end) = (selector(first)?, selector(second)?);
+    let (start, end, trim_sense) = match p.get(5).and_then(Param::as_enum) {
+        Some("CARTESIAN") => {
+            let (Some(first), Some(second)) = (explicit_cartesian_trim_ref(p.get(2)), explicit_cartesian_trim_ref(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "HYPERBOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("hyperbola trim without a sense")?;
+            let selector =
+                |id| open_conic_param(basis, point(cx, id)?, cx.snap).map_err(|err| format!("hyperbola trim selector is off its basis: {err}"));
+            (selector(first)?, selector(second)?, sense)
+        }
+        // The direct hyperbola uses x=a cosh(t), y=b sinh(t); t is
+        // dimensionless. Preserve the existing fallback for wrappers.
+        Some("PARAMETER") if entity(cx, id)?.name() == "TRIMMED_CURVE" => {
+            let (Some(first), Some(second)) = (explicit_single_parameter(p.get(2)), explicit_single_parameter(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "HYPERBOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("hyperbola trim without a sense")?;
+            (first, second, sense)
+        }
+        _ => return Ok(()),
+    };
     if start == end || (start < end) != trim_sense {
         return Err("hyperbola trim sense disagrees with its endpoints".into());
     }
