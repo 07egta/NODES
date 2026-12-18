@@ -852,6 +852,26 @@ fn recovery_root(legacy_path: &Path) -> &Path {
 /// recovery format readable. Incomplete staging files are never candidates.
 /// Corrupt completed snapshots remain visible and are validated on opening.
 pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
+    scan_recovery_paths(legacy_path, true).map(|(paths, _)| paths)
+}
+
+/// Discover recovery candidates at startup. An inaccessible entry does not
+/// hide unrelated snapshots; the flag reports an incomplete scan. Failure to
+/// read the recovery root itself still returns an error.
+pub fn discover_recovery_paths(legacy_path: &Path) -> Result<(Vec<PathBuf>, bool), String> {
+    scan_recovery_paths(legacy_path, false)
+}
+
+fn scan_recovery_paths(legacy_path: &Path, strict: bool) -> Result<(Vec<PathBuf>, bool), String> {
+    let mut partial = false;
+    let mut record_entry_error = |message: String| -> Result<(), String> {
+        if strict {
+            Err(message)
+        } else {
+            partial = true;
+            Ok(())
+        }
+    };
     let mut candidates = Vec::new();
     let mut add = |path: PathBuf| -> Result<(), String> {
         match fs::symlink_metadata(&path) {
@@ -864,19 +884,34 @@ pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
         }
         Ok(())
     };
-    add(legacy_path.to_path_buf())?;
+    if let Err(error) = add(legacy_path.to_path_buf()) {
+        record_entry_error(error)?;
+    }
     match fs::read_dir(recovery_root(legacy_path)) {
         Ok(entries) => {
             for entry in entries {
-                let entry = entry.map_err(|e| format!("復旧先を確認できませんでした: {e}"))?;
-                if entry.file_name().to_string_lossy().starts_with("recovery-")
-                    && entry
-                        .file_type()
-                        .map_err(|e| format!("復旧先を確認できませんでした: {e}"))?
-                        .is_dir()
-                {
-                    add(entry.path().join("recovery.morph"))?;
-                    add(entry.path().join("previous.morph"))?;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        record_entry_error(format!("復旧先を確認できませんでした: {error}"))?;
+                        continue;
+                    }
+                };
+                if !entry.file_name().to_string_lossy().starts_with("recovery-") {
+                    continue;
+                }
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => {
+                        for name in ["recovery.morph", "previous.morph"] {
+                            if let Err(error) = add(entry.path().join(name)) {
+                                record_entry_error(error)?;
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        record_entry_error(format!("復旧先を確認できませんでした: {error}"))?;
+                    }
                 }
             }
         }
@@ -884,7 +919,10 @@ pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
         Err(e) => return Err(format!("復旧先を確認できませんでした: {e}")),
     }
     candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    Ok(candidates.into_iter().map(|(_, path)| path).collect())
+    Ok((
+        candidates.into_iter().map(|(_, path)| path).collect(),
+        partial,
+    ))
 }
 
 // Only recovery checkpoints use these sidecars; the ordinary .morph bytes and
