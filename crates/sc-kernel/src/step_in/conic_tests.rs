@@ -412,3 +412,36 @@ fn reversed_trim_behind_surface_curve_keeps_closed_cone_piece() {
     assert_ne!(authored, control);
     import_piece(&authored, hyperbola_piece_volume());
 }
+
+#[test]
+fn rooted_ellipse_sheet_preserves_periodic_loop_and_rejects_shared_off_plane_trim() {
+    let forward = include_str!("fixtures/ellipse-periodic-trim-sheet.step");
+    let reverse = forward
+        .replace("#23=TRIMMED_CURVE('',#5,(#17),(#18),.T.,.CARTESIAN.);", "#23=TRIMMED_CURVE('',#5,(#18),(#17),.F.,.CARTESIAN.);")
+        .replace("#35=EDGE_CURVE('',#29,#30,#23,.T.);", "#35=EDGE_CURVE('',#29,#30,#23,.F.);");
+    let off_plane = forward.replace(
+        "#18=CARTESIAN_POINT('',(0.450701249968750781230469238269,0.100697500062498437539061523462,0.000000000000000000000000000000));",
+        "#18=CARTESIAN_POINT('',(0.450701249968750781230469238269,0.100697500062498437539061523462,0.002000000000000000000000000000));",
+    );
+    assert_ne!(forward, reverse);
+    assert_ne!(forward, off_plane);
+    for data in [forward, reverse.as_str(), off_plane.as_str()] {
+        assert_eq!(step_validate(data).unwrap(), 64);
+    }
+
+    let area = [forward, reverse.as_str()].map(|data| {
+        let parsed = step_import(data).unwrap();
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let [shape] = parsed.bodies.as_slice() else { panic!("exactly one open sheet expected") };
+        assert!(!shape.closed);
+        assert_eq!((shape.body.face_count(), shape.body.edge_count(), shape.body.vertex_count()), (1, 6, 6));
+        // Independent integral of the elliptical arc speed times the extrusion height.
+        // The measured tessellation need not equal that analytic area bit-for-bit.
+        let measured = measure::measure(&shape.body).unwrap().area;
+        assert!((measured - 0.0534398724030472).abs() < 1.5e-5);
+        measured
+    });
+    assert!((area[0] - area[1]).abs() < 1e-9);
+    let err = step_import(&off_plane).unwrap_err().to_string();
+    assert!(err.contains("conic trim point is off its basis curve"), "{err}");
+}
