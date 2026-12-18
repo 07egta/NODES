@@ -1141,15 +1141,32 @@ pub fn id_for_legacy_name(name: &str) -> Option<&'static str> {
     })
 }
 
+fn printer_search_text(text: &str) -> String {
+    // Japanese input can leave Latin letters, digits, or punctuation in
+    // full-width form. Fold just that ASCII block, leaving kana and kanji
+    // unchanged, then apply the existing Unicode case conversion.
+    if !text.chars().any(|ch| matches!(ch, '\u{ff01}'..='\u{ff5e}')) {
+        return text.to_lowercase();
+    }
+    text.chars()
+        .map(|ch| match ch {
+            '\u{ff01}'..='\u{ff5e}' => char::from((ch as u32 - 0xfee0) as u8),
+            _ => ch,
+        })
+        .collect::<String>()
+        .to_lowercase()
+}
+
 /// Indices of entries whose brand, model or id contains every word of `query`
-/// (case-insensitive, spaces separate words). An empty query returns all entries.
+/// after case and full-width ASCII folding. An empty query returns all entries.
 pub fn search(query: &str) -> Vec<usize> {
-    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let words: Vec<String> = query.split_whitespace().map(printer_search_text).collect();
     PRINTERS
         .iter()
         .enumerate()
         .filter(|(_, p)| {
-            let hay = format!("{} {} {} {}", p.brand, p.name_ja, p.name_en, p.id).to_lowercase();
+            let hay =
+                printer_search_text(&format!("{} {} {} {}", p.brand, p.name_ja, p.name_en, p.id));
             words.iter().all(|w| hay.contains(w.as_str()))
         })
         .map(|(i, _)| i)
@@ -1232,6 +1249,23 @@ mod tests {
         }));
         assert_eq!(search("").len(), PRINTERS.len());
         assert!(search("no such printer xyz").is_empty());
+    }
+
+    #[test]
+    fn printer_search_folds_fullwidth_ascii_without_changing_match_order() {
+        let creator = index_of("creator_5").unwrap();
+        let ascii = search("flashforge creator 5");
+        assert!(ascii.contains(&creator));
+        assert_eq!(
+            search("ＦｌａｓｈＦｏｒｇｅ　Ｃｒｅａｔｏｒ　５"),
+            ascii,
+            "Japanese full-width query hid the selectable Creator 5"
+        );
+        assert_eq!(search("Ｃｒｅａｔｏｒ　５ pRo"), search("creator 5 pro"));
+        assert_eq!(search("（原点は角）"), search("(原点は角)"));
+        assert!(!search("（原点は角）").is_empty());
+        assert_eq!(search("　"), (0..PRINTERS.len()).collect::<Vec<_>>());
+        assert!(search("存在しないプリンター９９９").is_empty());
     }
 
     #[test]
