@@ -348,3 +348,61 @@ fn reversed_trim_behind_surface_curve_keeps_closed_cone_piece() {
     assert_ne!(authored, control);
     import_piece(&authored, hyperbola_piece_volume());
 }
+
+#[test]
+fn explicit_parabola_sheet_rejects_off_support_and_out_of_interval_vertices() {
+    let forward = include_str!("fixtures/parabolic-edge-trim-sheet.step");
+    let reversed = forward
+        .replace("#12=TRIMMED_CURVE('',#5,(#10),(#11),.T.,.CARTESIAN.);", "#12=TRIMMED_CURVE('',#5,(#11),(#10),.F.,.CARTESIAN.);")
+        .replace("#16=EDGE_CURVE('',#8,#9,#12,.T.);", "#16=EDGE_CURVE('',#8,#9,#12,.F.);");
+    let narrow = forward
+        .replace("#10=CARTESIAN_POINT('',(1.,-2.,0.));", "#10=CARTESIAN_POINT('',(0.25,-1.,0.));")
+        .replace("#11=CARTESIAN_POINT('',(1.,2.,0.));", "#11=CARTESIAN_POINT('',(0.25,1.,0.));");
+    let dual = |text: &str, parameter: &str| {
+        text.replace(
+            "(#10),(#11),.T.,.CARTESIAN.",
+            &format!("(PARAMETER_VALUE(-{parameter}),#10),(#11,PARAMETER_VALUE({parameter})),.T.,.CARTESIAN."),
+        )
+    };
+    let cartesian_master_wins = dual(forward, "0.5");
+    let narrow_dual = dual(&narrow, "1.");
+    let narrow_one_dual = narrow.replace("(#10),(#11),.T.,.CARTESIAN.", "(#10,PARAMETER_VALUE(-1.)),(#11),.T.,.CARTESIAN.");
+    let parameter_master_unchanged = narrow_dual.replace(".CARTESIAN.", ".PARAMETER.");
+    let off_plane = forward.replace("#10=CARTESIAN_POINT('',(1.,-2.,0.));", "#10=CARTESIAN_POINT('',(1.,-2.,0.01));");
+    // Distinct on-curve trim points with tangential offsets on either side of the
+    // existing model-size-aware import snap. Do not move edge topology to hide a mismatch.
+    let on_curve_selector_at =
+        |y: f64| forward.replace("#10=CARTESIAN_POINT('',(1.,-2.,0.));", &format!("#10=CARTESIAN_POINT('',({:.17},{y:.17},0.));", y * y / 4.0));
+    let rounded = on_curve_selector_at(-2.0 + 0.25e-3);
+    let beyond_snap = on_curve_selector_at(-2.0 + 4.0e-3);
+    assert_ne!(forward, cartesian_master_wins);
+    assert_ne!(narrow, narrow_dual);
+    assert_ne!(narrow, narrow_one_dual);
+    assert_ne!(narrow_dual, parameter_master_unchanged);
+    assert_ne!(forward, reversed);
+    assert_ne!(forward, narrow);
+    assert_ne!(forward, off_plane);
+    let area = [forward, reversed.as_str(), rounded.as_str(), cartesian_master_wins.as_str(), parameter_master_unchanged.as_str()].map(|text| {
+        assert_eq!(step_validate(text).unwrap(), 38);
+        let parsed = step_import(text).unwrap();
+        let [sheet] = parsed.bodies.as_slice() else { panic!("expected one open parabola sheet") };
+        assert!(parsed.warnings.is_empty() && !sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 2, 2));
+        let measured = measure::measure(&sheet.body).unwrap().area;
+        // Analytic area is ∫[-2,2] (1-y²/4) dy = 8/3 mm².
+        assert!((measured - 8.0 / 3.0).abs() < 4e-4);
+        measured
+    });
+    assert!(area.iter().all(|measured| (area[0] - measured).abs() < 1e-9));
+    for (text, expected) in [
+        (narrow, "outside its declared trim interval"),
+        (narrow_dual, "outside its declared trim interval"),
+        (narrow_one_dual, "outside its declared trim interval"),
+        (beyond_snap, "outside its declared trim interval"),
+        (off_plane, "parabola trim selector is off its basis"),
+    ] {
+        assert_eq!(step_validate(&text).unwrap(), 38);
+        let err = step_import(&text).unwrap_err().to_string();
+        assert!(err.contains(expected), "{err}");
+    }
+}
