@@ -21,6 +21,20 @@ impl Default for CadWorkspace {
     }
 }
 
+fn cad_preset_button(
+    ui: &mut egui::Ui,
+    viewport: &mut Viewport,
+    label: &str,
+    view: &str,
+    orthographic: bool,
+) -> egui::Response {
+    let response = ui.small_button(label);
+    if response.clicked() {
+        viewport.set_view_and_projection(view, orthographic);
+    }
+    response
+}
+
 fn auxiliary_views() -> [Viewport; 3] {
     std::array::from_fn(|index| {
         let mut viewport = Viewport::default();
@@ -170,15 +184,9 @@ impl NodesApp {
                     if ui.small_button("全体").clicked() {
                         self.fit_preview();
                     }
-                    if ui.small_button("透視").clicked() {
-                        self.viewport.set_view("iso");
-                        self.viewport.orthographic = false;
-                    }
+                    cad_preset_button(ui, &mut self.viewport, "透視", "iso", false);
                     for (label, view) in AUX_VIEWS {
-                        if ui.small_button(label).clicked() {
-                            self.viewport.set_view(view);
-                            self.viewport.orthographic = true;
-                        }
+                        cad_preset_button(ui, &mut self.viewport, label, view, true);
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -229,16 +237,14 @@ impl NodesApp {
                                         ui.label("主ビュー");
                                     } else {
                                         let (label, view) = AUX_VIEWS[index - 1];
-                                        if ui
-                                            .small_button(label)
-                                            .on_hover_text("既定方向に戻す")
-                                            .clicked()
-                                        {
-                                            let viewport =
-                                                &mut self.cad_workspace.auxiliary[index - 1];
-                                            viewport.set_view(view);
-                                            viewport.orthographic = true;
-                                        }
+                                        cad_preset_button(
+                                            ui,
+                                            &mut self.cad_workspace.auxiliary[index - 1],
+                                            label,
+                                            view,
+                                            true,
+                                        )
+                                        .on_hover_text("既定方向に戻す");
                                     }
                                     let rect = ui.available_rect_before_wrap();
                                     if index == 0 {
@@ -298,6 +304,107 @@ impl NodesApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perspective_preset_keeps_the_previously_framed_model_visible() {
+        let ctx = egui::Context::default();
+        let time = std::cell::Cell::new(0.0);
+        let mut viewport = Viewport::default();
+        viewport.set_view("iso");
+        viewport.show_grid = false;
+        let corners: Vec<[f64; 3]> = [-30.0, 30.0]
+            .into_iter()
+            .flat_map(|x| {
+                [-20.0, 20.0]
+                    .into_iter()
+                    .flat_map(move |y| [-10.0, 10.0].into_iter().map(move |z| [x, y, z]))
+            })
+            .collect();
+        let items = [PreviewItem {
+            node_id: 1,
+            tree: Tree {
+                branches: [(
+                    vec![0],
+                    corners
+                        .iter()
+                        .copied()
+                        .map(nodes::model::Value::Point)
+                        .collect(),
+                )]
+                .into(),
+            },
+            selected: false,
+        }];
+        let frame = |viewport: &mut Viewport, events| {
+            time.set(time.get() + 0.2);
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(650.0, 450.0),
+                    )),
+                    time: Some(time.get()),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        cad_preset_button(ui, viewport, "透視", "iso", false);
+                        viewport.show(ui, &items);
+                    });
+                },
+            )
+        };
+
+        let _ = frame(&mut viewport, vec![]);
+        let shift = 80.0 / 3.0_f64.sqrt();
+        // Offset the target backward along the unchanged isometric eye axis.
+        // Such a target is still centered in ortho but perspective depth matters.
+        assert!(viewport.frame_selected_bounds([(
+            [-30.0 - shift, -20.0 + shift, -10.0 - shift],
+            [30.0 - shift, 20.0 + shift, 10.0 - shift],
+        )]));
+        let output = frame(&mut viewport, vec![]);
+        let assert_visible = |viewport: &Viewport, marker: &str| {
+            let rect = viewport.test_viewport_rect().unwrap();
+            for &corner in &corners {
+                let position = viewport.test_project(corner).unwrap();
+                assert!(
+                    rect.contains(position),
+                    "{marker}: {corner:?} -> {position:?} outside {rect:?}"
+                );
+            }
+        };
+        assert!(viewport.orthographic);
+        assert_visible(&viewport, "orthographic setup was not framed");
+
+        let button = output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                text_point(&shape.shape, "透視").filter(|&pos| shape.clip_rect.contains(pos))
+            })
+            .expect("perspective preset is drawn");
+        let _ = frame(&mut viewport, vec![egui::Event::PointerMoved(button)]);
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut viewport,
+                vec![egui::Event::PointerButton {
+                    pos: button,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let _ = frame(&mut viewport, vec![]);
+        assert!(
+            !viewport.orthographic,
+            "real click did not change projection"
+        );
+        assert_visible(&viewport, "perspective preset clipped a framed model");
+    }
 
     #[test]
     fn quad_layout_is_bounded_and_temporarily_collapses() {
