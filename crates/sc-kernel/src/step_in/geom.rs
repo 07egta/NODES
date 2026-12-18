@@ -568,6 +568,19 @@ fn has_distinct_near_spline_knot(knots: &mt::KnotVec, at: f64) -> bool {
     left.checked_sub(1).is_some_and(|i| at - knots[i] <= mt::TOLERANCE) || knots.get(right).is_some_and(|&k| k - at <= mt::TOLERANCE)
 }
 
+// Source spline parameters are dimensionless. Match spanning_one's tiny
+// span transform for both the Cartesian witness and the actual trim.
+fn authored_spline_parameter((first, last): (f64, f64), t: f64) -> f64 {
+    let range = last - first;
+    if range >= MIN_KNOT_RANGE || t == first {
+        t
+    } else if t == last {
+        first + MIN_KNOT_RANGE
+    } else {
+        first + (t - first) * (MIN_KNOT_RANGE / range)
+    }
+}
+
 fn clipped_open_spline<C: BoundedCurve + Cut + Invertible>(
     mut c: C,
     span: (f64, f64),
@@ -586,15 +599,7 @@ fn clipped_open_spline<C: BoundedCurve + Cut + Invertible>(
     }
     // The source's B-spline parameter is dimensionless. Use the same affine
     // transformation as spanning_one(), not length or plane-angle units.
-    let to_kernel = |t: f64| {
-        if range >= MIN_KNOT_RANGE || t == first {
-            t
-        } else if t == last {
-            first + MIN_KNOT_RANGE
-        } else {
-            first + (t - first) * (MIN_KNOT_RANGE / range)
-        }
-    };
+    let to_kernel = |t: f64| authored_spline_parameter((first, last), t);
     let (lo, hi) = (to_kernel(start.min(end)), to_kernel(start.max(end)));
     let kernel_span = c.range_tuple();
     if kernel_span != (first, to_kernel(last)) || !(kernel_span.0 <= lo && lo < hi && hi <= kernel_span.1) {
@@ -623,9 +628,88 @@ fn clipped_open_spline<C: BoundedCurve + Cut + Invertible>(
     Ok(c)
 }
 
-fn trim_explicit_open_spline(e: &Entity, p: &[Param], basis: CurveGeo) -> R<CurveGeo> {
+fn dual_spline_cartesian_selector(selection: Option<&Param>) -> Option<(u64, f64)> {
+    let [first, second] = selection?.as_list()? else { return None };
+    let (point, name, values) = match (first, second) {
+        (Param::Ref(point), Param::Typed(name, values)) | (Param::Typed(name, values), Param::Ref(point)) => (*point, name, values),
+        _ => return None,
+    };
+    if name != "PARAMETER_VALUE" {
+        return None;
+    }
+    let parameter = match values.as_slice() {
+        [Param::Real(v)] => *v,
+        [Param::Int(v)] => *v as f64,
+        _ => return None,
+    };
+    parameter.is_finite().then_some((point, parameter))
+}
+
+/// A finite secondary parameter is a point witness, not a replacement for
+/// CARTESIAN authority. Limit the supported dual route to a single rational
+/// quadratic with positive weights and strictly monotone projected controls.
+/// Projection is strictly monotone for that positive-weight rational Bezier
+/// (Bernstein weights tilt toward increasing control indices), so a matching
+/// exact point cannot identify two different authored parameters. Numeric
+/// agreement below is still bounded by the existing model snap.
+fn verified_dual_cartesian_quadratic(cx: &Ctx, e: &Entity, p: &[Param], curve: &mt::NurbsCurve<mt::Vector4>) -> Option<((f64, f64), f64, f64)> {
+    let span = open_clamped_spline_span(e)?;
+    let range = span.1 - span.0;
+    if !range.is_finite() || range <= 0.0 || !cx.snap.is_finite() || cx.snap <= 0.0 {
+        return None;
+    }
+    let rational = curve.non_rationalized();
+    let knots: &[f64] = rational.knot_vec().as_ref();
+    let controls = rational.control_points();
+    if rational.degree() != 2
+        || knots.len() != 6
+        || controls.len() != 3
+        || !controls.iter().all(|ctrl| ctrl.w.is_finite() && ctrl.w > 0.0)
+        || curve.range_tuple() != (span.0, authored_spline_parameter(span, span.1))
+    {
+        return None;
+    }
+    let (a, b, c) = (mt::Point3::from_homogeneous(controls[0]), mt::Point3::from_homogeneous(controls[1]), mt::Point3::from_homogeneous(controls[2]));
+    let direction = c - a;
+    let chord = direction.magnitude();
+    if !chord.is_finite() || chord <= 0.0 {
+        return None;
+    }
+    let axis = direction / chord;
+    let (ab, bc) = ((b - a).dot(axis), (c - b).dot(axis));
+    // Reject ambiguous witnesses when the model snap dominates projection.
+    if !ab.is_finite() || !bc.is_finite() || ab <= 16.0 * cx.snap || bc <= 16.0 * cx.snap {
+        return None;
+    }
+
+    let verify = |selector| {
+        let (point_id, t) = dual_spline_cartesian_selector(selector)?;
+        if !(span.0..=span.1).contains(&t) {
+            return None;
+        }
+        let desired = point(cx, point_id).ok()?;
+        let v = curve.subs(authored_spline_parameter(span, t));
+        let distance = v.distance(desired);
+        (distance.is_finite() && distance <= cx.snap).then_some((t, desired))
+    };
+    let (start, start_point) = verify(p.get(2))?;
+    let (end, end_point) = verify(p.get(3))?;
+    let separation = start_point.distance(end_point);
+    (separation.is_finite() && separation > 4.0 * cx.snap).then_some((span, start, end))
+}
+
+fn trim_explicit_open_spline(cx: &Ctx, e: &Entity, p: &[Param], basis: CurveGeo) -> R<CurveGeo> {
+    if p.get(5).and_then(Param::as_enum) == Some("CARTESIAN") {
+        let CurveGeo::Nurbs(curve) = basis else { return Ok(basis) };
+        let Some((span, start, end)) = verified_dual_cartesian_quadratic(cx, e, p, &curve) else {
+            return Ok(CurveGeo::Nurbs(curve));
+        };
+        let sense = p.get(4).and_then(Param::as_bool).ok_or("spline trim without a sense")?;
+        return clipped_open_spline(curve, span, start, end, sense, mt::NurbsCurve::knot_vec).map(CurveGeo::Nurbs);
+    }
+
     // Keep the existing basis fallback for other spline forms, periodic or
-    // unclamped bases, Cartesian selectors and mixed/ambiguous selectors.
+    // unclamped bases and mixed/ambiguous parameter selectors.
     if p.get(5).and_then(Param::as_enum) != Some("PARAMETER") {
         return Ok(basis);
     }
@@ -646,7 +730,7 @@ fn trimmed_curve(cx: &Ctx, p: &[Param], depth: usize) -> R<CurveGeo> {
     let basis_id = p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?;
     let basis = curve(cx, basis_id, depth + 1)?;
     let CurveGeo::Conic { f, a, b } = basis else {
-        return trim_explicit_open_spline(entity(cx, basis_id)?, p, basis);
+        return trim_explicit_open_spline(cx, entity(cx, basis_id)?, p, basis);
     };
     let sense = p.get(4).and_then(Param::as_bool).ok_or("conic trim without a sense")?;
     let master = p

@@ -413,3 +413,65 @@ fn explicit_spline_trim_refuses_distinct_near_knots_but_keeps_exact_knot_cut() {
         }
     }
 }
+
+// Strictly monotone weighted quadratic on x: endpoint ambiguity cannot
+// explain a sheet continuing beyond declared Cartesian trim points.
+#[test]
+fn authored_cartesian_spline_trim_must_not_ignore_dual_verified_narrow_selectors() {
+    let good_parameter = include_str!("fixtures/spline-valid-parameter.step");
+    let good_points = include_str!("fixtures/spline-valid-point.step");
+    let good_dual = include_str!("fixtures/spline-valid-dual.step");
+    let bad_parameter = include_str!("fixtures/spline-narrow-parameter.step");
+    let bad_dual = include_str!("fixtures/spline-narrow-dual.step");
+    let bad_points = include_str!("fixtures/spline-narrow-point.step");
+    // Invalid secondary values do not override valid point selectors.
+    let mismatched_witness =
+        good_dual.replace("PARAMETER_VALUE(15.)", "PARAMETER_VALUE(16.)").replace("PARAMETER_VALUE(25.)", "PARAMETER_VALUE(24.)");
+    assert_ne!(mismatched_witness, good_dual);
+    for (source, entities) in [(good_parameter, 49), (good_points, 51), (good_dual, 51), (mismatched_witness.as_str(), 51)] {
+        assert_eq!(step_validate(source).unwrap(), entities);
+        let parsed = step_import(source).unwrap();
+        let [sheet] = parsed.bodies.as_slice() else { panic!("expected one open sheet") };
+        assert!(parsed.warnings.is_empty() && !sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 4, 4));
+        assert!((measure::measure(&sheet.body).unwrap().area - 80.0 / 11.0).abs() <= 1e-8);
+    }
+    assert_eq!(step_validate(bad_parameter).unwrap(), 49);
+    assert_eq!(step_validate(bad_dual).unwrap(), 51);
+    assert_eq!(step_validate(bad_points).unwrap(), 51);
+    // A nested typed value is not an authored scalar witness. Retain legacy
+    // handling rather than consulting a nested length measure as a parameter.
+    let nested = bad_dual.replace("PARAMETER_VALUE(16.)", "PARAMETER_VALUE(LENGTH_MEASURE(16.))");
+    assert_ne!(nested, bad_dual);
+    assert_eq!(step_validate(&nested).unwrap(), 51);
+    let parsed = step_import(&nested).unwrap();
+    let [legacy] = parsed.bodies.as_slice() else { panic!("expected unsupported selector fallback") };
+    assert!((measure::measure(&legacy.body).unwrap().area - 80.0 / 11.0).abs() <= 1e-8);
+    let err = step_import(bad_parameter).unwrap_err().to_string();
+    assert!(err.contains("edge vertices") && err.contains("off their curve"), "{err}");
+    // Point-only narrowing is a separate observation; it must not serve as
+    // proof for a general Cartesian inverse or justify overriding its master.
+    match step_import(bad_points) {
+        Ok(parsed) => {
+            let [shape] = parsed.bodies.as_slice() else { panic!("unexpected point-only shape count") };
+            let area = measure::measure(&shape.body).unwrap().area;
+            println!("POINT_ONLY_OBSERVED,{area:.12}");
+        }
+        Err(err) => println!("POINT_ONLY_REFUSED,{err}"),
+    }
+    match step_import(bad_dual) {
+        Ok(parsed) => {
+            let [shape] = parsed.bodies.as_slice() else { panic!("unexpected narrow dual shape count") };
+            let area = measure::measure(&shape.body).unwrap().area;
+            assert!((area - 80.0 / 11.0).abs() <= 1e-8, "unexpected width before explicit trim enforcement: {area}");
+            panic!("verified dual Cartesian selectors ignored: widened to {area:.12} mm^2");
+        }
+        Err(err) => {
+            let text = err.to_string();
+            assert!(
+                (text.contains("edge vertices") && text.contains("off their curve")) || text.contains("outside its declared trim interval"),
+                "{text}"
+            );
+        }
+    }
+}
