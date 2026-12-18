@@ -272,6 +272,7 @@ impl FilePicker {
             self.return_focus = ctx.memory(|memory| memory.focused());
         }
         let was_composing = self.ime_composing;
+        let held_escape = ctx.input(|input| repeat_only_escape(&input.events));
         let mut composing_this_frame = false;
         ctx.input(|input| {
             for event in &input.events {
@@ -586,11 +587,14 @@ impl FilePicker {
         // Escape first belongs to Japanese IME candidate cancellation. It must
         // not discard the picker on the frame that ends a composition, even if
         // the backend delivered both its start and end in that same frame.
-        let should_close = if was_composing || self.ime_composing || composing_this_frame {
-            response.backdrop_response.clicked() || response.response.should_close()
-        } else {
-            response.should_close()
-        };
+        // If the first Escape ended IME composition, its later repeat
+        // must not close the picker. A fresh keyboard press can still do so.
+        let should_close =
+            if was_composing || self.ime_composing || composing_this_frame || held_escape {
+                response.backdrop_response.clicked() || response.response.should_close()
+            } else {
+                response.should_close()
+            };
         if should_close {
             self.restore_return_focus(ctx, response.is_top_modal);
             return Some(PickerEvent::Cancelled);
@@ -1122,6 +1126,27 @@ fn keep_best_entries(entries: &mut Vec<Entry>) {
     }
 }
 
+fn repeat_only_escape(events: &[egui::Event]) -> bool {
+    let mut repeated = false;
+    for event in events {
+        if let egui::Event::Key {
+            key: egui::Key::Escape,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } = event
+            && modifiers.matches_logically(egui::Modifiers::NONE)
+        {
+            if !repeat {
+                return false;
+            }
+            repeated = true;
+        }
+    }
+    repeated
+}
+
 #[cfg(test)]
 mod directory_listing_tests {
     use super::*;
@@ -1172,6 +1197,62 @@ mod directory_listing_tests {
             assert!(frame(vec![key(false)]).is_none());
             assert!(matches!(
                 frame(vec![key(true)]),
+                Some(PickerEvent::Cancelled)
+            ));
+        }
+    }
+
+    #[test]
+    fn held_escape_after_composition_does_not_close_picker_but_a_fresh_press_does() {
+        let dir = temp_directory("batched-ime");
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for end in [
+            egui::ImeEvent::Commit("作品".into()),
+            egui::ImeEvent::Disabled,
+        ] {
+            let ctx = egui::Context::default();
+            let mut picker =
+                FilePicker::new(FileTask::Save, dir.0.clone(), "スケッチ.morph".into());
+            let mut frame = |events| {
+                let mut event = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| event = event.take().or_else(|| picker.show(ctx)),
+                );
+                event
+            };
+            assert!(frame(vec![]).is_none());
+            assert!(frame(vec![]).is_none());
+            assert!(
+                frame(vec![
+                    egui::Event::Ime(egui::ImeEvent::Enabled),
+                    egui::Event::Ime(egui::ImeEvent::Preedit("さくひん".into())),
+                    egui::Event::Ime(end),
+                    key(true),
+                ])
+                .is_none()
+            );
+            assert!(
+                frame(vec![key(true)]).is_none(),
+                "a repeated Escape from the stopped composition dismissed the picker"
+            );
+            // Allow a genuinely fresh logical press in the same frame as
+            // the release, even when a repeated press preceded both.
+            assert!(matches!(
+                frame(vec![key(true), key(false), key(true)]),
                 Some(PickerEvent::Cancelled)
             ));
         }
