@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Upper bound on layers, so a tiny layer height cannot produce an unbounded file.
 pub const MAX_LAYERS: usize = 3_000;
@@ -404,16 +405,30 @@ pub fn export(
     Ok(report)
 }
 
+/// Immutable mesh inputs used for export validation, including exact-body previews.
+pub fn geometry_inputs(trees: &[Tree]) -> impl Iterator<Item = &Arc<Mesh>> {
+    trees
+        .iter()
+        .flat_map(|tree| tree.branches.values())
+        .flatten()
+        .filter_map(persistence::export_mesh)
+}
+
 fn single_mesh(trees: &[Tree]) -> Result<&Mesh, String> {
-    let mut found: Vec<&Mesh> = Vec::new();
-    for value in trees.iter().flat_map(|t| t.branches.values()).flatten() {
-        if let Value::Mesh(mesh) = value {
-            found.push(mesh.as_ref());
-        }
-    }
-    match found.as_slice() {
-        [mesh] => Ok(*mesh),
-        [] => {
+    let mut found = trees
+        .iter()
+        .flat_map(|tree| tree.branches.values())
+        .flatten()
+        .filter_map(|value| {
+            if let Value::Mesh(mesh) = value {
+                Some(mesh)
+            } else {
+                None
+            }
+        });
+    match (found.next(), found.next()) {
+        (Some(mesh), None) => Ok(mesh.as_ref()),
+        (None, _) => {
             Err("書き出せる立体がありません。「出力」ノードに閉じた立体をつないでください。".into())
         }
         _ => Err(
