@@ -1290,6 +1290,10 @@ impl NodesApp {
     }
 
     fn save_copy_to(&mut self, path: PathBuf) -> bool {
+        self.save_copy_to_revision(path, None)
+    }
+
+    fn save_copy_to_revision(&mut self, path: PathBuf, approved_revision: Option<&[u8]>) -> bool {
         // Do not let a copy overwrite the currently edited document, even if
         // it was reached through a different spelling or a directory symlink.
         if self
@@ -1307,7 +1311,13 @@ impl NodesApp {
         // Reuse the manual-save codec, atomic replacement and destination
         // backup, but do not change the active document, dirty flag, autosave
         // timer, history or recovery slot.
-        match persistence::save_with_backup(&path, &self.project) {
+        let result = match approved_revision {
+            Some(bytes) => {
+                persistence::save_with_backup_checked(&path, &self.project, Some(bytes)).map(|_| ())
+            }
+            None => persistence::save_with_backup(&path, &self.project),
+        };
+        match result {
             Ok(()) => {
                 self.notify(
                     "作品コピーを保存しました。編集中の作品は変更されません。",
@@ -1629,6 +1639,10 @@ impl NodesApp {
                     self.import_target = None;
                     self.step_export = None;
                     self.stl_export.cancel_picker();
+                }
+                PickerEvent::ConfirmedSaveCopy { path, revision } => {
+                    self.apply_departing_gcode_drafts(ctx);
+                    self.save_copy_to_revision(path, Some(&revision));
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
