@@ -2602,3 +2602,61 @@ fn closed_shell_repeating_a_face_is_refused() {
         assert!(t0.elapsed().as_secs_f64() < 5.0, "{repeats} listings took {:?}", t0.elapsed());
     }
 }
+
+#[test]
+fn mapped_item_keeps_both_resolvable_near_coplanar_axis_senses() {
+    // A direct source body and a mapped copy share the same closed six-face B-rep.
+    // X and Z are exact basis axes, so Y's perpendicular projection is precisely
+    // its nonzero authored Y ratio (no cancellation or ambiguous arbitrary axes).
+    let authored = include_str!("fixtures/mapped-nearly-coplanar-axes.step");
+    let read = |hint: &str| {
+        let original = "#3=DIRECTION('',(0.,1.,0.));";
+        assert_eq!(authored.matches(original).count(), 1);
+        let text = authored.replacen(original, &format!("#3=DIRECTION('',({hint}));"), 1);
+        assert_eq!(step_validate(&text).unwrap(), 135);
+        step_import(&text).unwrap_or_else(|e| panic!("axis2={hint}: {e}"))
+    };
+    let check_geometry = |body: &ImportedBody, lower: Vec3, upper: Vec3| {
+        assert!(body.closed && body.file_faces == 6, "{body:?}");
+        assert_eq!((body.body.face_count(), body.body.edge_count(), body.body.vertex_count()), (6, 12, 8));
+        let m = measure(&body.body).unwrap();
+        assert!((m.volume - 60.0).abs() < 1e-8, "volume {:?}", m.volume);
+        assert!((m.area - 94.0).abs() < 1e-8, "area {:?}", m.area);
+        assert!(m.bbox.min.dist(lower) < 1e-8 && m.bbox.max.dist(upper) < 1e-8, "bounds {:?} .. {:?}", m.bbox.min, m.bbox.max);
+    };
+    let check_source = |body: &ImportedBody| check_geometry(body, Vec3::new(1., 2., 3.), Vec3::new(4., 6., 8.));
+    let check_placed = |doc: &StepImport, reflected: bool| {
+        let [source, placed] = doc.bodies.as_slice() else { panic!("expected source and mapped copy: {:?}", doc.warnings) };
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        assert_eq!(source.source_item, placed.source_item);
+        assert_eq!(doc.tree.len(), 1);
+        assert_eq!(doc.tree[0].bodies, [0, 1]);
+        check_source(source);
+        let (lo, hi) = if reflected { (34.0, 38.0) } else { (42.0, 46.0) };
+        check_geometry(placed, Vec3::new(31., lo, 53.), Vec3::new(34., hi, 58.));
+    };
+    let expected_refusal = "mapped item #126: transformation axis 2 is in the plane of axes 1 and 3";
+    let check_rejected_placement = |doc: &StepImport| {
+        let [source] = doc.bodies.as_slice() else { panic!("expected unmapped source only") };
+        check_source(source);
+        assert_eq!(doc.warnings, [expected_refusal]);
+        assert_eq!(doc.tree.len(), 1);
+        assert_eq!(doc.tree[0].bodies, [0]);
+    };
+    check_placed(&read("0.,1.,0."), false);
+    check_placed(&read("0.,-1.,0."), true);
+    check_rejected_placement(&read("1.,0.,0."));
+
+    let near = [read("1.,1.E-14,0."), read("1.,-1.E-14,0.")];
+    // Gate the intended red on both authored senses being refused by the existing
+    // coplanarity guard, after the strong references and exact-zero case passed.
+    if near.iter().all(|doc| doc.bodies.len() == 1) {
+        for doc in &near {
+            check_rejected_placement(doc);
+        }
+        panic!("dropped both mapped items with finite nonzero authored axis-2 projections");
+    }
+    for (i, doc) in near.iter().enumerate() {
+        check_placed(doc, i == 1);
+    }
+}
