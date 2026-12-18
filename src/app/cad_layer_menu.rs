@@ -248,7 +248,14 @@ fn edit_object(
     let mut local = object.presentation().clone();
     let before = (metadata.clone(), local.clone());
     ui.label("名前");
-    ui.text_edit_singleline(&mut metadata.name);
+    let name_id = ui.make_persistent_id(("cad-object-name", id.0));
+    if let (_, Some(name)) =
+        super::ime_input::singleline(ui, name_id, &metadata.name, |ui, text, id| {
+            ui.add(egui::TextEdit::singleline(text).id(id))
+        })
+    {
+        metadata.name = name;
+    }
     egui::ComboBox::from_id_salt("object_layer")
         .selected_text(&metadata.layer)
         .show_ui(ui, |ui| {
@@ -373,11 +380,22 @@ fn show_object_list(
         if state.selected.is_some() {
             if rows.iter().any(|row| row.id == id) {
                 ui.push_id(id.0, |ui| {
-                    ui.menu_button("選択中の属性を編集", |ui| {
+                    let draw = |ui: &mut egui::Ui| {
                         if let Err(message) = edit_object(ui, project, id, paths) {
                             error = Some(message);
                         }
-                    });
+                    };
+                    let config = egui::containers::menu::MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    if egui::containers::menu::is_in_menu(ui) {
+                        let _ = egui::containers::menu::SubMenuButton::new("選択中の属性を編集")
+                            .config(config)
+                            .ui(ui, draw);
+                    } else {
+                        let _ = egui::containers::menu::MenuButton::new("選択中の属性を編集")
+                            .config(config)
+                            .ui(ui, draw);
+                    }
                 });
             } else {
                 ui.label("選択中のオブジェクトは絞り込み対象外です。");
@@ -452,6 +470,101 @@ mod tests {
     use nodes::model::{Graph, Mesh, Value};
     use nodes::persistence;
     use std::sync::Arc;
+
+    #[test]
+    fn cad_object_name_only_publishes_committed_ime_text() {
+        use egui::{Event, ImeEvent, Key, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let mut project = Project::new("属性", Graph::default());
+        let id = insert(&mut project, "部品", &Value::Point([0.; 3]), "Default");
+        let object = project.cad_scene.get(id).unwrap();
+        let mut metadata = object.metadata().clone();
+        let mut presentation = object.presentation().clone();
+        metadata.color = [21, 43, 65, 255];
+        metadata.attributes.insert("製造".into(), "未検査".into());
+        presentation.visible = false;
+        project
+            .cad_set_object_properties(id, metadata.clone(), presentation.clone())
+            .unwrap();
+        let original = project.clone();
+        let frame = |project: &mut Project, events: Vec<Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640., 520.),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| edit_object(ui, project, id, &[]).unwrap());
+                },
+            )
+        };
+        let _ = frame(&mut project, vec![]);
+        let output = frame(&mut project, vec![]);
+        let pos = find_text(&output, "部品").expect("actual CAD name editor painted");
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut project, vec![Event::PointerMoved(pos), click(true)]);
+        frame(&mut project, vec![click(false)]);
+        assert!(ctx.wants_keyboard_input());
+        let end = |pressed| Event::Key {
+            key: Key::End,
+            physical_key: Some(Key::End),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for commit in [false, true] {
+            frame(&mut project, vec![end(true)]);
+            frame(&mut project, vec![end(false)]);
+            let out = frame(
+                &mut project,
+                vec![
+                    Event::Ime(ImeEvent::Enabled),
+                    Event::Ime(ImeEvent::Preedit("みかくてい".into())),
+                ],
+            );
+            assert!(
+                find_text(&out, "部品みかくてい").is_some(),
+                "preedit must paint before model assertion"
+            );
+            assert_eq!(
+                project, original,
+                "uncommitted preedit leaked into saved CAD metadata"
+            );
+            if commit {
+                frame(
+                    &mut project,
+                    vec![
+                        Event::Ime(ImeEvent::Commit("確定".into())),
+                        Event::Ime(ImeEvent::Disabled),
+                    ],
+                );
+            } else {
+                frame(&mut project, vec![Event::Ime(ImeEvent::Disabled)]);
+                assert_eq!(project, original);
+            }
+        }
+        metadata.name = "部品確定".into();
+        let object = project.cad_scene.get(id).unwrap();
+        assert_eq!(object.metadata(), &metadata);
+        assert_eq!(object.presentation(), &presentation);
+        let committed = project.clone();
+        frame(&mut project, vec![]);
+        assert_eq!(
+            project, committed,
+            "idle frame must not append the conversion again"
+        );
+    }
 
     fn insert(project: &mut Project, name: &str, value: &Value, layer: &str) -> ObjectId {
         project
@@ -574,6 +687,81 @@ mod tests {
             .shapes
             .iter()
             .find_map(|shape| find(&shape.shape, label))
+    }
+
+    #[test]
+    fn cad_nested_attributes_menu_stays_open_when_focusing_name() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let mut project = Project::new("属性", Graph::default());
+        let id = insert(
+            &mut project,
+            "部品ネスト",
+            &Value::Point([0.; 3]),
+            "Default",
+        );
+        let before = project.clone();
+        let mut state = ObjectListState {
+            selected: Some(id),
+            ..Default::default()
+        };
+        let time = std::cell::Cell::new(0.0);
+        let frame = |project: &mut Project, state: &mut ObjectListState, events| {
+            time.set(time.get() + 0.2);
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 900.),
+                    )),
+                    focused: true,
+                    time: Some(time.get()),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.menu_button("属性メニュー試験", |ui| {
+                            assert!(
+                                show_object_list(ui, project, state, &["Default".into()]).is_none()
+                            );
+                        });
+                    });
+                },
+            )
+        };
+        for label in ["属性メニュー試験", "選択中の属性を編集", "部品ネスト"]
+        {
+            let _ = frame(&mut project, &mut state, vec![]);
+            let frame_out = frame(&mut project, &mut state, vec![]);
+            let pos = find_text(&frame_out, label)
+                .unwrap_or_else(|| panic!("visible menu control {label}"));
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut project,
+                    &mut state,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+        let output = frame(&mut project, &mut state, vec![]);
+        assert!(ctx.wants_keyboard_input());
+        assert!(
+            find_text(&output, "部品ネスト").is_some(),
+            "name editor remains visible after focus click"
+        );
+        assert_eq!(
+            project, before,
+            "opening and focusing the menu must not change object metadata"
+        );
     }
 
     #[test]
