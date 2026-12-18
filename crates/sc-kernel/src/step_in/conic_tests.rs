@@ -328,6 +328,42 @@ fn authored_conic_trims_preserve_edge_and_sweep_domain() {
 }
 
 #[test]
+fn authored_eccentric_ellipse_cartesian_trim_uses_only_verified_distance_witnesses() {
+    use mt::MetricSpace;
+
+    for (len, major, minor, x, y, far_y, off_z) in [
+        (1.0, "1000.", "1.", "600.", "0.8000005", "0.800005", "0.000002"),
+        (1000.0, "1.", "0.001", "0.6", "0.0008000005", "0.000800005", "0.000000002"),
+    ] {
+        for (forward, axis_sign) in [(true, 1.0), (false, -1.0)] {
+            // Both representations describe the same narrow ellipse and the same
+            // near trim, with the local direction reversed in the second case.
+            let base = conic_trim_document(&format!("ELLIPSE('',#4,{major},{minor})"), "(#6),(#7),.T.,.CARTESIAN.");
+            let sign = if forward { "" } else { "-" };
+            let base = base
+                .replace("#3=DIRECTION('',(1.,0.,0.));", &format!("#3=DIRECTION('',({sign}1.,0.,0.));"))
+                .replace("#7=CARTESIAN_POINT('',(0.,-10.,0.));", &format!("#7=CARTESIAN_POINT('',(0.,{sign}{minor},0.));"));
+            for (y, z, accepted) in [(y, "0.", true), (far_y, "0.", false), (y, off_z, false)] {
+                let txt = base.replace("#6=CARTESIAN_POINT('',(10.,0.,0.));", &format!("#6=CARTESIAN_POINT('',({sign}{x},{sign}{y},{z}));"));
+                let ex = p21::parse(&txt).unwrap();
+                let cx = Ctx { ex: &ex, len, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+                let result = geom::curve(&cx, 8, 0);
+                if accepted {
+                    let geom::CurveGeo::Nurbs(edge) = result.unwrap() else { panic!("exact rational arc expected") };
+                    let (lo, hi) = edge.range_tuple();
+                    let q = mt::Point3::new(axis_sign * 600.0, axis_sign * 0.8, 0.0);
+                    let end = mt::Point3::new(0.0, axis_sign, 0.0);
+                    assert!(edge.subs(lo).distance(q) < 1e-10);
+                    assert!(edge.subs(hi).distance(end) < 1e-10);
+                } else {
+                    assert!(result.unwrap_err().contains("conic trim point is off"), "{txt}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn authored_conic_trim_rejects_off_curve_point_and_zero_interval() {
     for (basis, trim) in
         [("ELLIPSE('',#4,10.,3.)", "(#6),(#7),.F.,.CARTESIAN."), ("CIRCLE('',#4,10.)", "(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(0.)),.T.,.PARAMETER.")]
