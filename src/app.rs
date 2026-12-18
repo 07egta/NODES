@@ -46,6 +46,31 @@ mod cold_open;
 mod evolution_ui;
 mod gui_ipc;
 mod ime_input;
+
+/// Keep a native canvas name editor's tentative IME text out of saved data.
+pub(crate) fn canvas_annotation_name_edit(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    name: &str,
+) -> Option<String> {
+    ime_input::singleline(ui, id, name, |ui, value, id| {
+        ui.add(egui::TextEdit::singleline(value).id(id))
+    })
+    .1
+}
+
+/// Stage composition without changing the native multiline widget's newline behavior.
+pub(crate) fn canvas_annotation_description_edit(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    description: &str,
+) -> Option<String> {
+    ime_input::singleline(ui, id, description, |ui, value, id| {
+        ui.add(egui::TextEdit::multiline(value).id(id))
+    })
+    .1
+}
+
 mod keyboard_bindings;
 mod new_project;
 mod node_name_edit;
