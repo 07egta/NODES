@@ -10,6 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub mod native_plan;
+pub mod signed_list_runtime;
+
 const MAX_PORTS: usize = 65_536;
 const MAX_BINDINGS: usize = 262_144;
 const MAX_THREADS: usize = 8;
