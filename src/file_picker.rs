@@ -406,9 +406,15 @@ impl FilePicker {
                     .corner_radius(6)
                     .inner_margin(5)
                     .show(ui, |ui| {
+                        let reduced_motion = crate::theme::reduce_motion(ctx);
+                        let entries_id = if reduced_motion {
+                            "morphlet_picker_entries_reduced_motion"
+                        } else {
+                            "morphlet_picker_entries"
+                        };
                         egui::ScrollArea::vertical()
-                            .id_salt("morphlet_picker_entries")
-                            .animated(!crate::theme::reduce_motion(ctx))
+                            .id_salt(entries_id)
+                            .animated(!reduced_motion)
                             .auto_shrink([false, false])
                             .max_height(list_height)
                             .min_scrolled_height(list_height)
@@ -1957,6 +1963,116 @@ mod directory_listing_tests {
         // egui resolves backward traversal at the next pass.
         assert!(keyboard_picker_frame(ctx, picker, egui::Modifiers::NONE, vec![]).is_none());
         assert_ne!(ctx.memory(|m| m.focused()).unwrap(), filename_id);
+    }
+
+    #[test]
+    fn reduced_picker_reopen_does_not_inherit_an_older_smooth_scroll_target() {
+        fn visible(output: &egui::FullOutput, expected: &str) -> bool {
+            fn contains(clip: egui::Rect, shape: &egui::Shape, expected: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        text.galley.text().trim() == expected
+                            && clip.contains(text.pos + text.galley.size() * 0.5)
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().any(|shape| contains(clip, shape, expected))
+                    }
+                    _ => false,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .any(|shape| contains(shape.clip_rect, &shape.shape, expected))
+        }
+        let directory = temp_directory("picker-motion-toggle");
+        for i in 0..6 {
+            fs::write(directory.0.join(format!("作品{i:02}.morph")), b"keep").unwrap();
+        }
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+        crate::theme::set_reduce_motion(&ctx, false);
+        let new_picker = || {
+            let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), String::new());
+            picker.shortcuts.clear();
+            picker
+        };
+        let mut picker = new_picker();
+        let frame = |picker: &mut FilePicker, time, height, modifiers, events| {
+            let mut result = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    modifiers,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., height),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| result = result.take().or_else(|| picker.show(ctx)),
+            );
+            (output, result)
+        };
+        let plain = egui::Modifiers::NONE;
+        let shift = egui::Modifiers::SHIFT;
+        for time in [0., 0.1, 0.2] {
+            assert!(frame(&mut picker, time, 680., plain, vec![]).1.is_none());
+        }
+        frame(
+            &mut picker,
+            0.21,
+            680.,
+            shift,
+            vec![picker_key_event(egui::Key::Tab, shift)],
+        );
+        let (wide, result) = frame(&mut picker, 0.22, 680., plain, vec![]);
+        assert!(result.is_none());
+        assert!(visible(&wide, "作品05.morph"));
+        let (resized, _) = frame(&mut picker, 0.23, 432., plain, vec![]);
+        assert!(!visible(&resized, "作品05.morph"));
+        assert!(matches!(
+            frame(
+                &mut picker,
+                0.231,
+                432.,
+                plain,
+                vec![picker_key_event(egui::Key::Escape, plain)]
+            )
+            .1,
+            Some(PickerEvent::Cancelled)
+        ));
+        let mut released = picker_key_event(egui::Key::Escape, plain);
+        if let egui::Event::Key { pressed, .. } = &mut released {
+            *pressed = false;
+        }
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some(0.232),
+                events: vec![released],
+                ..Default::default()
+            },
+            |_| {},
+        );
+        crate::theme::set_reduce_motion(&ctx, true);
+        let mut picker = new_picker();
+        let (_, result) = frame(&mut picker, 0.24, 432., plain, vec![]);
+        assert!(result.is_none());
+        let (early, _) = frame(&mut picker, 0.25, 432., plain, vec![]);
+        frame(&mut picker, 0.6, 432., plain, vec![]);
+        let (late, result) = frame(&mut picker, 0.61, 432., plain, vec![]);
+        assert!(result.is_none());
+        assert!(picker.selected_file.is_none());
+        assert_eq!(
+            (
+                visible(&early, "作品00.morph"),
+                visible(&late, "作品00.morph"),
+                visible(&late, "作品05.morph")
+            ),
+            (true, true, false),
+            "new reduced-motion picker must not animate to the previous modal's focused row",
+        );
     }
 
     #[test]
