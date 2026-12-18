@@ -979,8 +979,8 @@ mod tests {
         let frame = viewer_frame(&ctx, &tree, vec![]);
         let pos = visible_label(&frame, &row).expect("displayed shortened value");
         assert_eq!(
-            copies(click(&ctx, pos, egui::PointerButton::Primary)),
-            [expected.clone()]
+            copies(click(&ctx, pos, egui::PointerButton::Primary)).as_slice(),
+            std::slice::from_ref(&expected)
         );
 
         let ctx = egui::Context::default();
