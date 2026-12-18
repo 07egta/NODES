@@ -661,6 +661,19 @@ fn explicit_cartesian_trim_ref(entry: Option<&Param>) -> Option<u64> {
     }
 }
 
+/// Resolve exactly one unambiguous 3D-master surface wrapper. Other wrapper
+/// kinds, PCURVE masters and nested wrappers retain the previous route.
+fn open_conic_explicit_trim_entity<'a>(cx: &Ctx<'a>, id: u64) -> R<&'a Entity> {
+    let source = entity(cx, id)?;
+    if source.name() == "SURFACE_CURVE"
+        && source.params().get(3).and_then(Param::as_enum) == Some("CURVE_3D")
+        && let Some(inner) = source.params().get(1).and_then(Param::as_ref_id)
+    {
+        return entity(cx, inner);
+    }
+    Ok(source)
+}
+
 /// Respect the explicitly authored interval before building a legacy open-
 /// parabola edge from its vertices. Other trim forms keep their old route;
 /// this does not convert swept profiles or reinterpret an edge's direction.
@@ -668,7 +681,7 @@ pub(super) fn validate_explicit_parabola_edge_trim(cx: &Ctx, id: u64, basis: &Cu
     let CurveGeo::Parabola { f, focal } = basis else {
         return Ok(());
     };
-    let curve = entity(cx, id)?;
+    let curve = open_conic_explicit_trim_entity(cx, id)?;
     let p = curve.params();
     if curve.name() != "TRIMMED_CURVE" || p.get(5).and_then(Param::as_enum) != Some("CARTESIAN") {
         return Ok(());
@@ -723,7 +736,7 @@ pub(super) fn validate_explicit_hyperbola_edge_trim(
     let CurveGeo::Hyperbola { f, a, b } = basis else {
         return Ok(());
     };
-    let curve = entity(cx, id)?;
+    let curve = open_conic_explicit_trim_entity(cx, id)?;
     let p = curve.params();
     if curve.name() != "TRIMMED_CURVE" || p.get(5).and_then(Param::as_enum) != Some("CARTESIAN") {
         return Ok(());

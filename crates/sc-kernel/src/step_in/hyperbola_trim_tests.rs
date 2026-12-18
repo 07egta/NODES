@@ -95,3 +95,40 @@ fn cartesian_hyperbola_edge_trim_checks_all_composed_senses_with_or_without_seco
     }
     assert_eq!((matched, refused), (8, 8));
 }
+
+#[test]
+fn hyperbola_trim_behind_single_3d_surface_curve_keeps_its_range_and_sense() {
+    let direct = include_str!("fixtures/hyperbolic-edge-trim-sheet.step");
+    let wrapped =
+        direct.replace("#16=EDGE_CURVE('',#8,#9,#12,.T.);", "#39=SURFACE_CURVE('',#12,(#23),.CURVE_3D.);\n#16=EDGE_CURVE('',#8,#9,#39,.T.);");
+    let narrowed = wrapped
+        .replace("#10=CARTESIAN_POINT('',(5.,-3.,0.));", "#10=CARTESIAN_POINT('',(4.333333333333333,-1.666666666666667,0.));")
+        .replace("#11=CARTESIAN_POINT('',(5.,3.,0.));", "#11=CARTESIAN_POINT('',(4.333333333333333,1.666666666666667,0.));")
+        .replace(
+            "#12=TRIMMED_CURVE('',#5,(#10),(#11),.T.,.CARTESIAN.);",
+            "#12=TRIMMED_CURVE('',#5,(PARAMETER_VALUE(-0.4),#10),(#11,PARAMETER_VALUE(0.4)),.T.,.CARTESIAN.);",
+        );
+    let wrong_sense = wrapped.replace("#16=EDGE_CURVE('',#8,#9,#39,.T.);", "#16=EDGE_CURVE('',#8,#9,#39,.F.);");
+    assert_ne!(direct, wrapped);
+    assert_ne!(wrapped, narrowed);
+    assert_ne!(wrapped, wrong_sense);
+    for source in [&wrapped, &narrowed, &wrong_sense] {
+        assert_eq!(step_validate(source).unwrap(), 39);
+    }
+    let signature = |src| {
+        let result = step_import(src).unwrap();
+        let [sheet] = result.bodies.as_slice() else { panic!("expected one open sheet") };
+        assert!(result.warnings.is_empty() && !sheet.closed);
+        (sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count(), measure::measure(&sheet.body).unwrap().area)
+    };
+    let (faces, edges, vertices, area) = signature(&wrapped);
+    assert_eq!((faces, edges, vertices), (1, 2, 2));
+    assert!((area - (15.0 - 16.0 * std::f64::consts::LN_2)).abs() < 1.5e-3);
+    assert_eq!((faces, edges, vertices, area), signature(direct));
+    for (source, message) in [(narrowed, "outside its declared trim interval"), (wrong_sense, "edge sense disagrees")] {
+        match step_import(&source) {
+            Ok(result) => panic!("3D wrapper accepted a conflicting trim: {message}; bodies={}", result.bodies.len()),
+            Err(error) => assert!(error.to_string().contains(message), "{error}"),
+        }
+    }
+}

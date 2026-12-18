@@ -406,3 +406,41 @@ fn explicit_parabola_sheet_rejects_off_support_and_out_of_interval_vertices() {
         assert!(err.contains(expected), "{err}");
     }
 }
+
+#[test]
+fn parabola_trim_behind_single_3d_surface_curve_keeps_its_range_and_sense() {
+    let direct = include_str!("fixtures/parabolic-edge-trim-sheet.step");
+    let wrapped =
+        direct.replace("#16=EDGE_CURVE('',#8,#9,#12,.T.);", "#39=SURFACE_CURVE('',#12,(#23),.CURVE_3D.);\n#16=EDGE_CURVE('',#8,#9,#39,.T.);");
+    let shortened = wrapped
+        .replace("#10=CARTESIAN_POINT('',(1.,-2.,0.));", "#10=CARTESIAN_POINT('',(0.25,-1.,0.));")
+        .replace("#11=CARTESIAN_POINT('',(1.,2.,0.));", "#11=CARTESIAN_POINT('',(0.25,1.,0.));")
+        .replace(
+            "#12=TRIMMED_CURVE('',#5,(#10),(#11),.T.,.CARTESIAN.);",
+            "#12=TRIMMED_CURVE('',#5,(PARAMETER_VALUE(-1.),#10),(#11),.T.,.CARTESIAN.);",
+        );
+    let flipped_sense =
+        wrapped.replace("#12=TRIMMED_CURVE('',#5,(#10),(#11),.T.,.CARTESIAN.);", "#12=TRIMMED_CURVE('',#5,(#10),(#11),.F.,.CARTESIAN.);");
+    assert_ne!(wrapped, direct);
+    assert_ne!(shortened, wrapped);
+    assert_ne!(flipped_sense, wrapped);
+    for source in [&wrapped, &shortened, &flipped_sense] {
+        assert_eq!(step_validate(source).unwrap(), 39);
+    }
+    let area = |src| {
+        let parsed = step_import(src).unwrap();
+        let [sheet] = parsed.bodies.as_slice() else { panic!("expected one open sheet") };
+        assert!(parsed.warnings.is_empty() && !sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 2, 2));
+        measure::measure(&sheet.body).unwrap().area
+    };
+    let measured = area(&wrapped);
+    assert!((measured - 8.0 / 3.0).abs() < 4e-4);
+    assert_eq!(measured, area(direct));
+    for (source, message) in [(shortened, "outside its declared trim interval"), (flipped_sense, "trim sense disagrees")] {
+        match step_import(&source) {
+            Ok(result) => panic!("3D wrapper accepted a conflicting trim: {message}; bodies={}", result.bodies.len()),
+            Err(error) => assert!(error.to_string().contains(message), "{error}"),
+        }
+    }
+}
