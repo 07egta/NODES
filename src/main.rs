@@ -23,6 +23,7 @@ mod help;
 mod lock_visual;
 mod math_mapper_ui;
 mod melt;
+mod native_port_inspector;
 mod node_icons;
 mod node_icons_pm;
 mod node_search_view;
@@ -159,6 +160,12 @@ fn main() -> eframe::Result<()> {
             startup::fail("Usage: NODES --edit-ports PROJECT.morph");
         }
         return typed_port_editor::launch(Path::new(&args[1]), icon());
+    }
+    if command == Some("--inspect-native-ports") {
+        if args.len() != 2 {
+            startup::fail("Usage: NODES --inspect-native-ports PROJECT.morph");
+        }
+        return native_port_inspector::launch(Path::new(&args[1]), icon());
     }
     if command == Some("--inspect-ports") {
         if args.len() != 2 {
