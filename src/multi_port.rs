@@ -16,6 +16,7 @@ pub mod graph;
 mod legacy_copy;
 pub mod list_item;
 pub mod native_file;
+pub mod native_inspect;
 pub mod preview;
 pub mod session;
 
@@ -1476,3 +1477,6 @@ mod stable_adapter_tests {
         assert!(!r.timings[&total].cached);
     }
 }
+
+#[cfg(test)]
+mod v3_composed_tests;

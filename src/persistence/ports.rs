@@ -20,6 +20,7 @@ pub mod native;
 pub enum SourceFormat {
     LegacyV1,
     TaggedV2,
+    NativeV3,
 }
 
 /// A validated document and the exact bytes observed at its original path.
@@ -94,6 +95,7 @@ fn source_format(source: &[u8]) -> Result<SourceFormat, String> {
     match header.schema_version {
         super::SCHEMA_VERSION => Ok(SourceFormat::LegacyV1),
         PORT_SCHEMA_VERSION => Ok(SourceFormat::TaggedV2),
+        crate::multi_port::native_file::NATIVE_SCHEMA_VERSION => Ok(SourceFormat::NativeV3),
         _ => Err("unsupported port-project version".into()),
     }
 }
