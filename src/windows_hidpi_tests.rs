@@ -2,7 +2,7 @@
 //! RawInput is already in egui points; OS event delivery is not simulated.
 use crate::{
     canvas::GraphCanvas,
-    file_picker::{FilePicker, FileTask, PickerEvent},
+    file_picker::{FilePicker, FileTask, PickerEvent, SaveDestination},
     theme,
 };
 use eframe::egui::{self, Pos2, Rect, Shape};
@@ -280,7 +280,7 @@ fn windows_hidpi_file_picker_painted_buttons_return_only_expected_action() {
                 let (_, event) = frame(vec![button(hit, false)]);
                 if save {
                     assert!(
-                        matches!(event, Some(PickerEvent::Chosen(path)) if path == destination),
+                        matches!(event, Some(PickerEvent::SaveChosen(path, SaveDestination::Unused)) if path == destination),
                         "save action at DPI {native}, UI {app}"
                     );
                 } else {

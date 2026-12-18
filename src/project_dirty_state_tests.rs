@@ -73,7 +73,8 @@ impl Fixture {
         let picker = self.app.file_picker.take().expect("Save As picker");
         assert!(picker.task == FileTask::Save);
         let _ = self.ctx.run(egui::RawInput::default(), |ctx| {
-            self.app.finish_save_picker(path.to_path_buf(), ctx);
+            self.app
+                .finish_save_picker(path.to_path_buf(), &SaveDestination::Unused, ctx);
         });
     }
 
