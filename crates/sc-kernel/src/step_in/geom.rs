@@ -643,6 +643,114 @@ fn open_conic_param(g: &CurveGeo, p: mt::Point3, tol: f64) -> R<f64> {
     Ok(t)
 }
 
+/// A Cartesian master can carry a point and a redundant finite parameter in
+/// either order. Do not let the alternate parameter override the authored point.
+fn explicit_cartesian_trim_ref(entry: Option<&Param>) -> Option<u64> {
+    let parameter = |value: &Param| match value {
+        Param::Typed(name, values) if name == "PARAMETER_VALUE" => match values.as_slice() {
+            [Param::Int(_)] => true,
+            [Param::Real(value)] => value.is_finite(),
+            _ => false,
+        },
+        _ => false,
+    };
+    match entry?.as_list()? {
+        [Param::Ref(id)] => Some(*id),
+        [Param::Ref(id), other] | [other, Param::Ref(id)] if parameter(other) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Resolve exactly one unambiguous 3D-master surface wrapper. Other wrapper
+/// kinds, PCURVE masters and nested wrappers retain the previous route.
+fn open_conic_explicit_trim_entity<'a>(cx: &Ctx<'a>, id: u64) -> R<&'a Entity> {
+    let source = entity(cx, id)?;
+    if source.name() == "SURFACE_CURVE"
+        && source.params().get(3).and_then(Param::as_enum) == Some("CURVE_3D")
+        && let Some(inner) = source.params().get(1).and_then(Param::as_ref_id)
+    {
+        return entity(cx, inner);
+    }
+    Ok(source)
+}
+
+/// A singleton STEP parameter selector is strictly a finite real or integer,
+/// not a nested measure and not an alternate Cartesian/parameter pair.
+fn explicit_single_parameter(entry: Option<&Param>) -> Option<f64> {
+    let [Param::Typed(name, values)] = entry?.as_list()? else {
+        return None;
+    };
+    if name != "PARAMETER_VALUE" {
+        return None;
+    }
+    let parameter = match values.as_slice() {
+        [Param::Int(n)] => *n as f64,
+        [Param::Real(n)] => *n,
+        _ => return None,
+    };
+    parameter.is_finite().then_some(parameter)
+}
+
+/// Respect the explicitly authored interval before building a legacy open-
+/// parabola edge from its vertices. Other trim forms keep their old route;
+/// this does not convert swept profiles or reinterpret an edge's direction.
+pub(super) fn validate_explicit_parabola_edge_trim(cx: &Ctx, id: u64, basis: &CurveGeo, front: mt::Point3, back: mt::Point3) -> R<()> {
+    let CurveGeo::Parabola { f, focal } = basis else {
+        return Ok(());
+    };
+    let curve = open_conic_explicit_trim_entity(cx, id)?;
+    let p = curve.params();
+    if curve.name() != "TRIMMED_CURVE" {
+        return Ok(());
+    }
+    let Some(inner) = p.get(1).and_then(Param::as_ref_id) else {
+        return Ok(());
+    };
+    let master = p.get(5).and_then(Param::as_enum);
+    let (start, end, sense) = match master {
+        Some("CARTESIAN") => {
+            let (Some(first), Some(second)) = (explicit_cartesian_trim_ref(p.get(2)), explicit_cartesian_trim_ref(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "PARABOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("parabola trim without a sense")?;
+            let selector =
+                |id| open_conic_param(basis, point(cx, id)?, cx.snap).map_err(|err| format!("parabola trim selector is off its basis: {err}"));
+            (selector(first)?, selector(second)?, sense)
+        }
+        // A directly authored PARABOLA parameter is dimensionless in STEP:
+        // P(u)=C+F(u²x+2uy). Do not convert it with the angle-unit scale.
+        Some("PARAMETER") if entity(cx, id)?.name() == "TRIMMED_CURVE" => {
+            let (Some(first), Some(second)) = (explicit_single_parameter(p.get(2)), explicit_single_parameter(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "PARABOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("parabola trim without a sense")?;
+            (first, second, sense)
+        }
+        _ => return Ok(()),
+    };
+    if (sense && start >= end) || (!sense && start <= end) {
+        return Err("parabola trim sense disagrees with its endpoints".into());
+    }
+    let (lo, hi) = (start.min(end), start.max(end));
+    for vertex in [front, back] {
+        let t = open_conic_param(basis, vertex, cx.snap)?;
+        let bound = t.clamp(lo, hi);
+        // Do not compare distances in dimensionless parameter units. Accept exporter
+        // rounding only when the topological vertex stays within the existing
+        // model-space snap of the endpoint, and preserve the original edge builder.
+        if bound != t && !(vertex.distance(f.at(focal * bound * bound, 2.0 * focal * bound, 0.0)) <= cx.snap) {
+            return Err("parabola edge vertex lies outside its declared trim interval".into());
+        }
+    }
+    Ok(())
+}
+
 /// The open conic between parameters `t0` and `t1` as a kernel curve.
 fn open_conic_curve(g: &CurveGeo, t0: f64, t1: f64) -> R<mt::Curve> {
     match g {
@@ -650,6 +758,75 @@ fn open_conic_curve(g: &CurveGeo, t0: f64, t1: f64) -> R<mt::Curve> {
         CurveGeo::Parabola { f, focal } => Ok(mt::Curve::BSplineCurve(parabola_arc(f, *focal, t0, t1))),
         _ => Err("not an open conic".into()),
     }
+}
+
+/// Validate an explicit Cartesian or directly authored parameter trim of an open hyperbola edge.
+/// Existing geometry stays vertex-built, and ORIENTED_EDGE use remains separate.
+pub(super) fn validate_explicit_hyperbola_edge_trim(
+    cx: &Ctx,
+    id: u64,
+    basis: &CurveGeo,
+    front: mt::Point3,
+    back: mt::Point3,
+    edge_same_sense: bool,
+) -> R<()> {
+    let CurveGeo::Hyperbola { f, a, b } = basis else {
+        return Ok(());
+    };
+    let curve = open_conic_explicit_trim_entity(cx, id)?;
+    let p = curve.params();
+    if curve.name() != "TRIMMED_CURVE" {
+        return Ok(());
+    }
+    let Some(inner) = p.get(1).and_then(Param::as_ref_id) else {
+        return Ok(());
+    };
+    let (start, end, trim_sense) = match p.get(5).and_then(Param::as_enum) {
+        Some("CARTESIAN") => {
+            let (Some(first), Some(second)) = (explicit_cartesian_trim_ref(p.get(2)), explicit_cartesian_trim_ref(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "HYPERBOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("hyperbola trim without a sense")?;
+            let selector =
+                |id| open_conic_param(basis, point(cx, id)?, cx.snap).map_err(|err| format!("hyperbola trim selector is off its basis: {err}"));
+            (selector(first)?, selector(second)?, sense)
+        }
+        // The direct hyperbola uses x=a cosh(t), y=b sinh(t); t is
+        // dimensionless. Preserve the existing fallback for wrappers.
+        Some("PARAMETER") if entity(cx, id)?.name() == "TRIMMED_CURVE" => {
+            let (Some(first), Some(second)) = (explicit_single_parameter(p.get(2)), explicit_single_parameter(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "HYPERBOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("hyperbola trim without a sense")?;
+            (first, second, sense)
+        }
+        _ => return Ok(()),
+    };
+    if start == end || (start < end) != trim_sense {
+        return Err("hyperbola trim sense disagrees with its endpoints".into());
+    }
+    let (lo, hi) = (start.min(end), start.max(end));
+    let vertex_parameter = |vertex: mt::Point3| -> R<f64> {
+        let t = open_conic_param(basis, vertex, cx.snap)?;
+        let bound = t.clamp(lo, hi);
+        // Allow exporter rounding in physical space without changing the existing
+        // vertex or using a dimensionless parameter epsilon.
+        if bound != t && !(vertex.distance(f.at(a * bound.cosh(), b * bound.sinh(), 0.0)) <= cx.snap) {
+            return Err("hyperbola edge vertex lies outside its declared trim interval".into());
+        }
+        Ok(t)
+    };
+    let (front_t, back_t) = (vertex_parameter(front)?, vertex_parameter(back)?);
+    if front_t == back_t || edge_same_sense != ((front_t < back_t) == trim_sense) {
+        return Err("hyperbola edge sense disagrees with its trimmed geometry".into());
+    }
+    Ok(())
 }
 
 fn conic_angle(f: &Frame, a: f64, b: f64, p: mt::Point3) -> f64 {
