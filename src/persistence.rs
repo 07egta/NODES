@@ -105,6 +105,41 @@ impl Project {
         true
     }
 
+    /// Move a displayed Number row while preserving hidden marks at their saved slots.
+    pub fn move_visible_control(&mut self, id: NodeId, offset: isize) -> bool {
+        self.dedupe_controls();
+        let visible: Vec<_> = self
+            .controls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &control)| {
+                self.graph
+                    .node(control)
+                    .filter(|node| node.kind == crate::model::NodeKind::Number)
+                    .map(|_| index)
+            })
+            .collect();
+        let Some(index) = visible.iter().position(|&slot| self.controls[slot] == id) else {
+            return false;
+        };
+        let target = index.saturating_add_signed(offset).min(visible.len() - 1);
+        if target == index {
+            return false;
+        }
+        // Reorder only the displayed slots. Stale and non-Number marks are
+        // still ignored by the UI but are not moved through the saved list.
+        if index < target {
+            for pair in visible[index..=target].windows(2) {
+                self.controls.swap(pair[0], pair[1]);
+            }
+        } else {
+            for pair in visible[target..=index].windows(2).rev() {
+                self.controls.swap(pair[0], pair[1]);
+            }
+        }
+        true
+    }
+
     /// Remove every mark for this node. Returns whether anything was removed.
     pub fn remove_control(&mut self, id: NodeId) -> bool {
         self.dedupe_controls();
