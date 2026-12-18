@@ -1277,26 +1277,22 @@ mod tests {
     fn conic_derivatives_keep_local_shape_under_exact_large_translation() {
         use std::f64::consts::FRAC_1_SQRT_2;
         for w in [FRAC_1_SQRT_2, 0.25, 2.0, -0.25] {
-            let quarter = Seg2::Conic {
-                a: Vec2::X,
-                apex: Vec2::new(1.0, 1.0),
-                b: Vec2::Y,
-                w,
-            };
+            let quarter = Seg2::Conic { a: Vec2::X, apex: Vec2::new(1.0, 1.0), b: Vec2::Y, w };
             // All three control points remain exactly representable when translated.
             // The derivative is in the segment's own parameter, so translations do not change it.
-            for translation in [
-                Vec2::new(2f64.powi(32), -2f64.powi(31)),
-                Vec2::new(-2f64.powi(36), 2f64.powi(35)),
-                Vec2::new(2f64.powi(48), -2f64.powi(48)),
-            ] {
+            for translation in
+                [Vec2::new(2f64.powi(32), -2f64.powi(31)), Vec2::new(-2f64.powi(36), 2f64.powi(35)), Vec2::new(2f64.powi(48), -2f64.powi(48))]
+            {
                 let moved = quarter.map_controls(|p| p + translation);
                 for t in [0.0, 0.125, 0.4375, 0.5, 0.9375, 1.0] {
                     let want = quarter.derivatives(t, 4).unwrap();
                     let got = moved.derivatives(t, 4).unwrap();
                     for (order, (actual, expected)) in got.iter().zip(&want).enumerate() {
-                        assert!(((*actual - *expected).len()) <= 2e-13 * expected.len().max(1.0),
-                            "weight {w}, shift {translation:?}, t={t}, order {}: {actual:?} vs {expected:?}", order + 1);
+                        assert!(
+                            ((*actual - *expected).len()) <= 2e-13 * expected.len().max(1.0),
+                            "weight {w}, shift {translation:?}, t={t}, order {}: {actual:?} vs {expected:?}",
+                            order + 1
+                        );
                     }
                     let first = moved.derivative(t);
                     assert!((first - want[0]).len() <= 2e-13 * want[0].len().max(1.0));
