@@ -348,3 +348,100 @@ fn reversed_trim_behind_surface_curve_keeps_closed_cone_piece() {
     assert_ne!(authored, control);
     import_piece(&authored, hyperbola_piece_volume());
 }
+
+#[test]
+fn uniform_tiny_step_surface_weights_do_not_erase_tangents() {
+    use mt::{ParametricSurface, ParametricSurface3D};
+    let point = mt::Point3::new(0.5, 2.25, 0.1875);
+    let du = mt::Vector3::new(2., 0., 0.75);
+    let dv = mt::Vector3::new(0., 3., 0.25);
+    for weight in ["1.", "1.E-170"] {
+        let document = format!("{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(0.,3.,0.));
+#3=CARTESIAN_POINT('',(2.,0.,0.));
+#4=CARTESIAN_POINT('',(2.,3.,1.));
+#5=(BOUNDED_SURFACE()B_SPLINE_SURFACE(1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((({weight},{weight}),({weight},{weight})))REPRESENTATION_ITEM('')SURFACE());
+{TAIL}");
+        let ex = p21::parse(&document).unwrap();
+        let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let surface = geom::surface(&cx, 5, &[], &[], true, 0).unwrap();
+        assert!(matches!(surface, mt::Surface::NurbsSurface(_)));
+        assert!((surface.subs(0.25, 0.75) - point).magnitude() < 1e-10, "weight {weight}");
+        let a = surface.uder(0.25, 0.75);
+        let b = surface.vder(0.25, 0.75);
+        assert!(
+            (a - du).magnitude() < 1e-10 && (b - dv).magnitude() < 1e-10,
+            "common rational weight scale erased native surface tangents: weight={weight}, du={a:?}, dv={b:?}"
+        );
+        assert!(surface.normal(0.25, 0.75).dot(du.cross(dv).normalize()) > 1. - 1e-10);
+    }
+}
+
+#[test]
+fn step_tiny_uniform_nurbs_weights_keep_a_bounded_sheet_on_disk() {
+    let input=format!("{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(0.,3.,0.));
+#3=CARTESIAN_POINT('',(2.,0.,0.));
+#4=CARTESIAN_POINT('',(2.,3.,1.));
+#5=(BOUNDED_SURFACE()B_SPLINE_SURFACE(1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(((1.E-170,1.E-170),(1.E-170,1.E-170)))REPRESENTATION_ITEM('')SURFACE());
+#6=VERTEX_POINT('',#1);
+#7=VERTEX_POINT('',#2);
+#8=VERTEX_POINT('',#3);
+#9=VERTEX_POINT('',#4);
+#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#3),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#11=B_SPLINE_CURVE_WITH_KNOTS('',1,(#3,#4),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#12=B_SPLINE_CURVE_WITH_KNOTS('',1,(#4,#2),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#13=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#1),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#14=EDGE_CURVE('',#6,#8,#10,.T.);
+#15=EDGE_CURVE('',#8,#9,#11,.T.);
+#16=EDGE_CURVE('',#9,#7,#12,.T.);
+#17=EDGE_CURVE('',#7,#6,#13,.T.);
+#18=ORIENTED_EDGE('',*,*,#14,.T.);
+#19=ORIENTED_EDGE('',*,*,#15,.T.);
+#20=ORIENTED_EDGE('',*,*,#16,.T.);
+#21=ORIENTED_EDGE('',*,*,#17,.T.);
+#22=EDGE_LOOP('',(#18,#19,#20,#21));
+#23=FACE_OUTER_BOUND('',#22,.T.);
+#24=ADVANCED_FACE('',(#23),#5,.T.);
+#25=OPEN_SHELL('',(#24));
+#26=SHELL_BASED_SURFACE_MODEL('rational sheet',(#25));
+#27=SHAPE_REPRESENTATION('',(#26),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}");
+    use solidcraft_geom::Vec3;
+    let sample = |body: &crate::Body| {
+        let plan = body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!(plan.faces.len(), 1);
+        assert_eq!(plan.edges.len(), 4);
+        let mesh = plan.evaluate();
+        assert!(!mesh.triangles.is_empty());
+        for (x, y) in [(0.25, 0.4), (0.5, 2.25), (1.7, 2.4)] {
+            let d = mesh.raycast(Vec3::new(x, y, 2.), -Vec3::Z).expect("bounded bilinear face at interior probe").0;
+            let z = x * y / 6.;
+            assert!((2. - d - z).abs() < 0.02, "bounded surface height");
+        }
+        for (x, y) in [(-0.1, 1.), (2.1, 1.), (1., 3.1)] {
+            assert!(mesh.raycast(Vec3::new(x, y, 2.), -Vec3::Z).is_none());
+        }
+    };
+    let read = |raw: &str| {
+        let doc = step_import(raw).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        assert_eq!(doc.bodies.len(), 1);
+        assert!(!doc.bodies[0].closed && !doc.bodies[0].body.is_mesh());
+        sample(&doc.bodies[0].body);
+        doc
+    };
+    let parsed = read(&input);
+    let bytes = step_export(&[&parsed.bodies[0].body], "Bilinear weight gauge").unwrap();
+    if let Some(path) = std::env::var_os("NODES_GAUGE_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(path).unwrap().write_all(bytes.as_bytes()).unwrap();
+    }
+    let _ = read(&bytes);
+}
