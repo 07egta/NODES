@@ -418,9 +418,9 @@ impl Inspector {
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         self.results = None;
-        for id in &ids {
-            self.published.remove(id);
-        }
+        // This inspector owns an immutable document. While evaluation is
+        // pending, painting hides its old values; retain those complete values
+        // if a refresh is cancelled or fails.
         let requested = ids.clone();
         let started = std::thread::Builder::new()
             .name("nodes-port-inspector".into())
@@ -487,7 +487,10 @@ impl Inspector {
             // Prioritize new detail pages; old headline/type/timing stay visible
             // even if their optional detail text must be released.
             let mut remaining = DETAIL_CELLS.saturating_sub(detail_cost(&next));
-            for previous in self.published.values_mut() {
+            for (endpoint, previous) in &mut self.published {
+                if next.contains_key(endpoint) {
+                    continue;
+                }
                 if let Some(detail) = &previous.detail {
                     if detail.cells <= remaining {
                         remaining -= detail.cells;
@@ -2094,6 +2097,130 @@ mod inspector_tests {
             assert_eq!(preview.headline, "1 枝 · 10000 個");
             assert_eq!(preview.kinds, vec![DataType::Number]);
         }
+    }
+
+    #[test]
+    fn cancelling_an_actual_refresh_restores_the_last_good_detail() {
+        let mut graph = Graph::default();
+        let node = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let doc = PortProject::from_legacy(Project::new("refresh", graph)).unwrap();
+        let bytes = doc.encode().unwrap();
+        let endpoint = PortRef { node, port: 1 };
+        let mut view = Inspector::new(Ok(doc));
+        let ctx = egui::Context::default();
+        let paint = |v: &mut Inspector| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 720.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| v.show_detail(ctx),
+            );
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 720.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| v.show_detail(ctx),
+            )
+        };
+        let settle = |v: &mut Inspector| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while v.job.is_some() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the real preview worker did not settle"
+                );
+                v.poll_job();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let has = |frame: &egui::FullOutput, label: &str| {
+            frame.shapes.iter().any(|s| find(&s.shape, label).is_some())
+        };
+        view.open_detail(endpoint);
+        view.start(&ctx, vec![endpoint]);
+        assert!(view.job.is_some());
+        settle(&mut view);
+        assert!(matches!(view.results, Some(Ok(()))));
+        let old = &view.published[&endpoint];
+        let (path, values) = &old.detail.as_ref().unwrap().branches[0];
+        let path_label = format!("{path} · {} 個", values.len());
+        assert!(has(&paint(&mut view), &path_label));
+
+        view.start(&ctx, vec![endpoint]);
+        let worker = view.job.as_ref().expect("real refresh started");
+        worker.cancel.store(true, Ordering::Relaxed);
+        let pending = paint(&mut view);
+        assert!(has(&pending, "計算中") && !has(&pending, &path_label));
+        settle(&mut view);
+        assert!(matches!(&view.results, Some(Err(e)) if e==CANCELLED));
+        let after = paint(&mut view);
+        assert!(
+            has(&after, &path_label),
+            "cancelled refresh lost the last published detail"
+        );
+        assert!(!has(&after, "未計算"));
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn replacement_counts_only_surviving_detail_pages() {
+        let make_summary = |value| {
+            let tree = Ok(Tree {
+                branches: BTreeMap::from([
+                    (vec![1], vec![Value::Number(value); 12_000]),
+                    (vec![2], vec![]),
+                    (vec![10], vec![Value::Number(10.)]),
+                ]),
+            });
+            let mut available = DETAIL_CELLS;
+            summarize_port(Some(&tree), None, &mut available)
+        };
+        let [x, y, z] = [1, 2, 3].map(|port| PortRef { node: 1, port });
+        let mut inspector = Inspector::new(Err("cache only".into()));
+        let send = |v: &mut Inspector, endpoint, value| {
+            let (tx, result) = mpsc::sync_channel(1);
+            v.job = Some(Job {
+                requested: vec![endpoint],
+                cancel: Arc::new(AtomicBool::new(false)),
+                result,
+            });
+            tx.send(Ok(BTreeMap::from([(endpoint, make_summary(value))])))
+                .unwrap();
+            v.poll_job();
+        };
+        inspector
+            .published
+            .extend([(x, make_summary(1.)), (y, make_summary(2.))]);
+        let original = detail_cost(&inspector.published);
+        send(&mut inspector, x, 3.);
+        assert_eq!(
+            detail_cost(&inspector.published),
+            original,
+            "replacement evicted detail that fits in the final budget"
+        );
+        let x_data = inspector.published[&x].detail.as_ref().unwrap();
+        let y_data = inspector.published[&y].detail.as_ref().unwrap();
+        assert_eq!(x_data.branches[0].1[0], "3");
+        assert_eq!(y_data.branches[0].1[0], "2");
+        assert_eq!(y_data.branches[1], ("{2}".into(), vec![]));
+        assert_eq!(y_data.branches[2], ("{10}".into(), vec!["10".into()]));
+
+        send(&mut inspector, z, 4.);
+        assert!(detail_cost(&inspector.published) <= DETAIL_CELLS);
+        assert!(inspector.published[&z].detail.is_some());
+        assert_eq!(inspector.published.len(), 3);
+        assert!(
+            inspector.published[&y].detail.is_none(),
+            "genuine overflow must still evict optional detail"
+        );
     }
 
     #[test]
