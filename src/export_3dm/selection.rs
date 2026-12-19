@@ -74,6 +74,18 @@ impl SceneSelection {
     pub fn write(&self, path: &Path) -> Result<(u64, Export3dmSummary), String> {
         self.attach_notes(write_scene(path, &self.meshes, &self.breps))
     }
+
+    /// Write only to a fresh destination. If it appears while encoding or
+    /// staging, keep the existing file instead of replacing it.
+    pub fn write_new(&self, path: &Path) -> Result<(u64, Export3dmSummary), String> {
+        self.attach_notes((|| {
+            let (bytes, summary) = super::encode_scene(&self.meshes, &self.breps)?;
+            let size = u64::try_from(bytes.len())
+                .map_err(|_| "3DM: ファイルの大きさを表せませんでした。".to_string())?;
+            crate::persistence::publish_new_bytes(path, &bytes)?;
+            Ok((size, summary))
+        })())
+    }
 }
 
 #[cfg(test)]
