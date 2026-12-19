@@ -445,3 +445,47 @@ fn step_tiny_uniform_nurbs_weights_keep_a_bounded_sheet_on_disk() {
     }
     let _ = read(&bytes);
 }
+
+#[test]
+fn comparable_tiny_nonuniform_step_surface_weights_preserve_shape_and_tangents() {
+    use mt::ParametricSurface3D;
+    let build = |weights: [f64; 4]| {
+        let [w0, w1, w2, w3] = weights;
+        let document = format!("{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(0.,3.,0.));
+#3=CARTESIAN_POINT('',(2.,0.,0.));
+#4=CARTESIAN_POINT('',(2.,3.,1.));
+#5=(BOUNDED_SURFACE() B_SPLINE_SURFACE(1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE((({w0:.17E},{w1:.17E}),({w2:.17E},{w3:.17E}))) REPRESENTATION_ITEM('') SURFACE());
+{TAIL}");
+        let ex = p21::parse(&document).unwrap();
+        let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let mt::Surface::NurbsSurface(surface) = geom::surface(&cx, 5, &[], &[], true, 0).unwrap() else { panic!("reference NURBS surface") };
+        surface
+    };
+    let weights = [1., 2., 4., 8.];
+    let hw = |surface: mt::NurbsSurface<mt::Vector4>| {
+        surface.into_non_rationalized().control_points().iter().flatten().map(|v| v.w.to_bits()).collect::<Vec<_>>()
+    };
+    let normal = mt::Vector3::new(-18. / 7., -8. / 7., 6.).normalize();
+    let point = mt::Point3::new(8. / 7., 18. / 7., 24. / 49.);
+    let du = mt::Vector3::new(128. / 49., 0., 384. / 343.);
+    let dv = mt::Vector3::new(0., 96. / 49., 128. / 343.);
+    let power = f64::from_bits((423u64) << 52); // 2^-600, exact normal scale.
+    for factor in [1., power] {
+        let s = build(weights.map(|w| w * factor));
+        let (u, v) = (0.25, 0.75);
+        assert!((s.subs(u, v) - point).magnitude() < 1e-10, "different nonuniform shape");
+        assert!(
+            (s.uder(u, v) - du).magnitude() < 1e-10 && (s.vder(u, v) - dv).magnitude() < 1e-10,
+            "comparable small nonuniform weight scale erased native tangents: factor {factor}, uder={:?}, vder={:?}",
+            s.uder(u, v),
+            s.vder(u, v)
+        );
+        assert!(s.normal(u, v).dot(normal) > 1. - 1e-10);
+    }
+    assert_eq!(hw(build(weights)), weights.map(f64::to_bits));
+    assert_eq!(hw(build(weights.map(|w| w * power))), weights.map(|w| (w / 8.).to_bits()));
+    let wide = [power, power, power / 1024., power];
+    assert_eq!(hw(build(wide)), wide.map(f64::to_bits), "do not silently normalize extremely different weights");
+}
