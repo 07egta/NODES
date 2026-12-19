@@ -355,3 +355,109 @@ fn rotated_and_translated_cylindrical_preview_keeps_both_windows() {
         );
     }
 }
+
+#[test]
+fn binary_stl_rounds_rigid_cylinder_without_closing_its_windows() {
+    use nodes::kernel_bridge::BrepValue;
+    use nodes::model::{Tree, Value};
+    use std::sync::Arc;
+
+    let body = from_portable_brep(wall(0, false)).unwrap();
+    let placed = solidcraft_kernel::transform_matrix(
+        &body,
+        [
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [1., 0., 0., 0.],
+            [256., -128., 32., 1.],
+        ],
+    )
+    .unwrap();
+    let value = BrepValue::new(placed, &|| false).unwrap();
+    let original = value.preview().clone();
+    let tree = Tree::single(Value::Brep(Arc::new(value)));
+    let serial = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "nodes-rigid-cylinder-stl-{}-{serial}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("回転した円筒面.stl");
+    let report = nodes::persistence::export_stl(&file, &[tree]).unwrap();
+    let actual = std::fs::read(&file).unwrap();
+    let reopened = nodes::import::parse_stl(&actual, &|| false).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+
+    assert_eq!(report.skipped_values, 0);
+    assert_eq!(report.degenerate_triangles, 0);
+    assert!(!report.is_closed(), "the STL still encodes an open sheet");
+    assert!(actual.starts_with(b"NODES binary STL"));
+    assert_eq!(actual.len(), 84 + original.triangles.len() * 50);
+    assert_eq!(
+        u32::from_le_bytes(actual[80..84].try_into().unwrap()) as usize,
+        original.triangles.len()
+    );
+    let vector_at = |facet: &[u8], offset: usize| -> [f32; 3] {
+        std::array::from_fn(|axis| {
+            let i = offset + 4 * axis;
+            f32::from_le_bytes(facet[i..i + 4].try_into().unwrap())
+        })
+    };
+    let as_vec = |[x, y, z]: [f32; 3]| Vec3::new(f64::from(x), f64::from(y), f64::from(z));
+    let mut worst_component = 0.0_f64;
+    for (bytes, t) in actual[84..].chunks_exact(50).zip(&original.triangles) {
+        let normal = as_vec(vector_at(bytes, 0));
+        let stored = [
+            vector_at(bytes, 12),
+            vector_at(bytes, 24),
+            vector_at(bytes, 36),
+        ];
+        let expected = t.map(|index| original.vertices[index as usize]);
+        for (xyz, source) in stored.into_iter().zip(expected) {
+            for (out, model) in xyz.into_iter().zip(source) {
+                assert_eq!(out.to_bits(), (model as f32).to_bits());
+                worst_component = worst_component.max((f64::from(out) - model).abs());
+            }
+        }
+        let [a, b, c] = stored.map(as_vec);
+        let cross = (b - a)
+            .cross(c - a)
+            .normalized()
+            .expect("stored finite nonzero facet");
+        assert!((normal.len() - 1.0).abs() < 1e-6 && normal.dot(cross) > 1.0 - 1e-6);
+        let mid = (a + b + c) / 3.0;
+        assert!(normal.dot(Vec3::new(0., mid.y + 128., mid.z - 32.)) > 0.0);
+    }
+    assert!(worst_component <= 2.0_f64.powi(-16));
+    eprintln!("rigid cylinder max encoded coordinate error (mm): {worst_component:.9}");
+
+    assert_eq!(report.triangles, reopened.triangles.len());
+    assert!(report.open_edges > 0);
+    assert_eq!(boundary_components(boundary_edges(&reopened)), 3);
+    let mesh = solidcraft_geom::Mesh {
+        positions: reopened
+            .vertices
+            .iter()
+            .map(|&[x, y, z]| Vec3::new(x, y, z))
+            .collect(),
+        triangles: reopened.triangles,
+        ..Default::default()
+    };
+    for (angle, z, hit) in [
+        (0.0_f64, 5., false),
+        (0.64, 1.5, false),
+        (0.31, 5., true),
+        (0., 8., true),
+    ] {
+        let dir = Vec3::new(0., angle.cos(), angle.sin());
+        let actual = mesh.raycast(Vec3::new(256. + z, -128., 32.), dir);
+        assert_eq!(actual.is_some(), hit, "transformed STL ray {angle}/{z}");
+        if let Some((r, _)) = actual {
+            assert!((r - R).abs() < 0.08);
+        }
+    }
+    assert!((mesh.measure().area - (200. * std::f64::consts::PI / 3. - 18.)).abs() < 0.08);
+}
