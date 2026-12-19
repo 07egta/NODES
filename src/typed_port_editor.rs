@@ -237,10 +237,25 @@ struct Editor {
 #[derive(Default)]
 struct CloseState {
     opened: Vec<Wire>,
-    tagged_copy: Option<Vec<Wire>>,
+    tagged_copy: Option<TaggedCopy>,
+    verifying: Option<CopyCloseCheck>,
+    copy_not_verified: bool,
     confirming: bool,
-    discarding: bool,
+    closing: bool,
 }
+
+struct TaggedCopy {
+    path: PathBuf,
+    wires: Vec<Wire>,
+    fingerprint: copy::Fingerprint,
+}
+
+struct CopyCloseCheck {
+    ready: mpsc::Receiver<bool>,
+    deadline: Instant,
+}
+
+const COPY_CLOSE_CHECK_LIMIT: Duration = Duration::from_secs(2);
 
 fn windows_reserved_copy_filename(name: &str) -> bool {
     if name.contains(['<', '>', '"', '|', '?', '*']) || name.chars().any(|c| c <= '\u{1f}') {
@@ -303,13 +318,81 @@ impl Editor {
     /// Native close takes precedence over editor events in the same input pass.
     fn close_frame(&mut self, ctx: &egui::Context) -> bool {
         let requested = ctx.input(|input| input.viewport().close_requested());
-        if self.close.discarding {
+        if self.close.closing {
             return true;
         }
-        if requested && !self.close.confirming {
+        let mut failed_check = false;
+        if let Some(check) = &self.close.verifying {
+            if requested {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            match check.ready.try_recv() {
+                Ok(true) if Instant::now() <= check.deadline => {
+                    self.close.verifying = None;
+                    self.close.closing = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Empty) if Instant::now() < check.deadline => {
+                    // Do not permit edits while a close check owns this frame.
+                    // The OS may not interrupt a slow share read, so wait only
+                    // on this finite UI-side deadline, never join the worker.
+                    ctx.request_repaint_after(
+                        check.deadline.saturating_duration_since(Instant::now()),
+                    );
+                    egui::Modal::new(egui::Id::new("typed-port-check-saved-copy")).show(
+                        ctx,
+                        |ui| {
+                            ui.heading("保存した配線コピーを確認中");
+                            ui.spinner();
+                        },
+                    );
+                    return true;
+                }
+                Ok(_) | Err(_) => {
+                    self.close.verifying = None;
+                    failed_check = true;
+                }
+            }
+        }
+        if (requested || failed_check) && !self.close.confirming {
             let current = Self::canonical_wires(self.session.document());
-            if current == self.close.opened || self.close.tagged_copy.as_ref() == Some(&current) {
+            if current == self.close.opened {
                 return true;
+            }
+            if !failed_check
+                && let Some(saved) = &self.close.tagged_copy
+                && saved.wires == current
+            {
+                let (tx, ready) = mpsc::channel();
+                let path = saved.path.clone();
+                let fingerprint = saved.fingerprint;
+                let context = ctx.clone();
+                if std::thread::Builder::new()
+                    .name("nodes-port-copy-check".into())
+                    .spawn(move || {
+                        if tx.send(fingerprint.still_matches(&path)).is_ok() {
+                            context.request_repaint();
+                        }
+                    })
+                    .is_ok()
+                {
+                    let deadline = Instant::now() + COPY_CLOSE_CHECK_LIMIT;
+                    self.close.verifying = Some(CopyCloseCheck { ready, deadline });
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    ctx.request_repaint();
+                    return true;
+                }
+                failed_check = true;
+            }
+            self.close.copy_not_verified = failed_check;
+            if failed_check {
+                // A timed-out thread can no longer close this window. Do not
+                // start an unbounded series of checks for that same receipt.
+                self.close.tagged_copy = None;
+                self.notice =
+                    "保存した配線コピーを確認できませんでした。別の名前で保存し直してください。"
+                        .into();
             }
             self.close.confirming = true;
             // A text edit is not shown behind a modal. Reset only uncommitted
@@ -360,7 +443,7 @@ impl Editor {
                     key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat, ..
                 } if *repeat || navigation || escape)
             });
-            (escape, requested || ime || activation)
+            (escape, requested || failed_check || ime || activation)
         });
         if block_actions {
             // Disabled widgets surrender egui focus. Filter only activation
@@ -380,6 +463,9 @@ impl Editor {
         }
         let modal = egui::Modal::new(egui::Id::new("typed-port-unsaved-close")).show(ctx, |ui| {
             ui.heading("未保存の配線があります");
+            if self.close.copy_not_verified {
+                ui.label("前回の試験形式のコピーを確認できませんでした。");
+            }
             ui.label("直接配線を残すには、編集に戻って試験形式のコピーを保存してください。通常形式のコピーでは直接配線を開き直せません。");
             if self.pending.is_some() {
                 ui.label("出力を選択中です。編集に戻り、接続先を選ぶか「選択を取り消す」を押してから保存してください。");
@@ -395,7 +481,7 @@ impl Editor {
             let (keep, discard) = modal.inner;
             if discard {
                 self.close.confirming = false;
-                self.close.discarding = true;
+                self.close.closing = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if keep || (escape && modal.is_top_modal && !modal.any_popup_open) {
                 self.close.confirming = false;
@@ -430,21 +516,26 @@ impl Editor {
         let destination = self.source.with_file_name(name);
         let (result, completion) = match format {
             CopyFormat::Typed => (
-                copy::publish_copy(self.session.document(), &destination, |_| Ok(())),
+                copy::publish_copy(self.session.document(), &destination, |_| Ok(())).map(Some),
                 "試験形式でコピーを保存しました",
             ),
             CopyFormat::Normal => (
-                copy::publish_normal_copy(self.session.document(), &destination, |_| Ok(())),
+                copy::publish_normal_copy(self.session.document(), &destination, |_| Ok(()))
+                    .map(|()| None),
                 "通常形式でコピーを保存しました",
             ),
         };
         match result {
-            Ok(()) => {
+            Ok(fingerprint) => {
                 self.notice = format!("{completion}: {name}");
-                self.last_copy = Some(destination);
-                if matches!(format, CopyFormat::Typed) {
-                    self.close.tagged_copy = Some(Self::canonical_wires(self.session.document()));
+                if let Some(fingerprint) = fingerprint {
+                    self.close.tagged_copy = Some(TaggedCopy {
+                        path: destination.clone(),
+                        wires: Self::canonical_wires(self.session.document()),
+                        fingerprint,
+                    });
                 }
+                self.last_copy = Some(destination);
             }
             Err(copy::CopyError::Encode(detail)) if matches!(format, CopyFormat::Normal) => {
                 self.notice = normal_copy_encode_notice(self.session.document(), &detail);
@@ -519,7 +610,7 @@ impl Editor {
             return;
         }
         // An authored name can be hundreds of bytes. Keep the result visible
-        // without letting it consume the viewport or discarding its detail.
+        // without letting it consume the viewport or closing its detail.
         ui.add(egui::Label::new(&self.notice).truncate());
         egui::CollapsingHeader::new("操作結果の詳細")
             .id_salt("typed-port-copy-notice")
@@ -5512,6 +5603,183 @@ mod tests {
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
     }
 
+    fn copy_check_closed(
+        editor: &mut Editor,
+        mut frame: impl FnMut(&mut Editor) -> egui::FullOutput,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let out = frame(editor);
+            if out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|v| {
+                    v.commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::Close))
+                })
+            {
+                assert!(editor.close.closing);
+                // The kittest does not destroy this viewport. Clear only its
+                // simulated final close so the next independent event can run.
+                editor.close.closing = false;
+                return true;
+            }
+            if editor.close.confirming {
+                return false;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "copy close verification never returned"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn clean_close_requires_the_saved_tagged_wire_copy_to_remain_present() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "nodes-typed-copy-replaced-{}-{tick}",
+            std::process::id()
+        )));
+        fs::create_dir(&dir.0).unwrap();
+        let source = dir.0.join("原本.morph");
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let add = graph.add(NodeKind::Add, [200., 0.]).unwrap();
+        let link = PortRef {
+            node: point,
+            port: Z_PORT,
+        };
+        let mut opened = PortProject::from_legacy(Project::new("配線の作品", graph)).unwrap();
+        opened.connect(link, add, "a").unwrap();
+        let original = opened.encode().unwrap();
+        fs::write(&source, &original).unwrap();
+
+        for case in ["replaced", "deleted", "late-worker"] {
+            let mut editor = Editor::open(source.clone()).unwrap();
+            let replacement_wire = PortRef {
+                node: point,
+                port: X_PORT,
+            };
+            let lease = editor.session.lease();
+            assert!(
+                editor
+                    .session
+                    .replace_input_wire(&lease, Some(link), Some(replacement_wire), add, "a")
+                    .unwrap()
+            );
+            let edited = editor.session.encoded().to_vec();
+            assert_ne!(original, edited);
+            assert_eq!(
+                original.len(),
+                edited.len(),
+                "replacement must not be caught by length alone"
+            );
+            let filename = match case {
+                "replaced" => "置換対象.morph",
+                "deleted" => "削除対象.morph",
+                _ => "締切の対象.morph",
+            };
+            let destination = dir.0.join(filename);
+            editor.filename = filename.into();
+            editor.save_copy(CopyFormat::Typed);
+            assert_eq!(fs::read(&destination).unwrap(), edited);
+            let reread = PortProject::load_tagged(&destination).unwrap();
+            assert_eq!(reread.wires.len(), 1);
+            assert_eq!(reread.wires[0].from, replacement_wire);
+
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut run = |e: &mut Editor, close: bool| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760., 630.),
+                    )),
+                    ..Default::default()
+                };
+                if close {
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .events
+                        .push(egui::ViewportEvent::Close);
+                }
+                ctx.run(input, |c| eframe::App::update(e, c, &mut frame))
+            };
+            let cancelled = |out: egui::FullOutput| {
+                out.viewport_output
+                    .get(&egui::ViewportId::ROOT)
+                    .is_some_and(|v| {
+                        v.commands
+                            .iter()
+                            .any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+                    })
+            };
+
+            if case == "replaced" {
+                editor.filename = "通常のコピー.morph".into();
+                editor.save_copy(CopyFormat::Normal);
+                assert!(dir.0.join("通常のコピー.morph").is_file());
+            }
+            assert!(cancelled(run(&mut editor, true)));
+            assert!(
+                copy_check_closed(&mut editor, |e| run(e, false)),
+                "unchanged saved tagged copy permits closing even after a normal copy"
+            );
+            match case {
+                "deleted" => {
+                    fs::remove_file(&destination).unwrap();
+                    assert!(cancelled(run(&mut editor, true)));
+                }
+                "replaced" => {
+                    // A different valid tagged file of the same byte length.
+                    fs::write(&destination, &original).unwrap();
+                    let read = PortProject::load_tagged(&destination).unwrap();
+                    assert_eq!(read.wires.len(), 1);
+                    assert_eq!(read.wires[0].from, link);
+                    assert!(cancelled(run(&mut editor, true)));
+                }
+                _ => {
+                    // Already finished, but too late to authorize closing.
+                    // Drive the real frame with a ready channel, not a sleep
+                    // or an indefinitely blocked filesystem operation.
+                    let (sender, ready) = mpsc::channel();
+                    editor.close.verifying = Some(CopyCloseCheck {
+                        ready,
+                        deadline: Instant::now() - Duration::from_millis(10),
+                    });
+                    sender.send(true).unwrap();
+                }
+            }
+            assert!(
+                !copy_check_closed(&mut editor, |e| run(e, false)),
+                "unverified tagged copy must not allow clean close ({case})"
+            );
+            assert!(editor.close.confirming && editor.close.copy_not_verified);
+            assert_eq!(editor.session.encoded(), edited.as_slice());
+            assert_eq!(fs::read(&source).unwrap(), original);
+            match case {
+                "deleted" => assert!(!destination.exists()),
+                "replaced" => assert_eq!(fs::read(&destination).unwrap(), original),
+                _ => assert_eq!(fs::read(&destination).unwrap(), edited),
+            }
+        }
+    }
+
     #[test]
     fn close_keeps_unsaved_wires_until_a_copy_succeeds_or_edit_is_undone() {
         struct Scratch(PathBuf);
@@ -5628,12 +5896,14 @@ mod tests {
         assert_eq!(e.last_copy.as_ref(), Some(&good));
         assert!(PortProject::load_tagged(&good).unwrap().wires.is_empty());
         assert_eq!(fs::read(&origin).unwrap(), original);
-        assert!(!has_cancel(&run(&mut e, vec![], true)));
+        assert!(has_cancel(&run(&mut e, vec![], true)));
+        assert!(copy_check_closed(&mut e, |e| run(e, vec![], false)));
         e.history(true);
         assert_eq!(e.session.encoded(), original);
         assert!(!has_cancel(&run(&mut e, vec![], true)));
         e.history(false);
-        assert!(!has_cancel(&run(&mut e, vec![], true)));
+        assert!(has_cancel(&run(&mut e, vec![], true)));
+        assert!(copy_check_closed(&mut e, |e| run(e, vec![], false)));
 
         let x = PortRef {
             node: sn,
@@ -5711,13 +5981,13 @@ mod tests {
                     .any(|cmd| matches!(cmd, egui::ViewportCommand::Close))
             });
         assert!(!chord_closed);
-        assert!(e.close.confirming && !e.close.discarding);
+        assert!(e.close.confirming && !e.close.closing);
         let _ = run(
             &mut e,
             vec![key(egui::Key::Tab, false), key(egui::Key::Enter, false)],
             false,
         );
-        assert!(e.close.confirming && !e.close.discarding);
+        assert!(e.close.confirming && !e.close.closing);
         assert_eq!(e.session.encoded(), before_chord);
         assert_eq!(fs::read(&origin).unwrap(), original);
         let click = |pressed| egui::Event::PointerButton {
