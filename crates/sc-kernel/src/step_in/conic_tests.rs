@@ -1188,3 +1188,60 @@ fn composite_polyline_rejects_gaps_and_unsupported_segment_types() {
         assert!(error.contains(reason), "{reason}: {error}");
     }
 }
+
+#[test]
+fn composite_polyline_native_rectangle_exports_as_a_bounded_face() {
+    use solidcraft_geom::Vec3;
+    let before = step_import(&composite_polyline_rectangle(true)).unwrap();
+    assert!(before.warnings.is_empty());
+    let text = step_export(&[&before.bodies[0].body], "NODES composite polyline corner").unwrap();
+    fn verify(bytes: &str) {
+        let reopened = step_import(bytes).unwrap();
+        assert!(reopened.warnings.is_empty());
+        let [part] = reopened.bodies.as_slice() else { panic!("not one reopened rectangle") };
+        assert!(!part.closed && !part.body.is_mesh());
+        let mesh = part.body.display_plan_without_fills(0.01).unwrap().evaluate();
+        assert!((mesh.measure().area - 12.).abs() < 1e-7);
+        assert!(mesh.raycast(Vec3::new(3.8, 0.2, -1.), Vec3::Z).is_some());
+        assert!(mesh.raycast(Vec3::new(4.1, 0.2, -1.), Vec3::Z).is_none());
+    }
+    verify(&text);
+    if let Some(path) = std::env::var_os("NODES_COMPOSITE_ROUNDTRIP_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(text.as_bytes()).unwrap();
+        let bytes = std::fs::read_to_string(path).unwrap();
+        assert_eq!(bytes, text);
+        verify(&bytes);
+    }
+}
+
+#[test]
+fn a_trimmed_composite_cannot_silently_replace_its_authored_interval() {
+    // The lexically valid trim ends at #2, not the far endpoint #3 claimed by
+    // the topological edge. Accepting the full composite would invent a face.
+    let source = composite_polyline_rectangle(true).replace(
+        "#50=EDGE_CURVE('',#10,#11,#41,.T.);",
+        "#42=TRIMMED_CURVE('',#41,(#1),(#2),.T.,.CARTESIAN.);
+#50=EDGE_CURVE('',#10,#11,#42,.T.);",
+    );
+    assert!(source.contains("#42=TRIMMED_CURVE"));
+    let error = match step_import(&source) {
+        Ok(doc) => panic!("nonconic trim incorrectly ignored; {} face(s) admitted", doc.bodies.len()),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("TRIMMED_CURVE on a composite polyline"));
+}
+
+#[test]
+fn composite_trim_is_refused_even_behind_a_surface_curve_alias() {
+    let source = composite_polyline_rectangle(true).replace(
+        "#50=EDGE_CURVE('',#10,#11,#41,.T.);",
+        "#44=SURFACE_CURVE('',#41,(),.CURVE_3D.);
+#42=TRIMMED_CURVE('',#44,(#1),(#2),.T.,.CARTESIAN.);
+#50=EDGE_CURVE('',#10,#11,#42,.T.);",
+    );
+    let ex = p21::parse(&source).unwrap();
+    let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+    let Err(error) = geom::curve(&cx, 42, 0) else { panic!("alias must not erase the composite basis provenance") };
+    assert!(error.contains("TRIMMED_CURVE on a composite polyline"));
+}

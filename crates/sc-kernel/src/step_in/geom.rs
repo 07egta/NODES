@@ -574,8 +574,30 @@ fn conic_trim_angle(cx: &Ctx, trim: Option<&Param>, master: &str, f: &Frame, a: 
     if master == "CARTESIAN" { cartesian.or(angle) } else { angle.or(cartesian) }.ok_or_else(|| "conic trimming information missing".into())
 }
 
+/// Recognize the newly supported composite even through STEP's 3D-curve
+/// aliases. Older non-composite trim behavior is unchanged. The same geometric
+/// nesting cap bounds the walk; the curve reader handles malformed references.
+fn composite_basis(cx: &Ctx, mut id: u64) -> bool {
+    for _ in 0..=MAX_GEOM_DEPTH {
+        let Some(e) = cx.ex.get(id) else { return false };
+        match e.name() {
+            "COMPOSITE_CURVE" => return true,
+            "TRIMMED_CURVE" | "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" => {
+                let Some(next) = e.params().get(1).and_then(Param::as_ref_id) else { return false };
+                id = next;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn trimmed_curve(cx: &Ctx, p: &[Param], depth: usize) -> R<CurveGeo> {
-    let basis = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?, depth + 1)?;
+    let basis_id = p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?;
+    if composite_basis(cx, basis_id) {
+        return Err("TRIMMED_CURVE on a composite polyline is unsupported".into());
+    }
+    let basis = curve(cx, basis_id, depth + 1)?;
     // This slice covers circle/ellipse only. In particular, do not map spline
     // parameter values to conic angles or alter existing non-conic behavior.
     let CurveGeo::Conic { f, a, b } = basis else {
@@ -1403,7 +1425,11 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
         }
         "B_SPLINE_SURFACE_WITH_KNOTS" | "BEZIER_SURFACE" | "UNIFORM_SURFACE" | "QUASI_UNIFORM_SURFACE" => bspline_surface(cx, e).map(flip),
         "SURFACE_OF_REVOLUTION" => {
-            let g = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("revolution without profile")?, depth + 1)?;
+            let profile_id = p.get(1).and_then(Param::as_ref_id).ok_or("revolution without profile")?;
+            if composite_basis(cx, profile_id) {
+                return Err("composite polyline profiles are unsupported outside EDGE_CURVE".into());
+            }
+            let g = curve(cx, profile_id, depth + 1)?;
             let (o, axis) = axis1(cx, p.get(2).and_then(Param::as_ref_id).ok_or("revolution without axis")?)?;
             let profile = match &g {
                 CurveGeo::Line { p, d } => revolved_line(*p, *d, o, axis, extent)?,
@@ -1415,7 +1441,11 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             Ok(revolved(profile, o, -axis * sign))
         }
         "SURFACE_OF_LINEAR_EXTRUSION" => {
-            let g = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("extrusion without profile")?, depth + 1)?;
+            let profile_id = p.get(1).and_then(Param::as_ref_id).ok_or("extrusion without profile")?;
+            if composite_basis(cx, profile_id) {
+                return Err("composite polyline profiles are unsupported outside EDGE_CURVE".into());
+            }
+            let g = curve(cx, profile_id, depth + 1)?;
             let (_, v) = ent_of(cx, p.get(2), "extrusion vector")?;
             let d = direction(cx, v.params().get(1).and_then(Param::as_ref_id).ok_or("VECTOR without direction")?)?;
             let profile = match &g {
