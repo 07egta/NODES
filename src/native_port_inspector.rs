@@ -180,10 +180,22 @@ enum State {
     Error(String),
 }
 
-struct Inspector(State);
+struct Inspector(State, String);
+
+fn source_basename(path: &Path) -> String {
+    let Some(name) = path.file_name() else {
+        return "ファイル名なし".into();
+    };
+    name.to_string_lossy()
+        .chars()
+        .take(255)
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
 
 impl Inspector {
     fn start(path: PathBuf, ctx: egui::Context) -> Self {
+        let source_name = source_basename(&path);
         let (tx, rx) = mpsc::sync_channel(1);
         match std::thread::Builder::new()
             .name("nodes-v3-inspect-open".into())
@@ -191,16 +203,22 @@ impl Inspector {
                 let _ = tx.send(open(&path));
                 ctx.request_repaint();
             }) {
-            Ok(_) => Self(State::Loading(rx)),
-            Err(_) => Self(State::Error(
-                "作品の読み込みを開始できませんでした。".into(),
-            )),
+            Ok(_) => Self(State::Loading(rx), source_name),
+            Err(_) => Self(
+                State::Error("作品の読み込みを開始できませんでした。".into()),
+                source_name,
+            ),
         }
     }
 }
 
 impl eframe::App for Inspector {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::TopBottomPanel::top("native-source-name").show(ctx, |ui| {
+            let label = format!("ファイル: {}", self.1);
+            ui.add(egui::Label::new(&label).truncate())
+                .on_hover_text(label);
+        });
         if let State::Loading(rx) = &self.0 {
             self.0 = match rx.try_recv() {
                 Ok(Ok(document)) => State::Ready(Box::new(View {
@@ -264,6 +282,16 @@ mod tests {
     }
 
     #[test]
+    fn source_basename_omits_parent_and_flattens_controls() {
+        use std::path::Path;
+        assert_eq!(
+            super::source_basename(&Path::new("private-parent").join("作\n品.morph")),
+            "作 品.morph"
+        );
+        assert_eq!(super::source_basename(Path::new("")), "ファイル名なし");
+    }
+
+    #[test]
     fn async_viewer_opens_valid_v3_and_refuses_old_or_bad_files_without_writes() {
         use super::{Inspector, State, egui};
         use eframe::App as _;
@@ -293,6 +321,7 @@ mod tests {
         )));
         fs::create_dir(&root.0).unwrap();
         let v3 = root.0.join("接続確認.morph");
+        let peer = root.0.join("同じ名前の別作品.morph");
         let v1 = root.0.join("旧V1.morph");
         let v2 = root.0.join("旧V2.morph");
         let bad = root.0.join("破損.morph");
@@ -313,6 +342,7 @@ mod tests {
         let mut doc = NativePortProject::from_legacy(Project::new("起動確認", graph)).unwrap();
         list_item::resize(&mut doc.graph, id, (0, 0), (1, 1)).unwrap();
         save_copy(&v3, &doc).unwrap();
+        save_copy(&peer, &doc).unwrap();
 
         let snapshot = |dir: &Path| {
             let mut paths: Vec<_> = fs::read_dir(dir)
@@ -324,10 +354,11 @@ mod tests {
         };
         let before_root = snapshot(&root.0);
         let before_sidecar = snapshot(&sidecar);
-        let watched = [&v3, &v1, &v2, &bad, &sentinel];
+        let watched = [&v3, &peer, &v1, &v2, &bad, &sentinel];
         let original = watched.map(|p| fs::read(p).unwrap());
         for (path, valid) in [
             (&v3, true),
+            (&peer, true),
             (&v1, false),
             (&v2, false),
             (&bad, false),
@@ -339,9 +370,38 @@ mod tests {
             let mut frame = eframe::Frame::_new_kittest();
             let until = Instant::now() + Duration::from_secs(4);
             loop {
-                let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                let output = ctx.run(egui::RawInput::default(), |ctx| {
                     viewer.update(ctx, &mut frame)
                 });
+                fn has_label(shape: &egui::Shape, matches: &impl Fn(&str) -> bool) -> bool {
+                    match shape {
+                        egui::Shape::Text(text) => matches(text.galley.text()),
+                        egui::Shape::Vec(children) => {
+                            children.iter().any(|shape| has_label(shape, matches))
+                        }
+                        _ => false,
+                    }
+                }
+                if !matches!(&viewer.0, State::Loading(_)) {
+                    let expected =
+                        format!("ファイル: {}", path.file_name().unwrap().to_string_lossy());
+                    assert!(
+                        output
+                            .shapes
+                            .iter()
+                            .any(|item| has_label(&item.shape, &|label| label == expected)),
+                        "selected source basename was not painted: {expected}"
+                    );
+                    let root_label = root.0.to_string_lossy();
+                    let exposing = format!("ファイル: {root_label}");
+                    assert!(
+                        !output
+                            .shapes
+                            .iter()
+                            .any(|item| has_label(&item.shape, &|label| label
+                                .starts_with(&exposing)))
+                    );
+                }
                 match (&viewer.0, valid) {
                     (State::Ready(view), true) => {
                         assert_eq!(view.document.name, "起動確認");
