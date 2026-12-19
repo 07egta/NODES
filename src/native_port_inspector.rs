@@ -1079,6 +1079,73 @@ mod tests {
             Some(first),
             "fresh Enter after IME follows exact ID"
         );
+        // Real text-edit preedit of a currently valid full-width ID. The
+        // next fresh Enter frame contains no IME event: only the retained
+        // composing state distinguishes it from a normal exact-ID lookup.
+        let fullwidth: String = format!("#{late}")
+            .chars()
+            .map(|c| char::from_u32(c as u32 + 0xfee0).unwrap())
+            .collect();
+        let _ = paint(&mut view, vec![all(true)]);
+        let preedit = paint(
+            &mut view,
+            vec![
+                all(false),
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit(fullwidth.clone())),
+            ],
+        );
+        assert!(view.search.composing);
+        assert_eq!(
+            super::normalize_sidebar_search(&view.search.query),
+            format!("#{late}")
+        );
+        assert!(
+            preedit
+                .shapes
+                .iter()
+                .any(|s| find(&s.shape, &format!("#{late}  同名の候補")).is_some())
+        );
+        assert_eq!(view.selected, Some(first));
+
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert!(ctx.input(|i| !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))));
+        assert_eq!(
+            super::normalize_sidebar_search(&view.search.query),
+            format!("#{late}")
+        );
+        assert_eq!(
+            view.selected,
+            Some(first),
+            "Enter on a still-composing valid query must not navigate"
+        );
+        let _ = paint(&mut view, vec![enter(false)]);
+
+        let _ = paint(
+            &mut view,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Commit(fullwidth)),
+                enter(true),
+            ],
+        );
+        assert!(!view.search.composing);
+        assert_eq!(
+            super::normalize_sidebar_search(&view.search.query),
+            format!("#{late}")
+        );
+        assert_eq!(
+            view.selected,
+            Some(first),
+            "the commit frame must not navigate"
+        );
+        let _ = paint(&mut view, vec![enter(false)]);
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert_eq!(
+            view.selected,
+            Some(late),
+            "only a separate fresh Enter after commit may navigate"
+        );
+        let _ = paint(&mut view, vec![enter(false)]);
         assert_eq!(fs::read(&file).unwrap(), bytes);
         assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
     }
