@@ -415,3 +415,64 @@ fn occurrence_source_mapping_does_not_mint_usage_ids_for_mapped_items() {
     assert_eq!(root.occurrence_entity, None);
     assert!(root.children.is_empty());
 }
+
+#[test]
+fn occurrence_source_mapping_drops_empty_root_without_shifting_the_real_root() {
+    const MAPPED: &str = include_str!("fixtures/step/mapped-occurrences.step");
+    const PRODUCT: &str = "#16=PRODUCT_DEFINITION('design','',#15,#4);";
+    const SHAPE: &str = "#17=PRODUCT_DEFINITION_SHAPE('','',#16);";
+    assert_eq!(MAPPED.matches(PRODUCT).count(), 1);
+    assert_eq!(MAPPED.matches(SHAPE).count(), 1);
+    let extra = MAPPED
+        .replace(PRODUCT, "#90000=PRODUCT_DEFINITION('design','',#15,#4);\n#16=PRODUCT_DEFINITION('empty-root','',#15,#4);")
+        .replace(SHAPE, "#17=PRODUCT_DEFINITION_SHAPE('','',#90000);");
+    let (doc, sources) = solidcraft_kernel::step_import_with_occurrence_sources(&extra).unwrap();
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    assert_eq!(doc.tree.len(), 1);
+    assert_eq!(doc.tree[0].bodies, [0, 1]);
+    let [source] = sources.as_slice() else {
+        panic!("empty root must not have a mapping row")
+    };
+    assert_eq!(source.definition_entity, Some(90000));
+    assert_eq!(source.occurrence_entity, None);
+}
+
+#[test]
+fn cancelled_occurrence_mapping_does_not_return_a_partial_result() {
+    use solidcraft_kernel::watch::{Watch, watching};
+    use solidcraft_kernel::{step_export, step_import_with_occurrence_sources};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // The parallel reader batches at most 64 bodies before reporting again.
+    const COUNT: usize = 65;
+    #[derive(Default)]
+    struct CancelAfterFirstBody(AtomicUsize);
+    impl Watch for CancelAfterFirstBody {
+        fn cancelled(&self) -> bool {
+            self.0.load(Ordering::Relaxed) != 0
+        }
+        fn progress(&self, stage: &'static str, done: usize, _: usize) {
+            if stage == "converting" && done > 0 {
+                self.0.store(done, Ordering::Relaxed);
+            }
+        }
+    }
+    let bodies: Vec<_> = (0..COUNT)
+        .map(|i| {
+            let offset = Vec3::new(i as f64 * 10.0, 0.0, 0.0);
+            box_solid(offset, offset + Vec3::new(2., 3., 5.)).unwrap()
+        })
+        .collect();
+    let text = step_export(&bodies.iter().collect::<Vec<_>>(), "cancel source map").unwrap();
+    let watch = Arc::new(CancelAfterFirstBody::default());
+    let Err(err) = watching(watch.clone(), || step_import_with_occurrence_sources(&text)) else {
+        panic!("conversion completed without observing mid-import cancellation");
+    };
+    assert!(err.to_string().contains("STEP import cancelled"), "{err}");
+    assert!((1..COUNT).contains(&watch.0.load(Ordering::Relaxed)));
+    let (doc, sources) = step_import_with_occurrence_sources(&text).unwrap();
+    assert_eq!(doc.bodies.len(), COUNT);
+    assert_eq!(sources.len(), doc.tree.len());
+    assert!(!sources.is_empty());
+}
