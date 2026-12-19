@@ -73,6 +73,49 @@ fn assert_mesh(ev: &nodes::engine::Evaluation, id: NodeId, label: &str) {
 }
 
 #[test]
+fn graph_closed_consecutive_duplicate_rail_is_rejected_by_pipe_and_sweep() {
+    let mut g = Graph::default();
+    // Three raw points pass Polyline's closed-input check; clean_path collapses
+    // the consecutive duplicate to [A, B] before Pipe and Sweep validate it.
+    let path = polyline(&mut g, &[[0., 0., 0.], [0., 0., 0.], [10., 0., 0.]], true);
+    let (pipe, sweep) = pipe_and_sweep(&mut g, path);
+    let ev = Evaluator::default().evaluate(&g, &|| false);
+
+    assert!(
+        ev.outputs[&path].is_ok(),
+        "the closed [A,A,B] Polyline must reach the consumers"
+    );
+    for (id, label) in [(pipe, "pipe"), (sweep, "sweep")] {
+        let err = ev.outputs[&id]
+            .as_ref()
+            .expect_err("closed rail collapsed to two points must be rejected");
+        assert!(err.contains("閉じた"), "{label}: {err}");
+        assert!(err.contains("3 点以上"), "{label}: {err}");
+    }
+}
+
+#[test]
+fn graph_open_rail_collapsed_by_duplicate_is_rejected_by_pipe_and_sweep() {
+    let mut g = Graph::default();
+    // Two raw points are a valid open Polyline; clean_path collapses them to one.
+    let path = polyline(&mut g, &[[0., 0., 0.], [0., 0., 0.]], false);
+    let (pipe, sweep) = pipe_and_sweep(&mut g, path);
+    let ev = Evaluator::default().evaluate(&g, &|| false);
+
+    assert!(
+        ev.outputs[&path].is_ok(),
+        "the open [A,A] Polyline must reach the consumers"
+    );
+    for (id, label) in [(pipe, "pipe"), (sweep, "sweep")] {
+        let err = ev.outputs[&id]
+            .as_ref()
+            .expect_err("open rail collapsed to one point must be rejected");
+        assert!(err.contains("パス"), "{label}: {err}");
+        assert!(err.contains("2 点以上"), "{label}: {err}");
+    }
+}
+
+#[test]
 fn graph_closed_aba_rail_is_rejected_by_pipe_and_sweep() {
     let mut g = Graph::default();
     let path = polyline(&mut g, &[[0., 0., 0.], [10., 0., 0.], [0., 0., 0.]], true);
