@@ -44,6 +44,22 @@ impl OutputState {
 struct DetailTree {
     cells: usize,
     branches: Vec<(String, Vec<String>)>,
+    // Full Path components are optional metadata charged after all visual
+    // details. Never retain evaluator trees or allocate a full formatted copy.
+    exact_paths: BTreeMap<(usize, usize), Box<[u32]>>,
+}
+
+impl DetailTree {
+    fn keep_exact_paths(&mut self, remaining: &mut usize) {
+        self.exact_paths.retain(|_, indices| {
+            let cost = indices.len().saturating_add(1);
+            if cost > *remaining {
+                return false;
+            }
+            *remaining -= cost;
+            true
+        });
+    }
 }
 
 struct Preview {
@@ -464,6 +480,17 @@ impl Inspector {
                             );
                             next.insert(id, summary);
                         }
+                        for (id, preview) in &mut next {
+                            if cancel() {
+                                return Err(CANCELLED.into());
+                            }
+                            let (Some(detail), Some(Ok(tree))) =
+                                (preview.detail.as_mut(), e.outputs.get(id))
+                            else {
+                                continue;
+                            };
+                            keep_exact_path_values(detail, tree, &mut remaining);
+                        }
                         if cancel() {
                             return Err(CANCELLED.into());
                         }
@@ -498,7 +525,7 @@ impl Inspector {
             }
             Err(mpsc::TryRecvError::Empty) => return,
         };
-        self.results = Some(result.map(|next| {
+        self.results = Some(result.map(|mut next| {
             // Prioritize new detail pages; old headline/type/timing stay visible
             // even if their optional detail text must be released.
             let mut remaining = DETAIL_CELLS.saturating_sub(detail_cost(&next));
@@ -512,6 +539,18 @@ impl Inspector {
                     } else {
                         previous.detail = None;
                     }
+                }
+            }
+            // All visual pages get their original priority. Spend only
+            // the remaining budget on clipboard metadata, newest batch first.
+            for detail in next.values_mut().filter_map(|v| v.detail.as_mut()) {
+                detail.keep_exact_paths(&mut remaining);
+            }
+            for (id, previous) in &mut self.published {
+                if !next.contains_key(id)
+                    && let Some(detail) = previous.detail.as_mut()
+                {
+                    detail.keep_exact_paths(&mut remaining);
                 }
             }
             self.published.extend(next);
@@ -643,7 +682,18 @@ impl Inspector {
                             ui.label("空枝（0 個）");
                         }
                         for index in detail_range(values.len(), page) {
-                            ui.label(format!("[{index}] {}", values[index]));
+                            if let Some(indices) = detail.exact_paths.get(&(branch, index)) {
+                                ui.push_id((endpoint.node, endpoint.port, branch, index), |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!("[{index}] {}", values[index]));
+                                        if ui.small_button("パスをコピー").clicked() {
+                                            ctx.copy_text(nodes::data_tree::path_text(indices));
+                                        }
+                                    });
+                                });
+                            } else {
+                                ui.label(format!("[{index}] {}", values[index]));
+                            }
                         }
                     });
                 } else if matches!(result.state, OutputState::Ready | OutputState::Empty) {
@@ -675,10 +725,30 @@ fn detail_cost(summaries: &Summaries) -> usize {
         .fold(0usize, |total, detail| total.saturating_add(detail.cells))
 }
 
+fn keep_exact_path_values(detail: &mut DetailTree, tree: &Tree, remaining: &mut usize) {
+    for (branch, values) in tree.branches.values().enumerate() {
+        for (index, value) in values.iter().enumerate() {
+            let Value::Path(indices) = value else {
+                continue;
+            };
+            if indices.len() > PATH_PREVIEW_DEPTH && indices.len() <= nodes::data_tree::MAX_DEPTH {
+                let cost = indices.len() + 1;
+                if cost <= *remaining {
+                    *remaining -= cost;
+                    detail
+                        .exact_paths
+                        .insert((branch, index), indices.clone().into_boxed_slice());
+                }
+            }
+        }
+    }
+}
+
+const PATH_PREVIEW_DEPTH: usize = 12;
+
 fn bounded_path_text(path: &[u32]) -> String {
-    const DEPTH: usize = 12;
-    let mut text = nodes::data_tree::path_text(&path[..path.len().min(DEPTH)]);
-    if path.len() > DEPTH {
+    let mut text = nodes::data_tree::path_text(&path[..path.len().min(PATH_PREVIEW_DEPTH)]);
+    if path.len() > PATH_PREVIEW_DEPTH {
         text.pop();
         text.push_str(";…}");
     }
@@ -721,6 +791,7 @@ fn summarize_port(
                 *remaining -= cells;
                 preview.detail = Some(DetailTree {
                     cells,
+                    exact_paths: BTreeMap::new(),
                     branches: tree
                         .branches
                         .iter()
@@ -2402,6 +2473,7 @@ mod inspector_tests {
             (1, vec![2, 10]),
             (2, vec![10, 2]),
             (10, (1..=32).collect::<Vec<_>>()),
+            (11, (1..=12).chain(std::iter::once(99)).collect::<Vec<_>>()),
         ];
         graph
             .bake_node(
@@ -2492,21 +2564,29 @@ mod inspector_tests {
             let output = paint(view, frame, vec![]);
             let p = visible(&output, label).unwrap_or_else(|| panic!("no visible {label}"));
             let _ = paint(view, frame, vec![Event::PointerMoved(p)]);
-            for pressed in [true, false] {
-                let _ = paint(
-                    view,
-                    frame,
-                    vec![Event::PointerButton {
-                        pos: p,
-                        button: PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    }],
-                );
-            }
+            let _ = paint(
+                view,
+                frame,
+                vec![Event::PointerButton {
+                    pos: p,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            paint(
+                view,
+                frame,
+                vec![Event::PointerButton {
+                    pos: p,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            )
         };
         let _ = paint(&mut inspector, &mut frame, vec![]);
-        click(&mut inspector, &mut frame, "結果を計算");
+        let _ = click(&mut inspector, &mut frame, "結果を計算");
         let timeout = Instant::now() + Duration::from_secs(5);
         let result_frame = loop {
             let output = paint(&mut inspector, &mut frame, vec![]);
@@ -2524,7 +2604,7 @@ mod inspector_tests {
         assert_eq!(inspector.published[&endpoint].kinds, [DataType::Path]);
         let inline_shows_item = visible(&result_frame, "{1}  1 個  |  [パス {2;10}]").is_some();
 
-        click(&mut inspector, &mut frame, "詳細");
+        let _ = click(&mut inspector, &mut frame, "詳細");
         let _ = paint(&mut inspector, &mut frame, vec![]);
         let details = paint(&mut inspector, &mut frame, vec![]);
         assert_eq!(inspector.detail_endpoint, Some(endpoint));
@@ -2535,21 +2615,132 @@ mod inspector_tests {
         );
         assert!(inline_shows_item, "inline path preview hides its indices");
 
-        click(&mut inspector, &mut frame, "次の枝");
+        let _ = click(&mut inspector, &mut frame, "次の枝");
         let second = paint(&mut inspector, &mut frame, vec![]);
         assert!(visible(&second, "{2} · 1 個").is_some());
         assert!(visible(&second, "[0] パス {10;2}").is_some());
 
-        click(&mut inspector, &mut frame, "次の枝");
+        let _ = click(&mut inspector, &mut frame, "次の枝");
         let third = paint(&mut inspector, &mut frame, vec![]);
         assert!(visible(&third, "{10} · 1 個").is_some());
         assert!(visible(&third, "[0] パス {1;2;3;4;5;6;7;8;9;10;11;12;…}").is_some());
+        let copied = |output: &egui::FullOutput| {
+            output
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| {
+                    if let egui::OutputCommand::CopyText(text) = command {
+                        Some(text.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(copied(&third).is_empty(), "preview copied without consent");
+        assert!(
+            visible(&third, "パスをコピー").is_some(),
+            "long typed Path has no explicit full copy control"
+        );
+        let pressed = click(&mut inspector, &mut frame, "パスをコピー");
+        assert_eq!(
+            copied(&pressed),
+            [nodes::data_tree::path_text(&authored[2].1)]
+        );
+        let changed = click(&mut inspector, &mut frame, "次の枝");
+        assert!(
+            copied(&changed).is_empty(),
+            "changing the branch copied a value"
+        );
+        let fourth = paint(&mut inspector, &mut frame, vec![]);
+        assert!(visible(&fourth, "{11} · 1 個").is_some());
+        assert!(visible(&fourth, "[0] パス {1;2;3;4;5;6;7;8;9;10;11;12;…}").is_some());
+        let pressed = click(&mut inspector, &mut frame, "パスをコピー");
+        assert_eq!(
+            copied(&pressed),
+            [nodes::data_tree::path_text(&authored[3].1)]
+        );
+        assert!(
+            inspector.job.is_none(),
+            "clipboard command did extra evaluation"
+        );
         assert_eq!(
             inspector.document.as_ref().unwrap().encode().unwrap(),
             original
         );
         assert_eq!(fs::read(&source_file).unwrap(), original);
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn copy_metadata_has_lower_priority_than_visual_pages() {
+        let tree = Ok(Tree {
+            branches: BTreeMap::from([(
+                vec![5],
+                vec![
+                    Value::Path(vec![1; nodes::data_tree::MAX_DEPTH + 1]),
+                    Value::Path(vec![3; 13]),
+                    Value::Path(vec![7; nodes::data_tree::MAX_DEPTH]),
+                ],
+            )]),
+        });
+        let mut available = 19;
+        let mut summary = summarize_port(Some(&tree), None, &mut available);
+        let detail = summary.detail.as_mut().unwrap();
+        assert_eq!(detail.cells, 5);
+        assert_eq!(available, 14);
+        let normal = detail.branches.clone();
+        let Ok(value) = &tree else { unreachable!() };
+        keep_exact_path_values(detail, value, &mut available);
+        assert_eq!(available, 0);
+        assert_eq!(detail.exact_paths.len(), 1);
+        assert_eq!(&*detail.exact_paths[&(0, 1)], &[3; 13]);
+        assert!(!detail.exact_paths.contains_key(&(0, 0)));
+        detail.keep_exact_paths(&mut available);
+        assert!(detail.exact_paths.is_empty());
+        assert_eq!(detail.branches, normal);
+
+        // A newly calculated copy option must not force an older visual
+        // detail page out of the shared session budget.
+        let [old_id, new_id] = [1, 2].map(|port| PortRef { node: 1, port });
+        let old_tree = Ok(Tree {
+            branches: BTreeMap::from([(vec![1], vec![Value::Number(1.); DETAIL_CELLS - 7])]),
+        });
+        let new_tree = Ok(Tree {
+            branches: BTreeMap::from([(vec![2], vec![Value::Path(vec![6; 13])])]),
+        });
+        let mut remaining = DETAIL_CELLS;
+        let old = summarize_port(Some(&old_tree), None, &mut remaining);
+        let mut remaining = DETAIL_CELLS;
+        let mut new = summarize_port(Some(&new_tree), None, &mut remaining);
+        let Ok(new_values) = &new_tree else {
+            unreachable!()
+        };
+        keep_exact_path_values(new.detail.as_mut().unwrap(), new_values, &mut remaining);
+        assert!(!new.detail.as_ref().unwrap().exact_paths.is_empty());
+
+        let mut inspector = Inspector::new(Err("publication budget only".into()));
+        inspector.published.insert(old_id, old);
+        let (tx, result) = mpsc::sync_channel(1);
+        inspector.job = Some(Job {
+            requested: vec![new_id],
+            cancel: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+        tx.send(Ok(BTreeMap::from([(new_id, new)]))).unwrap();
+        inspector.poll_job();
+        let old = inspector.published[&old_id]
+            .detail
+            .as_ref()
+            .expect("old visual page retained");
+        let new = inspector.published[&new_id]
+            .detail
+            .as_ref()
+            .expect("new visual page retained");
+        assert!(new.exact_paths.is_empty());
+        assert!(old.exact_paths.is_empty());
+        assert_eq!(old.cells + new.cells, DETAIL_CELLS - 2);
     }
 
     #[test]
