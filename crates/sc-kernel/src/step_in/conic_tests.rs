@@ -759,3 +759,71 @@ fn offset_annulus_exact_plane_and_one_sided_spline_are_positive_controls() {
     assert_offset_planar_quarter(&step_import(&plane).unwrap());
     assert_offset_planar_quarter(&step_import(&one_sided).unwrap());
 }
+
+fn offset_planar_annulus_with_window() -> String {
+    planar_offset_annulus_step().replace(
+        "#66=ADVANCED_FACE('',(#65),#8,.F.);",
+        "#100=CARTESIAN_POINT('',(7.5,7.5,3.));
+#101=CARTESIAN_POINT('',(7.5,8.,3.));
+#102=CARTESIAN_POINT('',(8.,8.,3.));
+#103=CARTESIAN_POINT('',(8.,7.5,3.));
+#104=VERTEX_POINT('',#100);
+#105=VERTEX_POINT('',#101);
+#106=VERTEX_POINT('',#102);
+#107=VERTEX_POINT('',#103);
+#108=LINE('',#100,#6);
+#109=LINE('',#101,#34);
+#110=LINE('',#103,#6);
+#111=LINE('',#100,#34);
+#112=EDGE_CURVE('',#104,#105,#108,.T.);
+#113=EDGE_CURVE('',#105,#106,#109,.T.);
+#114=EDGE_CURVE('',#107,#106,#110,.T.);
+#115=EDGE_CURVE('',#104,#107,#111,.T.);
+#116=ORIENTED_EDGE('',*,*,#112,.T.);
+#117=ORIENTED_EDGE('',*,*,#113,.T.);
+#118=ORIENTED_EDGE('',*,*,#114,.F.);
+#119=ORIENTED_EDGE('',*,*,#115,.F.);
+#120=EDGE_LOOP('',(#116,#117,#118,#119));
+#121=FACE_BOUND('',#120,.T.);
+#66=ADVANCED_FACE('',(#65,#121),#8,.F.);",
+    )
+}
+
+fn assert_offset_window(doc: &StepImport) {
+    use solidcraft_geom::Vec3;
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    let [open] = doc.bodies.as_slice() else { panic!("expected one open shell") };
+    assert!(!open.closed && !open.body.is_mesh());
+    assert_eq!((open.file_faces, open.body.face_count()), (1, 1));
+    let mesh = open.body.display_plan_without_fills(0.01).unwrap().evaluate();
+    let area = mesh.measure().area;
+    assert!((area - (11. * PI - 0.25)).abs() < 0.06, "analytic window area: {area}");
+    for (x, y, retained) in [(7.75, 7.75, false), (7.25, 7.75, true), (7.75, 8.25, true), (6.9, 6.9, false), (8.7, 8.7, false)] {
+        let ray = Vec3::new(x, y, 1.);
+        assert_eq!(mesh.raycast(ray, Vec3::Z).is_some(), retained, "({x},{y})");
+    }
+    assert!(mesh.positions.iter().all(|p| (p.z - 3.).abs() < 1e-9));
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        assert!((b - a).cross(c - a).z > 0.);
+    }
+}
+
+#[test]
+fn offset_planar_window_survives_saved_step_roundtrip() {
+    let original = step_import(&offset_planar_annulus_with_window()).unwrap();
+    assert_offset_window(&original);
+    let step = step_export(&[&original.bodies[0].body], "NODES offset annulus window").unwrap();
+    let parsed = p21::parse(&step).unwrap();
+    let face = parsed.entities.values().find(|e| e.name() == "ADVANCED_FACE").unwrap();
+    assert_eq!(parsed.get(face.params()[2].as_ref_id().unwrap()).unwrap().name(), "PLANE");
+    assert_eq!(parsed.entities.values().filter(|e| matches!(e.name(), "FACE_OUTER_BOUND" | "FACE_BOUND")).count(), 2);
+    assert_offset_window(&step_import(&step).unwrap());
+    if let Some(path) = std::env::var_os("NODES_OFFSET_WINDOW_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(step.as_bytes()).unwrap();
+        let persisted = std::fs::read_to_string(path).unwrap();
+        assert_eq!(persisted, step);
+        assert_offset_window(&step_import(&persisted).unwrap());
+    }
+}
