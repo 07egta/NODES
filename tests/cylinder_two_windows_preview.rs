@@ -408,7 +408,12 @@ fn binary_stl_rounds_rigid_cylinder_without_closing_its_windows() {
     };
     let as_vec = |[x, y, z]: [f32; 3]| Vec3::new(f64::from(x), f64::from(y), f64::from(z));
     let mut worst_component = 0.0_f64;
-    for (bytes, t) in actual[84..].chunks_exact(50).zip(&original.triangles) {
+    for (bytes, t) in actual[84..]
+        .as_chunks::<50>()
+        .0
+        .iter()
+        .zip(&original.triangles)
+    {
         let normal = as_vec(vector_at(bytes, 0));
         let stored = [
             vector_at(bytes, 12),
