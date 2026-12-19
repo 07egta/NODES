@@ -300,3 +300,58 @@ fn real_obj_export_keeps_both_windows_of_native_cylindrical_brep() {
     }
     assert!((geometry.measure().area - (200. * std::f64::consts::PI / 3. - 18.)).abs() < 0.08);
 }
+
+#[test]
+fn rotated_and_translated_cylindrical_preview_keeps_both_windows() {
+    use solidcraft_kernel::transform_matrix;
+
+    let body = from_portable_brep(wall(0, false)).unwrap();
+    // Exact cyclic axes (determinant +1), then translation. Column-major.
+    // World point is (256 + local z, -128 + local x, 32 + local y).
+    let placed = transform_matrix(
+        &body,
+        [
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [1., 0., 0., 0.],
+            [256., -128., 32., 1.],
+        ],
+    )
+    .unwrap();
+    assert_eq!(placed.face_count(), 1);
+    let preview = display_mesh(&placed, &|| false).unwrap();
+    assert_eq!(boundary_components(boundary_edges(&preview)), 3);
+    let mesh = solidcraft_geom::Mesh {
+        positions: preview
+            .vertices
+            .iter()
+            .map(|&[x, y, z]| Vec3::new(x, y, z))
+            .collect(),
+        triangles: preview.triangles,
+        ..Default::default()
+    };
+    assert!((mesh.measure().area - (200. * std::f64::consts::PI / 3. - 18.)).abs() < 0.08);
+    for (angle, z, hit) in [
+        (0.0_f64, 5., false),
+        (0.64, 1.5, false),
+        (0.31, 5., true),
+        (0., 8., true),
+        (1.2, 5., false),
+    ] {
+        let direction = Vec3::new(0., angle.cos(), angle.sin());
+        let at = mesh.raycast(Vec3::new(256. + z, -128., 32.), direction);
+        assert_eq!(at.is_some(), hit, "transformed ray {angle}/{z}");
+        if let Some((at, _)) = at {
+            assert!((at - R).abs() < 0.08);
+        }
+    }
+    for t in mesh.triangles {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        let normal = (b - a).cross(c - a);
+        let mid = (a + b + c) / 3.;
+        assert!(
+            normal.dot(Vec3::new(0., mid.y + 128., mid.z - 32.)) > 0.0,
+            "transformed triangles must face out"
+        );
+    }
+}
