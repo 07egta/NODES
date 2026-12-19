@@ -598,8 +598,7 @@ fn emit_quarter_hyperboloid_step_for_external_reader() {
         assert_quarter_hyperboloid_open_sheet(&doc, frame);
         let native = step_export(&[&doc.bodies[0].body], "NODES external STEP test").unwrap();
         for (kind, text) in [("source", original), ("native", native)] {
-            fs::File::create_new(dir.join(format!("{name}-{kind}.step"))).unwrap()
-                .write_all(text.as_bytes()).unwrap();
+            fs::File::create_new(dir.join(format!("{name}-{kind}.step"))).unwrap().write_all(text.as_bytes()).unwrap();
         }
     }
 }
