@@ -274,6 +274,7 @@ pub(super) struct Layers {
     query: String,
     name: String,
     color: [u8; 3],
+    draft_owner: LayerId,
     message: String,
     move_source: Option<LayerId>,
     #[cfg(test)]
@@ -289,6 +290,7 @@ impl Default for Layers {
             query: String::new(),
             name: String::new(),
             color: [112, 173, 202],
+            draft_owner: DEFAULT_LAYER,
             message: String::new(),
             move_source: None,
             #[cfg(test)]
@@ -343,12 +345,14 @@ impl Layers {
         }
     }
 
-    fn refresh_selection_draft(&mut self, previous: Option<LayerId>) {
-        if let Some(id) = self.one_chosen().filter(|id| Some(*id) != previous)
+    // A temporary bulk selection does not transfer ownership of the draft.
+    fn refresh_selection_draft(&mut self) {
+        if let Some(id) = self.one_chosen().filter(|id| *id != self.draft_owner)
             && let Some(layer) = self.book.layers.get(&id)
         {
             self.name.clone_from(&layer.name);
             self.color = layer.color;
+            self.draft_owner = id;
         }
     }
 
@@ -398,7 +402,6 @@ impl Layers {
                     };
                     counts.entry(self.book.layer_of(node.id)).or_default()[category] += 1;
                 }
-                let previous = self.one_chosen();
                 ui.label("生成 / 固定値 / ケージ編集（ノード数）");
                 egui::ScrollArea::vertical()
                     .id_salt("layer_rows")
@@ -476,7 +479,7 @@ impl Layers {
                         self.chosen.clear();
                     }
                 });
-                self.refresh_selection_draft(previous);
+                self.refresh_selection_draft();
                 ui.horizontal(|ui| {
                     for (label, visible, locked) in [
                         ("表示", Some(true), None),
@@ -506,6 +509,7 @@ impl Layers {
                         match self.book.add(&self.name, if child { parent } else { None }) {
                             Ok(id) => {
                                 self.chosen = BTreeSet::from([id]);
+                                self.draft_owner = id;
                                 self.name.clear();
                                 self.message.clear();
                             }
@@ -544,9 +548,8 @@ impl Layers {
                                 Ok(did_change) => {
                                     changed |= did_change;
                                     self.move_source = None;
-                                    let previous = self.one_chosen();
                                     self.chosen = BTreeSet::from([source]);
-                                    self.refresh_selection_draft(previous);
+                                    self.refresh_selection_draft();
                                     self.message.clear();
                                 }
                                 Err(error) => self.message = error.into(),
@@ -677,6 +680,17 @@ mod tests {
                 );
             }
         };
+        panel.name = "外装の下書き".into();
+        panel.color = [3, 2, 1];
+        click(&mut panel, b);
+        assert_eq!(panel.chosen, BTreeSet::from([a, b]));
+        click(&mut panel, b);
+        assert_eq!(panel.one_chosen(), Some(a));
+        assert_eq!(
+            panel.name, "外装の下書き",
+            "round trip discarded layer draft"
+        );
+        assert_eq!(panel.color, [3, 2, 1]);
         click(&mut panel, b);
         assert_eq!(panel.chosen, BTreeSet::from([a, b]));
         click(&mut panel, a);
