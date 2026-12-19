@@ -788,7 +788,12 @@ mod tests {
 
         // The nested list's scroll area may clip a portion of a result's
         // galley. Click only a sufficiently large visible text intersection.
-        fn row(shape: &egui::Shape, label: &str, clip: Rect, painted: &mut Vec<(Rect, Rect)>) -> Option<Pos2> {
+        fn row(
+            shape: &egui::Shape,
+            label: &str,
+            clip: Rect,
+            painted: &mut Vec<(Rect, Rect)>,
+        ) -> Option<Pos2> {
             match shape {
                 egui::Shape::Text(t) if t.galley.text() == label => {
                     let bounds = t.visual_bounding_rect();
@@ -796,7 +801,9 @@ mod tests {
                     painted.push((bounds, clip));
                     (hit.width() >= 12.0 && hit.height() >= 8.0).then_some(hit.center())
                 }
-                egui::Shape::Vec(parts) => parts.iter().find_map(|part| row(part, label, clip, painted)),
+                egui::Shape::Vec(parts) => parts
+                    .iter()
+                    .find_map(|part| row(part, label, clip, painted)),
                 _ => None,
             }
         }
