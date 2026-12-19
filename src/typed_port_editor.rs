@@ -762,9 +762,11 @@ impl Editor {
     }
 
     fn target(&mut self, to: NodeId, key: &str, name: &str, replacing: bool) {
-        if let Some((_, gesture)) = self.pending.take() {
+        if let Some((from, gesture)) = self.pending.take() {
             let moved = gesture.is_move();
-            self.notice = match self.session.finish_wire(gesture, to, key) {
+            let (result, retry) = self.session.finish_wire_with_retry(gesture, to, key);
+            self.pending = retry.map(|gesture| (from, gesture));
+            self.notice = match result {
                 Ok(true) if moved => format!("配線を移動しました: #{to} / {name}"),
                 Ok(true) if replacing => format!("配線を差し替えました: #{to} / {name}"),
                 Ok(true) => format!("配線しました: #{to} / {name}"),
@@ -1624,15 +1626,23 @@ mod tests {
 
     #[test]
     fn actual_tab_to_caption_and_arrow_to_destination_move_only_the_named_wire() {
-        exercise_keyboard_move_with_optional_filter_miss(false);
+        exercise_keyboard_move_with_optional_filter_miss(false, false);
     }
 
     #[test]
     fn keyboard_filter_miss_does_not_replace_an_armed_move_with_another_output() {
-        exercise_keyboard_move_with_optional_filter_miss(true);
+        exercise_keyboard_move_with_optional_filter_miss(true, false);
     }
 
-    fn exercise_keyboard_move_with_optional_filter_miss(probe_filter_miss: bool) {
+    #[test]
+    fn keyboard_move_cycle_rejection_retains_the_arm_for_a_different_empty_input() {
+        exercise_keyboard_move_with_optional_filter_miss(false, true);
+    }
+
+    fn exercise_keyboard_move_with_optional_filter_miss(
+        probe_filter_miss: bool,
+        probe_cycle: bool,
+    ) {
         use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
         let mut graph = Graph::default();
         let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
@@ -1641,6 +1651,7 @@ mod tests {
         let keep_a = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
         let keep_y = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
         let new = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let cycle = probe_cycle.then(|| graph.add(NodeKind::Reroute, [0.; 2]).unwrap());
         let b = PortRef {
             node: dispatch,
             port: DISPATCH_B_PORT,
@@ -1665,6 +1676,10 @@ mod tests {
             "value",
         )
         .unwrap();
+        if let Some(cycle) = cycle {
+            doc.connect(PortRef::primary(cycle), dispatch, "list")
+                .unwrap();
+        }
         assert_eq!(b.port, Y_PORT);
         let before = doc.encode().unwrap();
         let mut editor = Editor {
@@ -1798,6 +1813,38 @@ mod tests {
                 );
             }
         }
+        if let Some(cycle) = cycle {
+            filter(&mut draw, &mut editor, cycle);
+            let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
+            let text = format!("#{cycle} 入力 値");
+            let pos = layout
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    find(&shape.shape, &text).filter(|&p| shape.clip_rect.contains(p))
+                })
+                .expect("the cyclic destination must actually be visible as an empty input");
+            assert!(
+                ctx.memory(|m| m.focused())
+                    .and_then(|id| ctx.read_response(id))
+                    .is_some_and(|r| r.enabled() && r.interact_rect.contains(pos))
+            );
+            let _ = tap(&mut draw, &mut editor, egui::Key::Enter, plain);
+            assert!(
+                editor.notice.contains("cycle"),
+                "destination must actually reject a cycle: {}",
+                editor.notice
+            );
+            assert_eq!(editor.session.encoded(), before);
+            assert!(!editor.session.can_undo());
+            assert!(
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, gesture)| *from == b && gesture.is_move()),
+                "the cyclic destination disarmed an otherwise valid named wire move"
+            );
+        }
         filter(&mut draw, &mut editor, new);
         let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
         let text = format!("#{new} 入力 値");
@@ -1818,6 +1865,11 @@ mod tests {
         expected[0].to = new;
         assert_eq!(editor.session.document().wires, expected);
         assert!(editor.session.can_undo());
+        if probe_cycle {
+            assert!(editor.session.undo().unwrap());
+            assert_eq!(editor.session.encoded(), before);
+            assert!(!editor.session.can_undo());
+        }
     }
 
     fn exercise_real_dispatch_wire_move(width: f32, filter_needed: bool) {

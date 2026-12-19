@@ -199,6 +199,37 @@ impl PortSession {
         to: NodeId,
         input_key: &str,
     ) -> Result<bool, String> {
+        self.finish_wire_inner(&gesture, to, input_key)
+    }
+
+    /// Finish a wire and return an existing-wire move only when a failed
+    /// destination left its issuing lease and exact original source current.
+    /// Creating an ordinary wire still consumes the gesture on failure.
+    pub fn finish_wire_with_retry(
+        &mut self,
+        gesture: WireGesture,
+        to: NodeId,
+        input_key: &str,
+    ) -> (Result<bool, String>, Option<WireGesture>) {
+        let result = self.finish_wire_inner(&gesture, to, input_key);
+        let retry = result.is_err()
+            && self.lease_is_current(&gesture.lease)
+            && gesture.origin.as_ref().is_some_and(|(origin, key)| {
+                self.document
+                    .input_wire_slot(*origin, key)
+                    .ok()
+                    .and_then(|(_, slot)| slot)
+                    .is_some_and(|i| self.document.wires[i].from == gesture.from)
+            });
+        (result, retry.then_some(gesture))
+    }
+
+    fn finish_wire_inner(
+        &mut self,
+        gesture: &WireGesture,
+        to: NodeId,
+        input_key: &str,
+    ) -> Result<bool, String> {
         if !self.lease_is_current(&gesture.lease) {
             return Err("stale edit session".into());
         }
@@ -517,6 +548,55 @@ mod tests {
         );
         assert_eq!(session.encoded(), before);
         assert!(session.lease_is_current(&lease));
+        assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn only_a_failed_move_with_a_current_origin_returns_a_retry_token() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let from = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        let old = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let new = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("再試行", graph)).unwrap();
+        doc.connect(from, old, "value").unwrap();
+        let original = doc.encode().unwrap();
+        let mut session = PortSession::open_tagged(&original).unwrap();
+
+        let one = session.begin_wire(from).unwrap();
+        let (bad, retry) = session.finish_wire_with_retry(one, new, "missing");
+        assert!(
+            bad.is_err() && retry.is_none(),
+            "a failed new wire must be consumed"
+        );
+
+        let current = session.begin_input_wire_move(old, "value", from).unwrap();
+        let (bad, retry) = session.finish_wire_with_retry(current, new, "missing");
+        assert!(bad.is_err());
+        assert_eq!(session.encoded(), original);
+        assert!(!session.can_undo());
+
+        let stale = session.begin_input_wire_move(old, "value", from).unwrap();
+        let (done, leftover) =
+            session.finish_wire_with_retry(retry.expect("current origin"), new, "value");
+        assert!(done.unwrap() && leftover.is_none());
+        let after = session.encoded().to_vec();
+        let (rejected, leftover) = session.finish_wire_with_retry(stale, old, "value");
+        assert!(
+            rejected.is_err() && leftover.is_none(),
+            "an edit invalidates old gestures"
+        );
+        assert_eq!(session.encoded(), after);
+        assert!(session.undo().unwrap());
+        assert_eq!(session.encoded(), original);
+        assert!(!session.can_undo());
+
+        let same = session.begin_input_wire_move(old, "value", from).unwrap();
+        let (same, leftover) = session.finish_wire_with_retry(same, old, "value");
+        assert!(!same.unwrap() && leftover.is_none());
         assert!(!session.can_undo());
     }
 
