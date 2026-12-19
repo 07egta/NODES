@@ -6235,15 +6235,20 @@ impl NodesApp {
                 &action,
             );
             ui.add_space(14.);
-            ui.horizontal(|ui| {
-                let save = activated(ui.button("保存して進む"));
-                let discard = activated(ui.button("保存せず進む"));
-                let back = activated(ui.button("戻る"));
-                (save, discard, back)
-            })
-            .inner
+            let (save, discard, back) = ui
+                .horizontal(|ui| {
+                    let save = activated(ui.button("保存して進む"));
+                    let discard = activated(ui.button("保存せず進む"));
+                    let back = activated(ui.button("戻る"));
+                    (save, discard, back)
+                })
+                .inner;
+            let save_as = self.file_path.is_some()
+                && !self.recovered_copy
+                && activated(ui.button("名前を付けて保存して進む"));
+            (save, discard, back, save_as)
         });
-        let (save, discard, back) = modal.inner;
+        let (save, discard, back, save_as) = modal.inner;
         // Escape is equivalent to Back, without changing backdrop behavior.
         let escape = modal.is_top_modal
             && !modal.any_popup_open
@@ -6253,6 +6258,10 @@ impl NodesApp {
         } else if save {
             self.confirm_action = None;
             self.save_before_pending_action(action, ctx);
+        } else if save_as {
+            self.confirm_action = None;
+            self.save(true);
+            self.after_save = Some(action);
         } else if discard {
             self.confirm_action = None;
             self.perform(action, ctx);

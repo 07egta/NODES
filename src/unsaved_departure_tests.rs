@@ -362,3 +362,84 @@ fn deferred_untitled_save_retains_its_destination_through_close_and_drop() {
         assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
     }
 }
+
+#[test]
+fn external_edit_allows_explicit_save_as_before_opening_the_queued_project() {
+    for cancel in [Some(false), Some(true), None] {
+        let mut f = Fixture::new();
+        let edited = f.edit();
+        f.app.project.name = "退避した作品".into();
+        let external = Project::new("外で更新", Graph::default());
+        persistence::save(&f.source, &external).unwrap();
+        let external_bytes = std::fs::read(&f.source).unwrap();
+        assert_ne!(external_bytes, f.original);
+        let saved_as = f.source.parent().unwrap().join("退避した作品.morph");
+        assert!(!saved_as.exists());
+        f.begin(Destination::Open);
+        f.click("保存して進む");
+        f.assert_kept(&edited, Some(&f.source));
+        assert!(f.app.toast.active().is_some_and(|t| t.error));
+        assert!(
+            matches!(&f.app.confirm_action, Some(PendingAction::Open(path)) if path == &f.other)
+        );
+        assert!(f.app.file_picker.is_none());
+        assert_eq!(std::fs::read(&f.source).unwrap(), external_bytes);
+        assert!(
+            find_text(&f.frame(vec![], false, None), "名前を付けて保存して進む").is_some(),
+            "the save conflict dialog has no Save As continuation"
+        );
+        f.click("名前を付けて保存して進む");
+        assert!(f.app.confirm_action.is_none());
+        assert!(matches!(&f.app.after_save, Some(PendingAction::Open(path)) if path == &f.other));
+        assert!(
+            f.app
+                .file_picker
+                .as_ref()
+                .is_some_and(|p| p.task == FileTask::Save)
+        );
+        assert!(
+            !saved_as.exists(),
+            "merely opening the picker must not save"
+        );
+        f.assert_kept(&edited, Some(&f.source));
+        if let Some(via_escape) = cancel {
+            if via_escape {
+                // Wait until the newly drawn picker is the top modal; the
+                // button release can share a frame with the preceding dialog.
+                f.frame(vec![], false, None);
+                let painted = f.frame(vec![], false, None);
+                assert!(find_text(&painted, "キャンセル").is_some());
+                assert_eq!(
+                    f.ctx.memory(|m| m.top_modal_layer().map(|layer| layer.id)),
+                    Some(egui::Id::new("morphlet_file_picker"))
+                );
+                let escape = egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                f.frame(vec![escape], false, None);
+                f.frame(vec![], false, None);
+            } else {
+                f.click("キャンセル");
+            }
+            f.assert_kept(&edited, Some(&f.source));
+            assert!(
+                f.app.after_save.is_none() && f.app.file_picker.is_none(),
+                "cancel must drop both picker and queued Open (Escape: {via_escape})"
+            );
+            assert!(f.app.confirm_action.is_none());
+            assert!(!saved_as.exists());
+        } else {
+            let output = f.click("保存");
+            f.assert_departed(Destination::Open, &output);
+            let saved = persistence::load(&saved_as).unwrap();
+            assert_eq!(saved.name, "退避した作品");
+            assert_eq!(saved.graph, edited);
+        }
+        assert_eq!(std::fs::read(&f.source).unwrap(), external_bytes);
+        assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+    }
+}
