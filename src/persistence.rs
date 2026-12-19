@@ -505,7 +505,7 @@ pub(crate) fn atomic_write(
     atomic_write_after_staging(path, write, || Ok(()))
 }
 
-fn atomic_write_after_staging(
+pub(crate) fn atomic_write_after_staging(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
     after_staging: impl FnOnce() -> Result<(), String>,
