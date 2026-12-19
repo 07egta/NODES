@@ -423,6 +423,69 @@ fn bspline_curve(cx: &Ctx, e: &Entity) -> R<CurveGeo> {
     }
 }
 
+fn polyline_points(cx: &Ctx, p: &[Param], limit: usize) -> R<Vec<mt::Point3>> {
+    let ids = p.get(1).and_then(Param::as_list).ok_or("POLYLINE without points")?;
+    if !(2..=limit).contains(&ids.len()) {
+        return Err("polyline point count".into());
+    }
+    ids.iter().map(|c| point(cx, c.as_ref_id().ok_or("bad polyline point")?)).collect()
+}
+
+fn linear_spline(pts: Vec<mt::Point3>) -> R<CurveGeo> {
+    let mut knots = vec![0.0];
+    knots.extend((0..pts.len()).map(|i| i as f64));
+    knots.push((pts.len() - 1) as f64);
+    let curve = mt::BSplineCurve::try_new(mt::KnotVec::from(knots), pts).map_err(|e| format!("polyline: {e}"))?;
+    Ok(CurveGeo::BSpline(curve))
+}
+
+/// An exact limited subset of STEP composites: open chains of bounded POLYLINEs.
+/// The degree-one spline preserves the segment corners and accumulated interval
+/// lengths. Decline higher-order continuity, near joins and non-polyline parents
+/// rather than silently replacing pieces, moving points or bridging gaps.
+fn composite_polyline(cx: &Ctx, p: &[Param]) -> R<CurveGeo> {
+    const MAX_COMPOSITE_SEGMENTS: usize = 1024;
+    const MAX_COMPOSITE_POINTS: usize = 16_384;
+    let segments = p.get(1).and_then(Param::as_list).ok_or("COMPOSITE_CURVE without segments")?;
+    if !(1..=MAX_COMPOSITE_SEGMENTS).contains(&segments.len()) {
+        return Err("COMPOSITE_CURVE segment count".into());
+    }
+    let mut joined = Vec::new();
+    for (i, segment) in segments.iter().enumerate() {
+        let seg = entity(cx, segment.as_ref_id().ok_or("COMPOSITE_CURVE segment reference")?)?;
+        if seg.is_complex() || seg.name() != "COMPOSITE_CURVE_SEGMENT" {
+            return Err("unsupported COMPOSITE_CURVE segment type".into());
+        }
+        let seg = seg.params();
+        let expected = if i + 1 == segments.len() { "DISCONTINUOUS" } else { "CONTINUOUS" };
+        if seg.first().and_then(Param::as_enum) != Some(expected) {
+            return Err("unsupported COMPOSITE_CURVE transition in open polyline chain".into());
+        }
+        let sense = seg.get(1).and_then(Param::as_bool).ok_or("COMPOSITE_CURVE segment sense")?;
+        let parent = entity(cx, seg.get(2).and_then(Param::as_ref_id).ok_or("COMPOSITE_CURVE parent reference")?)?;
+        if parent.is_complex() || parent.name() != "POLYLINE" {
+            return Err("COMPOSITE_CURVE requires bounded POLYLINE parents".into());
+        }
+        let skip = usize::from(!joined.is_empty());
+        let budget = MAX_COMPOSITE_POINTS - joined.len() + skip;
+        let mut segment = polyline_points(cx, parent.params(), budget)?;
+        if !sense {
+            segment.reverse();
+        }
+        if segment.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("COMPOSITE_CURVE has a zero-length POLYLINE segment".into());
+        }
+        if joined.last().is_some_and(|end| *end != segment[0]) {
+            return Err("COMPOSITE_CURVE segment endpoints are not coincident".into());
+        }
+        joined.extend(segment.into_iter().skip(skip));
+    }
+    if joined.first() == joined.last() {
+        return Err("closed COMPOSITE_CURVE is outside the open polyline subset".into());
+    }
+    linear_spline(joined)
+}
+
 /// A STEP curve entity (unbounded or bounded).
 pub(crate) fn curve(cx: &Ctx, id: u64, depth: usize) -> R<CurveGeo> {
     if depth > MAX_GEOM_DEPTH {
@@ -473,22 +536,8 @@ pub(crate) fn curve(cx: &Ctx, id: u64, depth: usize) -> R<CurveGeo> {
             Ok(CurveGeo::Parabola { f, focal })
         }
         "B_SPLINE_CURVE_WITH_KNOTS" | "BEZIER_CURVE" | "UNIFORM_CURVE" | "QUASI_UNIFORM_CURVE" => bspline_curve(cx, e),
-        "POLYLINE" => {
-            let pts: Vec<mt::Point3> = p
-                .get(1)
-                .and_then(Param::as_list)
-                .ok_or("POLYLINE without points")?
-                .iter()
-                .map(|c| point(cx, c.as_ref_id().ok_or("bad polyline point")?))
-                .collect::<R<_>>()?;
-            if pts.len() < 2 || pts.len() > MAX_CTRL {
-                return Err("polyline point count".into());
-            }
-            let mut k = vec![0.0];
-            k.extend((0..pts.len()).map(|i| i as f64));
-            k.push((pts.len() - 1) as f64);
-            Ok(CurveGeo::BSpline(mt::BSplineCurve::try_new(mt::KnotVec::from(k), pts).map_err(|e| format!("polyline: {e}"))?))
-        }
+        "POLYLINE" => linear_spline(polyline_points(cx, p, MAX_CTRL)?),
+        "COMPOSITE_CURVE" => composite_polyline(cx, p),
         "TRIMMED_CURVE" => trimmed_curve(cx, p, depth),
         "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" => {
             curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("surface curve without 3D curve")?, depth + 1)
