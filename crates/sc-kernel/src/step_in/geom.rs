@@ -1343,6 +1343,14 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
                 }
                 _ => bounded_curve(&g, extent)?,
             };
+            let origin = mt::Point3::new(0.0, 0.0, 0.0);
+            let exact_profile_span = match &profile {
+                // On each span of a degree-one polynomial spline the
+                // projection is affine. The controls enclose even spans
+                // narrow enough to fall between every uniform sample.
+                mt::Curve::BSplineCurve(c) if c.degree() == 1 => Some(span_along(c.control_points(), origin, d)),
+                _ => None,
+            };
             let nurbs: mt::NurbsCurve<mt::Vector4> = match profile {
                 mt::Curve::Line(l) => mt::BSplineCurve::new(mt::KnotVec::bezier_knot(1), vec![l.0, l.1]).into(),
                 mt::Curve::BSplineCurve(c) => c.into(),
@@ -1351,9 +1359,11 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
                     return Err("unsupported extrusion profile".into());
                 }
             };
-            let (t0, t1) = nurbs.range_tuple();
-            let profile: Vec<mt::Point3> = (0..=32).map(|i| nurbs.subs(t0 + (t1 - t0) * i as f64 / 32.0)).collect();
-            let (plo, phi) = span_along(&profile, mt::Point3::new(0.0, 0.0, 0.0), d);
+            let (plo, phi) = exact_profile_span.unwrap_or_else(|| {
+                let (t0, t1) = nurbs.range_tuple();
+                let sampled: Vec<mt::Point3> = (0..=32).map(|i| nurbs.subs(t0 + (t1 - t0) * i as f64 / 32.0)).collect();
+                span_along(&sampled, origin, d)
+            });
             let (elo, ehi) = span_along(extent, mt::Point3::new(0.0, 0.0, 0.0), d);
             let (lo, hi) = (elo - phi, ehi - plo);
             let bsp = nurbs.into_non_rationalized();
