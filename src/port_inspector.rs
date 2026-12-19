@@ -675,6 +675,20 @@ fn detail_cost(summaries: &Summaries) -> usize {
         .fold(0usize, |total, detail| total.saturating_add(detail.cells))
 }
 
+fn bounded_path_text(path: &[u32]) -> String {
+    const DEPTH: usize = 12;
+    let mut text = nodes::data_tree::path_text(&path[..path.len().min(DEPTH)]);
+    if path.len() > DEPTH {
+        text.pop();
+        text.push_str(";…}");
+    }
+    text
+}
+
+fn preview_path_item(path: &[u32]) -> String {
+    format!("パス {}", bounded_path_text(path))
+}
+
 fn detail_value(value: &Value) -> String {
     match value {
         Value::Number(n) => preview_number(*n),
@@ -684,6 +698,7 @@ fn detail_value(value: &Value) -> String {
             preview_number(p[1]),
             preview_number(p[2])
         ),
+        Value::Path(path) => preview_path_item(path),
         _ => value.kind().label().into(),
     }
 }
@@ -744,17 +759,7 @@ fn preview_number(n: f64) -> String {
 fn describe(tree: &Tree) -> Preview {
     let mut paths = Vec::new();
     for (path, items) in tree.branches.iter().take(BRANCHES) {
-        let path_text = path
-            .iter()
-            .take(12)
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(";");
-        let header = format!(
-            "{{{}{}}}",
-            path_text,
-            if path.len() > 12 { ";…" } else { "" }
-        );
+        let header = bounded_path_text(path);
         if items.is_empty() {
             paths.push(format!("{header}  空"));
             continue;
@@ -764,6 +769,7 @@ fn describe(tree: &Tree) -> Preview {
             .take(PREVIEW)
             .map(|val| match val {
                 Value::Number(n) => preview_number(*n),
+                Value::Path(path) => preview_path_item(path),
                 _ => val.kind().label().to_owned(),
             })
             .collect::<Vec<_>>();
@@ -2363,6 +2369,187 @@ mod inspector_tests {
             "next branch retained the old scroll offset"
         );
         assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn legacy_typed_detail_shows_path_item_indices_separately_from_branch_paths() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Scratch(std::env::temp_dir().join(format!(
+            "nodes-port-path-preview-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        fs::create_dir(&temp.0).unwrap();
+        let source_file = temp.0.join("パスの値.morph");
+
+        let mut graph = Graph::default();
+        let index_source = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let mask = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let make_path = graph.add(NodeKind::ConstructPath, [0.; 2]).unwrap();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let authored = [
+            (1, vec![2, 10]),
+            (2, vec![10, 2]),
+            (10, (1..=32).collect::<Vec<_>>()),
+        ];
+        graph
+            .bake_node(
+                index_source,
+                &Tree {
+                    branches: authored
+                        .iter()
+                        .map(|(branch, path)| {
+                            (
+                                vec![*branch],
+                                path.iter().map(|&i| Value::Number(f64::from(i))).collect(),
+                            )
+                        })
+                        .collect(),
+                },
+            )
+            .unwrap();
+        graph
+            .bake_node(
+                mask,
+                &Tree {
+                    branches: authored
+                        .iter()
+                        .map(|(branch, _)| (vec![*branch], vec![Value::Number(1.)]))
+                        .collect(),
+                },
+            )
+            .unwrap();
+        graph.connect(index_source, make_path, "tree").unwrap();
+        graph.connect(make_path, dispatch, "list").unwrap();
+        graph.connect(mask, dispatch, "pattern").unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("パスの値と枝の番号", graph)).unwrap();
+        let endpoint = PortRef {
+            node: dispatch,
+            port: DISPATCH_A_PORT,
+        };
+        doc.connect(endpoint, target, "value").unwrap();
+        let original = doc.encode().unwrap();
+        fs::write(&source_file, &original).unwrap();
+        let doc = PortProject::load_tagged(&source_file).unwrap();
+
+        // The same safe evaluator feeding the native worker really returns Path
+        // items, not text labels or the branch's name.
+        let evaluation = PortEvaluator::default()
+            .evaluate_safe(&doc, &[endpoint], &|| false)
+            .unwrap();
+        let evaluated = evaluation.outputs[&endpoint].as_ref().unwrap();
+        assert_eq!(evaluated.branches.len(), authored.len());
+        for (branch, path) in &authored {
+            assert!(matches!(
+                &evaluated.branches[&vec![*branch]][..],
+                [Value::Path(indices)] if indices == path
+            ));
+        }
+
+        let mut inspector = Inspector::new(Ok(doc));
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let paint = |view: &mut Inspector, frame: &mut eframe::Frame, events| {
+            ctx.run(
+                RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 740.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, frame),
+            )
+        };
+        fn locate(shape: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == label && !text.galley.elided => {
+                    let point = text.visual_bounding_rect().center();
+                    clip.contains(point).then_some(point)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|s| locate(s, clip, label)),
+                _ => None,
+            }
+        }
+        let visible = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| locate(&s.shape, s.clip_rect, label))
+        };
+        let click = |view: &mut Inspector, frame: &mut eframe::Frame, label: &str| {
+            let output = paint(view, frame, vec![]);
+            let p = visible(&output, label).unwrap_or_else(|| panic!("no visible {label}"));
+            let _ = paint(view, frame, vec![Event::PointerMoved(p)]);
+            for pressed in [true, false] {
+                let _ = paint(
+                    view,
+                    frame,
+                    vec![Event::PointerButton {
+                        pos: p,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let _ = paint(&mut inspector, &mut frame, vec![]);
+        click(&mut inspector, &mut frame, "結果を計算");
+        let timeout = Instant::now() + Duration::from_secs(5);
+        let result_frame = loop {
+            let output = paint(&mut inspector, &mut frame, vec![]);
+            if inspector.results.is_some() {
+                break output;
+            }
+            assert!(
+                Instant::now() < timeout,
+                "actual path preview worker did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(matches!(inspector.results, Some(Ok(()))));
+        assert_eq!(inspector.published[&endpoint].state, OutputState::Ready);
+        assert_eq!(inspector.published[&endpoint].kinds, [DataType::Path]);
+        let inline_shows_item = visible(&result_frame, "{1}  1 個  |  [パス {2;10}]").is_some();
+
+        click(&mut inspector, &mut frame, "詳細");
+        let _ = paint(&mut inspector, &mut frame, vec![]);
+        let details = paint(&mut inspector, &mut frame, vec![]);
+        assert_eq!(inspector.detail_endpoint, Some(endpoint));
+        assert!(visible(&details, "{1} · 1 個").is_some());
+        assert!(
+            visible(&details, "[0] パス {2;10}").is_some(),
+            "typed path item preview hides its indices"
+        );
+        assert!(inline_shows_item, "inline path preview hides its indices");
+
+        click(&mut inspector, &mut frame, "次の枝");
+        let second = paint(&mut inspector, &mut frame, vec![]);
+        assert!(visible(&second, "{2} · 1 個").is_some());
+        assert!(visible(&second, "[0] パス {10;2}").is_some());
+
+        click(&mut inspector, &mut frame, "次の枝");
+        let third = paint(&mut inspector, &mut frame, vec![]);
+        assert!(visible(&third, "{10} · 1 個").is_some());
+        assert!(visible(&third, "[0] パス {1;2;3;4;5;6;7;8;9;10;11;12;…}").is_some());
+        assert_eq!(
+            inspector.document.as_ref().unwrap().encode().unwrap(),
+            original
+        );
+        assert_eq!(fs::read(&source_file).unwrap(), original);
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
     }
 
     #[test]
