@@ -527,21 +527,37 @@ fn stacked_pieces_of_one_cylinder_keep_their_walls() {
 
 #[test]
 fn compound_cut_preserves_untouched_neighbor_and_cutter_lineage_in_both_orders() {
-    assert_compound_cut_cap_lineage(0., false);
+    assert_compound_cut_cap_lineage(0., false, 5.);
 }
 
 #[test]
 fn compound_shallow_cut_preserves_real_cutter_cap_lineage_in_both_orders() {
-    assert_compound_cut_cap_lineage(1. / 64., false);
+    assert_compound_cut_cap_lineage(1. / 64., false, 5.);
 }
 
 #[test]
 fn reflected_compound_cut_distinguishes_boundary_contact_from_real_shallow_cut() {
-    assert_compound_cut_cap_lineage(0., true);
-    assert_compound_cut_cap_lineage(1. / 64., true);
+    assert_compound_cut_cap_lineage(0., true, 5.);
+    assert_compound_cut_cap_lineage(1. / 64., true, 5.);
 }
 
-fn assert_compound_cut_cap_lineage(depth: f64, reflect: bool) {
+#[test]
+fn local_outer_cap_is_still_untouched_when_other_stock_lump_is_taller() {
+    assert_compound_cut_cap_lineage(0., false, 5.5);
+}
+
+#[test]
+fn local_outer_cap_really_cuts_when_adjacent_stock_occupies_the_removed_side() {
+    assert_compound_cut_cap_lineage(1. / 64., false, 5.5);
+}
+
+#[test]
+fn reflected_local_outer_cap_distinguishes_contact_from_shallow_cut() {
+    assert_compound_cut_cap_lineage(0., true, 5.5);
+    assert_compound_cut_cap_lineage(1. / 64., true, 5.5);
+}
+
+fn assert_compound_cut_cap_lineage(depth: f64, reflect: bool, left_height: f64) {
     use crate::history::FaceOrigin;
     use crate::{BoolOp, boolean, box_solid, extrude, join_apart, measure_mass};
     use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
@@ -553,14 +569,14 @@ fn assert_compound_cut_cap_lineage(depth: f64, reflect: bool) {
             holes: vec![Loop2::circle(Vec2::new(5., 7.), 2.)],
         }],
         0.,
-        5.,
+        left_height,
     )
     .unwrap()
     .remove(0);
     let right = box_solid(Vec3::new(20.5, 0., 0.), Vec3::new(28.5, 10., 5. + depth)).unwrap();
     let through = box_solid(Vec3::new(12., 19., -1.), Vec3::new(16., 22., 6.)).unwrap();
     let touches = box_solid(Vec3::new(22., 3., 5.), Vec3::new(24., 6., 6.)).unwrap();
-    let expected_volume = (3000. - 60. - 20. * std::f64::consts::PI) + 400. + 74. * depth;
+    let expected_volume = (600. - 12. - 4. * std::f64::consts::PI) * left_height + 400. + 74. * depth;
 
     let direction = if reflect { -1. } else { 1. };
     let q = |x, y, z| Vec3::new(x, y, z * direction);
@@ -594,7 +610,8 @@ fn assert_compound_cut_cap_lineage(depth: f64, reflect: bool) {
         let ordinary = ordinary.unwrap().unwrap();
         eprintln!("EXACT_MAIN_COMPOUND_DIAGNOSTICS,reverse={reversed},automatic={diagnostics:?}");
         let prism = crate::prism::prism_boolean(&a, &b, BoolOp::Cut).unwrap().unwrap().unwrap();
-        for (route, result) in [("by-lumps", composed), ("public", ordinary), ("prism-family", prism)] {
+        let stack = crate::prism::raw_stack_cut_for_test(&a, &b).expect("fixture must use raw stack").unwrap().unwrap();
+        for (route, result) in [("by-lumps", composed), ("public", ordinary), ("prism-family", prism), ("raw-stack", stack)] {
             assert!(crate::boolean_checked::has_closed_native_shells(&result));
             assert_eq!(result.lumps().unwrap().len(), 2);
             let volume = measure_mass(&result).unwrap().volume;

@@ -2916,6 +2916,11 @@ pub(crate) fn prism_boolean(a: &Body, b: &Body, op: BoolOp) -> Option<Result<Opt
     crate::guard("prism boolean", || Ok(simple_prism_indexed(a, b, op, index).or_else(|| stack_indexed(a, b, op, index, true)))).ok().flatten()
 }
 
+#[cfg(test)]
+pub(crate) fn raw_stack_cut_for_test(a: &Body, b: &Body) -> Option<Result<Option<Body>>> {
+    stack_indexed(a, b, BoolOp::Cut, [&LazyIndex::new(a, 0), &LazyIndex::new(b, 1)], true)
+}
+
 /// [`prism_boolean`] of a union of stepped prisms along one direction that end at different
 /// levels (a barrel joined between two faces of a wider part, its ends flush with them), which
 /// that route leaves to the B-rep boolean: for when that boolean has failed. `None` for other
