@@ -348,3 +348,41 @@ fn reversed_trim_behind_surface_curve_keeps_closed_cone_piece() {
     assert_ne!(authored, control);
     import_piece(&authored, hyperbola_piece_volume());
 }
+
+#[test]
+fn skew_revolved_line_carrier_contains_hyperboloid_trim() {
+    use mt::ParametricSurface;
+    for axial_sign in [1.0, -1.0] {
+        let text = format!(
+            "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=AXIS1_PLACEMENT('',#1,#2);
+#4=CARTESIAN_POINT('',(5.,0.,0.));
+#5=DIRECTION('',(0.,1.,{axial_sign:.1}));
+#6=VECTOR('',#5,1.);
+#7=LINE('',#4,#6);
+#8=SURFACE_OF_REVOLUTION('',#7,#3);
+{TAIL}"
+        );
+        let z = |height| height * axial_sign;
+        let extent = [
+            mt::Point3::new(5.0, 10.0, z(10.0)),
+            mt::Point3::new(-10.0, 5.0, z(10.0)),
+            mt::Point3::new(5.0, 12.0, z(12.0)),
+            mt::Point3::new(-12.0, 5.0, z(12.0)),
+        ];
+        let ex = p21::parse(&text).unwrap();
+        let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+        let surface = geom::surface(&cx, 8, &extent, &[], true, 0).unwrap();
+        let low = surface.subs(0., 0.).z * axial_sign;
+        let high = surface.subs(1., 0.).z * axial_sign;
+        assert!(low < 10.0 && high > 12.0 && high - low < 2.1, "carrier must bound skew generator heights 10..12: found {low}..{high}");
+        for u in [0., 0.25, 0.5, 0.75, 1.] {
+            for angle in [0., FRAC_PI_4, 2. * FRAC_PI_4] {
+                let p = surface.subs(u, angle);
+                assert!((p.x * p.x + p.y * p.y - p.z * p.z - 25.).abs() < 1e-10, "rotating a skew straight line must remain on its hyperboloid");
+            }
+        }
+    }
+}
