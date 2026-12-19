@@ -1866,6 +1866,9 @@ impl Viewport {
         // Snap hints are a separate opt-in query, never a replacement for
         // element_at/pick, or a source of graph edits. Do not advertise stale
         // geometry while an evaluation, a drag or camera motion is in flight.
+        // `box_select_enabled` is the app's current-scene gate (false while an
+        // adopted preview is pending/undoing); fresh modes that never box-select
+        // keep it true, so their measurement snaps remain available.
         let mut measurement_hit = None;
         let measuring = self.precision_measure.capturing();
         let snap_cursor = if measuring && response.clicked() {
@@ -1889,7 +1892,8 @@ impl Viewport {
         } else {
             ctrl
         };
-        if self.snap.enabled_for(snap_ctrl)
+        if self.box_select_enabled
+            && self.snap.enabled_for(snap_ctrl)
             && focused
             && response.hovered()
             && !response.dragged()
@@ -4623,6 +4627,68 @@ mod box_select_gesture_tests {
     }
 
     #[test]
+    fn stale_scene_hides_snap_coordinates_until_fresh_again() {
+        fn snap_labels(output: &egui::FullOutput) -> usize {
+            fn count(shape: &Shape) -> usize {
+                match shape {
+                    Shape::Text(text) if text.galley.text().contains("] mm") => 1,
+                    Shape::Vec(shapes) => shapes.iter().map(count).sum(),
+                    _ => 0,
+                }
+            }
+            output.shapes.iter().map(|s| count(&s.shape)).sum()
+        }
+
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.snap.enable_for_test();
+        fixture.view.precision_measure.begin_capture();
+        let point = fixture.point;
+
+        let fresh = fixture.frame(
+            egui::Modifiers::NONE,
+            vec![egui::Event::PointerMoved(point)],
+        );
+        assert!(snap_labels(&fresh) > 0, "fresh scene must advertise snap");
+
+        // The app sets box_select_enabled=false for pending evaluation and
+        // the adopted-scene interval after undo; the same stale scene must not
+        // advertise a coordinate hint.
+        fixture.view.box_select_enabled = false;
+        let stale = fixture.frame(
+            egui::Modifiers::NONE,
+            vec![egui::Event::PointerMoved(point)],
+        );
+        assert_eq!(
+            snap_labels(&stale),
+            0,
+            "stale scene must not advertise snap"
+        );
+
+        // A stale scene cancels an incomplete measurement, matching
+        // validate_capture's existing replace-scene/focus policy. Stale clicks
+        // must not commit coordinates or fall through to node selection.
+        assert!(
+            !fixture.view.precision_measure.capturing(),
+            "stale scene must cancel an incomplete measurement"
+        );
+        fixture.press(point, egui::Modifiers::NONE);
+        fixture.release(point, egui::Modifiers::NONE);
+        assert!(!fixture.view.precision_measure.capturing());
+        assert!(fixture.view.precision_measure.captured_value().is_none());
+        assert!(fixture.picked.is_none());
+
+        fixture.view.box_select_enabled = true;
+        let fresh_again = fixture.frame(
+            egui::Modifiers::NONE,
+            vec![egui::Event::PointerMoved(point)],
+        );
+        assert!(
+            snap_labels(&fresh_again) > 0,
+            "fresh scene must restore the measurement snap"
+        );
+    }
+
+    #[test]
     fn measurement_clicks_use_snap_candidates_without_selecting_nodes() {
         let mut fixture = BoxGestureFixture::new();
         fixture.view.snap.enable_for_test();
@@ -4692,9 +4758,13 @@ mod box_select_gesture_tests {
             fixture
         }
 
-        fn frame(&mut self, modifiers: egui::Modifiers, events: Vec<egui::Event>) {
+        fn frame(
+            &mut self,
+            modifiers: egui::Modifiers,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
             self.time += 1.0 / 60.0;
-            let _ = self.ctx.run(
+            self.ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
                     time: Some(self.time),
@@ -4707,7 +4777,7 @@ mod box_select_gesture_tests {
                         self.picked = self.view.show(ui, &self.items);
                     });
                 },
-            );
+            )
         }
 
         fn drag(&mut self, start: Pos2, end: Pos2, modifiers: egui::Modifiers) {
