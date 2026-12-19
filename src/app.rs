@@ -5925,6 +5925,7 @@ impl NodesApp {
         match action {
             NewProject => self.open_new_project_dialog(),
             OpenProject => self.open_dialog(ctx),
+            InspectNativePorts => self.open_native_ports_dialog(),
             SaveProject => {
                 self.save(false);
             }
@@ -12208,6 +12209,169 @@ mod native_ports_menu_route_tests {
         blocked_launcher.set(true);
         click(&mut app, "ファイル");
         click(&mut app, "複数出力の接続を確認（読み取り専用）…");
+        let _ = frame(&mut app, vec![], true);
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Paste("端子の作品.morph".into())],
+            true,
+        );
+        let _ = frame(&mut app, vec![key(egui::Key::Enter, true)], true);
+        let (message, is_error) = app.toast.active().map(|t| (&t.message, &t.error)).unwrap();
+        assert_eq!(message, FAILURE);
+        assert!(*is_error);
+        assert_eq!(
+            dispatched.borrow().as_slice(),
+            &[inspected.clone(), inspected.clone()]
+        );
+        assert!(app.file_picker.is_none() && app.confirm_action.is_none());
+        assert!(app.dirty);
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.project.name, "未保存の編集");
+        assert_eq!(app.file_path.as_ref(), Some(&legacy));
+        assert_eq!(fs::read(&legacy).unwrap(), legacy_bytes);
+        assert_eq!(fs::read(&inspected).unwrap(), v3_bytes);
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn command_palette_routes_unicode_v3_without_replacing_dirty_project() {
+        let root = std::env::temp_dir().join(format!(
+            "nodes-normal-v3-palette-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(root);
+        let legacy = root.0.join("元作品.morph");
+        let inspected = root.0.join("端子の作品.morph");
+        persistence::save(&legacy, &Project::new("元作品", Graph::default())).unwrap();
+        let mut typed_fixture = Graph::default();
+        let list = typed_fixture.add(NodeKind::ListItem, [0.; 2]).unwrap();
+        let mut v3 = nodes::multi_port::native_file::NativePortProject::from_legacy(Project::new(
+            "端子の作品",
+            typed_fixture,
+        ))
+        .unwrap();
+        nodes::multi_port::list_item::resize(&mut v3.graph, list, (0, 0), (1, 1)).unwrap();
+        nodes::persistence::ports::native::save_copy(&inspected, &v3).unwrap();
+        assert_eq!(
+            nodes::persistence::ports::native::open_v3_read_only(&inspected).unwrap(),
+            v3,
+            "fixture must actually be v3 before the menu opens"
+        );
+        let legacy_bytes = fs::read(&legacy).unwrap();
+        let v3_bytes = fs::read(&inspected).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new_with_recovery_path(
+            &cc,
+            Some(legacy.clone()),
+            Some(root.0.join("unused.png")),
+            None,
+        );
+        app.project.name = "未保存の編集".into();
+        app.dirty = true;
+        let revision = app.revision;
+        let dispatched = RefCell::new(Vec::<PathBuf>::new());
+        let blocked_launcher = Cell::new(false);
+        const FAILURE: &str = "読み取り専用ビューを開けませんでした: 検証用の起動エラー";
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 800.));
+        let frame = |app: &mut NodesApp, events, picker| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    let snapshot = app.command_context();
+                    if let Some(action) = app.command_palette.show(ctx, &snapshot) {
+                        app.execute_command(action, ctx);
+                    }
+                    if picker {
+                        app.file_dialog_with_inspector(ctx, |path| {
+                            assert_eq!(
+                                nodes::persistence::ports::native::open_v3_read_only(path).unwrap(),
+                                v3
+                            );
+                            dispatched.borrow_mut().push(path.to_path_buf());
+                            if blocked_launcher.get() {
+                                Err(FAILURE.into())
+                            } else {
+                                Ok(())
+                            }
+                        });
+                    }
+                },
+            )
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let open_palette = |app: &mut NodesApp, query: &str| {
+            app.command_palette.request_open();
+            let _ = frame(app, vec![], false);
+            let _ = frame(app, vec![egui::Event::Paste(query.into())], false);
+            assert_eq!(app.command_palette.query, query);
+            let _ = frame(app, vec![key(egui::Key::Enter, true)], false);
+            let _ = frame(app, vec![key(egui::Key::Enter, false)], false);
+        };
+        open_palette(&mut app, "V3");
+        assert!(
+            app.file_picker
+                .as_ref()
+                .is_some_and(|p| p.task == FileTask::InspectNativePorts),
+            "palette search must open the read-only V3 picker"
+        );
+        let _ = frame(&mut app, vec![], true);
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Paste("端子の作品.morph".into())],
+            true,
+        );
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            true,
+        );
+        assert_eq!(
+            dispatched.borrow().as_slice(),
+            std::slice::from_ref(&inspected)
+        );
+        assert!(app.file_picker.is_none() && app.confirm_action.is_none());
+        let _ = frame(&mut app, vec![key(egui::Key::Enter, false)], true);
+        open_palette(&mut app, "read only");
+        let _ = frame(&mut app, vec![], true);
+        let _ = frame(&mut app, vec![key(egui::Key::Escape, true)], true);
+        let _ = frame(&mut app, vec![key(egui::Key::Escape, false)], true);
+        assert!(app.file_picker.is_none() && app.confirm_action.is_none());
+        assert_eq!(
+            dispatched.borrow().as_slice(),
+            std::slice::from_ref(&inspected),
+            "cancel must not launch"
+        );
+        blocked_launcher.set(true);
+        open_palette(&mut app, "複数出力");
         let _ = frame(&mut app, vec![], true);
         let _ = frame(
             &mut app,
