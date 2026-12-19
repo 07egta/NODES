@@ -607,3 +607,45 @@ fn adjacent_cylinder_faces_keep_trim_windows_and_join_the_shared_arc() {
         assert_eq!(boundary_components(boundary_edges(&preview)), 3);
     }
 }
+
+#[test]
+fn detached_cylindrical_sheets_keep_reference_route_and_do_not_bridge_gap() {
+    let mut base = wall(0, false);
+    let mut upper = Shell {
+        vertices: vec![],
+        edges: vec![],
+        faces: vec![],
+    };
+    let boundary = trim(&mut upper, [-FRAC_PI_3, FRAC_PI_3], [12., 15.], false, 0);
+    upper.faces.push(Face {
+        loops: vec![boundary],
+        surface: Surface::Cylinder {
+            frame: frame(0.),
+            radius: R,
+            angle: [0., TAU],
+            height: [0., 15.],
+        },
+        forward: true,
+    });
+    base.shells.push(upper);
+    let native = from_portable_brep(base).unwrap();
+    assert_eq!((native.shell_count(), native.face_count()), (2, 2));
+
+    let preview = assert_reference_preview(&native);
+    let mesh = solidcraft_geom::Mesh {
+        positions: preview
+            .vertices
+            .iter()
+            .map(|&[x, y, z]| Vec3::new(x, y, z))
+            .collect(),
+        triangles: preview.triangles,
+        ..Default::default()
+    };
+    for (height, expected) in [(8., true), (11., false), (13., true)] {
+        let hit = mesh.raycast(Vec3::new(0., 0., height), Vec3::new(1., 0., 0.));
+        assert_eq!(hit.is_some(), expected, "detached sheets: z={height}");
+        if let Some((radius, _)) = hit {
+            assert!((radius - R).abs() < 0.08);
+        }
+    }
+}
