@@ -278,3 +278,81 @@ fn incomplete_step_exchange_returns_error_without_poisoning_next_read() {
     assert_eq!(parts.len(), 1);
     assert!(parts[0].native_is_closed());
 }
+
+#[test]
+fn rational_half_torus_support_survives_two_strict_step_round_trips() {
+    use solidcraft_geom::brep::Surface;
+
+    type TensorSupport = (Vec<f64>, Vec<f64>, Vec<Vec<[f64; 4]>>);
+
+    fn carried_support(body: &sk::Body) -> TensorSupport {
+        let (brep, _) = body.inspection_topology().expect("read native topology");
+        let [shell] = brep.shells.as_slice() else {
+            panic!("expected one toroidal solid");
+        };
+        let mut exact = shell.faces.iter().filter_map(|face| match &face.surface {
+            Surface::RationalSpline {
+                u_knots,
+                v_knots,
+                homogeneous,
+            } => Some((u_knots.clone(), v_knots.clone(), homogeneous.clone())),
+            _ => None,
+        });
+        let support = exact.next().expect("carried rational tensor surface");
+        assert!(exact.next().is_none());
+        support
+    }
+
+    let fixture = include_str!("step-conformance/torus_ring_nurbs.step");
+    let mut parts = kb::step_import(fixture, &go).expect("strict foreign torus import");
+    let feature = carried_support(parts[0].body());
+    assert_eq!(feature.2.len(), 9);
+    assert!(feature.2.iter().all(|row| row.len() == 5));
+    let exact_volume = 500. * std::f64::consts::PI.powi(2);
+    let exact_area = 200. * std::f64::consts::PI.powi(2) + 400. * std::f64::consts::PI;
+    let bounds = [Vec3::new(-25., -25., 0.), Vec3::new(25., 25., 5.)];
+    for cycle in 0..=2 {
+        let [solid] = parts.as_slice() else {
+            panic!("expected one toroidal solid after cycle {cycle}");
+        };
+        assert!(solid.native_is_closed() && !solid.body().is_mesh());
+        let measured = sk::measure(solid.body()).unwrap();
+        // Meshed scalar values are supporting checks, not a certificate of
+        // exact geometry. Also see the direct tensor support check below.
+        near(measured.volume, exact_volume, 1e-3, "sampled torus volume");
+        near(
+            measured.area,
+            exact_area,
+            2e-3,
+            "sampled torus with annular cap area",
+        );
+        assert!(measured.bbox.min.dist(bounds[0]) <= 0.075);
+        assert!(measured.bbox.max.dist(bounds[1]) <= 0.075);
+
+        let (u, v, controls) = carried_support(solid.body());
+        // For this tracked fixture, require the same knot space and ordered
+        // weights. Positive rational basis functions are a partition of unity,
+        // so bounding every control displacement bounds the common support.
+        assert_eq!((&u, &v), (&feature.0, &feature.1));
+        assert_eq!(controls.len(), feature.2.len());
+        for (row, original) in controls.iter().zip(&feature.2) {
+            assert_eq!(row.len(), original.len());
+            for (current, before) in row.iter().zip(original) {
+                assert!(current[3].is_finite() && current[3] > 0.);
+                assert_eq!(current[3], before[3]);
+                for axis in 0..3 {
+                    let delta = ((current[axis] - before[axis]) / before[3]).abs();
+                    assert!(
+                        delta <= 1e-11,
+                        "tensor control changed in cycle {cycle}: {delta}"
+                    );
+                }
+            }
+        }
+        if cycle < 2 {
+            let step = kb::step_export(&[solid], &go).expect("export closed rational torus");
+            assert!(step.contains("MANIFOLD_SOLID_BREP(") && !step.contains("FACETED_BREP("));
+            parts = kb::step_import(&step, &go).expect("strict half-torus reopen");
+        }
+    }
+}
