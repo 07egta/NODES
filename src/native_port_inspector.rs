@@ -46,6 +46,22 @@ impl View {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        // Only fresh Enter should activate a link. A held Enter can otherwise
+        // fire again after Tab moves focus to a different wire. Keep pointer,
+        // accessibility and other keys on egui's normal activation path.
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        repeat: true,
+                        ..
+                    }
+                )
+            });
+        });
         let mut selected = None;
         egui::SidePanel::left("native-nodes")
             .default_width(205.)
@@ -770,8 +786,31 @@ mod tests {
             .connect(PortRef::primary(source), target, "value")
             .unwrap();
         let before = document.encode().unwrap();
+        use std::{
+            cell::Cell,
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-v3-held-enter-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let cleanup = Cleanup(directory);
+        let path = cleanup.0.join("配線.morph");
+        fs::write(&path, &before).unwrap();
         let mut view = View {
-            document,
+            document: super::open(&path).unwrap(),
             selected: None,
             details: None,
         };
@@ -782,6 +821,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(540., 360.));
+        let repeat_observed = Cell::new(false);
         let run = |view: &mut View, events| {
             ctx.run(
                 egui::RawInput {
@@ -790,7 +830,22 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| view.show(ctx),
+                |ctx| {
+                    repeat_observed.set(ctx.input(|i| {
+                        i.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        })
+                    }));
+                    view.show(ctx);
+                },
             )
         };
         let key = |view: &mut View, key| {
@@ -860,6 +915,35 @@ mod tests {
         );
         key(&mut view, egui::Key::Enter);
         assert_eq!(view.selected, Some(source));
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = tab_to_row(&mut view, &outgoing);
+        let _ = run(&mut view, vec![enter(true)]);
+        assert!(!repeat_observed.get() && view.selected == Some(target));
+        // Swapping focus while Return is still physically down must not let
+        // the OS's repeat activation immediately follow the reciprocal wire.
+        let _ = tab_to_row(&mut view, &incoming);
+        let _ = run(&mut view, vec![enter(true)]);
+        assert!(
+            repeat_observed.get(),
+            "egui did not receive a held Enter repeat"
+        );
+        assert_eq!(
+            view.selected,
+            Some(target),
+            "held Enter must not follow a newly focused reciprocal wire"
+        );
+        let _ = run(&mut view, vec![enter(false)]);
+        let _ = run(&mut view, vec![enter(true)]);
+        assert!(!repeat_observed.get());
+        assert_eq!(view.selected, Some(source));
         assert_eq!(view.document.encode().unwrap(), before);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 }
