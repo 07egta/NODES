@@ -518,6 +518,28 @@ fn analytic_revolution(ex: &p21::Exchange, e: &p21::Entity) -> Option<Analytic> 
         sub(v, mul(a, dot(v, a)))
     };
     let on_axis = |q: V3| add(oa, mul(a, dot(sub(q, oa), a)));
+    // A bounded, horizontal offset line on one side of its radial minimum
+    // sweeps a planar sheet. Export an explicit plane so a reader does not
+    // extend the serialized LINE through its turn and split a single face.
+    // Keep inclined lines and ambiguous/crossing intervals on the old path.
+    if let CurveGeo::Line { p: start, d: direction } = &g {
+        let start = [start.x, start.y, start.z];
+        let d = unit([direction.x, direction.y, direction.z])?;
+        let r = radial(start);
+        let offset = dot(r, cross(d, a)).abs();
+        if dot(d, a) == 0.0 && offset > 1e-9 {
+            let line = ex.get(p.get(1)?.as_ref_id()?)?;
+            let vector = ex.get(line.params().get(2)?.as_ref_id()?)?;
+            let length = vector.params().get(2)?.as_f64()?;
+            let along = dot(r, d);
+            let end = along + length;
+            if length.is_finite() && length > 0.0 && (along > 1e-9 || end < -1e-9) {
+                // In ISO order ∂angle × ∂profile points opposite the axis on
+                // the increasing-radius branch, and along it on the other.
+                return Some(Analytic { kind: AnalyticKind::Plane { o: on_axis(start), z: a, x: unit(r)? }, flip: along > 0.0 });
+            }
+        }
+    }
     // Profile samples and tangents.
     let eval: Box<dyn Fn(f64) -> V3> = match &g {
         CurveGeo::Line { p, d } => {

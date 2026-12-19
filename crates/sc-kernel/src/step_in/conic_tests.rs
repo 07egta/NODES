@@ -736,6 +736,10 @@ fn emit_offset_planar_quarter_for_external_reader() {
     fs::File::create_new(&output_path).unwrap().write_all(output.as_bytes()).unwrap();
     let read = fs::read_to_string(output_path).unwrap();
     assert_eq!(read, output);
+    let exchange = p21::parse(&read).unwrap();
+    let face = exchange.entities.values().find(|e| e.name() == "ADVANCED_FACE").unwrap();
+    let surface = exchange.get(face.params()[2].as_ref_id().unwrap()).unwrap();
+    assert_eq!(surface.name(), "PLANE", "exported annulus must use its analytic plane");
     assert_offset_planar_quarter(&step_import(&read).unwrap());
 }
 
