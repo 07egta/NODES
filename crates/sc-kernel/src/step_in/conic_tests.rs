@@ -446,3 +446,68 @@ fn reversed_trim_behind_surface_curve_keeps_closed_cone_piece() {
     assert_ne!(authored, control);
     import_piece(&authored, hyperbola_piece_volume());
 }
+
+#[test]
+fn finite_subnormal_uv_knots_keep_trimmed_quadratic_step_roundtrip() {
+    use solidcraft_geom::Vec3;
+    use std::io::Write;
+    let raw = include_str!("fixtures/quadratic_subnormal_knots_ordinary.step");
+    let normal_knot_record = "B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.)";
+    assert_eq!(raw.matches(normal_knot_record).count(), 1);
+    let overflowing = f64::from_bits(1 << 50);
+    let finite = f64::from_bits(1 << 51);
+    assert!(overflowing.is_subnormal() && finite.is_subnormal());
+    assert!((1. / overflowing).is_infinite() && (1. / finite).is_finite());
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let ticks = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let tmp = TempDir(std::env::temp_dir().join(format!("nodes-subnormal-rim-{}-{ticks}", std::process::id())));
+    std::fs::create_dir(&tmp.0).unwrap();
+    let receipt = std::env::var_os("NODES_SUBNORMAL_TRIM_RECEIPT_DIR").map(std::path::PathBuf::from);
+    let output = receipt.as_deref().unwrap_or(&tmp.0);
+    let height = |x: f64, y: f64| x * x / 4. + y * y / 12. + x * y / 12.;
+    let verify = |text: &str, name: &str| {
+        let doc = step_import(text).unwrap_or_else(|err| panic!("quadratic rim could not be read at {name}: {err}"));
+        assert!(doc.warnings.is_empty(), "{name}: {:?}", doc.warnings);
+        assert_eq!(doc.bodies.len(), 1, "{name}");
+        let model = &doc.bodies[0];
+        assert!(!model.closed && !model.body.is_mesh(), "{name}");
+        let plan = model.body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!((plan.faces.len(), plan.edges.len()), (1, 4), "{name}");
+        let mesh = plan.evaluate();
+        assert!((mesh.measure().area - 1.232_510_916_236).abs() < 0.02, "trim area at {name}");
+        for (x, y) in [(0.75, 1.25), (1., 1.5), (1.25, 1.75)] {
+            let (d, index) = mesh.raycast(Vec3::new(x, y, height(x, y) + 1.), -Vec3::Z).expect("world-space interior");
+            assert!((d - 1.).abs() < 0.005, "trimmed height at {name} ({x},{y})");
+            let [a, b, c] = mesh.triangles[index].map(|i| mesh.positions[i as usize]);
+            let expected = Vec3::new(-x / 2. - y / 12., -y / 6. - x / 12., 1.).normalized().unwrap();
+            assert!((b - a).cross(c - a).normalized().unwrap().dot(expected) > 0.99, "outward face orientation at {name}");
+        }
+        for (x, y) in [(0.25, 1.5), (1.75, 1.5), (1., 0.75), (1., 2.25)] {
+            assert!(mesh.raycast(Vec3::new(x, y, height(x, y) + 1.), -Vec3::Z).is_none(), "outside material {name}");
+        }
+        doc
+    };
+    for (name, u, v) in [("ordinary", 1., 1.), ("u_overflow", overflowing, finite), ("v_overflow", finite, overflowing)] {
+        let format_knots = format!("B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,3),(0.,{u:.17E}),(0.,{v:.17E}),.UNSPECIFIED.)");
+        let authored = raw.replacen(normal_knot_record, &format_knots, 1);
+        let p = p21::parse(&authored).unwrap();
+        let record = p.get(10).unwrap().record("B_SPLINE_SURFACE_WITH_KNOTS").unwrap();
+        assert_eq!(record[2].as_list().unwrap()[1].as_f64().unwrap().to_bits(), u.to_bits(), "{name} U parse");
+        assert_eq!(record[3].as_list().unwrap()[1].as_f64().unwrap().to_bits(), v.to_bits(), "{name} V parse");
+        let doc = verify(&authored, name);
+        let exported = step_export(&[&doc.bodies[0].body], "Quadratic rim with normalized knots").unwrap();
+        let path = output.join(format!("{name}.step"));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.write_all(exported.as_bytes()).unwrap();
+        drop(file);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, exported);
+        let _ = verify(&written, name);
+    }
+}
