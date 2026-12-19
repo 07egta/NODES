@@ -24,6 +24,8 @@ struct Details {
 struct View {
     document: NativePortProject,
     selected: Option<NodeId>,
+    // Indices are scoped to the immutable snapshot loaded by this view.
+    followed_wire: Option<usize>,
     details: Option<Result<Details, String>>,
     search: SidebarSearch,
 }
@@ -351,8 +353,28 @@ impl View {
                 });
             });
         if let Some(id) = selected {
+            self.followed_wire = None;
             self.select(id);
         }
+        // Search already requires a fresh Enter and tracks its IME state.
+        // Preserve its raw repeat events; suppress repeats for wire buttons
+        // after the sidebar has processed its own focus and interactions.
+        if !ctx.memory(|m| m.has_focus(egui::Id::new("native-v3-node-search"))) {
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            pressed: true,
+                            repeat: true,
+                            ..
+                        }
+                    )
+                })
+            });
+        }
+        let mut peer = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading(clip(&self.document.name));
             ui.label("読み取り専用 · 接続情報のみ");
@@ -369,6 +391,12 @@ impl View {
                     ui.label(clip(error));
                 }
                 Some(Ok(d)) => {
+                    if let Some(label) = self
+                        .followed_wire
+                        .and_then(|index| self.wire_caption(d, index))
+                    {
+                        ui.add(egui::Label::new(format!("たどった接続: {label}")).wrap());
+                    }
                     if d.output_is_fixed {
                         ui.label("出力を固定済み。入力は計算に使われません。");
                     }
@@ -379,7 +407,9 @@ impl View {
                         d.outgoing.len()
                     ));
                     ui.separator();
-                    let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                    let height = ui
+                        .text_style_height(&egui::TextStyle::Monospace)
+                        .max(ui.spacing().interact_size.y + 2. * ui.spacing().button_padding.y);
                     let total = d.outputs.len()
                         + d.declared_inputs.len()
                         + d.incoming.len()
@@ -391,6 +421,7 @@ impl View {
                                 if let Some(port) = d.outputs.get(i) {
                                     mono_row(
                                         ui,
+                                        height,
                                         format!(
                                             "出力  {}  [ID {}]  接続 {} 件  {:?}",
                                             port.label, port.id, d.outgoing_by_output[i], port.kind
@@ -401,6 +432,7 @@ impl View {
                                 {
                                     mono_row(
                                         ui,
+                                        height,
                                         format!(
                                             "入力端子  {}  [{}]  配線 {} 件  {:?}",
                                             input.label, input.key, count, input.kind
@@ -408,46 +440,94 @@ impl View {
                                     );
                                 } else {
                                     let j = i - d.outputs.len() - d.declared_inputs.len();
-                                    let (name, index) = if let Some(&index) = d.incoming.get(j) {
+                                    let (name, index, incoming) = if let Some(&index) =
+                                        d.incoming.get(j)
+                                    {
                                         let (position, count) = d.incoming_positions[j];
-                                        (format!("入力 {position}/{count}"), index)
+                                        (format!("入力 {position}/{count}"), index, true)
                                     } else {
-                                        ("接続".to_owned(), d.outgoing[j - d.incoming.len()])
+                                        ("接続".to_owned(), d.outgoing[j - d.incoming.len()], false)
+                                    };
+                                    let Some(caption) = self.wire_caption(d, index) else {
+                                        continue;
                                     };
                                     let wire = &self.document.graph.wires()[index];
-                                    let source_label =
-                                        d.source_output_labels.get(&wire.from).copied();
-                                    let endpoint = if let Some(label) = source_label {
-                                        format!(
-                                            "#{}:{label} [ID {}]",
-                                            wire.from.node, wire.from.port
+                                    let target = if incoming { wire.from.node } else { wire.to };
+                                    let label = format!("{name}  {caption}");
+                                    let response = ui
+                                        .push_id(
+                                            ("navigate-wire", self.selected, index, incoming),
+                                            |ui| {
+                                                fixed_row(
+                                                    ui,
+                                                    height,
+                                                    egui::Button::new(
+                                                        egui::RichText::new(&label).monospace(),
+                                                    )
+                                                    .truncate()
+                                                    .frame(true)
+                                                    .frame_when_inactive(false),
+                                                )
+                                            },
                                         )
-                                    } else {
-                                        format!("#{}:{}", wire.from.node, wire.from.port)
-                                    };
-                                    let key = clip(&wire.input);
-                                    let target = d
-                                        .target_input_labels
-                                        .get(&wire.to)
-                                        .and_then(|labels| labels.get(wire.input.as_str()))
-                                        .map(|label| format!("{} [{key}]", clip(label)))
-                                        .unwrap_or(key);
-                                    mono_row(
-                                        ui,
-                                        format!("{name}  {endpoint} → #{}:{target}", wire.to),
-                                    );
+                                        .inner
+                                        .on_hover_text(format!(
+                                            "ノード #{} を表示\n{label}",
+                                            target
+                                        ))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if response.clicked() {
+                                        peer = Some((target, index));
+                                    }
                                 }
                             }
                         });
                 }
             }
         });
+        if let Some((id, index)) = peer {
+            self.select(id);
+            self.followed_wire = Some(index);
+            ctx.request_repaint();
+        }
+    }
+
+    fn wire_caption(&self, details: &Details, index: usize) -> Option<String> {
+        let wire = self.document.graph.wires().get(index)?;
+        let endpoint = match details.source_output_labels.get(&wire.from) {
+            Some(label) => format!("#{}:{label} [ID {}]", wire.from.node, wire.from.port),
+            None => format!("#{}:{}", wire.from.node, wire.from.port),
+        };
+        let key = clip(&wire.input);
+        let target = details
+            .target_input_labels
+            .get(&wire.to)
+            .and_then(|labels| labels.get(wire.input.as_str()))
+            .map(|label| format!("{} [{key}]", clip(label)))
+            .unwrap_or(key);
+        Some(format!("{endpoint} → #{}:{target}", wire.to))
     }
 }
 
-fn mono_row(ui: &mut egui::Ui, label: String) {
-    ui.add(egui::Label::new(egui::RichText::new(&label).monospace()).truncate())
-        .on_hover_text(label);
+fn fixed_row(ui: &mut egui::Ui, height: f32, widget: impl egui::Widget) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::top_down_justified(egui::Align::Min),
+        |ui| {
+            ui.set_min_height(height);
+            ui.add(widget)
+        },
+    )
+    .inner
+}
+
+fn mono_row(ui: &mut egui::Ui, height: f32, label: String) {
+    fixed_row(
+        ui,
+        height,
+        egui::Label::new(egui::RichText::new(&label).monospace()).truncate(),
+    )
+    .on_hover_text(label);
 }
 
 fn clip(text: &str) -> String {
@@ -512,6 +592,7 @@ impl eframe::App for Inspector {
                 Ok(Ok(document)) => State::Ready(Box::new(View {
                     document,
                     selected: None,
+                    followed_wire: None,
                     details: None,
                     search: Default::default(),
                 })),
@@ -964,6 +1045,7 @@ mod tests {
         let mut view = View {
             document: open(&path).unwrap(),
             selected: None,
+            followed_wire: None,
             details: None,
             search: Default::default(),
         };
@@ -1249,6 +1331,7 @@ mod tests {
         let shifted_bytes = fs::read(&shifted_path).unwrap();
         view.document = open(&shifted_path).unwrap();
         view.selected = None;
+        view.followed_wire = None;
         view.details = None;
         click_node(&mut view, add);
         let shifted = paint(&mut view);
@@ -1274,7 +1357,7 @@ mod tests {
     fn sidebar_exact_id_finds_late_duplicate_without_changing_the_project() {
         use super::{View, egui, open};
         use nodes::model::{Graph, NodeKind};
-        use nodes::multi_port::{list_item, native_file::NativePortProject};
+        use nodes::multi_port::{PortRef, list_item, native_file::NativePortProject};
         use nodes::persistence::{Project, ports::native::save_copy};
         use std::{
             fs,
@@ -1293,6 +1376,7 @@ mod tests {
         let file = root.0.join("接続を探す.morph");
         let mut graph = Graph::default();
         let first = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         for _ in 0..590 {
             graph.add(NodeKind::Point, [0.; 2]).unwrap();
         }
@@ -1302,17 +1386,26 @@ mod tests {
         }
         let mut doc = NativePortProject::from_legacy(Project::new("配線を確認", graph)).unwrap();
         list_item::resize(&mut doc.graph, late, (0, 0), (1, 1)).unwrap();
+        let minus = list_item::port_id(-1).unwrap();
+        let plus = list_item::port_id(1).unwrap();
+        for (port, key) in [(minus, "a"), (plus, "b")] {
+            doc.graph
+                .connect(PortRef { node: late, port }, target, key)
+                .unwrap();
+        }
         save_copy(&file, &doc).unwrap();
         let bytes = fs::read(&file).unwrap();
         let mut view = View {
             document: open(&file).unwrap(),
             selected: None,
+            followed_wire: None,
             details: None,
             search: Default::default(),
         };
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760., 480.));
+        let repeat_enter_seen = std::cell::Cell::new(false);
         let paint = |view: &mut View, events| {
             ctx.run(
                 egui::RawInput {
@@ -1321,7 +1414,22 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |c| view.show(c),
+                |c| {
+                    repeat_enter_seen.set(c.input(|i| {
+                        i.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        })
+                    }));
+                    view.show(c);
+                },
             )
         };
         fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
@@ -1466,6 +1574,86 @@ mod tests {
             let _ = paint(view, vec![all(true)]);
             let _ = paint(view, vec![all(false), egui::Event::Paste(text.into())]);
         };
+        let query = format!("#{target}");
+        set(&mut view, &query);
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(view.selected, Some(target));
+        let paint_label = |view: &mut View, label: &str| {
+            let out = paint(view, vec![]);
+            out.shapes
+                .iter()
+                .find_map(|item| find(&item.shape, label).filter(|p| item.clip_rect.contains(*p)))
+        };
+        let tab_to = |view: &mut View, label: &str| {
+            for _ in 0..16 {
+                let pos = paint_label(view, label).expect("requested wire row is painted");
+                if let Some(id) = ctx.memory(|m| m.focused())
+                    && ctx.read_response(id).is_some_and(|response| {
+                        response.sense.senses_click() && response.rect.contains(pos)
+                    })
+                {
+                    return id;
+                }
+                for pressed in [true, false] {
+                    let _ = paint(
+                        view,
+                        vec![egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: Some(egui::Key::Tab),
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                }
+            }
+            panic!("Tab must reach the exact signed wire row");
+        };
+        let plus_caption = format!("#{late}:+1 [ID {plus}] → #{target}:b");
+        let minus_caption = format!("#{late}:-1 [ID {minus}] → #{target}:a");
+        let from_target = tab_to(&mut view, &format!("入力 1/1  {plus_caption}"));
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert_eq!(view.selected, Some(late));
+        assert_eq!(view.search.query, query);
+        assert!(paint_label(&mut view, &format!("たどった接続: {plus_caption}")).is_some());
+        assert!(
+            paint_label(&mut view, &selected_label).is_none(),
+            "peer is outside filter but selected in details"
+        );
+        let to_target = tab_to(&mut view, &format!("接続  {plus_caption}"));
+        assert_ne!(from_target, to_target);
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert!(repeat_enter_seen.get(), "wire repeat event reached egui");
+        assert_eq!(
+            view.selected,
+            Some(late),
+            "held Enter cannot follow the reciprocal row"
+        );
+        let _ = paint(&mut view, vec![enter(false)]);
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(view.selected, Some(target));
+        tab_to(&mut view, &format!("入力 1/1  {minus_caption}"));
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(view.selected, Some(late));
+        assert_eq!(view.search.query, query);
+        assert!(paint_label(&mut view, &format!("たどった接続: {minus_caption}")).is_some());
+        assert!(paint_label(&mut view, &format!("たどった接続: {plus_caption}")).is_none());
+        click(
+            &mut view,
+            "絞り込みを解除",
+            "keep Clear available after following the wire",
+        );
+        assert!(
+            paint_label(&mut view, &selected_label).is_some(),
+            "Clear revealed the followed node"
+        );
+        assert!(paint_label(&mut view, &format!("たどった接続: {minus_caption}")).is_some());
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("native-v3-node-search"))));
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
         set(&mut view, "同名");
         let _ = paint(&mut view, vec![enter(true)]);
         let _ = paint(&mut view, vec![enter(false)]);
