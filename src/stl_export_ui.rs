@@ -579,11 +579,29 @@ impl StlExportUi {
     }
 
     fn open_slicer(&mut self, sources: &StlSources) -> Option<UiRequest> {
+        self.open_slicer_with(sources, launch_slicer)
+    }
+
+    fn open_slicer_with(
+        &mut self,
+        sources: &StlSources,
+        launch: impl FnOnce(&Path, &Path) -> Result<(), String>,
+    ) -> Option<UiRequest> {
         self.ensure_settings();
         let Some(file) = self.slicer_target().map(Path::to_path_buf) else {
             self.say("先に書き出してから開いてください。", true);
             return None;
         };
+        if !file.is_file() {
+            self.say(
+                format!(
+                    "{} を開けません。ファイルが移動・削除されていないか確認してください。",
+                    display_name(&file)
+                ),
+                true,
+            );
+            return None;
+        }
         let exe = self
             .stored
             .slicer_exe
@@ -596,7 +614,7 @@ impl StlExportUi {
                 directory: sources.start_dir.clone(),
             });
         };
-        match launch_slicer(&exe, &file) {
+        match launch(&exe, &file) {
             Ok(()) => {
                 self.stored.slicer_exe = Some(exe);
                 self.persist();
@@ -1635,6 +1653,56 @@ mod split_overwrite_tests {
                 before
             );
         }
+    }
+
+    #[test]
+    fn moved_slicer_selection_never_launches_or_falls_back() {
+        let d = Temp::new("slicer-moved-selection");
+        let mut ui = split_ui();
+        let src = split_sources(&d.0);
+        let base = d.0.join("part.stl");
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        let paths = ui.last_files.clone();
+        assert_eq!(paths.len(), 2);
+        let first_bytes = std::fs::read(&paths[0]).unwrap();
+        let second_bytes = std::fs::read(&paths[1]).unwrap();
+        let fake_exe = d.0.join("slicer-stub.exe");
+        std::fs::write(&fake_exe, b"never executed").unwrap();
+        ui.stored.slicer_exe = Some(fake_exe.clone());
+        ui.slicer_file_index = 1;
+        let moved = d.0.join("moved-away.stl");
+        std::fs::rename(&paths[1], &moved).unwrap();
+        let called = std::cell::Cell::new(false);
+        assert!(
+            ui.open_slicer_with(&src, |_, _| {
+                called.set(true);
+                Ok(())
+            })
+            .is_none()
+        );
+        assert!(
+            !called.get(),
+            "missing selected export must not reach the launcher"
+        );
+        let (message, is_error) = ui.take_notice().unwrap();
+        assert!(is_error && message.contains(&display_name(&paths[1])));
+        assert_eq!(ui.last_files, paths);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), first_bytes);
+        assert_eq!(std::fs::read(&moved).unwrap(), second_bytes);
+        // Positive control: restoring the same path sends only the second file.
+        std::fs::rename(&moved, &paths[1]).unwrap();
+        assert!(
+            ui.open_slicer_with(&src, |exe, selected| {
+                assert_eq!(exe, fake_exe);
+                assert_eq!(selected, paths[1]);
+                called.set(true);
+                Ok(())
+            })
+            .is_none()
+        );
+        assert!(called.get());
     }
 
     #[test]
