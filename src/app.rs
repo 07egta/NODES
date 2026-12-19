@@ -12176,7 +12176,7 @@ mod tagged_port_file_menu_tests {
                 .is_some_and(|p| item.clip_rect.contains(p))
         }));
         click(&mut app, "複数出力エディターで開く");
-        assert_eq!(*launches.borrow(), [source.clone()]);
+        assert_eq!(launches.borrow().as_slice(), std::slice::from_ref(&source));
         assert!(app.file_picker.is_none());
 
         open_menu(&mut app);
