@@ -286,3 +286,132 @@ fn rejects_misaligned_metadata_and_nonrigid_placements() {
         assert!(step_export_products_with_metadata(&products, 0, &header, &metadata).is_err());
     }
 }
+
+#[test]
+fn occurrence_source_mapping_distinguishes_coincident_repeated_modules() {
+    use solidcraft_kernel::step_import_with_occurrence_sources;
+
+    let solid = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
+    let products = [
+        ExportProduct {
+            name: "全体".into(),
+            bodies: vec![],
+            children: vec![
+                (1, translation(10.), "共通".into()),
+                (1, translation(10.), "共通".into()),
+            ],
+        },
+        ExportProduct {
+            name: "共通".into(),
+            bodies: vec![],
+            children: vec![(2, translation(3.), "取付".into())],
+        },
+        ExportProduct {
+            name: "取付".into(),
+            bodies: vec![ExportBody {
+                name: "赤".into(),
+                body: &solid,
+                color: Some([1., 0., 0.]),
+            }],
+            children: vec![],
+        },
+    ];
+    let metadata = [
+        StepExportProductMetadata {
+            fields: fields("FRAME", "C"),
+            occurrences: vec![occurrence("module-001", "L"), occurrence("module-002", "R")],
+        },
+        StepExportProductMetadata {
+            fields: fields("MODULE", "B"),
+            occurrences: vec![occurrence("bracket-001", "B")],
+        },
+        StepExportProductMetadata {
+            fields: fields("BRACKET", "A"),
+            occurrences: vec![],
+        },
+    ];
+    let text = step_export_products_with_metadata(&products, 0, &StepHeader::default(), &metadata)
+        .unwrap();
+    let labels = step_read_product_metadata(&text).unwrap();
+    let find = |usage| {
+        labels
+            .occurrences
+            .iter()
+            .find(|o| o.fields.id == usage)
+            .unwrap()
+    };
+    let (doc, sources) = step_import_with_occurrence_sources(&text).unwrap();
+    let legacy = step_import(&text).unwrap();
+    assert!(doc.warnings.is_empty());
+    assert_eq!(
+        serde_json::to_value(&doc.tree).unwrap(),
+        serde_json::to_value(&legacy.tree).unwrap()
+    );
+    assert_eq!(doc.bodies.len(), 2);
+    assert_eq!(doc.bodies[0].source_item, doc.bodies[1].source_item);
+    for (a, b) in doc.bodies.iter().zip(&legacy.bodies) {
+        assert_eq!(
+            (a.source_item, &a.face_origin, a.closed, a.color),
+            (b.source_item, &b.face_origin, b.closed, b.color)
+        );
+        let m = measure(&a.body).unwrap();
+        assert!((m.volume - 30.0).abs() < 1e-8);
+        assert!((m.bbox.min.x - 13.0).abs() < 1e-8);
+    }
+    let [root] = sources.as_slice() else {
+        panic!("expected one source root")
+    };
+    let [left, right] = root.children.as_slice() else {
+        panic!("expected two mapped modules")
+    };
+    let l = find("module-001");
+    let r = find("module-002");
+    let leaf = find("bracket-001");
+    assert_eq!(root.definition_entity, Some(l.parent_definition));
+    assert_eq!(root.occurrence_entity, None);
+    assert_eq!(left.occurrence_entity, Some(l.entity));
+    assert_eq!(right.occurrence_entity, Some(r.entity));
+    assert_ne!(l.entity, r.entity);
+    assert_eq!(left.definition_entity, Some(l.child_definition));
+    assert_eq!(right.definition_entity, left.definition_entity);
+    assert_eq!(doc.tree[0].children[0].name, doc.tree[0].children[1].name);
+    assert_eq!(
+        doc.tree[0].children[0].transform,
+        doc.tree[0].children[1].transform
+    );
+    for module in [left, right] {
+        let [part] = module.children.as_slice() else {
+            panic!("expected one part under each module")
+        };
+        assert_eq!(part.occurrence_entity, Some(leaf.entity));
+        assert_eq!(part.definition_entity, Some(leaf.child_definition));
+        assert!(part.children.is_empty());
+    }
+
+    let (first, rest) = text.split_once("\nDATA;\n").unwrap();
+    let first_entity = rest.lines().next().unwrap();
+    let duplicate = format!("{first}\nDATA;\n{first_entity}\n{rest}");
+    let error = step_import_with_occurrence_sources(&duplicate).unwrap_err();
+    assert!(error.to_string().contains("duplicate entity"));
+    assert!(
+        step_import(&duplicate)
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|w| w.contains("defined twice"))
+    );
+}
+
+#[test]
+fn occurrence_source_mapping_does_not_mint_usage_ids_for_mapped_items() {
+    let source = include_str!("fixtures/step/mapped-occurrences.step");
+    let (doc, sources) = solidcraft_kernel::step_import_with_occurrence_sources(source).unwrap();
+    assert_eq!(doc.bodies.len(), 2);
+    assert_eq!(doc.tree[0].bodies, [0, 1]);
+    let [root] = sources.as_slice() else {
+        panic!("expected one product")
+    };
+    assert_eq!(root.definition_entity, Some(16));
+    assert_eq!(root.occurrence_entity, None);
+    assert!(root.children.is_empty());
+}
