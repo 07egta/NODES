@@ -7844,11 +7844,21 @@ fn same_project_path(a: &Path, b: &Path) -> bool {
 }
 
 fn safe_name(name: &str) -> String {
-    let result: String = name
+    // Preserve room in one portable UTF-8 file component for the generated
+    // date/time, extension and split index. User-entered names are unchanged.
+    const MAX_STEM_BYTES: usize = 215;
+    let mut result: String = name
         .chars()
         .filter(|c| !"/\\:*?\"<>|".contains(*c) && !c.is_control())
         .take(70)
         .collect();
+    if result.len() > MAX_STEM_BYTES {
+        let mut end = MAX_STEM_BYTES;
+        while !result.is_char_boundary(end) {
+            end -= 1;
+        }
+        result.truncate(end);
+    }
     if result.trim().is_empty() {
         "NODES".into()
     } else {
@@ -7864,6 +7874,53 @@ mod export_3dm_ui_tests {
         assert_eq!(export_3dm_file_name("作品"), "作品.3dm");
         assert!(export_3dm_file_name("a/b:c").ends_with(".3dm"));
         assert_eq!(export_3dm_file_name(""), "NODES.3dm");
+    }
+
+    #[test]
+    fn generated_filename_remains_portable_for_supplementary_japanese() {
+        use nodes::stl_export::{OutputFormat, default_file_name, numbered_path};
+        let title = "𠮷".repeat(70);
+        let three_dm = export_3dm_file_name(&title);
+        assert!(
+            three_dm.len() <= 255,
+            "generated 3DM filename exceeds a portable component"
+        );
+        assert!(three_dm.ends_with(".3dm"));
+        assert!(three_dm.trim_end_matches(".3dm").chars().all(|c| c == '𠮷'));
+        assert_eq!(
+            export_3dm_file_name(&"桜".repeat(70)),
+            format!("{}.3dm", "桜".repeat(70))
+        );
+        let export = default_file_name(
+            &safe_name(&title),
+            OutputFormat::StlBinary,
+            std::time::UNIX_EPOCH,
+        );
+        let written = numbered_path(Path::new(&export), usize::MAX, 2);
+        let leaf = written.file_name().unwrap().to_str().unwrap();
+        assert!(leaf.len() <= 255 && leaf.ends_with(".stl"));
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("nodes-export-leaf-{}-{tick}", std::process::id())),
+        );
+        std::fs::create_dir(&dir.0).unwrap();
+        for name in [three_dm.as_str(), leaf] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.0.join(name))
+                .unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
     }
 
     #[test]
