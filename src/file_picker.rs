@@ -533,8 +533,12 @@ impl FilePicker {
                         self.selected_file = None;
                         self.error = None;
                     }
-                    if enter && field.lost_focus() && !self.filename.trim().is_empty() {
-                        submit = true;
+                    if enter && field.lost_focus() {
+                        if self.filename.trim().is_empty() {
+                            field.request_focus();
+                        } else {
+                            submit = true;
+                        }
                     }
                 });
                 if self.task.is_geometry_export() {
@@ -742,6 +746,12 @@ impl FilePicker {
         }
         if path.is_dir() {
             self.navigate(path);
+            if self.error.is_none() {
+                // A directory typed in the filename field was a navigation request,
+                // not a proposed filename inside that directory.
+                self.filename.clear();
+                self.focus_filename = true;
+            }
             return None;
         }
         if self.task.is_geometry_export()
@@ -1831,6 +1841,48 @@ mod directory_listing_tests {
                 .contains("通常のファイル")
         );
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn folder_enter_in_filename_requires_a_new_name_before_saving() {
+        for task in [FileTask::Save, FileTask::ExportStl] {
+            let root = temp_directory("filename-folder-enter");
+            let child = root.0.join("フォルダ");
+            fs::create_dir(&child).unwrap();
+            let ctx = egui::Context::default();
+            let mut picker = FilePicker::new(task, root.0.clone(), "フォルダ".into());
+            let enter = picker_key_event(egui::Key::Enter, egui::Modifiers::NONE);
+            let mut release = enter.clone();
+            if let egui::Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            let frame = |picker: &mut FilePicker, events| {
+                keyboard_picker_frame(&ctx, picker, egui::Modifiers::NONE, events)
+            };
+            assert!(frame(&mut picker, vec![]).is_none());
+            assert!(frame(&mut picker, vec![enter.clone()]).is_none());
+            assert_eq!(picker.directory, child);
+            assert!(frame(&mut picker, vec![release.clone()]).is_none());
+            let filename_focus = ctx.memory(|memory| memory.focused());
+            assert!(filename_focus.is_some());
+            assert!(
+                frame(&mut picker, vec![enter.clone()]).is_none(),
+                "fresh Enter after navigating a typed folder must not select it as a filename"
+            );
+            assert!(frame(&mut picker, vec![release]).is_none());
+            assert_eq!(ctx.memory(|memory| memory.focused()), filename_focus);
+            assert!(frame(&mut picker, vec![egui::Event::Text("作品".into())]).is_none());
+            let expected = child.join(format!("作品.{}", task.extension()));
+            assert!(matches!(
+                frame(&mut picker, vec![enter]),
+                Some(PickerEvent::Chosen(path)) if path == expected
+            ));
+            assert!(fs::read_dir(&child).unwrap().next().is_none());
+
+            let mut picker = FilePicker::new(task, root.0.clone(), "提案名".into());
+            picker.navigate(child);
+            assert_eq!(picker.filename, "提案名");
+        }
     }
 
     #[test]
