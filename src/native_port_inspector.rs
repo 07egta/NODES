@@ -1,9 +1,9 @@
 //! Opt-in read-only viewer for v3 connection metadata. No evaluation or editing.
 use eframe::egui;
-use nodes::model::{InputSpec, NodeId};
-use nodes::multi_port::OutputPort;
+use nodes::model::{InputSpec, NodeId, NodeKind};
 use nodes::multi_port::native_file::NativePortProject;
 use nodes::multi_port::native_inspect::inspect_node_wire_indices;
+use nodes::multi_port::{OutputPort, PRIMARY_PORT};
 use nodes::persistence::ports::native::open_v3_read_only as open;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -15,6 +15,7 @@ struct Details {
     declared_inputs: Vec<(InputSpec, usize)>,
     incoming: Vec<usize>,
     incoming_positions: Vec<(usize, usize)>,
+    list_item_primary_sources: std::collections::BTreeSet<NodeId>,
     outgoing: Vec<usize>,
 }
 
@@ -93,7 +94,29 @@ impl View {
                 .iter()
                 .map(|spec| (*spec, incoming_by_key.get(spec.key).copied().unwrap_or(0)))
                 .collect();
+            // Only selected primary connections need the signed List Item label.
+            // Scan metadata once, never resolve a node with a linear search in a rendered row.
+            let related_primary: std::collections::BTreeSet<_> = detail
+                .incoming
+                .iter()
+                .chain(detail.outgoing.iter())
+                .map(|&i| graph.wires()[i].from)
+                .filter(|source| source.port == PRIMARY_PORT)
+                .map(|source| source.node)
+                .collect();
+            let list_item_primary_sources = graph
+                .metadata()
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.kind == NodeKind::ListItem
+                        && n.baked.is_none()
+                        && related_primary.contains(&n.id)
+                })
+                .map(|n| n.id)
+                .collect();
             Details {
+                list_item_primary_sources,
                 output_is_fixed: detail.node.baked.is_some(),
                 outputs: detail.outputs,
                 declared_inputs,
@@ -346,7 +369,13 @@ impl View {
                                         .and_then(|ports| {
                                             ports.iter().find(|port| port.id == wire.from.port)
                                         })
-                                        .map(|port| port.label);
+                                        .map(|port| port.label)
+                                        .or_else(|| {
+                                            (wire.from.port == PRIMARY_PORT
+                                                && d.list_item_primary_sources
+                                                    .contains(&wire.from.node))
+                                            .then_some("i")
+                                        });
                                     let endpoint = if let Some(label) = signed_label {
                                         format!(
                                             "#{}:{label} [ID {}]",
@@ -798,6 +827,7 @@ mod tests {
         let fixed = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let unwired = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let downstream = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let primary_target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         graph.connect(literal, fixed, "a").unwrap();
         graph
             .bake_node(fixed, &Tree::single(Value::Number(3.)))
@@ -837,6 +867,12 @@ mod tests {
             )
             .unwrap();
         doc.graph.connect(next, add, "b").unwrap();
+        doc.graph
+            .connect(PortRef::primary(list), primary_target, "a")
+            .unwrap();
+        doc.graph
+            .connect(PortRef::primary(literal), primary_target, "b")
+            .unwrap();
         doc.graph.connect(previous, second_target, "a").unwrap();
         doc.graph
             .connect(
@@ -936,10 +972,19 @@ mod tests {
         assert!(idle.iter().any(|s| s == "左からノードを選んでください。"));
         click_node(&mut view, list);
         let source = paint(&mut view);
+        let primary = PortRef::primary(list);
+        let primary_source_label = format!(
+            "接続  #{list}:i [ID {}] → #{primary_target}:a",
+            primary.port
+        );
+        assert!(
+            source.contains(&primary_source_label),
+            "List Item primary wires must use the declared i label"
+        );
         assert!(
             source
                 .iter()
-                .any(|s| s == "出力 3 件｜入力接続 0 件｜出力接続 3 件")
+                .any(|s| s == "出力 3 件｜入力接続 0 件｜出力接続 4 件")
         );
         let row = |label: &str| {
             source
@@ -948,13 +993,28 @@ mod tests {
                 .expect("signed output label visible")
         };
         assert!(row("-1") < row("i") && row("i") < row("+1"));
-        for (label, n) in [("-1", 2), ("i", 0), ("+1", 1)] {
+        for (label, n) in [("-1", 2), ("i", 1), ("+1", 1)] {
             assert!(
                 source[row(label)].contains(&format!("接続 {n} 件")),
                 "port fan-out must count stable endpoints in each declared signed row"
             );
         }
 
+        click_node(&mut view, primary_target);
+        let primary_input = paint(&mut view);
+        assert!(primary_input.contains(&format!(
+            "入力 1/1  #{list}:i [ID {}] → #{primary_target}:a",
+            primary.port
+        )));
+        assert!(primary_input.contains(&format!(
+            "入力 1/1  #{literal}:{} → #{primary_target}:b",
+            primary.port
+        )));
+        assert!(
+            !primary_input
+                .iter()
+                .any(|row| row.contains(&format!("#{literal}:i")))
+        );
         click_node(&mut view, add);
         let target = paint(&mut view);
         assert!(
