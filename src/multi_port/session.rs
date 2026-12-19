@@ -17,6 +17,13 @@ pub struct PortEditLease(Arc<Epoch>);
 pub struct WireGesture {
     lease: PortEditLease,
     from: PortRef,
+    origin: Option<(NodeId, String)>,
+}
+
+impl WireGesture {
+    pub fn is_move(&self) -> bool {
+        self.origin.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -166,7 +173,24 @@ impl PortSession {
         Ok(WireGesture {
             lease: self.lease(),
             from,
+            origin: None,
         })
+    }
+
+    /// Capture the exact old input and generation before offering move targets.
+    pub fn begin_input_wire_move(
+        &self,
+        to: NodeId,
+        input: &str,
+        from: PortRef,
+    ) -> Result<WireGesture, String> {
+        let (key, slot) = self.document.input_wire_slot(to, input)?;
+        if slot.map(|i| self.document.wires[i].from) != Some(from) {
+            return Err("input wire changed before the edit".into());
+        }
+        let mut gesture = self.begin_wire(from)?;
+        gesture.origin = Some((to, key));
+        Ok(gesture)
     }
 
     pub fn finish_wire(
@@ -177,6 +201,14 @@ impl PortSession {
     ) -> Result<bool, String> {
         if !self.lease_is_current(&gesture.lease) {
             return Err("stale edit session".into());
+        }
+        if let Some((origin, ref key)) = gesture.origin {
+            return self.move_input_wire(
+                &gesture.lease,
+                gesture.from,
+                (origin, key),
+                (to, input_key),
+            );
         }
         let (key, index) = self.document.input_wire_slot(to, input_key)?;
         let expected = index.map(|i| self.document.wires[i].from);
@@ -208,6 +240,42 @@ impl PortSession {
         if !candidate.replace_input_wire(expected, next, to, input)? {
             return Ok(false);
         }
+        self.commit_candidate(candidate)?;
+        Ok(true)
+    }
+
+    /// Move an existing typed wire to an empty input in one Undo step.
+    /// Keeps the complete source endpoint and its authored wire position.
+    /// An occupied destination or stale origin must never lose a wire.
+    pub fn move_input_wire(
+        &mut self,
+        lease: &PortEditLease,
+        from: PortRef,
+        origin: (NodeId, &str),
+        destination: (NodeId, &str),
+    ) -> Result<bool, String> {
+        if !self.lease_is_current(lease) {
+            return Err("stale edit session".into());
+        }
+        let (source_key, source_index) = self.document.input_wire_slot(origin.0, origin.1)?;
+        let Some(source_index) = source_index.filter(|&i| self.document.wires[i].from == from)
+        else {
+            return Err("input wire changed before the edit".into());
+        };
+        let (dest_key, dest_index) = self
+            .document
+            .input_wire_slot(destination.0, destination.1)?;
+        if origin.0 == destination.0 && source_key == dest_key {
+            return Ok(false);
+        }
+        if dest_index.is_some() {
+            return Err("cannot move a wire to an occupied input".into());
+        }
+        let mut candidate = self.document.clone();
+        let wire = &mut candidate.wires[source_index];
+        wire.to = destination.0;
+        wire.input = dest_key;
+        self.document.reject_new_node_cycle(&candidate)?;
         self.commit_candidate(candidate)?;
         Ok(true)
     }
@@ -295,6 +363,162 @@ mod tests {
     use crate::model::{Graph, NodeKind, Value};
     use crate::multi_port::{PortEvaluator, X_PORT, Z_PORT};
     use crate::persistence::Project;
+
+    #[test]
+    fn moving_named_dispatch_wire_is_atomic_and_survives_save_reopen() {
+        use crate::model::Tree;
+        use crate::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT};
+        use std::collections::BTreeMap;
+
+        let mut graph = Graph::default();
+        let list = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let pattern = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let keep_a = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let old_b = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let new_b = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        for (id, values) in [(list, vec![10., 20., 30.]), (pattern, vec![1., 0., 1.])] {
+            graph
+                .bake_node(
+                    id,
+                    &Tree {
+                        branches: BTreeMap::from([
+                            (vec![2, 3], values.into_iter().map(Value::Number).collect()),
+                            (vec![5], vec![]),
+                        ]),
+                    },
+                )
+                .unwrap();
+        }
+        let mut file = PortProject::from_legacy(Project::new("配線の移動", graph)).unwrap();
+        let a = PortRef {
+            node: dispatch,
+            port: DISPATCH_A_PORT,
+        };
+        let b = PortRef {
+            node: dispatch,
+            port: DISPATCH_B_PORT,
+        };
+        file.connect(PortRef::primary(list), dispatch, "list")
+            .unwrap();
+        file.connect(PortRef::primary(pattern), dispatch, "pattern")
+            .unwrap();
+        file.connect(b, old_b, "value").unwrap();
+        file.connect(a, keep_a, "value").unwrap();
+
+        let mut session = PortSession::open_tagged(&file.encode().unwrap()).unwrap();
+        let before = session.encoded().to_vec();
+        let lease = session.lease();
+        for (endpoint, destination) in [
+            (b, (keep_a, "value")),
+            (b, (dispatch, "pattern")),
+            (b, (new_b, "invalid")),
+            (a, (new_b, "value")),
+        ] {
+            assert!(
+                session
+                    .move_input_wire(&lease, endpoint, (old_b, "value"), destination)
+                    .is_err()
+            );
+            assert_eq!(session.encoded(), before);
+            assert!(session.lease_is_current(&lease));
+            assert!(!session.can_undo());
+        }
+        assert!(
+            !session
+                .move_input_wire(&lease, b, (old_b, "value"), (old_b, "value"))
+                .unwrap()
+        );
+        assert_eq!(session.encoded(), before);
+        assert!(!session.can_undo());
+        assert!(
+            session
+                .move_input_wire(&lease, b, (old_b, "value"), (new_b, "value"))
+                .unwrap()
+        );
+        assert!(!session.lease_is_current(&lease));
+        let after = session.encoded().to_vec();
+        let routes = &session.document().wires;
+        assert_eq!(routes.len(), file.wires.len());
+        assert_eq!(&routes[..2], &file.wires[..2]);
+        assert_eq!(routes[2].from, b);
+        assert_eq!(routes[2].to, new_b);
+        assert_eq!(routes[2].input, "value");
+        assert_eq!(routes[3], file.wires[3]);
+        assert_eq!(session.document().project, file.project);
+
+        assert!(session.undo().unwrap());
+        assert_eq!(session.encoded(), before);
+        assert!(!session.can_undo());
+        assert!(
+            session
+                .move_input_wire(&lease, b, (old_b, "value"), (new_b, "value"))
+                .unwrap_err()
+                .contains("stale")
+        );
+        assert!(session.redo().unwrap());
+        assert_eq!(session.encoded(), after);
+
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-port-move-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let cleanup = Cleanup(dir);
+        let path = cleanup.0.join("配線の移動.morph");
+        crate::persistence::ports::save_copy(&path, session.document()).unwrap();
+        assert!(crate::persistence::ports::save_copy(&path, &file).is_err());
+        let raw = std::fs::read(&path).unwrap();
+        let reopened = PortSession::open_tagged(&raw).unwrap();
+        assert_eq!(reopened.encoded(), after);
+        let req = [PortRef::primary(keep_a), PortRef::primary(new_b)];
+        let eval = PortEvaluator::default()
+            .evaluate(reopened.document(), &req, &|| false)
+            .unwrap();
+        for (endpoint, values) in req.into_iter().zip([vec![10., 30.], vec![20.]]) {
+            let tree = eval.outputs[&endpoint].as_ref().unwrap();
+            assert_eq!(
+                tree.branches[&vec![2, 3]],
+                values.into_iter().map(Value::Number).collect::<Vec<_>>()
+            );
+            assert_eq!(tree.branches[&vec![5]], vec![]);
+        }
+    }
+
+    #[test]
+    fn moving_named_wire_into_own_empty_input_refuses_cycle_without_changes() {
+        let mut graph = Graph::default();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let sink = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let endpoint = PortRef {
+            node: dispatch,
+            port: crate::multi_port::DISPATCH_B_PORT,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("cycle-aware", graph)).unwrap();
+        doc.connect(endpoint, sink, "value").unwrap();
+        let before = doc.encode().unwrap();
+        let mut session = PortSession::open_tagged(&before).unwrap();
+        let lease = session.lease();
+        assert!(
+            session
+                .move_input_wire(&lease, endpoint, (sink, "value"), (dispatch, "list"))
+                .unwrap_err()
+                .contains("cycle")
+        );
+        assert_eq!(session.encoded(), before);
+        assert!(session.lease_is_current(&lease));
+        assert!(!session.can_undo());
+    }
 
     #[test]
     fn output_disconnect_is_endpoint_scoped_atomic_and_lease_checked() {
