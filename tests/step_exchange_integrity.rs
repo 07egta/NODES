@@ -721,3 +721,94 @@ fn oblique_authored_sector_keeps_gap_width_and_world_phase() {
         );
     }
 }
+
+#[test]
+fn mirrored_authored_sector_reverses_gap_handedness_in_step() {
+    use solidcraft_geom::brep::Surface;
+    let source = include_str!("step-conformance/half-torus-two-degree-gap.step");
+    let imported = kb::step_import(source, &go).expect("strict sector import");
+    let [part] = imported.as_slice() else {
+        panic!("one source solid");
+    };
+    let mirror = sk::transform_matrix(
+        part.body(),
+        [
+            [1., 0., 0., 0.],
+            [0., -1., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 1.],
+        ],
+    )
+    .expect("Y reflection");
+    let mirrored = kb::BrepValue::new(mirror, &go).expect("mirrored native body");
+    let raw = kb::step_export(&[&mirrored], &go).expect("native STEP export");
+    assert!(raw.contains("MANIFOLD_SOLID_BREP(") && !raw.contains("FACETED_BREP("));
+    let reopened = kb::step_import(&raw, &go).expect("strict mirrored reimport");
+    let [out] = reopened.as_slice() else {
+        panic!("one mirrored solid");
+    };
+    let angle = std::f64::consts::PI / 90.;
+    let ends = [
+        Vec3::new(0., 1., 0.),
+        Vec3::new(angle.sin(), -angle.cos(), 0.),
+    ];
+    let opposite = [
+        Vec3::new(0., -1., 0.),
+        Vec3::new(angle.sin(), angle.cos(), 0.),
+    ];
+    let vec = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
+    let matching = |radial: &[Vec3], expected: [Vec3; 2]| {
+        radial.len() == 2
+            && expected
+                .iter()
+                .all(|e| radial.iter().filter(|n| n.dist(*e) < 1e-8).count() == 1)
+    };
+    for shape in [&mirrored, out] {
+        assert!(shape.native_is_closed() && !shape.body().is_mesh());
+        let (topology, _) = shape.body().inspection_topology().unwrap();
+        let [shell] = topology.shells.as_slice() else {
+            panic!("one mirrored shell")
+        };
+        let mut radial = Vec::new();
+        let (mut floor, mut skin) = (0, 0);
+        for face in &shell.faces {
+            let (origin, u, v) = match &face.surface {
+                Surface::Plane {
+                    origin,
+                    u_axis,
+                    v_axis,
+                } => (vec(*origin), vec(*u_axis), vec(*v_axis)),
+                Surface::PlaneThrough {
+                    origin,
+                    u_point,
+                    v_point,
+                } => (
+                    vec(*origin),
+                    vec(*u_point) - vec(*origin),
+                    vec(*v_point) - vec(*origin),
+                ),
+                _ => {
+                    skin += 1;
+                    continue;
+                }
+            };
+            let n = u.cross(v).normalized().unwrap() * if face.forward { 1. } else { -1. };
+            if n.z < -1. + 1e-10 {
+                assert!(origin.z.abs() < 1e-8);
+                floor += 1;
+            } else {
+                assert!(n.z.abs() < 1e-10 && n.dot(origin).abs() < 1e-8);
+                radial.push(n);
+            }
+        }
+        assert_eq!((floor, skin), (1, 1));
+        assert!(
+            matching(&radial, ends),
+            "the gap must be mirrored to the positive sweep side"
+        );
+        assert!(
+            !matching(&radial, opposite),
+            "unmirrored endpoint orientation is not accepted"
+        );
+    }
+}
