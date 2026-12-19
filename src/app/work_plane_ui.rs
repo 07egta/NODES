@@ -5,6 +5,10 @@ use nodes::model::Value;
 use nodes::surface_kernel::Surface;
 use nodes::work_plane::{CoordinateInput, MAX_NAME_BYTES, Point, WorkPlane, WorkPlanes, parse_xyz};
 
+#[cfg(test)]
+#[path = "work_plane_point_key_tests.rs"]
+mod point_key_tests;
+
 // Matches the existing viewport's supported coordinate magnitude. The core
 // conversion API is not restricted to previewable positions.
 const PREVIEW_LIMIT: f64 = 1e14;
@@ -311,12 +315,35 @@ impl Panel {
                         self.reference = Some(world);
                     }
                 });
-                if ui
-                    .add_enabled(
-                        can_create && previewable(world),
-                        egui::Button::new("点ノードを作成"),
-                    )
-                    .clicked()
+                let create = ui.add_enabled(
+                    can_create && previewable(world),
+                    egui::Button::new("点ノードを作成"),
+                );
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::new("test-work-plane-create-point"), create.id)
+                });
+                // Holding a key should not repeatedly create nodes or move
+                // the anchor for the next relative point.
+                if create.clicked()
+                    && (create.clicked_by(egui::PointerButton::Primary)
+                        || !ui.input(|input| {
+                            let mut repeated = false;
+                            let mut fresh = false;
+                            for event in &input.events {
+                                if let egui::Event::Key {
+                                    key: egui::Key::Enter | egui::Key::Space,
+                                    pressed: true,
+                                    repeat,
+                                    ..
+                                } = event
+                                {
+                                    repeated |= *repeat;
+                                    fresh |= !*repeat;
+                                }
+                            }
+                            repeated && !fresh
+                        }))
                 {
                     self.pending = Some(world);
                 }
