@@ -144,6 +144,8 @@ impl Drop for Stage {
     }
 }
 
+const DESTINATION_OCCUPIED: &str = "保存先はすでに存在します。別名で保存してください。";
+
 fn publish_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     publish_new_after_staging(path, bytes, || Ok(()))
 }
@@ -162,7 +164,7 @@ pub(super) fn publish_new_after_staging(
         return Err("保存処理用の名前は使用できません。".into());
     }
     match fs::symlink_metadata(path) {
-        Ok(_) => return Err("保存先はすでに存在します。別名で保存してください。".into()),
+        Ok(_) => return Err(DESTINATION_OCCUPIED.into()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("保存先を確認できませんでした: {e}")),
     }
@@ -208,6 +210,9 @@ pub(super) fn publish_new_after_staging(
                 }
                 return Ok(());
             }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(DESTINATION_OCCUPIED.into());
+            }
             Err(e) => return Err(format!("コピーを公開できませんでした: {e}")),
         }
     }
@@ -237,7 +242,11 @@ mod tests {
         let err = publish_new_after_staging(&path, b"new", || {
             fs::write(&path, b"competing").map_err(|e| e.to_string())
         });
-        assert!(err.is_err());
+        assert_eq!(
+            err.unwrap_err(),
+            "保存先はすでに存在します。別名で保存してください。",
+            "late collision should provide the same rename guidance as preflight"
+        );
         assert_eq!(fs::read(&path).unwrap(), b"competing");
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
     }
