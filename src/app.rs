@@ -1,7 +1,7 @@
 mod cad_layer_menu;
 mod node_default_name;
 
-use crate::file_picker::{FilePicker, FileTask, PickerEvent};
+use crate::file_picker::{self, FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
     canvas::{CoordinateIntent, GraphCanvas},
@@ -665,7 +665,11 @@ pub struct NodesApp {
     /// STEP export node and graph revision captured when its picker opens.
     step_export: Option<(NodeId, u64)>,
     /// Selected geometry waiting for the 3DM write, after the status toast paints.
-    pending_3dm_export: Option<(PathBuf, nodes::export_3dm::SceneSelection, bool)>,
+    pending_3dm_export: Option<(
+        PathBuf,
+        nodes::export_3dm::SceneSelection,
+        Option<file_picker::ExportOverwriteSnapshot>,
+    )>,
     partial_3dm_notices: Vec<(PathBuf, String)>,
     partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
@@ -1630,9 +1634,9 @@ impl NodesApp {
                     self.step_export = None;
                     self.stl_export.cancel_picker();
                 }
-                PickerEvent::Confirmed3dmReplace(path) => {
+                PickerEvent::Confirmed3dmReplace { path, expected } => {
                     debug_assert!(matches!(task, FileTask::Export3dm));
-                    self.queue_picked_3dm_export(path, true, ctx);
+                    self.queue_picked_3dm_export(path, Some(expected), ctx);
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
@@ -1696,7 +1700,7 @@ impl NodesApp {
                             Err(e) => self.notify(e, true),
                         }
                     }
-                    FileTask::Export3dm => self.queue_picked_3dm_export(path, false, ctx),
+                    FileTask::Export3dm => self.queue_picked_3dm_export(path, None, ctx),
                     FileTask::ExportGcode if self.gcode_node.is_some() => {
                         let id = self.gcode_node.take();
                         let result = id
@@ -1753,10 +1757,10 @@ impl NodesApp {
     fn queue_picked_3dm_export(
         &mut self,
         path: PathBuf,
-        replace_approved: bool,
+        expected: Option<file_picker::ExportOverwriteSnapshot>,
         ctx: &egui::Context,
     ) {
-        match self.stage_3dm_export(path, replace_approved) {
+        match self.stage_3dm_export(path, expected) {
             Ok(()) => {
                 self.notify("3DM を書き出しています…", false);
                 ctx.request_repaint();
@@ -1765,7 +1769,11 @@ impl NodesApp {
         }
     }
 
-    fn stage_3dm_export(&mut self, path: PathBuf, replace_approved: bool) -> Result<(), String> {
+    fn stage_3dm_export(
+        &mut self,
+        path: PathBuf,
+        expected: Option<file_picker::ExportOverwriteSnapshot>,
+    ) -> Result<(), String> {
         // A drop or widget edit can change the graph before the end-of-frame
         // edit tracker queues its revision. Do not capture earlier geometry.
         if !same_calculation(&self.edits.previous.graph, &self.project.graph) {
@@ -1774,16 +1782,26 @@ impl NodesApp {
         let scene = self
             .result_trees()
             .and_then(|trees| nodes::export_3dm::SceneSelection::from_trees(&trees))?;
-        self.pending_3dm_export = Some((path, scene, replace_approved));
+        self.pending_3dm_export = Some((path, scene, expected));
         Ok(())
     }
 
     fn finish_pending_3dm_export(&mut self) {
-        let Some((path, scene, replace_approved)) = self.pending_3dm_export.take() else {
+        let Some((path, scene, expected)) = self.pending_3dm_export.take() else {
             return;
         };
-        let result = if replace_approved {
-            scene.write(&path)
+        let result = if let Some(expected) = expected {
+            let verify_target = || {
+                if file_picker::export_destination_snapshot(&path)?.as_ref() == Some(&expected) {
+                    Ok(())
+                } else {
+                    Err(
+                        "3DMの書き出し先が変わりました。上書きする前にもう一度確認してください。"
+                            .into(),
+                    )
+                }
+            };
+            verify_target().and_then(|()| scene.write_checked(&path, verify_target))
         } else {
             scene.write_new(&path)
         };
@@ -7916,7 +7934,8 @@ mod export_3dm_ui_tests {
         ])
         .unwrap();
         app.notify("3DM を書き出しています…", false);
-        app.pending_3dm_export = Some((partial.clone(), source, true));
+        let expected = file_picker::export_destination_snapshot(&partial).unwrap();
+        app.pending_3dm_export = Some((partial.clone(), source, expected));
         app.finish_pending_3dm_export();
 
         let (path, info) = app.partial_3dm_notices.last().unwrap();
@@ -7973,7 +7992,8 @@ mod export_3dm_ui_tests {
 
         let next =
             nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh.clone())]).unwrap();
-        app.pending_3dm_export = Some((complete.clone(), next, true));
+        let expected = file_picker::export_destination_snapshot(&complete).unwrap();
+        app.pending_3dm_export = Some((complete.clone(), next, expected));
         app.finish_pending_3dm_export();
         assert_eq!(app.partial_3dm_notices.len(), 1);
         assert_eq!(
@@ -7987,7 +8007,8 @@ mod export_3dm_ui_tests {
             Tree::single(nodes::model::Value::Point([0., 0., 2.])),
         ])
         .unwrap();
-        app.pending_3dm_export = Some((complete.clone(), second, true));
+        let expected = file_picker::export_destination_snapshot(&complete).unwrap();
+        app.pending_3dm_export = Some((complete.clone(), second, expected));
         app.finish_pending_3dm_export();
         assert_eq!(app.partial_3dm_notices.len(), 2);
         let (path, details) = app.partial_3dm_notices.last().unwrap();
@@ -8000,7 +8021,8 @@ mod export_3dm_ui_tests {
 
         let complete_scene =
             nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh.clone())]).unwrap();
-        app.pending_3dm_export = Some((complete, complete_scene, true));
+        let expected = file_picker::export_destination_snapshot(&complete).unwrap();
+        app.pending_3dm_export = Some((complete, complete_scene, expected));
         app.finish_pending_3dm_export();
         assert!(app.partial_3dm_notice_open);
         assert_eq!(app.partial_3dm_notices.len(), 1);
@@ -8010,7 +8032,8 @@ mod export_3dm_ui_tests {
 
         let replacement =
             nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh)]).unwrap();
-        app.pending_3dm_export = Some((partial, replacement, true));
+        let expected = file_picker::export_destination_snapshot(&partial).unwrap();
+        app.pending_3dm_export = Some((partial, replacement, expected));
         app.finish_pending_3dm_export();
         assert!(!app.partial_3dm_notice_open);
         assert!(app.partial_3dm_notices.is_empty());
@@ -8123,7 +8146,7 @@ mod export_3dm_project_drop_tests {
         app.pending_compute = false;
         app.result_revision = app.revision;
         let competed = root.0.join("contested.3dm");
-        app.stage_3dm_export(competed.clone(), false).unwrap();
+        app.stage_3dm_export(competed.clone(), None).unwrap();
         assert!(app.pending_3dm_export.is_some());
         assert!(!competed.exists());
         let later_bytes = b"saved between selection and export";
@@ -8136,7 +8159,7 @@ mod export_3dm_project_drop_tests {
         );
         assert!(app.pending_3dm_export.is_none());
         let ordinary = root.0.join("new.3dm");
-        app.stage_3dm_export(ordinary.clone(), false).unwrap();
+        app.stage_3dm_export(ordinary.clone(), None).unwrap();
         app.finish_pending_3dm_export();
         assert!(
             std::fs::read(&ordinary)
@@ -8153,6 +8176,106 @@ mod export_3dm_project_drop_tests {
                 .to_string_lossy()
                 .starts_with(".nodes-port-save-")
         }));
+    }
+
+    #[test]
+    fn confirmed_3dm_replacement_refuses_a_changed_file_at_deferred_write() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-3dm-confirmed-{}-{stamp}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let mut graph = Graph::default();
+        let body = graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        let output = graph.add(NodeKind::Output, [210., 0.]).unwrap();
+        graph.connect(body, output, "geometry").unwrap();
+        let input = root.0.join("Current.morph");
+        persistence::save(&input, &Project::new("Current", graph)).unwrap();
+        let source_bytes = std::fs::read(&input).unwrap();
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = NodesApp::new(&ctx, Some(input.clone()), Some(root.0.join("unused.png")));
+        app.edits = EditTracker::new(&app.project);
+        app.evaluation = Some(Evaluator::default().evaluate(&app.project.graph, &|| false));
+        app.in_flight = None;
+        app.pending_compute = false;
+        app.result_revision = app.revision;
+        let contested = root.0.join("approved.3dm");
+        let kept = root.0.join("approved-unchanged.3dm");
+        let removed = root.0.join("approved-removed.3dm");
+        let approved_bytes = b"original file";
+        let new_bytes = b"replacement created after the picker confirmation";
+        for target in [&contested, &kept, &removed] {
+            std::fs::write(target, approved_bytes).unwrap();
+        }
+        app.stage_3dm_export(
+            contested.clone(),
+            file_picker::export_destination_snapshot(&contested).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(&contested, new_bytes).unwrap();
+        app.finish_pending_3dm_export();
+        assert_eq!(
+            std::fs::read(&contested).unwrap(),
+            new_bytes,
+            "an approved 3DM path must not replace a newly changed file"
+        );
+        app.stage_3dm_export(
+            removed.clone(),
+            file_picker::export_destination_snapshot(&removed).unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(&removed).unwrap();
+        app.finish_pending_3dm_export();
+        assert!(
+            !removed.exists(),
+            "removed approval must not be reused as a fresh write"
+        );
+        app.stage_3dm_export(
+            kept.clone(),
+            file_picker::export_destination_snapshot(&kept).unwrap(),
+        )
+        .unwrap();
+        app.finish_pending_3dm_export();
+        let mesh = nodes::import::read_file(kept.to_str().unwrap(), &|| false).unwrap();
+        assert!(!mesh.triangles.is_empty());
+
+        // The same writer also rechecks after staging a complete archive.
+        let during_stage = root.0.join("changed-during-stage.3dm");
+        std::fs::write(&during_stage, approved_bytes).unwrap();
+        let original = file_picker::export_destination_snapshot(&during_stage).unwrap();
+        let selected =
+            nodes::export_3dm::SceneSelection::from_trees(&app.result_trees().unwrap()).unwrap();
+        let error = selected
+            .write_checked(&during_stage, || {
+                std::fs::write(&during_stage, new_bytes).map_err(|err| err.to_string())?;
+                if file_picker::export_destination_snapshot(&during_stage)? == original {
+                    Ok(())
+                } else {
+                    Err("staged target changed".into())
+                }
+            })
+            .unwrap_err();
+        assert!(error.contains("staged target changed"));
+        assert_eq!(std::fs::read(&during_stage).unwrap(), new_bytes);
+        assert!(!std::fs::read_dir(&root.0).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".morphlet-")
+        }));
+
+        assert_eq!(std::fs::read(input).unwrap(), source_bytes);
     }
 
     #[test]
@@ -8192,7 +8315,7 @@ mod export_3dm_project_drop_tests {
 
         settle(&mut app);
         app.project.graph.node_mut(body).unwrap().position = [95., 60.];
-        app.stage_3dm_export(target.clone(), false).unwrap();
+        app.stage_3dm_export(target.clone(), None).unwrap();
         app.finish_pending_3dm_export();
         let before = std::fs::read(&target).unwrap();
         assert!(before.starts_with(b"3D Geometry File Format "));
@@ -8204,14 +8327,23 @@ mod export_3dm_project_drop_tests {
             .params
             .insert("width".into(), 80.);
         assert!(!app.stale(), "the tracked revision has not changed yet");
-        let error = app.stage_3dm_export(target.clone(), true).unwrap_err();
+        let error = app
+            .stage_3dm_export(
+                target.clone(),
+                file_picker::export_destination_snapshot(&target).unwrap(),
+            )
+            .unwrap_err();
         assert!(error.contains("更新中"), "{error}");
         assert!(app.pending_3dm_export.is_none());
         app.finish_pending_3dm_export();
         assert_eq!(std::fs::read(&target).unwrap(), before);
 
         settle(&mut app);
-        app.stage_3dm_export(target.clone(), true).unwrap();
+        app.stage_3dm_export(
+            target.clone(),
+            file_picker::export_destination_snapshot(&target).unwrap(),
+        )
+        .unwrap();
         let trees = app.result_trees().unwrap();
         let meshes = nodes::export_3dm::meshes_from_trees(&trees);
         let (lo, hi) = meshes[0]
