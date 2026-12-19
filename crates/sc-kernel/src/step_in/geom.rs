@@ -1014,30 +1014,56 @@ fn tube_angle(f: &Frame, big: f64, p: mt::Point3) -> f64 {
     z.atan2(rho - big)
 }
 
+// Literal integer triples only. The 2^52 bound leaves ample room for all
+// three products and point differences in i128, even before unit conversion.
+fn integer_step_ratios(cx: &Ctx, id: u64, expected: &str) -> Option<[i128; 3]> {
+    let entity = cx.ex.get(id)?;
+    if entity.name() != expected {
+        return None;
+    }
+    let values = entity.params().get(1)?.as_list()?;
+    if !(2..=3).contains(&values.len()) {
+        return None;
+    }
+    let mut out = [0; 3];
+    for (i, value) in values.iter().enumerate() {
+        let Param::Int(value) = value else {
+            return None;
+        };
+        if value.unsigned_abs() > (1 << 52) {
+            return None;
+        }
+        out[i] = *value as i128;
+    }
+    Some(out)
+}
+
+/// Used only after proving the authored LINE perpendicular to the axis.
+/// Project its original anchor, not a rounded point after moving it along
+/// that line, so equivalent anchors yield exactly the same axial coordinate.
+fn authored_planar_height(cx: &Ctx, line_id: u64, axis_id: u64) -> Option<f64> {
+    let line = cx.ex.get(line_id)?;
+    let placement = cx.ex.get(axis_id)?;
+    if line.name() != "LINE" || placement.name() != "AXIS1_PLACEMENT" {
+        return None;
+    }
+    let anchor = integer_step_ratios(cx, line.params().get(1)?.as_ref_id()?, "CARTESIAN_POINT")?;
+    let origin = integer_step_ratios(cx, placement.params().get(1)?.as_ref_id()?, "CARTESIAN_POINT")?;
+    let axis = integer_step_ratios(cx, placement.params().get(2)?.as_ref_id()?, "DIRECTION")?;
+    let numerator: i128 = (0..3).map(|i| (anchor[i] - origin[i]) * axis[i]).sum();
+    let norm = (axis.into_iter().map(|a| a * a).sum::<i128>() as f64).sqrt();
+    if norm == 0.0 {
+        return None;
+    }
+    let height = (numerator as f64 / norm) * cx.len;
+    height.is_finite().then_some(height)
+}
+
 /// Certify exactly orthogonal integer direction ratios before independent f64
 /// normalization. Only direct LINE / AXIS1_PLACEMENT with literal INTEGER
 /// ratios qualify. Rounded decimal values and high magnitudes are declined;
 /// a merely small normalized dot is not an orthogonality certificate.
 pub(super) fn authored_line_is_orthogonal(cx: &Ctx, line_id: u64, axis_id: u64) -> bool {
-    fn ratios(cx: &Ctx, id: u64) -> Option<[i128; 3]> {
-        let entity = cx.ex.get(id)?;
-        if entity.name() != "DIRECTION" {
-            return None;
-        }
-        let values = entity.params().get(1)?.as_list()?;
-        if !(2..=3).contains(&values.len()) {
-            return None;
-        }
-        let mut out = [0; 3];
-        for (i, value) in values.iter().enumerate() {
-            let Param::Int(value) = value else { return None };
-            if value.unsigned_abs() > (1 << 52) {
-                return None;
-            }
-            out[i] = *value as i128;
-        }
-        Some(out)
-    }
     let check = || -> Option<bool> {
         let line = cx.ex.get(line_id)?;
         let placement = cx.ex.get(axis_id)?;
@@ -1048,8 +1074,8 @@ pub(super) fn authored_line_is_orthogonal(cx: &Ctx, line_id: u64, axis_id: u64) 
         if vector.name() != "VECTOR" {
             return None;
         }
-        let direction = ratios(cx, vector.params().get(1)?.as_ref_id()?)?;
-        let axis = ratios(cx, placement.params().get(2)?.as_ref_id()?)?;
+        let direction = integer_step_ratios(cx, vector.params().get(1)?.as_ref_id()?, "DIRECTION")?;
+        let axis = integer_step_ratios(cx, placement.params().get(2)?.as_ref_id()?, "DIRECTION")?;
         Some(direction.into_iter().zip(axis).map(|(p, q)| p * q).sum::<i128>() == 0)
     };
     check() == Some(true)
@@ -1420,8 +1446,13 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
                         && let mt::Curve::Line(l) = &profile
                     {
                         let v = l.0 - o;
-                        let center = o + axis * v.dot(axis);
-                        let radial = l.0 - center;
+                        let (center, radial) = match authored_planar_height(cx, profile_id, axis_id) {
+                            Some(height) => (o + axis * height, v - axis * v.dot(axis)),
+                            None => {
+                                let center = o + axis * v.dot(axis);
+                                (center, l.0 - center)
+                            }
+                        };
                         let along = radial.dot(l.1 - l.0);
                         if radial.magnitude() > 1e-10 && along > 0.0 {
                             let x = radial.normalize();
