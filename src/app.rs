@@ -6261,6 +6261,9 @@ impl NodesApp {
         } else if save_as {
             self.confirm_action = None;
             self.save(true);
+            if let Some(picker) = &mut self.file_picker {
+                picker.defer_filename_focus_to_picker();
+            }
             self.after_save = Some(action);
         } else if discard {
             self.confirm_action = None;

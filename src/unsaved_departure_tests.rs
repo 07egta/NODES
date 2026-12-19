@@ -443,3 +443,98 @@ fn external_edit_allows_explicit_save_as_before_opening_the_queued_project() {
         assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
     }
 }
+
+#[test]
+fn named_save_as_handoff_focuses_filename_for_immediate_keyboard_entry() {
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    let saved = f.source.with_file_name("キーボード退避.morph");
+    assert!(!saved.exists());
+    f.begin(Destination::Open);
+    f.click("名前を付けて保存して進む");
+    f.frame(vec![], false, None);
+    let picker = f.frame(vec![], false, None);
+    assert!(find_text(&picker, "ファイル名").is_some());
+    assert_eq!(
+        f.ctx.memory(|m| m.top_modal_layer().map(|layer| layer.id)),
+        Some(egui::Id::new("morphlet_file_picker"))
+    );
+    assert!(matches!(&f.app.after_save, Some(PendingAction::Open(path)) if path == &f.other));
+    let filename = f.ctx.memory(|m| m.focused());
+    assert!(
+        filename.is_some_and(|id| egui::TextEdit::load_state(&f.ctx, id).is_some()),
+        "picker is top and visible but did not autofocus the filename; focused {filename:?}"
+    );
+    let key = |key, pressed, modifiers| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    f.frame(
+        vec![
+            key(egui::Key::A, true, egui::Modifiers::COMMAND),
+            egui::Event::Paste("キーボード退避.morph".into()),
+        ],
+        false,
+        None,
+    );
+    f.frame(
+        vec![key(egui::Key::A, false, egui::Modifiers::COMMAND)],
+        false,
+        None,
+    );
+    f.assert_kept(&edited, Some(&f.source));
+    assert!(!saved.exists());
+    let output = f.frame(
+        vec![key(egui::Key::Enter, true, egui::Modifiers::NONE)],
+        false,
+        None,
+    );
+    f.assert_departed(Destination::Open, &output);
+    assert_eq!(persistence::load(&saved).unwrap().graph, edited);
+    assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
+}
+
+#[test]
+fn held_enter_does_not_submit_the_new_save_as_picker() {
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    f.app.project.name = "キー長押し退避".into();
+    let saved = f.source.with_file_name("キー長押し退避.morph");
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: Some(egui::Key::Enter),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    f.frame(vec![key(true)], false, Some(f.other.clone()));
+    assert!(matches!(&f.app.confirm_action, Some(PendingAction::Open(path)) if path == &f.other));
+    f.click("名前を付けて保存して進む");
+    f.frame(vec![], false, None);
+    let picker = f.frame(vec![], false, None);
+    assert!(find_text(&picker, "ファイル名").is_some());
+    assert!(
+        f.ctx
+            .memory(|m| m.focused())
+            .is_some_and(|id| egui::TextEdit::load_state(&f.ctx, id).is_some()),
+        "the new picker actually owns the filename focus"
+    );
+    assert!(f.ctx.input(|input| input.key_down(egui::Key::Enter)));
+    // egui normalizes a second down event without a release into a repeat.
+    f.frame(vec![key(true)], false, None);
+    assert!(
+        !saved.exists()
+            && matches!(&f.app.after_save, Some(PendingAction::Open(path)) if path == &f.other),
+        "held Enter submitted the new Save As picker"
+    );
+    f.assert_kept(&edited, Some(&f.source));
+    assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
+    f.frame(vec![key(false)], false, None);
+    let output = f.frame(vec![key(true)], false, None);
+    f.assert_departed(Destination::Open, &output);
+    assert_eq!(persistence::load(&saved).unwrap().graph, edited);
+    assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
+}

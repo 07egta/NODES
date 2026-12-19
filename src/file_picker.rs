@@ -231,6 +231,8 @@ pub struct FilePicker {
     truncated: bool,
     overwrite: Option<PathBuf>,
     focus_filename: bool,
+    defer_filename_focus_to_picker: bool,
+    filename_enter_must_be_fresh: bool,
     focus_overwrite_back: bool,
     capture_return_focus: bool,
     return_focus: Option<egui::Id>,
@@ -257,6 +259,8 @@ impl FilePicker {
             truncated: false,
             overwrite: None,
             focus_filename: true,
+            defer_filename_focus_to_picker: false,
+            filename_enter_must_be_fresh: false,
             focus_overwrite_back: false,
             capture_return_focus: true,
             return_focus: None,
@@ -264,6 +268,13 @@ impl FilePicker {
         };
         picker.refresh();
         picker
+    }
+
+    /// A Save As launched from another modal cannot claim keyboard focus
+    /// during that prior dialog's final egui pass.
+    pub(crate) fn defer_filename_focus_to_picker(&mut self) {
+        self.defer_filename_focus_to_picker = true;
+        self.filename_enter_must_be_fresh = true;
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PickerEvent> {
@@ -293,7 +304,14 @@ impl FilePicker {
             && !self.ime_composing
             && !composing_this_frame
             && ctx.input(|input| {
-                input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
+                input.modifiers == egui::Modifiers::NONE
+                    && if self.filename_enter_must_be_fresh {
+                        input.events.iter().any(|event| matches!(event,
+                            egui::Event::Key { key: egui::Key::Enter, pressed: true,
+                                repeat: false, modifiers, .. } if *modifiers == egui::Modifiers::NONE))
+                    } else {
+                        input.key_pressed(egui::Key::Enter)
+                    }
             });
         let return_key = enter.then_some(egui::KeyboardShortcut::new(
             egui::Modifiers::NONE,
@@ -308,7 +326,14 @@ impl FilePicker {
         let mut activate_file = false;
         let mut go_to_location = false;
         let mut submit = false;
-        let response = egui::Modal::new(egui::Id::new("morphlet_file_picker"))
+        let modal = egui::Id::new("morphlet_file_picker");
+        let picker_owns_focus = self.defer_filename_focus_to_picker
+            && ctx.memory(|memory| {
+                memory
+                    .top_modal_layer()
+                    .is_some_and(|layer| layer.id == modal)
+            });
+        let response = egui::Modal::new(modal)
             .frame(
                 egui::Frame::popup(&ctx.style())
                     .inner_margin(16)
@@ -525,9 +550,13 @@ impl FilePicker {
                             .desired_width(ui.available_width())
                             .hint_text(format!("作品.{}", self.task.extension())),
                     );
-                    if self.focus_filename {
+                    if self.focus_filename
+                        && (!self.defer_filename_focus_to_picker
+                            || (picker_owns_focus && !ui.is_sizing_pass() && field.enabled()))
+                    {
                         field.request_focus();
                         self.focus_filename = false;
+                        self.defer_filename_focus_to_picker = false;
                     }
                     if field.changed() {
                         self.selected_file = None;
