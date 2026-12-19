@@ -362,8 +362,22 @@ impl Inspector {
         {
             self.detail_endpoint = None;
         }
+        // A scope change can retain the selected source without retaining its row.
+        // Restore only the selected connection's page, not other rows' pagination.
+        let trace_page = self.trace.as_ref().and_then(|trace| {
+            self.rows
+                .iter()
+                .find(|row| row.endpoint == trace.from)
+                .map(|row| (row.endpoint, row.receiver_page))
+        });
+        self.rows = rows;
+        if let Some((endpoint, page)) = trace_page
+            && visible.contains(&endpoint)
+        {
+            self.set_receiver_page(endpoint, page);
+        }
         self.trace = self.trace.take().filter(|trace| {
-            rows.iter().any(|row| {
+            self.rows.iter().any(|row| {
                 row.endpoint == trace.from
                     && row
                         .receivers
@@ -371,7 +385,6 @@ impl Inspector {
                         .any(|receiver| receiver.trace == *trace)
             })
         });
-        self.rows = rows;
         self.total_rows = total;
         self.wired_rows = wired;
         self.results = None;
@@ -1447,8 +1460,29 @@ mod inspector_tests {
         assert_eq!(page_receivers(&inspector), targets[12..]);
         click(&mut inspector, &mut fw, "前へ");
         assert_eq!(page_receivers(&inspector), targets[6..12]);
-        inspector.set_focus_filter(Some(point));
-        assert_eq!(page_receivers(&inspector), targets[..6]);
+        inspector.filter_text = format!("#{point}");
+        click(&mut inspector, &mut fw, "ノード番号で絞る");
+        let _ = render(&mut inspector, &mut fw, vec![]);
+        assert_eq!(inspector.focused_node, Some(point));
+        assert_eq!(page_receivers(&inspector), targets[..6]); // no selection: ordinary reset
+        click(&mut inspector, &mut fw, "次へ");
+        click(&mut inspector, &mut fw, &label);
+        assert_eq!(inspector.trace.as_ref(), Some(&wanted));
+        click(&mut inspector, &mut fw, "一覧に戻る");
+        let _ = render(&mut inspector, &mut fw, vec![]);
+        assert_eq!(inspector.focused_node, None);
+        assert_eq!(
+            inspector.trace.as_ref(),
+            Some(&wanted),
+            "filter rebuilt the selected receiver on page one"
+        );
+        assert_eq!(page_receivers(&inspector), targets[6..12]);
+        inspector.filter_text = format!("#{point}");
+        click(&mut inspector, &mut fw, "ノード番号で絞る");
+        let _ = render(&mut inspector, &mut fw, vec![]);
+        assert_eq!(inspector.focused_node, Some(point));
+        assert_eq!(inspector.trace.as_ref(), Some(&wanted));
+        assert_eq!(page_receivers(&inspector), targets[6..12]);
         assert_eq!(inspector.document.unwrap().encode().unwrap(), saved);
     }
 
