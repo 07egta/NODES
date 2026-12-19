@@ -903,13 +903,51 @@ mod tests {
     }
 }
 
-fn rectangular_single_round_bore_interval(b: &crate::Body) -> Option<Interval> {
-    // Pilot shape near the existing measurement witness. Leave the default scalar unmodified.
-    if b.shell_count() != 1 || b.face_count() > 16 || b.vertex_count() > 32 {
+fn bore_preflight(b: &crate::Body) -> Option<(Vec3, f64)> {
+    if b.mesh.is_some() || b.solid.boundaries().len() != 1 {
         return None;
     }
-    let tol = b.size().max(1.) * 1e-10;
-    let c = certificate(b, &Plane::XY, tol)?;
+    let mut faces = 16usize;
+    let mut edge_uses = 128usize;
+    let mut first_point = None;
+    // Limit borrowed absolute wire traversal before closure, unique-vertex
+    // counting, or proof machinery that needs owned, oriented wires.
+    for face in b.solid.face_iter() {
+        faces = faces.checked_sub(1)?;
+        for wire in face.absolute_boundaries() {
+            for edge in wire.edge_iter() {
+                edge_uses = edge_uses.checked_sub(1)?;
+                first_point.get_or_insert_with(|| from_p3(edge.absolute_front().point()));
+            }
+        }
+    }
+    if !crate::boolean_checked::has_closed_native_shells(b) || b.vertex_count() > 32 {
+        return None;
+    }
+    let p = first_point?;
+    let size = b.size();
+    if !size.is_finite() || size <= 0. || !p.is_finite() {
+        return None;
+    }
+    Some((Vec3::new(p.x, p.y, 0.), size.max(1.) * 1e-10))
+}
+
+fn rectangular_single_round_bore_interval(b: &crate::Body) -> Option<Interval> {
+    let (origin, tol) = bore_preflight(b)?;
+    rectangular_single_round_bore_interval_in_frame(b, &Plane::XY, tol).or_else(|| {
+        if origin == Vec3::ZERO {
+            return None;
+        }
+        // Move just the proof's in-plane coordinate origin to an actual vertex.
+        // Preserve normal/height, topology, tol, and acceptance cap. Projected
+        // curve and wall checks still include original-coordinate roundoff.
+        let frame = Plane { origin, ..Plane::XY };
+        rectangular_single_round_bore_interval_in_frame(b, &frame, tol)
+    })
+}
+
+fn rectangular_single_round_bore_interval_in_frame(b: &crate::Body, frame: &Plane, tol: f64) -> Option<Interval> {
+    let c = certificate(b, frame, tol)?;
     let [first, second] = c.loops.as_slice() else { return None };
     let (outer, hole) = if first.area.lo > 0. && second.area.hi < 0. {
         (first, second)
@@ -967,7 +1005,7 @@ fn rectangular_single_round_bore_interval(b: &crate::Body) -> Option<Interval> {
 /// single-round-bore solid. Unsupported bodies return None, not a fallback
 /// estimate. This does not change the existing volume API.
 pub fn certified_xy_round_bore_volume_bounds_mm3(body: &crate::Body) -> Option<[f64; 2]> {
-    rectangular_single_round_bore_interval(body).map(|v| [v.lo, v.hi])
+    crate::guard("round bore volume bounds", || Ok(rectangular_single_round_bore_interval(body).map(|v| [v.lo, v.hi]))).ok().flatten()
 }
 
 #[cfg(test)]
@@ -1007,4 +1045,41 @@ fn rectangular_single_round_bore_opt_in_gate_observation() {
     let reopened = rectangular_single_round_bore_interval(&body.body).expect("same feature after clean native STEP reopen");
     assert!(reopened.lo <= expected && expected <= reopened.hi && reopened.hi - reopened.lo <= 0.001);
     println!("BORE_OPT_IN_GATE,{:.12},{:.12},{:.12},{:.12}", interval.lo, interval.hi, reopened.lo, reopened.hi);
+}
+
+#[cfg(test)]
+#[test]
+fn round_bore_recenter_preserves_reference_and_certifies_translated_step() {
+    let stock = crate::box_solid(Vec3::new(-8., -8., 0.), Vec3::new(8., 8., 10.)).unwrap();
+    let tool = crate::cylinder(Vec3::new(0., 0., -1.), Vec3::Z, 2.5, 12.).unwrap();
+    let original = crate::boolean(&stock, &tool, crate::BoolOp::Cut).unwrap().unwrap();
+    let expected = 2560. - 62.5 * std::f64::consts::PI;
+    for offset in [0., 16., 256., -256., 4096.] {
+        let body = crate::transform(&original, Vec3::new(offset, -offset, 0.), Vec3::ZERO, Vec3::Z, 0.).unwrap();
+        let step = crate::step_export(&[&body], "test XY volume-frame fallback").unwrap();
+        let imported = crate::step_import(&step).unwrap();
+        let [only] = imported.bodies.as_slice() else {
+            panic!("expected one STEP solid");
+        };
+        assert!(only.closed && imported.warnings.is_empty());
+        for (case, body) in [("native", &body), ("step", &only.body)] {
+            let (_, tol) = bore_preflight(body).expect("closed and bounded");
+            let world = rectangular_single_round_bore_interval_in_frame(body, &Plane::XY, tol).map(|v| [v.lo, v.hi]);
+            let result = certified_xy_round_bore_volume_bounds_mm3(body);
+            if offset.abs() == 4096. {
+                assert!(world.is_none() && result.is_none(), "far proof still refuses");
+            } else {
+                let [lo, hi] = result.expect("explicit reference bore certified");
+                assert!(lo <= expected && expected <= hi && hi - lo <= 0.001);
+                if offset.abs() == 256. {
+                    assert!(world.is_none(), "existing origin would have accepted the shifted witness");
+                } else {
+                    assert_eq!(result, world, "retain previous successful intervals exactly");
+                }
+                println!("BORE_RECENTER,{case},{offset},{lo:.15},{hi:.15}");
+            }
+        }
+    }
+    let shifted_stock = crate::transform(&stock, Vec3::new(256., -256., 0.), Vec3::ZERO, Vec3::Z, 0.).unwrap();
+    assert!(certified_xy_round_bore_volume_bounds_mm3(&shifted_stock).is_none());
 }
