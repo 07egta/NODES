@@ -958,8 +958,15 @@ impl eframe::App for Editor {
                 .take(SHOWN_LIMIT)
                 .collect();
 
-            if self.pending.is_some() && !query.is_empty() && targets.is_empty() {
-                ui.label("絞り込みで接続先が見つかりません。選択中の出力はそのままです。");
+            let empty_target_missing = moving && !targets.iter().any(|(id, _, inputs)| {
+                inputs.iter().any(|(key, _)| self.input_source(*id, key).is_none())
+            });
+            if self.pending.is_some() && !query.is_empty() && (targets.is_empty() || empty_target_missing) {
+                ui.label(if moving {
+                    "絞り込みで空いている接続先が見つかりません。移動中の配線はそのままです。"
+                } else {
+                    "絞り込みで接続先が見つかりません。選択中の出力はそのままです。"
+                });
                 let can_clear = !self.node_filter.composing
                     && !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
                 if ui.add_enabled(can_clear, egui::Button::new("接続先の絞り込みを解除")).clicked() {
@@ -1069,7 +1076,9 @@ impl eframe::App for Editor {
                 ui.label("絞り込み後、出力元と接続先はそれぞれ最大256ノードまで表示します。");
                 // Focus only after both lists handle their events. A coincident
                 // key must not activate a control that did not yet have focus.
-                if let Some(next) = first_input.or(first_output) {
+                // During a move, an output is not an alternate destination.
+                // Leave search focused if nothing here can accept the wire.
+                if let Some(next) = first_input.or(if moving { None } else { first_output }) {
                     next.request_focus();
                     next.scroll_to_me(None);
                 }
@@ -1611,6 +1620,204 @@ mod tests {
     #[test]
     fn narrow_typed_editor_preserves_named_wire_move_across_actual_search() {
         exercise_real_dispatch_wire_move(320., true);
+    }
+
+    #[test]
+    fn actual_tab_to_caption_and_arrow_to_destination_move_only_the_named_wire() {
+        exercise_keyboard_move_with_optional_filter_miss(false);
+    }
+
+    #[test]
+    fn keyboard_filter_miss_does_not_replace_an_armed_move_with_another_output() {
+        exercise_keyboard_move_with_optional_filter_miss(true);
+    }
+
+    fn exercise_keyboard_move_with_optional_filter_miss(probe_filter_miss: bool) {
+        use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
+        let mut graph = Graph::default();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let old = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let keep_a = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let keep_y = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let new = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let b = PortRef {
+            node: dispatch,
+            port: DISPATCH_B_PORT,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("keyboard move", graph)).unwrap();
+        doc.connect(b, old, "value").unwrap();
+        doc.connect(
+            PortRef {
+                node: dispatch,
+                port: DISPATCH_A_PORT,
+            },
+            keep_a,
+            "value",
+        )
+        .unwrap();
+        doc.connect(
+            PortRef {
+                node: point,
+                port: Y_PORT,
+            },
+            keep_y,
+            "value",
+        )
+        .unwrap();
+        assert_eq!(b.port, Y_PORT);
+        let before = doc.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged.morph"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut window = eframe::Frame::_new_kittest();
+        let mut draw = |editor: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320., 830.),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(editor, ctx, &mut window),
+            )
+        };
+        let raw = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            pressed,
+            physical_key: Some(key),
+            repeat: false,
+            modifiers,
+        };
+        let plain = egui::Modifiers::NONE;
+        let command = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let tap = |draw: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                   editor: &mut Editor,
+                   key,
+                   mods| {
+            let _ = draw(editor, vec![raw(key, true, mods)]);
+            draw(editor, vec![raw(key, false, mods)])
+        };
+        let filter = |draw: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                      editor: &mut Editor,
+                      target| {
+            let _ = tap(draw, editor, egui::Key::F, command);
+            let _ = draw(
+                editor,
+                vec![
+                    raw(egui::Key::A, true, command),
+                    egui::Event::Text(format!("#{target}")),
+                    raw(egui::Key::A, false, command),
+                ],
+            );
+            assert_eq!(editor.node_filter.applied, format!("#{target}"));
+            assert!(ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter"))));
+        };
+        let arm = |draw: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                   editor: &mut Editor| {
+            filter(draw, editor, old);
+            let caption = ctx
+                .data(|d| {
+                    d.get_temp::<(egui::Id, bool, egui::Rect, egui::Rect)>(egui::Id::new((
+                        "typed-move-test-caption",
+                        old,
+                        "value",
+                    )))
+                })
+                .unwrap();
+            assert!(caption.1);
+            for _ in 0..24 {
+                if ctx.memory(|m| m.has_focus(caption.0)) {
+                    break;
+                }
+                let _ = tap(draw, editor, egui::Key::Tab, plain);
+            }
+            assert!(
+                ctx.memory(|m| m.has_focus(caption.0)),
+                "Tab never reached the source caption"
+            );
+            let _ = tap(draw, editor, egui::Key::Enter, plain);
+            assert!(
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, g)| *from == b && g.is_move())
+            );
+            assert_eq!(editor.session.encoded(), before);
+        };
+        let _ = draw(&mut editor, vec![]);
+        arm(&mut draw, &mut editor);
+        let _ = tap(&mut draw, &mut editor, egui::Key::Escape, plain);
+        assert!(editor.pending.is_none());
+        assert!(!editor.session.can_undo());
+        arm(&mut draw, &mut editor);
+        if probe_filter_miss {
+            for unavailable in [point, keep_a] {
+                filter(&mut draw, &mut editor, unavailable);
+                let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
+                let still_in_search =
+                    ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter")));
+                let _ = tap(&mut draw, &mut editor, egui::Key::Enter, plain);
+                assert!(
+                    editor
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(from, gesture)| *from == b && gesture.is_move()),
+                    "destination filter miss replaced the armed Dispatch B move"
+                );
+                assert_eq!(editor.session.encoded(), before);
+                assert!(!editor.session.can_undo());
+                // Enter may dismiss a single-line field. ArrowDown must not focus an output first.
+                assert!(still_in_search);
+                let label =
+                    "絞り込みで空いている接続先が見つかりません。移動中の配線はそのままです。";
+                assert!(
+                    layout
+                        .shapes
+                        .iter()
+                        .any(|shape| find(&shape.shape, label).is_some()),
+                    "filter miss needs a visible explanation"
+                );
+            }
+        }
+        filter(&mut draw, &mut editor, new);
+        let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
+        let text = format!("#{new} 入力 値");
+        let pos = layout
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, &text).filter(|&p| shape.clip_rect.contains(p)))
+            .expect("destination must be visible with ArrowDown");
+        assert!(
+            ctx.memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|r| r.enabled() && r.interact_rect.contains(pos)),
+            "ArrowDown must focus the exact empty destination"
+        );
+        let _ = tap(&mut draw, &mut editor, egui::Key::Enter, plain);
+        assert!(editor.pending.is_none());
+        let mut expected = doc.wires.clone();
+        expected[0].to = new;
+        assert_eq!(editor.session.document().wires, expected);
+        assert!(editor.session.can_undo());
     }
 
     fn exercise_real_dispatch_wire_move(width: f32, filter_needed: bool) {
