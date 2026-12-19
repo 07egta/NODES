@@ -127,6 +127,58 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
         assert!(read(i).branches[&vec![5]].is_empty());
     }
 
+    let mut same_wire = base.clone();
+    assert!(
+        same_wire
+            .connect(sources[&guid(22)], dispatch, "side")
+            .unwrap_err()
+            .contains("node-level dependency cycle")
+    );
+    let mut self_side = targets.clone();
+    self_side.insert(
+        guid(35),
+        TargetBinding {
+            node: dispatch,
+            input: "side".into(),
+        },
+    );
+    let error = bind_reviewed_wires(SAMPLE.as_bytes(), &base, &sources, &self_side)
+        .err()
+        .expect("reviewed GHX binding accepted a new node-level cycle");
+    assert!(error.contains("node-level dependency cycle"));
+    assert_eq!(base.encode().unwrap(), before);
+
+    // A saved document from before the node-level check may already contain
+    // a distinct cycle, while its lowered typed graph is still evaluable.
+    let mut historical = base.clone();
+    let old_dispatch = historical
+        .project
+        .graph
+        .add(NodeKind::SetDispatch, [0., 0.])
+        .unwrap();
+    historical.wires.push(nodes::multi_port::Wire {
+        from: PortRef {
+            node: old_dispatch,
+            port: DISPATCH_A_PORT,
+        },
+        to: old_dispatch,
+        input: "side".into(),
+    });
+    let historical_bytes = historical.encode().unwrap();
+    let historical = PortProject::decode(&historical_bytes).unwrap();
+    let (_, allowed) =
+        bind_reviewed_wires(SAMPLE.as_bytes(), &historical, &sources, &targets).unwrap();
+    let loaded = PortProject::decode(&allowed.encode().unwrap()).unwrap();
+    assert_eq!(loaded.wires.len(), historical.wires.len() + targets.len());
+    assert_eq!(loaded.wires[..historical.wires.len()], historical.wires);
+    assert_eq!(loaded.wires.last().unwrap().from, sources[&guid(22)]);
+    assert_eq!(loaded.wires.last().unwrap().to, sinks[4]);
+    let new_cycle = bind_reviewed_wires(SAMPLE.as_bytes(), &historical, &sources, &self_side)
+        .err()
+        .expect("a preexisting loop authorized a new reviewed GHX cycle");
+    assert!(new_cycle.contains("node-level dependency cycle"));
+    assert_eq!(historical.encode().unwrap(), historical_bytes);
+
     let mut wrong = sources.clone();
     wrong.insert(guid(12), sources[&guid(11)]);
     assert!(
