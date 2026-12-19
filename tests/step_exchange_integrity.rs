@@ -812,3 +812,58 @@ fn mirrored_authored_sector_reverses_gap_handedness_in_step() {
         );
     }
 }
+
+#[test]
+fn missing_sector_cap_is_not_silently_reclassified_as_a_sheet() {
+    let original = include_str!("step-conformance/half-torus-two-degree-gap.step");
+    let swap_once = |text: &str, before: &str, after: &str| {
+        assert_eq!(
+            text.matches(before).count(),
+            1,
+            "fixture edit must target one entity"
+        );
+        text.replacen(before, after, 1)
+    };
+    // The same three geometric faces are retained in both modified inputs.
+    // A deliberately open surface model is not a valid substitute for a
+    // declared solid whose closing face was lost.
+    let damaged = swap_once(
+        original,
+        "#16 = CLOSED_SHELL('',(#17,#136,#179,#184));",
+        "#16 = CLOSED_SHELL('',(#17,#136,#179));",
+    );
+    assert!(
+        kb::step_import(&damaged, &go).is_err(),
+        "a missing solid cap may not be accepted as an intentional sheet"
+    );
+    let sheet = swap_once(
+        &damaged,
+        "#10 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,#15),#189);",
+        "#10 = MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#11,#15),#189);",
+    );
+    let sheet = swap_once(
+        &sheet,
+        "#15 = MANIFOLD_SOLID_BREP('',#16);",
+        "#15 = SHELL_BASED_SURFACE_MODEL('',(#16));",
+    );
+    let sheet = swap_once(
+        &sheet,
+        "#16 = CLOSED_SHELL('',(#17,#136,#179));",
+        "#16 = OPEN_SHELL('',(#17,#136,#179));",
+    );
+    let opened =
+        kb::step_import(&sheet, &go).expect("the same faces explicitly declared as an open sheet");
+    let [surface] = opened.as_slice() else {
+        panic!("one deliberate sheet")
+    };
+    assert!(!surface.native_is_closed() && !surface.body().is_mesh());
+    assert_eq!(surface.face_count(), 3);
+
+    let intact = kb::step_import(original, &go)
+        .expect("the prior failed read must not affect the intact sector");
+    let [solid] = intact.as_slice() else {
+        panic!("one intact solid")
+    };
+    assert!(solid.native_is_closed() && !solid.body().is_mesh());
+    assert_eq!(solid.face_count(), 4);
+}
