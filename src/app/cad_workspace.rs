@@ -305,59 +305,116 @@ impl NodesApp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn perspective_preset_keeps_the_previously_framed_model_visible() {
-        let ctx = egui::Context::default();
-        let time = std::cell::Cell::new(0.0);
-        let mut viewport = Viewport::default();
-        viewport.set_view("iso");
-        viewport.show_grid = false;
-        let corners: Vec<[f64; 3]> = [-30.0, 30.0]
-            .into_iter()
-            .flat_map(|x| {
-                [-20.0, 20.0]
-                    .into_iter()
-                    .flat_map(move |y| [-10.0, 10.0].into_iter().map(move |z| [x, y, z]))
-            })
-            .collect();
-        let items = [PreviewItem {
-            node_id: 1,
-            tree: Tree {
-                branches: [(
-                    vec![0],
-                    corners
-                        .iter()
-                        .copied()
-                        .map(nodes::model::Value::Point)
-                        .collect(),
-                )]
-                .into(),
-            },
-            selected: false,
-        }];
-        let frame = |viewport: &mut Viewport, events| {
-            time.set(time.get() + 0.2);
-            ctx.run(
+    struct CadPresetHarness {
+        ctx: egui::Context,
+        time: std::cell::Cell<f64>,
+        corners: Vec<[f64; 3]>,
+        items: [PreviewItem; 1],
+    }
+
+    impl CadPresetHarness {
+        fn new() -> Self {
+            let corners: Vec<[f64; 3]> = [-30.0, 30.0]
+                .into_iter()
+                .flat_map(|x| {
+                    [-20.0, 20.0]
+                        .into_iter()
+                        .flat_map(move |y| [-10.0, 10.0].into_iter().map(move |z| [x, y, z]))
+                })
+                .collect();
+            let items = [PreviewItem {
+                node_id: 1,
+                tree: Tree {
+                    branches: [(
+                        vec![0],
+                        corners
+                            .iter()
+                            .copied()
+                            .map(nodes::model::Value::Point)
+                            .collect(),
+                    )]
+                    .into(),
+                },
+                selected: false,
+            }];
+            Self {
+                ctx: egui::Context::default(),
+                time: std::cell::Cell::new(0.0),
+                corners,
+                items,
+            }
+        }
+
+        fn frame(&self, viewport: &mut Viewport, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.time.set(self.time.get() + 0.2);
+            self.ctx.run(
                 egui::RawInput {
                     focused: true,
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(650.0, 450.0),
                     )),
-                    time: Some(time.get()),
+                    time: Some(self.time.get()),
                     events,
                     ..Default::default()
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        cad_preset_button(ui, viewport, "透視", "iso", false);
-                        viewport.show(ui, &items);
+                        ui.horizontal_wrapped(|ui| {
+                            cad_preset_button(ui, viewport, "透視", "iso", false);
+                            for (label, view) in AUX_VIEWS {
+                                cad_preset_button(ui, viewport, label, view, true);
+                            }
+                        });
+                        viewport.show(ui, &self.items);
                     });
                 },
             )
-        };
+        }
 
-        let _ = frame(&mut viewport, vec![]);
+        fn click_preset(&self, viewport: &mut Viewport, label: &str) {
+            let output = self.frame(viewport, vec![]);
+            let button = output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    text_point(&shape.shape, label).filter(|&pos| shape.clip_rect.contains(pos))
+                })
+                .unwrap_or_else(|| panic!("preset button {label} is drawn"));
+            let _ = self.frame(viewport, vec![egui::Event::PointerMoved(button)]);
+            for pressed in [true, false] {
+                let _ = self.frame(
+                    viewport,
+                    vec![egui::Event::PointerButton {
+                        pos: button,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            let _ = self.frame(viewport, vec![]);
+        }
+
+        fn assert_visible(&self, viewport: &Viewport, marker: &str) {
+            let rect = viewport.test_viewport_rect().unwrap();
+            for &corner in &self.corners {
+                let position = viewport.test_project(corner).unwrap();
+                assert!(
+                    rect.contains(position),
+                    "{marker}: {corner:?} -> {position:?} outside {rect:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn perspective_preset_keeps_the_previously_framed_model_visible() {
+        let harness = CadPresetHarness::new();
+        let mut viewport = Viewport::default();
+        viewport.set_view("iso");
+        viewport.show_grid = false;
+        let _ = harness.frame(&mut viewport, vec![]);
         let shift = 80.0 / 3.0_f64.sqrt();
         // Offset the target backward along the unchanged isometric eye axis.
         // Such a target is still centered in ortho but perspective depth matters.
@@ -365,45 +422,73 @@ mod tests {
             [-30.0 - shift, -20.0 + shift, -10.0 - shift],
             [30.0 - shift, 20.0 + shift, 10.0 - shift],
         )]));
-        let output = frame(&mut viewport, vec![]);
-        let assert_visible = |viewport: &Viewport, marker: &str| {
-            let rect = viewport.test_viewport_rect().unwrap();
-            for &corner in &corners {
-                let position = viewport.test_project(corner).unwrap();
-                assert!(
-                    rect.contains(position),
-                    "{marker}: {corner:?} -> {position:?} outside {rect:?}"
-                );
-            }
-        };
+        let _ = harness.frame(&mut viewport, vec![]);
         assert!(viewport.orthographic);
-        assert_visible(&viewport, "orthographic setup was not framed");
+        harness.assert_visible(&viewport, "orthographic setup was not framed");
 
-        let button = output
-            .shapes
-            .iter()
-            .find_map(|shape| {
-                text_point(&shape.shape, "透視").filter(|&pos| shape.clip_rect.contains(pos))
-            })
-            .expect("perspective preset is drawn");
-        let _ = frame(&mut viewport, vec![egui::Event::PointerMoved(button)]);
-        for pressed in [true, false] {
-            let _ = frame(
-                &mut viewport,
-                vec![egui::Event::PointerButton {
-                    pos: button,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-            );
-        }
-        let _ = frame(&mut viewport, vec![]);
+        harness.click_preset(&mut viewport, "透視");
         assert!(
             !viewport.orthographic,
             "real click did not change projection"
         );
-        assert_visible(&viewport, "perspective preset clipped a framed model");
+        harness.assert_visible(&viewport, "perspective preset clipped a framed model");
+    }
+
+    #[test]
+    fn preset_round_trip_keeps_orientation_target_and_framed_model_visible() {
+        let harness = CadPresetHarness::new();
+        let mut viewport = Viewport::default();
+        viewport.set_view("front");
+        viewport.show_grid = false;
+        let _ = harness.frame(&mut viewport, vec![]);
+        let depth_shift = 12.0;
+        assert!(viewport.frame_selected_bounds([(
+            [-30.0, -20.0 + depth_shift, -10.0],
+            [30.0, 20.0 + depth_shift, 10.0],
+        )]));
+        let _ = harness.frame(&mut viewport, vec![]);
+
+        let front_yaw = -std::f64::consts::FRAC_PI_2;
+        let iso_yaw = -std::f64::consts::FRAC_PI_4;
+        let iso_pitch = 1.0_f64.atan2(2.0_f64.sqrt());
+        let expected_target = [0.0, depth_shift, 0.0];
+        let assert_state =
+            |viewport: &Viewport, orthographic: bool, yaw: f64, pitch: f64, marker: &str| {
+                let camera = viewport.test_cache_state().camera;
+                assert_eq!(viewport.orthographic, orthographic, "{marker}: projection");
+                assert!(
+                    (camera[0] - yaw).abs() < 1.0e-12,
+                    "{marker}: yaw was {}",
+                    camera[0]
+                );
+                assert!(
+                    (camera[1] - pitch).abs() < 1.0e-12,
+                    "{marker}: pitch was {}",
+                    camera[1]
+                );
+                for (axis, (actual, expected)) in
+                    camera[3..].iter().zip(expected_target).enumerate()
+                {
+                    assert!(
+                        (*actual - expected).abs() < 1.0e-12,
+                        "{marker}: target axis {axis} was {actual}, expected {expected}"
+                    );
+                }
+                harness.assert_visible(viewport, marker);
+            };
+
+        assert_state(&viewport, true, front_yaw, 0.0, "front orthographic setup");
+        harness.click_preset(&mut viewport, "透視");
+        assert_state(
+            &viewport,
+            false,
+            iso_yaw,
+            iso_pitch,
+            "iso perspective preset",
+        );
+        // Returning to orthographic keeps the expanded framing; no span shrink is required.
+        harness.click_preset(&mut viewport, "正面");
+        assert_state(&viewport, true, front_yaw, 0.0, "front orthographic return");
     }
 
     #[test]
