@@ -4664,10 +4664,16 @@ mod box_select_gesture_tests {
             "stale scene must not advertise snap"
         );
 
-        // The stale gate also prevents the measurement capture.
+        // A stale scene cancels an incomplete measurement, matching
+        // validate_capture's existing replace-scene/focus policy. Stale clicks
+        // must not commit coordinates or fall through to node selection.
+        assert!(
+            !fixture.view.precision_measure.capturing(),
+            "stale scene must cancel an incomplete measurement"
+        );
         fixture.press(point, egui::Modifiers::NONE);
         fixture.release(point, egui::Modifiers::NONE);
-        assert!(fixture.view.precision_measure.capturing());
+        assert!(!fixture.view.precision_measure.capturing());
         assert!(fixture.view.precision_measure.captured_value().is_none());
         assert!(fixture.picked.is_none());
 
