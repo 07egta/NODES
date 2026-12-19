@@ -597,11 +597,25 @@ impl StlExportUi {
 
 /// Ctrl+Shift+E: re-export to the last file. Checked by the app before its other shortcuts.
 pub fn quick_export_pressed(ctx: &egui::Context) -> bool {
-    ctx.input_mut(|i| {
-        i.consume_key(
-            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-            egui::Key::E,
-        )
+    ctx.input_mut(|input| {
+        let shortcut = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        let mut fresh = false;
+        input.events.retain(|event| {
+            if let egui::Event::Key {
+                key: egui::Key::E,
+                modifiers,
+                pressed: true,
+                repeat,
+                ..
+            } = event
+                && modifiers.matches_logically(shortcut)
+            {
+                fresh |= !repeat;
+                return false;
+            }
+            true
+        });
+        fresh
     })
 }
 
@@ -1405,6 +1419,99 @@ mod split_overwrite_tests {
             assert!(ui.quick(&src).is_none());
             assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
         }
+    }
+
+    #[test]
+    fn held_quick_export_shortcut_writes_once_per_fresh_press() {
+        let dir = Temp::new("quick-key-held");
+        let base = dir.0.join("part.stl");
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        ui.options.split_bodies = false;
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        let ctx = egui::Context::default();
+        let modifiers = egui::Modifiers {
+            command: true,
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed,
+            repeat: false,
+        };
+        let dispatch = |ui: &mut StlExportUi, events| {
+            let mut seen_repeat = false;
+            let mut fired = false;
+            let mut remaining = Vec::new();
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    seen_repeat = ctx.input(|i| {
+                        i.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::E,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                    fired = quick_export_pressed(ctx);
+                    if fired {
+                        assert!(ui.quick(&src).is_none());
+                    }
+                    remaining = ctx.input(|i| i.events.clone());
+                },
+            );
+            (seen_repeat, fired, remaining)
+        };
+        let (repeat, fired, left) = dispatch(&mut ui, vec![key(egui::Key::E, true)]);
+        assert!(!repeat && fired && left.is_empty() && ui.take_output_stl_success());
+        let before = std::fs::read(&base).unwrap();
+        ui.options.scale = 1.5;
+        let (repeat, fired, left) = dispatch(
+            &mut ui,
+            vec![key(egui::Key::E, true), key(egui::Key::F4, true)],
+        );
+        assert!(
+            repeat,
+            "egui must identify the held shortcut before testing the guard"
+        );
+        assert!(
+            !fired,
+            "held Quick Export chord must not dispatch another write"
+        );
+        assert_eq!(
+            left,
+            [key(egui::Key::F4, true)],
+            "consume only the matching keydown"
+        );
+        assert!(!ui.take_output_stl_success());
+        assert_eq!(std::fs::read(&base).unwrap(), before);
+
+        let (repeat, fired, left) = dispatch(
+            &mut ui,
+            vec![key(egui::Key::E, false), key(egui::Key::F4, false)],
+        );
+        assert!(!repeat && !fired);
+        assert_eq!(left, [key(egui::Key::E, false), key(egui::Key::F4, false)]);
+        let (repeat, fired, _) = dispatch(&mut ui, vec![key(egui::Key::E, true)]);
+        assert!(!repeat && fired && ui.take_output_stl_success());
+        assert_ne!(std::fs::read(&base).unwrap(), before);
     }
 
     #[test]
