@@ -53,6 +53,9 @@ pub(super) struct Context<'a> {
     pub plane: Plane,
     pub tol: f64,
     pub heights: Option<[(f64, f64); 2]>,
+    /// Extent proven by the parsed target slabs, before level deduplication.
+    /// When absent, retain existing cap attribution.
+    exterior_cut_stock: Option<(f64, f64)>,
     /// Both operands' caps, read once (see [`Context::caps`]).
     caps: std::cell::OnceCell<Option<Vec<Cap>>>,
 }
@@ -124,7 +127,14 @@ enum Kind {
 
 impl<'a> Context<'a> {
     pub(super) fn new(op: BoolOp, operands: [&'a Body; 2], index: [&'a Index; 2], plane: Plane, tol: f64, heights: Option<[(f64, f64); 2]>) -> Self {
-        Context { op, operands, index, plane, tol, heights, caps: std::cell::OnceCell::new() }
+        Context { op, operands, index, plane, tol, heights, exterior_cut_stock: None, caps: std::cell::OnceCell::new() }
+    }
+
+    pub(super) fn with_exterior_cut_stock(mut self, lo: f64, hi: f64) -> Self {
+        if self.op == BoolOp::Cut && lo.is_finite() && hi.is_finite() && lo < hi {
+            self.exterior_cut_stock = Some((lo, hi));
+        }
+        self
     }
 
     /// `body`, made of `pieces` (their shells in order), with its history over the operands
@@ -187,10 +197,26 @@ impl<'a> Context<'a> {
     /// what it leaves), wherever they overlap the section.
     fn cap_origins(&self, caps: &[Cap], section: &Section, z: f64, up: bool) -> BTreeSet<FaceOrigin> {
         let outline = Outline::of(section);
+        let stock_exterior = self.exterior_cut_stock.is_some_and(|(lo, hi)| {
+            let exterior = if up { hi } else { lo };
+            // The parsed slabs can coalesce close heights. Check the actual
+            // source cap levels as well as the caller's vertices.
+            z == exterior
+                && caps.iter().all(|c| match c.origin {
+                    Face { operand: 0, .. } => c.z >= lo && c.z <= hi,
+                    _ => true,
+                })
+        });
         caps.iter()
             .filter(|c| {
                 let facing = match c.origin {
-                    Face { operand: 1, .. } if self.op == BoolOp::Cut => c.up != up,
+                    Face { operand: 1, .. } if self.op == BoolOp::Cut => {
+                        // On the exact exterior, a tool on the removed side can
+                        // touch a cap, but it cannot remove any target material.
+                        // Keep the legacy result when either station merely
+                        // falls within tolerance or the bound is not proven.
+                        c.up != up && !(stock_exterior && c.z == z)
+                    }
                     _ => c.up == up,
                 };
                 facing && (c.z - z).abs() < self.tol && self.overlap(&outline, &c.outline)

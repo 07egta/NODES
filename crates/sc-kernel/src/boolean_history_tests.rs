@@ -524,3 +524,143 @@ fn stacked_pieces_of_one_cylinder_keep_their_walls() {
         }
     }
 }
+
+#[test]
+fn compound_cut_preserves_untouched_neighbor_and_cutter_lineage_in_both_orders() {
+    assert_compound_cut_cap_lineage(0., false);
+}
+
+#[test]
+fn compound_shallow_cut_preserves_real_cutter_cap_lineage_in_both_orders() {
+    assert_compound_cut_cap_lineage(1. / 64., false);
+}
+
+#[test]
+fn reflected_compound_cut_distinguishes_boundary_contact_from_real_shallow_cut() {
+    assert_compound_cut_cap_lineage(0., true);
+    assert_compound_cut_cap_lineage(1. / 64., true);
+}
+
+fn assert_compound_cut_cap_lineage(depth: f64, reflect: bool) {
+    use crate::history::FaceOrigin;
+    use crate::{BoolOp, boolean, box_solid, extrude, join_apart, measure_mass};
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    let left = extrude(
+        &Plane::XY,
+        &[Region2 {
+            outer: Loop2::polygon(&[Vec2::new(0., 0.), Vec2::new(20., 0.), Vec2::new(20., 30.), Vec2::new(0., 30.)]),
+            holes: vec![Loop2::circle(Vec2::new(5., 7.), 2.)],
+        }],
+        0.,
+        5.,
+    )
+    .unwrap()
+    .remove(0);
+    let right = box_solid(Vec3::new(20.5, 0., 0.), Vec3::new(28.5, 10., 5. + depth)).unwrap();
+    let through = box_solid(Vec3::new(12., 19., -1.), Vec3::new(16., 22., 6.)).unwrap();
+    let touches = box_solid(Vec3::new(22., 3., 5.), Vec3::new(24., 6., 6.)).unwrap();
+    let expected_volume = (3000. - 60. - 20. * std::f64::consts::PI) + 400. + 74. * depth;
+
+    let direction = if reflect { -1. } else { 1. };
+    let q = |x, y, z| Vec3::new(x, y, z * direction);
+    let transform = |body: Body| {
+        if !reflect {
+            return body;
+        }
+        crate::place_matrix(&body, [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., -1., 0.], [0., 0., 0., 1.]]).unwrap()
+    };
+    let [left, right, through, touches] = [left, right, through, touches].map(transform);
+
+    let mut bad_caps = Vec::new();
+    for reversed in [false, true] {
+        let mut stock_parts = [left.clone(), right.clone()];
+        let mut tool_parts = [through.clone(), touches.clone()];
+        if reversed {
+            stock_parts.reverse();
+            tool_parts.reverse();
+        }
+        let through_index = usize::from(reversed);
+        let right_index = 1 - through_index;
+        let a = join_apart(&stock_parts).unwrap().unwrap();
+        let b = join_apart(&tool_parts).unwrap().unwrap();
+        assert_eq!((a.lumps().unwrap().len(), b.lumps().unwrap().len()), (2, 2));
+        let ah = a.history().expect("compound stock lineage");
+        let bh = b.history().expect("compound tool lineage");
+        let composed = crate::ops::by_lumps(&a, &b, a.lumps().unwrap(), b.lumps().unwrap(), BoolOp::Cut).unwrap().unwrap();
+        // Test the explicit per-lump implementation and the normal kernel entry
+        // independently; this fixture does not force the latter's fallback.
+        let (ordinary, diagnostics) = crate::capture_boolean_diagnostics(|| boolean(&a, &b, BoolOp::Cut));
+        let ordinary = ordinary.unwrap().unwrap();
+        eprintln!("EXACT_MAIN_COMPOUND_DIAGNOSTICS,reverse={reversed},automatic={diagnostics:?}");
+        let prism = crate::prism::prism_boolean(&a, &b, BoolOp::Cut).unwrap().unwrap().unwrap();
+        for (route, result) in [("by-lumps", composed), ("public", ordinary), ("prism-family", prism)] {
+            assert!(crate::boolean_checked::has_closed_native_shells(&result));
+            assert_eq!(result.lumps().unwrap().len(), 2);
+            let volume = measure_mass(&result).unwrap().volume;
+            assert!((volume - expected_volume).abs() < 0.3, "{reversed} {route}: {volume}");
+            let mesh = result.tessellate(0.01).unwrap();
+            assert!(!mesh.contains(q(20.25, 6., 2.5)), "gap closed");
+            assert!(!mesh.contains(q(14., 20.2, 2.5)), "through hole filled");
+            assert!(!mesh.contains(q(5., 7., 2.5)), "original round hole filled");
+            assert!(mesh.contains(q(23., 4., 4.9)), "contact removed material");
+            if depth > 0. {
+                assert!(!mesh.contains(q(23., 4., 5. + depth / 2.)), "real shallow pocket remained solid");
+                assert!(mesh.contains(q(25., 4., 5. + depth / 2.)), "neighboring stock was cut");
+            }
+            let wall = mesh.raycast(q(14., 20.2, 2.5), Vec3::X).unwrap();
+            let cap = mesh.raycast(q(23., 4., 9.), Vec3::Z * -direction).unwrap();
+            assert!((wall.0 - 2.).abs() < 1e-8 && (cap.0 - 4.).abs() < 1e-8);
+            let wall = mesh.tri_face[wall.1] as usize;
+            let cap = mesh.tri_face[cap.1] as usize;
+            let history = result.history().expect("mapped result history");
+            history.check(&result, &[&a, &b]).unwrap();
+            let mut wall_tools = std::collections::BTreeSet::new();
+            for origin in &history.faces[wall].origins {
+                if let FaceOrigin::Face { operand: 1, face } = *origin {
+                    for inherited in &bh.faces[face].origins {
+                        if let FaceOrigin::Face { operand, .. } = *inherited {
+                            wall_tools.insert(operand);
+                        }
+                    }
+                }
+            }
+            assert_eq!(wall_tools, [through_index].into(), "wall was assigned to the wrong compound tool");
+            let mut cap_stocks = std::collections::BTreeSet::new();
+            let mut cap_tools = std::collections::BTreeSet::new();
+            for origin in &history.faces[cap].origins {
+                match *origin {
+                    FaceOrigin::Face { operand: 0, face } => {
+                        for inherited in &ah.faces[face].origins {
+                            if let FaceOrigin::Face { operand, .. } = *inherited {
+                                cap_stocks.insert(operand);
+                            }
+                        }
+                    }
+                    FaceOrigin::Face { operand: 1, face } => {
+                        let roots = &bh.faces[face].origins;
+                        if depth == 0. {
+                            bad_caps.push(format!(
+                                "reverse={reversed}, route={route}, face={face}, tool roots={roots:?}, expected touch operand={right_index}"
+                            ));
+                        } else {
+                            cap_tools.extend(roots.iter().filter_map(|origin| match *origin {
+                                FaceOrigin::Face { operand, .. } => Some(operand),
+                                _ => None,
+                            }));
+                        }
+                    }
+                    _ => bad_caps.push(format!("reverse={reversed}, route={route}, other cap origin {origin:?}")),
+                }
+            }
+            if depth == 0. {
+                assert_eq!(cap_stocks, [right_index].into(), "untouched cap was assigned to the wrong stock");
+            } else {
+                assert_eq!(cap_tools, [right_index].into(), "shallow pocket floor lost its real cutter");
+                assert!(cap_stocks.is_empty(), "shallow pocket floor was linked to an old stock cap");
+            }
+            eprintln!("COMPOUND_CONTACT,reverse={reversed},route={route},volume={volume:.12},wall_tool={through_index},cap_stock={right_index}");
+        }
+    }
+    assert!(bad_caps.is_empty(), "touch-only cap acquired a non-stock origin: {bad_caps:?}");
+}

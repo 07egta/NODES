@@ -2866,7 +2866,16 @@ fn stack_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2], comm
     if op == BoolOp::Cut && !changed {
         return None;
     }
-    let history = lineage::Context::new(op, [a, b], [ia.get(), ib.get()], plane, tol, None);
+    let (stock_lo, stock_hi) = ends(&pa);
+    let mut history = lineage::Context::new(op, [a, b], [ia.get(), ib.get()], plane, tol, None);
+    if op == BoolOp::Cut
+        && a.boundary_tol.is_none()
+        && b.boundary_tol.is_none()
+        && !FREE_FORM.with(|v| v.get())
+        && heights_of(a, &plane) == (stock_lo, stock_hi)
+    {
+        history = history.with_exterior_cut_stock(stock_lo, stock_hi);
+    }
     let coalesce = op == BoolOp::Cut
         && !a.regularization_protected
         && !b.regularization_protected
