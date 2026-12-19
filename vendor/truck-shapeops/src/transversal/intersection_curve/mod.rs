@@ -184,6 +184,8 @@ where
     let polylines = super::polyline_construction::construct_polylines(&interferences);
     polylines
         .into_iter()
+        // SolidCraft: a cancelled operation fits no more curves (the caller stops after this).
+        .take_while(|_| !truck_meshalgo::cancel::cancelled())
         .map(|mut polyline| {
             if let Some(turned) = REVERSED.with(|c| c.get()) {
                 polyline.invert();
