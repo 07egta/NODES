@@ -1469,6 +1469,12 @@ pub fn save_part(path: &Path, graph: &Graph, def_id: u64) -> Result<(), String> 
     })
 }
 
+/// Publish a part picked under a new name, without replacing an existing file.
+pub fn save_new_part(path: &Path, graph: &Graph, def_id: u64) -> Result<(), String> {
+    let text = export_part(graph, def_id)?;
+    crate::persistence::save_new_bytes_atomic(path, text.as_bytes())
+}
+
 /// Compare raw bytes, not parsed geometry: overwrite consent applies to the
 /// exact existing file, even if the user is intentionally replacing a small
 /// malformed part. Refuse oversized targets without retaining unbounded input.
