@@ -4010,3 +4010,9 @@
 
 - [#2368](https://github.com/07egta/NODES/pull/2368) の旧Windowsジョブは、GHXを含むライブラリ1,464件が成功後、設定テスト4件で停止。CRLFに変換済みのチェックアウトに同じ変換を重ね、CRCRLFを作っていた。製品の設定読み込みには触れず、テスト側だけLF/CRLFを明示的に生成。実際の設定・ファイル処理モジュールのLinux試験で旧4件の失敗を再現し、修正後はCRLF/LFそれぞれ26件合格。PR更新 `8c3e3e872c3860384bca57b9d8cbf43f8a330409`。新しい[必須Check](https://github.com/07egta/NODES/actions/runs/50494925418) は実行中で、Windowsの最終確認・ZIP・main反映は未完了。
 - [Draft #2394](https://github.com/07egta/NODES/pull/2394) `ff81b8d3d22e4410ecb7e7729e6f34cdf0760dc4`。レイヤーAの名前と色の未適用変更は、A+Bを一時選択してAへ戻っても維持。別レイヤーの単独選択ではその値に切り替える。eguiの実クリックで旧Draftの失敗を再現し、修正後Linux 9件合格、失敗0。実機Windowsと適用ボタンは未検証。
+
+### 22:53 JST: 実際のSTEPで曲面トリムを確認し、設定テストを実行ファイル全体で再試験
+
+- [Draft #2393](https://github.com/07egta/NODES/pull/2393) の均一重み修正版 `df4a93b0c737e5e32f248e260d51d1bb9d84ec43` に、斜めに配置した曲面の中だけを切り出す試験を追加して手元検証。重み1と1e−170でネイティブ保存・再読込し、元の曲面上でもトリム外にある4点には面が出ないことを確認。極小の実ファイルを独立OCCTでも開き、閉じていない面1枚、境界4辺、面積1.571382607955 mm²、法線正常。実ファイルSHA-256 `4f90300a4d8e430e3d8a94677b7663534da4ce5203f545407b9bbefc46a60faa`。非均一も含む現行PRとの組み合わせは再試験中。
+- [#2368](https://github.com/07egta/NODES/pull/2368) の設定ツール本体をWindowsと同じ事前CRLFの試験データでLinux上で実行。旧テストは31合格・4失敗を再現、修正後は35合格・失敗0。製品の設定処理は変更していない。[新しいCI](https://github.com/07egta/NODES/actions/runs/50494925418) は実行中。
+- [Draft #2356](https://github.com/07egta/NODES/pull/2356) の局所Boolean試験：同じ曲線境界のソリッドに宣言公差0.001 mmを付けると、向きの再利用が拒否され、外すと再び適用される。3条件の体積・閉じた構造・履歴が一致。計測速度・STEP取込全体の保証ではなく、追加の本体変更やmain反映なし。
