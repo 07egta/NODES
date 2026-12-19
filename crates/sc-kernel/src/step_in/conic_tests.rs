@@ -736,3 +736,62 @@ fn comparable_nonuniform_step_sheet_preserves_physical_trim_on_disk() {
         }
     }
 }
+
+#[test]
+fn tiny_rational_cylinder_keeps_analytic_tangents_on_both_sides_of_the_seam() {
+    let build = |scale: f64| {
+        let mut poles = String::new();
+        let mut pole_rows = Vec::new();
+        let mut rows = Vec::new();
+        for (i, (x, y)) in
+            [(10., 0.), (10., 10.), (0., 10.), (-10., 10.), (-10., 0.), (-10., -10.), (0., -10.), (10., -10.), (10., 0.)].into_iter().enumerate()
+        {
+            let a = i * 2 + 1;
+            let b = a + 1;
+            poles.push_str(&format!("#{a}=CARTESIAN_POINT('',({x:.1},{y:.1},0.));\n#{b}=CARTESIAN_POINT('',({x:.1},{y:.1},1.));\n"));
+            pole_rows.push(format!("(#{a},#{b})"));
+            let q = if i % 2 == 0 { scale } else { scale * std::f64::consts::FRAC_1_SQRT_2 };
+            rows.push(format!("({q:.17E},{q:.17E})"));
+        }
+        let poles_list = pole_rows.join(",");
+        let rows = rows.join(",");
+        let raw = format!("{HEAD}{poles}
+#30=(BOUNDED_SURFACE() B_SPLINE_SURFACE(2,1,({poles_list}),.UNSPECIFIED.,.T.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(2,2),(0.,0.25,0.5,0.75,1.),(0.,1.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({rows})) REPRESENTATION_ITEM('') SURFACE());
+{TAIL}");
+        let exchange = p21::parse(&raw).unwrap();
+        let ctx = Ctx { ex: &exchange, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let mt::Surface::NurbsSurface(surface) = geom::surface(&ctx, 30, &[], &[], true, 0).unwrap() else {
+            panic!("expected a rational cylinder carrier");
+        };
+        surface
+    };
+    // First and last rational Bézier quarters face the same oriented seam, but
+    // are distinct knot intervals. Compare their oriented analytic properties
+    // without requiring equality of their global derivatives at distinct x/y.
+    let delta = 1. / 4096.;
+    for scale in [1., 2.0_f64.powi(-600)] {
+        let s = build(scale);
+        for (u, side) in [(delta, 1.), (1. - delta, -1.)] {
+            let p = s.subs(u, 0.5);
+            assert!(side * p.y > 0.005 && (p.z - 0.5).abs() < 1e-10);
+            let radial = mt::Vector3::new(p.x, p.y, 0.);
+            assert!((radial.magnitude() - 10.).abs() < 1e-10);
+            let uder = s.uder(u, 0.5);
+            let vder = s.vder(u, 0.5);
+            // Rational quadratic quarter parameter t=4*delta. This angular
+            // formula is independent of Truck's Cartesian derivative routine.
+            let t: f64 = 4. * delta;
+            let c = std::f64::consts::FRAC_1_SQRT_2;
+            let q = 1. - t;
+            let theta = 2. * (t * c / (q + t * c)).atan();
+            let dtheta = 4. * std::f64::consts::SQRT_2 / (q * q + 2. * c * t * q + t * t);
+            let expected = mt::Vector3::new(-side * 10. * theta.sin() * dtheta, 10. * theta.cos() * dtheta, 0.);
+            assert!(
+                (uder - expected).magnitude() < 1e-8 && uder.dot(radial).abs() < 1e-7,
+                "near-seam angular tangent changed at scale={scale}, u={u}, measured={uder:?}, expected={expected:?}"
+            );
+            assert!((vder - mt::Vector3::new(0., 0., 1.)).magnitude() < 1e-10);
+            assert!(uder.cross(vder).normalize().dot(radial.normalize()) > 1. - 1e-10);
+        }
+    }
+}
