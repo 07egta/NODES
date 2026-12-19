@@ -902,3 +902,109 @@ mod tests {
         assert!(reversed.area.lo <= -exact && reversed.area.hi >= -exact);
     }
 }
+
+fn rectangular_single_round_bore_interval(b: &crate::Body) -> Option<Interval> {
+    // Pilot shape near the existing measurement witness. Leave the default scalar unmodified.
+    if b.shell_count() != 1 || b.face_count() > 16 || b.vertex_count() > 32 {
+        return None;
+    }
+    let tol = b.size().max(1.) * 1e-10;
+    let c = certificate(b, &Plane::XY, tol)?;
+    let [first, second] = c.loops.as_slice() else { return None };
+    let (outer, hole) = if first.area.lo > 0. && second.area.hi < 0. {
+        (first, second)
+    } else if second.area.lo > 0. && first.area.hi < 0. {
+        (second, first)
+    } else {
+        return None;
+    };
+    let outline: Vec<_> = (&outer.segments).into_iter().collect();
+    if outline.len() != 4 || !outline.iter().all(|seg| matches!(seg, Seg2::Line { .. })) {
+        return None;
+    }
+    let mut axes = [false; 4];
+    for (i, seg) in outline.iter().enumerate() {
+        let d = seg.end() - seg.start();
+        if d.x.abs() > 32. * tol && d.y.abs() <= tol {
+            axes[i] = true;
+        } else if d.y.abs() <= 32. * tol || d.x.abs() > tol {
+            return None;
+        }
+    }
+    if (0..4).any(|i| axes[i] == axes[(i + 1) % 4]) {
+        return None;
+    }
+    let mut common: Option<(Vec2, f64)> = None;
+    let mut caps = 0;
+    let mut signed_turn = 0.0;
+    for seg in &hole.segments {
+        let Seg2::Arc { center, radius, sweep, .. } = *seg else { return None };
+        if radius <= 32. * tol || !sweep.is_finite() || sweep >= 0. {
+            return None;
+        }
+        signed_turn += sweep;
+        let (c0, r0) = *common.get_or_insert((center, radius));
+        if (center - c0).len() > tol || (radius - r0).abs() > tol {
+            return None;
+        }
+        caps += 1;
+    }
+    let (_, r) = common?;
+    let angular_allowance = 64. * tol / r + 256. * f64::EPSILON;
+    if caps == 0 || caps > 16 || !(0.5..=1000.).contains(&r) || (signed_turn + std::f64::consts::TAU).abs() > angular_allowance {
+        return None;
+    }
+    // Reject a partial or retracing loop as a single circular through-hole.
+    let circle_area = std::f64::consts::PI * r * r;
+    if (hole.area.hi + circle_area).abs().min((hole.area.lo + circle_area).abs()) > 1024. * tol * (1. + r) {
+        return None;
+    }
+    let v = c.volume;
+    (v.lo.is_finite() && v.hi.is_finite() && v.lo > 0. && v.hi >= v.lo && v.hi - v.lo <= 0.001).then_some(v)
+}
+
+/// Experimental signed volume enclosure for a proved XY rectangular straight
+/// single-round-bore solid. Unsupported bodies return None, not a fallback
+/// estimate. This does not change the existing volume API.
+pub fn certified_xy_round_bore_volume_bounds_mm3(body: &crate::Body) -> Option<[f64; 2]> {
+    rectangular_single_round_bore_interval(body).map(|v| [v.lo, v.hi])
+}
+
+#[cfg(test)]
+#[test]
+fn rectangular_single_round_bore_opt_in_gate_observation() {
+    use solidcraft_geom::{Loop2, Region2};
+    let stock = crate::box_solid(Vec3::new(-8., -8., 0.), Vec3::new(8., 8., 10.)).unwrap();
+    let tool = crate::cylinder(Vec3::new(0., 0., -1.), Vec3::Z, 2.5, 12.).unwrap();
+    let cut = crate::boolean(&stock, &tool, crate::BoolOp::Cut).unwrap().unwrap();
+    let expected = 2560. - 62.5 * std::f64::consts::PI;
+    let interval = rectangular_single_round_bore_interval(&cut).expect("actual one-bore pilot");
+    assert!(interval.lo <= expected && expected <= interval.hi && interval.hi - interval.lo <= 0.001);
+    // Independent extrusion negative control: two genuine separated holes are
+    // valid for the private generic certificate but outside the pilot scope.
+    let outline = Loop2::polygon(&[Vec2::new(-8., -8.), Vec2::new(8., -8.), Vec2::new(8., 8.), Vec2::new(-8., 8.)]);
+    let region = Region2 { outer: outline, holes: vec![Loop2::circle(Vec2::new(-3., 0.), 1.), Loop2::circle(Vec2::new(3., 0.), 1.)] };
+    let multi = crate::extrude(&Plane::XY, &[region], 0., 10.).unwrap().remove(0);
+    assert!(certificate(&multi, &Plane::XY, multi.size().max(1.) * 1e-10).is_some());
+    assert!(rectangular_single_round_bore_interval(&multi).is_none());
+    assert!(rectangular_single_round_bore_interval(&stock).is_none());
+    let tilted = crate::cylinder(Vec3::new(-6., 0., -3.), Vec3::new(0.6, 0., 0.8), 2.5, 20.).unwrap();
+    let oblique = crate::boolean(&stock, &tilted, crate::BoolOp::Cut).unwrap().unwrap();
+    assert!(crate::boolean_checked::has_closed_native_shells(&oblique));
+    assert!(rectangular_single_round_bore_interval(&oblique).is_none());
+    let [lo, hi] = certified_xy_round_bore_volume_bounds_mm3(&cut).unwrap();
+    assert_eq!([lo, hi], [interval.lo, interval.hi]);
+    let big = crate::box_solid(Vec3::new(-16., -16., 0.), Vec3::new(16., 16., 20.)).unwrap();
+    let core = crate::cylinder(Vec3::new(0., 0., -2.), Vec3::Z, 5., 24.).unwrap();
+    let big = crate::boolean(&big, &core, crate::BoolOp::Cut).unwrap().unwrap();
+    assert!(certified_xy_round_bore_volume_bounds_mm3(&big).is_none(), "geometrically similar bore exceeds this pilot's interval width budget");
+    let step = crate::step_export(&[&cut], "bore pilot roundtrip").unwrap();
+    let imported = crate::step_import(&step).unwrap();
+    let [body] = imported.bodies.as_slice() else {
+        panic!("one body");
+    };
+    assert!(body.closed && imported.warnings.is_empty());
+    let reopened = rectangular_single_round_bore_interval(&body.body).expect("same feature after clean native STEP reopen");
+    assert!(reopened.lo <= expected && expected <= reopened.hi && reopened.hi - reopened.lo <= 0.001);
+    println!("BORE_OPT_IN_GATE,{:.12},{:.12},{:.12},{:.12}", interval.lo, interval.hi, reopened.lo, reopened.hi);
+}

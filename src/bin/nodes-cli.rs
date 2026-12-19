@@ -61,6 +61,7 @@ Usage:
   nodes-cli cad-apply PROJECT.morph REQUEST.json|REQUEST.cadcmd OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli manufacturing-check PROJECT.morph
+  nodes-cli step-bore-volume-range INPUT.step
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli recognize-scan INPUT.xyz TOLERANCE
   nodes-cli site-analysis REQUEST.json OUTPUT.obj|OUTPUT.stl
@@ -802,6 +803,61 @@ fn collaboration_command(command: &str, arguments: &[OsString]) -> Result<Json, 
     Ok(json!({"review": prepared.review, "saved": true}))
 }
 
+fn step_bore_volume_range(path: &Path) -> Result<Json, CliError> {
+    const MAX_PILOT_BYTES: u64 = 4 * 1024 * 1024;
+    let metadata = fs::metadata(path).map_err(|e| problem("read_failed", e.to_string()))?;
+    if !metadata.is_file() || metadata.len() > MAX_PILOT_BYTES {
+        return Err(problem(
+            "unsupported_input",
+            "Expected a regular STEP file at most 4 MiB.",
+        ));
+    }
+    let file = File::open(path).map_err(|e| problem("read_failed", e.to_string()))?;
+    if !file
+        .metadata()
+        .map_err(|e| problem("read_failed", e.to_string()))?
+        .is_file()
+    {
+        return Err(problem(
+            "unsupported_input",
+            "Expected a regular STEP file.",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PILOT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| problem("read_failed", e.to_string()))?;
+    if bytes.len() as u64 > MAX_PILOT_BYTES {
+        return Err(problem(
+            "unsupported_input",
+            "STEP file exceeds the 4 MiB pilot limit.",
+        ));
+    }
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| problem("invalid_step", "Expected STEP text."))?;
+    let import =
+        solidcraft_kernel::step_import(text).map_err(|e| problem("invalid_step", e.to_string()))?;
+    let unsupported =
+        || json!({"status":"not_certified","unit":"mm3","lower_mm3":null,"upper_mm3":null});
+    if !import.warnings.is_empty() {
+        return Ok(unsupported());
+    }
+    let [body] = import.bodies.as_slice() else {
+        return Ok(unsupported());
+    };
+    if !body.closed {
+        return Ok(unsupported());
+    }
+    Ok(
+        match solidcraft_kernel::certified_xy_round_bore_volume_bounds_mm3(&body.body) {
+            Some([lo, hi]) => {
+                json!({"status":"certified","unit":"mm3","lower_mm3":lo,"upper_mm3":hi})
+            }
+            None => unsupported(),
+        },
+    )
+}
+
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     if command == "files" {
         return ai_files::run(arguments);
@@ -814,7 +870,8 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         | "inspect-package"
         | "port-inspect"
         | "port-evaluate"
-        | "manufacturing-check" => 1,
+        | "manufacturing-check"
+        | "step-bore-volume-range" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "unpack-part" | "vector-add" | "recognize-scan" | "site-analysis" | "port-migrate"
         | "cad-preview" => 2,
@@ -883,6 +940,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         | "tree-export" => table_command(command, arguments),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
         "capabilities" => Ok(json!({"catalog": capabilities::catalog()})),
+        "step-bore-volume-range" => step_bore_volume_range(Path::new(&arguments[0])),
         "port-inspect" => ports::inspect(Path::new(&arguments[0])),
         "port-evaluate" => ports::evaluate(Path::new(&arguments[0]), budget),
         "port-migrate" => ports::migrate(Path::new(&arguments[0]), Path::new(&arguments[1])),
@@ -1193,5 +1251,61 @@ mod tests {
         assert_eq!(report["device_type"], "integrated_gpu");
         assert_eq!(report["driver"], "fixture Intel driver");
         assert!(report["driver_info"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod step_bore_volume_range_tests {
+    use super::*;
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn experimental_bore_cli_returns_only_bounds_and_does_not_write() {
+        let tmp = std::env::temp_dir().join(format!(
+            "nodes-bore-range-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&tmp).unwrap();
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let tmp = Scratch(tmp);
+        let stock =
+            solidcraft_kernel::box_solid(Vec3::new(-8., -8., 0.), Vec3::new(8., 8., 10.)).unwrap();
+        let bit = solidcraft_kernel::cylinder(Vec3::new(0., 0., -1.), Vec3::Z, 2.5, 12.).unwrap();
+        let bore = solidcraft_kernel::boolean(&stock, &bit, solidcraft_kernel::BoolOp::Cut)
+            .unwrap()
+            .unwrap();
+        let bore_file = tmp.0.join("穴あき作品.step");
+        let plain_file = tmp.0.join("穴なし.step");
+        let broken_file = tmp.0.join("不正.step");
+        let bore_text = solidcraft_kernel::step_export(&[&bore], "certified bore test").unwrap();
+        let plain = solidcraft_kernel::step_export(&[&stock], "uncut stock").unwrap();
+        fs::write(&bore_file, &bore_text).unwrap();
+        fs::write(&plain_file, &plain).unwrap();
+        fs::write(&broken_file, b"not STEP").unwrap();
+        let result = |p: &Path| run("step-bore-volume-range", &[p.as_os_str().to_os_string()]);
+        let certified = result(&bore_file).unwrap();
+        assert_eq!(certified["status"], "certified");
+        assert_eq!(certified["unit"], "mm3");
+        let lo = certified["lower_mm3"].as_f64().unwrap();
+        let hi = certified["upper_mm3"].as_f64().unwrap();
+        let exact = 2560. - 62.5 * std::f64::consts::PI;
+        assert!(lo <= exact && exact <= hi && hi - lo <= 0.001);
+        let rejected = result(&plain_file).unwrap();
+        assert_eq!(rejected["status"], "not_certified");
+        assert!(rejected["lower_mm3"].is_null() && rejected["upper_mm3"].is_null());
+        assert!(result(&broken_file).is_err());
+        assert_eq!(fs::read(&bore_file).unwrap(), bore_text.as_bytes());
+        assert_eq!(fs::read(&plain_file).unwrap(), plain.as_bytes());
+        assert_eq!(fs::read(&broken_file).unwrap(), b"not STEP");
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 3);
     }
 }
