@@ -2059,8 +2059,14 @@ impl Viewport {
     }
 
     pub fn set_view(&mut self, view: &str) {
+        self.set_view_and_projection(view, self.orthographic);
+    }
+
+    /// Apply both changes before preserving a previously framed scene.
+    pub(crate) fn set_view_and_projection(&mut self, view: &str, orthographic: bool) {
         let framed = self.framed_bounds();
         self.auto_rotate = false;
+        self.orthographic = orthographic;
         match view {
             "front" => {
                 self.yaw = -FRAC_PI_2;
