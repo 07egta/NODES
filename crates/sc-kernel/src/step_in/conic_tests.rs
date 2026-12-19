@@ -627,3 +627,91 @@ fn emit_quarter_hyperboloid_step_for_external_reader() {
         }
     }
 }
+
+fn planar_offset_annulus_step() -> String {
+    format!(
+        "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=AXIS1_PLACEMENT('',#1,#2);
+#4=CARTESIAN_POINT('',(5.,0.,3.));
+#5=DIRECTION('',(0.,1.,0.));
+#6=VECTOR('',#5,1.);
+#7=LINE('',#4,#6);
+#8=SURFACE_OF_REVOLUTION('',#7,#3);
+#9=CARTESIAN_POINT('',(0.,0.,3.));
+#10=CARTESIAN_POINT('',(10.,0.,3.));
+#11=CARTESIAN_POINT('',(12.,0.,3.));
+#12=CARTESIAN_POINT('',(0.,12.,3.));
+#13=CARTESIAN_POINT('',(0.,10.,3.));
+#20=VERTEX_POINT('',#10);
+#21=VERTEX_POINT('',#11);
+#22=VERTEX_POINT('',#12);
+#23=VERTEX_POINT('',#13);
+#30=DIRECTION('',(1.,0.,0.));
+#31=AXIS2_PLACEMENT_3D('',#9,#2,#30);
+#32=CIRCLE('',#31,12.);
+#33=CIRCLE('',#31,10.);
+#34=VECTOR('',#30,1.);
+#35=LINE('',#10,#34);
+#36=LINE('',#13,#6);
+#50=EDGE_CURVE('',#20,#21,#35,.T.);
+#51=EDGE_CURVE('',#21,#22,#32,.T.);
+#52=EDGE_CURVE('',#23,#22,#36,.T.);
+#53=EDGE_CURVE('',#20,#23,#33,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#51,.T.);
+#62=ORIENTED_EDGE('',*,*,#52,.F.);
+#63=ORIENTED_EDGE('',*,*,#53,.F.);
+#64=EDGE_LOOP('',(#60,#61,#62,#63));
+#65=FACE_OUTER_BOUND('',#64,.T.);
+#66=ADVANCED_FACE('',(#65),#8,.F.);
+#67=OPEN_SHELL('',(#66));
+#68=SHELL_BASED_SURFACE_MODEL('planar offset revolution',(#67));
+#69=SHAPE_REPRESENTATION('',(#68),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}"
+    )
+}
+
+#[test]
+fn offset_planar_revolution_carrier_spans_the_authored_radii() {
+    use mt::ParametricSurface;
+    let ex = p21::parse(&planar_offset_annulus_step()).unwrap();
+    let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-7, snap: 1e-7 };
+    let extent = [mt::Point3::new(10., 0., 3.), mt::Point3::new(12., 0., 3.), mt::Point3::new(0., 12., 3.), mt::Point3::new(0., 10., 3.)];
+    let carrier = geom::surface(&cx, 8, &extent, &[], false, 0).unwrap();
+    let radial = |u: f64| {
+        let p = carrier.subs(u, 0.);
+        assert!((p.z - 3.0).abs() < 1e-12);
+        p.x.hypot(p.y)
+    };
+    let (lo, hi) = (radial(0.), radial(1.));
+    assert!(lo.min(hi) <= 10. && lo.max(hi) >= 12., "authored radii 10..12 missing from carrier {lo:.10}..{hi:.10}");
+    assert!(lo.min(hi) > 5.0, "carrier must not fold at its tangency");
+}
+
+#[test]
+fn offset_planar_revolution_imports_a_quarter_annular_open_face() {
+    use solidcraft_geom::Vec3;
+    let doc = step_import(&planar_offset_annulus_step()).unwrap();
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    let [open] = doc.bodies.as_slice() else { panic!("expected sole analytic open shell") };
+    assert!(!open.closed && !open.body.is_mesh());
+    assert_eq!((open.file_faces, open.body.face_count()), (1, 1));
+    let mesh = open.body.display_plan_without_fills(0.02).unwrap().evaluate();
+    let area = mesh.measure().area;
+    assert!((area - 11. * PI).abs() < 0.08, "analytic quarter annulus area: {area}");
+    assert!(mesh.positions.iter().all(|p| (p.z - 3.).abs() < 1e-9));
+    for (angle, radius, expected) in [(FRAC_PI_4, 11., true), (FRAC_PI_4, 9.8, false), (FRAC_PI_4, 12.2, false), (-0.1, 11., false)] {
+        let ray = Vec3::new(radius * angle.cos(), radius * angle.sin(), 1.);
+        assert_eq!(mesh.raycast(ray, Vec3::Z).is_some(), expected, "radius={radius}, angle={angle}");
+    }
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        assert!((b - a).cross(c - a).z > 0., "quarter shell must face +Z");
+    }
+}

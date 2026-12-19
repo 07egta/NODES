@@ -1043,6 +1043,28 @@ fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3
         let m = (hi - lo) * 0.02 + 1e-6;
         return Ok(mt::Curve::Line(mt::Line(p + d * (lo - m), p + d * (hi + m))));
     }
+    // A horizontal offset line has two branches at a given radius. Keep
+    // the branch along the authored direction from its closest point to
+    // the axis. Using the meridian projection here would bound a different
+    // set of radii, and crossing the closest point would fold the surface.
+    if height == 0.0 && perpendicular > 1e-12 && skew_distance > perpendicular * (1e-10 + origin.magnitude() * (32.0 * f64::EPSILON)) {
+        let minimum_radius = skew_distance / perpendicular;
+        let closest = -radial(p).dot(d) / perpendicular.powi(2);
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for point in extent {
+            let radius = radial(*point).magnitude();
+            let radial_distance = ((radius - minimum_radius).max(0.0) * (radius + minimum_radius)).sqrt() / perpendicular;
+            lo = lo.min(radial_distance);
+            hi = hi.max(radial_distance);
+        }
+        if !(lo.is_finite() && hi.is_finite() && closest.is_finite()) {
+            return Err("surface of revolution without extent".into());
+        }
+        let margin = (hi - lo) * 0.02 + 1e-6;
+        let lo = (lo - margin).max(0.0);
+        let hi = hi + margin;
+        return Ok(mt::Curve::Line(mt::Line(p + d * (closest + lo), p + d * (closest + hi))));
+    }
     // The meridian half-plane of the profile.
     let e = {
         let r = radial(p);
