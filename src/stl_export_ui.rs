@@ -1015,6 +1015,128 @@ mod tests {
     }
 
     #[test]
+    fn actual_glb_picker_rejects_stl_name_and_saves_japanese_filename() {
+        use crate::file_picker::{FilePicker, PickerEvent};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let token = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("nodes-glb-picker-{}-{token}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let scratch = Scratch(dir);
+        let directory = scratch.0.join("書き出し先");
+        std::fs::create_dir(&directory).unwrap();
+
+        let mut inputs = sources(1, 10.);
+        inputs.start_dir = directory.clone();
+        inputs.output_follows_selection = false;
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        dialog.config = None;
+        dialog.open_tutorial_stl();
+        dialog.options.format = OutputFormat::StlBinary;
+        dialog.options.split_bodies = false;
+        let stl = directory.join("元のモデル.stl");
+        dialog.export_to(&inputs, &stl);
+        let original = std::fs::read(&stl).unwrap();
+        assert_eq!(original.len(), 84 + 50);
+
+        dialog.options.format = OutputFormat::Glb;
+        let Some(UiRequest::Pick {
+            task,
+            directory: selected,
+            ..
+        }) = dialog.quick(&inputs)
+        else {
+            panic!("a new file chooser is required on format change")
+        };
+        assert_eq!(task, FileTask::ExportGlb);
+        assert_eq!(selected, directory);
+        let mut picker = FilePicker::new(task, selected, "元のモデル.stl".into());
+        let ctx = egui::Context::default();
+        let mut frame = |modifiers, events| {
+            let mut event = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    modifiers,
+                    ..Default::default()
+                },
+                |ctx| event = picker.show(ctx),
+            );
+            event
+        };
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let none = egui::Modifiers::NONE;
+        assert!(frame(none, vec![]).is_none());
+        assert!(frame(none, vec![]).is_none());
+        assert!(frame(none, vec![key(egui::Key::Enter, true, none)]).is_none());
+        assert!(frame(none, vec![key(egui::Key::Enter, false, none)]).is_none());
+        assert_eq!(std::fs::read(&stl).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+
+        let select_all = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..none
+        };
+        assert!(frame(select_all, vec![key(egui::Key::A, true, select_all)]).is_none());
+        assert!(
+            frame(
+                none,
+                vec![
+                    key(egui::Key::A, false, none),
+                    egui::Event::Paste("完成 01".into())
+                ]
+            )
+            .is_none()
+        );
+        let Some(PickerEvent::Chosen(glb)) = frame(none, vec![key(egui::Key::Enter, true, none)])
+        else {
+            panic!("a corrected extensionless filename should be accepted");
+        };
+        assert_eq!(glb, directory.join("完成 01.glb"));
+        assert!(
+            !glb.exists(),
+            "choosing a filename must not write by itself"
+        );
+        dialog.finish_picker(&inputs, &glb);
+        let encoded = std::fs::read(&glb).unwrap();
+        assert_eq!(&encoded[..4], b"glTF");
+        assert_eq!(
+            u32::from_le_bytes(encoded[8..12].try_into().unwrap()) as usize,
+            encoded.len()
+        );
+        let reloaded = nodes::gltf_io::Document::decode(&encoded, &|| false)
+            .unwrap()
+            .to_mesh(&|| false)
+            .unwrap();
+        assert_eq!(reloaded.triangles.len(), 1);
+        assert_eq!(reloaded.vertices.len(), 3);
+        assert_eq!(std::fs::read(&stl).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+    }
+
+    #[test]
     fn quick_export_candidate_tracks_the_file_format_and_split_mode() {
         fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {
             match shape {
