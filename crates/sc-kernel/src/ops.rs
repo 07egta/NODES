@@ -3303,6 +3303,7 @@ mod working_frame_tests {
 
     #[test]
     fn rigidly_transformed_large_box_sphere_keeps_exact_cut_without_altering_fallback() -> Result<()> {
+        use std::f64::consts::PI;
         let side = 1e5;
         let radius = 0.4 * side;
         let centre = Vec3::new(0., 0., 0.5 * side);
@@ -3328,6 +3329,17 @@ mod working_frame_tests {
         };
         let ((base_volume, base_area), (moved_volume, moved_area)) = (mass(&base)?, mass(&moved)?);
         let rel = |a: f64, b: f64| (a - b).abs() / b.abs().max(1e-12);
+        // The cut removes the sphere's lower hemisphere (2/3 pi r^3) and replaces the top disc
+        // with the curved hemisphere (2 pi r^2), so the area is 6 L^2 - pi r^2 + 2 pi r^2.
+        let expected_volume = side.powi(3) - 2. / 3. * PI * radius.powi(3);
+        let expected_area = 6. * side * side + PI * radius * radius;
+        // Existing curved-mass checks accept 5e-4 relative (tests.rs cylinder volume/area,
+        // separated_mass_scale.rs analytic volume). Check the same fixed-tolerance tessellations
+        // against the analytic values without measuring the bodies again.
+        for (name, volume, area) in [("baseline", base_volume, base_area), ("moved", moved_volume, moved_area)] {
+            assert!(rel(volume, expected_volume) < 5e-4, "{name} volume {volume} against {expected_volume}");
+            assert!(rel(area, expected_area) < 5e-4, "{name} area {area} against {expected_area}");
+        }
         assert!(rel(moved_volume, base_volume) < 1e-6, "moved volume {moved_volume} against baseline {base_volume}");
         assert!(rel(moved_area, base_area) < 1e-6, "moved area {moved_area} against baseline {base_area}");
         Ok(())
