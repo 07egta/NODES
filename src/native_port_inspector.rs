@@ -10,6 +10,7 @@ use std::sync::mpsc;
 
 struct Details {
     outputs: Vec<OutputPort>,
+    outgoing_by_output: Vec<usize>,
     incoming: Vec<usize>,
     outgoing: Vec<usize>,
 }
@@ -47,13 +48,27 @@ impl View {
             return;
         }
         self.selected = Some(id);
-        self.details = Some(
-            inspect_node_wire_indices(&self.document.graph, id).map(|detail| Details {
+        let graph = &self.document.graph;
+        self.details = Some(inspect_node_wire_indices(graph, id).map(|detail| {
+            let mut counts = std::collections::BTreeMap::new();
+            for &index in &detail.outgoing {
+                let endpoint = graph.wires()[index].from;
+                *counts.entry(endpoint.port).or_insert(0usize) += 1;
+            }
+            // The visually sorted output index need not match the stored
+            // endpoint ID. Keep these counts in the display order only now.
+            let outgoing_by_output = detail
+                .outputs
+                .iter()
+                .map(|port| counts.get(&port.id).copied().unwrap_or(0))
+                .collect();
+            Details {
                 outputs: detail.outputs,
                 incoming: detail.incoming,
                 outgoing: detail.outgoing,
-            }),
-        );
+                outgoing_by_output,
+            }
+        }));
     }
 
     fn show(&mut self, ctx: &egui::Context) {
@@ -260,8 +275,8 @@ impl View {
                                     mono_row(
                                         ui,
                                         format!(
-                                            "出力  {}  [ID {}]  {:?}",
-                                            port.label, port.id, port.kind
+                                            "出力  {}  [ID {}]  接続 {} 件  {:?}",
+                                            port.label, port.id, d.outgoing_by_output[i], port.kind
                                         ),
                                     );
                                 } else {
@@ -727,6 +742,7 @@ mod tests {
         let list = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
         let add = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let second_target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let mut doc = NativePortProject::from_legacy(Project::new("端子確認", graph)).unwrap();
         list_item::resize(&mut doc.graph, list, (0, 0), (1, 1)).unwrap();
         let previous = PortRef {
@@ -750,6 +766,7 @@ mod tests {
             )
             .unwrap();
         doc.graph.connect(next, add, "b").unwrap();
+        doc.graph.connect(previous, second_target, "a").unwrap();
         save_copy(&path, &doc).unwrap();
         let initial = fs::read(&path).unwrap();
 
@@ -840,7 +857,7 @@ mod tests {
         assert!(
             source
                 .iter()
-                .any(|s| s == "出力 3 件｜入力接続 0 件｜出力接続 2 件")
+                .any(|s| s == "出力 3 件｜入力接続 0 件｜出力接続 3 件")
         );
         let row = |label: &str| {
             source
@@ -849,6 +866,13 @@ mod tests {
                 .expect("signed output label visible")
         };
         assert!(row("-1") < row("i") && row("i") < row("+1"));
+        for (label, n) in [("-1", 2), ("i", 0), ("+1", 1)] {
+            assert!(
+                source[row(label)].contains(&format!("接続 {n} 件")),
+                "port fan-out must count stable endpoints in each declared signed row"
+            );
+        }
+
         click_node(&mut view, add);
         let target = paint(&mut view);
         assert!(
