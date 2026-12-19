@@ -1103,3 +1103,145 @@ fn partitioned_annulus_roundtrip_retains_shared_edges() {
         std::fs::File::create_new(&path).unwrap().write_all(text.as_bytes()).unwrap();
     }
 }
+
+fn composite_polyline_rectangle(use_composite: bool) -> String {
+    let curve = if use_composite { "#41" } else { "#40" };
+    format!(
+        "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(4.,0.,0.));
+#3=CARTESIAN_POINT('',(4.,3.,0.));
+#4=CARTESIAN_POINT('',(0.,3.,0.));
+#5=DIRECTION('',(0.,0.,1.));
+#6=DIRECTION('',(1.,0.,0.));
+#7=AXIS2_PLACEMENT_3D('',#1,#5,#6);
+#8=PLANE('',#7);
+#10=VERTEX_POINT('',#1);
+#11=VERTEX_POINT('',#3);
+#12=VERTEX_POINT('',#4);
+#19=DIRECTION('',(-1.,0.,0.));
+#20=VECTOR('',#19,1.);
+#21=LINE('',#3,#20);
+#22=DIRECTION('',(0.,-1.,0.));
+#23=VECTOR('',#22,1.);
+#24=LINE('',#4,#23);
+#30=POLYLINE('',(#1,#2));
+#31=POLYLINE('',(#3,#2));
+#32=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#30);
+#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.F.,#31);
+#40=POLYLINE('',(#1,#2,#3));
+#41=COMPOSITE_CURVE('',(#32,#33),.F.);
+#50=EDGE_CURVE('',#10,#11,{curve},.T.);
+#51=EDGE_CURVE('',#11,#12,#21,.T.);
+#52=EDGE_CURVE('',#12,#10,#24,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#51,.T.);
+#62=ORIENTED_EDGE('',*,*,#52,.T.);
+#63=EDGE_LOOP('',(#60,#61,#62));
+#64=FACE_OUTER_BOUND('',#63,.T.);
+#65=FACE_SURFACE('',(#64),#8,.T.);
+#66=OPEN_SHELL('',(#65));
+#67=SHELL_BASED_SURFACE_MODEL('composite border',(#66));
+#68=SHAPE_REPRESENTATION('',(#67),#90);
+#69=REPRESENTATION('bounded curve parents',(#30,#31),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}"
+    )
+}
+
+#[test]
+fn open_composite_polyline_preserves_the_authored_corner() {
+    use solidcraft_geom::Vec3;
+    for use_composite in [false, true] {
+        let doc = step_import(&composite_polyline_rectangle(use_composite)).unwrap_or_else(|error| panic!("composite={use_composite}: {error}"));
+        assert!(doc.warnings.is_empty(), "composite={use_composite}: {:?}", doc.warnings);
+        let [part] = doc.bodies.as_slice() else { panic!("one open rectangle") };
+        assert!(!part.closed && !part.body.is_mesh());
+        assert_eq!((part.file_faces, part.body.face_count()), (1, 1));
+        let mesh = part.body.display_plan_without_fills(0.01).unwrap().evaluate();
+        assert!((mesh.measure().area - 12.).abs() < 1e-7, "loss of the right-angle corner");
+        assert!(mesh.raycast(Vec3::new(3.8, 0.2, -1.), Vec3::Z).is_some(), "the L-shaped composite is not the diagonal chord");
+        assert!(mesh.raycast(Vec3::new(4.1, 0.2, -1.), Vec3::Z).is_none());
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+            assert!((b - a).cross(c - a).z > 0.);
+        }
+    }
+}
+
+#[test]
+fn composite_polyline_rejects_gaps_and_unsupported_segment_types() {
+    let good = composite_polyline_rectangle(true);
+    for (old, new, reason) in [
+        ("#32=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.", "#32=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.", "transition"),
+        ("#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.F.,#31)", "#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#31)", "coincident"),
+        ("#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.F.,#31)", "#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.F.,#41)", "POLYLINE"),
+        ("#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.", "#33=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.", "transition"),
+    ] {
+        assert!(good.contains(old));
+        let ex = p21::parse(&good.replace(old, new)).unwrap();
+        let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let Err(error) = geom::curve(&cx, 41, 0) else { panic!("unsafe segment must be rejected: {reason}") };
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
+}
+
+#[test]
+fn composite_polyline_native_rectangle_exports_as_a_bounded_face() {
+    use solidcraft_geom::Vec3;
+    let before = step_import(&composite_polyline_rectangle(true)).unwrap();
+    assert!(before.warnings.is_empty());
+    let text = step_export(&[&before.bodies[0].body], "NODES composite polyline corner").unwrap();
+    fn verify(bytes: &str) {
+        let reopened = step_import(bytes).unwrap();
+        assert!(reopened.warnings.is_empty());
+        let [part] = reopened.bodies.as_slice() else { panic!("not one reopened rectangle") };
+        assert!(!part.closed && !part.body.is_mesh());
+        let mesh = part.body.display_plan_without_fills(0.01).unwrap().evaluate();
+        assert!((mesh.measure().area - 12.).abs() < 1e-7);
+        assert!(mesh.raycast(Vec3::new(3.8, 0.2, -1.), Vec3::Z).is_some());
+        assert!(mesh.raycast(Vec3::new(4.1, 0.2, -1.), Vec3::Z).is_none());
+    }
+    verify(&text);
+    if let Some(path) = std::env::var_os("NODES_COMPOSITE_ROUNDTRIP_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(text.as_bytes()).unwrap();
+        let bytes = std::fs::read_to_string(path).unwrap();
+        assert_eq!(bytes, text);
+        verify(&bytes);
+    }
+}
+
+#[test]
+fn a_trimmed_composite_cannot_silently_replace_its_authored_interval() {
+    // The lexically valid trim ends at #2, not the far endpoint #3 claimed by
+    // the topological edge. Accepting the full composite would invent a face.
+    let source = composite_polyline_rectangle(true).replace(
+        "#50=EDGE_CURVE('',#10,#11,#41,.T.);",
+        "#42=TRIMMED_CURVE('',#41,(#1),(#2),.T.,.CARTESIAN.);
+#50=EDGE_CURVE('',#10,#11,#42,.T.);",
+    );
+    assert!(source.contains("#42=TRIMMED_CURVE"));
+    let error = match step_import(&source) {
+        Ok(doc) => panic!("nonconic trim incorrectly ignored; {} face(s) admitted", doc.bodies.len()),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("TRIMMED_CURVE on a composite polyline"));
+}
+
+#[test]
+fn composite_trim_is_refused_even_behind_a_surface_curve_alias() {
+    let source = composite_polyline_rectangle(true).replace(
+        "#50=EDGE_CURVE('',#10,#11,#41,.T.);",
+        "#44=SURFACE_CURVE('',#41,(),.CURVE_3D.);
+#42=TRIMMED_CURVE('',#44,(#1),(#2),.T.,.CARTESIAN.);
+#50=EDGE_CURVE('',#10,#11,#42,.T.);",
+    );
+    let ex = p21::parse(&source).unwrap();
+    let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+    let Err(error) = geom::curve(&cx, 42, 0) else { panic!("alias must not erase the composite basis provenance") };
+    assert!(error.contains("TRIMMED_CURVE on a composite polyline"));
+}
