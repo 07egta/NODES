@@ -597,6 +597,30 @@ mod tests {
     }
 
     #[test]
+    fn lattice_seeds_keep_long_hole_boundary_intact() {
+        let boundary = [[0., 0.], [8., 0.], [8., 3000.], [0., 3000.], [3., 100.], [3., 2700.], [5., 2700.], [5., 100.]];
+        let loops = [0..4, 4..8];
+        let generated = lattice([(0., 8.), (0., 3000.)], [1., 1.], &[&boundary[..4], &boundary[4..]], [1., 1.]);
+        // A long edge can be beyond the clearance bucket budget. At this
+        // even scan row the grid hits exactly x=3 while x=1 is a safe point.
+        let v = 1000. * (3_f64.sqrt() * 0.5);
+        let interior = [1., v];
+        let hole_edge = [3., v];
+        let candidates: Vec<_> = generated.into_iter().filter(|p| *p == interior || *p == hole_edge).collect();
+        assert!(candidates.contains(&interior), "real lattice must supply the safe sample");
+        let run = |seeds: &[[f64; 2]]| triangulate(&boundary, &loops, Fill { seeds, refine: None, shape: false, lenient: false }).unwrap();
+        let from_generator = run(&candidates);
+        let expected = run(&[interior]);
+        assert_eq!(from_generator, expected, "actual lattice must not divide a long hole boundary");
+        let mut points = boundary.to_vec();
+        points.extend(&from_generator.0);
+        assert!((area(&points, &from_generator.1) - 18800.).abs() < 1e-8);
+        let original = [4_u32, 5_u32];
+        let count = from_generator.1.iter().filter(|t| (0..3).any(|i| t[i] == original[0] && t[(i + 1) % 3] == original[1])).count();
+        assert_eq!(count, 1, "entire original directed hole edge must stay one segment");
+    }
+
+    #[test]
     fn a_point_on_a_boundary_side_is_not_inserted() {
         let mut cdt = Cdt::new();
         let corners = [[0.0, 0.0], [4.0, 0.0], [4.0, 1.0], [0.0, 1.0]];
