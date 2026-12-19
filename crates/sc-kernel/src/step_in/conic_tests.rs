@@ -1134,13 +1134,11 @@ fn tilted_authored_orthogonal_profile_spans_offset_planar_annulus() {
     let ex = p21::parse(&raw).unwrap();
     let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
     let surface = geom::surface(&cx, 8, &extent, &[], false, 0).unwrap();
-    let radius = |u: f64| {
-        let p = surface.subs(u, 0.) - mt::Point3::new(0., 0., 0.);
+    assert!(matches!(surface, mt::Surface::Plane(_)));
+    for (u, v) in [(0., 0.), (1., 0.), (0., 1.), (7., 9.)] {
+        let p = surface.subs(u, v) - mt::Point3::new(0., 0., 0.);
         assert!((p.dot(z) - 3.).abs() < 1e-10);
-        (p - z * p.dot(z)).magnitude()
-    };
-    let (a, b) = (radius(0.), radius(1.));
-    assert!(a.min(b) <= 10. && a.max(b) >= 12., "exact orthogonal input does not span authored radii: {a:.10}..{b:.10}");
+    }
     let opened = step_import(&raw).unwrap();
     assert!(opened.warnings.is_empty());
     let [part] = opened.bodies.as_slice() else { panic!("one tilted open annulus face") };
@@ -1161,5 +1159,41 @@ fn orthogonality_certificate_does_not_round_a_real_tilt_away() {
         let ex = p21::parse(&data).unwrap();
         let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
         assert_eq!(geom::authored_line_is_orthogonal(&cx, 7, 3), expected);
+    }
+}
+
+#[test]
+fn saved_tilted_offset_annulus_keeps_both_radii_in_its_authored_plane() {
+    use solidcraft_geom::Vec3;
+    let (raw, _, normal) = tilted_orthogonal_annulus_step();
+    let x = Vec3::new(34., -11., -5.) / 1302.0_f64.sqrt();
+    let y = Vec3::new(1., 4., -2.) / 21.0_f64.sqrt();
+    let z = Vec3::new(normal.x, normal.y, normal.z);
+    let imported = step_import(&raw).unwrap();
+    assert!(imported.warnings.is_empty());
+    let [one] = imported.bodies.as_slice() else { panic!("source must be one oblique open sheet") };
+    let emitted = step_export(&[&one.body], "NODES exactly orthogonal tilted annulus").unwrap();
+    if let Some(path) = std::env::var_os("NODES_TILTED_ANNULUS_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(emitted.as_bytes()).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), emitted);
+    }
+    assert!(emitted.contains("=PLANE(") && !emitted.contains("=SURFACE_OF_REVOLUTION("));
+    let doc = step_import(&emitted).unwrap();
+    assert!(doc.warnings.is_empty());
+    let [opened] = doc.bodies.as_slice() else { panic!("reopen must produce one oblique open sheet") };
+    assert!(!opened.closed && !opened.body.is_mesh());
+    assert_eq!(opened.body.face_count(), 1);
+    let strict = opened.body.display_plan_without_fills(0.01).unwrap().evaluate();
+    let area = strict.measure().area;
+    assert!((area - 11. * PI).abs() < 0.06, "reopened area {area}");
+    for (radius, want) in [(9., false), (11., true), (13., false)] {
+        let p = (x + y) * (radius / 2.0_f64.sqrt()) + z * 2.;
+        assert_eq!(strict.raycast(p, z).is_some(), want, "reopened radius {radius}");
+    }
+    for t in &strict.triangles {
+        let [p, q, r] = t.map(|i| strict.positions[i as usize]);
+        assert!((q - p).cross(r - p).dot(z) > 0.);
+        assert!([p, q, r].iter().all(|p| (p.dot(z) - 3.).abs() < 1e-8));
     }
 }

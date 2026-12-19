@@ -1405,8 +1405,33 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             let axis_id = p.get(2).and_then(Param::as_ref_id).ok_or("revolution without axis")?;
             let g = curve(cx, profile_id, depth + 1)?;
             let (o, axis) = axis1(cx, axis_id)?;
+            let certified = authored_line_is_orthogonal(cx, profile_id, axis_id);
             let profile = match &g {
-                CurveGeo::Line { p, d } => revolved_line(*p, *d, o, axis, extent, authored_line_is_orthogonal(cx, profile_id, axis_id))?,
+                CurveGeo::Line { p, d } => {
+                    let profile = revolved_line(*p, *d, o, axis, extent, certified)?;
+                    // Independent normalization can hide this exact authored relationship.
+                    // Keep the explicit plane through STEP re-export rather than serializing
+                    // slightly nonorthogonal decimal directions for the same revolved line.
+                    let offset = (*p - o).dot(d.cross(axis)).abs();
+                    let drift = d.dot(axis);
+                    if certified
+                        && drift != 0.0
+                        && offset > 1e-10 + (*p - o).magnitude() * (32.0 * f64::EPSILON)
+                        && let mt::Curve::Line(l) = &profile
+                    {
+                        let v = l.0 - o;
+                        let center = o + axis * v.dot(axis);
+                        let radial = l.0 - center;
+                        let along = radial.dot(l.1 - l.0);
+                        if radial.magnitude() > 1e-10 && along > 0.0 {
+                            let x = radial.normalize();
+                            let normal = -axis * sign;
+                            let y = normal.cross(x).normalize();
+                            return Ok(mt::Surface::Plane(mt::Plane::new(center, center + x, center + y)));
+                        }
+                    }
+                    profile
+                }
                 _ => bounded_curve(&g, extent)?,
             };
             // ISO 10303-42 parameterises a surface of revolution by the angle u and the profile
