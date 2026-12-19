@@ -14,6 +14,7 @@ struct Details {
     outgoing_by_output: Vec<usize>,
     declared_inputs: Vec<(InputSpec, usize)>,
     incoming: Vec<usize>,
+    incoming_positions: Vec<(usize, usize)>,
     outgoing: Vec<usize>,
 }
 
@@ -65,11 +66,25 @@ impl View {
                 .map(|port| counts.get(&port.id).copied().unwrap_or(0))
                 .collect();
             let mut incoming_by_key = std::collections::BTreeMap::new();
+            let mut ordinals = Vec::with_capacity(detail.incoming.len());
             for &index in &detail.incoming {
-                *incoming_by_key
+                let count = incoming_by_key
                     .entry(graph.wires()[index].input.as_str())
-                    .or_insert(0usize) += 1;
+                    .or_insert(0usize);
+                *count += 1;
+                ordinals.push(*count);
             }
+            let incoming_positions = detail
+                .incoming
+                .iter()
+                .zip(ordinals)
+                .map(|(&index, position)| {
+                    (
+                        position,
+                        incoming_by_key[graph.wires()[index].input.as_str()],
+                    )
+                })
+                .collect();
             let declared_inputs = detail
                 .node
                 .kind
@@ -83,6 +98,7 @@ impl View {
                 outputs: detail.outputs,
                 declared_inputs,
                 incoming: detail.incoming,
+                incoming_positions,
                 outgoing: detail.outgoing,
                 outgoing_by_output,
             }
@@ -316,9 +332,10 @@ impl View {
                                 } else {
                                     let j = i - d.outputs.len() - d.declared_inputs.len();
                                     let (name, index) = if let Some(&index) = d.incoming.get(j) {
-                                        ("入力", index)
+                                        let (position, count) = d.incoming_positions[j];
+                                        (format!("入力 {position}/{count}"), index)
                                     } else {
-                                        ("接続", d.outgoing[j - d.incoming.len()])
+                                        ("接続".to_owned(), d.outgoing[j - d.incoming.len()])
                                     };
                                     let wire = &self.document.graph.wires()[index];
                                     let signed_label = self
@@ -945,19 +962,39 @@ mod tests {
                 .iter()
                 .any(|s| s == "出力 1 件｜入力接続 3 件｜出力接続 0 件")
         );
-        for (expected, label, input) in [(previous, "-1", "a"), (next, "+1", "b")] {
+        let signed_a = format!(
+            "入力 1/2  #{}:-1 [ID {}] → #{add}:a",
+            previous.node, previous.port
+        );
+        let ordinary_a = format!("入力 2/2  #{point}:{X_PORT} → #{add}:a");
+        let signed_b = format!("入力 1/1  #{}:+1 [ID {}] → #{add}:b", next.node, next.port);
+        let visible_slots = |labels: &[String], target_id| {
+            labels
+                .iter()
+                .filter(|row| row.starts_with("入力 ") && row.contains(&format!("→ #{target_id}:")))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            visible_slots(&target, add),
+            [signed_a, ordinary_a, signed_b],
+            "each input must restart wire positions in authored order"
+        );
+        for (expected, label, input, position) in
+            [(previous, "-1", "a", "1/2"), (next, "+1", "b", "1/1")]
+        {
             let full = format!(
-                "入力  #{}:{label} [ID {}] → #{add}:{input}",
+                "入力 {position}  #{}:{label} [ID {}] → #{add}:{input}",
                 expected.node, expected.port
             );
             let old = format!(
-                "入力  #{}:{} → #{add}:{input}",
+                "入力 {position}  #{}:{} → #{add}:{input}",
                 expected.node, expected.port
             );
             assert!(target.contains(&full), "missing signed lane: {full}");
             assert!(!target.contains(&old), "numeric-only signed lane: {old}");
         }
-        let ordinary = format!("入力  #{point}:{X_PORT} → #{add}:a");
+        let ordinary = format!("入力 2/2  #{point}:{X_PORT} → #{add}:a");
         assert!(target.contains(&ordinary));
         assert!(!target.iter().any(|s| s.contains("出力  +1  [ID ")));
         click_node(&mut view, second_target);
@@ -972,10 +1009,10 @@ mod tests {
             "declared input rows include both the fan-in and unwired canonical input"
         );
         let from_signed = format!(
-            "入力  #{}:-1 [ID {}] → #{second_target}:a",
+            "入力 1/2  #{}:-1 [ID {}] → #{second_target}:a",
             previous.node, previous.port
         );
-        let from_ordinary = format!("入力  #{point}:{X_PORT} → #{second_target}:a");
+        let from_ordinary = format!("入力 2/2  #{point}:{X_PORT} → #{second_target}:a");
         let first = declared
             .iter()
             .position(|s| s == &from_signed)
@@ -1032,6 +1069,47 @@ mod tests {
         assert_eq!(view.document, doc);
         assert_eq!(fs::read(&path).unwrap(), initial);
         assert_eq!(fs::read_dir(&cleanup.0).unwrap().count(), 1);
+
+        let mut reversed = doc.clone();
+        let point_endpoint = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        assert!(
+            reversed
+                .graph
+                .replace_inputs(
+                    add,
+                    "a",
+                    &[previous, point_endpoint],
+                    &[point_endpoint, previous]
+                )
+                .unwrap()
+        );
+        let shifted_path = cleanup.0.join("parallel-reversed.morph");
+        save_copy(&shifted_path, &reversed).unwrap();
+        let shifted_bytes = fs::read(&shifted_path).unwrap();
+        view.document = open(&shifted_path).unwrap();
+        view.selected = None;
+        view.details = None;
+        click_node(&mut view, add);
+        let shifted = paint(&mut view);
+        assert_eq!(
+            visible_slots(&shifted, add),
+            [
+                format!("入力 1/2  #{point}:{X_PORT} → #{add}:a"),
+                format!(
+                    "入力 2/2  #{}:-1 [ID {}] → #{add}:a",
+                    previous.node, previous.port
+                ),
+                format!("入力 1/1  #{}:+1 [ID {}] → #{add}:b", next.node, next.port),
+            ],
+            "changing one input's authored order is reflected after persisted reload only there"
+        );
+        assert_eq!(view.document, reversed);
+        assert_eq!(fs::read(&shifted_path).unwrap(), shifted_bytes);
+        assert_eq!(fs::read(&path).unwrap(), initial);
+        assert_eq!(fs::read_dir(&cleanup.0).unwrap().count(), 2);
     }
 
     #[test]
