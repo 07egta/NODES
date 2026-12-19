@@ -4188,3 +4188,8 @@
 
 - 既存 Draft [#2404](https://github.com/07egta/NODES/pull/2404) を `0d9b0652dc8960bf307adb01c62051f2dad9de77` に更新。選択元の出力が引き続き表示される場合に限り、同じ配線と接続先ページを保持。元が表示範囲外の場合は従来どおり選択を解除する。
 - 実ウィジェットで旧版の消失を再現。Linuxで26件合格、読み取り専用文書のバイト列は不変。WindowsおよびIMEは未検証。
+
+### 2026-12-20 02:06 JST · STEP面の修正を組み合わせて確認
+
+- [#2401](https://github.com/07egta/NODES/pull/2401)・[#2406](https://github.com/07egta/NODES/pull/2406) と、[#2387](https://github.com/07egta/NODES/pull/2387) の祖先一式（先端 `5a00c95f8bf8b43b33cf44d6cbbbfd9ade2cf5bf`）をローカルで合成。Linux 132件成功・0件失敗・5件未実行。外部確認用の出力テストは別途1件成功。
+- 実際に出力した2件のSTEPを独立したOpen CASCADEで開き、細長い面は境界と内外判定、1/4円環状の面は4辺・面積・法線を確認。これは局所的な統合検証で、mainやWindowsへの反映なし。
