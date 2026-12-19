@@ -402,7 +402,25 @@ impl View {
                         // At smaller widths the caption can wrap independently.
                         ui.horizontal_wrapped(|ui| {
                             if let Some(label) = &label {
-                                ui.add(egui::Label::new(format!("たどった接続: {label}")).wrap());
+                                let caption = format!("たどった接続: {label}");
+                                let link = ui
+                                    .add(
+                                        egui::Label::new(egui::RichText::new(&caption).underline())
+                                            .wrap()
+                                            .sense(egui::Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("接続情報をコピー");
+                                link.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        link.enabled(),
+                                        format!("接続情報をコピー: {label}"),
+                                    )
+                                });
+                                if link.clicked() {
+                                    ui.ctx().copy_text(label.clone());
+                                }
                             }
                             if ui.button(format!("元のノード #{from} に戻る")).clicked() {
                                 return_to = Some(from);
@@ -1702,8 +1720,35 @@ mod tests {
             paint_label(&mut view, &back).is_some(),
             "wire navigation must expose a direct return"
         );
+        let copy_wire = format!("たどった接続: {plus_caption}");
+        fn clipboard_commands(output: egui::FullOutput) -> Vec<String> {
+            output
+                .platform_output
+                .commands
+                .into_iter()
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+                .collect()
+        }
+        assert!(clipboard_commands(paint(&mut view, vec![])).is_empty());
+        assert!(
+            paint_label(&mut view, &copy_wire).is_some(),
+            "followed wire must expose its copy action"
+        );
+        tab_to(&mut view, &copy_wire);
+        assert_eq!(
+            clipboard_commands(paint(&mut view, vec![enter(true)])),
+            [plus_caption.clone()]
+        );
+        assert!(clipboard_commands(paint(&mut view, vec![enter(true)])).is_empty());
+        assert!(clipboard_commands(paint(&mut view, vec![enter(false)])).is_empty());
+        assert_eq!(view.selected, Some(target));
+        assert_eq!(view.search.query, query);
+        assert!(paint_label(&mut view, &back).is_some());
         tab_to(&mut view, &back);
-        let _ = paint(&mut view, vec![enter(true)]);
+        assert!(clipboard_commands(paint(&mut view, vec![enter(true)])).is_empty());
         let _ = paint(&mut view, vec![enter(false)]);
         assert_eq!(
             view.selected,
