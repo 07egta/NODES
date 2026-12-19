@@ -3824,3 +3824,7 @@
 ### 12/19 19:08 JST / V3配線の出力名とテストのLint
 - [Draft #2384](https://github.com/07egta/NODES/pull/2384) `1ad61b2c4ceedfc8b059f6acecec5aa2e05c7fe3`（#2357に積み重ね）: 同じ安定ID 1を持つPoint XとDispatch Aを、配線の発生元ごとに区別。符号付きList Item・入力順・ファイル不変も確認。実V3を開くLinuxテスト6件合格。通常編集とWindowsは未検証。
 - [Draft #2376](https://github.com/07egta/NODES/pull/2376) `0207cc5771192b94dcb79d028c9fc66cb162a582`: hosted Clippyが指摘したSTLテストの固定長レコード走査だけを修正。Linux8件とfmt合格。新しいGitHub結果は未確認。
+
+### 12/19 19:18 JST / 円環STEPの読込不良を再現
+- 軸からずれた水平な直線を回転して作る円環面で、半径10〜12 mmの境界に対し基底面が5.368〜5.530 mmに縮まり、実ファイルで「境界が面上にない」ため三角形化できないことを再現。Linuxの再現2件。修正候補を作成し、再試験待ち。未公開。
+- #2368の正確な修正後CheckはLinuxカーネル試験にも合格し、Linuxデスクトップ・コンソールのビルド中。Windows・配布物・main統合は未確認。
