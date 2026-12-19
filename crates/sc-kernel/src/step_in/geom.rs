@@ -1200,6 +1200,32 @@ fn offset_basis(cx: &Ctx, id: u64, depth: usize) -> R<(u64, f64)> {
     Ok((basis, offset))
 }
 
+/// The explicitly declared analytic support of one spherical offset wrapper.
+pub(super) fn direct_offset_sphere(cx: &Ctx, id: u64) -> Option<(mt::Point3, f64)> {
+    let outer = entity(cx, id).ok()?;
+    if outer.is_complex() || outer.name() != "OFFSET_SURFACE" {
+        return None;
+    }
+    let [_, basis, _, _] = outer.params() else { return None };
+    let direct = basis.as_ref_id()?;
+    let source = entity(cx, direct).ok()?;
+    if source.is_complex() || source.name() != "SPHERICAL_SURFACE" {
+        return None;
+    }
+    let (verified, offset) = offset_basis(cx, id, 0).ok()?;
+    if verified != direct {
+        return None;
+    }
+    let [_, placement, radius] = source.params() else { return None };
+    let placement = placement.as_ref_id()?;
+    let placement_entity = entity(cx, placement).ok()?;
+    if placement_entity.is_complex() || placement_entity.name() != "AXIS2_PLACEMENT_3D" {
+        return None;
+    }
+    let r = length(cx, Some(radius), "radius").ok()? + offset;
+    Some((frame(cx, placement).ok()?.o, r))
+}
+
 /// A STEP surface entity as a kernel surface whose normal is the STEP surface normal.
 /// `extent` holds points of the face boundary (bounds the analytic surfaces' parameter ranges).
 /// `sense` false gives the opposite normal (a face with `same_sense = .F.`).
