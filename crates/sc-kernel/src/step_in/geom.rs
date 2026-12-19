@@ -1014,10 +1014,57 @@ fn tube_angle(f: &Frame, big: f64, p: mt::Point3) -> f64 {
     z.atan2(rho - big)
 }
 
+/// Certify exactly orthogonal integer direction ratios before independent f64
+/// normalization. Only direct LINE / AXIS1_PLACEMENT with literal INTEGER
+/// ratios qualify. Rounded decimal values and high magnitudes are declined;
+/// a merely small normalized dot is not an orthogonality certificate.
+pub(super) fn authored_line_is_orthogonal(cx: &Ctx, line_id: u64, axis_id: u64) -> bool {
+    fn ratios(cx: &Ctx, id: u64) -> Option<[i128; 3]> {
+        let entity = cx.ex.get(id)?;
+        if entity.name() != "DIRECTION" {
+            return None;
+        }
+        let values = entity.params().get(1)?.as_list()?;
+        if !(2..=3).contains(&values.len()) {
+            return None;
+        }
+        let mut out = [0; 3];
+        for (i, value) in values.iter().enumerate() {
+            let Param::Int(value) = value else { return None };
+            if value.unsigned_abs() > (1 << 52) {
+                return None;
+            }
+            out[i] = *value as i128;
+        }
+        Some(out)
+    }
+    let check = || -> Option<bool> {
+        let line = cx.ex.get(line_id)?;
+        let placement = cx.ex.get(axis_id)?;
+        if line.name() != "LINE" || placement.name() != "AXIS1_PLACEMENT" {
+            return None;
+        }
+        let vector = cx.ex.get(line.params().get(2)?.as_ref_id()?)?;
+        if vector.name() != "VECTOR" {
+            return None;
+        }
+        let direction = ratios(cx, vector.params().get(1)?.as_ref_id()?)?;
+        let axis = ratios(cx, placement.params().get(2)?.as_ref_id()?)?;
+        Some(direction.into_iter().zip(axis).map(|(p, q)| p * q).sum::<i128>() == 0)
+    };
+    check() == Some(true)
+}
+
 /// A straight profile of a surface of revolution, bounded by the face: boundary points are
 /// turned into the profile's meridian plane and projected onto the line, and the line stops at
 /// the axis (beyond it the surface would fold over itself).
-fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3, extent: &[mt::Point3]) -> R<mt::Curve> {
+fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3, extent: &[mt::Point3], authored_orthogonal: bool) -> R<mt::Curve> {
+    let d = if authored_orthogonal {
+        // Rebuild the analytic orthogonal relation without any angular tolerance.
+        axis.cross(d.cross(axis)).normalize()
+    } else {
+        d
+    };
     let radial = |q: mt::Point3| {
         let v = q - o;
         v - axis * v.dot(axis)
@@ -1027,7 +1074,7 @@ fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3
     // so use the axial component to recover its parameter instead.
     let cross = d.cross(axis);
     let perpendicular = cross.magnitude();
-    let height = d.dot(axis);
+    let height = if authored_orthogonal { 0.0 } else { d.dot(axis) };
     let origin = p - o;
     let skew_distance = origin.dot(cross).abs();
     if height.abs() > 1e-12 && perpendicular > 1e-12 && skew_distance > perpendicular * (1e-10 + origin.magnitude() * (32.0 * f64::EPSILON)) {
@@ -1354,10 +1401,12 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
         }
         "B_SPLINE_SURFACE_WITH_KNOTS" | "BEZIER_SURFACE" | "UNIFORM_SURFACE" | "QUASI_UNIFORM_SURFACE" => bspline_surface(cx, e).map(flip),
         "SURFACE_OF_REVOLUTION" => {
-            let g = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("revolution without profile")?, depth + 1)?;
-            let (o, axis) = axis1(cx, p.get(2).and_then(Param::as_ref_id).ok_or("revolution without axis")?)?;
+            let profile_id = p.get(1).and_then(Param::as_ref_id).ok_or("revolution without profile")?;
+            let axis_id = p.get(2).and_then(Param::as_ref_id).ok_or("revolution without axis")?;
+            let g = curve(cx, profile_id, depth + 1)?;
+            let (o, axis) = axis1(cx, axis_id)?;
             let profile = match &g {
-                CurveGeo::Line { p, d } => revolved_line(*p, *d, o, axis, extent)?,
+                CurveGeo::Line { p, d } => revolved_line(*p, *d, o, axis, extent, authored_line_is_orthogonal(cx, profile_id, axis_id))?,
                 _ => bounded_curve(&g, extent)?,
             };
             // ISO 10303-42 parameterises a surface of revolution by the angle u and the profile
