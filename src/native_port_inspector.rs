@@ -18,6 +18,8 @@ struct Details {
 struct View {
     document: NativePortProject,
     selected: Option<NodeId>,
+    // Index in this immutable document, never retained across file loads.
+    followed_wire: Option<usize>,
     details: Option<Result<Details, String>>,
 }
 
@@ -102,6 +104,7 @@ impl View {
                 });
             });
         if let Some(id) = selected {
+            self.followed_wire = None;
             self.select(id);
         }
         let mut peer = None;
@@ -122,6 +125,12 @@ impl View {
                 }
                 Some(Ok(d)) => {
                     ui.label(&d.caption);
+                    if let Some(index) = self.followed_wire {
+                        ui.add(
+                            egui::Label::new(format!("たどった接続: {}", self.wire_caption(index)))
+                                .wrap(),
+                        );
+                    }
                     ui.label(format!(
                         "出力 {} 件｜入力接続 {} 件｜出力接続 {} 件",
                         d.outputs.len(),
@@ -159,28 +168,7 @@ impl View {
                                             ("接続", d.outgoing[j - d.incoming.len()], false)
                                         };
                                     let wire = &self.document.graph.wires()[index];
-                                    let signed_label = self
-                                        .document
-                                        .graph
-                                        .extra_outputs()
-                                        .get(&wire.from.node)
-                                        .and_then(|ports| {
-                                            ports.iter().find(|port| port.id == wire.from.port)
-                                        })
-                                        .map(|port| port.label);
-                                    let endpoint = if let Some(label) = signed_label {
-                                        format!(
-                                            "#{}:{label} [ID {}]",
-                                            wire.from.node, wire.from.port
-                                        )
-                                    } else {
-                                        format!("#{}:{}", wire.from.node, wire.from.port)
-                                    };
-                                    let label = format!(
-                                        "{name}  {endpoint} → #{}:{}",
-                                        wire.to,
-                                        clip(&wire.input)
-                                    );
+                                    let label = format!("{name}  {}", self.wire_caption(index));
                                     let (target, hint) = if incoming {
                                         (wire.from.node, "接続元のノードを表示")
                                     } else {
@@ -206,7 +194,7 @@ impl View {
                                         .on_hover_text(format!("{hint}\n{label}"))
                                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                                     if response.clicked() {
-                                        peer = Some(target);
+                                        peer = Some((target, index));
                                     }
                                 }
                             }
@@ -214,10 +202,27 @@ impl View {
                 }
             }
         });
-        if let Some(id) = peer {
+        if let Some((id, wire)) = peer {
             self.select(id);
+            self.followed_wire = Some(wire);
             ctx.request_repaint();
         }
+    }
+
+    fn wire_caption(&self, index: usize) -> String {
+        let wire = &self.document.graph.wires()[index];
+        let label = self
+            .document
+            .graph
+            .extra_outputs()
+            .get(&wire.from.node)
+            .and_then(|ports| ports.iter().find(|port| port.id == wire.from.port))
+            .map(|port| port.label);
+        let endpoint = match label {
+            Some(label) => format!("#{}:{label} [ID {}]", wire.from.node, wire.from.port),
+            None => format!("#{}:{}", wire.from.node, wire.from.port),
+        };
+        format!("{endpoint} → #{}:{}", wire.to, clip(&wire.input))
     }
 }
 
@@ -277,6 +282,7 @@ impl eframe::App for Inspector {
                 Ok(Ok(document)) => State::Ready(Box::new(View {
                     document,
                     selected: None,
+                    followed_wire: None,
                     details: None,
                 })),
                 Ok(Err(error)) => State::Error(error),
@@ -617,6 +623,7 @@ mod tests {
         let mut view = View {
             document: open(&path).unwrap(),
             selected: None,
+            followed_wire: None,
             details: None,
         };
         let ctx = egui::Context::default();
@@ -777,10 +784,35 @@ mod tests {
         let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
         let target = graph.add(NodeKind::Reroute, [100., 0.]).unwrap();
         let signed = graph.add(NodeKind::ListItem, [0., 120.]).unwrap();
+        let merge = graph.add(NodeKind::Add, [100., 120.]).unwrap();
         let mut document =
             NativePortProject::from_legacy(Project::new("キーボードで配線をたどる", graph))
                 .unwrap();
-        list_item::resize(&mut document.graph, signed, (0, 0), (0, 1)).unwrap();
+        list_item::resize(&mut document.graph, signed, (0, 0), (1, 1)).unwrap();
+        let minus = list_item::port_id(-1).unwrap();
+        let plus = list_item::port_id(1).unwrap();
+        document
+            .graph
+            .connect(
+                PortRef {
+                    node: signed,
+                    port: minus,
+                },
+                merge,
+                "a",
+            )
+            .unwrap();
+        document
+            .graph
+            .connect(
+                PortRef {
+                    node: signed,
+                    port: plus,
+                },
+                merge,
+                "b",
+            )
+            .unwrap();
         document
             .graph
             .connect(PortRef::primary(source), target, "value")
@@ -812,6 +844,7 @@ mod tests {
         let mut view = View {
             document: super::open(&path).unwrap(),
             selected: None,
+            followed_wire: None,
             details: None,
         };
         view.select(source);
@@ -942,6 +975,29 @@ mod tests {
         let _ = run(&mut view, vec![enter(true)]);
         assert!(!repeat_observed.get());
         assert_eq!(view.selected, Some(source));
+        let _ = run(&mut view, vec![enter(false)]);
+        view.select(signed);
+        let minus_text = format!("#{signed}:-1 [ID {minus}] → #{merge}:a");
+        let plus_text = format!("#{signed}:+1 [ID {plus}] → #{merge}:b");
+        for (followed, other) in [(&minus_text, &plus_text), (&plus_text, &minus_text)] {
+            tab_to_row(&mut view, &format!("接続  {followed}"));
+            key(&mut view, egui::Key::Enter);
+            assert_eq!(view.selected, Some(merge));
+            let paint = run(&mut view, vec![]);
+            let painted = |line: &str| {
+                paint.shapes.iter().any(|item| {
+                    center(&item.shape, line).is_some_and(|p| item.clip_rect.contains(p))
+                })
+            };
+            assert!(
+                painted(&format!("たどった接続: {followed}")),
+                "exact followed wire must stay visible"
+            );
+            assert!(!painted(&format!("たどった接続: {other}")));
+            tab_to_row(&mut view, &format!("入力  {followed}"));
+            key(&mut view, egui::Key::Enter);
+            assert_eq!(view.selected, Some(signed));
+        }
         assert_eq!(view.document.encode().unwrap(), before);
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
