@@ -3802,3 +3802,7 @@
 - [#2368](https://github.com/07egta/NODES/pull/2368) の前回CheckはLinux成功、Windows専用テストが廃止済み `save_favorites` を参照してコンパイル失敗。現在の設定書込に合わせたテスト修正 `6636f1da73816c0030e5e8f6f9f62c36699b3f84` を同じPRへ反映。LinuxでテストモジュールのAPIをコンパイルし、設定関連49件合格（4件無視）。Windows専用条件の実行は未確認。[新しいCheck](https://github.com/07egta/NODES/actions/runs/50471390225) を開始、main未統合。
 - 隣接する2枚の円筒面で片方の小窓が埋まるのを再現し、修正候補で面の順序2通りとも小窓2つを保持。共有弧20区間とLinux7件を確認。移動後の追加検証中、未公開。
 - 日本語名GLBを実際に保存・再読込し、既存STLが変わらないことをLinuxの組み合わせ17件で確認。PR単体で追加検証中。
+
+### 12/19 18:42 JST / 円筒面プレビューと日本語名GLBのPR反映
+- [Draft #2376](https://github.com/07egta/NODES/pull/2376) `a486b02dc074eff88dda425c78742967ae54c447`: 隣り合う2枚の同じ円筒面のうち片面で小窓が埋まる問題を修正。面の順序2通りと回転・平行移動後も小窓2つを保持し、共有弧20区間と境界3周を検証。Linux7件合格。新しい2面条件はプレビューのみ、Windows未検証。
+- [Draft #2375](https://github.com/07egta/NODES/pull/2375) `f2e3c5e8b9090abb58d8f70ef9f5deeac8a44f2a`: 日本語ファイル名のGLBを書き出し・再読込し、元のSTLのバイト列が変わらないことをテスト。単独Linux15件合格。WindowsのIMEやOSの画面操作は含まない。
