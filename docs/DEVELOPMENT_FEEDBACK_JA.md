@@ -3783,3 +3783,9 @@
 
 - [Draft #2380](https://github.com/07egta/NODES/pull/2380) `11bf52c5e8b7dd1f39c92b32177c35e2f88defba`: 軸と交差しない直線を回転させるとき、必要な高さ10〜12 mmまで曲面が届かないケースを再現し、軸方向の範囲を保持。曲面の式と既存の円筒の表裏を含めLinux11件合格。実ファイルの切り抜き境界・外部CAD・Windowsは別検証。
 - [#2368のCheck](https://github.com/07egta/NODES/actions/runs/50458110357): Linux完了、配布ファイルID 17300404152生成済み。Windowsは全ターゲット試験中。mainは未変更。
+
+## 2026-12-19 18:02 JST — 分割STLの確認操作と実ファイルの回帰検証
+
+- [Draft #2381](https://github.com/07egta/NODES/pull/2381) `ab713ebf01f06d2e3c0323b57e801d8c66964a86`: Enter長押しで分割STLの連番2ファイルが置き換わった旧版を再現。修正後は押し直すまで2ファイルが不変で、確定後は両方が読めることを確認。無関係なファイルは不変。Linux14件合格。
+- [Draft #2380](https://github.com/07egta/NODES/pull/2380) `4774daabe394de30131f5f5c88005922d69cbe1c`: 四分の一のSTEP回転面を実ファイル入力から読み込み、警告なしの開いた1面、輪郭と面の向きを検証。解析面積51.34007155 mm²との差は0.12 mm²未満。Linux12件合格、テストのみ追加。
+- [Draft #2376](https://github.com/07egta/NODES/pull/2376) `db641665ec4d5736770cbedb886ca606223612f2`: 回転・移動した円筒面をバイナリSTLへ書き出し、座標・法線と再読込後の窓2つ・境界3本を確認。最大座標成分の丸め差0.000015185 mm。Linux6件合格、テストのみ追加。実機印刷・Windowsは未検証。
