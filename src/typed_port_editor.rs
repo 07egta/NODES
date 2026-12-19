@@ -239,6 +239,7 @@ struct CloseState {
     opened: Vec<Wire>,
     tagged_copy: Option<TaggedCopy>,
     verifying: Option<CopyCloseCheck>,
+    retired_check: Option<mpsc::Receiver<bool>>,
     copy_not_verified: bool,
     confirming: bool,
     closing: bool,
@@ -321,10 +322,47 @@ impl Editor {
         if self.close.closing {
             return true;
         }
+        if self
+            .close
+            .retired_check
+            .as_ref()
+            .is_some_and(|ready| !matches!(ready.try_recv(), Err(mpsc::TryRecvError::Empty)))
+        {
+            self.close.retired_check = None;
+        }
         let mut failed_check = false;
         if let Some(check) = &self.close.verifying {
             if requested {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            let (back, held) = egui::Modal::new(egui::Id::new("typed-port-check-saved-copy"))
+                .show(ctx, |ui| {
+                    ui.heading("保存した配線コピーを確認中");
+                    ui.spinner();
+                    let back = ui.button("確認を中止して編集に戻る");
+                    (back.clicked(), back.is_pointer_button_down_on())
+                })
+                .inner;
+            // A user can cancel even when the worker has just finished.
+            // Defer committing Close during an in-progress Back click.
+            let escape = ctx.input(|input| {
+                !input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Ime(_)))
+                    && input.events.iter().any(|event| {
+                        matches!(event,
+                        egui::Event::Key { key: egui::Key::Escape, pressed: true,
+                            repeat: false, modifiers, .. } if *modifiers == egui::Modifiers::NONE)
+                    })
+            });
+            if back || escape {
+                self.close.retired_check = self.close.verifying.take().map(|check| check.ready);
+                ctx.request_repaint();
+                return true;
+            }
+            if held {
+                return true;
             }
             match check.ready.try_recv() {
                 Ok(true) if Instant::now() <= check.deadline => {
@@ -340,16 +378,15 @@ impl Editor {
                     ctx.request_repaint_after(
                         check.deadline.saturating_duration_since(Instant::now()),
                     );
-                    egui::Modal::new(egui::Id::new("typed-port-check-saved-copy")).show(
-                        ctx,
-                        |ui| {
-                            ui.heading("保存した配線コピーを確認中");
-                            ui.spinner();
-                        },
-                    );
                     return true;
                 }
-                Ok(_) | Err(_) => {
+                Err(mpsc::TryRecvError::Empty) => {
+                    // The OS may leave the checked path blocked. Retire that
+                    // attempt and never start a second reader while it drains.
+                    self.close.retired_check = self.close.verifying.take().map(|check| check.ready);
+                    failed_check = true;
+                }
+                Ok(_) | Err(mpsc::TryRecvError::Disconnected) => {
                     self.close.verifying = None;
                     failed_check = true;
                 }
@@ -361,6 +398,7 @@ impl Editor {
                 return true;
             }
             if !failed_check
+                && self.close.retired_check.is_none()
                 && let Some(saved) = &self.close.tagged_copy
                 && saved.wires == current
             {
@@ -5666,7 +5704,13 @@ mod tests {
         let original = opened.encode().unwrap();
         fs::write(&source, &original).unwrap();
 
-        for case in ["replaced", "deleted", "late-worker"] {
+        for case in [
+            "replaced",
+            "deleted",
+            "late-worker",
+            "cancelled-ready",
+            "mouse-back-ready",
+        ] {
             let mut editor = Editor::open(source.clone()).unwrap();
             let replacement_wire = PortRef {
                 node: point,
@@ -5689,7 +5733,9 @@ mod tests {
             let filename = match case {
                 "replaced" => "置換対象.morph",
                 "deleted" => "削除対象.morph",
-                _ => "締切の対象.morph",
+                "late-worker" => "締切の対象.morph",
+                "mouse-back-ready" => "戻るの対象.morph",
+                _ => "中止の対象.morph",
             };
             let destination = dir.0.join(filename);
             editor.filename = filename.into();
@@ -5702,8 +5748,9 @@ mod tests {
             let ctx = egui::Context::default();
             crate::theme::configure(&ctx, crate::theme::Mode::Dark);
             let mut frame = eframe::Frame::_new_kittest();
-            let mut run = |e: &mut Editor, close: bool| {
+            let mut run = |e: &mut Editor, events: Vec<egui::Event>, close: bool| {
                 let mut input = egui::RawInput {
+                    events,
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(760., 630.),
@@ -5735,15 +5782,78 @@ mod tests {
                 editor.save_copy(CopyFormat::Normal);
                 assert!(dir.0.join("通常のコピー.morph").is_file());
             }
-            assert!(cancelled(run(&mut editor, true)));
+            assert!(cancelled(run(&mut editor, vec![], true)));
             assert!(
-                copy_check_closed(&mut editor, |e| run(e, false)),
+                copy_check_closed(&mut editor, |e| run(e, vec![], false)),
                 "unchanged saved tagged copy permits closing even after a normal copy"
             );
+            if matches!(case, "cancelled-ready" | "mouse-back-ready") {
+                let (sender, ready) = mpsc::channel();
+                editor.close.verifying = Some(CopyCloseCheck {
+                    ready,
+                    deadline: Instant::now() + Duration::from_secs(30),
+                });
+                let _ = run(&mut editor, vec![], false);
+                let painted = run(&mut editor, vec![], false);
+                let forbid_close = |out: &egui::FullOutput| {
+                    assert!(
+                        out.viewport_output
+                            .get(&egui::ViewportId::ROOT)
+                            .is_none_or(|v| v
+                                .commands
+                                .iter()
+                                .all(|cmd| !matches!(cmd, egui::ViewportCommand::Close))),
+                        "escape or Back must beat a queued saved-copy verification success"
+                    );
+                };
+                if case == "mouse-back-ready" {
+                    let pos = painted
+                        .shapes
+                        .iter()
+                        .find_map(|shape| find(&shape.shape, "確認を中止して編集に戻る"))
+                        .expect("painted Back button");
+                    let pointer = |pressed| egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    let _ = run(&mut editor, vec![egui::Event::PointerMoved(pos)], false);
+                    forbid_close(&run(&mut editor, vec![pointer(true)], false));
+                    sender.send(true).unwrap();
+                    forbid_close(&run(&mut editor, vec![], false));
+                    assert!(
+                        editor.close.verifying.is_some(),
+                        "hold Back owns the pending click"
+                    );
+                    forbid_close(&run(&mut editor, vec![pointer(false)], false));
+                } else {
+                    sender.send(true).unwrap();
+                    let press = egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: Some(egui::Key::Escape),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    forbid_close(&run(&mut editor, vec![press], false));
+                }
+                assert!(!editor.close.closing && !editor.close.confirming);
+                assert!(editor.close.verifying.is_none() && editor.close.tagged_copy.is_some());
+                assert_eq!(editor.session.encoded(), edited.as_slice());
+                assert_eq!(fs::read(&source).unwrap(), original);
+                assert_eq!(fs::read(&destination).unwrap(), edited);
+                assert!(cancelled(run(&mut editor, vec![], true)));
+                assert!(
+                    copy_check_closed(&mut editor, |e| run(e, vec![], false)),
+                    "an explicit second close can still verify the untouched copy"
+                );
+                continue;
+            }
             match case {
                 "deleted" => {
                     fs::remove_file(&destination).unwrap();
-                    assert!(cancelled(run(&mut editor, true)));
+                    assert!(cancelled(run(&mut editor, vec![], true)));
                 }
                 "replaced" => {
                     // A different valid tagged file of the same byte length.
@@ -5751,7 +5861,7 @@ mod tests {
                     let read = PortProject::load_tagged(&destination).unwrap();
                     assert_eq!(read.wires.len(), 1);
                     assert_eq!(read.wires[0].from, link);
-                    assert!(cancelled(run(&mut editor, true)));
+                    assert!(cancelled(run(&mut editor, vec![], true)));
                 }
                 _ => {
                     // Already finished, but too late to authorize closing.
@@ -5766,7 +5876,7 @@ mod tests {
                 }
             }
             assert!(
-                !copy_check_closed(&mut editor, |e| run(e, false)),
+                !copy_check_closed(&mut editor, |e| run(e, vec![], false)),
                 "unverified tagged copy must not allow clean close ({case})"
             );
             assert!(editor.close.confirming && editor.close.copy_not_verified);
