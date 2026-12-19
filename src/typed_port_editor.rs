@@ -706,6 +706,23 @@ impl eframe::App for Editor {
         if self.close_frame(ctx) {
             return;
         }
+        let repeat_enter = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        repeat: true,
+                        ..
+                    }
+                )
+            })
+        });
+        let wire_click = |response: &egui::Response| {
+            response.clicked()
+                && (!repeat_enter || response.clicked_by(egui::PointerButton::Primary))
+        };
         let filename_id = egui::Id::new("typed-port-copy-name");
         let filter_id = egui::Id::new("typed-port-node-filter");
         let focus_query = !self.node_filter.composing
@@ -881,7 +898,7 @@ impl eframe::App for Editor {
                             let output = output.on_hover_ui(|ui| {
                                 ui.label(crate::output_port_metadata::tooltip(kind, port));
                             });
-                            if output.clicked() {
+                            if wire_click(&output) {
                                 output.request_focus();
                                 match self.session.begin_wire(endpoint) {
                                     Ok(gesture) => self.pending = Some((endpoint, gesture)),
@@ -920,7 +937,7 @@ impl eframe::App for Editor {
                             let input = ui.push_id(("target", id, key), |ui| {
                                 ui.add_enabled(selection.is_some(), egui::Button::new(action))
                             }).inner;
-                            if input.clicked() {
+                            if wire_click(&input) {
                                 self.target(id, key, name, replacing);
                             }
                             if move_to_match && first_input.is_none() && input.enabled() {
@@ -939,7 +956,7 @@ impl eframe::App for Editor {
                                 let remove = ui.push_id(("disconnect", id, key), |ui|
                                     ui.add_enabled(self.pending.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線を外す")))
                                 ).inner;
-                                if remove.clicked() {
+                                if wire_click(&remove) {
                                     self.disconnect(id, key, name, source);
                                 }
                             }
@@ -3865,6 +3882,130 @@ mod tests {
         click(&mut editor, &mut paint, &input);
         expected.connect(output, target, "a").unwrap();
         assert_eq!(editor.session.encoded(), expected.encode().unwrap());
+    }
+
+    #[test]
+    fn held_enter_cannot_replace_existing_wire_after_tab_moves_focus() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let mut doc =
+            PortProject::from_legacy(Project::new("fresh wire activation", graph)).unwrap();
+        let x = PortRef {
+            node: source,
+            port: X_PORT,
+        };
+        let y = PortRef {
+            node: source,
+            port: Y_PORT,
+        };
+        doc.connect(x, target, "a").unwrap();
+        let saved = doc.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged.morph"),
+            session: PortSession::open_tagged(&saved).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let draw = |e: &mut Editor, events, frame: &mut eframe::Frame| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(860., 680.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(e, ctx, frame),
+            )
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let focused_on = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|p| s.clip_rect.contains(*p)))
+                .is_some_and(|pos| {
+                    ctx.memory(|m| m.focused())
+                        .and_then(|id| ctx.read_response(id))
+                        .is_some_and(|r| r.enabled() && r.rect.contains(pos))
+                })
+        };
+        {
+            let mut tab_to = |editor: &mut Editor, label: &str| {
+                let out = draw(editor, vec![], &mut frame);
+                if focused_on(&out, label) {
+                    return;
+                }
+                for _ in 0..30 {
+                    let _ = draw(editor, vec![key(egui::Key::Tab, true)], &mut frame);
+                    let out = draw(editor, vec![key(egui::Key::Tab, false)], &mut frame);
+                    if focused_on(&out, label) {
+                        return;
+                    }
+                }
+                panic!("real Tab never focused {label}");
+            };
+            tab_to(&mut editor, &format!("#{source} 出力 Y"));
+        }
+        let _ = draw(&mut editor, vec![key(egui::Key::Enter, true)], &mut frame);
+        assert_eq!(editor.pending.as_ref().map(|p| p.0), Some(y));
+        assert_eq!(editor.input_source(target, "a"), Some(x));
+        assert!(!editor.session.can_undo());
+        let destination = format!("#{target} Aを差し替え");
+        let mut reached = false;
+        for _ in 0..30 {
+            let _ = draw(&mut editor, vec![key(egui::Key::Tab, true)], &mut frame);
+            let out = draw(&mut editor, vec![key(egui::Key::Tab, false)], &mut frame);
+            if focused_on(&out, &destination) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab did not reach the replacement control");
+        assert!(ctx.input(|i| i.key_down(egui::Key::Enter)));
+        let _ = draw(&mut editor, vec![key(egui::Key::Enter, true)], &mut frame);
+        assert!(ctx.input(|i| i.events.iter().any(|event| matches!(
+            event,
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                repeat: true,
+                ..
+            }
+        ))));
+        assert_eq!(
+            editor.input_source(target, "a"),
+            Some(x),
+            "held Enter replaced an existing wire"
+        );
+        assert_eq!(editor.pending.as_ref().map(|p| p.0), Some(y));
+        assert_eq!(editor.session.encoded(), saved);
+        assert!(!editor.session.can_undo());
+        let quiet = draw(&mut editor, vec![key(egui::Key::Enter, false)], &mut frame);
+        assert!(focused_on(&quiet, &destination));
+        let _ = draw(&mut editor, vec![key(egui::Key::Enter, true)], &mut frame);
+        let _ = draw(&mut editor, vec![key(egui::Key::Enter, false)], &mut frame);
+        assert_eq!(editor.input_source(target, "a"), Some(y));
+        assert!(editor.session.can_undo());
+        editor.history(true);
+        assert_eq!(editor.session.encoded(), saved);
     }
 
     #[test]
