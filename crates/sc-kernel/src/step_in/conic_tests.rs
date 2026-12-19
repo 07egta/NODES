@@ -387,35 +387,74 @@ fn skew_revolved_line_carrier_contains_hyperboloid_trim() {
     }
 }
 
-fn quarter_hyperboloid_step_fixture() -> String {
+#[derive(Clone, Copy)]
+enum QuarterFrame {
+    Canonical,
+    Tilted,
+}
+
+impl QuarterFrame {
+    fn direction(self, v: solidcraft_geom::Vec3) -> solidcraft_geom::Vec3 {
+        use solidcraft_geom::Vec3;
+        match self {
+            Self::Canonical => v,
+            Self::Tilted => Vec3::new(0.6 * v.x + 0.8 * v.z, v.y, -0.8 * v.x + 0.6 * v.z),
+        }
+    }
+
+    fn point(self, p: solidcraft_geom::Vec3) -> solidcraft_geom::Vec3 {
+        use solidcraft_geom::Vec3;
+        match self {
+            Self::Canonical => p,
+            Self::Tilted => self.direction(p) + Vec3::new(17., -11., 13.),
+        }
+    }
+
+    fn to_local(self, p: solidcraft_geom::Vec3) -> solidcraft_geom::Vec3 {
+        use solidcraft_geom::Vec3;
+        match self {
+            Self::Canonical => p,
+            Self::Tilted => {
+                let q = p - Vec3::new(17., -11., 13.);
+                Vec3::new(0.6 * q.x - 0.8 * q.z, q.y, 0.8 * q.x + 0.6 * q.z)
+            }
+        }
+    }
+}
+
+fn quarter_hyperboloid_step_fixture(frame: QuarterFrame) -> String {
+    use solidcraft_geom::Vec3;
+    let tuple = |v: Vec3| format!("({:.17},{:.17},{:.17})", v.x, v.y, v.z);
+    let p = |x, y, z| tuple(frame.point(Vec3::new(x, y, z)));
+    let d = |x, y, z| tuple(frame.direction(Vec3::new(x, y, z)));
     let bottom = 125.0_f64.sqrt();
     format!(
         "{HEAD}
-#1=CARTESIAN_POINT('',(0.,0.,0.));
-#2=DIRECTION('',(0.,0.,1.));
+#1=CARTESIAN_POINT('',{p1});
+#2=DIRECTION('',{d2});
 #3=AXIS1_PLACEMENT('',#1,#2);
-#4=CARTESIAN_POINT('',(5.,0.,0.));
-#5=DIRECTION('',(0.,1.,1.));
+#4=CARTESIAN_POINT('',{p4});
+#5=DIRECTION('',{d5});
 #6=VECTOR('',#5,1.);
 #7=LINE('',#4,#6);
 #8=SURFACE_OF_REVOLUTION('',#7,#3);
-#10=CARTESIAN_POINT('',(5.,10.,10.));
-#11=CARTESIAN_POINT('',(-10.,5.,10.));
-#12=CARTESIAN_POINT('',(-12.,5.,12.));
-#13=CARTESIAN_POINT('',(5.,12.,12.));
+#10=CARTESIAN_POINT('',{p10});
+#11=CARTESIAN_POINT('',{p11});
+#12=CARTESIAN_POINT('',{p12});
+#13=CARTESIAN_POINT('',{p13});
 #20=VERTEX_POINT('',#10);
 #21=VERTEX_POINT('',#11);
 #22=VERTEX_POINT('',#12);
 #23=VERTEX_POINT('',#13);
-#30=DIRECTION('',(5.,10.,0.));
-#31=DIRECTION('',(5.,12.,0.));
-#32=CARTESIAN_POINT('',(0.,0.,10.));
-#33=CARTESIAN_POINT('',(0.,0.,12.));
+#30=DIRECTION('',{d30});
+#31=DIRECTION('',{d31});
+#32=CARTESIAN_POINT('',{p32});
+#33=CARTESIAN_POINT('',{p33});
 #34=AXIS2_PLACEMENT_3D('',#32,#2,#30);
 #35=AXIS2_PLACEMENT_3D('',#33,#2,#31);
 #36=CIRCLE('',#34,{bottom:.17});
 #37=CIRCLE('',#35,13.);
-#38=DIRECTION('',(-1.,0.,1.));
+#38=DIRECTION('',{d38});
 #39=VECTOR('',#38,1.);
 #40=LINE('',#11,#39);
 #50=EDGE_CURVE('',#20,#21,#36,.T.);
@@ -436,23 +475,40 @@ fn quarter_hyperboloid_step_fixture() -> String {
 #91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
 #92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
 #93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
-{TAIL}"
+{TAIL}",
+        p1 = p(0., 0., 0.),
+        p4 = p(5., 0., 0.),
+        p10 = p(5., 10., 10.),
+        p11 = p(-10., 5., 10.),
+        p12 = p(-12., 5., 12.),
+        p13 = p(5., 12., 12.),
+        p32 = p(0., 0., 10.),
+        p33 = p(0., 0., 12.),
+        d2 = d(0., 0., 1.),
+        d5 = d(0., 1., 1.),
+        d30 = d(5., 10., 0.),
+        d31 = d(5., 12., 0.),
+        d38 = d(-1., 0., 1.),
     )
 }
 
 #[test]
 fn native_step_quarter_hyperboloid_keeps_open_trim_and_orientation() {
-    let doc = step_import(&quarter_hyperboloid_step_fixture()).unwrap();
-    assert_quarter_hyperboloid_open_sheet(&doc);
+    let frame = QuarterFrame::Canonical;
+    let doc = step_import(&quarter_hyperboloid_step_fixture(frame)).unwrap();
+    assert_quarter_hyperboloid_open_sheet(&doc, frame);
 }
 
-fn assert_quarter_hyperboloid_open_sheet(doc: &StepImport) {
+fn assert_quarter_hyperboloid_open_sheet(doc: &StepImport, frame: QuarterFrame) {
     use solidcraft_geom::Vec3;
     assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
     let [sheet] = doc.bodies.as_slice() else { panic!("expected one analytic open shell") };
     assert!(!sheet.closed && !sheet.body.is_mesh());
     assert_eq!((sheet.file_faces, sheet.body.face_count()), (1, 1));
-    let mesh = sheet.body.display_plan_without_fills(0.02).unwrap().evaluate();
+    let mut mesh = sheet.body.display_plan_without_fills(0.02).unwrap().evaluate();
+    for p in &mut mesh.positions {
+        *p = frame.to_local(*p);
+    }
     assert!(!mesh.triangles.is_empty());
     let area = mesh.measure().area;
     let exact = |z: f64| 0.5 * z * (25.0 + 2.0 * z * z).sqrt() + 25.0 / (2.0 * 2.0_f64.sqrt()) * (2.0_f64.sqrt() * z / 5.0).asinh();
@@ -478,6 +534,15 @@ fn assert_quarter_hyperboloid_open_sheet(doc: &StepImport) {
 
 #[test]
 fn native_step_quarter_hyperboloid_file_roundtrip_keeps_open_trim() {
+    roundtrip_quarter_hyperboloid(QuarterFrame::Canonical);
+}
+
+#[test]
+fn tilted_step_quarter_hyperboloid_file_roundtrip_keeps_open_trim() {
+    roundtrip_quarter_hyperboloid(QuarterFrame::Tilted);
+}
+
+fn roundtrip_quarter_hyperboloid(frame: QuarterFrame) {
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -489,8 +554,8 @@ fn native_step_quarter_hyperboloid_file_roundtrip_keeps_open_trim() {
         }
     }
 
-    let fixture = step_import(&quarter_hyperboloid_step_fixture()).unwrap();
-    assert_quarter_hyperboloid_open_sheet(&fixture);
+    let fixture = step_import(&quarter_hyperboloid_step_fixture(frame)).unwrap();
+    assert_quarter_hyperboloid_open_sheet(&fixture, frame);
     let exported = step_export(&[&fixture.bodies[0].body], "NODES test").expect("export open STEP sheet");
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let path = std::env::temp_dir().join(format!("nodes-skew-sheet-{}-{nonce}.step", std::process::id()));
@@ -515,5 +580,26 @@ fn native_step_quarter_hyperboloid_file_roundtrip_keeps_open_trim() {
     let generator = exchange.get(carrier.params()[1].as_ref_id().unwrap()).unwrap();
     assert_eq!(generator.name(), "LINE");
     let reopened = step_import(&bytes).expect("reopen actual STEP file");
-    assert_quarter_hyperboloid_open_sheet(&reopened);
+    assert_quarter_hyperboloid_open_sheet(&reopened, frame);
+}
+
+#[test]
+#[ignore = "writes the exact STEP exchange files for an independent CAD reader"]
+fn emit_quarter_hyperboloid_step_for_external_reader() {
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    let dir = PathBuf::from(std::env::var_os("NODES_QUARTER_STEP_FIXTURE_DIR").expect("set NODES_QUARTER_STEP_FIXTURE_DIR"));
+    fs::create_dir(&dir).expect("must choose an unused fixture directory");
+    for (name, frame) in [("canonical", QuarterFrame::Canonical), ("tilted", QuarterFrame::Tilted)] {
+        let original = quarter_hyperboloid_step_fixture(frame);
+        let doc = step_import(&original).unwrap();
+        assert_quarter_hyperboloid_open_sheet(&doc, frame);
+        let native = step_export(&[&doc.bodies[0].body], "NODES external STEP test").unwrap();
+        for (kind, text) in [("source", original), ("native", native)] {
+            fs::File::create_new(dir.join(format!("{name}-{kind}.step"))).unwrap()
+                .write_all(text.as_bytes()).unwrap();
+        }
+    }
 }
