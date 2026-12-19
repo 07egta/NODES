@@ -2019,6 +2019,32 @@ const WORKING_SIZE_MAX: f64 = 1.0e4;
 /// The size operands larger than [`WORKING_SIZE_MAX`] are brought to.
 const WORKING_SIZE: f64 = 100.0;
 
+/// Whether `m` is affine and its linear part is an orientation-preserving similarity:
+/// translation, rotation and a uniform positive scale, without shear, non-uniform scale or
+/// reflection. Only such transforms preserve a surface of revolution's handedness and profile
+/// representation when they are baked into a rebuilt [`mt::RevolutedCurve`].
+fn similarity_preserving_orientation(m: &mt::Matrix4) -> bool {
+    use mt::Transform;
+    if m.x.w != 0.0 || m.y.w != 0.0 || m.z.w != 0.0 || m.w.w != 1.0 {
+        return false;
+    }
+    let column = |v: mt::Vector3| Vec3::new(v.x, v.y, v.z);
+    let x = column(m.transform_vector(mt::Vector3::new(1., 0., 0.)));
+    let y = column(m.transform_vector(mt::Vector3::new(0., 1., 0.)));
+    let z = column(m.transform_vector(mt::Vector3::new(0., 0., 1.)));
+    let (lx, ly, lz) = (x.len(), y.len(), z.len());
+    let scale = (lx + ly + lz) / 3.0;
+    let tol = 1e-9 * scale;
+    if !(scale.is_finite() && scale > 0.0 && (lx - scale).abs() <= tol && (ly - scale).abs() <= tol && (lz - scale).abs() <= tol) {
+        return false;
+    }
+    let dot_tol = 1e-9 * scale * scale;
+    if x.dot(y).abs() > dot_tol || x.dot(z).abs() > dot_tol || y.dot(z).abs() > dot_tol {
+        return false;
+    }
+    x.dot(y.cross(z)) > 0.0
+}
+
 /// A uniform scaling about the operands' centre that brings them to [`WORKING_SIZE`], and its
 /// inverse.
 pub(crate) struct WorkingFrame {
@@ -2034,12 +2060,16 @@ impl WorkingFrame {
     /// curve's tolerance is kept in proportion to its size: truck multiplies it by the matrix's
     /// operator norm, which is at least 1 for any matrix that keeps `w`, so a curve shrunk a
     /// thousandfold would keep its old tolerance. And a surface of revolution (a sphere's
-    /// patches, a torus) taken in is rebuilt from its moved profile: truck only records the
-    /// matrix with it and does every parameter search on the surface as it was, at the size the
-    /// frame is there to avoid. Taken back out, it keeps that record, so later searches on the
-    /// result run at the working size too.
+    /// patches, a cylinder, cone or torus) taken in is rebuilt from its profile moved by this
+    /// frame together with any orientation-preserving similarity (translation, rotation, uniform
+    /// scale) already recorded on the Processor: truck only records a matrix with it and does
+    /// every parameter search on the surface as it was, at the size and pose the frame is there
+    /// to avoid. Reflections, non-uniform scales and shears keep the matrix-record path, where
+    /// rebuilding would change handedness/normals or leave a surface of revolution. Taken back
+    /// out, a rebuilt surface keeps the `back` record, so later searches on the result run at
+    /// the working size too.
     fn placed(&self, solid: &Solid, into: bool) -> Solid {
-        use mt::{Invertible, One, Transform, Transformed};
+        use mt::{Invertible, Transform, Transformed};
         let (matrix, factor) = if into { (self.into, self.scale) } else { (self.back, 1.0 / self.scale) };
         solid.mapped(
             &|p: &mt::Point3| matrix.transform_point(*p),
@@ -2052,11 +2082,15 @@ impl WorkingFrame {
                 other => other.transformed(matrix),
             },
             &|surface: &mt::Surface| match surface {
-                mt::Surface::RevolutedCurve(p) if into && *p.transform() == mt::Matrix4::one() => {
+                mt::Surface::RevolutedCurve(p) if into && similarity_preserving_orientation(p.transform()) => {
                     let entity = p.entity();
-                    let axis = matrix.transform_vector(entity.axis());
-                    let rebuilt =
-                        mt::RevolutedCurve::by_revolution(entity.entity_curve().transformed(matrix), matrix.transform_point(entity.origin()), axis);
+                    let composed = matrix * *p.transform();
+                    let axis = composed.transform_vector(entity.axis());
+                    let rebuilt = mt::RevolutedCurve::by_revolution(
+                        entity.entity_curve().transformed(composed),
+                        composed.transform_point(entity.origin()),
+                        axis,
+                    );
                     let mut moved = mt::Processor::new(rebuilt);
                     if !p.orientation() {
                         moved.invert();
@@ -3249,6 +3283,67 @@ mod certified_box_presence_tests {
 #[cfg(test)]
 mod working_frame_tests {
     use super::*;
+
+    #[test]
+    fn similarity_check_accepts_only_orientation_preserving_similarities() {
+        use mt::{InnerSpace, Matrix4, Rad, Vector3};
+        let similar = Matrix4::from_translation(Vector3::new(3., -4., 5.))
+            * Matrix4::from_axis_angle(Vector3::new(1., 2., 3.).normalize(), Rad(0.4))
+            * Matrix4::from_scale(2.5);
+        assert!(similarity_preserving_orientation(&similar));
+        assert!(similarity_preserving_orientation(&Matrix4::from_scale(1.0)));
+        assert!(!similarity_preserving_orientation(&Matrix4::from_scale(-2.0)));
+        let reflection = Matrix4::new(-1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
+        assert!(!similarity_preserving_orientation(&reflection));
+        let nonuniform = Matrix4::new(2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
+        assert!(!similarity_preserving_orientation(&nonuniform));
+        let shear = Matrix4::new(1., 0., 0., 0., 0.25, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
+        assert!(!similarity_preserving_orientation(&shear));
+    }
+
+    #[test]
+    fn rigidly_transformed_large_box_sphere_keeps_exact_cut_without_altering_fallback() -> Result<()> {
+        use std::f64::consts::PI;
+        let side = 1e5;
+        let radius = 0.4 * side;
+        let centre = Vec3::new(0., 0., 0.5 * side);
+        let block = crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * side, Vec3::new(0.5, 0.5, 1.) * side)?;
+        let ball = crate::sphere(Vec3::new(0., 0., side), radius)?;
+        let rigid = |b: &Body| transform(b, Vec3::new(12_345., -23_456., 34_567.), centre, Vec3::new(1., 2., 3.), 0.37);
+        let cut = |block: &Body, ball: &Body| -> Result<Body> {
+            let (result, diagnostics) = capture_boolean_diagnostics(|| boolean(block, ball, BoolOp::Cut));
+            let body = result?.ok_or_else(|| KernelError::Failed("cut left no material".into()))?;
+            assert!(crate::boolean_checked::has_closed_native_shells(&body), "the cut is not a closed solid");
+            assert!(body.validity().is_empty(), "the cut is invalid: {:?}", body.validity());
+            assert!(diagnostics.events.iter().all(|event| !event.strategy.alters_result()), "{diagnostics:?}");
+            assert!(diagnostics.warning().is_none(), "{:?}", diagnostics.warning());
+            Ok(body)
+        };
+        let base = cut(&block, &ball)?;
+        let moved = cut(&rigid(&block)?, &rigid(&ball)?)?;
+        // A fixed absolute chord tolerance compares the B-rep results without the result AABB's
+        // rotation-dependent `measure_mass` tolerance schedule.
+        let mass = |b: &Body| -> Result<(f64, f64)> {
+            let measured = b.tessellate_with(1.0, true)?.measure();
+            Ok((measured.volume, measured.area))
+        };
+        let ((base_volume, base_area), (moved_volume, moved_area)) = (mass(&base)?, mass(&moved)?);
+        let rel = |a: f64, b: f64| (a - b).abs() / b.abs().max(1e-12);
+        // The cut removes the sphere's lower hemisphere (2/3 pi r^3) and replaces the top disc
+        // with the curved hemisphere (2 pi r^2), so the area is 6 L^2 - pi r^2 + 2 pi r^2.
+        let expected_volume = side.powi(3) - 2. / 3. * PI * radius.powi(3);
+        let expected_area = 6. * side * side + PI * radius * radius;
+        // Existing curved-mass checks accept 5e-4 relative (tests.rs cylinder volume/area,
+        // separated_mass_scale.rs analytic volume). Check the same fixed-tolerance tessellations
+        // against the analytic values without measuring the bodies again.
+        for (name, volume, area) in [("baseline", base_volume, base_area), ("moved", moved_volume, moved_area)] {
+            assert!(rel(volume, expected_volume) < 5e-4, "{name} volume {volume} against {expected_volume}");
+            assert!(rel(area, expected_area) < 5e-4, "{name} area {area} against {expected_area}");
+        }
+        assert!(rel(moved_volume, base_volume) < 1e-6, "moved volume {moved_volume} against baseline {base_volume}");
+        assert!(rel(moved_area, base_area) < 1e-6, "moved area {moved_area} against baseline {base_area}");
+        Ok(())
+    }
 
     #[test]
     fn only_operands_larger_than_ten_metres_are_moved() -> Result<()> {
