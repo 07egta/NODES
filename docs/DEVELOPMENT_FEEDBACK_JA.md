@@ -3806,3 +3806,6 @@
 ### 12/19 18:42 JST / 円筒面プレビューと日本語名GLBのPR反映
 - [Draft #2376](https://github.com/07egta/NODES/pull/2376) `a486b02dc074eff88dda425c78742967ae54c447`: 隣り合う2枚の同じ円筒面のうち片面で小窓が埋まる問題を修正。面の順序2通りと回転・平行移動後も小窓2つを保持し、共有弧20区間と境界3周を検証。Linux7件合格。新しい2面条件はプレビューのみ、Windows未検証。
 - [Draft #2375](https://github.com/07egta/NODES/pull/2375) `f2e3c5e8b9090abb58d8f70ef9f5deeac8a44f2a`: 日本語ファイル名のGLBを書き出し・再読込し、元のSTLのバイト列が変わらないことをテスト。単独Linux15件合格。WindowsのIMEやOSの画面操作は含まない。
+
+### 12/19 18:45 JST / 双曲面STEPの外部読込
+- [Draft #2380](https://github.com/07egta/NODES/pull/2380) `99a5cafd5380db3d757c9b4a87cb765f585e6664`: 傾けた入力の実ファイル往復を追加しLinux14件合格。実際のNODES書き出し2件をOpen CASCADE（OCP 7.8.1.1）で読み、いずれも開いた1面・4辺、面積51.3400715497 mm²、内外の点と法線向きを確認。手書き最小入力はOCCTで転送できる製品ルートを持たず、外部読込成功はNODES出力に限定。Windowsは未検証。
