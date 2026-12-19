@@ -3590,4 +3590,73 @@ mod cut_lump_bounds_tests {
             assert_eq!(history.faces[cap].origins, [FaceOrigin::Face { operand: 0, face: right_top }]);
         }
     }
+
+    #[test]
+    fn curved_cut_keeps_a_false_broad_hit_and_the_real_cut_from_one_cached_tool() {
+        let radial = |x, y, z, r, h| crate::cylinder(Vec3::new(x, y, z), Vec3::Z, r, h).unwrap();
+        let a = radial(0., 0., 0., 5., 4.);
+        let b = radial(8.75, 5.5, 0., 5., 4.);
+        let first = radial(0., 0., -1., 1., 6.);
+        let shared = radial(5., 4.5, -1., 1., 6.);
+        let far = radial(30., 0., -1., 1., 6.);
+        // Independent exact XY separation/containment, not a conclusion from
+        // passing coarse bounds. The tool that misses A is fully inside B.
+        assert!(8.75_f64.powi(2) + 5.5_f64.powi(2) > 100.);
+        assert!(5_f64.powi(2) + 4.5_f64.powi(2) > 36.);
+        assert!(3.75_f64.powi(2) + 1_f64.powi(2) < 16.);
+        assert!(lump_boxes_meet(&a, &shared, lump_coarse_bounds(&a), lump_coarse_bounds(&shared)));
+        let stocks = crate::join_apart(&[a, b]).unwrap().unwrap();
+        let tools = crate::join_apart(&[first, shared, far]).unwrap().unwrap();
+        let run = |memoize| {
+            let (mut la, mut lb) = (stocks.lumps().unwrap(), tools.lumps().unwrap());
+            assert_eq!((la.len(), lb.len()), (2, 3));
+            let min_x = |p: &Body| lump_coarse_bounds(p).unwrap().min.x;
+            la.sort_by(|a, b| min_x(a).total_cmp(&min_x(b)));
+            lb.sort_by(|a, b| min_x(a).total_cmp(&min_x(b)));
+            let mut calls = [0; 3];
+            let mut pairs = Vec::new();
+            let out = by_lumps_with_cut_bounds(
+                &stocks,
+                &tools,
+                la,
+                lb,
+                BoolOp::Cut,
+                CutBoundsProbe {
+                    memoize,
+                    bound: |slot, tool: &Body| {
+                        calls[slot] += 1;
+                        lump_coarse_bounds(tool)
+                    },
+                    observe: |stock: Option<LumpBounds>, tool: Option<LumpBounds>| {
+                        let a = stock.unwrap().min.x;
+                        let b = tool.unwrap().min.x;
+                        pairs.push((usize::from(a > 0.), if b > 15. { 2 } else { usize::from(b > 0.) }));
+                    },
+                },
+            )
+            .unwrap()
+            .unwrap();
+            (out, calls, pairs)
+        };
+        let (old, refs, old_pairs) = run(false);
+        let (out, cached, new_pairs) = run(true);
+        assert_eq!(old_pairs, [(0, 0), (0, 1), (1, 1)], "reference curved dispatch order");
+        assert_eq!(new_pairs, old_pairs, "memo skipped or reordered a curved candidate");
+        assert_eq!((refs, cached), ([2; 3], [1; 3]));
+        assert!(crate::boolean_checked::has_closed_native_shells(&out));
+        assert_eq!(out.lumps().unwrap().len(), 2);
+        assert_eq!(old.inspection_topology().unwrap(), out.inspection_topology().unwrap());
+        assert_eq!(old.face_sources(), out.face_sources());
+        assert_eq!(old.history(), out.history());
+        out.history().unwrap().check(&out, &[&stocks, &tools]).unwrap();
+        let v = crate::measure_mass(&out).unwrap().volume;
+        let exact = 192. * std::f64::consts::PI;
+        assert!((v - exact).abs() < 0.4, "curved physical volume {v} vs {exact}");
+        assert_eq!(v.to_bits(), crate::measure_mass(&old).unwrap().volume.to_bits());
+        let mesh = out.tessellate(0.008).unwrap();
+        assert!(!mesh.contains(Vec3::new(0., 0., 2.)) && !mesh.contains(Vec3::new(5., 4.5, 2.)));
+        assert!(mesh.contains(Vec3::new(3.5, 3., 2.)) && mesh.contains(Vec3::new(8.75, 5.5, 2.)));
+        let (d, _) = mesh.raycast(Vec3::new(5., 4.5, 2.), Vec3::X).unwrap();
+        assert!((d - 1.).abs() < 0.02, "shared tool's real bore moved");
+    }
 }
