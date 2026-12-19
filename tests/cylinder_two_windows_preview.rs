@@ -191,10 +191,8 @@ fn native_preview_preserves_two_trim_windows_across_the_periodic_seam() {
     }
 }
 
-#[test]
-fn preview_keeps_reference_triangles_for_ordinary_closed_cylinders() {
-    let body = solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::Z, R, 10.).unwrap();
-    let reference = body.tessellate(tol::body_chord(&body)).unwrap();
+fn assert_reference_preview(body: &solidcraft_kernel::Body) -> nodes::model::Mesh {
+    let reference = body.tessellate(tol::body_chord(body)).unwrap();
     let points: Vec<[f64; 3]> = reference
         .positions
         .iter()
@@ -207,7 +205,98 @@ fn preview_keeps_reference_triangles_for_ordinary_closed_cylinders() {
         .map(|t| t.map(|v| indices[v as usize]))
         .filter(|[a, b, c]| a != b && a != c && b != c)
         .collect();
-    let preview = display_mesh(&body, &|| false).unwrap();
+    let preview = display_mesh(body, &|| false).unwrap();
     assert_eq!(preview.vertices, vertices);
     assert_eq!(preview.triangles, faces);
+    preview
+}
+
+#[test]
+fn preview_keeps_reference_triangles_for_ordinary_closed_cylinders() {
+    let body = solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::Z, R, 10.).unwrap();
+    let _ = assert_reference_preview(&body);
+}
+
+#[test]
+fn preview_keeps_reference_route_for_one_window_on_a_single_periodic_sheet() {
+    let mut source = wall(0, false);
+    // Keep the outer contour and the seam-crossing window only, no dangling topology.
+    let shell = &mut source.shells[0];
+    shell.faces[0].loops.truncate(2);
+    shell.vertices.truncate(8);
+    shell.edges.truncate(8);
+    let body = from_portable_brep(source).unwrap();
+    let before = assert_reference_preview(&body);
+    assert_eq!(boundary_components(boundary_edges(&before)), 2);
+    let mesh = solidcraft_geom::Mesh {
+        positions: before
+            .vertices
+            .iter()
+            .map(|&[x, y, z]| Vec3::new(x, y, z))
+            .collect(),
+        triangles: before.triangles,
+        ..Default::default()
+    };
+    let wanted = 200.0 * std::f64::consts::PI / 3.0 - 16.0;
+    assert!((mesh.measure().area - wanted).abs() < 0.12);
+    assert!(mesh.raycast(Vec3::new(0., 0., 5.), Vec3::X).is_none());
+    assert!(mesh.raycast(Vec3::new(0., 0., 8.), Vec3::X).is_some());
+}
+
+#[test]
+fn real_obj_export_keeps_both_windows_of_native_cylindrical_brep() {
+    use nodes::kernel_bridge::BrepValue;
+    use nodes::model::{Tree, Value};
+    use std::sync::Arc;
+
+    let body = from_portable_brep(wall(0, false)).unwrap();
+    let value = BrepValue::new(body, &|| false).unwrap();
+    let tree = Tree::single(Value::Brep(Arc::new(value)));
+    let serial = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "nodes-cylinder-obj-{}-{serial}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("曲面の窓.obj");
+    let report = nodes::persistence::export_obj(&file, &[tree]).unwrap();
+    let actual = std::fs::read(&file).unwrap();
+    let reopened = nodes::import::parse_obj(&actual, &|| false).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+
+    assert_eq!(report.mesh_count, 1);
+    assert_eq!(report.skipped_values, 0);
+    assert_eq!(report.degenerate_triangles, 0);
+    assert!(
+        !report.is_closed(),
+        "the trimmed surface is deliberately an open sheet"
+    );
+    assert_eq!(report.triangles, reopened.triangles.len());
+    assert_eq!(boundary_components(boundary_edges(&reopened)), 3);
+    let geometry = solidcraft_geom::Mesh {
+        positions: reopened
+            .vertices
+            .iter()
+            .map(|&[x, y, z]| Vec3::new(x, y, z))
+            .collect(),
+        triangles: reopened.triangles,
+        ..Default::default()
+    };
+    for (angle, z, expected) in [
+        (0.0_f64, 5., false),
+        (0.64, 1.5, false),
+        (0.31, 5., true),
+        (0., 8., true),
+    ] {
+        let direction = Vec3::new(angle.cos(), angle.sin(), 0.);
+        let intersection = geometry.raycast(Vec3::new(0., 0., z), direction);
+        assert_eq!(intersection.is_some(), expected, "OBJ ray {angle}/{z}");
+        if let Some((r, _)) = intersection {
+            assert!((r - R).abs() < 0.08);
+        }
+    }
+    assert!((geometry.measure().area - (200. * std::f64::consts::PI / 3. - 18.)).abs() < 0.08);
 }
