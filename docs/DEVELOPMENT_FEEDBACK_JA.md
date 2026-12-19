@@ -3816,3 +3816,7 @@
 
 ### 12/19 18:57 JST / V3でたどった配線を明示
 - [Draft #2383](https://github.com/07egta/NODES/pull/2383) `90f46770f76b27447d95f9fc5fd7cb23f39eda0b`（#2344に積み重ね）: 同じノード間の−1/+1出力をTabとEnterでそれぞれたどり、端子の安定IDと入力キーを表示。旧版ではノードは移るが配線表示なし、修正後Linux5件合格。Enter長押しで逆側に戻らず、V3ファイルのバイト列と副ファイルは不変。通常編集・OSのアクセシビリティ・Windowsは未検証。
+
+### 12/19 19:02 JST / 内向きSTEPとLinux CI
+- [Draft #2380](https://github.com/07egta/NODES/pull/2380) `19a15ea1136d787d249b73024e44de64f9eceb77`: 内向き指定の開いた双曲面を検証。NODESの書き出しと再読込で内向きが保たれ、OCCTでも測定3点が内向き。面積と4辺の境界は同じ。Linux15件、実出力の外部読込3件合格。閉じた立体やWindowsは未検証。
+- [#2368](https://github.com/07egta/NODES/pull/2368) 修正後のCheck 50471390225でLinuxの全ターゲット試験が合格。カーネル、Windows、配布物はまだ別途確認。main未統合。
