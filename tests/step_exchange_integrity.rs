@@ -279,6 +279,139 @@ fn incomplete_step_exchange_returns_error_without_poisoning_next_read() {
     assert!(parts[0].native_is_closed());
 }
 
+// Inspection topology already stores explicit loop direction (Face::forward
+// changes the surface normal only). This known fixture check does not prove
+// general trim coverage or identical geometric seam sides.
+fn half_torus_rim_adjacency(brep: &solidcraft_geom::brep::Brep) -> Result<(), &'static str> {
+    use solidcraft_geom::brep::{Curve, Face, Surface};
+    use std::collections::{BTreeMap, BTreeSet};
+    let [shell] = brep.shells.as_slice() else {
+        return Err("one shell");
+    };
+    if shell.faces.len() != 2 {
+        return Err("one cap and one skin");
+    }
+    let skin = shell
+        .faces
+        .iter()
+        .find(|f| matches!(&f.surface, Surface::RationalSpline { .. }))
+        .ok_or("rational skin")?;
+    let cap = shell
+        .faces
+        .iter()
+        .find(|f| {
+            matches!(
+                &f.surface,
+                Surface::Plane { .. } | Surface::PlaneThrough { .. }
+            )
+        })
+        .ok_or("planar cap")?;
+    let xyz = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let (origin, u, v) = match &cap.surface {
+        Surface::Plane {
+            origin,
+            u_axis,
+            v_axis,
+        } => (xyz(*origin), xyz(*u_axis), xyz(*v_axis)),
+        Surface::PlaneThrough {
+            origin,
+            u_point,
+            v_point,
+        } => (
+            xyz(*origin),
+            xyz(*u_point) - xyz(*origin),
+            xyz(*v_point) - xyz(*origin),
+        ),
+        _ => unreachable!(),
+    };
+    let n = u.cross(v).normalized().ok_or("invalid cap axes")?;
+    let n = if cap.forward { n } else { -n };
+    if !origin.z.is_finite() || origin.z.abs() > 1e-11 || n.z > -1. + 1e-12 {
+        return Err("outward planar bottom cap");
+    }
+
+    type Rings = [BTreeMap<u32, bool>; 2];
+    let rings = |face: &Face| -> Result<Rings, &'static str> {
+        if face.loops.len() != 2 {
+            return Err("two rims per face");
+        }
+        let mut rings: Rings = Default::default();
+        let mut all_edges = BTreeSet::new();
+        let mut all_vertices = BTreeSet::new();
+        for wire in &face.loops {
+            let mut band = None;
+            let mut uses = BTreeMap::new();
+            let mut starts = BTreeSet::new();
+            let mut first = None;
+            let mut previous = None;
+            for e in wire {
+                let edge = shell.edges.get(e.edge as usize).ok_or("edge exists")?;
+                let [a, b] = edge.vertices;
+                let (a, b) = if e.forward { (a, b) } else { (b, a) };
+                if previous.is_some_and(|p| p != a) {
+                    return Err("rim vertices join in order");
+                }
+                first.get_or_insert(a);
+                previous = Some(b);
+                if !all_edges.insert(e.edge) || !starts.insert(a) || !all_vertices.insert(a) {
+                    return Err("two disjoint nonretraced rims");
+                }
+                let [x, y, z] = *shell.vertices.get(a as usize).ok_or("vertex exists")?;
+                if ![x, y, z].iter().all(|v| v.is_finite()) || z.abs() > 1e-11 {
+                    return Err("rim endpoints lie on the cap");
+                }
+                let r = x.hypot(y);
+                let b = if (r - 15.).abs() <= 1e-11 {
+                    0
+                } else if (r - 25.).abs() <= 1e-11 {
+                    1
+                } else {
+                    return Err("rim endpoint radial band");
+                };
+                if band.is_some_and(|x| x != b) {
+                    return Err("one radial band per rim");
+                }
+                band = Some(b);
+                let Curve::RationalSpline { knots, homogeneous } = &edge.curve else {
+                    return Err("rational rim curve");
+                };
+                if knots.is_empty()
+                    || homogeneous.is_empty()
+                    || !homogeneous
+                        .iter()
+                        .all(|p| p.iter().all(|v| v.is_finite()) && p[3] > 0.)
+                {
+                    return Err("finite positive rational rim controls");
+                }
+                uses.insert(e.edge, e.forward);
+            }
+            if first.is_none() || first != previous {
+                return Err("rim wire is closed");
+            }
+            let band = band.ok_or("nonempty rim")?;
+            if !rings[band].is_empty() {
+                return Err("inner and outer rims are distinct");
+            }
+            rings[band] = uses;
+        }
+        Ok(rings)
+    };
+    let cap_rings = rings(cap)?;
+    let skin_rings = rings(skin)?;
+    for (cap, skin) in cap_rings.iter().zip(&skin_rings) {
+        if cap.len() != skin.len() || cap.keys().ne(skin.keys()) {
+            return Err("cap and skin share precisely the same rim edges");
+        }
+        if cap.iter().zip(skin).any(|((_, a), (_, b))| a == b) {
+            return Err("cap and skin traverse each rim edge in opposite directions");
+        }
+    }
+    if cap_rings.iter().map(BTreeMap::len).sum::<usize>() != shell.edges.len() {
+        return Err("no extra shell edges");
+    }
+    Ok(())
+}
+
 #[test]
 fn rational_half_torus_support_survives_two_strict_step_round_trips() {
     use solidcraft_geom::brep::Surface;
@@ -287,6 +420,7 @@ fn rational_half_torus_support_survives_two_strict_step_round_trips() {
 
     fn carried_support(body: &sk::Body) -> TensorSupport {
         let (brep, _) = body.inspection_topology().expect("read native topology");
+        half_torus_rim_adjacency(&brep).expect("known torus rim topology");
         let [shell] = brep.shells.as_slice() else {
             panic!("expected one toroidal solid");
         };
@@ -306,6 +440,23 @@ fn rational_half_torus_support_survives_two_strict_step_round_trips() {
     let fixture = include_str!("step-conformance/torus_ring_nurbs.step");
     let mut parts = kb::step_import(fixture, &go).expect("strict foreign torus import");
     let feature = carried_support(parts[0].body());
+    let (mut wrong, _) = parts[0].body().inspection_topology().unwrap();
+    let cap = wrong.shells[0]
+        .faces
+        .iter_mut()
+        .find(|f| {
+            matches!(
+                &f.surface,
+                Surface::Plane { .. } | Surface::PlaneThrough { .. }
+            )
+        })
+        .unwrap();
+    cap.loops[0].reverse();
+    cap.loops[0].iter_mut().for_each(|e| e.forward = !e.forward);
+    assert_eq!(
+        half_torus_rim_adjacency(&wrong),
+        Err("cap and skin traverse each rim edge in opposite directions")
+    );
     assert_eq!(feature.2.len(), 9);
     assert!(feature.2.iter().all(|row| row.len() == 5));
     let exact_volume = 500. * std::f64::consts::PI.powi(2);
