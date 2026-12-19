@@ -696,8 +696,12 @@ fn offset_planar_revolution_carrier_spans_the_authored_radii() {
 
 #[test]
 fn offset_planar_revolution_imports_a_quarter_annular_open_face() {
-    use solidcraft_geom::Vec3;
     let doc = step_import(&planar_offset_annulus_step()).unwrap();
+    assert_offset_planar_quarter(&doc);
+}
+
+fn assert_offset_planar_quarter(doc: &StepImport) {
+    use solidcraft_geom::Vec3;
     assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
     let [open] = doc.bodies.as_slice() else { panic!("expected sole analytic open shell") };
     assert!(!open.closed && !open.body.is_mesh());
@@ -714,4 +718,40 @@ fn offset_planar_revolution_imports_a_quarter_annular_open_face() {
         let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
         assert!((b - a).cross(c - a).z > 0., "quarter shell must face +Z");
     }
+}
+
+#[test]
+#[ignore = "writes and reopens the native STEP exchange for an optional external reader"]
+fn emit_offset_planar_quarter_for_external_reader() {
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    let dir = PathBuf::from(std::env::var_os("NODES_OFFSET_ANNULUS_DIR").expect("set NODES_OFFSET_ANNULUS_DIR"));
+    fs::create_dir(&dir).expect("use an unused directory");
+    let doc = step_import(&planar_offset_annulus_step()).unwrap();
+    assert_offset_planar_quarter(&doc);
+    let output = step_export(&[&doc.bodies[0].body], "NODES offset annulus verification").unwrap();
+    let output_path = dir.join("offset-annulus-native.step");
+    fs::File::create_new(&output_path).unwrap().write_all(output.as_bytes()).unwrap();
+    let read = fs::read_to_string(output_path).unwrap();
+    assert_eq!(read, output);
+    assert_offset_planar_quarter(&step_import(&read).unwrap());
+}
+
+#[test]
+fn offset_annulus_exact_plane_and_one_sided_spline_are_positive_controls() {
+    let raw = planar_offset_annulus_step();
+    let plane = raw.replacen("#8=SURFACE_OF_REVOLUTION('',#7,#3);", "#8=PLANE('',#31);", 1).replacen(
+        "#66=ADVANCED_FACE('',(#65),#8,.F.);",
+        "#66=ADVANCED_FACE('',(#65),#8,.T.);",
+        1,
+    );
+    let one_sided = raw.replacen(
+        "#7=LINE('',#4,#6);",
+        "#7=B_SPLINE_CURVE_WITH_KNOTS('',1,(#71,#72),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n#71=CARTESIAN_POINT('',(5.,8.,3.));\n#72=CARTESIAN_POINT('',(5.,12.,3.));",
+        1,
+    );
+    assert_offset_planar_quarter(&step_import(&plane).unwrap());
+    assert_offset_planar_quarter(&step_import(&one_sided).unwrap());
 }
