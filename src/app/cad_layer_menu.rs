@@ -206,12 +206,27 @@ fn object_search_key(text: &str) -> String {
 /// The existing scene ID order is retained. No geometry decoding or cloning.
 fn filtered_rows(scene: &CadScene, state: &ObjectListState) -> Vec<ObjectRow> {
     let query = object_search_key(state.query.trim());
+    // Bound the work of each candidate comparison. Longer needles retain
+    // the standard library substring search instead of a repeated scan.
+    let ascii_query = (query.len() <= 8 && query.is_ascii()).then_some(query.as_bytes());
     scene
         .objects()
         .iter()
         .filter_map(|object| {
-            if !query.is_empty() && !object_search_key(&object.metadata().name).contains(&query) {
-                return None;
+            if !query.is_empty() {
+                let name = &object.metadata().name;
+                // Ordinary ASCII names need no per-row allocation. The
+                // Unicode path still supports fullwidth and kana aliases.
+                let matches = if let Some(needle) = ascii_query.filter(|_| name.is_ascii()) {
+                    name.as_bytes()
+                        .windows(needle.len())
+                        .any(|candidate| candidate.eq_ignore_ascii_case(needle))
+                } else {
+                    object_search_key(name).contains(&query)
+                };
+                if !matches {
+                    return None;
+                }
             }
             let kind = object.geometry_type();
             if state.kind.is_some() && state.kind != kind {
@@ -899,6 +914,37 @@ mod tests {
             )
             .is_none()
         );
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn cad_object_search_keeps_short_long_and_unicode_substring_rules() {
+        let mut project = Project::new("検索内容を保持", Graph::default());
+        let repeated = insert(
+            &mut project,
+            "AAaAAaAAaAAaAAaAAaAAaAAaAAaAAaAAaAAaAAaB-END",
+            &mesh(),
+            "A",
+        );
+        let unicode = insert(&mut project, "Étage Ａ面　パネル", &mesh(), "A");
+        let unrelated = insert(&mut project, "Coda", &mesh(), "A");
+        let before = project.clone();
+        let mut state = ObjectListState::default();
+        for (query, expected) in [
+            ("aaab-end", vec![repeated]),
+            ("aaaab-end", vec![repeated]),
+            ("aaaaaaaaaaaaaaaaab-end", vec![repeated]),
+            ("aaaaaaaaaaaaaaaaaz-end", vec![]),
+            ("ÉTAGE a面 ぱねる", vec![unicode]),
+            ("　　", vec![repeated, unicode, unrelated]),
+        ] {
+            state.query = query.into();
+            assert_eq!(
+                ids(&filtered_rows(&project.cad_scene, &state)),
+                expected,
+                "{query:?}"
+            );
+        }
         assert_eq!(project, before);
     }
 
