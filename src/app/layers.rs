@@ -279,6 +279,8 @@ pub(super) struct Layers {
     move_source: Option<LayerId>,
     #[cfg(test)]
     row_checkboxes: BTreeMap<LayerId, eframe::egui::Rect>,
+    #[cfg(test)]
+    child_create_button: Option<eframe::egui::Rect>,
 }
 
 impl Default for Layers {
@@ -295,6 +297,8 @@ impl Default for Layers {
             move_source: None,
             #[cfg(test)]
             row_checkboxes: BTreeMap::new(),
+            #[cfg(test)]
+            child_create_button: None,
         }
     }
 }
@@ -502,14 +506,18 @@ impl Layers {
                 ui.horizontal_wrapped(|ui| {
                     let parent = self.one_chosen();
                     let root = ui.button("新規レイヤー").clicked();
-                    let child = ui
-                        .add_enabled(parent.is_some(), egui::Button::new("子レイヤー"))
-                        .clicked();
+                    let child = ui.add_enabled(parent.is_some(), egui::Button::new("子レイヤー"));
+                    #[cfg(test)]
+                    {
+                        self.child_create_button = Some(child.rect);
+                    }
+                    let child = child.clicked();
                     if root || child {
                         match self.book.add(&self.name, if child { parent } else { None }) {
                             Ok(id) => {
                                 self.chosen = BTreeSet::from([id]);
                                 self.draft_owner = id;
+                                self.color = self.book.layers[&id].color;
                                 self.name.clear();
                                 self.message.clear();
                             }
@@ -628,7 +636,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn real_checkboxes_do_not_apply_the_previous_layers_name_and_color() {
+    fn real_checkboxes_and_child_creation_keep_the_layer_editor_draft_local() {
         use eframe::egui;
         let mut panel = Layers::default();
         panel.open = true;
@@ -708,6 +716,38 @@ mod tests {
         assert_eq!(panel.book.layers[&a].name, "外装");
         assert_eq!(panel.book.layers[&b].name, "内装");
         assert_eq!(panel.book.layers[&a].color, blue);
+        assert_eq!(panel.book.layers[&b].color, orange);
+
+        panel.name = "内装の子".into();
+        let pos = panel.child_create_button.unwrap().center();
+        for pressed in [true, false] {
+            paint(
+                &mut panel,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let child = panel.one_chosen().expect("created child is selected");
+        let stored = &panel.book.layers[&child];
+        assert_ne!(child, b);
+        assert_eq!(stored.parent, Some(b));
+        assert_eq!(stored.name, "内装の子");
+        assert!(
+            panel.name.is_empty(),
+            "creation should clear the name field"
+        );
+        assert_ne!(stored.color, [1, 2, 3]);
+        assert_eq!(
+            panel.color, stored.color,
+            "new child must show its own default color"
+        );
         assert_eq!(panel.book.layers[&b].color, orange);
     }
 
