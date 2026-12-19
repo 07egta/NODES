@@ -129,13 +129,18 @@ pub(crate) fn triangulate(boundary: &[[f64; 2]], loops: &[std::ops::Range<usize>
     for (i, h) in handles.iter().enumerate() {
         index.entry(*h).or_insert(u32::try_from(i).ok()?);
     }
+    let constraints = cdt.num_constraints();
     for s in fill.seeds {
         if s.iter().all(|x| x.is_finite()) {
-            let _ = cdt.insert(to(s));
+            // Edge samples are owned by both adjacent faces. A seed landing
+            // directly on a constraint must not introduce a face-local split.
+            let _ = insert_off_boundary(&mut cdt, to(s));
         }
     }
+    if cdt.num_constraints() != constraints {
+        return None;
+    }
     if let Some((sag, budget)) = &fill.refine {
-        let constraints = cdt.num_constraints();
         let added = refine_sag(&mut cdt, sag, *budget, &from);
         if fill.shape {
             let params = RefinementParameters::<f64>::new()
@@ -546,6 +551,46 @@ mod tests {
                     let uses =
                         tris.iter().filter(|t| (0..3).any(|e| (t[e] == p && t[(e + 1) % 3] == q) || (t[e] == q && t[(e + 1) % 3] == p))).count();
                     assert_eq!(uses, 1, "segment {p}-{q}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fill_seeds_do_not_split_original_outer_or_hole_edges() {
+        let b = [[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0.25, 0.25], [0.25, 0.75], [0.75, 0.75], [0.75, 0.25]];
+        let ranges = [0..4, 4..8]; // outer CCW and hole CW.
+        let outer_mid = [0.5, 0.];
+        let hole_mid = [0.25, 0.5];
+        let valid = [0.125, 0.5];
+        let noisy = [outer_mid, hole_mid, valid, valid, b[0]];
+        let flat = |u, v| Some((Vec3::new(u, v, 0.), Some(Vec3::Z)));
+        for shape in [false, true] {
+            let run = |seeds: &[[f64; 2]]| {
+                triangulate(
+                    &b,
+                    &ranges,
+                    Fill {
+                        seeds,
+                        refine: shape.then_some((Sag { eval: &flat, tol: 1e-3, h: 100., turn: None, scale: [2., 1.] }, 0)),
+                        shape,
+                        lenient: false,
+                    },
+                )
+                .expect("ignoring on-edge seeds must retain a usable region")
+            };
+            let reference = run(&[valid]);
+            let actual = run(&noisy);
+            assert_eq!(actual, reference, "seed insertion must not subdivide original outer or hole constraints");
+            let mut points = b.to_vec();
+            points.extend(&actual.0);
+            assert!((area(&points, &actual.1) - 0.75).abs() < 1e-12);
+            assert!(actual.0.contains(&valid) && !actual.0.contains(&outer_mid) && !actual.0.contains(&hole_mid));
+            for range in &ranges {
+                for j in range.clone() {
+                    let (p, q) = (j as u32, (if j + 1 == range.end { range.start } else { j + 1 }) as u32);
+                    let directed = |a, b| actual.1.iter().filter(|t| (0..3).any(|k| t[k] == a && t[(k + 1) % 3] == b)).count();
+                    assert_eq!((directed(p, q), directed(q, p)), (1, 0), "exact directed {p}→{q} boundary");
                 }
             }
         }
