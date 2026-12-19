@@ -1,6 +1,6 @@
 //! The Japanese STL / 3MF / OBJ export dialog. Logic lives in `nodes::stl_export`.
 
-use crate::file_picker::{FileTask, export_destination_exists};
+use crate::file_picker::{ExportOverwriteSnapshot, FileTask, export_destination_snapshot};
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, RichText};
 use nodes::model::{Mesh, NodeId, Tree};
@@ -68,6 +68,8 @@ struct SplitOverwrite {
     key: ExportKey,
     base: PathBuf,
     existing: Vec<PathBuf>,
+    stamps: Vec<ExportOverwriteSnapshot>,
+    destinations_changed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -375,13 +377,13 @@ impl StlExportUi {
         sources: &StlSources,
         base: &Path,
         include_single_base: bool,
-    ) -> Result<Vec<PathBuf>, String> {
+    ) -> Result<Vec<(PathBuf, ExportOverwriteSnapshot)>, String> {
         let mut existing = Vec::new();
         if !self.options.split_bodies {
             // Ordinary picker approval covers this exact base. Quick export
             // bypasses the picker and must check even a single-file destination.
-            if include_single_base && export_destination_exists(base)? {
-                existing.push(base.to_path_buf());
+            if include_single_base && let Some(stamp) = export_destination_snapshot(base)? {
+                existing.push((base.to_path_buf(), stamp));
             }
             return Ok(existing);
         }
@@ -393,8 +395,8 @@ impl StlExportUi {
         }
         for index in 1..=bodies.len() {
             let target = numbered_path(base, index, bodies.len());
-            if export_destination_exists(&target)? {
-                existing.push(target);
+            if let Some(stamp) = export_destination_snapshot(&target)? {
+                existing.push((target, stamp));
             }
         }
         Ok(existing)
@@ -414,6 +416,7 @@ impl StlExportUi {
                 return;
             }
         };
+        let (existing, stamps): (Vec<_>, Vec<_>) = existing.into_iter().unzip();
         let previously_written = if quick && !existing.is_empty() {
             let last_files: std::collections::HashSet<_> =
                 self.last_files.iter().map(PathBuf::as_path).collect();
@@ -431,6 +434,8 @@ impl StlExportUi {
                 key,
                 base: base.to_owned(),
                 existing,
+                stamps,
+                destinations_changed: false,
             });
         }
     }
@@ -444,11 +449,19 @@ impl StlExportUi {
             return;
         }
         match self.existing_split_destinations(sources, &review.base, true) {
-            Ok(existing) if existing == review.existing || existing.is_empty() => {
-                self.export_to(sources, &review.base);
-            }
-            Ok(existing) => {
-                self.split_overwrite = Some(SplitOverwrite { existing, ..review });
+            Ok(snapshots) => {
+                let (existing, stamps): (Vec<_>, Vec<_>) = snapshots.into_iter().unzip();
+                if (existing == review.existing && stamps == review.stamps) || existing.is_empty() {
+                    self.export_to(sources, &review.base);
+                } else {
+                    self.split_overwrite = Some(SplitOverwrite {
+                        existing,
+                        stamps,
+                        destinations_changed: true,
+                        ..review
+                    });
+                    self.say("書き出し先が変わりました。もう一度確認してください。", true);
+                }
             }
             Err(error) => self.say(error, true),
         }
@@ -636,6 +649,12 @@ impl StlExportUi {
     fn body(&mut self, ui: &mut egui::Ui, sources: &StlSources) -> Option<UiRequest> {
         if let Some(review) = &self.split_overwrite {
             ui.heading("書き出し先を上書きしますか？");
+            if review.destinations_changed {
+                ui.colored_label(
+                    warning_color(),
+                    "書き出し先が変わりました。もう一度確認してください。",
+                );
+            }
             ui.label(format!(
                 "既存の {} 個のファイルが置き換わります。",
                 review.existing.len()
@@ -1204,6 +1223,51 @@ mod split_overwrite_tests {
                     .starts_with(b"NODES binary STL")
             );
         }
+        assert!(ui.take_output_stl_success());
+        assert!(!base.exists());
+    }
+
+    #[test]
+    fn replaced_numbered_destination_requires_a_new_approval() {
+        let dir = Temp::new("same-path-new-numbered");
+        let base = dir.0.join("part.stl");
+        let first = dir.0.join("part_01.stl");
+        let second = dir.0.join("part_02.stl");
+        std::fs::write(&first, b"first old file").unwrap();
+        std::fs::write(&second, b"second original").unwrap();
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.split_overwrite.is_some());
+        std::fs::remove_file(&second).unwrap();
+        std::fs::write(&second, b"new same-path target with different bytes").unwrap();
+
+        ui.approve_split_overwrite(&src);
+        assert!(
+            ui.split_overwrite.is_some(),
+            "same-path numbered replacement must require a fresh confirmation"
+        );
+        assert!(ui.split_overwrite.as_ref().unwrap().destinations_changed);
+        assert_eq!(std::fs::read(&first).unwrap(), b"first old file");
+        assert_eq!(
+            std::fs::read(&second).unwrap(),
+            b"new same-path target with different bytes"
+        );
+        assert!(!ui.take_output_stl_success());
+
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.is_none());
+        assert!(
+            std::fs::read(&first)
+                .unwrap()
+                .starts_with(b"NODES binary STL")
+        );
+        assert!(
+            std::fs::read(&second)
+                .unwrap()
+                .starts_with(b"NODES binary STL")
+        );
         assert!(ui.take_output_stl_success());
         assert!(!base.exists());
     }

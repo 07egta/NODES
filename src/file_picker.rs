@@ -778,9 +778,7 @@ impl FilePicker {
             return Some(PickerEvent::Chosen(path));
         }
         if self.task.is_geometry_export() {
-            return match export_destination_metadata(&path)
-                .and_then(|m| m.map(|m| export_overwrite_snapshot(&path, m)).transpose())
-            {
+            return match export_destination_snapshot(&path) {
                 Ok(Some(snapshot)) => {
                     self.export_overwrite_snapshot = Some(snapshot);
                     self.overwrite = Some(path);
@@ -847,9 +845,7 @@ impl FilePicker {
         let path = self.overwrite.take()?;
         if self.task.is_geometry_export() {
             let expected = self.export_overwrite_snapshot.take();
-            match export_destination_metadata(&path)
-                .and_then(|m| m.map(|m| export_overwrite_snapshot(&path, m)).transpose())
-            {
+            match export_destination_snapshot(&path) {
                 Ok(Some(current)) if expected.as_ref() == Some(&current) => {}
                 recheck => {
                     self.error = Some(recheck.err().unwrap_or_else(|| {
@@ -925,12 +921,13 @@ fn export_access_error(path: &Path, error: &std::io::Error) -> String {
 
 /// Read-only GUI preflight; the caller still owns the actual write and its errors.
 /// Unlike Path::is_file, a dangling symlink is not mistaken for a new destination.
+#[cfg(test)]
 pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
     export_destination_metadata(path).map(|metadata| metadata.is_some())
 }
 
 #[derive(PartialEq, Eq)]
-struct ExportOverwriteSnapshot {
+pub(crate) struct ExportOverwriteSnapshot {
     len: u64,
     modified: std::time::SystemTime,
     #[cfg(unix)]
@@ -952,6 +949,16 @@ fn export_overwrite_snapshot(
             .map_err(|error| export_access_error(path, &error))?,
         #[cfg(unix)]
         identity: (metadata.dev(), metadata.ino()),
+    })
+}
+
+pub(crate) fn export_destination_snapshot(
+    path: &Path,
+) -> Result<Option<ExportOverwriteSnapshot>, String> {
+    export_destination_metadata(path).and_then(|metadata| {
+        metadata
+            .map(|m| export_overwrite_snapshot(path, m))
+            .transpose()
     })
 }
 
