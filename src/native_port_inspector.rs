@@ -1,6 +1,6 @@
 //! Opt-in read-only viewer for v3 connection metadata. No evaluation or editing.
 use eframe::egui;
-use nodes::model::NodeId;
+use nodes::model::{InputSpec, NodeId};
 use nodes::multi_port::OutputPort;
 use nodes::multi_port::native_file::NativePortProject;
 use nodes::multi_port::native_inspect::inspect_node_wire_indices;
@@ -11,6 +11,7 @@ use std::sync::mpsc;
 struct Details {
     outputs: Vec<OutputPort>,
     outgoing_by_output: Vec<usize>,
+    declared_inputs: Vec<(InputSpec, usize)>,
     incoming: Vec<usize>,
     outgoing: Vec<usize>,
 }
@@ -62,8 +63,23 @@ impl View {
                 .iter()
                 .map(|port| counts.get(&port.id).copied().unwrap_or(0))
                 .collect();
+            let mut incoming_by_key = std::collections::BTreeMap::new();
+            for &index in &detail.incoming {
+                *incoming_by_key
+                    .entry(graph.wires()[index].input.as_str())
+                    .or_insert(0usize) += 1;
+            }
+            let declared_inputs = detail
+                .node
+                .kind
+                .spec()
+                .inputs
+                .iter()
+                .map(|spec| (*spec, incoming_by_key.get(spec.key).copied().unwrap_or(0)))
+                .collect();
             Details {
                 outputs: detail.outputs,
+                declared_inputs,
                 incoming: detail.incoming,
                 outgoing: detail.outgoing,
                 outgoing_by_output,
@@ -266,7 +282,10 @@ impl View {
                     ));
                     ui.separator();
                     let height = ui.text_style_height(&egui::TextStyle::Monospace);
-                    let total = d.outputs.len() + d.incoming.len() + d.outgoing.len();
+                    let total = d.outputs.len()
+                        + d.declared_inputs.len()
+                        + d.incoming.len()
+                        + d.outgoing.len();
                     egui::ScrollArea::vertical()
                         .id_salt(self.selected)
                         .show_rows(ui, height, total, |ui, range| {
@@ -279,8 +298,18 @@ impl View {
                                             port.label, port.id, d.outgoing_by_output[i], port.kind
                                         ),
                                     );
+                                } else if let Some((input, count)) =
+                                    d.declared_inputs.get(i - d.outputs.len())
+                                {
+                                    mono_row(
+                                        ui,
+                                        format!(
+                                            "入力端子  {}  [{}]  配線 {} 件  {:?}",
+                                            input.label, input.key, count, input.kind
+                                        ),
+                                    );
                                 } else {
-                                    let j = i - d.outputs.len();
+                                    let j = i - d.outputs.len() - d.declared_inputs.len();
                                     let (name, index) = if let Some(&index) = d.incoming.get(j) {
                                         ("入力", index)
                                     } else {
@@ -767,6 +796,17 @@ mod tests {
             .unwrap();
         doc.graph.connect(next, add, "b").unwrap();
         doc.graph.connect(previous, second_target, "a").unwrap();
+        doc.graph
+            .connect(
+                PortRef {
+                    node: point,
+                    port: X_PORT,
+                },
+                second_target,
+                "a",
+            )
+            .unwrap();
+
         save_copy(&path, &doc).unwrap();
         let initial = fs::read(&path).unwrap();
 
@@ -895,6 +935,35 @@ mod tests {
         let ordinary = format!("入力  #{point}:{X_PORT} → #{add}:a");
         assert!(target.contains(&ordinary));
         assert!(!target.iter().any(|s| s.contains("出力  +1  [ID ")));
+        click_node(&mut view, second_target);
+        let declared = paint(&mut view);
+        assert!(
+            declared
+                .iter()
+                .any(|row| row.starts_with("入力端子  A  [a]  配線 2 件"))
+                && declared
+                    .iter()
+                    .any(|row| row.starts_with("入力端子  B  [b]  配線 0 件")),
+            "declared input rows include both the fan-in and unwired canonical input"
+        );
+        let from_signed = format!(
+            "入力  #{}:-1 [ID {}] → #{second_target}:a",
+            previous.node, previous.port
+        );
+        let from_ordinary = format!("入力  #{point}:{X_PORT} → #{second_target}:a");
+        let first = declared
+            .iter()
+            .position(|s| s == &from_signed)
+            .expect("signed input wire is preserved");
+        let second = declared
+            .iter()
+            .position(|s| s == &from_ordinary)
+            .expect("ordinary input wire is preserved");
+        assert!(
+            first < second,
+            "declared inputs must retain wire append order"
+        );
+
         assert_eq!(view.document, doc);
         assert_eq!(fs::read(&path).unwrap(), initial);
         assert_eq!(fs::read_dir(&cleanup.0).unwrap().count(), 1);
