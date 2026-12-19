@@ -25,7 +25,7 @@ struct View {
     document: NativePortProject,
     selected: Option<NodeId>,
     // Indices are scoped to the immutable snapshot loaded by this view.
-    followed_wire: Option<usize>,
+    followed_wire: Option<(usize, NodeId)>,
     details_scroll_y: f32,
     details_scroll_max_y: Option<f32>,
     details: Option<Result<Details, String>>,
@@ -379,6 +379,7 @@ impl View {
             });
         }
         let mut peer = None;
+        let mut return_to = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading(clip(&self.document.name));
             ui.label("読み取り専用 · 接続情報のみ");
@@ -395,11 +396,18 @@ impl View {
                     ui.label(clip(error));
                 }
                 Some(Ok(d)) => {
-                    if let Some(label) = self
-                        .followed_wire
-                        .and_then(|index| self.wire_caption(d, index))
-                    {
-                        ui.add(egui::Label::new(format!("たどった接続: {label}")).wrap());
+                    if let Some((index, from)) = self.followed_wire {
+                        let label = self.wire_caption(d, index);
+                        // Keep the common short caption and Back on one row.
+                        // At smaller widths the caption can wrap independently.
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(label) = &label {
+                                ui.add(egui::Label::new(format!("たどった接続: {label}")).wrap());
+                            }
+                            if ui.button(format!("元のノード #{from} に戻る")).clicked() {
+                                return_to = Some(from);
+                            }
+                        });
                     }
                     if d.output_is_fixed {
                         ui.label("出力を固定済み。入力は計算に使われません。");
@@ -526,9 +534,14 @@ impl View {
                 }
             }
         });
-        if let Some((id, index)) = peer {
+        if let Some(from) = return_to {
+            self.followed_wire = None;
+            self.select(from);
+            ctx.request_repaint();
+        } else if let Some((id, index)) = peer {
+            let from = self.selected;
             self.select(id);
-            self.followed_wire = Some(index);
+            self.followed_wire = from.map(|from| (index, from));
             ctx.request_repaint();
         }
     }
@@ -1634,7 +1647,8 @@ mod tests {
         };
         let tab_to = |view: &mut View, label: &str| {
             for _ in 0..16 {
-                let pos = paint_label(view, label).expect("requested wire row is painted");
+                let pos = paint_label(view, label)
+                    .unwrap_or_else(|| panic!("requested wire row is not painted: {label}"));
                 if let Some(id) = ctx.memory(|m| m.focused())
                     && ctx.read_response(id).is_some_and(|response| {
                         response.sense.senses_click() && response.rect.contains(pos)
@@ -1678,6 +1692,28 @@ mod tests {
             "held Enter cannot follow the reciprocal row"
         );
         let _ = paint(&mut view, vec![enter(false)]);
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(view.selected, Some(target));
+        let back = format!("元のノード #{late} に戻る");
+        assert!(!view.search.matches.is_empty());
+        assert!(paint_label(&mut view, &selected_label).is_none());
+        assert!(
+            paint_label(&mut view, &back).is_some(),
+            "wire navigation must expose a direct return"
+        );
+        tab_to(&mut view, &back);
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(
+            view.selected,
+            Some(late),
+            "return must use the exact filtered-out source"
+        );
+        assert_eq!(view.search.query, query);
+        assert!(paint_label(&mut view, &back).is_none());
+        assert!(paint_label(&mut view, &format!("たどった接続: {plus_caption}")).is_none());
+        tab_to(&mut view, &format!("接続  {plus_caption}"));
         let _ = paint(&mut view, vec![enter(true)]);
         let _ = paint(&mut view, vec![enter(false)]);
         assert_eq!(view.selected, Some(target));
