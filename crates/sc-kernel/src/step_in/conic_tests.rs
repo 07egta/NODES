@@ -1103,3 +1103,63 @@ fn partitioned_annulus_roundtrip_retains_shared_edges() {
         std::fs::File::create_new(&path).unwrap().write_all(text.as_bytes()).unwrap();
     }
 }
+
+fn tilted_orthogonal_annulus_step() -> (String, [mt::Point3; 4], mt::Vector3) {
+    let x = mt::Vector3::new(34., -11., -5.).normalize();
+    let y = mt::Vector3::new(1., 4., -2.).normalize();
+    let z = mt::Vector3::new(2., 3., 7.).normalize();
+    let project = |a: f64, b: f64, c: f64| {
+        let v = a * x + b * y + c * z;
+        mt::Point3::new(v.x, v.y, v.z)
+    };
+    let points = [(4, 5., 0.), (9, 0., 0.), (10, 10., 0.), (11, 12., 0.), (12, 0., 12.), (13, 0., 10.)];
+    let mut text = planar_offset_annulus_step();
+    for (id, a, b) in points {
+        let start = text.find(&format!("#{id}=CARTESIAN_POINT")).unwrap();
+        let end = start + text[start..].find(';').unwrap();
+        let p = project(a, b, 3.);
+        text.replace_range(start..end, &format!("#{id}=CARTESIAN_POINT('',({:.17},{:.17},{:.17}))", p.x, p.y, p.z));
+    }
+    text = text
+        .replace("#2=DIRECTION('',(0.,0.,1.));", "#2=DIRECTION('',(2,3,7));")
+        .replace("#5=DIRECTION('',(0.,1.,0.));", "#5=DIRECTION('',(1,4,-2));")
+        .replace("#30=DIRECTION('',(1.,0.,0.));", "#30=DIRECTION('',(34.,-11.,-5.));");
+    (text, [project(10., 0., 3.), project(12., 0., 3.), project(0., 12., 3.), project(0., 10., 3.)], z)
+}
+
+#[test]
+fn tilted_authored_orthogonal_profile_spans_offset_planar_annulus() {
+    use mt::ParametricSurface;
+    let (raw, extent, z) = tilted_orthogonal_annulus_step();
+    let ex = p21::parse(&raw).unwrap();
+    let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+    let surface = geom::surface(&cx, 8, &extent, &[], false, 0).unwrap();
+    let radius = |u: f64| {
+        let p = surface.subs(u, 0.) - mt::Point3::new(0., 0., 0.);
+        assert!((p.dot(z) - 3.).abs() < 1e-10);
+        (p - z * p.dot(z)).magnitude()
+    };
+    let (a, b) = (radius(0.), radius(1.));
+    assert!(a.min(b) <= 10. && a.max(b) >= 12., "exact orthogonal input does not span authored radii: {a:.10}..{b:.10}");
+    let opened = step_import(&raw).unwrap();
+    assert!(opened.warnings.is_empty());
+    let [part] = opened.bodies.as_slice() else { panic!("one tilted open annulus face") };
+    assert!(!part.closed && !part.body.is_mesh());
+    let mesh = part.body.display_plan_without_fills(0.02).unwrap().evaluate();
+    assert!((mesh.measure().area - 11. * PI).abs() < 0.08);
+}
+
+#[test]
+fn orthogonality_certificate_does_not_round_a_real_tilt_away() {
+    let (raw, _, _) = tilted_orthogonal_annulus_step();
+    for (data, expected) in [
+        (raw.clone(), true),
+        (raw.replace("(1,4,-2)", "(1,4,-2,0)"), false),
+        (raw.replace("(1,4,-2)", "(1.,4.,-1.9999999999997726)"), false),
+        (raw.replace("(1,4,-2)", "(1,4,-1)"), false),
+    ] {
+        let ex = p21::parse(&data).unwrap();
+        let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        assert_eq!(geom::authored_line_is_orthogonal(&cx, 7, 3), expected);
+    }
+}
