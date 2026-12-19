@@ -25,6 +25,7 @@ struct View {
 struct SidebarSearch {
     query: String,
     matches: Vec<usize>,
+    composing: bool,
 }
 
 fn normalize_sidebar_search(text: &str) -> String {
@@ -69,6 +70,39 @@ impl View {
                     return;
                 }
                 let search_id = egui::Id::new("native-v3-node-search");
+                let focused = ui.memory(|m| m.has_focus(search_id));
+                let (fresh_enter, ime_event) = ui.input(|input| {
+                    let mut fresh = false;
+                    let mut ime = false;
+                    if !focused {
+                        self.search.composing = false;
+                    }
+                    for event in &input.events {
+                        match event {
+                            egui::Event::Key {
+                                key: egui::Key::Enter,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } if *modifiers == egui::Modifiers::NONE => fresh = true,
+                            egui::Event::Ime(e) if focused => {
+                                ime = true;
+                                match e {
+                                    egui::ImeEvent::Preedit(mark) => {
+                                        self.search.composing = !mark.is_empty()
+                                    }
+                                    egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                                        self.search.composing = false
+                                    }
+                                    egui::ImeEvent::Enabled => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    (fresh, ime)
+                });
                 let label = ui.label("ノード検索");
                 let change = ui
                     .horizontal_wrapped(|ui| {
@@ -76,6 +110,7 @@ impl View {
                             .add(
                                 egui::TextEdit::singleline(&mut self.search.query)
                                     .id(search_id)
+                                    .return_key(None)
                                     .hint_text("ノード名または #番号")
                                     .char_limit(96)
                                     .desired_width((ui.available_width() - 20.).clamp(100., 170.)),
@@ -111,6 +146,21 @@ impl View {
                             }
                         }
                     }
+                }
+                if active
+                    && focused
+                    && !change
+                    && fresh_enter
+                    && !ime_event
+                    && !self.search.composing
+                    && ui.memory(|m| m.has_focus(search_id))
+                    && let Some(id) = normalize_sidebar_search(&self.search.query)
+                        .strip_prefix('#')
+                        .and_then(|digits| digits.parse::<NodeId>().ok())
+                    && let [index] = self.search.matches.as_slice()
+                    && nodes[*index].id == id
+                {
+                    selected = Some(id);
                 }
                 let count = if active {
                     self.search.matches.len()
@@ -930,10 +980,25 @@ mod tests {
                 .iter()
                 .any(|s| find(&s.shape, &format!("#{first}  同名の候補")).is_some())
         );
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert_eq!(
+            view.selected,
+            Some(late),
+            "fresh Enter must inspect the exact ID"
+        );
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("native-v3-node-search"))));
         click(
             &mut view,
             &format!("#{late}  同名の候補"),
-            "known late id must be reachable",
+            "known late id must stay mouse reachable",
         );
         assert_eq!(view.selected, Some(late));
         assert_eq!(
@@ -975,6 +1040,44 @@ mod tests {
                 .outputs
                 .len(),
             3
+        );
+        // Guard synthetic IME frames and a held Enter without losing focus.
+        let set = |view: &mut View, text: &str| {
+            let _ = paint(view, vec![all(true)]);
+            let _ = paint(view, vec![all(false), egui::Event::Paste(text.into())]);
+        };
+        set(&mut view, "同名");
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(view.selected, Some(late), "name queries must not navigate");
+        set(&mut view, "#18446744073709551615");
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(view.selected, Some(late), "missing ID must not navigate");
+        set(&mut view, &format!("#{first}"));
+        let _ = paint(
+            &mut view,
+            vec![egui::Event::Ime(egui::ImeEvent::Disabled), enter(true)],
+        );
+        assert_eq!(view.selected, Some(late), "IME frame must not navigate");
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert!(ctx.input(|i| i.events.iter().any(|e| matches!(
+            e,
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                repeat: true,
+                ..
+            }
+        ))));
+        assert_eq!(view.selected, Some(late), "held Enter must not navigate");
+        let _ = paint(&mut view, vec![enter(false)]);
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(
+            view.selected,
+            Some(first),
+            "fresh Enter after IME follows exact ID"
         );
         assert_eq!(fs::read(&file).unwrap(), bytes);
         assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
