@@ -104,7 +104,7 @@ impl View {
                     (fresh, ime)
                 });
                 let label = ui.label("ノード検索");
-                let change = ui
+                let (change, cleared_search) = ui
                     .horizontal_wrapped(|ui| {
                         let edited = ui
                             .add(
@@ -123,7 +123,7 @@ impl View {
                             self.search.query.clear();
                             ui.memory_mut(|m| m.request_focus(search_id));
                         }
-                        edited || cleared
+                        (edited || cleared, cleared)
                     })
                     .inner;
                 let active = !self.search.query.trim().is_empty();
@@ -172,10 +172,27 @@ impl View {
                     return;
                 }
                 let mut scroll = egui::ScrollArea::vertical();
-                if change {
-                    scroll = scroll.vertical_scroll_offset(0.);
-                }
                 let height = ui.spacing().interact_size.y;
+                if change {
+                    let offset = if cleared_search {
+                        // A virtual list cannot scroll to a widget that was
+                        // not laid out. Map the retained selection to its
+                        // full-list index on explicit clear, exactly once.
+                        self.selected
+                            .and_then(|id| nodes.iter().position(|node| node.id == id))
+                            .map_or(0., |index| {
+                                let gap = ui.spacing().item_spacing.y;
+                                let pitch = height + gap;
+                                let viewport = ui.available_height().max(height);
+                                let center = index as f32 * pitch - (viewport - height) / 2.;
+                                let end = (nodes.len() as f32 * pitch - gap - viewport).max(0.);
+                                center.clamp(0., end)
+                            })
+                    } else {
+                        0.
+                    };
+                    scroll = scroll.vertical_scroll_offset(offset);
+                }
                 scroll.show_rows(ui, height, count, |ui, range| {
                     for index in range {
                         let node = &nodes[if active {
@@ -1041,6 +1058,15 @@ mod tests {
                 .len(),
             3
         );
+        let restored = paint(&mut view, vec![]);
+        let selected_label = format!("#{late}  同名の候補");
+        assert!(
+            restored.shapes.iter().any(|shape| {
+                find(&shape.shape, &selected_label).is_some_and(|p| shape.clip_rect.contains(p))
+            }),
+            "clearing the filter must reveal the selected row inside the sidebar"
+        );
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("native-v3-node-search"))));
         // Guard synthetic IME frames and a held Enter without losing focus.
         let set = |view: &mut View, text: &str| {
             let _ = paint(view, vec![all(true)]);
