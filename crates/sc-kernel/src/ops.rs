@@ -3659,4 +3659,47 @@ mod cut_lump_bounds_tests {
         let (d, _) = mesh.raycast(Vec3::new(5., 4.5, 2.), Vec3::X).unwrap();
         assert!((d - 1.).abs() < 0.02, "shared tool's real bore moved");
     }
+
+    #[test]
+    fn public_corner_cut_keeps_a_sealed_void_and_a_remote_stock_piece() {
+        let make = || {
+            let block = crate::box_solid(Vec3::ZERO, Vec3::new(40., 40., 40.)).unwrap();
+            let cavity = crate::box_solid(Vec3::new(25., 25., 25.), Vec3::new(30., 30., 30.)).unwrap();
+            let hollow = crate::boolean(&block, &cavity, BoolOp::Cut).unwrap().unwrap();
+            assert_eq!(hollow.solid.boundaries().len(), 2);
+            let remote = crate::box_solid(Vec3::new(80., 0., 0.), Vec3::new(90., 10., 10.)).unwrap();
+            let stock = crate::join_apart(&[hollow, remote]).unwrap().unwrap();
+            assert_eq!(stock.solid.boundaries().len(), 3);
+            assert_eq!(stock.lumps().unwrap().len(), 2);
+            let tool = crate::sphere(Vec3::new(0., 0., 40.), 8.).unwrap();
+            (stock, tool)
+        };
+        let (reference_stock, reference_tool) = make();
+        let whole = boolean_whole(&reference_stock, &reference_tool, BoolOp::Cut);
+        let whole_accepted = matches!(&whole, Ok(Some(_)));
+        let (stock, tool) = make();
+        let (public, report) = crate::capture_boolean_diagnostics(|| crate::boolean(&stock, &tool, BoolOp::Cut));
+        let cut = public.unwrap().expect("the public cut must retain material");
+        assert_eq!(cut.solid.boundaries().len(), 3, "the sealed void is not a material island");
+        assert_eq!(cut.lumps().unwrap().len(), 2);
+        assert!(crate::boolean_checked::has_closed_native_shells(&cut));
+        let m = crate::measure(&cut).unwrap();
+        let want = 64_875. - std::f64::consts::PI * 512. / 6.;
+        assert!((m.volume - want).abs() < 0.5, "{} vs {want}", m.volume);
+        let mesh = cut.tessellate_with(0.01, true).unwrap();
+        for (point, inside) in [
+            (Vec3::new(27.5, 27.5, 27.5), false),
+            (Vec3::new(1., 1., 39.), false),
+            (Vec3::new(20., 20., 20.), true),
+            (Vec3::new(85., 5., 5.), true),
+            (Vec3::new(60., 5., 5.), false),
+        ] {
+            assert_eq!(mesh.contains(point), inside, "material at {point:?}");
+        }
+        let piecewise = report.events.iter().filter(|e| e.strategy == BooleanStrategy::Piecewise).count();
+        eprintln!("public sealed-void cut: whole_accepted={whole_accepted}, piecewise_events={piecewise}, volume={}", m.volume);
+        if let Ok(Some(other)) = whole {
+            assert!((crate::measure(&other).unwrap().volume - m.volume).abs() < 0.5, "whole/public volume parity");
+        }
+    }
 }
