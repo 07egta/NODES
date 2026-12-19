@@ -6321,10 +6321,16 @@ impl NodesApp {
                 recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
         }
+        // The shutdown checkpoint needs the same recovery guarantee as the
+        // periodic autosave: never fail forever because the latest snapshot
+        // became unreadable or read-only. Rotation keeps that old snapshot.
+        // There is no notification target during shutdown, so the rotation
+        // flag from the checksum-aware save is intentionally discarded.
         self.recovery_slot
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-            .save(&self.project)
+            .save_rotating(&self.project)
+            .map(|_| ())
     }
 
     fn save_recovery(&mut self) {
@@ -6469,6 +6475,80 @@ mod unexpected_exit_checkpoint_tests {
         app.allow_close = true;
         eframe::App::on_exit(&mut app, None);
         assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+    }
+
+    #[test]
+    fn unexpected_exit_recovers_latest_edit_if_current_checkpoint_is_corrupt() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-unexpected-exit-corrupt-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let source = root.0.join("original.morph");
+        let original = Project::new("Original", Graph::default());
+        persistence::save(&source, &original).unwrap();
+        let source_bytes = std::fs::read(&source).unwrap();
+        let legacy = root.0.join("legacy-recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        slot.save(&original).unwrap();
+        slot.save(&Project::new("Earlier edit", Graph::default()))
+            .unwrap();
+        let corrupt = slot.path().to_path_buf();
+        let fallback = corrupt.with_file_name("previous.morph");
+        std::fs::write(&corrupt, b"corrupt recovery payload").unwrap();
+        let protected = [
+            corrupt.clone(),
+            corrupt.with_extension("morph.checksum"),
+            fallback.clone(),
+            fallback.with_extension("morph.checksum"),
+        ];
+        let old_bytes = protected
+            .each_ref()
+            .map(|path| std::fs::read(path).unwrap());
+        assert!(persistence::load_recovery(&corrupt).is_err());
+        assert_eq!(persistence::load_recovery(&fallback).unwrap(), original);
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(&cc, Some(source.clone()), Some(root.0.join("unused.png")));
+        app.recovery_slot = Some(slot);
+        app.screenshot = None;
+        app.project.graph.add(NodeKind::Add, [190., 210.]).unwrap();
+        app.dirty = true;
+        app.last_autosave = Instant::now();
+        let latest = app.project.clone();
+
+        app.save_recovery();
+        assert_eq!(app.recovery_slot.as_ref().unwrap().path(), corrupt);
+        // Drive the real shutdown callback before the periodic interval.
+        eframe::App::on_exit(&mut app, None);
+        let new = app.recovery_slot.as_ref().unwrap().path();
+        assert_ne!(new, corrupt);
+        assert_eq!(persistence::load_recovery(new).unwrap(), latest);
+        assert!(
+            persistence::list_recovery_paths(&legacy)
+                .unwrap()
+                .iter()
+                .any(|path| path == new)
+        );
+        assert_eq!(
+            protected
+                .each_ref()
+                .map(|path| std::fs::read(path).unwrap()),
+            old_bytes
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+        assert!(app.dirty);
     }
 }
 
