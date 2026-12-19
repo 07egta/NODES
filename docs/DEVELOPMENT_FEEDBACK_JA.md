@@ -3733,3 +3733,9 @@
 - [Draft #2365](https://github.com/07egta/NODES/pull/2365) `9184e84c6455d92c8e8faa2587953aad330a459e`: 実際の格子が生成した2点から、旧版で長い穴の境界辺が分割されることを再現。修正後は内部点と元の境界辺・面積を保持。Linux曲面メッシュ71件合格、3件スキップ。性能・Windows実機は未検証。
 - #2366と#2370の変更をローカルで組み合わせ、3DMとglTFで上書き確認後の差し替えを検証。関連40件合格。組み合わせ自体は未マージ。
 - [#2368](https://github.com/07egta/NODES/pull/2368) はLinux Clippy通過、全ターゲットの試験実行中。Windows未開始のためmainへの統合なし。
+
+## 2026-12-19 16:33 JST — glTFの単位表示と有理NURBSのSTEP単位換算
+
+- [Draft #2372](https://github.com/07egta/NODES/pull/2372) `eb12211d9dca2baf1e2c2e600ead94586731805d`: glTF／GLBの書き出し画面で作業単位mmとファイル内m・Y-upを区別。STL専用の注記はSTLのみに表示。出力内容・既定値は不変。旧版の誤表示を再現し、全7形式を描画するテストを含めLinux14件合格。
+- [Draft #2371](https://github.com/07egta/NODES/pull/2371) `0d85d6ac55be9d58666b960845a5137a0b48044a`: 有理NURBS半球をmm・cmのSTEPで読み込み、再出力・再読込後に閉じたB-rep、物理寸法・体積・面積・重心・円形の縁を検証。Linux5件合格、テストのみ。外部CADまたはノット・重み配列の一致検証ではない。
+- Windows実機は未確認。#2368はLinux Clippy通過後の試験中で、main未変更。
