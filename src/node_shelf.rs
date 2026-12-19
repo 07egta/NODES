@@ -940,6 +940,24 @@ impl Shelf {
         action: &mut Option<ShelfAction>,
         toggled: &mut Option<NodeKind>,
     ) {
+        // Egui can synthesize clicks for Enter/Space repeats, including
+        // after keyboard focus scrolls an initially clipped card into view.
+        let repeated_keys_only = ui.input(|input| {
+            let (mut repeated, mut fresh) = (false, false);
+            for event in &input.events {
+                if let egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space,
+                    pressed: true,
+                    repeat,
+                    ..
+                } = event
+                {
+                    repeated |= *repeat;
+                    fresh |= !*repeat;
+                }
+            }
+            repeated && !fresh
+        });
         ui.horizontal(|ui| {
             for &kind in kinds {
                 let response = ui
@@ -964,7 +982,7 @@ impl Shelf {
                 if response.clicked()
                     && action.is_none()
                     && (response.clicked_by(egui::PointerButton::Primary)
-                        || tool_revealed(ui.clip_rect(), response.rect))
+                        || (!repeated_keys_only && tool_revealed(ui.clip_rect(), response.rect)))
                 {
                     *action = Some(match from {
                         Some((source, _)) => ShelfAction::Suggest(source, kind),
@@ -1924,6 +1942,74 @@ mod tests {
             Some(ShelfAction::Add(NodeKind::Circle))
         ));
         assert!(frame(vec![key(egui::Key::Enter, false)]).0.is_none());
+    }
+
+    #[test]
+    fn shelf_held_enter_and_space_do_not_add_a_second_copy() {
+        for activation in [egui::Key::Enter, egui::Key::Space] {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            let mut shelf = shelf_for_space_test();
+            shelf.tab = Tab::Recent;
+            shelf.set_recommendations(false);
+            let mut frame = |events| {
+                let mut action = None;
+                let mut repeat = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        focused: true,
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600., 380.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        repeat = ctx.input(|input| {
+                            input.events.iter().find_map(|event| match event {
+                                egui::Event::Key {
+                                    key,
+                                    pressed: true,
+                                    repeat,
+                                    ..
+                                } if *key == activation => Some(*repeat),
+                                _ => None,
+                            })
+                        });
+                        action = shelf.show(ctx, &[NodeKind::Circle], None, None, None);
+                    },
+                );
+                (action, shelf.tool_rects.clone(), repeat)
+            };
+            frame(vec![]);
+            let (_, cards, _) = frame(vec![]);
+            let (_, id, rect, clip) = cards[0];
+            assert!(tool_revealed(clip, rect));
+            ctx.memory_mut(|m| m.request_focus(id));
+            frame(vec![]);
+            let key = |pressed| egui::Event::Key {
+                key: activation,
+                physical_key: Some(activation),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (action, _, repeat) = frame(vec![key(true)]);
+            assert_eq!(repeat, Some(false));
+            assert!(matches!(action, Some(ShelfAction::Add(NodeKind::Circle))));
+            let (action, _, repeat) = frame(vec![key(true)]);
+            assert_eq!(
+                repeat,
+                Some(true),
+                "egui must decode a key already down as repeated"
+            );
+            assert!(
+                action.is_none(),
+                "held shelf activation added another node: {activation:?}"
+            );
+            assert!(frame(vec![key(false)]).0.is_none());
+            let (action, _, repeat) = frame(vec![key(true)]);
+            assert_eq!(repeat, Some(false));
+            assert!(matches!(action, Some(ShelfAction::Add(NodeKind::Circle))));
+        }
     }
 
     #[test]
