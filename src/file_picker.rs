@@ -271,6 +271,23 @@ impl FilePicker {
         if std::mem::take(&mut self.capture_return_focus) {
             self.return_focus = ctx.memory(|memory| memory.focused());
         }
+        if self.overwrite.is_some() {
+            // A confirmation needs a fresh key press. egui otherwise treats a
+            // held key's auto-repeat as a button click after focus moves.
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            pressed: true,
+                            repeat: true,
+                            ..
+                        }
+                    )
+                });
+            });
+        }
         let was_composing = self.ime_composing;
         let mut composing_this_frame = false;
         ctx.input(|input| {
@@ -2109,6 +2126,119 @@ mod directory_listing_tests {
             picker = None;
             frame(&mut picker, vec![], false);
             assert_eq!(ctx.memory(|memory| memory.focused()), Some(launcher));
+        }
+    }
+
+    #[test]
+    fn overwrite_review_does_not_confirm_on_the_original_held_enter() {
+        fn confirm_label_center(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "上書きする" => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(confirm_label_center),
+                _ => None,
+            }
+        }
+
+        for task in [FileTask::Save, FileTask::ExportStl] {
+            let dir = temp_directory("overwrite-fresh-enter");
+            let name = format!("既存.{}", task.extension());
+            let path = dir.0.join(&name);
+            fs::write(&path, b"unchanged").unwrap();
+            let ctx = egui::Context::default();
+            let mut picker = FilePicker::new(task, dir.0.clone(), name);
+            let event = |key, down| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: down,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let frame = |picker: &mut FilePicker, events| {
+                let mut out = None;
+                let mut was_repeat = false;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        was_repeat |= ctx.input(|i| {
+                            i.events.iter().any(|e| {
+                                matches!(
+                                    e,
+                                    egui::Event::Key {
+                                        key: egui::Key::Enter,
+                                        pressed: true,
+                                        repeat: true,
+                                        ..
+                                    }
+                                )
+                            })
+                        });
+                        out = out.take().or_else(|| picker.show(ctx));
+                    },
+                );
+                let center = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| confirm_label_center(&shape.shape));
+                (out, was_repeat, center)
+            };
+
+            assert!(frame(&mut picker, vec![]).0.is_none());
+            assert!(
+                frame(&mut picker, vec![event(egui::Key::Enter, true)])
+                    .0
+                    .is_none()
+            );
+            assert_eq!(picker.overwrite.as_deref(), Some(path.as_path()));
+            let mut confirm = None;
+            for _ in 0..8 {
+                assert!(
+                    frame(&mut picker, vec![event(egui::Key::Tab, true)])
+                        .0
+                        .is_none()
+                );
+                let (event_out, _, center) = frame(&mut picker, vec![event(egui::Key::Tab, false)]);
+                assert!(event_out.is_none());
+                let center = center.expect("overwrite review must paint its confirmation button");
+                let focused = ctx.memory(|memory| memory.focused());
+                if focused
+                    .and_then(|id| ctx.read_response(id))
+                    .is_some_and(|r| r.rect.contains(center))
+                {
+                    confirm = focused;
+                    break;
+                }
+            }
+            let confirm = confirm.expect("Tab must focus the painted overwrite button");
+
+            let (repeated_event, was_repeat, _) =
+                frame(&mut picker, vec![event(egui::Key::Enter, true)]);
+            assert!(
+                was_repeat,
+                "the UI backend must see an actual repeat from the held key"
+            );
+            assert!(
+                repeated_event.is_none() && picker.overwrite.as_deref() == Some(path.as_path()),
+                "Enter repeat must leave the overwrite review open and must not choose a path; task={task:?}, event={repeated_event:?}"
+            );
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(confirm));
+            assert!(
+                frame(&mut picker, vec![event(egui::Key::Enter, false)])
+                    .0
+                    .is_none()
+            );
+            let (fresh, repeat, _) = frame(&mut picker, vec![event(egui::Key::Enter, true)]);
+            assert!(!repeat);
+            assert!(matches!(fresh, Some(PickerEvent::Chosen(chosen)) if chosen == path));
+            assert_eq!(fs::read(&path).unwrap(), b"unchanged");
         }
     }
 
