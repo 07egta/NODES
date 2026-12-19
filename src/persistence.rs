@@ -1986,6 +1986,67 @@ mod atomic_save_regression {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_sharing_violation_retains_locked_recovery_payload_and_checksum() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        for deny_latest in [true, false] {
+            let root = CleanupScratch::new();
+            let legacy = root.0.join("recovery.morph");
+            let slot = RecoverySlot::new(&legacy).unwrap();
+            let unrelated = RecoverySlot::new(&legacy).unwrap();
+            let first = Project::new("Older recovery", Graph::default());
+            let second = Project::new("Newer recovery", Graph::default());
+            slot.save(&first).unwrap();
+            slot.save(&second).unwrap();
+            unrelated.save(&first).unwrap();
+            let latest = slot.path().to_path_buf();
+            let fallback = latest.with_file_name("previous.morph");
+            let (blocked, removable, expected) = if deny_latest {
+                (latest, fallback, &second)
+            } else {
+                (fallback, latest, &first)
+            };
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+            let blocked_checksum = recovery_checksum_path(&blocked);
+            let removable_checksum = recovery_checksum_path(&removable);
+            let prior_bytes = fs::read(&blocked).unwrap();
+            let prior_checksum = fs::read(&blocked_checksum).unwrap();
+            assert!(removable_checksum.is_file());
+            let leftover = blocked.with_file_name(".morphlet-abandoned.tmp");
+            fs::write(&leftover, b"unfinished unrelated staging").unwrap();
+
+            // Permit reads and writes, but not deletion or replacement while
+            // the handle is open, so production clear meets a real sharing violation.
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x0000_0003) // FILE_SHARE_READ | FILE_SHARE_WRITE
+                .open(&blocked)
+                .unwrap();
+            let probe = fs::OpenOptions::new()
+                .access_mode(0x0001_0000) // DELETE
+                .share_mode(0x0000_0007)
+                .open(&blocked)
+                .expect_err("the open handle must prevent DELETE access");
+            assert_eq!(probe.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+
+            let error = slot.clear().unwrap_err();
+            assert!(error.contains("復旧ファイルを削除できませんでした"));
+            assert!(!removable.exists() && !removable_checksum.exists());
+            assert_eq!(load_recovery(unrelated.path()).unwrap(), first);
+            assert_eq!(fs::read(leftover).unwrap(), b"unfinished unrelated staging");
+            assert_eq!(fs::read(&blocked).unwrap(), prior_bytes);
+            assert!(
+                blocked_checksum.is_file(),
+                "cleanup removed the checksum of a locked recovery payload"
+            );
+            assert_eq!(fs::read(&blocked_checksum).unwrap(), prior_checksum);
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+            drop(lock);
+        }
+    }
+
     #[test]
     fn recovery_cleanup_removes_an_orphaned_checksum_when_payload_is_already_absent() {
         let root = CleanupScratch::new();
