@@ -3715,3 +3715,8 @@
 - [Draft #2357](https://github.com/07egta/NODES/pull/2357) `920d574f9a7cfe0629169d2d3d60555d4712706e`: V3でList Itemの主出力を配線行にも `i [ID 0]` と表示。実V3で−1・i・+1、Numberの同じポートIDの扱いを確認。旧版の表示欠落を再現し、Linux6件合格。配線・ファイルの変更なし。
 - [Draft #2353](https://github.com/07egta/NODES/pull/2353) `c5eae43d534577c9af129a3caf95be5ef7235341`: 端面を失った閉じた立体の宣言と、同じ3面を持つ明示的な開いた面モデルを区別する回帰テスト。前者を拒否し、後者を開いた面として読み込み、続く正常な立体も読み込めることを確認。LinuxルートSTEP13件合格、製品コードは変更なし。
 - Windows実機未検証。main未変更。
+
+## 2026-12-19 15:53 JST — 上書き承認の再検証と入れ子STEPの回転順
+
+- [Draft #2366](https://github.com/07egta/NODES/pull/2366) `a8febda403a0463fefc7c71cb73e8c9a38e8ddd3`: #2364と#2358を親にする依存Draft。3DMの上書き確認後に消失・差し替えがあれば保存せず、元ファイルが変わらない場合は再読込可能な3DMを出力。書き出し準備の前後でメタデータを確認。Linux37件合格、完全な原子的上書き保証やWindows実機検証ではない。
+- [Draft #2367](https://github.com/07egta/NODES/pull/2367) `9050c8fc701abe3daf238599266036e6dce44b8f`: 同じ部品を二つの入れ子配置で再利用し、異なる軸の回転が入るときのワールド座標の境界と部品の同一性を検証。Linux5件合格、テストのみ、Windows未検証。main未変更。
