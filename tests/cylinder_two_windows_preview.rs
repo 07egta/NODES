@@ -461,3 +461,149 @@ fn binary_stl_rounds_rigid_cylinder_without_closing_its_windows() {
     }
     assert!((mesh.measure().area - (200. * std::f64::consts::PI / 3. - 18.)).abs() < 0.08);
 }
+
+#[test]
+fn adjacent_cylinder_faces_keep_trim_windows_and_join_the_shared_arc() {
+    let a = FRAC_PI_3;
+    let mut portable = wall(0, false);
+    let shell = &mut portable.shells[0];
+    assert_eq!(shell.edges[2].vertices, [3, 2]);
+    let [lo, hi] = [point(-a, 13.), point(a, 13.)];
+    let top_lo = shell.vertices.len() as u32;
+    let top_hi = top_lo + 1;
+    shell.vertices.extend([lo, hi]);
+    let e = shell.edges.len() as u32;
+    shell.edges.extend([
+        Edge {
+            vertices: [2, top_hi],
+            curve: Curve::Line {
+                start: point(a, 10.),
+                end: hi,
+            },
+        },
+        Edge {
+            vertices: [top_lo, top_hi],
+            curve: Curve::CircleArc {
+                frame: frame(13.),
+                radius: R,
+                angle: [-a, a],
+            },
+        },
+        Edge {
+            vertices: [top_lo, 3],
+            curve: Curve::Line {
+                start: lo,
+                end: point(-a, 10.),
+            },
+        },
+    ]);
+    shell.faces.push(Face {
+        loops: vec![vec![
+            EdgeUse {
+                edge: 2,
+                forward: true,
+            },
+            EdgeUse {
+                edge: e,
+                forward: true,
+            },
+            EdgeUse {
+                edge: e + 1,
+                forward: false,
+            },
+            EdgeUse {
+                edge: e + 2,
+                forward: true,
+            },
+        ]],
+        surface: Surface::Cylinder {
+            frame: frame(0.),
+            radius: R,
+            angle: [0., TAU],
+            height: [0., 13.],
+        },
+        forward: true,
+    });
+    let mut alternate = portable.clone();
+    alternate.shells[0].faces.reverse();
+    for (order, input) in [portable.clone(), alternate, portable]
+        .into_iter()
+        .enumerate()
+    {
+        let body = from_portable_brep(input).unwrap();
+        let placed = order == 2;
+        let body = if placed {
+            solidcraft_kernel::transform_matrix(
+                &body,
+                [
+                    [0., 1., 0., 0.],
+                    [0., 0., 1., 0.],
+                    [1., 0., 0., 0.],
+                    [256., -128., 32., 1.],
+                ],
+            )
+            .unwrap()
+        } else {
+            body
+        };
+        assert_eq!(body.face_count(), 2);
+        let preview = display_mesh(&body, &|| false).unwrap();
+        let positions: Vec<Vec3> = preview
+            .vertices
+            .iter()
+            .map(|&[x, y, z]| {
+                if placed {
+                    // Restore local coordinates without changing triangle or edge indices.
+                    Vec3::new(y + 128., z - 32., x - 256.)
+                } else {
+                    Vec3::new(x, y, z)
+                }
+            })
+            .collect();
+        let mesh = solidcraft_geom::Mesh {
+            positions,
+            triangles: preview.triangles.clone(),
+            ..Default::default()
+        };
+        let rays = [(0.0_f64, 5.), (0.64, 1.5), (0., 9.5), (0., 11.5)];
+        let hits = rays.map(|(angle, z)| {
+            mesh.raycast(
+                Vec3::new(0., 0., z),
+                Vec3::new(angle.cos(), angle.sin(), 0.),
+            )
+            .is_some()
+        });
+        let mut shared = BTreeMap::<(u32, u32), (usize, usize)>::new();
+        for triangle in &mesh.triangles {
+            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                let (a, b) = (triangle[i], triangle[j]);
+                if [a, b]
+                    .iter()
+                    .all(|&v| (mesh.positions[v as usize].z - 10.).abs() < 1e-7)
+                {
+                    let counts = shared.entry((a.min(b), a.max(b))).or_default();
+                    if a < b {
+                        counts.0 += 1;
+                    } else {
+                        counts.1 += 1;
+                    }
+                }
+            }
+        }
+        let bad: Vec<_> = shared.iter().filter(|(_, uses)| **uses != (1, 1)).collect();
+        eprintln!(
+            "adjacent cylinder preview hits={hits:?} order={order} shared_segments={} bad_join={bad:?}",
+            shared.len()
+        );
+        assert_eq!(
+            hits,
+            [false, false, true, true],
+            "two holes and material on both sides of the shared arc"
+        );
+        assert!(
+            !shared.is_empty() && bad.is_empty(),
+            "shared arc must be two-sided along every segment"
+        );
+        assert_eq!(boundary_components(boundary_edges(&preview)), 3);
+    }
+}
