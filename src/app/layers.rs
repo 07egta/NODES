@@ -276,6 +276,8 @@ pub(super) struct Layers {
     color: [u8; 3],
     message: String,
     move_source: Option<LayerId>,
+    #[cfg(test)]
+    row_checkboxes: BTreeMap<LayerId, eframe::egui::Rect>,
 }
 
 impl Default for Layers {
@@ -289,6 +291,8 @@ impl Default for Layers {
             color: [112, 173, 202],
             message: String::new(),
             move_source: None,
+            #[cfg(test)]
+            row_checkboxes: BTreeMap::new(),
         }
     }
 }
@@ -339,6 +343,15 @@ impl Layers {
         }
     }
 
+    fn refresh_selection_draft(&mut self, previous: Option<LayerId>) {
+        if let Some(id) = self.one_chosen().filter(|id| Some(*id) != previous)
+            && let Some(layer) = self.book.layers.get(&id)
+        {
+            self.name.clone_from(&layer.name);
+            self.color = layer.color;
+        }
+    }
+
     /// Returns whether visibility, locking, membership, hierarchy, or the
     /// panel's node selection changed, so an in-flight viewport cage edit
     /// can be cancelled without touching the graph.
@@ -385,6 +398,7 @@ impl Layers {
                     };
                     counts.entry(self.book.layer_of(node.id)).or_default()[category] += 1;
                 }
+                let previous = self.one_chosen();
                 ui.label("生成 / 固定値 / ケージ編集（ノード数）");
                 egui::ScrollArea::vertical()
                     .id_salt("layer_rows")
@@ -398,7 +412,10 @@ impl Layers {
                                 let count = counts.get(&id).copied().unwrap_or_default();
                                 ui.horizontal(|ui| {
                                     let mut checked = self.chosen.contains(&id);
-                                    if ui.checkbox(&mut checked, "").changed() {
+                                    let checkbox = ui.checkbox(&mut checked, "");
+                                    #[cfg(test)]
+                                    self.row_checkboxes.insert(id, checkbox.rect);
+                                    if checkbox.changed() {
                                         if checked {
                                             self.chosen.insert(id);
                                         } else {
@@ -459,6 +476,7 @@ impl Layers {
                         self.chosen.clear();
                     }
                 });
+                self.refresh_selection_draft(previous);
                 ui.horizontal(|ui| {
                     for (label, visible, locked) in [
                         ("表示", Some(true), None),
@@ -526,7 +544,9 @@ impl Layers {
                                 Ok(did_change) => {
                                     changed |= did_change;
                                     self.move_source = None;
+                                    let previous = self.one_chosen();
                                     self.chosen = BTreeSet::from([source]);
+                                    self.refresh_selection_draft(previous);
                                     self.message.clear();
                                 }
                                 Err(error) => self.message = error.into(),
@@ -603,6 +623,79 @@ impl Layers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_checkboxes_do_not_apply_the_previous_layers_name_and_color() {
+        use eframe::egui;
+        let mut panel = Layers::default();
+        panel.open = true;
+        let a = panel.book.add("外装", None).unwrap();
+        let b = panel.book.add("内装", None).unwrap();
+        let blue = [15, 80, 178];
+        let orange = [231, 135, 24];
+        panel.book.layers.get_mut(&a).unwrap().color = blue;
+        panel.book.layers.get_mut(&b).unwrap().color = orange;
+        panel.chosen = BTreeSet::from([a]);
+        panel.name = "外装".into();
+        panel.color = blue;
+        let graph = Graph::default();
+        let mut selected = BTreeSet::new();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut paint = |panel: &mut Layers, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(920., 760.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| {
+                    panel.show(c, &graph, &mut selected);
+                },
+            );
+        };
+        paint(&mut panel, vec![]);
+        paint(&mut panel, vec![]);
+        let mut click = |panel: &mut Layers, layer: LayerId| {
+            let pos = panel.row_checkboxes[&layer].center();
+            for pressed in [true, false] {
+                paint(
+                    panel,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        click(&mut panel, b);
+        assert_eq!(panel.chosen, BTreeSet::from([a, b]));
+        click(&mut panel, a);
+        assert_eq!(panel.one_chosen(), Some(b));
+        assert_eq!(
+            panel.name, "内装",
+            "selection checkbox carried the previous layer draft"
+        );
+        assert_eq!(panel.color, orange);
+        panel.name = "内装の下書き".into();
+        panel.color = [1, 2, 3];
+        paint(&mut panel, vec![]);
+        assert_eq!(panel.name, "内装の下書き");
+        assert_eq!(panel.color, [1, 2, 3]);
+        assert_eq!(panel.book.layers[&a].name, "外装");
+        assert_eq!(panel.book.layers[&b].name, "内装");
+        assert_eq!(panel.book.layers[&a].color, blue);
+        assert_eq!(panel.book.layers[&b].color, orange);
+    }
 
     #[test]
     fn hierarchy_inherits_flags_and_preserves_child_preferences() {
