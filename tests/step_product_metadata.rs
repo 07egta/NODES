@@ -286,3 +286,118 @@ fn rejects_misaligned_metadata_and_nonrigid_placements() {
         assert!(step_export_products_with_metadata(&products, 0, &header, &metadata).is_err());
     }
 }
+
+#[test]
+fn reused_nested_part_composes_parent_and_child_in_noncommuting_order() {
+    let shape = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
+    // STEP placements are column-major, translations in millimetres.
+    let child = [
+        [0., 0., -1., 0.],
+        [0., 1., 0., 0.],
+        [1., 0., 0., 0.],
+        [7., 11., 13., 1.],
+    ]; // Ry(+90) then translation.
+    let parent_rotated = [
+        [0., 1., 0., 0.],
+        [-1., 0., 0., 0.],
+        [0., 0., 1., 0.],
+        [100., 20., 30., 1.],
+    ]; // Rz(+90) then translation.
+    let parent_plain = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [-100., 20., 30., 1.],
+    ];
+    let products = [
+        ExportProduct {
+            name: "Assembly".into(),
+            bodies: vec![],
+            children: vec![
+                (1, parent_rotated, "Turned occurrence".into()),
+                (1, parent_plain, "Plain occurrence".into()),
+            ],
+        },
+        ExportProduct {
+            name: "Shared module".into(),
+            bodies: vec![],
+            children: vec![(2, child, "Part usage".into())],
+        },
+        ExportProduct {
+            name: "Asymmetric part".into(),
+            children: vec![],
+            bodies: vec![ExportBody {
+                name: "Local block".into(),
+                body: &shape,
+                color: None,
+            }],
+        },
+    ];
+    let bytes = step_export_products(&products, 0, &StepHeader::default()).unwrap();
+    step_validate(&bytes).unwrap();
+    let imported = nodes::kernel_bridge::step_import_document(&bytes, &|| false).unwrap();
+    let [root] = imported.tree.as_slice() else {
+        panic!("one assembly root")
+    };
+    assert_eq!(root.name, "Assembly");
+    assert!(root.bodies.is_empty());
+    let [p1, p2] = root.children.as_slice() else {
+        panic!("two distinct assembly occurrences")
+    };
+    let near_mat = |actual: [[f64; 4]; 4], expected: [[f64; 4]; 4]| {
+        assert!(
+            actual
+                .into_iter()
+                .flatten()
+                .zip(expected.into_iter().flatten())
+                .all(|(x, y)| (x - y).abs() < 1e-10)
+        );
+    };
+    assert_eq!(imported.bodies.len(), 2);
+    let mut source_ids = Vec::new();
+    let mut body_indices = Vec::new();
+    // Independent coordinates: P1(C(x,y,z))=(89−y,27+z,43−x),
+    // P2(C(x,y,z))=(−93+z,31+y,43−x). A reversed order keeps
+    // volume but places the first origin at (37,31,−87).
+    for (parent, transform, lo, hi) in [
+        (
+            p1,
+            parent_rotated,
+            Vec3::new(86., 27., 41.),
+            Vec3::new(89., 32., 43.),
+        ),
+        (
+            p2,
+            parent_plain,
+            Vec3::new(-93., 31., 41.),
+            Vec3::new(-88., 34., 43.),
+        ),
+    ] {
+        near_mat(parent.transform, transform);
+        assert!(parent.bodies.is_empty());
+        let [leaf] = parent.children.as_slice() else {
+            panic!("one part occurrence")
+        };
+        near_mat(leaf.transform, child);
+        assert!(leaf.children.is_empty());
+        let [idx] = leaf.bodies.as_slice() else {
+            panic!("one world-placed part")
+        };
+        let b = &imported.bodies[*idx];
+        assert!(b.closed && !b.body.is_mesh() && b.file_faces == 6);
+        let v = measure(&b.body).unwrap();
+        assert!((v.volume - 30.).abs() < 1e-8);
+        assert!(
+            v.bbox.min.dist(lo) < 1e-8 && v.bbox.max.dist(hi) < 1e-8,
+            "world-placement order: {:?}",
+            v.bbox
+        );
+        body_indices.push(*idx);
+        source_ids.push(b.source_item);
+    }
+    assert_ne!(body_indices[0], body_indices[1]);
+    assert_eq!(
+        source_ids[0], source_ids[1],
+        "both occurrences reuse the same source geometry"
+    );
+}
