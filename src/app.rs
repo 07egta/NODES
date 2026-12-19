@@ -12181,7 +12181,10 @@ mod native_ports_menu_route_tests {
             }],
             true,
         );
-        assert_eq!(dispatched.borrow().as_slice(), &[inspected.clone()]);
+        assert_eq!(
+            dispatched.borrow().as_slice(),
+            std::slice::from_ref(&inspected)
+        );
         assert!(app.file_picker.is_none() && app.confirm_action.is_none());
         let key = |key, pressed| egui::Event::Key {
             key,
@@ -12199,7 +12202,7 @@ mod native_ports_menu_route_tests {
         assert!(app.file_picker.is_none() && app.confirm_action.is_none());
         assert_eq!(
             dispatched.borrow().as_slice(),
-            &[inspected.clone()],
+            std::slice::from_ref(&inspected),
             "cancel must not launch"
         );
         blocked_launcher.set(true);
