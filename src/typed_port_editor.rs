@@ -1074,7 +1074,20 @@ impl eframe::App for OpeningEditor {
                 held = button.is_pointer_button_down_on();
                 ui.label("Escでも中止できます。");
             } else {
-                ui.label(&self.notice);
+                if self.notice == "作品の読み込みを停止しました。" {
+                    ui.label(&self.notice);
+                } else {
+                    ui.heading("複数出力エディターで開けませんでした");
+                    ui.label("このエディターは試験形式の作品だけを開けます。");
+                    ui.label("通常の作品はNODES本体の「ファイル → 開く」から開けます。");
+                    ui.collapsing("技術的な詳細", |ui| {
+                        let detail: String = self.notice.chars().take(640).collect();
+                        ui.label(detail);
+                    });
+                }
+                if ui.button("このウィンドウを閉じる").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
         });
         if let Some(task) = &self.task {
@@ -1326,25 +1339,53 @@ mod tests {
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
         let mut frame = eframe::Frame::_new_kittest();
         let mut paint = |open: &mut OpeningEditor| {
-            let _ = ctx.run(egui::RawInput::default(), |g| {
-                eframe::App::update(open, g, &mut frame)
-            });
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760., 620.),
+                    )),
+                    ..Default::default()
+                },
+                |g| eframe::App::update(open, g, &mut frame),
+            )
         };
         for (p, expected) in [(&path, Some(&tagged)), (&legacy, None)] {
             let mut open = OpeningEditor::start(p.clone(), &ctx);
             let end = Instant::now() + Duration::from_secs(2);
             while open.task.is_some() {
                 assert!(Instant::now() < end);
-                paint(&mut open);
+                let _ = paint(&mut open);
                 std::thread::sleep(Duration::from_millis(2));
             }
+            let visible = paint(&mut open);
             match (open.editor, expected) {
                 (Some(e), Some(bytes)) => {
                     assert_eq!(e.session.encoded(), bytes);
                     assert!(!e.session.can_undo() && !e.session.can_redo());
                     assert!(e.pending.is_none() && e.last_copy.is_none());
                 }
-                (None, None) => assert!(!open.notice.is_empty()),
+                (None, None) => {
+                    assert!(!open.notice.is_empty());
+                    let painted = |text: &str| {
+                        visible.shapes.iter().any(|item| {
+                            find(&item.shape, text).is_some_and(|p| item.clip_rect.contains(p))
+                        })
+                    };
+                    assert!(
+                        painted("複数出力エディターで開けませんでした"),
+                        "ordinary-file rejection must give a Japanese next step"
+                    );
+                    assert!(painted(
+                        "通常の作品はNODES本体の「ファイル → 開く」から開けます。"
+                    ));
+                    assert!(painted("このウィンドウを閉じる"));
+                    assert!(
+                        !painted(&open.notice),
+                        "raw parser details belong behind an explicit disclosure"
+                    );
+                }
                 _ => panic!("strict tagged opening mismatch"),
             }
         }
