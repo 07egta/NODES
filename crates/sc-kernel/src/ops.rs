@@ -3496,4 +3496,98 @@ mod cut_lump_bounds_tests {
         calls.sort_unstable();
         assert_eq!(calls, [1, 1, 2], "Cut lost or repeatedly recomputed bounds after a retry");
     }
+
+    #[test]
+    fn cut_lumps_rechecks_stock_bounds_after_shrinking() {
+        use crate::history::FaceOrigin;
+
+        let boxed = |lo, hi| crate::box_solid(lo, hi).unwrap();
+        let left = boxed(Vec3::ZERO, Vec3::new(10., 10., 10.));
+        let right = boxed(Vec3::new(24., 0., 0.), Vec3::new(34., 10., 10.));
+        let shrink = boxed(Vec3::new(4., -1., -1.), Vec3::new(10.0625, 11., 11.));
+        let near = boxed(Vec3::new(10.25, 1., 1.), Vec3::new(11.25, 9., 9.));
+        let touch = boxed(Vec3::new(26., 3., 10.), Vec3::new(27., 4., 11.));
+        let smaller = boxed(Vec3::ZERO, Vec3::new(4., 10., 10.));
+        let near_bounds = lump_coarse_bounds(&near);
+        assert!(lump_boxes_meet(&left, &near, lump_coarse_bounds(&left), near_bounds));
+        assert!(built_boxes_clearly_apart(&left, &near), "the probe removes no material even before the shrink");
+        assert!(!lump_boxes_meet(&smaller, &near, lump_coarse_bounds(&smaller), near_bounds));
+
+        let a = crate::join_apart(&[left, right]).unwrap().unwrap();
+        let b = crate::join_apart(&[shrink, near, touch]).unwrap().unwrap();
+        let cap_origin = |body: &Body, component, axis: Vec3, station: f64| {
+            let join = body.history().unwrap();
+            (0..body.face_count())
+                .find(|&face| {
+                    body.planar_face(face)
+                        .is_some_and(|plane| plane.normal().dot(axis) > 1. - 1e-8 && (plane.origin.dot(axis) - station).abs() < 1e-8)
+                        && join.faces[face].origins.iter().any(|origin| matches!(origin, FaceOrigin::Face { operand, .. } if *operand == component))
+                })
+                .unwrap()
+        };
+        let shrink_face = cap_origin(&b, 0, -Vec3::X, -4.);
+        let right_top = cap_origin(&a, 1, Vec3::Z, 10.);
+        for near_first in [false, true] {
+            let run = |memoize| {
+                let (mut la, mut lb) = (a.lumps().unwrap(), b.lumps().unwrap());
+                assert_eq!((la.len(), lb.len()), (2, 3));
+                let min_x = |p: &Body| lump_coarse_bounds(p).unwrap().min.x;
+                la.sort_by(|x, y| min_x(x).total_cmp(&min_x(y)));
+                lb.sort_by(|x, y| min_x(x).total_cmp(&min_x(y)));
+                if near_first {
+                    lb.swap(0, 1);
+                }
+                let mut calls = [0; 3];
+                let mut pairs = Vec::new();
+                let out = by_lumps_with_cut_bounds(
+                    &a,
+                    &b,
+                    la,
+                    lb,
+                    BoolOp::Cut,
+                    CutBoundsProbe {
+                        memoize,
+                        bound: |slot, tool: &Body| {
+                            calls[slot] += 1;
+                            lump_coarse_bounds(tool)
+                        },
+                        observe: |stock: Option<LumpBounds>, tool: Option<LumpBounds>| {
+                            pairs.push((stock.unwrap().min.x, tool.unwrap().min.x));
+                        },
+                    },
+                )
+                .unwrap()
+                .unwrap();
+                (out, calls, pairs)
+            };
+            let (old, old_calls, old_pairs) = run(false);
+            let (out, new_calls, new_pairs) = run(true);
+            let expected = if near_first { vec![(0., 10.25), (0., 4.), (24., 26.)] } else { vec![(0., 4.), (24., 26.)] };
+            assert_eq!(old_pairs, expected);
+            assert_eq!(new_pairs, old_pairs, "memo introduced a stale stock-bounds dispatch");
+            assert_eq!((old_calls, new_calls), ([2; 3], [1; 3]));
+            assert_eq!(old.inspection_topology().unwrap(), out.inspection_topology().unwrap());
+            assert_eq!(old.face_sources(), out.face_sources());
+            assert_eq!(old.history(), out.history());
+            let history = out.history().expect("keep face and edge history");
+            history.check(&out, &[&a, &b]).unwrap();
+            assert!(crate::boolean_checked::has_closed_native_shells(&out));
+            assert_eq!(out.lumps().unwrap().len(), 2);
+            let volume = crate::measure_mass(&out).unwrap().volume;
+            assert!((volume - 1400.).abs() < 1e-8);
+            assert_eq!(crate::measure_mass(&old).unwrap().volume.to_bits(), volume.to_bits());
+            let mesh = out.tessellate(0.01).unwrap();
+            assert!(mesh.contains(Vec3::new(3., 5., 5.)) && !mesh.contains(Vec3::new(5., 5., 5.)));
+            assert!(!mesh.contains(Vec3::new(10.5, 5., 5.)) && mesh.contains(Vec3::new(26.5, 3.5, 9.5)));
+            let (d_wall, wall_tri) = mesh.raycast(Vec3::new(8., 5., 5.), -Vec3::X).unwrap();
+            let (d_cap, cap_tri) = mesh.raycast(Vec3::new(26.5, 3.5, 12.), -Vec3::Z).unwrap();
+            assert!((d_wall - 4.).abs() < 1e-8 && (d_cap - 2.).abs() < 1e-8);
+            let wall = mesh.tri_face[wall_tri] as usize;
+            let cap = mesh.tri_face[cap_tri] as usize;
+            assert!(out.planar_face(wall).unwrap().normal().dot(Vec3::X) > 1. - 1e-8);
+            assert!(out.planar_face(cap).unwrap().normal().dot(Vec3::Z) > 1. - 1e-8);
+            assert_eq!(history.faces[wall].origins, [FaceOrigin::Face { operand: 1, face: shrink_face }]);
+            assert_eq!(history.faces[cap].origins, [FaceOrigin::Face { operand: 0, face: right_top }]);
+        }
+    }
 }
