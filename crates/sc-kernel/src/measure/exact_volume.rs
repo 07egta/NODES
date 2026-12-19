@@ -982,9 +982,9 @@ mod refined_asymmetric_cases {
                         // fallback succeed.
                         assert_eq!(direct, Some(true), "direct proof refused ({x},{y}) + ({dx},{dy})");
                     } else {
-                        // Some(false) is no separation; None is the explicit
-                        // budget/depth inconclusive result. Neither may be
-                        // promoted to the positive proof.
+                        // Some(false) is no separation; None is an inconclusive
+                        // early failure. Neither may be promoted to the
+                        // positive proof.
                         assert_ne!(direct, Some(true), "direct proof fabricated ({x},{y}) + ({dx},{dy})");
                     }
                     let box_pair = Brep { version: a.version, shells: vec![a.shells[0].clone(), b.shells[0].clone()] };
@@ -1001,7 +1001,7 @@ mod refined_asymmetric_cases {
     }
 
     #[test]
-    fn zero_budget_exhaustion_refuses_near_disjoint_pairs() {
+    fn zero_initial_budget_refuses_near_disjoint_pairs() {
         let d = 2f64.powi(-12);
         let mut gaps = vec![[8. + d, 0.], [5.7, 5.7]];
         for degrees in [22.5_f64, 11.25] {
@@ -1013,14 +1013,16 @@ mod refined_asymmetric_cases {
             for &[dx, dy] in &gaps {
                 let b = cylinder(x + dx, y + dy, 3., 4.);
                 for (a, b) in [(&a, &b), (&b, &a)] {
-                    // No refinement budget remains: even though these pairs are
-                    // genuinely separated, the direct proof must not promote
-                    // its unrefined candidate to Some(true). Keep this
-                    // exhaustion negative separate from tangent/overlap.
-                    let mut exhausted = 0;
-                    let direct = refined_separated_xy(a, b, &mut exhausted);
-                    assert_ne!(direct, Some(true), "zero-budget exhaustion fabricated separation ({x},{y}) + ({dx},{dy})");
-                    assert_eq!(exhausted, 0, "zero budget was consumed ({x},{y}) + ({dx},{dy})");
+                    // The budget starts at zero, so no refinement split can run.
+                    // Even though these pairs are genuinely separated, the
+                    // unrefined candidate must not be promoted to Some(true).
+                    // This covers only the initial zero-budget refusal; it does
+                    // not exercise budget consumption or exhaustion after a
+                    // split. Keep this negative separate from tangent/overlap.
+                    let mut budget = 0;
+                    let direct = refined_separated_xy(a, b, &mut budget);
+                    assert_ne!(direct, Some(true), "initial zero budget fabricated separation ({x},{y}) + ({dx},{dy})");
+                    assert_eq!(budget, 0, "initial zero budget was consumed ({x},{y}) + ({dx},{dy})");
                 }
             }
         }
