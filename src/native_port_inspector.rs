@@ -25,7 +25,9 @@ struct View {
     document: NativePortProject,
     selected: Option<NodeId>,
     // Indices are scoped to the immutable snapshot loaded by this view.
-    followed_wire: Option<usize>,
+    followed_wire: Option<(usize, NodeId)>,
+    details_scroll_y: f32,
+    details_scroll_max_y: Option<f32>,
     details: Option<Result<Details, String>>,
     search: SidebarSearch,
 }
@@ -56,6 +58,8 @@ impl View {
             return;
         }
         self.selected = Some(id);
+        self.details_scroll_y = 0.;
+        self.details_scroll_max_y = None;
         let graph = &self.document.graph;
         self.details = Some(inspect_node_wire_indices(graph, id).map(|detail| {
             let mut counts = std::collections::BTreeMap::new();
@@ -375,6 +379,7 @@ impl View {
             });
         }
         let mut peer = None;
+        let mut return_to = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading(clip(&self.document.name));
             ui.label("読み取り専用 · 接続情報のみ");
@@ -391,11 +396,36 @@ impl View {
                     ui.label(clip(error));
                 }
                 Some(Ok(d)) => {
-                    if let Some(label) = self
-                        .followed_wire
-                        .and_then(|index| self.wire_caption(d, index))
-                    {
-                        ui.add(egui::Label::new(format!("たどった接続: {label}")).wrap());
+                    if let Some((index, from)) = self.followed_wire {
+                        let label = self.wire_caption(d, index);
+                        // Keep the common short caption and Back on one row.
+                        // At smaller widths the caption can wrap independently.
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(label) = &label {
+                                let caption = format!("たどった接続: {label}");
+                                let link = ui
+                                    .add(
+                                        egui::Label::new(egui::RichText::new(&caption).underline())
+                                            .wrap()
+                                            .sense(egui::Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("接続情報をコピー");
+                                link.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        link.enabled(),
+                                        format!("接続情報をコピー: {label}"),
+                                    )
+                                });
+                                if link.clicked() {
+                                    ui.ctx().copy_text(label.clone());
+                                }
+                            }
+                            if ui.button(format!("元のノード #{from} に戻る")).clicked() {
+                                return_to = Some(from);
+                            }
+                        });
                     }
                     if d.output_is_fixed {
                         ui.label("出力を固定済み。入力は計算に使われません。");
@@ -414,80 +444,122 @@ impl View {
                         + d.declared_inputs.len()
                         + d.incoming.len()
                         + d.outgoing.len();
-                    egui::ScrollArea::vertical()
-                        .id_salt(self.selected)
-                        .show_rows(ui, height, total, |ui, range| {
-                            for i in range {
-                                if let Some(port) = d.outputs.get(i) {
-                                    mono_row(
-                                        ui,
-                                        height,
-                                        format!(
-                                            "出力  {}  [ID {}]  接続 {} 件  {:?}",
-                                            port.label, port.id, d.outgoing_by_output[i], port.kind
-                                        ),
-                                    );
-                                } else if let Some((input, count)) =
-                                    d.declared_inputs.get(i - d.outputs.len())
-                                {
-                                    mono_row(
-                                        ui,
-                                        height,
-                                        format!(
-                                            "入力端子  {}  [{}]  配線 {} 件  {:?}",
-                                            input.label, input.key, count, input.kind
-                                        ),
-                                    );
-                                } else {
-                                    let j = i - d.outputs.len() - d.declared_inputs.len();
-                                    let (name, index, incoming) = if let Some(&index) =
-                                        d.incoming.get(j)
-                                    {
+                    let pitch = height + ui.spacing().item_spacing.y;
+                    let content_height = total as f32 * pitch - ui.spacing().item_spacing.y;
+                    let available = ui.available_height();
+                    let mut page_shift = 0.;
+                    if content_height > available {
+                        let next = self
+                            .details_scroll_max_y
+                            .is_none_or(|end| end - self.details_scroll_y > 0.5);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(
+                                    self.details_scroll_y > 0.5,
+                                    egui::Button::new("詳細の前のページ"),
+                                )
+                                .clicked()
+                            {
+                                page_shift = -1.;
+                            }
+                            if ui
+                                .add_enabled(next, egui::Button::new("詳細の次のページ"))
+                                .clicked()
+                            {
+                                page_shift = 1.;
+                            }
+                        });
+                    }
+                    let viewport = ui.available_height().max(height);
+                    let mut scroll = egui::ScrollArea::vertical().id_salt(self.selected);
+                    if page_shift != 0. {
+                        let page = (viewport / pitch).floor().max(1.) * pitch;
+                        // egui clamps against the rendered content, not the estimated toolbar height.
+                        scroll = scroll.vertical_scroll_offset(
+                            (self.details_scroll_y + page_shift * page).max(0.),
+                        );
+                    }
+                    let area = scroll.show_rows(ui, height, total, |ui, range| {
+                        for i in range {
+                            if let Some(port) = d.outputs.get(i) {
+                                mono_row(
+                                    ui,
+                                    height,
+                                    format!(
+                                        "出力  {}  [ID {}]  接続 {} 件  {:?}",
+                                        port.label, port.id, d.outgoing_by_output[i], port.kind
+                                    ),
+                                );
+                            } else if let Some((input, count)) =
+                                d.declared_inputs.get(i - d.outputs.len())
+                            {
+                                mono_row(
+                                    ui,
+                                    height,
+                                    format!(
+                                        "入力端子  {}  [{}]  配線 {} 件  {:?}",
+                                        input.label, input.key, count, input.kind
+                                    ),
+                                );
+                            } else {
+                                let j = i - d.outputs.len() - d.declared_inputs.len();
+                                let (name, index, incoming) =
+                                    if let Some(&index) = d.incoming.get(j) {
                                         let (position, count) = d.incoming_positions[j];
                                         (format!("入力 {position}/{count}"), index, true)
                                     } else {
                                         ("接続".to_owned(), d.outgoing[j - d.incoming.len()], false)
                                     };
-                                    let Some(caption) = self.wire_caption(d, index) else {
-                                        continue;
-                                    };
-                                    let wire = &self.document.graph.wires()[index];
-                                    let target = if incoming { wire.from.node } else { wire.to };
-                                    let label = format!("{name}  {caption}");
-                                    let response = ui
-                                        .push_id(
-                                            ("navigate-wire", self.selected, index, incoming),
-                                            |ui| {
-                                                fixed_row(
-                                                    ui,
-                                                    height,
-                                                    egui::Button::new(
-                                                        egui::RichText::new(&label).monospace(),
-                                                    )
-                                                    .truncate()
-                                                    .frame(true)
-                                                    .frame_when_inactive(false),
+                                let Some(caption) = self.wire_caption(d, index) else {
+                                    continue;
+                                };
+                                let wire = &self.document.graph.wires()[index];
+                                let target = if incoming { wire.from.node } else { wire.to };
+                                let label = format!("{name}  {caption}");
+                                let response = ui
+                                    .push_id(
+                                        ("navigate-wire", self.selected, index, incoming),
+                                        |ui| {
+                                            fixed_row(
+                                                ui,
+                                                height,
+                                                egui::Button::new(
+                                                    egui::RichText::new(&label).monospace(),
                                                 )
-                                            },
-                                        )
-                                        .inner
-                                        .on_hover_text(format!(
-                                            "ノード #{} を表示\n{label}",
-                                            target
-                                        ))
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if response.clicked() {
-                                        peer = Some((target, index));
-                                    }
+                                                .truncate()
+                                                .frame(true)
+                                                .frame_when_inactive(false),
+                                            )
+                                        },
+                                    )
+                                    .inner
+                                    .on_hover_text(format!("ノード #{} を表示\n{label}", target))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if response.clicked() {
+                                    peer = Some((target, index));
                                 }
                             }
-                        });
+                        }
+                    });
+                    let scroll_max_y = (area.content_size.y - area.inner_rect.height()).max(0.);
+                    if self.details_scroll_max_y != Some(scroll_max_y)
+                        || self.details_scroll_y != area.state.offset.y
+                    {
+                        ctx.request_repaint();
+                    }
+                    self.details_scroll_max_y = Some(scroll_max_y);
+                    self.details_scroll_y = area.state.offset.y;
                 }
             }
         });
-        if let Some((id, index)) = peer {
+        if let Some(from) = return_to {
+            self.followed_wire = None;
+            self.select(from);
+            ctx.request_repaint();
+        } else if let Some((id, index)) = peer {
+            let from = self.selected;
             self.select(id);
-            self.followed_wire = Some(index);
+            self.followed_wire = from.map(|from| (index, from));
             ctx.request_repaint();
         }
     }
@@ -593,6 +665,8 @@ impl eframe::App for Inspector {
                     document,
                     selected: None,
                     followed_wire: None,
+                    details_scroll_y: 0.,
+                    details_scroll_max_y: None,
                     details: None,
                     search: Default::default(),
                 })),
@@ -1046,6 +1120,8 @@ mod tests {
             document: open(&path).unwrap(),
             selected: None,
             followed_wire: None,
+            details_scroll_y: 0.,
+            details_scroll_max_y: None,
             details: None,
             search: Default::default(),
         };
@@ -1399,6 +1475,8 @@ mod tests {
             document: open(&file).unwrap(),
             selected: None,
             followed_wire: None,
+            details_scroll_y: 0.,
+            details_scroll_max_y: None,
             details: None,
             search: Default::default(),
         };
@@ -1587,7 +1665,8 @@ mod tests {
         };
         let tab_to = |view: &mut View, label: &str| {
             for _ in 0..16 {
-                let pos = paint_label(view, label).expect("requested wire row is painted");
+                let pos = paint_label(view, label)
+                    .unwrap_or_else(|| panic!("requested wire row is not painted: {label}"));
                 if let Some(id) = ctx.memory(|m| m.focused())
                     && ctx.read_response(id).is_some_and(|response| {
                         response.sense.senses_click() && response.rect.contains(pos)
@@ -1631,6 +1710,55 @@ mod tests {
             "held Enter cannot follow the reciprocal row"
         );
         let _ = paint(&mut view, vec![enter(false)]);
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(view.selected, Some(target));
+        let back = format!("元のノード #{late} に戻る");
+        assert!(!view.search.matches.is_empty());
+        assert!(paint_label(&mut view, &selected_label).is_none());
+        assert!(
+            paint_label(&mut view, &back).is_some(),
+            "wire navigation must expose a direct return"
+        );
+        let copy_wire = format!("たどった接続: {plus_caption}");
+        fn clipboard_commands(output: egui::FullOutput) -> Vec<String> {
+            output
+                .platform_output
+                .commands
+                .into_iter()
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+                .collect()
+        }
+        assert!(clipboard_commands(paint(&mut view, vec![])).is_empty());
+        assert!(
+            paint_label(&mut view, &copy_wire).is_some(),
+            "followed wire must expose its copy action"
+        );
+        tab_to(&mut view, &copy_wire);
+        assert_eq!(
+            clipboard_commands(paint(&mut view, vec![enter(true)])),
+            [plus_caption.clone()]
+        );
+        assert!(clipboard_commands(paint(&mut view, vec![enter(true)])).is_empty());
+        assert!(clipboard_commands(paint(&mut view, vec![enter(false)])).is_empty());
+        assert_eq!(view.selected, Some(target));
+        assert_eq!(view.search.query, query);
+        assert!(paint_label(&mut view, &back).is_some());
+        tab_to(&mut view, &back);
+        assert!(clipboard_commands(paint(&mut view, vec![enter(true)])).is_empty());
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(
+            view.selected,
+            Some(late),
+            "return must use the exact filtered-out source"
+        );
+        assert_eq!(view.search.query, query);
+        assert!(paint_label(&mut view, &back).is_none());
+        assert!(paint_label(&mut view, &format!("たどった接続: {plus_caption}")).is_none());
+        tab_to(&mut view, &format!("接続  {plus_caption}"));
         let _ = paint(&mut view, vec![enter(true)]);
         let _ = paint(&mut view, vec![enter(false)]);
         assert_eq!(view.selected, Some(target));
@@ -1756,5 +1884,200 @@ mod tests {
         let _ = paint(&mut view, vec![enter(false)]);
         assert_eq!(fs::read(&file).unwrap(), bytes);
         assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn keyboard_pages_reveal_unpainted_wires_without_reordering_or_writing() {
+        use super::{View, egui, open};
+        use nodes::model::{Graph, NodeKind};
+        use nodes::multi_port::{PortRef, X_PORT, native_file::NativePortProject};
+        use nodes::persistence::{Project, ports::native::save_copy};
+        use std::{
+            fs,
+            path::PathBuf,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+                "nodes-v3-wire-pages-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            )));
+        fs::create_dir(&scratch.0).unwrap();
+        let file = scratch.0.join("長い配線.morph");
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let targets: Vec<_> = (0..64)
+            .map(|_| graph.add(NodeKind::Add, [0.; 2]).unwrap())
+            .collect();
+        let tail = targets[targets.len() - 3];
+        // A detached signed output forces V3; the ordinary Point routes alone
+        // would save as V2 and never reach the viewer's pagination test.
+        let signed = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
+        let signed_sink = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let mut doc =
+            NativePortProject::from_legacy(Project::new("配線をページ移動", graph)).unwrap();
+        for target in targets {
+            doc.graph
+                .connect(
+                    PortRef {
+                        node: from,
+                        port: X_PORT,
+                    },
+                    target,
+                    "a",
+                )
+                .unwrap();
+        }
+        nodes::multi_port::list_item::resize(&mut doc.graph, signed, (0, 0), (1, 1)).unwrap();
+        let port = nodes::multi_port::list_item::port_id(-1).unwrap();
+        doc.graph
+            .connect(PortRef { node: signed, port }, signed_sink, "a")
+            .unwrap();
+        save_copy(&file, &doc).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let mut view = View {
+            document: open(&file).unwrap(),
+            selected: None,
+            followed_wire: None,
+            details_scroll_y: 0.,
+            details_scroll_max_y: None,
+            details: None,
+            search: Default::default(),
+        };
+        for width in [700., 370.] {
+            view.select(from);
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 360.));
+            let frame = |view: &mut View, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(rect),
+                        events,
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |c| view.show(c),
+                )
+            };
+            let key = |view: &mut View, key| {
+                for pressed in [true, false] {
+                    let _ = frame(
+                        view,
+                        vec![egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                }
+            };
+            fn label_center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(shape.visual_bounding_rect().center())
+                    }
+                    egui::Shape::Vec(children) => {
+                        children.iter().find_map(|s| label_center(s, label))
+                    }
+                    _ => None,
+                }
+            }
+            let position = |view: &mut View, label: &str| {
+                frame(view, vec![]).shapes.iter().find_map(|item| {
+                    label_center(&item.shape, label).filter(|p| item.clip_rect.contains(*p))
+                })
+            };
+            let focus = |view: &mut View, label: &str| {
+                for _ in 0..28 {
+                    let pos = position(view, label)
+                        .expect("keyboard paging control or requested wire must be visible");
+                    if let Some(id) = ctx.memory(|m| m.focused())
+                        && ctx
+                            .read_response(id)
+                            .is_some_and(|r| r.sense.senses_click() && r.rect.contains(pos))
+                    {
+                        return;
+                    }
+                    key(view, egui::Key::Tab);
+                }
+                panic!("Tab must reach {label}");
+            };
+            let wire = format!("接続  #{from}:X [ID {X_PORT}] → #{tail}:a");
+            const PREVIOUS: &str = "詳細の前のページ";
+            const NEXT: &str = "詳細の次のページ";
+            let previous_button = position(&mut view, PREVIOUS).expect("Previous is painted");
+            let next_button = position(&mut view, NEXT).expect("Next is painted");
+            if width == 370. {
+                assert!(
+                    next_button.y > previous_button.y + 5.,
+                    "narrow toolbar must wrap"
+                );
+            }
+            assert!(
+                position(&mut view, &wire).is_none(),
+                "test target must initially be clipped out"
+            );
+            for _ in 0..64 {
+                let _ = position(&mut view, &wire);
+                if view
+                    .details_scroll_max_y
+                    .is_some_and(|end| end - view.details_scroll_y <= 0.5)
+                {
+                    break;
+                }
+                let previous = view.details_scroll_y;
+                focus(&mut view, "詳細の次のページ");
+                key(&mut view, egui::Key::Enter);
+                assert!(view.details_scroll_y > previous, "next page must advance");
+                assert_eq!(view.selected, Some(from), "paging cannot select a peer");
+                assert!(view.search.query.is_empty());
+            }
+            if width == 700. {
+                assert!(
+                    position(&mut view, &wire).is_some(),
+                    "paging must expose the late wire"
+                );
+            }
+            let end = view
+                .details_scroll_max_y
+                .expect("painted area must have measured extent");
+            assert!(
+                (view.details_scroll_y - end).abs() <= 0.5,
+                "must reach measured bottom"
+            );
+            let before = view.details_scroll_y;
+            focus(&mut view, "詳細の前のページ");
+            key(&mut view, egui::Key::Enter);
+            assert!(
+                view.details_scroll_y < before,
+                "previous page must move away from bottom"
+            );
+            focus(&mut view, "詳細の次のページ");
+            key(&mut view, egui::Key::Enter);
+            if width == 700. {
+                focus(&mut view, &wire);
+                key(&mut view, egui::Key::Enter);
+                assert_eq!(view.selected, Some(tail));
+            } else {
+                assert!((view.details_scroll_y - end).abs() <= 0.5);
+                assert_eq!(view.selected, Some(from));
+            }
+        }
+        assert_eq!(view.document, doc);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
     }
 }
