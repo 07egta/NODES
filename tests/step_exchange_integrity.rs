@@ -507,3 +507,124 @@ fn rational_half_torus_support_survives_two_strict_step_round_trips() {
         }
     }
 }
+
+#[test]
+fn authored_two_degree_half_torus_sector_keeps_its_step_gap() {
+    use solidcraft_geom::brep::{Face, Surface};
+    use std::collections::BTreeMap;
+
+    // Authored externally as the upper half of a 358-degree torus sector
+    // (R=20, r=5); each end of the missing sweep has its own real face.
+    // This is not the tiny numerical join of the full annular fixture.
+    let source = include_str!("step-conformance/half-torus-two-degree-gap.step");
+    let expected =
+        (2. * std::f64::consts::PI - std::f64::consts::PI / 90.) * 20. * std::f64::consts::PI * 25.
+            / 2.;
+    let full = 500. * std::f64::consts::PI.powi(2);
+    let mut step = source.to_owned();
+    for cycle in 0..=1 {
+        let solids = kb::step_import(&step, &go).expect("strict sector STEP import");
+        let [solid] = solids.as_slice() else {
+            panic!("one solid after cycle {cycle}");
+        };
+        assert!(solid.native_is_closed() && !solid.body().is_mesh());
+        let (brep, _) = solid
+            .body()
+            .inspection_topology()
+            .expect("native sector inspection");
+        let [shell] = brep.shells.as_slice() else {
+            panic!("one native sector shell");
+        };
+        let vec = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
+        let mut bottom = None;
+        let mut radial = Vec::new();
+        let mut skin = None;
+        for face in &shell.faces {
+            let (p, u, v) = match &face.surface {
+                Surface::Plane {
+                    origin,
+                    u_axis,
+                    v_axis,
+                } => (vec(*origin), vec(*u_axis), vec(*v_axis)),
+                Surface::PlaneThrough {
+                    origin,
+                    u_point,
+                    v_point,
+                } => (
+                    vec(*origin),
+                    vec(*u_point) - vec(*origin),
+                    vec(*v_point) - vec(*origin),
+                ),
+                _ => {
+                    assert!(skin.replace(face).is_none(), "single curved sector wall");
+                    continue;
+                }
+            };
+            let normal = u.cross(v).normalized().expect("valid plane");
+            let n = if face.forward { normal } else { -normal };
+            if n.z < -1. + 1e-10 {
+                assert!(p.z.abs() < 1e-8);
+                assert!(
+                    bottom.replace(face).is_none(),
+                    "single annular sector floor"
+                );
+            } else {
+                assert!(
+                    n.z.abs() <= 1e-10 && n.dot(p).abs() < 1e-8,
+                    "vertical end cap through the authored axis"
+                );
+                radial.push((face, n));
+            }
+        }
+        let [(left, n0), (right, n1)] = radial.as_slice() else {
+            panic!("two separate meridional end caps");
+        };
+        let dot = n0.dot(*n1);
+        assert!(
+            dot < 0.,
+            "outward ends face opposite sides of the intentional gap"
+        );
+        let gap = n0.cross(*n1).z.abs().atan2(-dot);
+        assert!((gap - std::f64::consts::PI / 90.).abs() < 1e-8);
+        let edges = |face: &Face| {
+            let mut result = BTreeMap::new();
+            for use_edge in face.loops.iter().flatten() {
+                assert!(
+                    result.insert(use_edge.edge, use_edge.forward).is_none(),
+                    "fixture does not retrace boundary edges"
+                );
+            }
+            result
+        };
+        let bottom = edges(bottom.expect("sector floor"));
+        let skin = edges(skin.expect("sector skin"));
+        let left = edges(left);
+        let right = edges(right);
+        assert!(left.keys().all(|e| !right.contains_key(e)));
+        for end in [&left, &right] {
+            for neighbor in [&bottom, &skin] {
+                let shared = end
+                    .iter()
+                    .filter_map(|(id, dir)| neighbor.get(id).map(|opposite| (*dir, *opposite)))
+                    .collect::<Vec<_>>();
+                assert!(
+                    !shared.is_empty(),
+                    "each cap meets both curved skin and floor"
+                );
+                assert!(
+                    shared.into_iter().all(|(a, b)| a != b),
+                    "every shared edge is used in opposite directions"
+                );
+            }
+        }
+        // This is the legacy estimator, not an assertion of exact geometric volume.
+        let sampled = sk::measure_mass(solid.body()).unwrap().volume;
+        assert!(
+            (sampled - expected).abs() < 8. && full - sampled > 15.,
+            "legacy result must describe the sector, not the full torus: {sampled}"
+        );
+        if cycle == 0 {
+            step = kb::step_export(&[solid], &go).expect("re-export native sector");
+        }
+    }
+}
