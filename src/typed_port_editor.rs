@@ -842,6 +842,17 @@ impl eframe::App for Editor {
                 .take(SHOWN_LIMIT)
                 .collect();
 
+            if self.pending.is_some() && !query.is_empty() && targets.is_empty() {
+                ui.label("絞り込みで接続先が見つかりません。選択中の出力はそのままです。");
+                let can_clear = !self.node_filter.composing
+                    && !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
+                if ui.add_enabled(can_clear, egui::Button::new("接続先の絞り込みを解除")).clicked() {
+                    self.node_filter.draft.clear();
+                    self.node_filter.applied.clear();
+                    ui.ctx().request_repaint();
+                }
+            }
+
             let mut scroll = egui::ScrollArea::vertical();
             if filter_changed {
                 scroll = scroll.vertical_scroll_offset(0.);
@@ -3777,6 +3788,228 @@ mod tests {
             volumes[&vec![9, 1, 4]]
         );
     }
+    #[test]
+    fn removing_hidden_destination_filter_preserves_the_selected_output() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let mut expected = PortProject::from_legacy(Project::new("filter route", graph)).unwrap();
+        let before = expected.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged.morph"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(860., 680.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let visible = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+        };
+        let click = |e: &mut Editor,
+                     paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                     label: &str| {
+            let pos =
+                visible(&paint(e, vec![]), label).unwrap_or_else(|| panic!("missing {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(e, vec![egui::Event::PointerMoved(pos), event(true)]);
+            let _ = paint(e, vec![event(false)]);
+        };
+        click(&mut editor, &mut paint, "ノード名または #番号");
+        let _ = paint(&mut editor, vec![egui::Event::Text(format!("#{source}"))]);
+        let input = format!("#{target} 入力 A");
+        assert!(visible(&paint(&mut editor, vec![]), &input).is_none());
+        click(&mut editor, &mut paint, &format!("#{source} 出力 Y"));
+        let output = PortRef {
+            node: source,
+            port: Y_PORT,
+        };
+        let lease = editor.session.lease();
+        assert_eq!(editor.pending.as_ref().map(|(p, _)| *p), Some(output));
+        assert!(
+            visible(&paint(&mut editor, vec![]), "接続先の絞り込みを解除").is_some(),
+            "hidden destinations leave a selected output without a clear action"
+        );
+        click(&mut editor, &mut paint, "接続先の絞り込みを解除");
+        assert_eq!(editor.pending.as_ref().map(|(p, _)| *p), Some(output));
+        assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+        assert_eq!(editor.session.encoded(), before);
+        assert!(visible(&paint(&mut editor, vec![]), &input).is_some());
+        click(&mut editor, &mut paint, &input);
+        expected.connect(output, target, "a").unwrap();
+        assert_eq!(editor.session.encoded(), expected.encode().unwrap());
+    }
+
+    #[test]
+    fn clear_filter_requires_fresh_pointer_press_after_same_frame_japanese_commit() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let mut expected = PortProject::from_legacy(Project::new("filter route", graph)).unwrap();
+        let before = expected.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged.morph"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(860., 680.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let visible = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+        };
+        let click = |e: &mut Editor,
+                     paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                     label: &str| {
+            let pos =
+                visible(&paint(e, vec![]), label).unwrap_or_else(|| panic!("missing {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(e, vec![egui::Event::PointerMoved(pos), event(true)]);
+            let _ = paint(e, vec![event(false)]);
+        };
+        click(&mut editor, &mut paint, "ノード名または #番号");
+        let _ = paint(&mut editor, vec![egui::Event::Text(format!("#{source}"))]);
+        let input = format!("#{target} 入力 A");
+        assert!(visible(&paint(&mut editor, vec![]), &input).is_none());
+        click(&mut editor, &mut paint, &format!("#{source} 出力 Y"));
+        let output = PortRef {
+            node: source,
+            port: Y_PORT,
+        };
+        let lease = editor.session.lease();
+        assert_eq!(editor.pending.as_ref().map(|(p, _)| *p), Some(output));
+        assert!(
+            visible(&paint(&mut editor, vec![]), "接続先の絞り込みを解除").is_some(),
+            "hidden destinations leave a selected output without a clear action"
+        );
+        let button = "接続先の絞り込みを解除";
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let _ = paint(
+            &mut editor,
+            vec![key(egui::Key::F, true, egui::Modifiers::COMMAND)],
+        );
+        let _ = paint(
+            &mut editor,
+            vec![key(egui::Key::F, false, egui::Modifiers::COMMAND)],
+        );
+        let _ = paint(
+            &mut editor,
+            vec![key(egui::Key::Home, true, egui::Modifiers::NONE)],
+        );
+        let focused = paint(
+            &mut editor,
+            vec![
+                key(egui::Key::Home, false, egui::Modifiers::NONE),
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+            ],
+        );
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter"))));
+        let pos = visible(&focused, button).expect("clear button painted at focused search");
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let pressed = paint(
+            &mut editor,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Preedit("かくてい".into())),
+                egui::Event::Ime(egui::ImeEvent::Commit("確定".into())),
+                egui::Event::PointerMoved(pos),
+                pointer(true),
+            ],
+        );
+        let committed = format!("確定#{source}");
+        assert_eq!(
+            editor.node_filter.applied, committed,
+            "fixture needs a real IME commit"
+        );
+        assert_eq!(editor.node_filter.draft, committed);
+        assert_eq!(visible(&pressed, button), Some(pos), "button must not move");
+        assert!(visible(&pressed, &input).is_none());
+        let _ = paint(&mut editor, vec![]);
+        let released = paint(&mut editor, vec![pointer(false)]);
+        assert_eq!(
+            editor.node_filter.applied, committed,
+            "same IME gesture cleared the committed query"
+        );
+        assert_eq!(editor.node_filter.draft, committed);
+        assert!(visible(&released, &input).is_none());
+        assert_eq!(editor.pending.as_ref().map(|(p, _)| *p), Some(output));
+        assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+        assert_eq!(editor.session.encoded(), before);
+        click(&mut editor, &mut paint, button);
+        assert!(editor.node_filter.applied.is_empty() && editor.node_filter.draft.is_empty());
+        assert_eq!(editor.pending.as_ref().map(|(p, _)| *p), Some(output));
+        assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+        assert_eq!(editor.session.encoded(), before);
+        assert!(visible(&paint(&mut editor, vec![]), &input).is_some());
+        click(&mut editor, &mut paint, &input);
+        expected.connect(output, target, "a").unwrap();
+        assert_eq!(editor.session.encoded(), expected.encode().unwrap());
+    }
+
     #[test]
     fn node_filter_reaches_late_targets_without_changing_project_order_or_history() {
         let mut g = Graph::default();
