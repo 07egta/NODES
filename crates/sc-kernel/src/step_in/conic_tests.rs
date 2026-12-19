@@ -880,3 +880,130 @@ fn tiny_positive_64_to_1_step_gauge_preserves_doubly_curved_surface_hessian() {
     just_wider[0][0] = f64::from_bits(power.to_bits() - 1);
     assert_eq!(bits(just_wider), split(just_wider), "do not rescale beyond the verified 64:1 bound");
 }
+
+#[test]
+fn sixty_four_to_one_quadratic_trim_keeps_curved_boundaries_on_disk() {
+    use solidcraft_geom::Vec3;
+    use std::io::Write;
+    let height = |x: f64, y: f64| x * x / 4. + y * y / 12. + x * y / 12.;
+    let open = |bytes: &str| {
+        let doc = step_import(bytes).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        assert_eq!(doc.bodies.len(), 1);
+        let sheet = &doc.bodies[0];
+        assert!(!sheet.closed && !sheet.body.is_mesh());
+        let plan = sheet.body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!((plan.faces.len(), plan.edges.len()), (1, 4));
+        let mesh = plan.evaluate();
+        let area = mesh.measure().area;
+        assert!((area - 1.232_510_916_236).abs() < 0.015, "trimmed curved area={area}");
+        for (x, y) in [(0.75, 1.2), (1., 1.5), (1.25, 1.75)] {
+            let z = height(x, y);
+            let (dist, face) = mesh.raycast(Vec3::new(x, y, z + 1.), -Vec3::Z).expect("trimmed quadratic surface");
+            assert!((dist - 1.).abs() < 0.005, "curved height at ({x},{y})");
+            let [a, b, c] = mesh.triangles[face].map(|i| mesh.positions[i as usize]);
+            let got = (b - a).cross(c - a).normalized().unwrap();
+            let want = Vec3::new(-x / 2. - y / 12., -y / 6. - x / 12., 1.).normalized().unwrap();
+            assert!(got.dot(want) > 0.99, "curved normal at ({x},{y})");
+        }
+        for (x, y) in [(0.25, 1.5), (1.75, 1.5), (1., 0.75), (1., 2.25)] {
+            assert!(mesh.raycast(Vec3::new(x, y, height(x, y) + 1.), -Vec3::Z).is_none());
+        }
+        doc
+    };
+    struct Staged(std::path::PathBuf);
+    impl Drop for Staged {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    for (label, raw) in [("ordinary", include_str!("fixtures/curved-ordinary.step")), ("tiny", include_str!("fixtures/curved-tiny.step"))] {
+        let solid = open(raw);
+        let exported = step_export(&[&solid.bodies[0].body], "Quadratic rational interior").unwrap();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("nodes-quadratic-trim-{label}-{}-{nonce}.step", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        let cleanup = Staged(path);
+        file.write_all(exported.as_bytes()).unwrap();
+        drop(file);
+        let exact = std::fs::read_to_string(&cleanup.0).unwrap();
+        assert_eq!(exact, exported);
+        let _ = open(&exact);
+        if label == "tiny"
+            && let Some(receipt) = std::env::var_os("NODES_QUADRATIC_TRIM_64_STEP")
+        {
+            std::fs::File::create_new(receipt).unwrap().write_all(exact.as_bytes()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn reflected_tiny_nonuniform_open_trim_keeps_visible_side_after_step_roundtrip() {
+    use solidcraft_geom::Vec3;
+    let initial = include_str!("fixtures/tiny_nonuniform_open_trim.step");
+    let lift = |x: f64, y: f64| {
+        let z = x * y / 6.;
+        Vec3::new(7. + 0.6 * x + 0.8 * z, -4. + y, 5. - 0.8 * x + 0.6 * z)
+    };
+    let map_point = |p: Vec3, mirrored| if mirrored { Vec3::new(20. - p.x, p.y, p.z) } else { p };
+    let map_dir = |p: Vec3, mirrored| if mirrored { Vec3::new(-p.x, p.y, p.z) } else { p };
+    let sample = |body: &crate::Body, mirrored| {
+        let plan = body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!((plan.faces.len(), plan.edges.len()), (1, 4));
+        let mesh = plan.evaluate();
+        let up = map_dir(Vec3::new(0.8, 0., 0.6), mirrored);
+        let area = mesh.measure().area;
+        assert!((area - 1.046_286_281_598_55).abs() < 0.02, "mirror area {area}");
+        for (x, y) in [(1., 1.5), (0.75, 1.25), (1.25, 1.75)] {
+            let q = map_point(lift(x, y), mirrored);
+            let (distance, index) = mesh.raycast(q + up, -up).expect("trimmed material exists");
+            assert!((distance - 1.).abs() < 0.005);
+            let [a, b, c] = mesh.triangles[index].map(|i| mesh.positions[i as usize]);
+            let normal = (b - a).cross(c - a).normalized().unwrap();
+            let expected = map_dir(Vec3::new(4.8 - 0.6 * y, -x, 3.6 + 0.8 * y), mirrored).normalized().unwrap();
+            assert!(normal.dot(expected) > 0.99, "reflection flipped the physical face side");
+        }
+        for (x, y) in [(0.25, 1.5), (1.75, 1.5), (1., 0.75), (1., 2.25)] {
+            assert!(mesh.raycast(map_point(lift(x, y), mirrored) + up, -up).is_none(), "material outside trim");
+        }
+        if mirrored {
+            let original = lift(1., 1.5);
+            let vertical = Vec3::new(0.8, 0., 0.6);
+            assert!(mesh.raycast(original + vertical, -vertical).is_none(), "old unreflected material survived");
+        }
+    };
+    let open = |bytes: &str| {
+        let doc = step_import(bytes).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        assert_eq!(doc.bodies.len(), 1);
+        assert!(!doc.bodies[0].closed && !doc.bodies[0].body.is_mesh());
+        doc
+    };
+    let original = open(initial);
+    sample(&original.bodies[0].body, false);
+    let mirror = crate::place_matrix(&original.bodies[0].body, [[-1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [20., 0., 0., 1.]]).unwrap();
+    sample(&mirror, true);
+    let bytes = step_export(&[&mirror], "Reflected tiny nonuniform open trim").unwrap();
+    use std::io::Write;
+    struct KeptStep(Option<std::path::PathBuf>);
+    impl Drop for KeptStep {
+        fn drop(&mut self) {
+            if let Some(path) = &self.0 {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    let receipt = std::env::var_os("NODES_REFLECTED_NONUNIFORM_STEP").map(std::path::PathBuf::from);
+    let output = receipt.clone().unwrap_or_else(|| {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("nodes-readback-reflected-trim-{}-{nonce}.step", std::process::id()))
+    });
+    let mut file = std::fs::File::create_new(&output).unwrap();
+    let _cleanup = KeptStep(receipt.is_none().then_some(output.clone()));
+    file.write_all(bytes.as_bytes()).unwrap();
+    drop(file);
+    let saved = std::fs::read_to_string(output).unwrap();
+    assert_eq!(saved, bytes);
+    let result = open(&saved);
+    sample(&result.bodies[0].body, true);
+}
