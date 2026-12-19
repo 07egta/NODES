@@ -4,6 +4,7 @@ mod copy;
 mod fold_tests;
 pub(crate) use copy::publish_manual_backup;
 
+use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use eframe::egui;
 use nodes::model::{Node, NodeId, NodeKind};
 use nodes::multi_port::session::{PortEditLease, PortSession, WireGesture};
@@ -970,6 +971,8 @@ impl Drop for OpenTask {
 
 struct OpeningEditor {
     label: String,
+    directory: PathBuf,
+    retry_picker: Option<FilePicker>,
     task: Option<OpenTask>,
     editor: Option<Editor>,
     notice: String,
@@ -985,6 +988,11 @@ impl OpeningEditor {
             .filter(|c| !c.is_control())
             .take(100)
             .collect();
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_path_buf();
         let stop = Arc::new(AtomicBool::new(false));
         let signal = stop.clone();
         let (tx, ready) = mpsc::sync_channel(1);
@@ -1012,6 +1020,8 @@ impl OpeningEditor {
         if started.is_ok() {
             Self {
                 label,
+                directory,
+                retry_picker: None,
                 task: Some(OpenTask { stop, ready }),
                 editor: None,
                 notice: String::new(),
@@ -1019,6 +1029,8 @@ impl OpeningEditor {
         } else {
             Self {
                 label,
+                directory,
+                retry_picker: None,
                 task: None,
                 editor: None,
                 notice: "読み込みを開始できませんでした。".into(),
@@ -1085,11 +1097,30 @@ impl eframe::App for OpeningEditor {
                         ui.label(detail);
                     });
                 }
+                if ui.button("別の作品を選ぶ").clicked() {
+                    self.retry_picker = Some(FilePicker::new(
+                        FileTask::EditTaggedPorts,
+                        self.directory.clone(),
+                        String::new(),
+                    ));
+                }
                 if ui.button("このウィンドウを閉じる").clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         });
+        if let Some(event) = self
+            .retry_picker
+            .as_mut()
+            .and_then(|picker| picker.show(ctx))
+        {
+            self.retry_picker = None;
+            if let PickerEvent::Chosen(path) = event {
+                *self = Self::start(path, ctx);
+                ctx.request_repaint();
+                return;
+            }
+        }
         if let Some(task) = &self.task {
             // Cancel outranks even a completion already in the channel.
             let result = if clicked || escape_without_ime(ctx) {
@@ -1250,6 +1281,8 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let mut opening = OpeningEditor {
             label: "試作.morph".into(),
+            directory: PathBuf::from("."),
+            retry_picker: None,
             task: Some(OpenTask {
                 stop: stop.clone(),
                 ready,
@@ -1338,10 +1371,11 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
         let mut frame = eframe::Frame::_new_kittest();
-        let mut paint = |open: &mut OpeningEditor| {
+        let mut paint = |open: &mut OpeningEditor, events| {
             ctx.run(
                 egui::RawInput {
                     focused: true,
+                    events,
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(760., 620.),
@@ -1356,11 +1390,11 @@ mod tests {
             let end = Instant::now() + Duration::from_secs(2);
             while open.task.is_some() {
                 assert!(Instant::now() < end);
-                let _ = paint(&mut open);
+                let _ = paint(&mut open, vec![]);
                 std::thread::sleep(Duration::from_millis(2));
             }
-            let visible = paint(&mut open);
-            match (open.editor, expected) {
+            let visible = paint(&mut open, vec![]);
+            match (open.editor.as_ref(), expected) {
                 (Some(e), Some(bytes)) => {
                     assert_eq!(e.session.encoded(), bytes);
                     assert!(!e.session.can_undo() && !e.session.can_redo());
@@ -1385,6 +1419,55 @@ mod tests {
                         !painted(&open.notice),
                         "raw parser details belong behind an explicit disclosure"
                     );
+                    let action = "別の作品を選ぶ";
+                    assert!(
+                        painted(action),
+                        "failed typed load must allow another file without reopening the window"
+                    );
+                    let click = |open: &mut OpeningEditor,
+                                 label: &str,
+                                 draw: &mut dyn FnMut(
+                        &mut OpeningEditor,
+                        Vec<egui::Event>,
+                    ) -> egui::FullOutput| {
+                        let position = (0..3)
+                            .find_map(|_| {
+                                draw(open, vec![]).shapes.iter().find_map(|item| {
+                                    find(&item.shape, label).filter(|p| item.clip_rect.contains(*p))
+                                })
+                            })
+                            .unwrap_or_else(|| panic!("missing retry control: {label}"));
+                        let _ = draw(open, vec![egui::Event::PointerMoved(position)]);
+                        for pressed in [true, false] {
+                            let _ = draw(
+                                open,
+                                vec![egui::Event::PointerButton {
+                                    pos: position,
+                                    button: egui::PointerButton::Primary,
+                                    pressed,
+                                    modifiers: egui::Modifiers::NONE,
+                                }],
+                            );
+                        }
+                    };
+                    click(&mut open, action, &mut paint);
+                    click(&mut open, "キャンセル", &mut paint);
+                    assert!(open.task.is_none() && open.editor.is_none());
+                    click(&mut open, action, &mut paint);
+                    click(&mut open, "    tagged.morph", &mut paint);
+                    click(&mut open, "複数出力エディターで開く", &mut paint);
+                    let end = Instant::now() + Duration::from_secs(2);
+                    while open.task.is_some() {
+                        assert!(Instant::now() < end);
+                        let _ = paint(&mut open, vec![]);
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    let retried = open
+                        .editor
+                        .as_ref()
+                        .expect("valid tagged retry must become editable in the same window");
+                    assert_eq!(retried.session.encoded(), tagged);
+                    assert!(retried.pending.is_none() && retried.last_copy.is_none());
                 }
                 _ => panic!("strict tagged opening mismatch"),
             }
@@ -3416,6 +3499,8 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let mut opening = OpeningEditor {
             label: "new.json".into(),
+            directory: PathBuf::from("."),
+            retry_picker: None,
             task: None,
             editor: Some(editor),
             notice: String::new(),
@@ -3531,6 +3616,8 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let mut opening = OpeningEditor {
             label: "new.json".into(),
+            directory: PathBuf::from("."),
+            retry_picker: None,
             task: Some(OpenTask {
                 stop: stop.clone(),
                 ready,
