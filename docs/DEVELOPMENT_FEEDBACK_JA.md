@@ -3820,3 +3820,7 @@
 ### 12/19 19:02 JST / 内向きSTEPとLinux CI
 - [Draft #2380](https://github.com/07egta/NODES/pull/2380) `19a15ea1136d787d249b73024e44de64f9eceb77`: 内向き指定の開いた双曲面を検証。NODESの書き出しと再読込で内向きが保たれ、OCCTでも測定3点が内向き。面積と4辺の境界は同じ。Linux15件、実出力の外部読込3件合格。閉じた立体やWindowsは未検証。
 - [#2368](https://github.com/07egta/NODES/pull/2368) 修正後のCheck 50471390225でLinuxの全ターゲット試験が合格。カーネル、Windows、配布物はまだ別途確認。main未統合。
+
+### 12/19 19:08 JST / V3配線の出力名とテストのLint
+- [Draft #2384](https://github.com/07egta/NODES/pull/2384) `1ad61b2c4ceedfc8b059f6acecec5aa2e05c7fe3`（#2357に積み重ね）: 同じ安定ID 1を持つPoint XとDispatch Aを、配線の発生元ごとに区別。符号付きList Item・入力順・ファイル不変も確認。実V3を開くLinuxテスト6件合格。通常編集とWindowsは未検証。
+- [Draft #2376](https://github.com/07egta/NODES/pull/2376) `0207cc5771192b94dcb79d028c9fc66cb162a582`: hosted Clippyが指摘したSTLテストの固定長レコード走査だけを修正。Linux8件とfmt合格。新しいGitHub結果は未確認。
