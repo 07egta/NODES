@@ -106,6 +106,7 @@ pub struct StlExportUi {
     settings_loaded: bool,
     project_destination: Option<PathBuf>,
     last_files: Vec<PathBuf>,
+    slicer_file_index: usize,
     last_export_stamps: std::collections::HashMap<PathBuf, ExportOverwriteSnapshot>,
     status: Option<(String, bool)>,
     notice: Option<(String, bool)>,
@@ -133,6 +134,7 @@ impl StlExportUi {
             settings_loaded: false,
             project_destination: None,
             last_files: Vec::new(),
+            slicer_file_index: 0,
             last_export_stamps: std::collections::HashMap::new(),
             status: None,
             notice: None,
@@ -351,6 +353,7 @@ impl StlExportUi {
         self.cancel_picker();
         self.project_destination = None;
         self.last_files.clear();
+        self.slicer_file_index = 0;
         self.last_export_stamps.clear();
         self.status = None;
         self.notice = None;
@@ -481,6 +484,9 @@ impl StlExportUi {
                     .map(|stamp| (path.clone(), stamp))
             })
             .collect();
+        if self.last_files != files || self.slicer_file_index >= files.len() {
+            self.slicer_file_index = 0;
+        }
         self.last_files = files;
     }
 
@@ -565,12 +571,37 @@ impl StlExportUi {
         }
     }
 
+    fn slicer_target(&self) -> Option<&Path> {
+        self.last_files
+            .get(self.slicer_file_index)
+            .or_else(|| self.last_files.first())
+            .map(PathBuf::as_path)
+    }
+
     fn open_slicer(&mut self, sources: &StlSources) -> Option<UiRequest> {
+        self.open_slicer_with(sources, launch_slicer)
+    }
+
+    fn open_slicer_with(
+        &mut self,
+        sources: &StlSources,
+        launch: impl FnOnce(&Path, &Path) -> Result<(), String>,
+    ) -> Option<UiRequest> {
         self.ensure_settings();
-        let Some(file) = self.last_files.first().cloned() else {
+        let Some(file) = self.slicer_target().map(Path::to_path_buf) else {
             self.say("先に書き出してから開いてください。", true);
             return None;
         };
+        if !file.is_file() {
+            self.say(
+                format!(
+                    "{} を開けません。ファイルが移動・削除されていないか確認してください。",
+                    display_name(&file)
+                ),
+                true,
+            );
+            return None;
+        }
         let exe = self
             .stored
             .slicer_exe
@@ -583,7 +614,7 @@ impl StlExportUi {
                 directory: sources.start_dir.clone(),
             });
         };
-        match launch_slicer(&exe, &file) {
+        match launch(&exe, &file) {
             Ok(()) => {
                 self.stored.slicer_exe = Some(exe);
                 self.persist();
@@ -795,7 +826,7 @@ impl StlExportUi {
                 action = Some(Action::Quick);
             }
             if !self.last_files.is_empty() {
-                let label = if self.last_files.len()>1 {"先頭のファイルをスライサーで開く"}else{"スライサーで開く"};
+                let label = if self.last_files.len()>1 {"選んだファイルをスライサーで開く"}else{"スライサーで開く"};
                 if ui.button(label).clicked() {
                     action = Some(Action::OpenSlicer);
                 }
@@ -810,15 +841,30 @@ impl StlExportUi {
                 action = Some(Action::PickSlicer);
             }
         });
-        if let [first, rest @ ..] = self.last_files.as_slice()
-            && !rest.is_empty()
-        {
-            let label = format!("開くファイル：{}", display_name(first));
+        if self.last_files.len() > 1 {
+            let files = &self.last_files;
+            let picked = &mut self.slicer_file_index;
+            *picked = (*picked).min(files.len() - 1);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("スライサーに渡すファイル");
+                egui::ComboBox::from_id_salt("stl-export-slicer-file")
+                    .selected_text(display_name(&files[*picked]))
+                    .width(ui.available_width().clamp(100., 220.))
+                    .show_ui(ui, |ui| {
+                        for (index, path) in files.iter().enumerate() {
+                            ui.selectable_value(picked, index, display_name(path));
+                        }
+                    });
+            });
+            let label = format!(
+                "開くファイル：{}",
+                display_name(self.slicer_target().expect("multiple eligible outputs"))
+            );
             ui.add(egui::Label::new(theme::small(label.as_str())).truncate())
                 .on_hover_text(label);
             ui.label(theme::small(format!(
                 "残り{}件は自動で開きません。",
-                rest.len()
+                files.len() - 1
             )));
         }
         if let Some((text, error)) = &self.status {
@@ -1588,7 +1634,7 @@ mod split_overwrite_tests {
             };
             if split {
                 assert!(
-                    shown("先頭のファイルをスライサーで開く"),
+                    shown("選んだファイルをスライサーで開く"),
                     "split export must disclose the first-only slicer action"
                 );
                 assert!(shown("開くファイル：part_01.stl"));
@@ -1596,7 +1642,7 @@ mod split_overwrite_tests {
                 assert!(!shown("スライサーで開く"));
             } else {
                 assert!(shown("スライサーで開く"));
-                assert!(!shown("先頭のファイルをスライサーで開く"));
+                assert!(!shown("選んだファイルをスライサーで開く"));
             }
             assert_eq!(ui.last_files, files);
             assert_eq!(
@@ -1607,6 +1653,160 @@ mod split_overwrite_tests {
                 before
             );
         }
+    }
+
+    #[test]
+    fn moved_slicer_selection_never_launches_or_falls_back() {
+        let d = Temp::new("slicer-moved-selection");
+        let mut ui = split_ui();
+        let src = split_sources(&d.0);
+        let base = d.0.join("part.stl");
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        let paths = ui.last_files.clone();
+        assert_eq!(paths.len(), 2);
+        let first_bytes = std::fs::read(&paths[0]).unwrap();
+        let second_bytes = std::fs::read(&paths[1]).unwrap();
+        let fake_exe = d.0.join("slicer-stub.exe");
+        std::fs::write(&fake_exe, b"never executed").unwrap();
+        ui.stored.slicer_exe = Some(fake_exe.clone());
+        ui.slicer_file_index = 1;
+        let moved = d.0.join("moved-away.stl");
+        std::fs::rename(&paths[1], &moved).unwrap();
+        let called = std::cell::Cell::new(false);
+        assert!(
+            ui.open_slicer_with(&src, |_, _| {
+                called.set(true);
+                Ok(())
+            })
+            .is_none()
+        );
+        assert!(
+            !called.get(),
+            "missing selected export must not reach the launcher"
+        );
+        let (message, is_error) = ui.take_notice().unwrap();
+        assert!(is_error && message.contains(&display_name(&paths[1])));
+        assert_eq!(ui.last_files, paths);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), first_bytes);
+        assert_eq!(std::fs::read(&moved).unwrap(), second_bytes);
+        // Positive control: restoring the same path sends only the second file.
+        std::fs::rename(&moved, &paths[1]).unwrap();
+        assert!(
+            ui.open_slicer_with(&src, |exe, selected| {
+                assert_eq!(exe, fake_exe);
+                assert_eq!(selected, paths[1]);
+                called.set(true);
+                Ok(())
+            })
+            .is_none()
+        );
+        assert!(called.get());
+    }
+
+    #[test]
+    fn split_slicer_selector_can_choose_second_export_without_writing() {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(shape.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(|child| find(child, label)),
+                _ => None,
+            }
+        }
+        let d = Temp::new("slicer-second-output");
+        let mut ui = split_ui();
+        let src = split_sources(&d.0);
+        let base = d.0.join("part.stl");
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        let paths = ui.last_files.clone();
+        assert_eq!(paths.len(), 2);
+        let before = paths
+            .iter()
+            .map(std::fs::read)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.animation_time = 0.);
+        let frame = |ui: &mut StlExportUi, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(550., 750.),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |p| {
+                        assert!(ui.body(p, &src).is_none());
+                    });
+                },
+            )
+        };
+        let locate = |frame: &egui::FullOutput, label: &str| {
+            frame.shapes.iter().find_map(|shape| {
+                find(&shape.shape, label).filter(|p| shape.clip_rect.contains(*p))
+            })
+        };
+        let click = |ui: &mut StlExportUi, at| {
+            let mouse = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = frame(ui, vec![egui::Event::PointerMoved(at), mouse(true)]);
+            frame(ui, vec![mouse(false)])
+        };
+        let initial = frame(&mut ui, vec![]);
+        let selector = locate(&initial, "part_01.stl")
+            .expect("a visible slicer-file selector must offer the current split output");
+        let _ = click(&mut ui, selector);
+        let menu = frame(&mut ui, vec![]);
+        let next = locate(&menu, "part_02.stl").expect("second result must be a real menu option");
+        let _ = click(&mut ui, next);
+        let final_ui = frame(&mut ui, vec![]);
+        assert!(
+            locate(&final_ui, "開くファイル：part_02.stl").is_some(),
+            "only the chosen path is the indicated launch target"
+        );
+        assert!(locate(&final_ui, "残り1件は自動で開きません。").is_some());
+        assert_eq!(ui.last_files, paths);
+        assert_eq!(
+            paths
+                .iter()
+                .map(std::fs::read)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap(),
+            before
+        );
+        assert!(!ui.take_output_stl_success());
+        assert_eq!(
+            ui.slicer_target(),
+            Some(paths[1].as_path()),
+            "the existing launch path must use the selected receipt"
+        );
+        ui.observe_exported_files(paths.clone());
+        assert_eq!(
+            ui.slicer_target(),
+            Some(paths[1].as_path()),
+            "observing the same output list preserves selection"
+        );
+        ui.observe_exported_files(vec![paths[0].clone()]);
+        assert_eq!(
+            ui.slicer_target(),
+            Some(paths[0].as_path()),
+            "a changed output list resets selection"
+        );
+        ui.project_changed();
+        assert!(ui.slicer_target().is_none());
     }
 
     #[test]
