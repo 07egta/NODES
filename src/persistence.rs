@@ -763,6 +763,17 @@ impl RecoverySlot {
             }
             Ok(false) => None,
         };
+        // A valid but read-only fallback will block both metadata and payload
+        // rotation. Reserve a fresh slot before touching either generation.
+        if previous.is_some()
+            && fs::symlink_metadata(&fallback).is_ok_and(|metadata| {
+                metadata.file_type().is_file() && metadata.permissions().readonly()
+            })
+        {
+            return Err(SlotSaveError::Unusable(
+                "前の復旧ファイルは読み取り専用です。候補を保持しました。".into(),
+            ));
+        }
         let next = encode_normal_copy(project).map_err(SlotSaveError::Write)?;
         // Stage and sync the new payload before changing either generation.
         // The sidecar accepts the old and pending digests so an interrupted
@@ -1998,6 +2009,66 @@ mod atomic_save_regression {
     }
 
     #[test]
+    fn autosave_rotates_from_a_readonly_valid_fallback_without_changing_either_generation() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-autosave-readonly-fallback-{}-{sequence}",
+            std::process::id(),
+        ));
+        fs::create_dir(&directory).unwrap();
+        let mut slot = RecoverySlot::new(&directory.join("recovery.morph")).unwrap();
+        let fixture = |name| Project::new(name, Graph::default());
+        let first = fixture("First");
+        let second = fixture("Second");
+        let third = fixture("Third");
+        let fourth = fixture("Fourth");
+        slot.save(&first).unwrap();
+        slot.save(&second).unwrap();
+        let latest = slot.path.clone();
+        let fallback = latest.with_file_name("previous.morph");
+        let paths = [
+            latest.clone(),
+            fallback.clone(),
+            recovery_checksum_path(&latest),
+            recovery_checksum_path(&fallback),
+        ];
+        let bytes = paths.each_ref().map(|path| fs::read(path).unwrap());
+        let original = fs::metadata(&fallback).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&fallback, readonly).unwrap();
+        let unchanged = slot.save_rotating(&second);
+        let advanced = slot.save_rotating(&third);
+        let still_readonly = fs::metadata(&fallback).unwrap().permissions().readonly();
+        fs::set_permissions(&fallback, original).unwrap();
+
+        assert_eq!(
+            unchanged,
+            Ok(false),
+            "an unchanged autosave need not replace the fallback"
+        );
+        assert_eq!(
+            advanced,
+            Ok(true),
+            "read-only fallback stalled autosave instead of reserving a new slot"
+        );
+        assert!(still_readonly);
+        assert_ne!(slot.path, latest);
+        assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), bytes);
+        assert_eq!(load_recovery(&latest).unwrap(), second);
+        assert_eq!(load_recovery(&fallback).unwrap(), first);
+        assert_eq!(load_recovery(&slot.path).unwrap(), third);
+        assert_eq!(slot.save_rotating(&fourth), Ok(false));
+        assert_eq!(load_recovery(&slot.path).unwrap(), fourth);
+        assert_eq!(
+            load_recovery(&slot.path.with_file_name("previous.morph")).unwrap(),
+            third
+        );
+        assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), bytes);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn recovery_checksum_matches_independent_reference_vector() {
         assert_eq!(recovery_checksum(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(recovery_checksum(b"hello"), 0xa430_d846_80aa_bd0b);
@@ -2025,7 +2096,7 @@ mod atomic_save_regression {
             recovery_checksum_path(&fallback),
         ];
         let old_bytes = paths.each_ref().map(|path| fs::read(path).unwrap());
-        let result = slot.save_with_fault_boundaries(
+        let result = slot.save_current(
             &third,
             |file, bytes| {
                 file.write_all(&bytes[..bytes.len() / 2])?;
@@ -2037,7 +2108,7 @@ mod atomic_save_regression {
             },
             || panic!("failed staging must not publish metadata"),
         );
-        assert!(result.is_err());
+        assert!(matches!(result, Err(SlotSaveError::Write(_))));
         assert_eq!(
             paths.each_ref().map(|path| fs::read(path).unwrap()),
             old_bytes
