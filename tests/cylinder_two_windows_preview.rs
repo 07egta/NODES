@@ -1,0 +1,213 @@
+use nodes::kernel_bridge::{boundary_edges, display_mesh, tol, weld};
+use solidcraft_geom::Vec3;
+use solidcraft_geom::brep::{Brep, Curve, Edge, EdgeUse, Face, Frame, Shell, Surface, VERSION};
+use solidcraft_kernel::from_portable_brep;
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::{FRAC_PI_3, TAU};
+
+const R: f64 = 10.0;
+
+fn frame(z: f64) -> Frame {
+    Frame {
+        origin: [0., 0., z],
+        x_axis: [1., 0., 0.],
+        y_axis: [0., 1., 0.],
+    }
+}
+
+fn point(theta: f64, z: f64) -> [f64; 3] {
+    [R * theta.cos(), R * theta.sin(), z]
+}
+
+fn trim(
+    shell: &mut Shell,
+    [u0, u1]: [f64; 2],
+    [z0, z1]: [f64; 2],
+    hole: bool,
+    start: usize,
+) -> Vec<EdgeUse> {
+    let v = shell.vertices.len() as u32;
+    let e = shell.edges.len() as u32;
+    let p = [point(u0, z0), point(u1, z0), point(u1, z1), point(u0, z1)];
+    shell.vertices.extend(p);
+    shell.edges.extend([
+        Edge {
+            vertices: [v, v + 1],
+            curve: Curve::CircleArc {
+                frame: frame(z0),
+                radius: R,
+                angle: [u0, u1],
+            },
+        },
+        Edge {
+            vertices: [v + 1, v + 2],
+            curve: Curve::Line {
+                start: p[1],
+                end: p[2],
+            },
+        },
+        Edge {
+            vertices: [v + 3, v + 2],
+            curve: Curve::CircleArc {
+                frame: frame(z1),
+                radius: R,
+                angle: [u0, u1],
+            },
+        },
+        Edge {
+            vertices: [v + 3, v],
+            curve: Curve::Line {
+                start: p[3],
+                end: p[0],
+            },
+        },
+    ]);
+    let mut uses: Vec<_> = (0..4)
+        .map(|i| EdgeUse {
+            edge: e + i,
+            forward: i != 2,
+        })
+        .collect();
+    if hole {
+        uses.reverse();
+        for edge_use in &mut uses {
+            edge_use.forward = !edge_use.forward;
+        }
+    }
+    uses.rotate_left(start % 4);
+    uses
+}
+
+fn wall(start: usize, swap_holes: bool) -> Brep {
+    let mut shell = Shell {
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        faces: Vec::new(),
+    };
+    let outer = trim(&mut shell, [-FRAC_PI_3, FRAC_PI_3], [0., 10.], false, start);
+    let seam = trim(&mut shell, [-0.2, 0.2], [3., 7.], true, start + 1);
+    let side = trim(&mut shell, [0.55, 0.75], [1., 2.], true, start + 2);
+    let loops = if swap_holes {
+        vec![outer, side, seam]
+    } else {
+        vec![outer, seam, side]
+    };
+    shell.faces.push(Face {
+        loops,
+        surface: Surface::Cylinder {
+            frame: frame(0.),
+            radius: R,
+            angle: [0., TAU],
+            height: [0., 10.],
+        },
+        forward: true,
+    });
+    Brep {
+        version: VERSION,
+        shells: vec![shell],
+    }
+}
+
+fn boundary_components(edges: Vec<(u32, u32)>) -> usize {
+    let mut next = BTreeMap::new();
+    let mut predecessors = BTreeSet::new();
+    for (a, b) in edges {
+        assert!(
+            next.insert(a, b).is_none(),
+            "boundary has multiple outgoing edges"
+        );
+        assert!(
+            predecessors.insert(b),
+            "boundary has multiple incoming edges"
+        );
+    }
+    assert_eq!(next.keys().copied().collect::<BTreeSet<_>>(), predecessors);
+    let mut components = 0;
+    while let Some((&start, _)) = next.first_key_value() {
+        let mut at = start;
+        loop {
+            at = next
+                .remove(&at)
+                .expect("boundary must close on its starting vertex");
+            if at == start {
+                break;
+            }
+        }
+        components += 1;
+    }
+    components
+}
+
+#[test]
+fn native_preview_preserves_two_trim_windows_across_the_periodic_seam() {
+    for (start, swap) in [(0, false), (1, true), (3, false)] {
+        let body = from_portable_brep(wall(start, swap)).unwrap();
+        let preview = display_mesh(&body, &|| false).unwrap();
+        let mesh = solidcraft_geom::Mesh {
+            positions: preview
+                .vertices
+                .iter()
+                .map(|&[x, y, z]| Vec3::new(x, y, z))
+                .collect(),
+            triangles: preview.triangles.clone(),
+            ..Default::default()
+        };
+        for (angle, z, hit) in [
+            (0.0_f64, 5., false),
+            (0.64, 1.5, false),
+            (0.31, 5., true),
+            (0., 8., true),
+            (1.2, 5., false),
+        ] {
+            let ray = Vec3::new(angle.cos(), angle.sin(), 0.);
+            let got = mesh.raycast(Vec3::new(0., 0., z), ray);
+            assert_eq!(
+                got.is_some(),
+                hit,
+                "app preview must not fill a trim window (start={start}, ray={angle}/{z})"
+            );
+            if let Some((at, _)) = got {
+                assert!((at - R).abs() < 0.08, "loop start={start}, hit={at}");
+            }
+        }
+        assert!(
+            (mesh.measure().area - (200.0 * std::f64::consts::PI / 3.0 - 18.0)).abs() < 0.08,
+            "preview area must exclude both windows"
+        );
+        assert!(!preview.triangles.is_empty());
+        assert_eq!(
+            boundary_components(boundary_edges(&preview)),
+            3,
+            "loop start={start}"
+        );
+        for triangle in &preview.triangles {
+            let [a, b, c] = triangle.map(|index| {
+                let [x, y, z] = preview.vertices[index as usize];
+                Vec3::new(x, y, z)
+            });
+            let outward = Vec3::new(a.x + b.x + c.x, a.y + b.y + c.y, 0.);
+            assert!((b - a).cross(c - a).dot(outward) > 0., "inverted triangle");
+        }
+    }
+}
+
+#[test]
+fn preview_keeps_reference_triangles_for_ordinary_closed_cylinders() {
+    let body = solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::Z, R, 10.).unwrap();
+    let reference = body.tessellate(tol::body_chord(&body)).unwrap();
+    let points: Vec<[f64; 3]> = reference
+        .positions
+        .iter()
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    let (vertices, indices) = weld(&points, tol::weld(body.size()));
+    let faces: Vec<_> = reference
+        .triangles
+        .iter()
+        .map(|t| t.map(|v| indices[v as usize]))
+        .filter(|[a, b, c]| a != b && a != c && b != c)
+        .collect();
+    let preview = display_mesh(&body, &|| false).unwrap();
+    assert_eq!(preview.vertices, vertices);
+    assert_eq!(preview.triangles, faces);
+}

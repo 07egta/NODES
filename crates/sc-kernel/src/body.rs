@@ -2029,6 +2029,32 @@ impl Body {
         Some(has.iter().filter(|h| !**h).count())
     }
 
+    /// Triangle preview for consumers which weld the resulting mesh. Keep the
+    /// reference path except for a single cylindrical face with multiple trim
+    /// windows, where its periodic reference mesher may fill a window.
+    pub fn tessellate_for_preview(&self, tol: f64) -> Result<Mesh> {
+        let mut faces = self.solid.face_iter();
+        if let Some(face) = faces.next()
+            && face.absolute_boundaries().len() >= 3
+            && faces.next().is_none()
+            && let mt::Surface::RevolutedCurve(surface) = face.surface()
+            && let mt::Curve::Line(line) = surface.entity().entity_curve()
+        {
+            let along = line.1 - line.0;
+            let axis = surface.entity().axis();
+            let len_squared = along.magnitude2();
+            if len_squared > 0.0
+                && along.cross(axis).magnitude2() <= len_squared * 1e-24
+                && let Ok(plan) = self.display_plan_without_fills(tol)
+                && plan.faces.iter().any(|face| !face.triangles.is_empty())
+            {
+                let mesh = plan.evaluate();
+                return if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error("tessellation")) } else { Ok(mesh) };
+            }
+        }
+        self.tessellate(tol)
+    }
+
     /// Display mesh: like [`Body::tessellate`], with seam edges flagged. Meshed from the
     /// body's [`Body::display_plan`] (shared edge nodes, structured grids), or the way
     /// [`Body::tessellate`] meshes when no plan can be made.
