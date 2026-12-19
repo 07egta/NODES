@@ -55,6 +55,9 @@ fn printer_picker(ui: &mut egui::Ui, settings: &mut GcodeSettings, query: &mut S
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("gcode_printer_list")
+                // The dialog is already scrollable. In the settings Grid the
+                // default nested viewport can hide the second search match.
+                .min_scrolled_height(if query.is_empty() { 64.0 } else { 104.0 })
                 .max_height(220.0)
                 .show(ui, |ui| {
                     if hits.is_empty() {
@@ -771,6 +774,69 @@ mod tests {
     #[test]
     fn gcode_report_does_not_hide_save_on_a_standard_height_window() {
         estimate_and_save(720.);
+    }
+
+    #[test]
+    fn japanese_fullwidth_printer_search_reaches_and_selects_creator5() {
+        let mut fixture = Dialog::new(900.0);
+        let query = "ＦｌａｓｈＦｏｒｇｅ　Ｃｒｅａｔｏｒ　５";
+        let field = fixture.reach("メーカー名・機種名で検索（例: bambu a1）");
+        assert!(!fixture.click(field));
+        fixture.frame(vec![Event::Paste(query.into())]);
+        assert_eq!(fixture.dialog.printer_query, query);
+        assert_ne!(fixture.dialog.settings.printer.id, "creator_5");
+
+        // The nested list's scroll area may clip a portion of a result's
+        // galley. Click only a sufficiently large visible text intersection.
+        fn row(shape: &egui::Shape, label: &str, clip: Rect, painted: &mut Vec<(Rect, Rect)>) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    let bounds = t.visual_bounding_rect();
+                    let hit = bounds.intersect(clip);
+                    painted.push((bounds, clip));
+                    (hit.width() >= 12.0 && hit.height() >= 8.0).then_some(hit.center())
+                }
+                egui::Shape::Vec(parts) => parts.iter().find_map(|part| row(part, label, clip, painted)),
+                _ => None,
+            }
+        }
+        for _ in 0..40 {
+            let _ = fixture.frame(vec![]);
+        }
+        let (frame, _) = fixture.frame(vec![]);
+        let label = "Creator 5  （256×256×256 mm・原点: 角）";
+        let mut painted = Vec::new();
+        let pos = frame.shapes.iter().find_map(|s| {
+            row(&s.shape, label, s.clip_rect.intersect(fixture.screen), &mut painted)
+        }).unwrap_or_else(|| panic!(
+            "Japanese full-width query hid the selectable Creator 5; row and clip: {painted:?}"
+        ));
+        assert!(!fixture.click(pos));
+        assert_eq!(fixture.dialog.settings.printer.id, "creator_5");
+    }
+
+    #[test]
+    fn expanded_printer_search_preserves_estimate_and_save_on_short_viewport() {
+        let mut fixture = Dialog::new(480.0);
+        let field = fixture.reach("メーカー名・機種名で検索（例: bambu a1）");
+        assert!(!fixture.click(field));
+        let query = "ＦｌａｓｈＦｏｒｇｅ　Ｃｒｅａｔｏｒ　５";
+        fixture.frame(vec![Event::Paste(query.into())]);
+        for _ in 0..40 {
+            let _ = fixture.frame(vec![]);
+        }
+        assert_eq!(fixture.dialog.printer_query, query);
+        // Select using real pointer input while the expanded list is still
+        // present; reach() scrolls the parent over its workspace if needed.
+        let hit = fixture.reach("Creator 5  （256×256×256 mm・原点: 角）");
+        assert!(!fixture.click(hit));
+        assert_eq!(fixture.dialog.settings.printer.id, "creator_5");
+        assert_eq!(fixture.dialog.printer_query, query);
+        let estimate = fixture.reach("見積もりを計算");
+        assert!(!fixture.click(estimate));
+        assert!(matches!(fixture.dialog.estimate, Some(Ok(_))));
+        let save = fixture.reach("G-code として保存…");
+        assert!(fixture.click(save));
     }
 
     #[test]
