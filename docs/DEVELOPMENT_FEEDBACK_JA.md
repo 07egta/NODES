@@ -4193,3 +4193,8 @@
 
 - [#2401](https://github.com/07egta/NODES/pull/2401)・[#2406](https://github.com/07egta/NODES/pull/2406) と、[#2387](https://github.com/07egta/NODES/pull/2387) の祖先一式（先端 `5a00c95f8bf8b43b33cf44d6cbbbfd9ade2cf5bf`）をローカルで合成。Linux 132件成功・0件失敗・5件未実行。外部確認用の出力テストは別途1件成功。
 - 実際に出力した2件のSTEPを独立したOpen CASCADEで開き、細長い面は境界と内外判定、1/4円環状の面は4辺・面積・法線を確認。これは局所的な統合検証で、mainやWindowsへの反映なし。
+
+### 2026-12-20 02:11 JST · Linux配布物と復旧保存
+
+- 統合用 [#2368](https://github.com/07egta/NODES/pull/2368) の Linux Check が完走。署名付き検証対象 `fec7a3e1e8d330fc3656c7fa7cfe95d807c33c34` と、取得した配布物の外側・内側ハッシュ、x64 ELF 3本、CIの起動検証記録を照合。Windowsは対象ソースを確認しテスト中。mainへのマージは未実施。
+- [ドラフト #2408](https://github.com/07egta/NODES/pull/2408) `8616ba49f9c2a0aa950f0475936395dd45e184d4`。古い復旧ファイルが読み取り専用でも新しい自動保存先へ切り替え、旧2世代と照合情報を保存。Linuxの保存テスト13件合格。ディスク容量不足は従来どおり書き込みエラー。Windowsと関連復旧PRの組み合わせは未検証。
