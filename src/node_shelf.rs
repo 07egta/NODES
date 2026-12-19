@@ -626,6 +626,8 @@ pub struct Shelf {
     pending_drop: Option<(NodeKind, Pos2, u64)>,
     /// Space went down over the canvas and no pointer press has happened since.
     space_armed_frame: Option<u64>,
+    #[cfg(test)]
+    tool_rects: Vec<(NodeKind, egui::Id, Rect, Rect)>,
 }
 
 impl Shelf {
@@ -649,6 +651,8 @@ impl Shelf {
             drag: None,
             pending_drop: None,
             space_armed_frame: None,
+            #[cfg(test)]
+            tool_rects: Vec::new(),
         }
     }
 
@@ -766,6 +770,8 @@ impl Shelf {
         canvas: Option<Rect>,
     ) -> Option<ShelfAction> {
         let mut action: Option<ShelfAction> = None;
+        #[cfg(test)]
+        self.tool_rects.clear();
         let mut toggled: Option<NodeKind> = None;
         let tabs: Vec<Tab> = [Tab::Favorites, Tab::Recent]
             .into_iter()
@@ -947,10 +953,19 @@ impl Shelf {
                         )
                     })
                     .inner;
+                #[cfg(test)]
+                self.tool_rects
+                    .push((kind, response.id, response.rect, ui.clip_rect()));
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     self.drag = Some((kind, ui.ctx().cumulative_frame_nr()));
                 }
-                if response.clicked() && action.is_none() {
+                // Keyboard or accessibility activation cannot add an
+                // unseen tool while focus-induced scrolling is in progress.
+                if response.clicked()
+                    && action.is_none()
+                    && (response.clicked_by(egui::PointerButton::Primary)
+                        || tool_revealed(ui.clip_rect(), response.rect))
+                {
                     *action = Some(match from {
                         Some((source, _)) => ShelfAction::Suggest(source, kind),
                         None => ShelfAction::Add(kind),
@@ -975,6 +990,20 @@ fn shelf_label_job(label: &str, width: f32) -> egui::text::LayoutJob {
     job
 }
 
+fn tool_revealed(clip: Rect, rect: Rect) -> bool {
+    let overlap = clip.intersect(rect);
+    if overlap.width() <= 0. || overlap.height() <= 0. {
+        return false;
+    }
+    if clip.width() + 0.5 < rect.width() {
+        // First/last tiles can be clamped at the scroll boundary.
+        // Require a visible horizontal portion without demanding their center.
+        overlap.width() >= clip.width().min(8.) - 0.5
+    } else {
+        rect.left() >= clip.left() - 0.5 && rect.right() <= clip.right() + 0.5
+    }
+}
+
 /// One icon button: the icon, the Japanese name under it, a ★ mark when it is a favourite.
 /// Hover shows the description and the inputs → output. The right-click menu toggles ★.
 fn icon_button(
@@ -988,6 +1017,17 @@ fn icon_button(
     let color = theme::category_color(spec.category);
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(BUTTON_W, BUTTON_H), Sense::click_and_drag());
+    if response.gained_focus()
+        && !tool_revealed(ui.clip_rect(), rect)
+        && !ui.input(|input| input.pointer.any_down())
+    {
+        let animation = if theme::reduce_motion(ui.ctx()) {
+            egui::style::ScrollAnimation::none()
+        } else {
+            ui.style().scroll_animation
+        };
+        response.scroll_to_me_animation(Some(egui::Align::Center), animation);
+    }
     // Keep widget allocation/interaction for stable scrolling and drag IDs,
     // but do not construct icons and text for fully clipped shelf cards.
     if ui.is_rect_visible(rect) {
@@ -1070,6 +1110,8 @@ mod tests {
             drag: None,
             pending_drop: None,
             space_armed_frame: None,
+            #[cfg(test)]
+            tool_rects: Vec::new(),
         }
     }
 
@@ -1808,6 +1850,91 @@ mod tests {
             assert_eq!(kinds_in(name), kinds);
         }
         assert!(kinds_in("存在しないカテゴリ").is_empty());
+    }
+
+    #[test]
+    fn tab_reveals_clipped_shelf_tool_before_enter_activates_it() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        theme::set_reduce_motion(&ctx, true);
+        let mut shelf = shelf_for_space_test();
+        shelf.tab = Tab::Recent;
+        shelf.set_recommendations(false);
+        let recent = [NodeKind::Box, NodeKind::Circle, NodeKind::Move];
+        let mut frame = |events| {
+            let mut action = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(230., 380.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| action = shelf.show(ctx, &recent, None, None, None),
+            );
+            (action, shelf.tool_rects.clone())
+        };
+        frame(vec![]);
+        frame(vec![]);
+        let (_, buttons) = frame(vec![]);
+        assert_eq!(buttons.len(), 3);
+        assert_eq!(
+            (buttons[0].0, buttons[1].0),
+            (NodeKind::Box, NodeKind::Circle)
+        );
+        let fully_visible_x = |rect: Rect, clip: Rect| {
+            rect.top().max(clip.top()) < rect.bottom().min(clip.bottom())
+                && rect.left() >= clip.left() - 0.5
+                && rect.right() <= clip.right() + 0.5
+        };
+        assert!(
+            buttons[0].3.contains(buttons[0].2.center()),
+            "first shelf tool center must be visible: {:?}",
+            buttons[0]
+        );
+        assert!(
+            !fully_visible_x(buttons[1].2, buttons[1].3),
+            "precondition: second tool initially clipped on x: {:?}",
+            buttons[1]
+        );
+        let (before, next) = (buttons[0].1, buttons[1].1);
+        ctx.memory_mut(|m| m.request_focus(before));
+        frame(vec![]);
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(vec![key(egui::Key::Tab, true)]).0.is_none());
+        frame(vec![key(egui::Key::Tab, false)]);
+        let (_, after) = frame(vec![]);
+        assert!(
+            ctx.memory(|m| m.has_focus(next)),
+            "actual Tab must focus Circle"
+        );
+        assert!(
+            fully_visible_x(after[1].2, after[1].3),
+            "focused shelf tool stayed clipped: {:?}",
+            after[1]
+        );
+        assert!(matches!(
+            frame(vec![key(egui::Key::Enter, true)]).0,
+            Some(ShelfAction::Add(NodeKind::Circle))
+        ));
+        assert!(frame(vec![key(egui::Key::Enter, false)]).0.is_none());
+    }
+
+    #[test]
+    fn ultra_narrow_shelf_channels_keep_first_and_last_visible_tools_usable() {
+        let rect = |left, right| Rect::from_min_max(Pos2::new(left, 0.), Pos2::new(right, 66.));
+        let tool = rect(0., 74.);
+        assert!(tool_revealed(rect(0., 20.), tool));
+        assert!(tool_revealed(rect(54., 74.), tool));
+        assert!(!tool_revealed(rect(73., 93.), tool));
+        assert!(!tool_revealed(rect(75., 95.), tool));
+        assert!(!tool_revealed(rect(0., 0.), tool));
     }
 
     #[test]
