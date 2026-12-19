@@ -1156,7 +1156,7 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
             // Scale only comparable positive-normal grids and only by an
             // exact power of two, preserving each stored weight ratio.
             let (lo, hi) = w.iter().flatten().fold((f64::INFINITY, 0.0_f64), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-            if lo < hi && hi < 1e-100 && lo.is_normal() && lo >= hi / 16.0 {
+            if lo < hi && hi < 1e-100 && lo.is_normal() && lo >= hi / 64.0 {
                 let power = f64::from_bits(hi.to_bits() & 0x7ff0_0000_0000_0000);
                 for weight in w.iter_mut().flatten() {
                     *weight /= power;

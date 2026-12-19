@@ -795,3 +795,88 @@ fn tiny_rational_cylinder_keeps_analytic_tangents_on_both_sides_of_the_seam() {
         }
     }
 }
+
+#[test]
+fn tiny_positive_64_to_1_step_gauge_preserves_doubly_curved_surface_hessian() {
+    // Rational parameterizations U=4u/(1+3u), V=2v/(1+v) are exact for
+    // quadratic weights formed as [1,4,16] x [1,2,4]. This is curved
+    // in both directions with a nonzero mixed derivative and Gaussian curvature.
+    let axis_u = [1., 4., 16.];
+    let axis_v = [1., 2., 4.];
+    let base: [[f64; 3]; 3] = axis_u.map(|a| axis_v.map(|b| a * b));
+    let power = 2.0_f64.powi(-600);
+    let build = |weights: [[f64; 3]; 3]| {
+        let mut points = String::new();
+        let mut rows = Vec::new();
+        for (i, a) in [0., 0.5, 1.].into_iter().enumerate() {
+            let mut ids = Vec::new();
+            for (j, b) in [0., 0.5, 1.].into_iter().enumerate() {
+                let id = i * 3 + j + 1;
+                // Degree-2 Bezier control values for U²/V² are [0,0,1].
+                let z = (if i == 2 { 1. } else { 0. }) + (if j == 2 { 0.75 } else { 0. }) + 0.5 * a * b;
+                points.push_str(&format!("#{id}=CARTESIAN_POINT('',({:.17E},{:.17E},{:.17E}));\n", 2. * a, 3. * b, z));
+                ids.push(format!("#{id}"));
+            }
+            rows.push(format!("({})", ids.join(",")));
+        }
+        let poles = rows.join(",");
+        let rows = weights.map(|row| format!("({:.17E},{:.17E},{:.17E})", row[0], row[1], row[2])).join(",");
+        let raw = format!("{HEAD}{points}
+#30=(BOUNDED_SURFACE() B_SPLINE_SURFACE(2,2,({poles}),.UNSPECIFIED.,.F.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({rows})) REPRESENTATION_ITEM('') SURFACE());
+{TAIL}");
+        let exchange = p21::parse(&raw).unwrap();
+        let ctx = Ctx { ex: &exchange, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let mt::Surface::NurbsSurface(surface) = geom::surface(&ctx, 30, &[], &[], true, 0).unwrap() else {
+            panic!("expected the rational quadratic surface");
+        };
+        surface
+    };
+    for factor in [1., power] {
+        let surface = build(base.map(|row| row.map(|w| w * factor)));
+        for (u, v) in [(0.17, 0.38), (0.65, 0.21)] {
+            let a: f64 = 1. + 3. * u;
+            let b: f64 = 1. + v;
+            let x = 4. * u / a;
+            let y = 2. * v / b;
+            let ux = 4. / a.powi(2);
+            let vy = 2. / b.powi(2);
+            let uux = -24. / a.powi(3);
+            let vvy = -4. / b.powi(3);
+            let zx = 2. * x + 0.5 * y;
+            let zy = 1.5 * y + 0.5 * x;
+            let p = mt::Point3::new(2. * x, 3. * y, x * x + 0.75 * y * y + 0.5 * x * y);
+            assert!((surface.subs(u, v) - p).magnitude() < 1e-10, "analytic point changed before the derivative check");
+            let got = [surface.uder(u, v), surface.vder(u, v), surface.uuder(u, v), surface.uvder(u, v), surface.vvder(u, v)];
+            let expected = [
+                mt::Vector3::new(2. * ux, 0., zx * ux),
+                mt::Vector3::new(0., 3. * vy, zy * vy),
+                mt::Vector3::new(2. * uux, 0., 2. * ux * ux + zx * uux),
+                mt::Vector3::new(0., 0., 0.5 * ux * vy),
+                mt::Vector3::new(0., 3. * vvy, 1.5 * vy * vy + zy * vvy),
+            ];
+            for (index, (value, reference)) in got.into_iter().zip(expected).enumerate() {
+                assert!(
+                    (value - reference).magnitude() < 1e-8,
+                    "64:1 positive normal weights erased the analytic Hessian: factor={factor}, derivative={index}, got={value:?}, expected={reference:?}"
+                );
+            }
+            let [du, dv, duu, duv, dvv] = got;
+            let n = du.cross(dv).normalize();
+            let metric = du.dot(du) * dv.dot(dv) - du.dot(dv).powi(2);
+            let measured_k = (n.dot(duu) * n.dot(dvv) - n.dot(duv).powi(2)) / metric;
+            // z(X,Y)=X²/4+Y²/12+XY/12; analytic graph curvature in world coordinates.
+            let fx = p.x / 2. + p.y / 12.;
+            let fy = p.y / 6. + p.x / 12.;
+            let expected_k = (11. / 144.) / (1. + fx * fx + fy * fy).powi(2);
+            assert!(measured_k > 0. && (measured_k - expected_k).abs() < 1e-9);
+        }
+    }
+    let bits = |weights| build(weights).into_non_rationalized().control_points().iter().flatten().map(|p| p.w.to_bits()).collect::<Vec<_>>();
+    let split = |weights: [[f64; 3]; 3]| weights.into_iter().flatten().map(f64::to_bits).collect::<Vec<_>>();
+    let tiny = base.map(|row| row.map(|w| w * power));
+    assert_eq!(bits(base), split(base));
+    assert_eq!(bits(tiny), split(base.map(|row| row.map(|w| w / 64.))));
+    let mut just_wider = tiny;
+    just_wider[0][0] = f64::from_bits(power.to_bits() - 1);
+    assert_eq!(bits(just_wider), split(just_wider), "do not rescale beyond the verified 64:1 bound");
+}
