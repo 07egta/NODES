@@ -3767,3 +3767,4 @@
 - [Draft #2378](https://github.com/07egta/NODES/pull/2378) `b069de09a4b634af7b4140aa96731ab9079e78bf`: Enter長押しの自動リピートで上書き確認を通過してしまうことを通常保存で再現。修正後は保存・STLの両方で確認を維持し、押し直しだけで選択。既存の書き込み処理は変更せず、Linux28件合格。
 - [Draft #2377](https://github.com/07egta/NODES/pull/2377) `d729213ad37ee9b16aef6ddd9ed91e36f2fd1fda`: 日本語パスに書き出したglTF・GLBをBlender 4.3.2で比較し、各部品の寸法と位置が一致。glTFは単一の埋め込みバッファでBINなし。ネイティブ1件、外部4件合格、両原本は不変。再現手順とテストのみ追加。Validator・画面描画・Windows・iPadは未検証。
 - #2368はLinuxカーネル試験まで合格し、配布用ビルド中。Windows未開始、main未変更。
+- [Draft #2376](https://github.com/07egta/NODES/pull/2376) `60ad447a8958a1e551f841a6fe3676dc6d4723af` に追加検証。窓1つの開いた円筒は従来の頂点・三角形と完全一致。窓2つの円筒を実際にOBJへ出力し、再読込後も両方の窓と3本の境界を確認。Linux4件合格、追加差分はテストのみ、Windows未検証。
