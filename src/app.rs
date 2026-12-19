@@ -12043,7 +12043,7 @@ mod wire_palette_ui_tests;
 #[cfg(test)]
 mod native_ports_menu_route_tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::fs;
 
     #[test]
@@ -12095,6 +12095,8 @@ mod native_ports_menu_route_tests {
         app.dirty = true;
         let revision = app.revision;
         let dispatched = RefCell::new(Vec::<PathBuf>::new());
+        let blocked_launcher = Cell::new(false);
+        const FAILURE: &str = "読み取り専用ビューを開けませんでした: 検証用の起動エラー";
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 800.));
         let frame = |app: &mut NodesApp, events, picker| {
             ctx.run(
@@ -12113,7 +12115,11 @@ mod native_ports_menu_route_tests {
                                 v3
                             );
                             dispatched.borrow_mut().push(path.to_path_buf());
-                            Ok(())
+                            if blocked_launcher.get() {
+                                Err(FAILURE.into())
+                            } else {
+                                Ok(())
+                            }
                         });
                     }
                 },
@@ -12175,7 +12181,44 @@ mod native_ports_menu_route_tests {
             }],
             true,
         );
-        assert_eq!(dispatched.into_inner(), vec![inspected.clone()]);
+        assert_eq!(dispatched.borrow().as_slice(), &[inspected.clone()]);
+        assert!(app.file_picker.is_none() && app.confirm_action.is_none());
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(&mut app, vec![key(egui::Key::Enter, false)], true);
+        click(&mut app, "ファイル");
+        click(&mut app, "複数出力の接続を確認（読み取り専用）…");
+        let _ = frame(&mut app, vec![], true);
+        let _ = frame(&mut app, vec![key(egui::Key::Escape, true)], true);
+        let _ = frame(&mut app, vec![key(egui::Key::Escape, false)], true);
+        assert!(app.file_picker.is_none() && app.confirm_action.is_none());
+        assert_eq!(
+            dispatched.borrow().as_slice(),
+            &[inspected.clone()],
+            "cancel must not launch"
+        );
+        blocked_launcher.set(true);
+        click(&mut app, "ファイル");
+        click(&mut app, "複数出力の接続を確認（読み取り専用）…");
+        let _ = frame(&mut app, vec![], true);
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Paste("端子の作品.morph".into())],
+            true,
+        );
+        let _ = frame(&mut app, vec![key(egui::Key::Enter, true)], true);
+        let (message, is_error) = app.toast.active().map(|t| (&t.message, &t.error)).unwrap();
+        assert_eq!(message, FAILURE);
+        assert!(*is_error);
+        assert_eq!(
+            dispatched.borrow().as_slice(),
+            &[inspected.clone(), inspected.clone()]
+        );
         assert!(app.file_picker.is_none() && app.confirm_action.is_none());
         assert!(app.dirty);
         assert_eq!(app.revision, revision);
