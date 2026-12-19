@@ -77,6 +77,18 @@ pub struct StepNode {
     pub children: Vec<StepNode>,
 }
 
+/// Authored STEP entities for one node of the returned import tree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StepOccurrenceSourceNode {
+    /// PRODUCT_DEFINITION entity; absent for loose geometry outside a product.
+    pub definition_entity: Option<u64>,
+    /// Assembly usage entity; absent for a root or loose geometry. A shared
+    /// subassembly's child usage can recur in several ancestor paths.
+    pub occurrence_entity: Option<u64>,
+    /// In the same order as the imported node's children.
+    pub children: Vec<Self>,
+}
+
 /// Result of [`step_import`].
 #[derive(Clone, Debug)]
 pub struct StepImport {
@@ -471,6 +483,7 @@ struct Reader {
     /// The body each converted planned solid became (`None`: it failed).
     made: Vec<Option<usize>>,
     workers: usize,
+    occurrence_sources: bool,
     /// Whoever waits for the import (progress, Cancel).
     watch: Option<Arc<dyn crate::watch::Watch>>,
     /// Solid items in the file, the measure of the conversion's progress.
@@ -506,6 +519,7 @@ impl Reader {
             converted: 0,
             made: Vec::new(),
             workers,
+            occurrence_sources: false,
             watch: None,
             solid_items: 0,
             cancelled: false,
@@ -1233,23 +1247,29 @@ impl Reader {
         local: mt::Matrix4,
         world: mt::Matrix4,
         path: &[String],
-        instance: Option<&str>,
+        occurrence: Option<(u64, Option<&str>)>,
         depth: usize,
         stack: &mut Vec<u64>,
-    ) -> StepNode {
+    ) -> (StepNode, Option<StepOccurrenceSourceNode>) {
+        let mut source = self.occurrence_sources.then(|| StepOccurrenceSourceNode {
+            definition_entity: Some(pd),
+            occurrence_entity: occurrence.map(|(id, _)| id),
+            children: Vec::new(),
+        });
+        let instance = occurrence.and_then(|(_, name)| name);
         let name = self.product_name(pd);
         let mut node = StepNode { name: name.clone(), transform: to_array(&local), bodies: Vec::new(), children: Vec::new() };
         if self.stop() {
-            return node;
+            return (node, source);
         }
         if depth > MAX_ASSEMBLY_DEPTH || stack.contains(&pd) {
             self.warn("assembly nested too deeply or recursive: some components were left out");
-            return node;
+            return (node, source);
         }
         self.visits += 1;
         if self.visits > MAX_VISITS {
             self.warn(format!("more than {MAX_VISITS} component instances: the rest are left out"));
-            return node;
+            return (node, source);
         }
         stack.push(pd);
         let mut path = path.to_vec();
@@ -1269,11 +1289,14 @@ impl Reader {
             let m = self.occurrence_matrix(nauo, &child_reps);
             let w = mat_mul(&world, &m);
             let instance = self.occurrence_name(nauo);
-            let c = self.node(child, m, w, &path, instance.as_deref(), depth + 1, stack);
-            node.children.push(c);
+            let (child_node, child_source) = self.node(child, m, w, &path, Some((nauo, instance.as_deref())), depth + 1, stack);
+            node.children.push(child_node);
+            if let (Some(source), Some(child_source)) = (&mut source, child_source) {
+                source.children.push(child_source);
+            }
         }
         stack.pop();
-        node
+        (node, source)
     }
 }
 
@@ -1494,6 +1517,16 @@ pub fn step_import(text: &str) -> Result<StepImport> {
     step_import_with_workers(text, parallel::workers())
 }
 
+/// Import and map tree nodes to entity IDs in this exact STEP payload. Results
+/// from a re-export or different payload have independent IDs. Traverse the
+/// returned tree and this mapping together; a shared occurrence can appear once
+/// per ancestor path. Duplicate entity IDs are refused rather than mapped
+/// ambiguously. This opt-in path does not update the normal import cache.
+pub fn step_import_with_occurrence_sources(text: &str) -> Result<(StepImport, Vec<StepOccurrenceSourceNode>)> {
+    let (import, sources) = StepReading::with_options(text, parallel::workers(), true)?.finish_document()?;
+    Ok((import, sources.ok_or_else(|| KernelError::Failed("STEP occurrence source mapping: not collected".into()))?))
+}
+
 fn step_import_with_workers(text: &str, workers: usize) -> Result<StepImport> {
     let mut reading = StepReading::with_workers(text, workers)?;
     while reading.step() {}
@@ -1508,6 +1541,7 @@ fn step_import_with_workers(text: &str, workers: usize) -> Result<StepImport> {
 pub struct StepReading {
     rd: Reader,
     tree: Vec<StepNode>,
+    occurrence_sources: Option<Vec<StepOccurrenceSourceNode>>,
     key: (u64, usize),
     small: bool,
     /// One solid per step (no worker threads to share a batch between).
@@ -1521,6 +1555,10 @@ impl StepReading {
     }
 
     fn with_workers(text: &str, workers: usize) -> Result<StepReading> {
+        Self::with_options(text, workers, false)
+    }
+
+    fn with_options(text: &str, workers: usize, capture_occurrences: bool) -> Result<StepReading> {
         let key = text_key(text);
         let watch = crate::watch::current();
         let cancelled = || watch.as_ref().is_some_and(|w| w.cancelled());
@@ -1529,7 +1567,11 @@ impl StepReading {
             Err(_) if cancelled() => return Err(crate::watch::cancelled_error("STEP import")),
             Err(e) => return Err(KernelError::Invalid(e)),
         };
+        if capture_occurrences && let Some(id) = ex.duplicates.first() {
+            return Err(KernelError::Invalid(format!("STEP occurrence source mapping: duplicate entity #{id}")));
+        }
         let mut rd = Reader::new(ex.clone(), workers);
+        rd.occurrence_sources = capture_occurrences;
         rd.solid_items = ex
             .entities
             .values()
@@ -1545,8 +1587,13 @@ impl StepReading {
         roots.sort();
         let identity = mt::Matrix4::from_scale(1.0);
         let mut tree = Vec::new();
+        let mut occurrence_sources = capture_occurrences.then(Vec::new);
         for pd in roots {
-            tree.push(rd.node(pd, identity, identity, &[], None, 0, &mut Vec::new()));
+            let (node, source) = rd.node(pd, identity, identity, &[], None, 0, &mut Vec::new());
+            tree.push(node);
+            if let (Some(sources), Some(source)) = (&mut occurrence_sources, source) {
+                sources.push(source);
+            }
         }
         // Solids outside any product structure (bare geometry files).
         let mut loose: Vec<u64> = rd
@@ -1570,9 +1617,12 @@ impl StepReading {
                 rd.rep_bodies(r, &identity, &[], "Import", None, &mut bodies, 0, &mut seen);
             }
             tree.push(StepNode { name: "Import".into(), transform: to_array(&identity), bodies, children: Vec::new() });
+            if let Some(sources) = &mut occurrence_sources {
+                sources.push(StepOccurrenceSourceNode::default());
+            }
         }
         let single = workers <= 1;
-        Ok(StepReading { rd, tree, key, small: text.len() <= KEEP_SMALL_BYTES, single })
+        Ok(StepReading { rd, tree, occurrence_sources, key, small: text.len() <= KEEP_SMALL_BYTES, single })
     }
 
     /// Convert the next solid (or batch of solids); false once all are converted (or the
@@ -1587,7 +1637,11 @@ impl StepReading {
     }
 
     /// The import, once [`Self::step`] has converted every solid.
-    pub fn finish(mut self) -> Result<StepImport> {
+    pub fn finish(self) -> Result<StepImport> {
+        self.finish_document().map(|(import, _)| import)
+    }
+
+    fn finish_document(mut self) -> Result<(StepImport, Option<Vec<StepOccurrenceSourceNode>>)> {
         while self.step() {}
         let rd = &mut self.rd;
         // Cancelled: what was read so far is dropped here, not cached.
@@ -1598,7 +1652,14 @@ impl StepReading {
         for n in &mut tree {
             rd.remap_node(n);
         }
-        tree.retain(|n| !n.bodies.is_empty() || !n.children.is_empty());
+        let mut occurrence_sources = self.occurrence_sources.take();
+        let keep = |n: &StepNode| !n.bodies.is_empty() || !n.children.is_empty();
+        if let Some(sources) = &mut occurrence_sources {
+            debug_assert_eq!(tree.len(), sources.len());
+            let mut nodes = tree.iter();
+            sources.retain(|_| nodes.next().is_some_and(keep));
+        }
+        tree.retain(keep);
         let ex = rd.ex.clone();
         if let Some(first) = ex.duplicates.first() {
             rd.warn(format!("{} entity ids are defined twice (first #{first}); the first definitions were used", ex.duplicates.len()));
@@ -1609,15 +1670,18 @@ impl StepReading {
             return Err(KernelError::Failed(format!("STEP import: no bodies ({why})")));
         }
         let bodies = std::mem::take(&mut rd.bodies);
-        Ok(StepImport {
-            bodies,
-            tree,
-            warnings,
-            schema: ex.schemas.join(", "),
-            system: ex.originating_system.clone(),
-            preprocessor: ex.preprocessor.clone(),
-            description: ex.description.clone(),
-        })
+        Ok((
+            StepImport {
+                bodies,
+                tree,
+                warnings,
+                schema: ex.schemas.join(", "),
+                system: ex.originating_system.clone(),
+                preprocessor: ex.preprocessor.clone(),
+                description: ex.description.clone(),
+            },
+            occurrence_sources,
+        ))
     }
 
     /// [`Self::finish`], and the import is cached for the next read of the same text.
