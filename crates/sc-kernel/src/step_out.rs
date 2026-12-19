@@ -19,6 +19,9 @@ use crate::step_in::p21::{self, Param};
 use crate::step_metadata::{StepExportProductMetadata, validate_export_metadata};
 use crate::{KernelError, Result};
 
+#[path = "step_out/open_sheet_chart.rs"]
+mod open_sheet_chart;
+
 /// A named, optionally coloured body to export (coordinates in its part's frame, mm).
 pub struct ExportBody<'a> {
     pub name: String,
@@ -1525,6 +1528,11 @@ fn brep_exchange(b: &Body, merge: bool) -> Result<(p21::Exchange, HashMap<u64, V
     let text = crate::step::truck_step(&[b], "SolidCraft")?;
     let mut ex = p21::parse(&text).map_err(|e| KernelError::Failed(format!("STEP export: {e}")))?;
     let open = crate::step::is_step_open_sheet(b);
+    if open && merge {
+        // Open-sheet export already checks that the emitted file reopens.
+        // Its conservative retry skips this optional chart normalization.
+        let _ = open_sheet_chart::normalize_narrow_open_strip(&mut ex);
+    }
     if !open {
         collapse_short_edges(&mut ex);
     }
