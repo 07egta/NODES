@@ -3739,3 +3739,9 @@
 - [Draft #2372](https://github.com/07egta/NODES/pull/2372) `eb12211d9dca2baf1e2c2e600ead94586731805d`: glTF／GLBの書き出し画面で作業単位mmとファイル内m・Y-upを区別。STL専用の注記はSTLのみに表示。出力内容・既定値は不変。旧版の誤表示を再現し、全7形式を描画するテストを含めLinux14件合格。
 - [Draft #2371](https://github.com/07egta/NODES/pull/2371) `0d85d6ac55be9d58666b960845a5137a0b48044a`: 有理NURBS半球をmm・cmのSTEPで読み込み、再出力・再読込後に閉じたB-rep、物理寸法・体積・面積・重心・円形の縁を検証。Linux5件合格、テストのみ。外部CADまたはノット・重み配列の一致検証ではない。
 - Windows実機は未確認。#2368はLinux Clippy通過後の試験中で、main未変更。
+
+## 2026-12-19 16:43 JST — フォルダー移動後の保存操作とSTEP配置ID
+
+- [Draft #2374](https://github.com/07egta/NODES/pull/2374) `35cd7db5351ea8bb921b689d76ec764ca1a6cd0a`: ファイル名欄からフォルダーへ移動した後、Enterの押し直しで同名のファイルが選ばれないようにした。入力フォーカスを保ち、通常のフォルダー移動では提案名を維持。旧版の誤選択を再現し、保存・STLを含めLinux28件合格。
+- [Draft #2373](https://github.com/07egta/NODES/pull/2373) `7529cf5c74584e277b662e54f5ef6b99c2817701`: STEP読み込み結果を元ファイルの部品定義・配置IDに対応付ける明示的な内部API。同名・同位置の配置を別IDで識別し、共有形状の参照に存在しない配置IDを付けない。Linux6件合格。UI・保存形式・通常のSTEP読込は変更なし。
+- 円筒面の2つの窓で、既存アプリのメッシュに出る閉じた境界が期待3本に対して2本となるケースを再現。どの経路で差が出るか比較中。修正・Windows実機検証はまだ。main未変更。
