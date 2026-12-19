@@ -612,3 +612,127 @@ fn tiny_uniform_tilted_nurbs_keeps_interior_square_trim_on_disk() {
         }
     }
 }
+
+#[test]
+fn comparable_nonuniform_step_sheet_preserves_physical_trim_on_disk() {
+    use solidcraft_geom::Vec3;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // For weights proportional to [[1,2],[4,8]], U=4u/(1+3u),
+    // V=2v/(1+v). The physical carrier is z=xy/6. Its interior rectangle
+    // x=[.5,1.5], y=[1,2] is not a square of raw NURBS knot parameters.
+    let rotate = |p: Vec3| Vec3::new(0.6 * p.x + 0.8 * p.z, p.y, -0.8 * p.x + 0.6 * p.z);
+    let world = |x: f64, y: f64| rotate(Vec3::new(x, y, x * y / 6.)) + Vec3::new(7., -4., 5.);
+    let xyz = |u, v| {
+        let p = world(u, v);
+        format!("{:.17},{:.17},{:.17}", p.x, p.y, p.z)
+    };
+    let fixture = |scale: f64| {
+        let [w0, w1, w2, w3] = [scale, 2. * scale, 4. * scale, 8. * scale].map(|x| format!("{x:.17E}"));
+        let [p00, p01, p10, p11] = [xyz(0., 0.), xyz(0., 3.), xyz(2., 0.), xyz(2., 3.)];
+        let [a, b, c, d] = [xyz(0.5, 1.), xyz(1.5, 1.), xyz(1.5, 2.), xyz(0.5, 2.)];
+        format!(
+            "{HEAD}
+#1=CARTESIAN_POINT('',({p00}));
+#2=CARTESIAN_POINT('',({p01}));
+#3=CARTESIAN_POINT('',({p10}));
+#4=CARTESIAN_POINT('',({p11}));
+#5=(BOUNDED_SURFACE()B_SPLINE_SURFACE(1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((({w0},{w1}),({w2},{w3})))REPRESENTATION_ITEM('')SURFACE());
+#31=CARTESIAN_POINT('',({a}));
+#32=CARTESIAN_POINT('',({b}));
+#33=CARTESIAN_POINT('',({c}));
+#34=CARTESIAN_POINT('',({d}));
+#6=VERTEX_POINT('',#31);
+#7=VERTEX_POINT('',#32);
+#8=VERTEX_POINT('',#33);
+#9=VERTEX_POINT('',#34);
+#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#31,#32),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#11=B_SPLINE_CURVE_WITH_KNOTS('',1,(#32,#33),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#12=B_SPLINE_CURVE_WITH_KNOTS('',1,(#33,#34),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#13=B_SPLINE_CURVE_WITH_KNOTS('',1,(#34,#31),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#14=EDGE_CURVE('',#6,#7,#10,.T.);
+#15=EDGE_CURVE('',#7,#8,#11,.T.);
+#16=EDGE_CURVE('',#8,#9,#12,.T.);
+#17=EDGE_CURVE('',#9,#6,#13,.T.);
+#18=ORIENTED_EDGE('',*,*,#14,.T.);
+#19=ORIENTED_EDGE('',*,*,#15,.T.);
+#20=ORIENTED_EDGE('',*,*,#16,.T.);
+#21=ORIENTED_EDGE('',*,*,#17,.T.);
+#22=EDGE_LOOP('',(#18,#19,#20,#21));
+#23=FACE_OUTER_BOUND('',#22,.T.);
+#24=ADVANCED_FACE('',(#23),#5,.T.);
+#25=OPEN_SHELL('',(#24));
+#26=SHELL_BASED_SURFACE_MODEL('tilted rational gauge with interior physical rectangle',(#25));
+#27=SHAPE_REPRESENTATION('',(#26),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}"
+        )
+    };
+    // Independent integral of sqrt(1+(x²+y²)/36) over the physical rectangle.
+    // The tolerance below is for the strict display mesh, not the analytic STEP.
+    const AREA: f64 = 1.046_286_281_598_55;
+    let vertical = rotate(Vec3::Z);
+    let open = |bytes: &str| {
+        let doc = step_import(bytes).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        let [sheet] = doc.bodies.as_slice() else { panic!("expected one trimmed open sheet") };
+        assert!(!sheet.closed && !sheet.body.is_mesh());
+        assert_eq!((sheet.file_faces, sheet.body.face_count()), (1, 1));
+        let plan = sheet.body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!((plan.faces.len(), plan.edges.len()), (1, 4));
+        let mesh = plan.evaluate();
+        assert!(!mesh.triangles.is_empty());
+        assert!((mesh.measure().area - AREA).abs() < 0.02, "trimmed area {}", mesh.measure().area);
+        for (u, v) in [(1., 1.5), (0.75, 1.25), (1.25, 1.75)] {
+            let q = world(u, v);
+            let (t, face) = mesh.raycast(q + vertical, -vertical).expect("interior point must hit trimmed surface");
+            assert!((t - 1.).abs() < 0.005, "trimmed surface point ({u},{v})");
+            let [a, b, c] = mesh.triangles[face].map(|i| mesh.positions[i as usize]);
+            let actual = (b - a).cross(c - a).normalized().unwrap();
+            let expected = rotate(Vec3::new(-v, -u, 6.)).normalized().unwrap();
+            assert!(actual.dot(expected) > 0.99, "trimmed surface normal ({u},{v})");
+        }
+        // These lie on the mathematical carrier, not on the trimmed material.
+        for (u, v) in [(0.25, 1.5), (1.75, 1.5), (1., 0.75), (1., 2.25)] {
+            assert!(mesh.raycast(world(u, v) + vertical, -vertical).is_none(), "unexpected material at ({u},{v})");
+        }
+        doc
+    };
+
+    struct ScratchFile(std::path::PathBuf);
+    impl Drop for ScratchFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    for (label, weight) in [("unit", 1.), ("tiny", 2.0_f64.powi(-600))] {
+        let input = open(&fixture(weight));
+        let emitted = step_export(&[&input.bodies[0].body], "NODES tilted nonuniform physical trim").unwrap();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("nodes-nonuniform-interior-{label}-{}-{nonce}.step", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        let path = ScratchFile(path);
+        file.write_all(emitted.as_bytes()).unwrap();
+        drop(file);
+        let bytes = std::fs::read_to_string(&path.0).unwrap();
+        assert_eq!(bytes, emitted);
+        let exchange = p21::parse(&bytes).unwrap();
+        let mut faces = exchange.entities.values().filter(|e| e.name() == "ADVANCED_FACE");
+        let face = faces.next().unwrap();
+        assert!(faces.next().is_none());
+        let carrier = exchange.get(face.params()[2].as_ref_id().unwrap()).unwrap();
+        assert!(carrier.record("B_SPLINE_SURFACE_WITH_KNOTS").is_some());
+        assert!(carrier.record("RATIONAL_B_SPLINE_SURFACE").is_some());
+        let _ = open(&bytes);
+        if label == "tiny"
+            && let Some(path) = std::env::var_os("NODES_NONUNIFORM_INTERIOR_STEP")
+        {
+            std::fs::File::create_new(path).unwrap().write_all(bytes.as_bytes()).unwrap();
+        }
+    }
+}
