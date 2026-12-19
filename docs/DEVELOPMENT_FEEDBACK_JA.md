@@ -4005,3 +4005,8 @@
 
 - [Draft #2393](https://github.com/07egta/NODES/pull/2393) `d2648d7dc62ff2ffd4f65677fc0d3fa3d7e4d63c`。互いに近い正の正規化数の重みを一律に極小化すると、従来は点が合っていてもU/V接線がNaNになった。2のべき乗で共通の倍率だけを除き、重みの比と形状を保つ。最大値が1e−100未満、かつ最小値が最大値の1/16以上の場合に限定。通常スケール・比1:1024のグリッドはビット単位で不変。
 - Linux 13件合格・失敗0。解析式と点・両接線・法線を比較。以前の実ファイルと独立OCPの証拠は均一重みのケースのみ。非均一ケースの実ファイル往復、Windows、mainは未検証。#2368はLinux完了、Windowsテストとmainの必須Check待ち。
+
+### 22:47 JST: Windows CIの設定テスト4件と、一時複数選択で消えるレイヤー下書き
+
+- [#2368](https://github.com/07egta/NODES/pull/2368) の旧Windowsジョブは、GHXを含むライブラリ1,464件が成功後、設定テスト4件で停止。CRLFに変換済みのチェックアウトに同じ変換を重ね、CRCRLFを作っていた。製品の設定読み込みには触れず、テスト側だけLF/CRLFを明示的に生成。実際の設定・ファイル処理モジュールのLinux試験で旧4件の失敗を再現し、修正後はCRLF/LFそれぞれ26件合格。PR更新 `8c3e3e872c3860384bca57b9d8cbf43f8a330409`。新しい[必須Check](https://github.com/07egta/NODES/actions/runs/50494925418) は実行中で、Windowsの最終確認・ZIP・main反映は未完了。
+- [Draft #2394](https://github.com/07egta/NODES/pull/2394) `ff81b8d3d22e4410ecb7e7729e6f34cdf0760dc4`。レイヤーAの名前と色の未適用変更は、A+Bを一時選択してAへ戻っても維持。別レイヤーの単独選択ではその値に切り替える。eguiの実クリックで旧Draftの失敗を再現し、修正後Linux 9件合格、失敗0。実機Windowsと適用ボタンは未検証。
