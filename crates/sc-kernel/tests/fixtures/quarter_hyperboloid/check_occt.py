@@ -61,6 +61,7 @@ def check(path):
     area = gprop.Mass()
     assert abs(area-target) < 1e-5, (area, target, estimate)
     tilted = path.name.startswith("tilted")
+    sense = -1 if path.name.startswith("inward") else 1
     exterior = []
     interior = []
     directed = []
@@ -87,17 +88,17 @@ def check(path):
         if face.Orientation() == TopAbs_REVERSED:
             normal.Reverse()
         dot = normal.Normalized().Dot(outward(z, phase, tilted).Normalized())
-        assert dot > 1 - 1e-6, (z, phase, dot)
+        assert sense * dot > 1 - 1e-6, (z, phase, dot, sense)
         directed.append(dot)
     print(f"{path.name}: PASS counts={counts}, area={area:.10f} mm^2, area_error={abs(area-target):.3g}, "
-          f"max_inside={max(interior):.3g}mm, min_outside={min(exterior):.6g}mm, min_outward_dot={min(directed):.10f}")
+          f"max_inside={max(interior):.3g}mm, min_outside={min(exterior):.6g}mm, raw_outward_dots={directed!r}")
 
 
 if __name__ == "__main__":
     print("OCP", OCP.__version__)
     root = Path(sys.argv[1])
     failures = []
-    for name in ("canonical-native.step", "tilted-native.step"):
+    for name in ("canonical-native.step", "tilted-native.step", "inward-native.step"):
         try:
             check(root / name)
         except Exception as exc:

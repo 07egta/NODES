@@ -500,6 +500,10 @@ fn native_step_quarter_hyperboloid_keeps_open_trim_and_orientation() {
 }
 
 fn assert_quarter_hyperboloid_open_sheet(doc: &StepImport, frame: QuarterFrame) {
+    assert_quarter_hyperboloid_orientation(doc, frame, 1.);
+}
+
+fn assert_quarter_hyperboloid_orientation(doc: &StepImport, frame: QuarterFrame, sense: f64) {
     use solidcraft_geom::Vec3;
     assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
     let [sheet] = doc.bodies.as_slice() else { panic!("expected one analytic open shell") };
@@ -520,7 +524,7 @@ fn assert_quarter_hyperboloid_open_sheet(doc: &StepImport, frame: QuarterFrame) 
     for triangle in &mesh.triangles {
         let [a, b, c] = triangle.map(|i| mesh.positions[i as usize]);
         let mid = (a + b + c) / 3.0;
-        assert!((b - a).cross(c - a).dot(Vec3::new(mid.x, mid.y, -mid.z)) > 0.0);
+        assert!(sense * (b - a).cross(c - a).dot(Vec3::new(mid.x, mid.y, -mid.z)) > 0.0);
     }
     for (phi, expected_hit) in [(-0.1, false), (FRAC_PI_4, true), (std::f64::consts::FRAC_PI_2 + 0.1, false)] {
         let angle = 11.0_f64.atan2(5.0) + phi;
@@ -534,15 +538,33 @@ fn assert_quarter_hyperboloid_open_sheet(doc: &StepImport, frame: QuarterFrame) 
 
 #[test]
 fn native_step_quarter_hyperboloid_file_roundtrip_keeps_open_trim() {
-    roundtrip_quarter_hyperboloid(QuarterFrame::Canonical);
+    roundtrip_quarter_hyperboloid(QuarterFrame::Canonical, false);
 }
 
 #[test]
 fn tilted_step_quarter_hyperboloid_file_roundtrip_keeps_open_trim() {
-    roundtrip_quarter_hyperboloid(QuarterFrame::Tilted);
+    roundtrip_quarter_hyperboloid(QuarterFrame::Tilted, false);
 }
 
-fn roundtrip_quarter_hyperboloid(frame: QuarterFrame) {
+#[test]
+fn reversed_quarter_hyperboloid_open_shell_roundtrip_keeps_inward_winding() {
+    roundtrip_quarter_hyperboloid(QuarterFrame::Canonical, true);
+}
+
+fn quarter_hyperboloid_input(frame: QuarterFrame, inward: bool) -> String {
+    let input = quarter_hyperboloid_step_fixture(frame);
+    if inward {
+        input.replacen(
+            "#68=SHELL_BASED_SURFACE_MODEL('Ruled quarter',(#67));",
+            "#68=SHELL_BASED_SURFACE_MODEL('Ruled quarter',(#70));\n#70=ORIENTED_OPEN_SHELL('',*,#67,.F.);",
+            1,
+        )
+    } else {
+        input
+    }
+}
+
+fn roundtrip_quarter_hyperboloid(frame: QuarterFrame, inward: bool) {
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -554,8 +576,9 @@ fn roundtrip_quarter_hyperboloid(frame: QuarterFrame) {
         }
     }
 
-    let fixture = step_import(&quarter_hyperboloid_step_fixture(frame)).unwrap();
-    assert_quarter_hyperboloid_open_sheet(&fixture, frame);
+    let fixture = step_import(&quarter_hyperboloid_input(frame, inward)).unwrap();
+    let sense = if inward { -1. } else { 1. };
+    assert_quarter_hyperboloid_orientation(&fixture, frame, sense);
     let exported = step_export(&[&fixture.bodies[0].body], "NODES test").expect("export open STEP sheet");
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let path = std::env::temp_dir().join(format!("nodes-skew-sheet-{}-{nonce}.step", std::process::id()));
@@ -580,7 +603,7 @@ fn roundtrip_quarter_hyperboloid(frame: QuarterFrame) {
     let generator = exchange.get(carrier.params()[1].as_ref_id().unwrap()).unwrap();
     assert_eq!(generator.name(), "LINE");
     let reopened = step_import(&bytes).expect("reopen actual STEP file");
-    assert_quarter_hyperboloid_open_sheet(&reopened, frame);
+    assert_quarter_hyperboloid_orientation(&reopened, frame, sense);
 }
 
 #[test]
@@ -592,10 +615,12 @@ fn emit_quarter_hyperboloid_step_for_external_reader() {
 
     let dir = PathBuf::from(std::env::var_os("NODES_QUARTER_STEP_FIXTURE_DIR").expect("set NODES_QUARTER_STEP_FIXTURE_DIR"));
     fs::create_dir(&dir).expect("must choose an unused fixture directory");
-    for (name, frame) in [("canonical", QuarterFrame::Canonical), ("tilted", QuarterFrame::Tilted)] {
-        let original = quarter_hyperboloid_step_fixture(frame);
+    for (name, frame, inward) in
+        [("canonical", QuarterFrame::Canonical, false), ("tilted", QuarterFrame::Tilted, false), ("inward", QuarterFrame::Canonical, true)]
+    {
+        let original = quarter_hyperboloid_input(frame, inward);
         let doc = step_import(&original).unwrap();
-        assert_quarter_hyperboloid_open_sheet(&doc, frame);
+        assert_quarter_hyperboloid_orientation(&doc, frame, if inward { -1. } else { 1. });
         let native = step_export(&[&doc.bodies[0].body], "NODES external STEP test").unwrap();
         for (kind, text) in [("source", original), ("native", native)] {
             fs::File::create_new(dir.join(format!("{name}-{kind}.step"))).unwrap().write_all(text.as_bytes()).unwrap();
