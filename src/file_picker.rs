@@ -869,13 +869,21 @@ fn validate_export_filename(path: &Path) -> Result<(), String> {
     {
         return Err(invalid());
     }
+    if windows_reserved_component(&name) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Lexical DOS alias check; it never opens or stats the component.
+pub(crate) fn windows_reserved_component(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
         .unwrap_or("")
         .trim_end_matches(' ')
         .to_ascii_uppercase();
-    if matches!(
+    matches!(
         stem.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
     ) || stem
@@ -887,10 +895,6 @@ fn validate_export_filename(path: &Path) -> Result<(), String> {
                 "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
             )
         })
-    {
-        return Err(invalid());
-    }
-    Ok(())
 }
 
 fn export_access_error(path: &Path, error: &std::io::Error) -> String {
@@ -972,18 +976,7 @@ fn windows_path_error(path: &Path) -> Option<&'static str> {
         };
         // Inspect only; do not round-trip the actual PathBuf through a string.
         let name = name.to_string_lossy();
-        let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
-        let upper = stem.to_ascii_uppercase();
-        let numbered = upper
-            .strip_prefix("COM")
-            .or_else(|| upper.strip_prefix("LPT"));
-        if matches!(
-            upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || matches!(
-            numbered,
-            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-        ) {
+        if windows_reserved_component(&name) {
             return Some("Windows で予約された名前は指定できません。");
         }
         // Avoid Win32 aliases caused by trimming a trailing space or dot.

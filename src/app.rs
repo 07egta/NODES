@@ -7852,12 +7852,20 @@ fn safe_name(name: &str) -> String {
         .filter(|c| !"/\\:*?\"<>|".contains(*c) && !c.is_control())
         .take(70)
         .collect();
-    if result.len() > MAX_STEM_BYTES {
-        let mut end = MAX_STEM_BYTES;
+    fn truncate_component(result: &mut String, budget: usize) {
+        if result.len() <= budget {
+            return;
+        }
+        let mut end = budget;
         while !result.is_char_boundary(end) {
             end -= 1;
         }
         result.truncate(end);
+    }
+    truncate_component(&mut result, MAX_STEM_BYTES);
+    if crate::file_picker::windows_reserved_component(&result) {
+        truncate_component(&mut result, MAX_STEM_BYTES - 1);
+        result.insert(0, '_');
     }
     if result.trim().is_empty() {
         "NODES".into()
@@ -7874,6 +7882,57 @@ mod export_3dm_ui_tests {
         assert_eq!(export_3dm_file_name("作品"), "作品.3dm");
         assert!(export_3dm_file_name("a/b:c").ends_with(".3dm"));
         assert_eq!(export_3dm_file_name(""), "NODES.3dm");
+    }
+
+    #[test]
+    fn generated_reserved_titles_suggest_ordinary_export_files() {
+        use crate::file_picker::export_destination_exists;
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("nodes-reserved-name-{}-{tick}", std::process::id())),
+        );
+        std::fs::create_dir(&dir.0).unwrap();
+        for (name, expected) in [
+            ("NUL", "_NUL.3dm"),
+            ("cOm¹.作品", "_cOm¹.作品.3dm"),
+            ("con .メモ", "_con .メモ.3dm"),
+            ("LPT9", "_LPT9.3dm"),
+            ("COM10", "COM10.3dm"),
+            ("LPT0", "LPT0.3dm"),
+            ("ＣＯＮ", "ＣＯＮ.3dm"),
+            ("作品", "作品.3dm"),
+        ] {
+            let filename = export_3dm_file_name(name);
+            assert_eq!(
+                filename, expected,
+                "generated reserved title must suggest an ordinary file"
+            );
+            let target = dir.0.join(filename);
+            assert!(!export_destination_exists(&target).unwrap());
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .unwrap();
+            assert!(export_destination_exists(&target).unwrap());
+        }
+        // A literal name supplied by the user is not silently rewritten or probed as a device.
+        assert!(export_destination_exists(&dir.0.join("NUL.3dm")).is_err());
+        assert!(export_destination_exists(&dir.0.join("cOm¹.作品.3dm")).is_err());
+        assert_eq!(format!("{}.morph", safe_name("NUL")), "_NUL.morph");
+        let long = format!("NUL.{}", "𠮷".repeat(65));
+        let stem = safe_name(&long);
+        assert!(stem.starts_with("_NUL.") && stem.len() <= 215);
+        assert!(export_destination_exists(&dir.0.join(format!("{stem}.3dm"))).is_ok());
     }
 
     #[test]
