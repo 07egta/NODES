@@ -3286,9 +3286,9 @@ mod working_frame_tests {
 
     #[test]
     fn similarity_check_accepts_only_orientation_preserving_similarities() {
-        use mt::{Matrix4, Rad, Vector3};
+        use mt::{InnerSpace, Matrix4, Rad, Vector3};
         let similar = Matrix4::from_translation(Vector3::new(3., -4., 5.))
-            * Matrix4::from_axis_angle(Vector3::new(1., 2., 3.), Rad(0.4))
+            * Matrix4::from_axis_angle(Vector3::new(1., 2., 3.).normalize(), Rad(0.4))
             * Matrix4::from_scale(2.5);
         assert!(similarity_preserving_orientation(&similar));
         assert!(similarity_preserving_orientation(&Matrix4::from_scale(1.0)));
