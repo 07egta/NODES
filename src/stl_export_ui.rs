@@ -106,6 +106,7 @@ pub struct StlExportUi {
     settings_loaded: bool,
     project_destination: Option<PathBuf>,
     last_files: Vec<PathBuf>,
+    last_export_stamps: std::collections::HashMap<PathBuf, ExportOverwriteSnapshot>,
     status: Option<(String, bool)>,
     notice: Option<(String, bool)>,
     output_stl_success: bool,
@@ -132,6 +133,7 @@ impl StlExportUi {
             settings_loaded: false,
             project_destination: None,
             last_files: Vec::new(),
+            last_export_stamps: std::collections::HashMap::new(),
             status: None,
             notice: None,
             output_stl_success: false,
@@ -349,6 +351,7 @@ impl StlExportUi {
         self.cancel_picker();
         self.project_destination = None;
         self.last_files.clear();
+        self.last_export_stamps.clear();
         self.status = None;
         self.notice = None;
         self.output_stl_success = false;
@@ -418,11 +421,10 @@ impl StlExportUi {
         };
         let (existing, stamps): (Vec<_>, Vec<_>) = existing.into_iter().unzip();
         let previously_written = if quick && !existing.is_empty() {
-            let last_files: std::collections::HashSet<_> =
-                self.last_files.iter().map(PathBuf::as_path).collect();
             existing
                 .iter()
-                .all(|path| last_files.contains(path.as_path()))
+                .zip(&stamps)
+                .all(|(path, current)| self.last_export_stamps.get(path) == Some(current))
         } else {
             false
         };
@@ -467,6 +469,21 @@ impl StlExportUi {
         }
     }
 
+    fn observe_exported_files(&mut self, files: Vec<PathBuf>) {
+        // Metadata is read after writing; an unavailable observation never
+        // turns a path into a known overwrite target for quick re-export.
+        self.last_export_stamps = files
+            .iter()
+            .filter_map(|path| {
+                export_destination_snapshot(path)
+                    .ok()
+                    .flatten()
+                    .map(|stamp| (path.clone(), stamp))
+            })
+            .collect();
+        self.last_files = files;
+    }
+
     /// Writes to `base` (the chosen name; split bodies get numbered suffixes).
     fn export_to(&mut self, sources: &StlSources, base: &Path) {
         self.output_stl_success = false;
@@ -492,13 +509,13 @@ impl StlExportUi {
                         summary.files.len()
                     ),
                 };
-                self.last_files = summary.files;
+                self.observe_exported_files(summary.files);
                 self.say(text, false);
             }
             Err(error) => {
                 let message = error.to_string();
                 if !error.completed.files.is_empty() {
-                    self.last_files = error.completed.files;
+                    self.observe_exported_files(error.completed.files);
                     self.remember_destination(base);
                 }
                 self.say(message, true);
@@ -1335,6 +1352,59 @@ mod split_overwrite_tests {
         assert!(ui.quick(&src).is_none());
         assert!(ui.split_overwrite.is_none());
         assert!(ui.take_output_stl_success());
+    }
+
+    #[test]
+    fn quick_repeat_does_not_overwrite_a_replaced_known_destination() {
+        for split in [false, true] {
+            let dir = Temp::new(if split {
+                "quick-known-replacement-split"
+            } else {
+                "quick-known-replacement-single"
+            });
+            let base = dir.0.join("part.stl");
+            let src = split_sources(&dir.0);
+            let mut ui = split_ui();
+            ui.options.split_bodies = split;
+            assert!(ui.pick_request(&src).is_some());
+            ui.finish_picker(&src, &base);
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            let target = if split {
+                dir.0.join("part_02.stl")
+            } else {
+                base
+            };
+            // The untouched previous output still has the one-click path.
+            assert!(ui.quick(&src).is_none());
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            assert!(
+                std::fs::read(&target)
+                    .unwrap()
+                    .starts_with(b"NODES binary STL")
+            );
+
+            std::fs::remove_file(&target).unwrap();
+            std::fs::write(&target, b"externally replaced output").unwrap();
+            assert!(ui.quick(&src).is_none());
+            assert!(
+                ui.split_overwrite.is_some(),
+                "quick must not assume a same-path file is still its own output"
+            );
+            assert_eq!(
+                std::fs::read(&target).unwrap(),
+                b"externally replaced output"
+            );
+            assert!(!ui.take_output_stl_success());
+            ui.approve_split_overwrite(&src);
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            assert!(
+                std::fs::read(&target)
+                    .unwrap()
+                    .starts_with(b"NODES binary STL")
+            );
+            assert!(ui.quick(&src).is_none());
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+        }
     }
 
     #[test]
