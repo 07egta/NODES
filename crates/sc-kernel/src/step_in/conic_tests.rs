@@ -387,11 +387,9 @@ fn skew_revolved_line_carrier_contains_hyperboloid_trim() {
     }
 }
 
-#[test]
-fn native_step_quarter_hyperboloid_keeps_open_trim_and_orientation() {
-    use solidcraft_geom::Vec3;
+fn quarter_hyperboloid_step_fixture() -> String {
     let bottom = 125.0_f64.sqrt();
-    let text = format!(
+    format!(
         "{HEAD}
 #1=CARTESIAN_POINT('',(0.,0.,0.));
 #2=DIRECTION('',(0.,0.,1.));
@@ -439,8 +437,17 @@ fn native_step_quarter_hyperboloid_keeps_open_trim_and_orientation() {
 #92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
 #93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
 {TAIL}"
-    );
-    let doc = step_import(&text).unwrap();
+    )
+}
+
+#[test]
+fn native_step_quarter_hyperboloid_keeps_open_trim_and_orientation() {
+    let doc = step_import(&quarter_hyperboloid_step_fixture()).unwrap();
+    assert_quarter_hyperboloid_open_sheet(&doc);
+}
+
+fn assert_quarter_hyperboloid_open_sheet(doc: &StepImport) {
+    use solidcraft_geom::Vec3;
     assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
     let [sheet] = doc.bodies.as_slice() else { panic!("expected one analytic open shell") };
     assert!(!sheet.closed && !sheet.body.is_mesh());
@@ -467,4 +474,46 @@ fn native_step_quarter_hyperboloid_keeps_open_trim_and_orientation() {
             assert!((r - 146.0_f64.sqrt()).abs() < 0.05, "radius={r}");
         }
     }
+}
+
+#[test]
+fn native_step_quarter_hyperboloid_file_roundtrip_keeps_open_trim() {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct ScratchFile(PathBuf);
+    impl Drop for ScratchFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    let fixture = step_import(&quarter_hyperboloid_step_fixture()).unwrap();
+    assert_quarter_hyperboloid_open_sheet(&fixture);
+    let exported = step_export(&[&fixture.bodies[0].body], "NODES test").expect("export open STEP sheet");
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("nodes-skew-sheet-{}-{nonce}.step", std::process::id()));
+    let mut file = fs::File::create_new(&path).unwrap();
+    let path = ScratchFile(path);
+    std::io::Write::write_all(&mut file, exported.as_bytes()).unwrap();
+    drop(file);
+    let bytes = fs::read_to_string(&path.0).unwrap();
+    assert_eq!(bytes, exported);
+    let exchange = p21::parse(&bytes).unwrap();
+    let mut shells = exchange.entities.values().filter(|e| e.name() == "SHELL_BASED_SURFACE_MODEL");
+    let shell = shells.next().expect("written STEP has a shell-based surface model");
+    assert!(shells.next().is_none());
+    let [open] = shell.params()[1].as_list().unwrap() else { panic!("expected a sole emitted shell") };
+    let open = exchange.get(open.as_ref_id().unwrap()).unwrap();
+    assert_eq!(open.name(), "OPEN_SHELL");
+    let [face] = open.params()[1].as_list().unwrap() else { panic!("expected a sole emitted face") };
+    let face = exchange.get(face.as_ref_id().unwrap()).unwrap();
+    assert_eq!(face.name(), "ADVANCED_FACE");
+    let carrier = exchange.get(face.params()[2].as_ref_id().unwrap()).unwrap();
+    assert_eq!(carrier.name(), "SURFACE_OF_REVOLUTION");
+    let generator = exchange.get(carrier.params()[1].as_ref_id().unwrap()).unwrap();
+    assert_eq!(generator.name(), "LINE");
+    let reopened = step_import(&bytes).expect("reopen actual STEP file");
+    assert_quarter_hyperboloid_open_sheet(&reopened);
 }
