@@ -386,3 +386,85 @@ fn skew_revolved_line_carrier_contains_hyperboloid_trim() {
         }
     }
 }
+
+#[test]
+fn native_step_quarter_hyperboloid_keeps_open_trim_and_orientation() {
+    use solidcraft_geom::Vec3;
+    let bottom = 125.0_f64.sqrt();
+    let text = format!(
+        "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=AXIS1_PLACEMENT('',#1,#2);
+#4=CARTESIAN_POINT('',(5.,0.,0.));
+#5=DIRECTION('',(0.,1.,1.));
+#6=VECTOR('',#5,1.);
+#7=LINE('',#4,#6);
+#8=SURFACE_OF_REVOLUTION('',#7,#3);
+#10=CARTESIAN_POINT('',(5.,10.,10.));
+#11=CARTESIAN_POINT('',(-10.,5.,10.));
+#12=CARTESIAN_POINT('',(-12.,5.,12.));
+#13=CARTESIAN_POINT('',(5.,12.,12.));
+#20=VERTEX_POINT('',#10);
+#21=VERTEX_POINT('',#11);
+#22=VERTEX_POINT('',#12);
+#23=VERTEX_POINT('',#13);
+#30=DIRECTION('',(5.,10.,0.));
+#31=DIRECTION('',(5.,12.,0.));
+#32=CARTESIAN_POINT('',(0.,0.,10.));
+#33=CARTESIAN_POINT('',(0.,0.,12.));
+#34=AXIS2_PLACEMENT_3D('',#32,#2,#30);
+#35=AXIS2_PLACEMENT_3D('',#33,#2,#31);
+#36=CIRCLE('',#34,{bottom:.17});
+#37=CIRCLE('',#35,13.);
+#38=DIRECTION('',(-1.,0.,1.));
+#39=VECTOR('',#38,1.);
+#40=LINE('',#11,#39);
+#50=EDGE_CURVE('',#20,#21,#36,.T.);
+#51=EDGE_CURVE('',#21,#22,#40,.T.);
+#52=EDGE_CURVE('',#23,#22,#37,.T.);
+#53=EDGE_CURVE('',#20,#23,#7,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#51,.T.);
+#62=ORIENTED_EDGE('',*,*,#52,.F.);
+#63=ORIENTED_EDGE('',*,*,#53,.F.);
+#64=EDGE_LOOP('',(#60,#61,#62,#63));
+#65=FACE_OUTER_BOUND('',#64,.T.);
+#66=ADVANCED_FACE('',(#65),#8,.T.);
+#67=OPEN_SHELL('',(#66));
+#68=SHELL_BASED_SURFACE_MODEL('Ruled quarter',(#67));
+#69=SHAPE_REPRESENTATION('',(#68),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}"
+    );
+    let doc = step_import(&text).unwrap();
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    let [sheet] = doc.bodies.as_slice() else { panic!("expected one analytic open shell") };
+    assert!(!sheet.closed && !sheet.body.is_mesh());
+    assert_eq!((sheet.file_faces, sheet.body.face_count()), (1, 1));
+    let mesh = sheet.body.display_plan_without_fills(0.02).unwrap().evaluate();
+    assert!(!mesh.triangles.is_empty());
+    let area = mesh.measure().area;
+    let exact = |z: f64| 0.5 * z * (25.0 + 2.0 * z * z).sqrt() + 25.0 / (2.0 * 2.0_f64.sqrt()) * (2.0_f64.sqrt() * z / 5.0).asinh();
+    let expected = (exact(12.0) - exact(10.0)) * std::f64::consts::FRAC_PI_2;
+    assert!((area - expected).abs() < 0.12, "quarter area {area} vs {expected}");
+    let aabb = mesh.bounds();
+    assert!(aabb.min.dist(Vec3::new(-12.0, 5.0, 10.0)) < 0.04, "{:?}", aabb);
+    assert!(aabb.max.dist(Vec3::new(5.0, 13.0, 12.0)) < 0.04, "{:?}", aabb);
+    for triangle in &mesh.triangles {
+        let [a, b, c] = triangle.map(|i| mesh.positions[i as usize]);
+        let mid = (a + b + c) / 3.0;
+        assert!((b - a).cross(c - a).dot(Vec3::new(mid.x, mid.y, -mid.z)) > 0.0);
+    }
+    for (phi, expected_hit) in [(-0.1, false), (FRAC_PI_4, true), (std::f64::consts::FRAC_PI_2 + 0.1, false)] {
+        let angle = 11.0_f64.atan2(5.0) + phi;
+        let hit = mesh.raycast(Vec3::new(0.0, 0.0, 11.0), Vec3::new(angle.cos(), angle.sin(), 0.0));
+        assert_eq!(hit.is_some(), expected_hit, "phi={phi}");
+        if let Some((r, _)) = hit {
+            assert!((r - 146.0_f64.sqrt()).abs() < 0.05, "radius={r}");
+        }
+    }
+}
