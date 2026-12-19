@@ -2106,19 +2106,43 @@ pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
     Some(WorkingFrame { into, back, scale })
 }
 
+type LumpBounds = solidcraft_geom::Aabb3;
+
+fn lump_coarse_bounds(body: &Body) -> Option<LumpBounds> {
+    body.tessellate(body.size() * 0.05 + 1e-3).ok().map(|mesh| mesh.bounds())
+}
+
+fn lump_boxes_meet(x: &Body, y: &Body, bx: Option<LumpBounds>, by: Option<LumpBounds>) -> bool {
+    let (Some(bx), Some(by)) = (bx, by) else { return true };
+    let g = (x.size() + y.size()) * 0.01;
+    bx.min.x <= by.max.x + g
+        && by.min.x <= bx.max.x + g
+        && bx.min.y <= by.max.y + g
+        && by.min.y <= bx.max.y + g
+        && bx.min.z <= by.max.z + g
+        && by.min.z <= bx.max.z + g
+}
+
 /// A boolean of `a` and `b` given as their pieces (`la`, `lb`); the result's pieces in one body.
 pub(crate) fn by_lumps(a: &Body, b: &Body, la: Vec<Body>, lb: Vec<Body>, op: BoolOp) -> Result<Option<Body>> {
-    let boxes_meet = |x: &Body, y: &Body| -> bool {
-        let (Ok(mx), Ok(my)) = (x.tessellate(x.size() * 0.05 + 1e-3), y.tessellate(y.size() * 0.05 + 1e-3)) else { return true };
-        let (bx, by) = (mx.bounds(), my.bounds());
-        let g = (x.size() + y.size()) * 0.01;
-        bx.min.x <= by.max.x + g
-            && by.min.x <= bx.max.x + g
-            && bx.min.y <= by.max.y + g
-            && by.min.y <= bx.max.y + g
-            && bx.min.z <= by.max.z + g
-            && by.min.z <= bx.max.z + g
-    };
+    by_lumps_with_cut_bounds(a, b, la, lb, op, CutBoundsProbe { memoize: true, bound: |_, tool: &Body| lump_coarse_bounds(tool), observe: |_, _| {} })
+}
+
+struct CutBoundsProbe<Bound, Observe> {
+    memoize: bool,
+    bound: Bound,
+    observe: Observe,
+}
+
+fn by_lumps_with_cut_bounds(
+    a: &Body,
+    b: &Body,
+    la: Vec<Body>,
+    lb: Vec<Body>,
+    op: BoolOp,
+    mut cut: CutBoundsProbe<impl FnMut(usize, &Body) -> Option<LumpBounds>, impl FnMut(Option<LumpBounds>, Option<LumpBounds>)>,
+) -> Result<Option<Body>> {
+    let boxes_meet = |x: &Body, y: &Body| lump_boxes_meet(x, y, lump_coarse_bounds(x), lump_coarse_bounds(y));
     // Each piece with its history over [a, b] (a piece's faces and edges are its body's own).
     let traced = |pieces: Vec<Body>, whole: &Body, operand: usize| -> Vec<Traced> {
         let histories = recorded::parts_of(&pieces, whole);
@@ -2134,12 +2158,37 @@ pub(crate) fn by_lumps(a: &Body, b: &Body, la: Vec<Body>, lb: Vec<Body>, op: Boo
     let mut out: Vec<Traced> = Vec::new();
     match op {
         BoolOp::Cut => {
+            // Tool slots retain their bodies throughout a single Cut. Stock
+            // changes after each pair, so it is deliberately never memoized.
+            let mut tool_bounds = (cut.memoize && la.len() > 1 && lb.len() <= 16_384).then(|| vec![None; lb.len()]);
             for x in la {
                 let mut cur = Some(x);
-                for y in &lb {
+                for (slot, y) in lb.iter().enumerate() {
                     cur = match cur {
-                        Some(c) if boxes_meet(&c.0, &y.0) => pair(&c, y, BoolOp::Cut)?,
-                        other => other,
+                        Some(c) => {
+                            let bx = lump_coarse_bounds(&c.0);
+                            let active = tool_bounds.is_some() && !crate::watch::is_cancelled();
+                            let cached = if active { tool_bounds.as_ref().and_then(|items| items[slot]) } else { None };
+                            let by = cached.or_else(|| {
+                                // Still evaluate this even if the stock bound
+                                // failed, matching the old eager pair.
+                                let computed = (cut.bound)(slot, &y.0);
+                                if active
+                                    && let Some(items) = &mut tool_bounds
+                                    && !crate::watch::is_cancelled()
+                                {
+                                    items[slot] = computed.filter(|b| !b.is_empty() && b.min.is_finite() && b.max.is_finite());
+                                }
+                                computed
+                            });
+                            if lump_boxes_meet(&c.0, &y.0, bx, by) {
+                                (cut.observe)(bx, by);
+                                pair(&c, y, BoolOp::Cut)?
+                            } else {
+                                Some(c)
+                            }
+                        }
+                        None => None,
                     };
                 }
                 out.extend(cur);
@@ -3294,5 +3343,157 @@ mod working_frame_tests {
             assert!((t / tol - 1.).abs() < 1e-9, "tolerance {t} against {tol}");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cut_lump_bounds_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    fn fixture(reversed: bool) -> (Body, Body) {
+        let left = crate::extrude(
+            &Plane::XY,
+            &[Region2 {
+                outer: Loop2::polygon(&[Vec2::new(0., 0.), Vec2::new(20., 0.), Vec2::new(20., 30.), Vec2::new(0., 30.)]),
+                holes: vec![Loop2::circle(Vec2::new(5., 7.), 2.)],
+            }],
+            0.,
+            5.,
+        )
+        .unwrap()
+        .remove(0);
+        let right = crate::box_solid(Vec3::new(20.5, 0., 0.), Vec3::new(28.5, 10., 5.)).unwrap();
+        let through = crate::box_solid(Vec3::new(12., 19., -1.), Vec3::new(16., 22., 6.)).unwrap();
+        let touch = crate::box_solid(Vec3::new(22., 3., 5.), Vec3::new(24., 6., 6.)).unwrap();
+        let far = crate::box_solid(Vec3::new(70., 0., 1.), Vec3::new(72., 2., 3.)).unwrap();
+        let mut stock = [left, right];
+        let mut tools = [through, touch, far];
+        if reversed {
+            stock.reverse();
+            tools.reverse();
+        }
+        (crate::join_apart(&stock).unwrap().unwrap(), crate::join_apart(&tools).unwrap().unwrap())
+    }
+
+    type PairTrace = Vec<(Option<bool>, Option<u8>)>;
+
+    fn run(a: &Body, b: &Body, memoize: bool, bound: impl FnMut(usize, &Body) -> Option<LumpBounds>, observed: &mut PairTrace) -> Body {
+        let (la, lb) = (a.lumps().unwrap(), b.lumps().unwrap());
+        assert_eq!((la.len(), lb.len()), (2, 3));
+        by_lumps_with_cut_bounds(
+            a,
+            b,
+            la,
+            lb,
+            BoolOp::Cut,
+            CutBoundsProbe {
+                memoize,
+                bound,
+                observe: |stock: Option<LumpBounds>, tool: Option<LumpBounds>| {
+                    let is_left = stock.map(|x| x.min.x < 10.);
+                    let tool_kind = tool.map(|x| {
+                        if x.min.x > 40. {
+                            2
+                        } else if x.min.x > 20. {
+                            1
+                        } else {
+                            0
+                        }
+                    });
+                    observed.push((is_left, tool_kind));
+                },
+            },
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    fn verify_geometry(r: &Body, a: &Body, b: &Body) -> f64 {
+        assert!(crate::boolean_checked::has_closed_native_shells(r));
+        assert_eq!(r.lumps().unwrap().len(), 2);
+        r.history().expect("face and edge lineage").check(r, &[a, b]).unwrap();
+        let volume = crate::measure_mass(r).unwrap().volume;
+        assert!((volume - (3340. - 20. * std::f64::consts::PI)).abs() < 0.3, "unexpected cut volume: {volume}");
+        let mesh = r.tessellate(0.01).unwrap();
+        assert!(!mesh.contains(Vec3::new(20.25, 6., 2.5)), "gap closed");
+        assert!(!mesh.contains(Vec3::new(14., 20.2, 2.5)), "through hole filled");
+        assert!(!mesh.contains(Vec3::new(5., 7., 2.5)), "original round hole filled");
+        assert!(mesh.contains(Vec3::new(23., 4., 4.9)), "coplanar touch removed material");
+        volume
+    }
+
+    #[test]
+    fn cut_lumps_reuses_only_immutable_tool_bounds() {
+        for reverse in [false, true] {
+            let (a, b) = fixture(reverse);
+            let mut old_calls = [0; 3];
+            let mut old_pairs = Vec::new();
+            let old = run(
+                &a,
+                &b,
+                false,
+                |i, tool| {
+                    old_calls[i] += 1;
+                    lump_coarse_bounds(tool)
+                },
+                &mut old_pairs,
+            );
+            let mut new_calls = [0; 3];
+            let mut new_pairs = Vec::new();
+            let new = run(
+                &a,
+                &b,
+                true,
+                |i, tool| {
+                    new_calls[i] += 1;
+                    lump_coarse_bounds(tool)
+                },
+                &mut new_pairs,
+            );
+            let ov = verify_geometry(&old, &a, &b);
+            let nv = verify_geometry(&new, &a, &b);
+            assert_eq!(old.inspection_topology().unwrap(), new.inspection_topology().unwrap());
+            assert_eq!(old.face_sources(), new.face_sources());
+            assert_eq!(old.history(), new.history());
+            assert_eq!(ov.to_bits(), nv.to_bits());
+            assert_eq!(new_pairs, old_pairs, "memo changed the dispatched Cut order");
+            new_pairs.sort_unstable();
+            assert_eq!(new_pairs, [(Some(false), Some(1)), (Some(true), Some(0))]);
+            assert_eq!(old_calls, [2; 3]);
+            assert_eq!(new_calls, [1; 3], "Cut recomputed immutable tool bounds");
+        }
+    }
+
+    #[test]
+    fn cut_lumps_retries_failed_tool_bounds() {
+        let (a, b) = fixture(false);
+        let mut failed = false;
+        let mut calls = [0; 3];
+        let mut pairs = Vec::new();
+        let body = run(
+            &a,
+            &b,
+            true,
+            |i, tool| {
+                calls[i] += 1;
+                let bound = lump_coarse_bounds(tool);
+                if !failed && bound.is_some_and(|b| b.min.x > 40.) {
+                    failed = true;
+                    None
+                } else {
+                    bound
+                }
+            },
+            &mut pairs,
+        );
+        assert!(failed);
+        verify_geometry(&body, &a, &b);
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(pairs.iter().filter(|(_, kind)| kind.is_none()).count(), 1);
+        assert!(pairs.contains(&(Some(true), Some(0))));
+        assert!(pairs.contains(&(Some(false), Some(1))));
+        calls.sort_unstable();
+        assert_eq!(calls, [1, 1, 2], "Cut lost or repeatedly recomputed bounds after a retry");
     }
 }
