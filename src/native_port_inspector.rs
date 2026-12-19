@@ -16,6 +16,8 @@ struct Details {
     incoming: Vec<usize>,
     incoming_positions: Vec<(usize, usize)>,
     list_item_primary_sources: std::collections::BTreeSet<NodeId>,
+    target_input_labels:
+        std::collections::BTreeMap<NodeId, std::collections::BTreeMap<&'static str, &'static str>>,
     outgoing: Vec<usize>,
 }
 
@@ -115,8 +117,33 @@ impl View {
                 })
                 .map(|n| n.id)
                 .collect();
+            let touched_targets: std::collections::BTreeSet<_> = detail
+                .incoming
+                .iter()
+                .chain(detail.outgoing.iter())
+                .map(|&i| graph.wires()[i].to)
+                .collect();
+            let target_input_labels = graph
+                .metadata()
+                .nodes
+                .iter()
+                .filter(|n| touched_targets.contains(&n.id))
+                .map(|n| {
+                    (
+                        n.id,
+                        n.kind
+                            .spec()
+                            .inputs
+                            .iter()
+                            .filter(|spec| !spec.label.eq_ignore_ascii_case(spec.key))
+                            .map(|spec| (spec.key, spec.label))
+                            .collect(),
+                    )
+                })
+                .collect();
             Details {
                 list_item_primary_sources,
+                target_input_labels,
                 output_is_fixed: detail.node.baked.is_some(),
                 outputs: detail.outputs,
                 declared_inputs,
@@ -384,13 +411,16 @@ impl View {
                                     } else {
                                         format!("#{}:{}", wire.from.node, wire.from.port)
                                     };
+                                    let key = clip(&wire.input);
+                                    let target = d
+                                        .target_input_labels
+                                        .get(&wire.to)
+                                        .and_then(|labels| labels.get(wire.input.as_str()))
+                                        .map(|label| format!("{} [{key}]", clip(label)))
+                                        .unwrap_or(key);
                                     mono_row(
                                         ui,
-                                        format!(
-                                            "{name}  {endpoint} → #{}:{}",
-                                            wire.to,
-                                            clip(&wire.input)
-                                        ),
+                                        format!("{name}  {endpoint} → #{}:{target}", wire.to),
                                     );
                                 }
                             }
@@ -828,6 +858,7 @@ mod tests {
         let unwired = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let downstream = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let primary_target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let reroute_target = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
         graph.connect(literal, fixed, "a").unwrap();
         graph
             .bake_node(fixed, &Tree::single(Value::Number(3.)))
@@ -868,6 +899,9 @@ mod tests {
             .unwrap();
         doc.graph.connect(next, add, "b").unwrap();
         doc.graph
+            .connect(PortRef::primary(list), reroute_target, "value")
+            .unwrap();
+        doc.graph
             .connect(PortRef::primary(list), primary_target, "a")
             .unwrap();
         doc.graph
@@ -904,7 +938,7 @@ mod tests {
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
-                            egui::vec2(540., 360.),
+                            egui::vec2(650., 600.),
                         )),
                         ..Default::default()
                     },
@@ -927,7 +961,7 @@ mod tests {
             }
         }
         let click_node = |view: &mut View, id| {
-            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(540., 360.));
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(650., 600.));
             let run = |view: &mut View, events| {
                 ctx.run(
                     egui::RawInput {
@@ -972,6 +1006,15 @@ mod tests {
         assert!(idle.iter().any(|s| s == "左からノードを選んでください。"));
         click_node(&mut view, list);
         let source = paint(&mut view);
+        let author_label = format!("#{}:i [ID 0] → #{}:入力 [value]", list, reroute_target);
+        assert!(
+            source.contains(&format!("接続  {author_label}")),
+            "a visible V3 wire must show the target declaration label and canonical key"
+        );
+        click_node(&mut view, reroute_target);
+        let reroute = paint(&mut view);
+        assert!(reroute.contains(&format!("入力 1/1  {author_label}")));
+        click_node(&mut view, list);
         let primary = PortRef::primary(list);
         let primary_source_label = format!(
             "接続  #{list}:i [ID {}] → #{primary_target}:a",
@@ -984,7 +1027,7 @@ mod tests {
         assert!(
             source
                 .iter()
-                .any(|s| s == "出力 3 件｜入力接続 0 件｜出力接続 4 件")
+                .any(|s| s == "出力 3 件｜入力接続 0 件｜出力接続 5 件")
         );
         let row = |label: &str| {
             source
@@ -993,7 +1036,7 @@ mod tests {
                 .expect("signed output label visible")
         };
         assert!(row("-1") < row("i") && row("i") < row("+1"));
-        for (label, n) in [("-1", 2), ("i", 1), ("+1", 1)] {
+        for (label, n) in [("-1", 2), ("i", 2), ("+1", 1)] {
             assert!(
                 source[row(label)].contains(&format!("接続 {n} 件")),
                 "port fan-out must count stable endpoints in each declared signed row"
