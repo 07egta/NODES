@@ -144,6 +144,7 @@ impl ControlPanelWindow {
         let mut pending = None;
         crate::panel_layout::FloatingPanel::Control
             .window(ctx)
+            .vscroll(true)
             .open(&mut open)
             .show(ctx, |ui| {
                 if rows.is_empty() {
@@ -308,6 +309,80 @@ mod tests {
         let project = Project::new("空", Graph::default());
         assert!(control_rows(&project).is_empty());
         assert!(EMPTY_MESSAGE.contains("操作盤に登録された数値はありません"));
+    }
+
+    #[test]
+    fn wheel_reaches_the_last_named_control_in_a_compact_window() {
+        use egui::{Event, Modifiers, MouseWheelUnit, Pos2, Rect, Shape, Vec2};
+
+        fn visible(frame: &egui::FullOutput, label: &str) -> Option<Pos2> {
+            fn find(shape: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let pos = text.visual_bounding_rect().center();
+                        clip.contains(pos).then_some(pos)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, label)),
+                    _ => None,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| find(&shape.shape, shape.clip_rect, label))
+        }
+
+        let mut graph = Graph::default();
+        let mut controls = Vec::new();
+        for index in 1..=12 {
+            let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().name = format!("寸法{index:02}");
+            controls.push(id);
+        }
+        let mut project = Project::new("小窓の操作盤", graph);
+        project.controls = controls;
+        let before = project.clone();
+        let mut window = ControlPanelWindow { open: true };
+        let ctx = egui::Context::default();
+        ctx.style_mut(|style| style.animation_time = 0.);
+        let mut time = 0.;
+        let mut frame = |events| {
+            time += 1. / 60.;
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(580., 360.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| window.show(ctx, &mut project),
+            )
+        };
+        let _ = frame(vec![]);
+        let before_wheel = frame(vec![]);
+        let at = visible(&before_wheel, "寸法01").expect("first control is actually visible");
+        assert!(
+            visible(&before_wheel, "寸法12").is_none(),
+            "the last row must be clipped before scrolling"
+        );
+        let _ = frame(vec![Event::PointerMoved(at)]);
+        let mut after_wheel = frame(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0., -1500.),
+            modifiers: Modifiers::NONE,
+        }]);
+        for _ in 0..30 {
+            if visible(&after_wheel, "寸法12").is_some() {
+                break;
+            }
+            after_wheel = frame(vec![]);
+        }
+        assert!(
+            visible(&after_wheel, "寸法12").is_some(),
+            "wheel could not reach the last registered control"
+        );
+        assert_eq!(project, before, "scrolling must not edit a control");
     }
 
     #[test]
