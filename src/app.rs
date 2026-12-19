@@ -1582,6 +1582,33 @@ impl NodesApp {
             String::new(),
         ));
     }
+    fn open_native_ports_dialog(&mut self) {
+        if self.departure_modal_active() || self.file_picker.is_some() {
+            return;
+        }
+        self.file_picker = Some(FilePicker::new(
+            FileTask::InspectNativePorts,
+            self.start_directory(),
+            String::new(),
+        ));
+    }
+
+    fn launch_native_ports_inspector(path: &Path) -> Result<(), String> {
+        let unopenable =
+            |error: std::io::Error| format!("読み取り専用ビューを開けませんでした: {error}");
+        let executable = std::env::current_exe().map_err(unopenable)?;
+        let mut child = std::process::Command::new(executable)
+            .arg("--inspect-native-ports")
+            .arg(path)
+            .spawn()
+            .map_err(unopenable)?;
+        // Wait outside the editing thread; never send the project codec a save or open request.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
     fn start_directory(&self) -> PathBuf {
         self.file_path
             .as_ref()
@@ -1602,6 +1629,14 @@ impl NodesApp {
             .unwrap_or_else(|| PathBuf::from("."))
     }
     fn file_dialog(&mut self, ctx: &egui::Context) {
+        self.file_dialog_with_inspector(ctx, Self::launch_native_ports_inspector);
+    }
+
+    fn file_dialog_with_inspector(
+        &mut self,
+        ctx: &egui::Context,
+        launch_inspector: impl FnOnce(&Path) -> Result<(), String>,
+    ) {
         // An unaccepted backup belongs to the document for which it was opened.
         if self
             .file_picker
@@ -1622,7 +1657,8 @@ impl NodesApp {
         if let Some((task, event)) = response {
             self.file_picker = None;
             match event {
-                PickerEvent::Cancelled if task == FileTask::SaveCopy => {}
+                PickerEvent::Cancelled
+                    if matches!(task, FileTask::SaveCopy | FileTask::InspectNativePorts) => {}
                 PickerEvent::Cancelled if task == FileTask::ManualBackup => {}
                 PickerEvent::Cancelled => {
                     self.after_save = None;
@@ -1632,6 +1668,11 @@ impl NodesApp {
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
+                    FileTask::InspectNativePorts => {
+                        if let Err(error) = launch_inspector(&path) {
+                            self.notify(error, true);
+                        }
+                    }
                     FileTask::SaveCopy => {
                         self.apply_departing_gcode_drafts(ctx);
                         self.save_copy_to(path);
@@ -2884,6 +2925,10 @@ impl NodesApp {
                             }
                             if ui.button("開く  Ctrl+O").clicked() {
                                 self.open_dialog(ctx);
+                                ui.close();
+                            }
+                            if ui.button("複数出力の接続を確認（読み取り専用）…").clicked() {
+                                self.open_native_ports_dialog();
                                 ui.close();
                             }
                             ui.menu_button("最近開いた作品", |ui| {
@@ -11994,3 +12039,150 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod native_ports_menu_route_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::fs;
+
+    #[test]
+    fn normal_file_menu_routes_unicode_v3_to_read_only_inspector_without_replacing_dirty_project() {
+        let root = std::env::temp_dir().join(format!(
+            "nodes-normal-v3-menu-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(root);
+        let legacy = root.0.join("元作品.morph");
+        let inspected = root.0.join("端子の作品.morph");
+        persistence::save(&legacy, &Project::new("元作品", Graph::default())).unwrap();
+        let mut typed_fixture = Graph::default();
+        let list = typed_fixture.add(NodeKind::ListItem, [0.; 2]).unwrap();
+        let mut v3 = nodes::multi_port::native_file::NativePortProject::from_legacy(Project::new(
+            "端子の作品",
+            typed_fixture,
+        ))
+        .unwrap();
+        nodes::multi_port::list_item::resize(&mut v3.graph, list, (0, 0), (1, 1)).unwrap();
+        nodes::persistence::ports::native::save_copy(&inspected, &v3).unwrap();
+        assert_eq!(
+            nodes::persistence::ports::native::open_v3_read_only(&inspected).unwrap(),
+            v3,
+            "fixture must actually be v3 before the menu opens"
+        );
+        let legacy_bytes = fs::read(&legacy).unwrap();
+        let v3_bytes = fs::read(&inspected).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new_with_recovery_path(
+            &cc,
+            Some(legacy.clone()),
+            Some(root.0.join("unused.png")),
+            None,
+        );
+        app.project.name = "未保存の編集".into();
+        app.dirty = true;
+        let revision = app.revision;
+        let dispatched = RefCell::new(Vec::<PathBuf>::new());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 800.));
+        let frame = |app: &mut NodesApp, events, picker| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.topbar(ctx);
+                    if picker {
+                        app.file_dialog_with_inspector(ctx, |path| {
+                            assert_eq!(
+                                nodes::persistence::ports::native::open_v3_read_only(path).unwrap(),
+                                v3
+                            );
+                            dispatched.borrow_mut().push(path.to_path_buf());
+                            Ok(())
+                        });
+                    }
+                },
+            )
+        };
+        fn text_center(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(s) if s.galley.text() == text => {
+                    Some(s.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(xs) => xs.iter().find_map(|s| text_center(s, text)),
+                _ => None,
+            }
+        }
+        let click = |app: &mut NodesApp, label: &str| {
+            let _ = frame(app, vec![], false);
+            let p = frame(app, vec![], false)
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    text_center(&shape.shape, label).filter(|p| shape.clip_rect.contains(*p))
+                })
+                .unwrap_or_else(|| panic!("actual menu item absent: {label}"));
+            let _ = frame(app, vec![egui::Event::PointerMoved(p)], false);
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    false,
+                );
+            }
+        };
+        click(&mut app, "ファイル");
+        click(&mut app, "複数出力の接続を確認（読み取り専用）…");
+        assert!(
+            app.file_picker
+                .as_ref()
+                .is_some_and(|p| p.task == FileTask::InspectNativePorts)
+        );
+        let _ = frame(&mut app, vec![], true);
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Paste("端子の作品.morph".into())],
+            true,
+        );
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            true,
+        );
+        assert_eq!(dispatched.into_inner(), vec![inspected.clone()]);
+        assert!(app.file_picker.is_none() && app.confirm_action.is_none());
+        assert!(app.dirty);
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.project.name, "未保存の編集");
+        assert_eq!(app.file_path.as_ref(), Some(&legacy));
+        assert_eq!(fs::read(&legacy).unwrap(), legacy_bytes);
+        assert_eq!(fs::read(&inspected).unwrap(), v3_bytes);
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 2);
+    }
+}
