@@ -62,6 +62,12 @@ fn strict_retry_allowed(strategy: BooleanStrategy) -> bool {
     )
 }
 
+/// Whether a diagnostic report is incomplete or includes a recovery that the
+/// strict path cannot certify. An unmarked report is not a proof of exactness.
+pub fn recovery_not_certified(diagnostics: &BooleanDiagnostics) -> bool {
+    diagnostics.truncated || diagnostics.events.iter().any(|e| !strict_retry_allowed(e.strategy))
+}
+
 fn checked_impl(a: &Body, b: &Body, op: BoolOp, stop: &dyn Fn() -> bool, strict: bool) -> CheckedBoolean {
     use BooleanStatus::*;
     let empty = BooleanDiagnostics::default();
@@ -83,7 +89,7 @@ fn checked_impl(a: &Body, b: &Body, op: BoolOp, stop: &dyn Fn() -> bool, strict:
     if diagnostics.truncated || diagnostics.unverified().is_some() {
         return result(AmbiguousIntersection, None, diagnostics, "classification: incomplete retry report or unverified shortcut");
     }
-    if strict && diagnostics.events.iter().any(|e| !strict_retry_allowed(e.strategy)) {
+    if strict && recovery_not_certified(&diagnostics) {
         return result(AmbiguousIntersection, None, diagnostics, "strict Boolean: retry changed the geometry or its recovery is not certified");
     }
     let body = match candidate {
@@ -121,7 +127,7 @@ fn checked_impl(a: &Body, b: &Body, op: BoolOp, stop: &dyn Fn() -> bool, strict:
     }
     // The checked and strict APIs must agree on what needs an approximation warning.
     // A temporary face shift or bore modification may not have been completely undone.
-    let altered = diagnostics.events.iter().any(|e| !strict_retry_allowed(e.strategy));
+    let altered = recovery_not_certified(&diagnostics);
     if altered {
         result(Approximate, Some(body), diagnostics, "validated candidate used a retry whose geometry recovery is not certified; not an exact result")
     } else {
