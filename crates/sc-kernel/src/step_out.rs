@@ -2291,6 +2291,34 @@ pub fn step_export_bodies(bodies: &[ExportBody], header: &StepHeader) -> Result<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn offset_planar_carrier_classification_keeps_ambiguous_and_inclined_profiles() {
+        // In the internal Truck exchange a LINE's vector magnitude is its
+        // endpoint separation. Test two accepted sides and two refused
+        // approximations, without treating a foreign LINE as a bounded curve.
+        let read = |along: f64, dz: f64| {
+            let raw = format!(
+                "ISO-10303-21;DATA;#1=CARTESIAN_POINT('',(0.,0.,0.));\n
+                 #2=DIRECTION('',(0.,0.,1.));#3=AXIS1_PLACEMENT('',#1,#2);\n
+                 #4=CARTESIAN_POINT('',(5.,{along:.17},3.));#5=DIRECTION('',(0.,1.,{dz:.17}));\n
+                 #6=VECTOR('',#5,2.);#7=LINE('',#4,#6);#8=SURFACE_OF_REVOLUTION('',#7,#3);\n
+                 ENDSEC;END-ISO-10303-21;"
+            );
+            let ex = p21::parse(&raw).unwrap();
+            analytic_revolution(&ex, ex.get(8).unwrap())
+        };
+        for (start, expected_flip) in [(8., true), (-12., false)] {
+            let Analytic { kind: AnalyticKind::Plane { o, z, .. }, flip } = read(start, 0.).unwrap() else {
+                panic!("a one-sided horizontal offset segment must be a plane");
+            };
+            assert_eq!(o, [0., 0., 3.]);
+            assert_eq!(z, [0., 0., 1.]);
+            assert_eq!(flip, expected_flip);
+        }
+        assert!(read(-1., 0.).is_none(), "a segment crossing its radial minimum must retain its old carrier");
+        assert!(read(8., 1e-8).is_none(), "a nonhorizontal offset profile must not be flattened");
+    }
+
     use super::*;
 
     #[test]
