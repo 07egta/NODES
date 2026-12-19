@@ -628,3 +628,96 @@ fn authored_two_degree_half_torus_sector_keeps_its_step_gap() {
         }
     }
 }
+
+#[test]
+fn oblique_authored_sector_keeps_gap_width_and_world_phase() {
+    use solidcraft_geom::brep::Surface;
+
+    let source = include_str!("step-conformance/half-torus-two-degree-gap.step");
+    let imported = kb::step_import(source, &go).expect("strict fixture import");
+    let [original] = imported.as_slice() else {
+        panic!("one source solid")
+    };
+    let origin = Vec3::new(256., -128., 32.);
+    // Q = Rz(c=.6,s=.8) Ry(c=.8,s=.6), with the expected basis written
+    // independently below rather than read back from the transform.
+    let tipped = sk::transform(
+        original.body(),
+        Vec3::ZERO,
+        Vec3::ZERO,
+        Vec3::new(0., 1., 0.),
+        0.6_f64.atan2(0.8),
+    )
+    .unwrap();
+    let placed = sk::transform(&tipped, origin, Vec3::ZERO, Vec3::Z, 0.8_f64.atan2(0.6)).unwrap();
+    let before = kb::BrepValue::new(placed, &go).expect("placed native solid");
+    let step = kb::step_export(&[&before], &go).expect("native oblique export");
+    assert!(step.contains("MANIFOLD_SOLID_BREP(") && !step.contains("FACETED_BREP("));
+    let reopened = kb::step_import(&step, &go).expect("strict reimport");
+    let [after] = reopened.as_slice() else {
+        panic!("one reopened solid")
+    };
+
+    let x = Vec3::new(0.48, 0.64, -0.6);
+    let y = Vec3::new(-0.8, 0.6, 0.);
+    let axis = Vec3::new(0.36, 0.48, 0.8);
+    let gap = std::f64::consts::PI / 90.;
+    let phase_ends = [-y, x * gap.sin() + y * gap.cos()];
+    let vector = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
+    for (label, solid) in [("placed", &before), ("reopened", after)] {
+        assert!(
+            solid.native_is_closed() && !solid.body().is_mesh(),
+            "{label}"
+        );
+        let (brep, _) = solid.body().inspection_topology().unwrap();
+        let [shell] = brep.shells.as_slice() else {
+            panic!("one exact shell")
+        };
+        let (mut floor, mut skin) = (0, 0);
+        let mut radial = Vec::new();
+        for face in &shell.faces {
+            let (p, u, v) = match &face.surface {
+                Surface::Plane {
+                    origin,
+                    u_axis,
+                    v_axis,
+                } => (vector(*origin), vector(*u_axis), vector(*v_axis)),
+                Surface::PlaneThrough {
+                    origin,
+                    u_point,
+                    v_point,
+                } => (
+                    vector(*origin),
+                    vector(*u_point) - vector(*origin),
+                    vector(*v_point) - vector(*origin),
+                ),
+                _ => {
+                    skin += 1;
+                    continue;
+                }
+            };
+            let normal = u.cross(v).normalized().expect("valid plane");
+            let n = if face.forward { normal } else { -normal };
+            if n.dot(axis) < -1. + 1e-10 {
+                assert!((p - origin).dot(axis).abs() < 1e-8, "{label}: tilted floor");
+                floor += 1;
+            } else {
+                assert!(
+                    n.dot(axis).abs() < 1e-10 && n.dot(p - origin).abs() < 1e-8,
+                    "{label}: radial plane contains the world axis"
+                );
+                radial.push(n);
+            }
+        }
+        assert_eq!((floor, skin), (1, 1), "{label}");
+        let [p, q] = radial.as_slice() else {
+            panic!("two meridian planes: {label}")
+        };
+        let same = |a: Vec3, b: Vec3| a.dist(b) < 1e-8;
+        assert!(
+            (same(*p, phase_ends[0]) && same(*q, phase_ends[1]))
+                || (same(*q, phase_ends[0]) && same(*p, phase_ends[1])),
+            "{label}: the 2° opening must also keep its expected phase around the tilted axis"
+        );
+    }
+}
