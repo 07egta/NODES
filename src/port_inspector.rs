@@ -168,6 +168,7 @@ struct Inspector {
     detail_endpoint: Option<PortRef>,
     detail_branch: usize,
     detail_page: usize,
+    detail_scroll_context: Option<(PortRef, usize, usize)>,
 }
 // Look up only the authored declaration at this exact endpoint. No result,
 // wire or evaluation state participates in the tooltip.
@@ -201,6 +202,7 @@ impl Inspector {
             detail_endpoint: None,
             detail_branch: 0,
             detail_page: 0,
+            detail_scroll_context: None,
         }
     }
 
@@ -508,6 +510,7 @@ impl Inspector {
         self.detail_endpoint = Some(endpoint);
         self.detail_branch = 0;
         self.detail_page = 0;
+        self.detail_scroll_context = None;
     }
 
     fn show_detail(&mut self, ctx: &egui::Context) {
@@ -516,11 +519,13 @@ impl Inspector {
         };
         let Some(row) = self.rows.iter().find(|row| row.endpoint == endpoint) else {
             self.detail_endpoint = None;
+            self.detail_scroll_context = None;
             return;
         };
         let mut open = true;
         let mut branch = self.detail_branch;
         let mut page = self.detail_page;
+        let mut scroll_context = self.detail_scroll_context;
         egui::Window::new("出力の詳細")
             .id(egui::Id::new("port_observation_detail"))
             .open(&mut open)
@@ -610,17 +615,24 @@ impl Inspector {
                             page += 1;
                         }
                     });
-                    egui::ScrollArea::vertical()
+                    let current_scroll = (endpoint, branch, page);
+                    let mut values_scroll = egui::ScrollArea::vertical()
                         .id_salt("port_observation_values")
-                        .max_height(260.)
-                        .show(ui, |ui| {
-                            if values.is_empty() {
-                                ui.label("空枝（0 個）");
-                            }
-                            for index in detail_range(values.len(), page) {
-                                ui.label(format!("[{index}] {}", values[index]));
-                            }
-                        });
+                        .max_height(260.);
+                    if scroll_context != Some(current_scroll) {
+                        // A new branch/page starts at its first value; idle
+                        // frames and scrolling within that page keep their offset.
+                        values_scroll = values_scroll.vertical_scroll_offset(0.);
+                    }
+                    scroll_context = Some(current_scroll);
+                    values_scroll.show(ui, |ui| {
+                        if values.is_empty() {
+                            ui.label("空枝（0 個）");
+                        }
+                        for index in detail_range(values.len(), page) {
+                            ui.label(format!("[{index}] {}", values[index]));
+                        }
+                    });
                 } else if matches!(result.state, OutputState::Ready | OutputState::Empty) {
                     ui.label("詳細ページは保持上限のため省略。短いプレビューのみ表示します。");
                     for path in &result.paths {
@@ -630,8 +642,10 @@ impl Inspector {
             });
         self.detail_branch = branch;
         self.detail_page = page;
+        self.detail_scroll_context = scroll_context;
         if !open {
             self.detail_endpoint = None;
+            self.detail_scroll_context = None;
         }
     }
 }
@@ -2167,6 +2181,153 @@ mod inspector_tests {
             "cancelled refresh lost the last published detail"
         );
         assert!(!has(&after, "未計算"));
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn scrolling_old_values_does_not_hide_the_start_of_a_new_page_or_branch() {
+        use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Shape};
+
+        let mut graph = Graph::default();
+        let input = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let pattern = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let source = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let tree = |rows: [(u32, Vec<f64>); 2]| Tree {
+            branches: rows
+                .into_iter()
+                .map(|(branch, values)| {
+                    (
+                        vec![branch],
+                        values.into_iter().map(Value::Number).collect(),
+                    )
+                })
+                .collect(),
+        };
+        graph
+            .bake_node(
+                input,
+                &tree([
+                    (3, (0..120).map(f64::from).collect()),
+                    (9, (1000..1120).map(f64::from).collect()),
+                ]),
+            )
+            .unwrap();
+        graph
+            .bake_node(pattern, &tree([(3, vec![1.; 120]), (9, vec![1.; 120])]))
+            .unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("詳細ページの先頭", graph)).unwrap();
+        doc.connect(PortRef::primary(input), source, "list")
+            .unwrap();
+        doc.connect(PortRef::primary(pattern), source, "pattern")
+            .unwrap();
+        let bytes = doc.encode().unwrap();
+        let endpoint = PortRef {
+            node: source,
+            port: nodes::multi_port::DISPATCH_A_PORT,
+        };
+        let mut view = Inspector::new(Ok(doc));
+        let ctx = egui::Context::default();
+        view.start(&ctx, vec![endpoint]);
+        let limit = Instant::now() + Duration::from_secs(5);
+        while view.job.is_some() {
+            assert!(
+                Instant::now() < limit,
+                "actual preview worker did not finish"
+            );
+            view.poll_job();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(view.results, Some(Ok(()))));
+        assert_eq!(
+            view.published[&endpoint].detail.as_ref().unwrap().branches[0]
+                .1
+                .len(),
+            120
+        );
+        view.open_detail(endpoint);
+
+        fn locate(s: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+            match s {
+                Shape::Text(text) if text.galley.text() == label => {
+                    let p = text.visual_bounding_rect().center();
+                    clip.contains(p).then_some(p)
+                }
+                Shape::Vec(items) => items.iter().find_map(|s| locate(s, clip, label)),
+                _ => None,
+            }
+        }
+        let visible = |f: &egui::FullOutput, label: &str| {
+            f.shapes
+                .iter()
+                .find_map(|s| locate(&s.shape, s.clip_rect, label))
+        };
+        let run = |v: &mut Inspector, events| {
+            ctx.run(
+                RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 740.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| v.show_detail(ctx),
+            )
+        };
+        let click = |v: &mut Inspector, label: &str| {
+            let f = run(v, vec![]);
+            let p = visible(&f, label).expect("real detail navigation control");
+            let _ = run(v, vec![Event::PointerMoved(p)]);
+            for pressed in [true, false] {
+                let _ = run(
+                    v,
+                    vec![Event::PointerButton {
+                        pos: p,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let scroll_to_bottom = |v: &mut Inspector, first: &str, last: &str| {
+            let f = run(v, vec![]);
+            let p = visible(&f, first).expect("value before scrolling");
+            let _ = run(v, vec![Event::PointerMoved(p)]);
+            for _ in 0..6 {
+                let _ = run(
+                    v,
+                    vec![Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -650.),
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+            let f = (0..32).fold(f, |_, _| run(v, vec![]));
+            assert!(
+                visible(&f, last).is_some(),
+                "values scrolled to actual last line"
+            );
+            assert!(visible(&f, first).is_none(), "viewport clipped first line");
+        };
+        let _ = run(&mut view, vec![]);
+        scroll_to_bottom(&mut view, "[0] 0", "[49] 49");
+        click(&mut view, "次の値");
+        let first = run(&mut view, vec![]);
+        assert_eq!(view.detail_page, 1);
+        assert!(
+            visible(&first, "[50] 50").is_some(),
+            "next page retained the old scroll offset"
+        );
+        assert!(visible(&first, "[0] 0").is_none());
+
+        scroll_to_bottom(&mut view, "[50] 50", "[99] 99");
+        click(&mut view, "次の枝");
+        let other = run(&mut view, vec![]);
+        assert_eq!((view.detail_branch, view.detail_page), (1, 0));
+        assert!(
+            visible(&other, "[0] 1000").is_some(),
+            "next branch retained the old scroll offset"
+        );
         assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
     }
 
