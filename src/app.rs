@@ -331,6 +331,27 @@ mod data_dam_worker_tests {
     }
 }
 
+fn tagged_port_editor_command(
+    executable: &std::path::Path,
+    source: &std::path::Path,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
+    command.arg("--edit-ports").arg(source);
+    command
+}
+
+fn launch_tagged_port_editor(source: &std::path::Path) -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut child = tagged_port_editor_command(&executable, source)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    // Do not block the current workspace or leave the child unreaped.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 #[derive(Clone)]
 enum PendingAction {
     New,
@@ -1582,6 +1603,16 @@ impl NodesApp {
             String::new(),
         ));
     }
+    fn open_tagged_port_editor_dialog(&mut self) {
+        if self.departure_modal_active() {
+            return;
+        }
+        self.file_picker = Some(FilePicker::new(
+            FileTask::EditTaggedPorts,
+            self.start_directory(),
+            String::new(),
+        ));
+    }
     fn start_directory(&self) -> PathBuf {
         self.file_path
             .as_ref()
@@ -1602,6 +1633,14 @@ impl NodesApp {
             .unwrap_or_else(|| PathBuf::from("."))
     }
     fn file_dialog(&mut self, ctx: &egui::Context) {
+        self.file_dialog_with_port_editor(ctx, launch_tagged_port_editor);
+    }
+
+    fn file_dialog_with_port_editor(
+        &mut self,
+        ctx: &egui::Context,
+        launch: impl FnOnce(&std::path::Path) -> Result<(), String>,
+    ) {
         // An unaccepted backup belongs to the document for which it was opened.
         if self
             .file_picker
@@ -1622,7 +1661,8 @@ impl NodesApp {
         if let Some((task, event)) = response {
             self.file_picker = None;
             match event {
-                PickerEvent::Cancelled if task == FileTask::SaveCopy => {}
+                PickerEvent::Cancelled
+                    if matches!(task, FileTask::SaveCopy | FileTask::EditTaggedPorts) => {}
                 PickerEvent::Cancelled if task == FileTask::ManualBackup => {}
                 PickerEvent::Cancelled => {
                     self.after_save = None;
@@ -1632,6 +1672,14 @@ impl NodesApp {
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
+                    FileTask::EditTaggedPorts => {
+                        if let Err(error) = launch(&path) {
+                            self.notify(
+                                format!("複数出力エディターを開けませんでした: {error}"),
+                                true,
+                            );
+                        }
+                    }
                     FileTask::SaveCopy => {
                         self.apply_departing_gcode_drafts(ctx);
                         self.save_copy_to(path);
@@ -2925,6 +2973,14 @@ impl NodesApp {
                             }
                             if ui.button("バックアップを作成").clicked() {
                                 self.open_manual_backup_dialog();
+                                ui.close();
+                            }
+                            if ui
+                                .button("複数出力の配線を編集…")
+                                .on_hover_text("試験形式専用。別ウィンドウで開き、元の作品は上書きしません。")
+                                .clicked()
+                            {
+                                self.open_tagged_port_editor_dialog();
                                 ui.close();
                             }
                             if ui.button("作品プロパティ…").clicked() {
@@ -11994,3 +12050,172 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod tagged_port_file_menu_tests {
+    use super::*;
+    use nodes::multi_port::{PortProject, PortRef, X_PORT, session::PortSession};
+    use std::ffi::OsStr;
+
+    #[test]
+    fn copy_only_ports_menu_keeps_both_projects_untouched() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("nodes-port-menu-{}-{unique}", std::process::id())),
+        );
+        std::fs::create_dir(&dir.0).unwrap();
+        let original = dir.0.join("通常 作品.morph");
+        let source = dir.0.join("複数出力 01.morph");
+        persistence::save(&original, &Project::new("通常の作品", Graph::default())).unwrap();
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let add = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let mut ports = PortProject::from_legacy(Project::new("試験形式", graph)).unwrap();
+        ports
+            .connect(
+                PortRef {
+                    node: point,
+                    port: X_PORT,
+                },
+                add,
+                "a",
+            )
+            .unwrap();
+        let source_bytes = ports.encode().unwrap();
+        std::fs::write(&source, &source_bytes).unwrap();
+        let original_bytes = std::fs::read(&original).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(original.clone()), Some(dir.0.join("unused.png")));
+        app.project.name = "通常の作品・未保存編集".into();
+        app.dirty = true;
+        let before = app.project.clone();
+        let revision = app.revision;
+        let generation = app.document_generation;
+        let launches = std::cell::RefCell::new(Vec::new());
+        let fake_exe = dir.0.join("NODES test.exe");
+        let run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 820.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.topbar(ctx);
+                    app.file_dialog_with_port_editor(ctx, |path| {
+                        let command = tagged_port_editor_command(&fake_exe, path);
+                        assert_eq!(command.get_program(), fake_exe.as_os_str());
+                        assert_eq!(
+                            command.get_args().collect::<Vec<_>>(),
+                            [OsStr::new("--edit-ports"), path.as_os_str()]
+                        );
+                        launches.borrow_mut().push(path.to_owned());
+                        PortSession::load_tagged(path).map(|_| ())
+                    });
+                },
+            )
+        };
+        fn text_center(shape: &egui::Shape, expected: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == expected => {
+                    Some(shape.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(children) => {
+                    children.iter().find_map(|s| text_center(s, expected))
+                }
+                _ => None,
+            }
+        }
+        let click = |app: &mut NodesApp, label: &str| {
+            let pos = (0..3)
+                .find_map(|_| {
+                    run(app, vec![]).shapes.iter().find_map(|item| {
+                        text_center(&item.shape, label).filter(|p| item.clip_rect.contains(*p))
+                    })
+                })
+                .unwrap_or_else(|| panic!("visible label: {label}"));
+            let _ = run(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = run(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let open_menu = |app: &mut NodesApp| {
+            click(app, "ファイル");
+            click(app, "複数出力の配線を編集…");
+            assert_eq!(
+                app.file_picker.as_ref().map(|p| p.task),
+                Some(FileTask::EditTaggedPorts)
+            );
+        };
+        open_menu(&mut app);
+        click(&mut app, "    複数出力 01.morph");
+        assert!(run(&mut app, vec![]).shapes.iter().any(|item| {
+            text_center(&item.shape, "選択中: 複数出力 01.morph")
+                .is_some_and(|p| item.clip_rect.contains(p))
+        }));
+        click(&mut app, "複数出力エディターで開く");
+        assert_eq!(*launches.borrow(), [source.clone()]);
+        assert!(app.file_picker.is_none());
+
+        open_menu(&mut app);
+        click(&mut app, "    通常 作品.morph");
+        assert!(run(&mut app, vec![]).shapes.iter().any(|item| {
+            text_center(&item.shape, "選択中: 通常 作品.morph")
+                .is_some_and(|p| item.clip_rect.contains(p))
+        }));
+        click(&mut app, "複数出力エディターで開く");
+        assert_eq!(*launches.borrow(), [source.clone(), original.clone()]);
+        assert!(PortSession::load_tagged(&original).is_err());
+
+        open_menu(&mut app);
+        for pressed in [true, false] {
+            let _ = run(
+                &mut app,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert_eq!(
+            launches.borrow().len(),
+            2,
+            "Cancel must not start an editor"
+        );
+        assert!(app.file_picker.is_none());
+        assert!(app.confirm_action.is_none() && app.after_save.is_none());
+        assert!(app.dirty);
+        assert_eq!(app.project, before);
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.document_generation, generation);
+        assert_eq!(app.file_path.as_deref(), Some(original.as_path()));
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+}
