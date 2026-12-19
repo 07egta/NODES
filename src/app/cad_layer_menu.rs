@@ -192,15 +192,25 @@ const OBJECT_TYPES: [DataType; 6] = [
     DataType::Cage,
 ];
 
+/// Match the same width and kana variants as the palette while retaining
+/// the former Unicode case-insensitive matching for object names.
+fn object_search_key(text: &str) -> String {
+    if text.is_ascii() {
+        text.to_ascii_lowercase()
+    } else {
+        crate::ui_polish::normalize(text).to_lowercase()
+    }
+}
+
 /// Rebuild only lightweight rows, only when the object list is open.
 /// The existing scene ID order is retained. No geometry decoding or cloning.
 fn filtered_rows(scene: &CadScene, state: &ObjectListState) -> Vec<ObjectRow> {
-    let query = state.query.trim().to_lowercase();
+    let query = object_search_key(state.query.trim());
     scene
         .objects()
         .iter()
         .filter_map(|object| {
-            if !query.is_empty() && !object.metadata().name.to_lowercase().contains(&query) {
+            if !query.is_empty() && !object_search_key(&object.metadata().name).contains(&query) {
                 return None;
             }
             let kind = object.geometry_type();
@@ -804,6 +814,91 @@ mod tests {
         let out = list_frame(&ctx, &mut project, &mut state, vec![]);
         assert!(find_text(&out, &label).is_some());
         assert_eq!(state.selected, Some(id));
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn cad_object_search_matches_width_and_kana_through_paste() {
+        let ctx = egui::Context::default();
+        let mut project = Project::new("日本語の検索", Graph::default());
+        let wanted = insert(&mut project, "Ａ面　パネル", &mesh(), "A");
+        let same_but_hidden = insert(&mut project, "Ａ面　パネル", &mesh(), "非表示/子");
+        let same_but_point = insert(&mut project, "Ａ面　パネル", &Value::Point([0.; 3]), "A");
+        let wrong = insert(&mut project, "Ｂ面　パネル", &mesh(), "A");
+        project
+            .cad_set_layer_style(
+                "非表示",
+                CadLayerStyle {
+                    visible: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let before = project.clone();
+        let mut state = ObjectListState {
+            query: String::new(),
+            kind: Some(DataType::Mesh),
+            visibility: VisibilityFilter::Visible,
+            selected: None,
+        };
+        let first = list_frame(&ctx, &mut project, &mut state, vec![]);
+        assert!(find_text(&first, "2 / 4 件").is_some());
+        let pos = find_text(&first, "オブジェクト名で検索").expect("visible search field");
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![egui::Event::PointerMoved(pos), click(true)],
+        );
+        list_frame(&ctx, &mut project, &mut state, vec![click(false)]);
+        let after = list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![egui::Event::Paste("a面 ぱねる".into())],
+        );
+        assert_eq!(
+            state.query, "a面 ぱねる",
+            "paste did not reach the actual search field"
+        );
+        assert!(
+            find_text(&after, "1 / 4 件").is_some(),
+            "the Japanese spelling variant did not find the named visible mesh"
+        );
+        assert!(
+            find_text(
+                &after,
+                &format!("{}: Ａ面　パネル · メッシュ · 表示", wanted.0)
+            )
+            .is_some()
+        );
+        assert!(
+            find_text(
+                &after,
+                &format!("{}: Ａ面　パネル · メッシュ · 非表示", same_but_hidden.0)
+            )
+            .is_none()
+        );
+        assert!(
+            find_text(
+                &after,
+                &format!("{}: Ａ面　パネル · 点 · 表示", same_but_point.0)
+            )
+            .is_none()
+        );
+        assert!(
+            find_text(
+                &after,
+                &format!("{}: Ｂ面　パネル · メッシュ · 表示", wrong.0)
+            )
+            .is_none()
+        );
         assert_eq!(project, before);
     }
 
