@@ -3720,3 +3720,10 @@
 
 - [Draft #2366](https://github.com/07egta/NODES/pull/2366) `a8febda403a0463fefc7c71cb73e8c9a38e8ddd3`: #2364と#2358を親にする依存Draft。3DMの上書き確認後に消失・差し替えがあれば保存せず、元ファイルが変わらない場合は再読込可能な3DMを出力。書き出し準備の前後でメタデータを確認。Linux37件合格、完全な原子的上書き保証やWindows実機検証ではない。
 - [Draft #2367](https://github.com/07egta/NODES/pull/2367) `9050c8fc701abe3daf238599266036e6dce44b8f`: 同じ部品を二つの入れ子配置で再利用し、異なる軸の回転が入るときのワールド座標の境界と部品の同一性を検証。Linux5件合格、テストのみ、Windows未検証。main未変更。
+
+## 2026-12-19 16:12 JST — glTF保存先、V3入力名、分割STEP面の外観
+
+- [Draft #2370](https://github.com/07egta/NODES/pull/2370) `621c8a3f50061312f1fbb78bfa176c3a39510134`: glTF/GLBの保存先を他の形状書き出しと同じ規則で確認。読み取り専用とリンク切れを拒否し、正常な既存・新規の大文字拡張子パスを維持。旧版2件を再現し、Linux29件合格。出力プログラム本体の変更なし。
+- [Draft #2357](https://github.com/07egta/NODES/pull/2357) `a99205d932b71f3cf4f3190a1c97780bb57127cd`: V3の配線先に宣言名と入力キーを表示。接続の両側を実V3で確認、配線やファイルは不変。Linux6件合格。
+- [Draft #2369](https://github.com/07egta/NODES/pull/2369) `72e85c9f39427c455454b993b2805325a2dceb70`: 外部STEPの単一周期面が分割されても全ての面に色・75%不透明度が残り、再出力・再読込でも保持されることを検証。外観統合Linux4件合格、テストのみ。
+- Windows実機は未検証。main未変更。
