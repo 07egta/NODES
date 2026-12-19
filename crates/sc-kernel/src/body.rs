@@ -2053,8 +2053,7 @@ impl Body {
         let first = faces.next();
         let second = faces.next();
         let face_count = match (first, second, faces.next()) {
-            (Some(face), None, None)
-                if face.absolute_boundaries().len() >= 3 && cylinder(face).is_some() => 1,
+            (Some(face), None, None) if face.absolute_boundaries().len() >= 3 && cylinder(face).is_some() => 1,
             (Some(first), Some(second), None) if self.solid.boundaries().len() == 1 => {
                 let counts = (first.absolute_boundaries().len(), second.absolute_boundaries().len());
                 if (counts.0 >= 3 && counts.1 == 1 || counts.1 >= 3 && counts.0 == 1)
