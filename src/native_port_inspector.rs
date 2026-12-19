@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 struct Details {
+    output_is_fixed: bool,
     outputs: Vec<OutputPort>,
     outgoing_by_output: Vec<usize>,
     declared_inputs: Vec<(InputSpec, usize)>,
@@ -78,6 +79,7 @@ impl View {
                 .map(|spec| (*spec, incoming_by_key.get(spec.key).copied().unwrap_or(0)))
                 .collect();
             Details {
+                output_is_fixed: detail.node.baked.is_some(),
                 outputs: detail.outputs,
                 declared_inputs,
                 incoming: detail.incoming,
@@ -274,6 +276,9 @@ impl View {
                     ui.label(clip(error));
                 }
                 Some(Ok(d)) => {
+                    if d.output_is_fixed {
+                        ui.label("出力を固定済み。入力は計算に使われません。");
+                    }
                     ui.label(format!(
                         "出力 {} 件｜入力接続 {} 件｜出力接続 {} 件",
                         d.outputs.len(),
@@ -730,7 +735,7 @@ mod tests {
     #[test]
     fn selecting_native_nodes_paints_read_only_connection_metadata() {
         use super::{View, egui, open};
-        use nodes::model::{Graph, NodeKind};
+        use nodes::model::{Graph, NodeKind, Tree, Value};
         use nodes::multi_port::{PortRef, X_PORT, list_item, native_file::NativePortProject};
         use nodes::persistence::{Project, ports::native::save_copy};
         use std::{
@@ -772,6 +777,26 @@ mod tests {
         let add = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
         let second_target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let literal = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let fixed = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let unwired = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let downstream = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        graph.connect(literal, fixed, "a").unwrap();
+        graph
+            .bake_node(fixed, &Tree::single(Value::Number(3.)))
+            .unwrap();
+        assert_eq!(
+            graph
+                .node(fixed)
+                .unwrap()
+                .baked
+                .as_ref()
+                .unwrap()
+                .inputs
+                .get("a"),
+            Some(&literal)
+        );
+        graph.connect(fixed, downstream, "a").unwrap();
         let mut doc = NativePortProject::from_legacy(Project::new("端子確認", graph)).unwrap();
         list_item::resize(&mut doc.graph, list, (0, 0), (1, 1)).unwrap();
         let previous = PortRef {
@@ -964,6 +989,46 @@ mod tests {
             "declared inputs must retain wire append order"
         );
 
+        const FIXED_NOTICE: &str = "出力を固定済み。入力は計算に使われません。";
+        click_node(&mut view, fixed);
+        let fixed_rows = paint(&mut view);
+        assert!(
+            fixed_rows.iter().any(|r| r == FIXED_NOTICE),
+            "fixed input notice must distinguish intentionally inactive inputs"
+        );
+        assert!(
+            fixed_rows
+                .iter()
+                .any(|r| r == "出力 1 件｜入力接続 0 件｜出力接続 1 件")
+        );
+        let saved_fixed = view
+            .document
+            .graph
+            .metadata()
+            .node(fixed)
+            .unwrap()
+            .baked
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            saved_fixed.inputs.get("a"),
+            Some(&literal),
+            "the restoration link was carried in the file"
+        );
+        click_node(&mut view, unwired);
+        let ordinary_rows = paint(&mut view);
+        assert!(!ordinary_rows.iter().any(|r| r == FIXED_NOTICE));
+        assert!(
+            ordinary_rows
+                .iter()
+                .any(|r| r == "出力 1 件｜入力接続 0 件｜出力接続 0 件")
+        );
+        for rows in [&fixed_rows, &ordinary_rows] {
+            for prefix in ["入力端子  A  [a]  配線 0 件", "入力端子  B  [b]  配線 0 件"]
+            {
+                assert!(rows.iter().any(|r| r.starts_with(prefix)));
+            }
+        }
         assert_eq!(view.document, doc);
         assert_eq!(fs::read(&path).unwrap(), initial);
         assert_eq!(fs::read_dir(&cleanup.0).unwrap().count(), 1);
