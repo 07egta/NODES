@@ -615,10 +615,13 @@ fn same_analytic(a: &AnalyticKind, b: &AnalyticKind) -> bool {
     let close = |x: f64, y: f64| (x - y).abs() <= 1e-7 * (1.0 + x.abs().max(y.abs()));
     let same_pt = |p: V3, q: V3| norm(sub(p, q)) <= 1e-7 * (1.0 + norm(p));
     let parallel = |p: V3, q: V3| norm(cross(p, q)) <= 1e-9;
-    let on_line = |p: V3, o: V3, d: V3| norm(cross(sub(p, o), d)) <= 1e-7 * (1.0 + norm(p));
     match (a, b) {
         (AnalyticKind::Cylinder { o, z, r, .. }, AnalyticKind::Cylinder { o: o2, z: z2, r: r2, .. }) => {
-            parallel(*z, *z2) && on_line(*o2, *o, *z) && close(*r, *r2)
+            // Axis distance is compared at the scale of the two carriers.
+            // A world-space translation cannot turn distinct axes into one.
+            let axis_tolerance = 1e-7 * (1.0 + r.abs().max(r2.abs()));
+            let delta = sub(*o2, *o);
+            parallel(*z, *z2) && norm(cross(delta, *z)).max(norm(cross(delta, *z2))) <= axis_tolerance && close(*r, *r2)
         }
         (AnalyticKind::Cone { o, z, r, angle, .. }, AnalyticKind::Cone { o: o2, z: z2, r: r2, angle: a2, .. }) => {
             // Same apex, axis direction and angle.
@@ -2270,6 +2273,85 @@ pub fn step_export_bodies(bodies: &[ExportBody], header: &StepHeader) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cylindrical_step_lens_does_not_merge_distinct_translated_axes() {
+        use mt::{Point3, Vector3, builder};
+        let d: f64 = 1. / 256.;
+        let r: f64 = 5.;
+        let h: f64 = 4.;
+        let y = (r * r - d * d / 4.).sqrt();
+        let lo = builder::vertex(Point3::new(0., -y, 0.));
+        let hi = builder::vertex(Point3::new(0., y, 0.));
+        let right = builder::circle_arc(&lo, &hi, Point3::new(r - d / 2., 0., 0.));
+        let left = builder::circle_arc(&hi, &lo, Point3::new(-r + d / 2., 0., 0.));
+        let profile: mt::Wire = vec![right, left].into();
+        assert!(profile.is_closed());
+        let cap = builder::try_attach_plane(&[profile]).expect("unqualified: lens is not planar");
+        let stock = Body::new(builder::tsweep(&cap, Vector3::new(0., 0., h))).unwrap();
+        assert!(crate::boolean_checked::has_closed_native_shells(&stock));
+        assert_eq!(stock.face_count(), 4);
+        let folder = std::env::var_os("NODES_STEP_LENS_PRECISION_FILES").map(std::path::PathBuf::from);
+        let mut flags = Vec::new();
+        let mut public_bad = Vec::new();
+        for (label, shift) in [("origin", Vec3::ZERO), ("translated", Vec3::new(65536., -32768., 16384.))] {
+            let moved;
+            let body = if shift == Vec3::ZERO {
+                &stock
+            } else {
+                moved = crate::ops::transform(&stock, shift, Vec3::ZERO, Vec3::Z, 0.).unwrap();
+                &moved
+            };
+            let left = AnalyticKind::Cylinder { o: [shift.x - d / 2., shift.y, shift.z], z: [0., 0., 1.], x: [1., 0., 0.], r };
+            let right = AnalyticKind::Cylinder { o: [shift.x + d / 2., shift.y, shift.z], z: [0., 0., 1.], x: [-1., 0., 0.], r };
+            let classifier = same_analytic(&left, &right);
+            let coaxial = AnalyticKind::Cylinder { o: [shift.x - d / 2., shift.y, shift.z + h], z: [0., 0., -1.], x: [0., 1., 0.], r };
+            assert!(same_analytic(&coaxial, &left) && same_analytic(&left, &coaxial), "{label} coaxial control");
+            assert_eq!(classifier, same_analytic(&right, &left), "{label} axis comparison must be symmetric");
+            let (raw, _, _, _) = brep_exchange(body, false).unwrap();
+            let (merge, _, _, _) = brep_exchange(body, true).unwrap();
+            assert_eq!(shell_face_count(&raw), 4, "unqualified {label} raw writer");
+            let part = ExportProduct { name: "lens".into(), bodies: vec![ExportBody { name: "lens".into(), body, color: None }], children: vec![] };
+            let header = StepHeader::default();
+            let plain = products_text(std::slice::from_ref(&part), 0, &header, false, None).unwrap();
+            let candidate = products_text(std::slice::from_ref(&part), 0, &header, true, None).unwrap();
+            let final_text = step_export_products(std::slice::from_ref(&part), 0, &header).unwrap();
+            let inspect = |text: &str| {
+                let exchange = p21::parse(text).unwrap();
+                let faces = shell_face_count(&exchange);
+                let read = crate::step_import(text).unwrap();
+                let topology =
+                    read.bodies.iter().map(|b| (crate::boolean_checked::has_closed_native_shells(&b.body), b.body.face_count())).collect::<Vec<_>>();
+                (faces, topology, read.warnings)
+            };
+            let ordinary = inspect(&plain);
+            let optimized = inspect(&candidate);
+            let published = inspect(&final_text);
+            assert_eq!(ordinary, (4, vec![(true, 4)], Vec::new()), "unqualified {label} plain");
+            eprintln!(
+                "lens_precision {label}: same={classifier} raw={} merged={} native={optimized:?} selected={published:?} fallback={}",
+                shell_face_count(&raw),
+                shell_face_count(&merge),
+                final_text == plain
+            );
+            if let Some(folder) = folder.as_ref() {
+                for (name, text) in [("plain", plain), ("candidate", candidate), ("final", final_text)] {
+                    use std::io::Write as _;
+                    let path = folder.join(format!("{label}-{name}.step"));
+                    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+                    file.write_all(text.as_bytes()).unwrap();
+                    file.sync_all().unwrap();
+                }
+            }
+            if classifier {
+                flags.push(label);
+            }
+            if published != ordinary {
+                public_bad.push(label);
+            }
+        }
+        assert!(flags.is_empty() && public_bad.is_empty(), "distinct lens cylinder axes matched in {flags:?}; output changed in {public_bad:?}");
+    }
 
     #[test]
     fn islands_are_solids_of_their_own_not_voids() {
