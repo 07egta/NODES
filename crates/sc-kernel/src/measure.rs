@@ -307,10 +307,15 @@ fn uncertified_mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mes
         // Its topology counts take the body's own coarse mesh, made by `measure`.
         return Ok((measured, None));
     }
-    if let Some(local) = separated_mass_scale(b, size)
-        && let Ok(measured) = mass_at_size(b, topology, local, true)
-    {
-        return Ok(measured);
+    if let Some(local) = separated_mass_scale(b, size) {
+        if local < SMALL_MEASURE
+            && let Some(measured) = small_shells_mass(b)
+        {
+            return Ok((measured, None));
+        }
+        if let Ok(measured) = mass_at_size(b, topology, local, true) {
+            return Ok(measured);
+        }
     }
     mass_at_size(b, topology, size, false)
 }
@@ -361,6 +366,38 @@ fn small_mass(b: &Body, size: f64) -> Option<MassMeasure> {
         bbox: Aabb3 { min: back(m.bbox.min), max: back(m.bbox.max) },
     };
     (measured.volume.is_finite() && measured.area.is_finite() && measured.centroid.is_finite()).then_some(measured)
+}
+
+/// The mass properties of a body of separated closed shells that are each smaller than
+/// [`SMALL_MEASURE`] (see [`separated_mass_scale`]): the sum of its shells, each measured alone by
+/// [`small_mass`], exactly as each would measure as a body of its own.
+///
+/// Measured together, such shells are meshed where they lie. Far from the origin every mesh
+/// point is evaluated at the coordinates' spacing there (1.5e-11 at 1e5 mm), about 1e-10 of a
+/// 0.1 mm shell, which puts each shell's volume off by as much; and the joined centre weighs
+/// each shell's centre by its volume, 1.7e5 mm from the middle for two boxes 0.6 mm across at
+/// ±1e5, so it moved 5.7e-7 from the exact centre of the boxes' own vertices. Each shell's copy
+/// about its own centre is the same points shifted and doubled exactly, and measures that
+/// centre to 1e-12. `None` if any shell cannot be measured that way.
+fn small_shells_mass(b: &Body) -> Option<MassMeasure> {
+    let (mut volume, mut area) = (MomentSum::default(), MomentSum::default());
+    let mut moment: [MomentSum; 3] = Default::default();
+    let mut bbox = Aabb3::EMPTY;
+    for shell in b.solid.boundaries() {
+        let solid = crate::body::Solid::try_new(vec![shell.clone()]).ok()?;
+        let part = Body::new_placed(solid, false, None, b.phased).ok()?.with_boundary_tol(b.boundary_tol);
+        let m = small_mass(&part, part.size())?;
+        volume.add(m.volume);
+        area.add(m.area);
+        for (sum, c) in moment.iter_mut().zip([m.centroid.x, m.centroid.y, m.centroid.z]) {
+            sum.add_product(c, m.volume);
+        }
+        bbox = bbox.union(&m.bbox);
+    }
+    let v = volume.total();
+    let centroid = Vec3::new(moment[0].total(), moment[1].total(), moment[2].total()) / v;
+    let measured = MassMeasure { volume: v, area: area.total(), centroid, bbox };
+    (v != 0.0 && v.is_finite() && measured.area.is_finite() && centroid.is_finite()).then_some(measured)
 }
 
 /// For a compact shell, the gap to another shell is not a feature size.
