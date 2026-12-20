@@ -1014,10 +1014,26 @@ impl eframe::App for Editor {
                 input.key_down(egui::Key::Enter)
             });
         }
-        let cancel = escape_without_ime(ctx);
-        if cancel
+        let cancel = escape_without_ime(ctx); // Preserve context-menu dismissal.
+        let fresh_wire_cancel = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key {
+                    key: egui::Key::Escape, pressed: true, repeat: false, modifiers, ..
+                } if *modifiers == egui::Modifiers::NONE)
+            }) && !input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Ime(_)))
+        });
+        if fresh_wire_cancel
             && !self.node_filter.composing
-            && !ctx.memory(|m| m.has_focus(filename_id) || m.has_focus(filter_id))
+            && self.copy_ime.checkpoint.is_none()
+            && !ctx.memory(|memory| {
+                // egui may surrender text focus at the start of the Escape frame.
+                [filename_id, filter_id]
+                    .into_iter()
+                    .any(|id| memory.has_focus(id) || memory.had_focus_last_frame(id))
+            })
         {
             self.pending = None;
         }
@@ -1786,32 +1802,37 @@ mod tests {
 
     #[test]
     fn actual_tab_to_caption_and_arrow_to_destination_move_only_the_named_wire() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, false, false);
     }
 
     #[test]
     fn keyboard_filter_miss_does_not_replace_an_armed_move_with_another_output() {
-        exercise_keyboard_move_with_optional_filter_miss(true, false, false, false, false);
+        exercise_keyboard_move_with_optional_filter_miss(true, false, false, false, false, false);
     }
 
     #[test]
     fn keyboard_move_cycle_rejection_retains_the_arm_for_a_different_empty_input() {
-        exercise_keyboard_move_with_optional_filter_miss(false, true, false, false, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, true, false, false, false, false);
     }
 
     #[test]
     fn clicking_other_output_does_not_change_the_armed_exact_move() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false, true, false, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, true, false, false, false);
     }
 
     #[test]
     fn clearing_deep_destination_filter_reveals_top_without_disarming_wire() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false, false, true, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, true, false, false);
     }
 
     #[test]
     fn hidden_focused_destination_must_be_revealed_before_enter_moves_a_wire() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, true);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, true, false);
+    }
+
+    #[test]
+    fn escape_leaves_destination_text_before_it_cancels_the_armed_wire() {
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, false, true);
     }
 
     fn exercise_keyboard_move_with_optional_filter_miss(
@@ -1820,6 +1841,7 @@ mod tests {
         probe_mouse_output: bool,
         probe_clear_scroll: bool,
         probe_hidden_activation: bool,
+        probe_filter_escape: bool,
     ) {
         use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
         let mut graph = Graph::default();
@@ -1985,6 +2007,60 @@ mod tests {
         assert!(editor.pending.is_none());
         assert!(!editor.session.can_undo());
         arm(&mut draw, &mut editor);
+        if probe_filter_escape {
+            filter(&mut draw, &mut editor, new);
+            let field = egui::Id::new("typed-port-node-filter");
+            let filtered_destination = format!("#{new}");
+            let lease = editor.session.lease();
+            let unchanged = |editor: &Editor| {
+                assert_eq!(editor.node_filter.applied, filtered_destination);
+                assert_eq!(editor.node_filter.draft, filtered_destination);
+                assert_eq!(editor.session.encoded(), before);
+                assert!(editor.session.lease_is_current(&lease));
+                assert!(!editor.session.can_undo() && !editor.session.can_redo());
+            };
+            let move_is_armed = |editor: &Editor| {
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, gesture)| *from == b && gesture.is_move())
+            };
+            assert!(ctx.memory(|memory| memory.has_focus(field)));
+            assert!(move_is_armed(&editor));
+            unchanged(&editor);
+
+            let _ = draw(&mut editor, vec![raw(egui::Key::Escape, true, plain)]);
+            assert!(ctx.input(|input| input.key_down(egui::Key::Escape)));
+            assert!(
+                !ctx.memory(|memory| memory.has_focus(field)),
+                "Escape must leave the actual filter field"
+            );
+            unchanged(&editor);
+            assert!(
+                move_is_armed(&editor),
+                "leaving the destination text canceled the armed Dispatch B move"
+            );
+
+            // Egui derives repeat from the still-held key, not the raw flag.
+            let _ = draw(&mut editor, vec![raw(egui::Key::Escape, true, plain)]);
+            unchanged(&editor);
+            assert!(
+                move_is_armed(&editor),
+                "held Escape canceled the armed move after the filter lost focus"
+            );
+            let _ = draw(&mut editor, vec![raw(egui::Key::Escape, false, plain)]);
+            assert!(!ctx.input(|input| input.key_down(egui::Key::Escape)));
+            unchanged(&editor);
+            assert!(move_is_armed(&editor));
+
+            let _ = tap(&mut draw, &mut editor, egui::Key::Escape, plain);
+            unchanged(&editor);
+            assert!(
+                editor.pending.is_none(),
+                "a later fresh Escape outside text must cancel the armed move"
+            );
+            return;
+        }
         if probe_filter_miss {
             for unavailable in [point, keep_a] {
                 filter(&mut draw, &mut editor, unavailable);
