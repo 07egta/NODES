@@ -921,7 +921,7 @@ impl eframe::App for Editor {
         if self.close_frame(ctx) {
             return;
         }
-        let repeat_activation = ctx.input(|input| {
+        let (fresh_activation, repeat_activation) = ctx.input(|input| {
             let mut repeated = false;
             let mut fresh = false;
             for event in &input.events {
@@ -936,11 +936,36 @@ impl eframe::App for Editor {
                     fresh |= !*repeat;
                 }
             }
-            repeated && !fresh
+            (fresh, repeated && !fresh)
         });
         let wire_click = |response: &egui::Response| {
-            response.clicked()
-                && (!repeat_activation || response.clicked_by(egui::PointerButton::Primary))
+            if !response.clicked() {
+                return false;
+            }
+            if response.clicked_by(egui::PointerButton::Primary) {
+                return true;
+            }
+            if repeat_activation {
+                return false;
+            }
+            // egui can synthesize a primary click for keyboard focus even when
+            // the button is entirely clipped. Reveal it before editing the wire.
+            if !response.interact_rect.is_positive() {
+                if fresh_activation {
+                    // A hidden keyboard activation takes precedence over the
+                    // remaining smooth wheel movement for this frame.
+                    response
+                        .ctx
+                        .input_mut(|input| input.smooth_scroll_delta.y = 0.);
+                }
+                response.scroll_to_me_animation(
+                    Some(egui::Align::Center),
+                    egui::style::ScrollAnimation::none(),
+                );
+                response.ctx.request_repaint();
+                return false;
+            }
+            true
         };
         let filename_id = egui::Id::new("typed-port-copy-name");
         let filter_id = egui::Id::new("typed-port-node-filter");
@@ -1108,7 +1133,9 @@ impl eframe::App for Editor {
                 }
             }
 
-            let mut scroll = egui::ScrollArea::vertical();
+            // An explicit key reveal must be applied before the next fresh
+            // key activation; ordinary wheel and search scroll stay animated.
+            let mut scroll = egui::ScrollArea::vertical().animated(!fresh_activation);
             if filter_changed {
                 scroll = scroll.vertical_scroll_offset(0.);
             }
@@ -1759,27 +1786,32 @@ mod tests {
 
     #[test]
     fn actual_tab_to_caption_and_arrow_to_destination_move_only_the_named_wire() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, false);
     }
 
     #[test]
     fn keyboard_filter_miss_does_not_replace_an_armed_move_with_another_output() {
-        exercise_keyboard_move_with_optional_filter_miss(true, false, false, false);
+        exercise_keyboard_move_with_optional_filter_miss(true, false, false, false, false);
     }
 
     #[test]
     fn keyboard_move_cycle_rejection_retains_the_arm_for_a_different_empty_input() {
-        exercise_keyboard_move_with_optional_filter_miss(false, true, false, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, true, false, false, false);
     }
 
     #[test]
     fn clicking_other_output_does_not_change_the_armed_exact_move() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false, true, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, true, false, false);
     }
 
     #[test]
     fn clearing_deep_destination_filter_reveals_top_without_disarming_wire() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false, false, true);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, true, false);
+    }
+
+    #[test]
+    fn hidden_focused_destination_must_be_revealed_before_enter_moves_a_wire() {
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, true);
     }
 
     fn exercise_keyboard_move_with_optional_filter_miss(
@@ -1787,6 +1819,7 @@ mod tests {
         probe_cycle: bool,
         probe_mouse_output: bool,
         probe_clear_scroll: bool,
+        probe_hidden_activation: bool,
     ) {
         use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
         let mut graph = Graph::default();
@@ -1803,6 +1836,14 @@ mod tests {
             for _ in 0..28 {
                 let id = graph.add(NodeKind::Point, [0.; 2]).unwrap();
                 graph.node_mut(id).unwrap().name = SCROLL_FILTER.into();
+            }
+        }
+        const DESTINATION_FILTER: &str = "typed-hidden-destination-witness";
+        if probe_hidden_activation {
+            graph.node_mut(new).unwrap().name = DESTINATION_FILTER.into();
+            for _ in 0..28 {
+                let id = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+                graph.node_mut(id).unwrap().name = DESTINATION_FILTER.into();
             }
         }
         let b = PortRef {
@@ -1855,7 +1896,14 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(if probe_clear_scroll { 420. } else { 320. }, 830.),
+                        egui::vec2(
+                            if probe_clear_scroll || probe_hidden_activation {
+                                420.
+                            } else {
+                                320.
+                            },
+                            830.,
+                        ),
                     )),
                     focused: true,
                     events,
@@ -2099,7 +2147,21 @@ mod tests {
                 "the cyclic destination disarmed an otherwise valid named wire move"
             );
         }
-        filter(&mut draw, &mut editor, new);
+        if probe_hidden_activation {
+            let _ = tap(&mut draw, &mut editor, egui::Key::F, command);
+            let _ = draw(
+                &mut editor,
+                vec![
+                    raw(egui::Key::A, true, command),
+                    egui::Event::Text(DESTINATION_FILTER.into()),
+                    raw(egui::Key::A, false, command),
+                ],
+            );
+            assert_eq!(editor.node_filter.applied, DESTINATION_FILTER);
+            assert!(ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter"))));
+        } else {
+            filter(&mut draw, &mut editor, new);
+        }
         let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
         let text = format!("#{new} 入力 値");
         let pos = layout
@@ -2113,13 +2175,74 @@ mod tests {
                 .is_some_and(|r| r.enabled() && r.interact_rect.contains(pos)),
             "ArrowDown must focus the exact empty destination"
         );
+        if probe_hidden_activation {
+            let focused = ctx.memory(|m| m.focused()).unwrap();
+            let lease = editor.session.lease();
+            let unchanged = |editor: &Editor| {
+                assert_eq!(
+                    editor.session.encoded(),
+                    before,
+                    "hidden destination changed the wire"
+                );
+                assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+                assert!(
+                    editor
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(from, gesture)| *from == b && gesture.is_move())
+                );
+            };
+            let row_rendered = |output: &egui::FullOutput| {
+                output.shapes.iter().any(|shape| {
+                    find(&shape.shape, &text).is_some_and(|p| shape.clip_rect.contains(p))
+                })
+            };
+            let _ = draw(
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(200., 670.)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -680.),
+                        modifiers: plain,
+                    },
+                ],
+            );
+            for _ in 0..36 {
+                let _ = draw(&mut editor, vec![]);
+            }
+            let hidden = draw(&mut editor, vec![]);
+            assert!(
+                !row_rendered(&hidden),
+                "wheel never hid the focused destination"
+            );
+            assert!(ctx.memory(|m| m.has_focus(focused)));
+            assert!(
+                ctx.read_response(focused).is_some_and(
+                    |response| response.enabled() && !response.interact_rect.is_positive()
+                ),
+                "the exact focused destination must have no interactive area"
+            );
+            unchanged(&editor);
+            let _ = draw(&mut editor, vec![raw(egui::Key::Enter, true, plain)]);
+            unchanged(&editor);
+            let revealed = draw(&mut editor, vec![]);
+            assert!(
+                row_rendered(&revealed),
+                "first Enter did not reveal the exact destination"
+            );
+            assert!(ctx.memory(|m| m.has_focus(focused)));
+            let _ = draw(&mut editor, vec![raw(egui::Key::Enter, true, plain)]);
+            unchanged(&editor);
+            let _ = draw(&mut editor, vec![raw(egui::Key::Enter, false, plain)]);
+        }
         let _ = tap(&mut draw, &mut editor, egui::Key::Enter, plain);
         assert!(editor.pending.is_none());
         let mut expected = doc.wires.clone();
         expected[0].to = new;
         assert_eq!(editor.session.document().wires, expected);
         assert!(editor.session.can_undo());
-        if probe_cycle || probe_mouse_output || probe_clear_scroll {
+        if probe_cycle || probe_mouse_output || probe_clear_scroll || probe_hidden_activation {
             assert!(editor.session.undo().unwrap());
             assert_eq!(editor.session.encoded(), before);
             assert!(!editor.session.can_undo());
