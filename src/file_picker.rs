@@ -296,8 +296,8 @@ impl FilePicker {
                 self.ime_composing = false;
             }
         });
-        let ime_owns_submit = was_composing || self.ime_composing || composing_this_frame;
-        let enter = !ime_owns_submit
+        let ime_owns_action = was_composing || self.ime_composing || composing_this_frame;
+        let enter = !ime_owns_action
             && ctx.input(|input| {
                 input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
             });
@@ -385,13 +385,43 @@ impl FilePicker {
                         navigate = parent;
                     }
                     let available = (ui.available_width() - 60.0).max(100.0);
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut self.location)
-                            .return_key(return_key)
-                            .desired_width(available)
-                            .hint_text("フォルダーの場所"),
+                    let id = ui.make_persistent_id("committed-picker-address");
+                    let (field, committed) = crate::app::edit_picker_text(
+                        ui,
+                        id,
+                        &self.location,
+                        opening,
+                        |ui, text, id| {
+                            ui.add(
+                                egui::TextEdit::singleline(text)
+                                    .id(id)
+                                    .return_key(return_key)
+                                    .desired_width(available)
+                                    .hint_text("フォルダーの場所"),
+                            )
+                        },
                     );
-                    if ui.button("移動").clicked() || (enter && field.lost_focus()) {
+                    if let Some(location) = committed {
+                        self.location = location;
+                    }
+                    let move_button = ui.add_enabled(!ime_owns_action, egui::Button::new("移動"));
+                    #[cfg(test)]
+                    ui.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::new("test-picker-ime-location-field"),
+                            (field.id, field.rect, field.interact_rect),
+                        );
+                        data.insert_temp(
+                            egui::Id::new("test-picker-ime-location-move"),
+                            (move_button.id, move_button.rect, move_button.interact_rect),
+                        );
+                    });
+                    if field.lost_focus() {
+                        // The active widget discarded its draft. Keep this frame
+                        // guarded, but don't strand a later explicit Move.
+                        self.ime_composing = false;
+                    }
+                    if !ime_owns_action && (move_button.clicked() || (enter && field.lost_focus())) {
                         go_to_location = true;
                     }
                 });
@@ -527,7 +557,7 @@ impl FilePicker {
                     ui.label("ファイル名");
                     let id = ui.make_persistent_id("committed-picker-filename");
                     let hint = format!("作品.{}", self.task.extension());
-                    let (field, committed) = crate::app::edit_picker_filename(
+                    let (field, committed) = crate::app::edit_picker_text(
                         ui,
                         id,
                         &self.filename,
@@ -561,7 +591,7 @@ impl FilePicker {
                     if field.lost_focus() {
                         // The staged editor discards its preedit on focus loss, even
                         // with no backend Disabled. Disarm the picker too, but the
-                        // captured ime_owns_submit still guards this ending frame.
+                        // captured ime_owns_action still guards this ending frame.
                         self.ime_composing = false;
                         if enter && !self.filename.trim().is_empty() {
                             submit = true;
@@ -594,7 +624,7 @@ impl FilePicker {
                             format!("{}（入力待ち）", self.task.action_label())
                         };
                         let action = ui.add_enabled(
-                            can_submit && !ime_owns_submit,
+                            can_submit && !ime_owns_action,
                             egui::Button::new(
                                 RichText::new(action_label)
                                     .strong()
@@ -641,7 +671,7 @@ impl FilePicker {
         if let Some(path) = selection {
             self.select(path);
         }
-        if !ime_owns_submit && (submit || activate_file) {
+        if !ime_owns_action && (submit || activate_file) {
             let chosen = self.choose();
             if enter && submit && chosen.is_none() && self.overwrite.is_none() {
                 self.focus_filename = true;
@@ -2100,6 +2130,217 @@ mod directory_listing_tests {
             0,
             "FilePicker chooses a path; this fixture does not write it"
         );
+    }
+
+    #[test]
+    fn pointer_move_does_not_navigate_to_an_unconfirmed_japanese_location() {
+        use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Shape};
+
+        fn painted(frame: &egui::FullOutput, bounds: egui::Rect, needle: &str) -> bool {
+            fn shape_has(
+                shape: &Shape,
+                clip: egui::Rect,
+                bounds: egui::Rect,
+                needle: &str,
+            ) -> bool {
+                match shape {
+                    Shape::Text(t) => {
+                        t.galley.text().contains(needle)
+                            && t.visual_bounding_rect()
+                                .intersect(clip)
+                                .intersect(bounds)
+                                .is_positive()
+                    }
+                    Shape::Vec(shapes) => shapes.iter().any(|s| shape_has(s, clip, bounds, needle)),
+                    _ => false,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .any(|s| shape_has(&s.shape, s.clip_rect, bounds, needle))
+        }
+
+        let temp = temp_directory("location-pointer-ime");
+        let current = temp.0.join("現在");
+        fs::create_dir(&current).unwrap();
+        let committed = "行き先";
+        let marked = "みかくてい";
+        let unchanged_target = current.join(committed);
+        let unconfirmed_target = current.join(format!("{committed}{marked}"));
+        let fresh_target = current.join("行き先確定");
+        for target in [&unchanged_target, &unconfirmed_target, &fresh_target] {
+            fs::create_dir(target).unwrap();
+        }
+        fs::write(current.join("現在の標識.morph"), b"current").unwrap();
+        fs::write(
+            unconfirmed_target.join("未確定の標識.morph"),
+            b"unconfirmed",
+        )
+        .unwrap();
+        fs::write(fresh_target.join("確定の標識.morph"), b"confirmed").unwrap();
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+        let mut picker = FilePicker::new(FileTask::Save, current.clone(), "原稿".into());
+        picker.shortcuts.clear();
+        let frame = |picker: &mut FilePicker, events: Vec<Event>| {
+            let modifiers = events
+                .iter()
+                .find_map(|event| match event {
+                    Event::Key { modifiers, .. } => Some(*modifiers),
+                    _ => None,
+                })
+                .unwrap_or(Modifiers::NONE);
+            let mut result = None;
+            let rendered = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| result = result.take().or_else(|| picker.show(ctx)),
+            );
+            (result, rendered)
+        };
+        let control = |key| {
+            ctx.data(|d| d.get_temp::<(egui::Id, egui::Rect, egui::Rect)>(egui::Id::new(key)))
+                .expect("actual address or Move control rendered")
+        };
+        let click = |picker: &mut FilePicker, tag| {
+            let (_, rect, interact) = control(tag);
+            let point = rect.center();
+            assert!(
+                interact.contains(point),
+                "unqualified fixture: actual address/Move control is clipped"
+            );
+            assert!(frame(picker, vec![Event::PointerMoved(point)]).0.is_none());
+            for pressed in [true, false] {
+                assert!(
+                    frame(
+                        picker,
+                        vec![Event::PointerButton {
+                            pos: point,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        }],
+                    )
+                    .0
+                    .is_none(),
+                    "unqualified fixture: pointer navigation unexpectedly chose a file"
+                );
+            }
+        };
+        let key = |key, pressed, modifiers| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        assert!(frame(&mut picker, vec![]).0.is_none());
+        assert!(frame(&mut picker, vec![]).0.is_none());
+        click(&mut picker, "test-picker-ime-location-field");
+        let (location_id, _, address_clip) = control("test-picker-ime-location-field");
+        assert!(address_clip.is_positive() && ctx.memory(|m| m.has_focus(location_id)));
+        let (typing, _) = frame(
+            &mut picker,
+            vec![
+                key(Key::A, true, Modifiers::COMMAND),
+                Event::Text(committed.into()),
+            ],
+        );
+        assert!(typing.is_none());
+        frame(&mut picker, vec![key(Key::A, false, Modifiers::COMMAND)]);
+        assert_eq!(picker.location, committed);
+        frame(&mut picker, vec![key(Key::End, true, Modifiers::NONE)]);
+        frame(&mut picker, vec![key(Key::End, false, Modifiers::NONE)]);
+        let (pending, visible) = frame(
+            &mut picker,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit(marked.into())),
+            ],
+        );
+        let (same_location, _, address_clip) = control("test-picker-ime-location-field");
+        let (_, _, move_clip) = control("test-picker-ime-location-move");
+        assert!(pending.is_none() && picker.ime_composing);
+        assert_eq!(same_location, location_id);
+        assert!(ctx.memory(|m| m.has_focus(location_id)));
+        assert!(
+            painted(&visible, address_clip, marked) && painted(&visible, move_clip, "移動"),
+            "unqualified fixture: actual address did not paint Japanese preedit and Move"
+        );
+        assert_eq!(picker.directory, current);
+        assert!(picker.entries.iter().any(|e| e.name == "現在の標識.morph"));
+
+        // The actual pointer gesture is the only action, with no IME terminal event.
+        click(&mut picker, "test-picker-ime-location-move");
+        if picker.directory == unconfirmed_target {
+            assert!(
+                picker
+                    .entries
+                    .iter()
+                    .any(|e| e.name == "未確定の標識.morph")
+            );
+            panic!("pointer Move navigated to a folder named by unconfirmed Japanese IME text");
+        }
+        assert_eq!(
+            picker.directory, current,
+            "unqualified baseline: Move selected a folder other than the original and intended preedit witness"
+        );
+        assert!(picker.entries.iter().any(|e| e.name == "現在の標識.morph"));
+        assert_eq!(picker.filename, "原稿");
+        assert!(picker.error.is_none());
+
+        // Pursue a fresh confirmed destination, not a click queued before cancellation.
+        assert!(
+            frame(&mut picker, vec![Event::Ime(ImeEvent::Disabled)])
+                .0
+                .is_none()
+        );
+        assert_eq!(picker.directory, current);
+        assert_eq!(picker.location, committed);
+        click(&mut picker, "test-picker-ime-location-field");
+        assert_eq!(control("test-picker-ime-location-field").0, location_id);
+        assert!(ctx.memory(|m| m.has_focus(location_id)));
+        frame(&mut picker, vec![key(Key::End, true, Modifiers::NONE)]);
+        frame(&mut picker, vec![key(Key::End, false, Modifiers::NONE)]);
+        let (pending, fresh) = frame(
+            &mut picker,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("かくてい".into())),
+            ],
+        );
+        let (_, _, clip) = control("test-picker-ime-location-field");
+        assert!(pending.is_none() && painted(&fresh, clip, "かくてい"));
+        assert!(
+            frame(
+                &mut picker,
+                vec![Event::Ime(ImeEvent::Commit("確定".into()))]
+            )
+            .0
+            .is_none()
+        );
+        assert!(
+            frame(&mut picker, vec![Event::Ime(ImeEvent::Disabled)])
+                .0
+                .is_none()
+        );
+        assert_eq!(picker.directory, current);
+        assert_eq!(picker.location, "行き先確定");
+        click(&mut picker, "test-picker-ime-location-move");
+        assert_eq!(picker.directory, fresh_target);
+        assert!(picker.entries.iter().any(|e| e.name == "確定の標識.morph"));
+        assert_eq!(picker.filename, "原稿");
+        assert!(picker.error.is_none());
     }
 
     #[test]

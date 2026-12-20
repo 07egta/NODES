@@ -76,8 +76,8 @@ mod save_filesystem_boundary_tests;
 #[path = "statusbar_metrics.rs"]
 mod statusbar_metrics;
 
-/// Keep a file picker's conversion draft separate from the path it may submit.
-pub(crate) fn edit_picker_filename(
+/// Keep file picker text composition separate from confirmed paths.
+pub(crate) fn edit_picker_text(
     ui: &mut egui::Ui,
     id: egui::Id,
     value: &str,
