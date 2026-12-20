@@ -368,7 +368,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepMesh => spec!(
             "B-rep → メッシュ",
-            "通常は表示用メッシュを使います。精細=1で対角5 mm以下の小さな閉じたB-repを細かく再メッシュ化します。開いた面は閉じません。印刷可否は保証しません。",
+            "通常は表示用メッシュを使います。精細=1は閉じたB-rep専用で、通常表示と精細出力の両メッシュの外形対角が5 mm以下の場合に使えます。開いた面は閉じません。印刷可否は保証しません。",
             "brep mesh meshbrep tessellate stl メッシュ化",
             Mesh,
             [B, i("fine", "精細 (0=通常 / 1=小形状)", 0., 0., 1.)]
@@ -2155,6 +2155,35 @@ mod brep_mesh_boundary_tests {
             edit(&mut g, restored);
             assert!(!g.node(id).unwrap().params.contains_key("fine"));
             assert_eq!(serde_json::to_vec(&g).unwrap(), normal);
+        }
+    }
+
+    #[test]
+    fn fine_mesh_envelope_catches_a_cylinder_whose_topology_undershoots_its_span() {
+        let stop = &|| false;
+        for height in [2.625, 2.6875] {
+            let source = kb::cylinder([0.; 3], [0., 0., 1.], 1.5, height, stop).unwrap();
+            assert!(source.native_is_closed());
+            assert!(source.body().size() < 5.);
+            let original = Arc::clone(source.preview());
+            let brep = Value::Brep(Arc::new(source));
+            let normal = run(K::ExactBrepMesh, &[&brep], stop).unwrap();
+            let [Value::Mesh(copy)] = normal.as_slice() else {
+                panic!("ordinary mesh");
+            };
+            assert!(Arc::ptr_eq(copy, &original));
+            let fine = run(K::ExactBrepMesh, &[&brep, &Value::Number(1.)], stop);
+            if height == 2.625 {
+                let output = fine.unwrap();
+                let [Value::Mesh(mesh)] = output.as_slice() else {
+                    panic!("fine mesh");
+                };
+                assert!(kb::is_watertight(mesh));
+            } else {
+                assert!(fine.unwrap_err().contains("メッシュ外形が対角5 mm以下"));
+            }
+            let normal_again = run(K::ExactBrepMesh, &[&brep], stop).unwrap();
+            assert_eq!(normal_again, normal);
         }
     }
 
