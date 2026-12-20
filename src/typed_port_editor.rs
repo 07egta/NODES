@@ -1006,7 +1006,7 @@ impl eframe::App for Editor {
             .map(|node| (node.id, node.kind))
             .collect();
         egui::CentralPanel::default().show(ctx, |ui| {
-            let filter_changed = ui.horizontal_wrapped(|ui| {
+            let mut filter_changed = ui.horizontal_wrapped(|ui| {
                 ui.heading("複数出力の配線（試験版）");
                 self.node_filter.show(ui, filter_id)
             }).inner;
@@ -1103,6 +1103,7 @@ impl eframe::App for Editor {
                 if ui.add_enabled(can_clear, egui::Button::new("接続先の絞り込みを解除")).clicked() {
                     self.node_filter.draft.clear();
                     self.node_filter.applied.clear();
+                    filter_changed = true;
                     ui.ctx().request_repaint();
                 }
             }
@@ -1758,28 +1759,34 @@ mod tests {
 
     #[test]
     fn actual_tab_to_caption_and_arrow_to_destination_move_only_the_named_wire() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false);
     }
 
     #[test]
     fn keyboard_filter_miss_does_not_replace_an_armed_move_with_another_output() {
-        exercise_keyboard_move_with_optional_filter_miss(true, false, false);
+        exercise_keyboard_move_with_optional_filter_miss(true, false, false, false);
     }
 
     #[test]
     fn keyboard_move_cycle_rejection_retains_the_arm_for_a_different_empty_input() {
-        exercise_keyboard_move_with_optional_filter_miss(false, true, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, true, false, false);
     }
 
     #[test]
     fn clicking_other_output_does_not_change_the_armed_exact_move() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false, true);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, true, false);
+    }
+
+    #[test]
+    fn clearing_deep_destination_filter_reveals_top_without_disarming_wire() {
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, true);
     }
 
     fn exercise_keyboard_move_with_optional_filter_miss(
         probe_filter_miss: bool,
         probe_cycle: bool,
         probe_mouse_output: bool,
+        probe_clear_scroll: bool,
     ) {
         use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
         let mut graph = Graph::default();
@@ -1790,6 +1797,14 @@ mod tests {
         let keep_y = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
         let new = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
         let cycle = probe_cycle.then(|| graph.add(NodeKind::Reroute, [0.; 2]).unwrap());
+        const SCROLL_FILTER: &str = "typed-scroll-witness";
+        if probe_clear_scroll {
+            graph.node_mut(point).unwrap().name = SCROLL_FILTER.into();
+            for _ in 0..28 {
+                let id = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+                graph.node_mut(id).unwrap().name = SCROLL_FILTER.into();
+            }
+        }
         let b = PortRef {
             node: dispatch,
             port: DISPATCH_B_PORT,
@@ -1840,7 +1855,7 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(320., 830.),
+                        egui::vec2(if probe_clear_scroll { 420. } else { 320. }, 830.),
                     )),
                     focused: true,
                     events,
@@ -1981,6 +1996,77 @@ mod tests {
             assert_eq!(editor.session.encoded(), before);
             assert!(!editor.session.can_undo());
         }
+        if probe_clear_scroll {
+            let visible = |output: &egui::FullOutput, label: &str| {
+                output.shapes.iter().find_map(|shape| {
+                    find(&shape.shape, label).filter(|&p| shape.clip_rect.contains(p))
+                })
+            };
+            let _ = tap(&mut draw, &mut editor, egui::Key::F, command);
+            let _ = draw(
+                &mut editor,
+                vec![
+                    raw(egui::Key::A, true, command),
+                    egui::Event::Text(SCROLL_FILTER.into()),
+                    raw(egui::Key::A, false, command),
+                ],
+            );
+            assert_eq!(editor.node_filter.applied, SCROLL_FILTER);
+            let first = format!("#{point} 出力 X");
+            let clear = "接続先の絞り込みを解除";
+            let top = draw(&mut editor, vec![]);
+            assert!(
+                visible(&top, &first).is_some(),
+                "first filtered row was never visible"
+            );
+            assert!(visible(&top, clear).is_some());
+            let lease = editor.session.lease();
+            let _ = draw(
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(200., 670.)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -680.),
+                        modifiers: plain,
+                    },
+                ],
+            );
+            for _ in 0..36 {
+                let _ = draw(&mut editor, vec![]);
+            }
+            let scrolled = draw(&mut editor, vec![]);
+            assert!(
+                visible(&scrolled, &first).is_none(),
+                "wheel never hid the initial filtered row"
+            );
+            let pos = visible(&scrolled, clear).expect("clear action outside the scrolled list");
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: plain,
+            };
+            let _ = draw(
+                &mut editor,
+                vec![egui::Event::PointerMoved(pos), click(true)],
+            );
+            let _ = draw(&mut editor, vec![click(false)]);
+            let unfiltered = draw(&mut editor, vec![]);
+            assert!(editor.node_filter.draft.is_empty() && editor.node_filter.applied.is_empty());
+            assert!(
+                visible(&unfiltered, &first).is_some(),
+                "clearing the filter kept the old scroll offset"
+            );
+            assert!(
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, g)| *from == b && g.is_move())
+            );
+            assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+            assert_eq!(editor.session.encoded(), before);
+        }
         if let Some(cycle) = cycle {
             filter(&mut draw, &mut editor, cycle);
             let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
@@ -2033,7 +2119,7 @@ mod tests {
         expected[0].to = new;
         assert_eq!(editor.session.document().wires, expected);
         assert!(editor.session.can_undo());
-        if probe_cycle || probe_mouse_output {
+        if probe_cycle || probe_mouse_output || probe_clear_scroll {
             assert!(editor.session.undo().unwrap());
             assert_eq!(editor.session.encoded(), before);
             assert!(!editor.session.can_undo());
