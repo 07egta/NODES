@@ -233,3 +233,123 @@ fn failures_preserve_editing_state_for_save_as_and_copy() {
     assert!(app.save_copy_to(root.path("clean-copy.morph")));
     assert!(!app.dirty);
 }
+
+#[test]
+fn confirmed_copy_cannot_overwrite_the_managed_previous_version() {
+    let root = Scratch::new();
+    let ctx = egui::Context::default();
+    let source = fixture(&root, "source.morph");
+    let source_bytes = std::fs::read(&source).unwrap();
+    let managed = root.path(".nodes-backups/source.morph/previous.morph");
+    std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+    persistence::save(&managed, &Project::new("Previous", Graph::default())).unwrap();
+    let previous = std::fs::read(&managed).unwrap();
+    let ordinary = fixture(&root, "控え.morph");
+    let ordinary_previous = std::fs::read(&ordinary).unwrap();
+    let mut app = app_for(&ctx, &root, Some(source.clone()));
+    edit(&mut app);
+    let active = app.project.clone();
+    let last_autosave = app.last_autosave;
+    let slot = persistence::RecoverySlot::new(&root.path("autosave.morph")).unwrap();
+    slot.save(&app.project).unwrap();
+    let recovery_path = slot.path().to_path_buf();
+    let recovery_bytes = std::fs::read(&recovery_path).unwrap();
+    app.recovery_slot = Some(slot);
+
+    fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            egui::Shape::Vec(children) => children.iter().find_map(|s| find(s, label)),
+            _ => None,
+        }
+    }
+    let frame = |app: &mut NodesApp, events| {
+        ctx.run(
+            egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1800., 1000.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.file_dialog(ctx),
+        )
+    };
+    let click = |app: &mut NodesApp, label: &str| {
+        let _ = frame(app, vec![]);
+        let output = frame(app, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| find(&s.shape, label).filter(|p| s.clip_rect.contains(*p)))
+            .unwrap_or_else(|| panic!("expected the painted picker button {label:?}"));
+        let _ = frame(app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let _ = frame(
+                app,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+    };
+    let overwrite = |app: &mut NodesApp, target: &Path| {
+        app.execute_command(CommandAction::SaveProjectCopy, &ctx);
+        assert_eq!(app.file_picker.as_ref().unwrap().task, FileTask::SaveCopy);
+        // Only the private test location is injected; UI confirms the real write.
+        app.file_picker = Some(FilePicker::new(
+            FileTask::SaveCopy,
+            target.parent().unwrap().to_path_buf(),
+            target.file_name().unwrap().to_str().unwrap().into(),
+        ));
+        let old = std::fs::read(target).unwrap();
+        click(app, "コピーを保存");
+        assert!(
+            app.file_picker.is_some(),
+            "first click must ask before writing"
+        );
+        assert_eq!(std::fs::read(target).unwrap(), old);
+        click(app, "上書きする");
+        assert!(
+            app.file_picker.is_none(),
+            "button must dispatch the picker result; notice {:?}",
+            app.toast.active().map(|t| (&t.message, t.error)),
+        );
+    };
+
+    // Calibrate the exact pointer route and prove ordinary confirmed Copy still works.
+    overwrite(&mut app, &ordinary);
+    assert_eq!(persistence::load(&ordinary).unwrap().graph, active.graph);
+    assert_eq!(
+        std::fs::read(root.path(".nodes-backups/控え.morph/previous.morph")).unwrap(),
+        ordinary_previous,
+    );
+    assert!(app.toast.active().is_some_and(|t| !t.error));
+    app.toast = Default::default();
+
+    overwrite(&mut app, &managed);
+    assert_eq!(
+        std::fs::read(&managed).unwrap(),
+        previous,
+        "Save Copy overwrote the managed previous version; notice {:?}",
+        app.toast.active().map(|t| (&t.message, t.error)),
+    );
+    assert!(
+        app.toast
+            .active()
+            .is_some_and(|t| t.error && t.message.contains("自動管理されるバックアップ先")),
+        "managed-path refusal must explain the result: {:?}",
+        app.toast.active().map(|t| (&t.message, t.error))
+    );
+    assert_eq!(app.project, active);
+    assert!(app.dirty);
+    assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
+    assert_eq!(app.last_autosave, last_autosave);
+    assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+    assert_eq!(std::fs::read(&recovery_path).unwrap(), recovery_bytes);
+}
