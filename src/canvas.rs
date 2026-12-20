@@ -115,6 +115,8 @@ pub struct GraphCanvas {
     /// Note being edited in place, and whether its text box still needs focus.
     editing_note: Option<usize>,
     note_focus: bool,
+    #[cfg(test)]
+    note_title_widget: Option<(usize, Id, Rect, egui::LayerId)>,
     /// World position of the last right-click on the empty canvas.
     menu_at: [f32; 2],
     node_indices: NodeIndices,
@@ -4445,8 +4447,24 @@ impl GraphCanvas {
                 canvas_menu_placement::constrain_menu(ui);
                 if let Some(n) = p.graph.notes.get_mut(ni) {
                     ui.label(theme::small("メモの見出し"));
-                    if ui.text_edit_singleline(&mut n.title).changed() {
-                        n.title = annotations::truncate_bytes(&n.title, MAX_NOTE_TITLE_BYTES);
+                    let id = ui.make_persistent_id(("canvas_note_title", ni));
+                    let (_response, committed) = crate::app::ime_input::composition_text(
+                        ui,
+                        id,
+                        &n.title,
+                        |ui, draft, id| ui.add(egui::TextEdit::singleline(draft).id(id)),
+                    );
+                    #[cfg(test)]
+                    {
+                        self.note_title_widget = Some((
+                            ni,
+                            _response.id,
+                            _response.interact_rect,
+                            _response.layer_id,
+                        ));
+                    }
+                    if let Some(committed) = committed {
+                        n.title = annotations::truncate_bytes(&committed, MAX_NOTE_TITLE_BYTES);
                     }
                 }
                 if ui.button("編集").clicked() {
@@ -6955,6 +6973,7 @@ mod premium_tests {
             let _ = self.frame_output(events);
         }
         fn frame_output(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.canvas.note_title_widget = None;
             self.ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(
@@ -7072,6 +7091,145 @@ mod premium_tests {
             serde_json::from_slice::<Project>(&serde_json::to_vec(&f.project).unwrap()).unwrap();
         assert_eq!(reopened.graph.notes[0].text, "原稿確定\n");
         assert_eq!(reopened.graph.notes[1].text, before[1].text);
+    }
+
+    #[test]
+    fn japanese_note_title_popup_preedit_stays_out_of_serialized_model() {
+        use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Shape};
+
+        fn paint_in(shape: &Shape, clip: Rect, target: Rect, needle: &str) -> bool {
+            match shape {
+                Shape::Text(text) => {
+                    text.galley.text().contains(needle)
+                        && target
+                            .intersect(clip)
+                            .intersect(text.visual_bounding_rect())
+                            .is_positive()
+                }
+                Shape::Vec(shapes) => shapes
+                    .iter()
+                    .any(|shape| paint_in(shape, clip, target, needle)),
+                _ => false,
+            }
+        }
+        let paints = |frame: &egui::FullOutput, target, label: &str| {
+            frame
+                .shapes
+                .iter()
+                .any(|s| paint_in(&s.shape, s.clip_rect, target, label))
+        };
+        let mut f = NoteFixture::new();
+        f.project.graph.notes[0].title = "見出し原稿".into();
+        annotations::add_note(&mut f.project.graph, "別の本文", [380., 250.]).unwrap();
+        f.project.graph.notes[1].title = "別の見出し".into();
+        let before = f.project.graph.notes.clone();
+        f.frame(vec![]);
+        f.frame(vec![]);
+        let point = f.point();
+        assert!(f.canvas.last_rect.unwrap().contains(point));
+        f.frame(vec![Event::PointerMoved(point)]);
+        for pressed in [true, false] {
+            f.frame(vec![Event::PointerButton {
+                pos: point,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        let popup = f.frame_output(vec![]);
+        assert!(
+            paints(&popup, Rect::EVERYTHING, "メモの見出し")
+                && paints(&popup, Rect::EVERYTHING, "メモを削除"),
+            "unqualified fixture: secondary click did not visibly open the note menu"
+        );
+        assert_eq!(f.canvas.editing_note, None);
+        let (index, id, field, layer) = f.canvas.note_title_widget.expect("real title field");
+        assert_eq!(index, 0);
+        assert!(field.is_positive());
+        assert_eq!(layer.order, egui::Order::Foreground);
+
+        // Move real focus rather than requesting it through the test hook.
+        for _ in 0..16 {
+            if f.ctx.memory(|m| m.has_focus(id)) {
+                break;
+            }
+            for pressed in [true, false] {
+                f.frame(vec![Event::Key {
+                    key: Key::Tab,
+                    physical_key: Some(Key::Tab),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+        assert!(
+            f.ctx.memory(|m| m.has_focus(id)),
+            "unqualified fixture: Tab did not focus the real title field"
+        );
+        assert_eq!(f.project.graph.notes, before);
+
+        let preedit = "みかくてい";
+        let draft = f.frame_output(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit(preedit.into())),
+        ]);
+        let (current_index, current_id, current_field, current_layer) = f
+            .canvas
+            .note_title_widget
+            .expect("popup still open during IME");
+        assert_eq!(
+            (current_index, current_id, current_layer),
+            (index, id, layer)
+        );
+        assert_eq!(f.canvas.editing_note, None);
+        assert!(f.ctx.memory(|m| m.has_focus(id)));
+        assert!(
+            paints(&draft, current_field, preedit),
+            "unqualified fixture: preedit was not painted inside the actual title field"
+        );
+
+        let bytes = serde_json::to_vec(&f.project).unwrap();
+        let reopened = serde_json::from_slice::<Project>(&bytes).unwrap();
+        assert_eq!(reopened.graph.notes.len(), 2);
+        assert_eq!(reopened.graph.notes[1], before[1]);
+        assert_eq!(reopened.graph.notes[0].text, before[0].text);
+        assert_eq!(reopened.graph.notes[0].position, before[0].position);
+        let persisted = &reopened.graph.notes[0].title;
+        assert_eq!(
+            persisted.replace(preedit, ""),
+            before[0].title,
+            "unexpected title modification outside the marked preedit"
+        );
+        assert!(
+            !persisted.contains(preedit),
+            "unconfirmed Japanese preedit reached the serialized canvas note title: {persisted:?}"
+        );
+        f.frame(vec![Event::Ime(ImeEvent::Disabled)]);
+        assert_eq!(f.project.graph.notes, before);
+        assert!(f.ctx.memory(|m| m.has_focus(id)));
+        for pressed in [true, false] {
+            f.frame(vec![Event::Key {
+                key: Key::End,
+                physical_key: Some(Key::End),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        f.frame(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("かくてい".into())),
+        ]);
+        assert_eq!(f.project.graph.notes, before);
+        f.frame(vec![Event::Ime(ImeEvent::Commit("確定".into()))]);
+        f.frame(vec![Event::Ime(ImeEvent::Disabled)]);
+        let saved: Project =
+            serde_json::from_slice(&serde_json::to_vec(&f.project).unwrap()).unwrap();
+        assert_eq!(saved.graph.notes[0].title, "見出し原稿確定");
+        assert_eq!(saved.graph.notes[0].text, before[0].text);
+        assert_eq!(saved.graph.notes[0].position, before[0].position);
+        assert_eq!(saved.graph.notes[1], before[1]);
     }
 
     #[test]
