@@ -268,13 +268,16 @@ impl FilePicker {
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PickerEvent> {
         // Capture once, before the modal gives focus to its filename field.
-        if std::mem::take(&mut self.capture_return_focus) {
+        let opening = std::mem::take(&mut self.capture_return_focus);
+        if opening {
             self.return_focus = ctx.memory(|memory| memory.focused());
         }
         let was_composing = self.ime_composing;
         let mut composing_this_frame = false;
         ctx.input(|input| {
-            for event in &input.events {
+            // Use raw events here too: an earlier widget may have consumed a terminal
+            // event from the mutable queue after the backend already ended conversion.
+            for event in &input.raw.events {
                 match event {
                     egui::Event::Ime(egui::ImeEvent::Preedit(text)) => {
                         composing_this_frame = true;
@@ -284,14 +287,17 @@ impl FilePicker {
                         composing_this_frame = true;
                         self.ime_composing = false;
                     }
-                    egui::Event::Ime(egui::ImeEvent::Disabled) => self.ime_composing = false,
+                    egui::Event::Ime(egui::ImeEvent::Disabled)
+                    | egui::Event::WindowFocused(false) => self.ime_composing = false,
                     _ => {}
                 }
             }
+            if !input.raw.focused {
+                self.ime_composing = false;
+            }
         });
-        let enter = !was_composing
-            && !self.ime_composing
-            && !composing_this_frame
+        let ime_owns_submit = was_composing || self.ime_composing || composing_this_frame;
+        let enter = !ime_owns_submit
             && ctx.input(|input| {
                 input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
             });
@@ -519,22 +525,47 @@ impl FilePicker {
 
                 ui.horizontal(|ui| {
                     ui.label("ファイル名");
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut self.filename)
-                            .return_key(return_key)
-                            .desired_width(ui.available_width())
-                            .hint_text(format!("作品.{}", self.task.extension())),
+                    let id = ui.make_persistent_id("committed-picker-filename");
+                    let hint = format!("作品.{}", self.task.extension());
+                    let (field, committed) = crate::app::edit_picker_filename(
+                        ui,
+                        id,
+                        &self.filename,
+                        opening,
+                        |ui, text, id| {
+                            ui.add(
+                                egui::TextEdit::singleline(text)
+                                    .id(id)
+                                    .return_key(return_key)
+                                    .desired_width(ui.available_width())
+                                    .hint_text(hint),
+                            )
+                        },
                     );
+                    #[cfg(test)]
+                    ui.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::new("test-save-ime-filename-field"),
+                            (field.id, field.rect, field.interact_rect),
+                        );
+                    });
                     if self.focus_filename {
                         field.request_focus();
                         self.focus_filename = false;
                     }
-                    if field.changed() {
+                    if let Some(filename) = committed {
+                        self.filename = filename;
                         self.selected_file = None;
                         self.error = None;
                     }
-                    if enter && field.lost_focus() && !self.filename.trim().is_empty() {
-                        submit = true;
+                    if field.lost_focus() {
+                        // The staged editor discards its preedit on focus loss, even
+                        // with no backend Disabled. Disarm the picker too, but the
+                        // captured ime_owns_submit still guards this ending frame.
+                        self.ime_composing = false;
+                        if enter && !self.filename.trim().is_empty() {
+                            submit = true;
+                        }
                     }
                 });
                 if self.task.is_geometry_export() {
@@ -562,17 +593,22 @@ impl FilePicker {
                         } else {
                             format!("{}（入力待ち）", self.task.action_label())
                         };
-                        if ui
-                            .add_enabled(
-                                can_submit,
-                                egui::Button::new(
-                                    RichText::new(action_label)
-                                        .strong()
-                                        .color(crate::theme::teal()),
-                                ),
-                            )
-                            .clicked()
-                        {
+                        let action = ui.add_enabled(
+                            can_submit && !ime_owns_submit,
+                            egui::Button::new(
+                                RichText::new(action_label)
+                                    .strong()
+                                    .color(crate::theme::teal()),
+                            ),
+                        );
+                        #[cfg(test)]
+                        ui.data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::new("test-save-ime-action-button"),
+                                (action.id, action.rect, action.interact_rect),
+                            );
+                        });
+                        if action.clicked() {
                             submit = true;
                         }
                     });
@@ -605,7 +641,7 @@ impl FilePicker {
         if let Some(path) = selection {
             self.select(path);
         }
-        if submit || activate_file {
+        if !ime_owns_submit && (submit || activate_file) {
             let chosen = self.choose();
             if enter && submit && chosen.is_none() && self.overwrite.is_none() {
                 self.focus_filename = true;
@@ -1831,6 +1867,239 @@ mod directory_listing_tests {
                 .contains("通常のファイル")
         );
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn pointer_save_refuses_a_visible_unconfirmed_japanese_filename() {
+        use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Shape};
+
+        fn paints(frame: &egui::FullOutput, bounds: egui::Rect, text: &str) -> bool {
+            fn shape_paints(
+                shape: &Shape,
+                clip: egui::Rect,
+                bounds: egui::Rect,
+                text: &str,
+            ) -> bool {
+                match shape {
+                    Shape::Text(t) => {
+                        t.galley.text().contains(text)
+                            && t.visual_bounding_rect()
+                                .intersect(bounds)
+                                .intersect(clip)
+                                .is_positive()
+                    }
+                    Shape::Vec(rows) => {
+                        rows.iter().any(|row| shape_paints(row, clip, bounds, text))
+                    }
+                    _ => false,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .any(|s| shape_paints(&s.shape, s.clip_rect, bounds, text))
+        }
+
+        let dir = temp_directory("filename-pointer-ime");
+        let committed = "原稿";
+        let marked = "みかくてい";
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+        let mut picker = FilePicker::new(FileTask::Save, dir.0.clone(), committed.into());
+        picker.shortcuts.clear();
+        let frame = |picker: &mut FilePicker, events: Vec<Event>| {
+            let focused = !events
+                .iter()
+                .any(|e| matches!(e, Event::WindowFocused(false)));
+            let mut result = None;
+            let rendered = ctx.run(
+                egui::RawInput {
+                    focused,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| result = result.take().or_else(|| picker.show(ctx)),
+            );
+            (result, rendered)
+        };
+        let observed = |tag| {
+            ctx.data(|d| d.get_temp::<(egui::Id, egui::Rect, egui::Rect)>(egui::Id::new(tag)))
+                .expect("actual picker control rendered")
+        };
+        // Capture the real target rather than activating the modal via Enter.
+        let click = |picker: &mut FilePicker, tag| {
+            let (_, rect, clip) = observed(tag);
+            let at = rect.center();
+            assert!(
+                clip.contains(at),
+                "unqualified fixture: pointer target is clipped"
+            );
+            let (before, _) = frame(picker, vec![Event::PointerMoved(at)]);
+            assert!(before.is_none(), "moving the pointer activated the picker");
+            let pointer = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let (down, _) = frame(picker, vec![pointer(true)]);
+            assert!(
+                down.is_none(),
+                "unqualified fixture: press instead of click activated"
+            );
+            frame(picker, vec![pointer(false)]).0
+        };
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+
+        assert!(frame(&mut picker, vec![]).0.is_none());
+        let (ready, initial) = frame(&mut picker, vec![]);
+        assert!(ready.is_none());
+        let (filename_id, _, filename_clip) = observed("test-save-ime-filename-field");
+        assert!(
+            ctx.memory(|m| m.has_focus(filename_id)) && paints(&initial, filename_clip, committed),
+            "unqualified fixture: the actual filename editor is not focused and visible"
+        );
+        frame(&mut picker, vec![key(Key::End, true)]);
+        frame(&mut picker, vec![key(Key::End, false)]);
+        let (pending, composing) = frame(
+            &mut picker,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit(marked.into())),
+            ],
+        );
+        let (same_field, _, field_clip) = observed("test-save-ime-filename-field");
+        let (_, _, save_clip) = observed("test-save-ime-action-button");
+        assert!(pending.is_none());
+        assert_eq!(same_field, filename_id);
+        assert!(ctx.memory(|m| m.has_focus(filename_id)));
+        assert!(
+            picker.ime_composing && paints(&composing, field_clip, marked),
+            "unqualified fixture: short Japanese preedit was not painted in the filename"
+        );
+        assert!(
+            paints(&composing, save_clip, "保存"),
+            "unqualified fixture: real Save action was not visibly painted"
+        );
+
+        // No terminal IME event: the actual pointer gesture is the only action.
+        let during = click(&mut picker, "test-save-ime-action-button");
+        if let Some(PickerEvent::Chosen(path)) = during.as_ref() {
+            assert_eq!(
+                path,
+                &dir.0.join(format!("{committed}{marked}.morph")),
+                "unqualified baseline: Save chose a different path, not the visible preedit"
+            );
+            panic!("pointer Save chose an unconfirmed Japanese IME filename: {path:?}");
+        }
+        assert!(
+            during.is_none(),
+            "unexpected picker event during composition: {during:?}"
+        );
+        assert!(
+            picker.overwrite.is_none(),
+            "composition started an overwrite prompt"
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+
+        // Cancel the old composition before testing an independently chosen name.
+        assert!(
+            frame(&mut picker, vec![Event::Ime(ImeEvent::Disabled)])
+                .0
+                .is_none(),
+            "ending the IME alone chose a path"
+        );
+        let (_, canceled) = frame(&mut picker, vec![]);
+        let (_, _, field_clip) = observed("test-save-ime-filename-field");
+        assert_eq!(
+            picker.filename, committed,
+            "abandoned IME changed the committed filename"
+        );
+        assert!(!paints(&canceled, field_clip, marked));
+
+        // Losing the entire window may never deliver a terminal IME event.
+        assert!(click(&mut picker, "test-save-ime-filename-field").is_none());
+        frame(&mut picker, vec![key(Key::End, true)]);
+        frame(&mut picker, vec![key(Key::End, false)]);
+        let (pending, leaving) = frame(
+            &mut picker,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit(marked.into())),
+            ],
+        );
+        let (_, _, live_clip) = observed("test-save-ime-filename-field");
+        assert!(pending.is_none() && picker.ime_composing && paints(&leaving, live_clip, marked));
+        assert!(
+            frame(&mut picker, vec![Event::WindowFocused(false)])
+                .0
+                .is_none()
+        );
+        let (returned, regained) = frame(&mut picker, vec![Event::WindowFocused(true)]);
+        let (_, _, regained_clip) = observed("test-save-ime-filename-field");
+        assert!(returned.is_none() && !picker.ime_composing);
+        assert_eq!(picker.filename, committed);
+        assert!(!paints(&regained, regained_clip, marked));
+        assert!(matches!(
+            click(&mut picker, "test-save-ime-action-button"),
+            Some(PickerEvent::Chosen(path)) if path == dir.0.join("原稿.morph")
+        ));
+
+        // A real new picker session starts from the committed name only.
+        picker = FilePicker::new(FileTask::Save, dir.0.clone(), committed.into());
+        picker.shortcuts.clear();
+        assert!(frame(&mut picker, vec![]).0.is_none());
+        assert!(frame(&mut picker, vec![]).0.is_none());
+        assert!(click(&mut picker, "test-save-ime-filename-field").is_none());
+        let (id, _, _) = observed("test-save-ime-filename-field");
+        assert!(
+            ctx.memory(|m| m.has_focus(id)),
+            "actual filename did not regain pointer focus"
+        );
+        frame(&mut picker, vec![key(Key::End, true)]);
+        frame(&mut picker, vec![key(Key::End, false)]);
+        let (pending, fresh) = frame(
+            &mut picker,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("かくてい".into())),
+            ],
+        );
+        let (_, _, clip) = observed("test-save-ime-filename-field");
+        assert!(pending.is_none() && paints(&fresh, clip, "かくてい"));
+        assert!(
+            frame(
+                &mut picker,
+                vec![Event::Ime(ImeEvent::Commit("確定".into()))]
+            )
+            .0
+            .is_none()
+        );
+        assert!(
+            frame(&mut picker, vec![Event::Ime(ImeEvent::Disabled)])
+                .0
+                .is_none()
+        );
+        frame(&mut picker, vec![]);
+        assert!(matches!(
+            click(&mut picker, "test-save-ime-action-button"),
+            Some(PickerEvent::Chosen(path)) if path == dir.0.join("原稿確定.morph")
+        ));
+        assert_eq!(
+            fs::read_dir(&dir.0).unwrap().count(),
+            0,
+            "FilePicker chooses a path; this fixture does not write it"
+        );
     }
 
     #[test]
