@@ -397,7 +397,7 @@ pub fn apply(graph: &mut Graph, request: &Request) -> Result<BTreeMap<String, No
                 let id = *names.get(node).ok_or("unknown parameter alias")?;
                 let n = candidate.node_mut(id).ok_or("missing node")?;
                 validate_numeric(n.kind, input, *value)?;
-                n.params.insert(input.clone(), *value);
+                n.set_numeric_override(input, *value);
             }
             Edit::Disconnect { to, input } => {
                 let id = *names.get(to).ok_or("unknown target alias")?;
@@ -423,7 +423,7 @@ pub fn apply(graph: &mut Graph, request: &Request) -> Result<BTreeMap<String, No
                     .find(|p| p.key == key)
                     .and_then(|p| p.default)
                     .ok_or("input has no numeric default")?;
-                n.params.insert(key.to_owned(), default);
+                n.set_numeric_override(key, default);
             }
             Edit::Move { node, position } => {
                 let id = *names.get(node).ok_or("unknown node alias")?;

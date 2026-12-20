@@ -327,6 +327,42 @@ pub fn display_mesh(body: &Body, stop: Stop) -> R<Mesh> {
     weld_tessellation(&raw, size, stop)
 }
 
+/// Explicit finer export tessellation for small native B-reps. This never
+/// changes the body's ordinary preview or the canonical native geometry.
+pub(crate) fn fine_small_brep_mesh(value: &BrepValue, stop: Stop) -> R<Mesh> {
+    stopped(stop)?;
+    let body = value.body();
+    if body.is_mesh() || !value.native_is_closed() {
+        return Err(
+            "「精細」は閉じたネイティブB-rep専用です。開いた面は通常メッシュを指定してください。"
+                .into(),
+        );
+    }
+    if !body.size().is_finite()
+        || body.size() <= 0.
+        || body.size() > tol::CHORD_MIN / tol::CHORD_FRACTION
+        || value.face_count() > 256
+        || value.preview().triangles.len() > 50_000
+    {
+        return Err("「精細」は対角5 mm以下の小さなB-rep専用です。通常メッシュを使うか形状を分割してください。".into());
+    }
+    let chord = tol::body_chord(body) * 0.5;
+    let raw = kernel("精細メッシュ化", stop, || body.tessellate(chord))?;
+    if raw.triangles.len() > 200_000 {
+        return Err(
+            "精細メッシュが大きすぎます。通常メッシュを使うか形状を分割してください。".into(),
+        );
+    }
+    let mesh = weld_tessellation(&raw, body.size(), stop)?;
+    if !is_watertight(&mesh) {
+        return Err(
+            "精細メッシュの境界が開いています。通常メッシュを使うか形状を確認してください。".into(),
+        );
+    }
+    stopped(stop)?;
+    Ok(mesh)
+}
+
 fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Mesh> {
     if raw.triangles.len() > limits::MAX_TRIANGLES {
         return Err(format!(

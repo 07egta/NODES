@@ -3098,6 +3098,17 @@ pub struct Node {
     pub baked: Option<Baked>,
 }
 impl Node {
+    /// Keep newly introduced mesh quality controls absent from ordinary
+    /// projects unless actually enabled. Older readers know the normal node
+    /// kind but intentionally reject unknown parameter keys.
+    pub fn set_numeric_override(&mut self, key: &str, value: f64) {
+        if self.kind == NodeKind::ExactBrepMesh && key == "fine" && value == 0. {
+            self.params.remove(key);
+        } else {
+            self.params.insert(key.into(), value);
+        }
+    }
+
     /// Checks the mutable, non-wiring fields that topology validation must still
     /// inspect when an evaluator reuses a previously validated dependency order.
     pub(crate) fn validate_topology_fields(
@@ -3173,6 +3184,7 @@ impl Graph {
                 .spec()
                 .inputs
                 .iter()
+                .filter(|s| !(kind == NodeKind::ExactBrepMesh && s.key == "fine"))
                 .filter_map(|s| s.default.map(|v| (s.key.into(), v)))
                 .collect(),
             inputs: BTreeMap::new(),
