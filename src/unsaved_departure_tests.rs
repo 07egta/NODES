@@ -362,3 +362,77 @@ fn deferred_untitled_save_retains_its_destination_through_close_and_drop() {
         assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
     }
 }
+
+#[test]
+fn untitled_save_cannot_overwrite_the_document_already_queued_to_open() {
+    let mut f = Fixture::new();
+    f.request_new();
+    f.frame(vec![], false, None);
+    assert!(f.app.file_path.is_none());
+    let edited = f.edit();
+    f.app.project.name = "開く作品".into();
+    let requested = f.root.0.join("開く作品.morph");
+    std::fs::rename(&f.other, &requested).unwrap();
+    f.other = requested;
+    let backup = f
+        .root
+        .0
+        .join(".nodes-backups/開く作品.morph/previous.morph");
+    let previous =
+        persistence::encode_normal_copy(&Project::new("前版", Graph::default())).unwrap();
+    std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+    std::fs::write(&backup, &previous).unwrap();
+
+    f.begin(Destination::Open);
+    f.click("保存して進む");
+    assert!(matches!(&f.app.after_save, Some(PendingAction::Open(path)) if path == &f.other));
+    assert!(
+        f.app
+            .file_picker
+            .as_ref()
+            .is_some_and(|p| p.task == FileTask::Save)
+    );
+    // Select a private directory, just as in the existing untitled-save
+    // fixture. The product picker, confirmation and writer still run.
+    f.app.file_picker = Some(FilePicker::new(
+        FileTask::Save,
+        f.root.0.clone(),
+        "開く作品.morph".into(),
+    ));
+    f.click("保存");
+    let confirmed = f.frame(vec![], false, None);
+    assert!(find_text(&confirmed, "このファイルの内容を置き換えますか？").is_some());
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+    f.click("上書きする");
+    assert_eq!(
+        std::fs::read(&f.other).unwrap(),
+        f.other_bytes,
+        "Untitled Save overwrote the document already queued to open"
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), previous);
+    assert!(matches!(&f.app.confirm_action, Some(PendingAction::Open(path)) if path == &f.other));
+    assert!(f.app.file_picker.is_none() && f.app.after_save.is_none());
+    assert!(
+        f.app
+            .toast
+            .active()
+            .is_some_and(|t| t.error && t.message.contains("これから開く作品"))
+    );
+    f.assert_kept(&edited, None);
+
+    f.click("保存して進む");
+    assert!(matches!(&f.app.after_save, Some(PendingAction::Open(path)) if path == &f.other));
+    let fresh = f.root.0.join("別名の退避先.morph");
+    f.app.file_picker = Some(FilePicker::new(
+        FileTask::Save,
+        f.root.0.clone(),
+        "別名の退避先.morph".into(),
+    ));
+    assert!(!fresh.exists());
+    let out = f.click("保存");
+    f.assert_departed(Destination::Open, &out);
+    assert_eq!(persistence::load(&fresh).unwrap().graph, edited);
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+    assert_eq!(std::fs::read(&backup).unwrap(), previous);
+    assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
+}

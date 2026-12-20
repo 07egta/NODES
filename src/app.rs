@@ -1395,6 +1395,18 @@ impl NodesApp {
     }
     fn finish_save_picker(&mut self, path: PathBuf, ctx: &egui::Context) {
         let action = self.after_save.take();
+        // Overwriting the document queued to open would invalidate that
+        // request before it can read the user's original document.
+        if let Some(PendingAction::Open(next)) = action.as_ref()
+            && same_project_path(next, &path)
+        {
+            self.confirm_action = action;
+            self.notify(
+                "これから開く作品には上書きできません。別の名前で保存してください。",
+                true,
+            );
+            return;
+        }
         if self.save_to(path) {
             if let Some(action) = action {
                 self.perform(action, ctx);
