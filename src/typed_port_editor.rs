@@ -182,6 +182,7 @@ struct NodeFilter {
     applied: String,
     composing: bool,
     ignore_held_enter: bool,
+    block_target_until_primary_release: bool,
 }
 
 impl NodeFilter {
@@ -969,6 +970,31 @@ impl eframe::App for Editor {
         };
         let filename_id = egui::Id::new("typed-port-copy-name");
         let filter_id = egui::Id::new("typed-port-node-filter");
+        let filter_owns_ime = ctx
+            .memory(|memory| memory.has_focus(filter_id) || memory.had_focus_last_frame(filter_id));
+        let (primary_pressed, primary_down, filter_ime_event) = ctx.input(|input| {
+            let primary = egui::PointerButton::Primary;
+            let filter_ime_event = filter_owns_ime
+                && input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Ime(egui::ImeEvent::Preedit(_) | egui::ImeEvent::Commit(_))
+                    )
+                });
+            (
+                input.pointer.button_pressed(primary),
+                input.pointer.button_down(primary),
+                filter_ime_event,
+            )
+        });
+        // Search may keep old destinations visible during preedit. Reject an
+        // input click that started on those rows, even if focus/IME clears on
+        // release. A new gesture after composition can use the committed query.
+        let block_target_pointer = self.node_filter.block_target_until_primary_release
+            || (self.pending.is_some()
+                && primary_pressed
+                && (self.node_filter.composing || filter_ime_event));
+        self.node_filter.block_target_until_primary_release = block_target_pointer && primary_down;
         let focus_query = !self.node_filter.composing
             && self.copy_ime.checkpoint.is_none()
             && ctx.input_mut(|input| {
@@ -1222,7 +1248,9 @@ impl eframe::App for Editor {
                             let input = ui.push_id(("target", id, key), |ui| {
                                 ui.add_enabled(selection.is_some() && (!moving || old.is_none()), egui::Button::new(action))
                             }).inner;
-                            if wire_click(&input) {
+                            if !(block_target_pointer && input.clicked_by(egui::PointerButton::Primary))
+                                && wire_click(&input)
+                            {
                                 self.target(id, key, name, replacing);
                             }
                             if move_to_match && first_input.is_none() && input.enabled() {
@@ -5349,6 +5377,243 @@ mod tests {
         assert_eq!(editor.session.encoded(), before);
         assert!(editor.session.can_redo());
     }
+    #[test]
+    fn pending_move_ignores_destination_press_started_during_japanese_preedit() {
+        use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
+        let mut graph = Graph::default();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let origin = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let stale = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let wanted = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let retain_a = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let retain_y = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        graph.node_mut(stale).unwrap().name = "入口側".into();
+        graph.node_mut(wanted).unwrap().name = "出口側".into();
+
+        let b = PortRef {
+            node: dispatch,
+            port: DISPATCH_B_PORT,
+        };
+        let y = PortRef {
+            node: point,
+            port: Y_PORT,
+        };
+        assert_eq!(b.port, y.port);
+        assert_ne!(b, y);
+        let mut doc = PortProject::from_legacy(Project::new("変換中の接続先", graph)).unwrap();
+        doc.connect(b, origin, "value").unwrap();
+        doc.connect(
+            PortRef {
+                node: dispatch,
+                port: DISPATCH_A_PORT,
+            },
+            retain_a,
+            "value",
+        )
+        .unwrap();
+        doc.connect(y, retain_y, "value").unwrap();
+        let before = doc.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged-preedit-target.morph"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |editor: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(520., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(editor, ctx, &mut frame),
+            )
+        };
+        let visible = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().find_map(|shape| {
+                find(&shape.shape, label).filter(|p| shape.clip_rect.contains(*p))
+            })
+        };
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            pressed,
+            physical_key: Some(key),
+            repeat: false,
+            modifiers,
+        };
+        let pointer = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let command = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let filter_id = egui::Id::new("typed-port-node-filter");
+        let apply_filter =
+            |paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+             editor: &mut Editor,
+             query: &str| {
+                let _ = paint(editor, vec![key(egui::Key::F, true, command)]);
+                let _ = paint(editor, vec![key(egui::Key::F, false, command)]);
+                assert!(ctx.memory(|m| m.has_focus(filter_id)));
+                let _ = paint(
+                    editor,
+                    vec![
+                        key(egui::Key::A, true, command),
+                        egui::Event::Text(query.into()),
+                        key(egui::Key::A, false, command),
+                    ],
+                );
+                assert_eq!(editor.node_filter.applied, query);
+            };
+        let left = egui::PointerButton::Primary;
+        let click = |paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                     editor: &mut Editor,
+                     label: &str,
+                     button: egui::PointerButton| {
+            let pos = visible(&paint(editor, vec![]), label)
+                .unwrap_or_else(|| panic!("actual button or row not painted: {label}"));
+            let _ = paint(
+                editor,
+                vec![egui::Event::PointerMoved(pos), pointer(pos, button, true)],
+            );
+            let _ = paint(editor, vec![pointer(pos, button, false)]);
+        };
+        let arm_is_b = |editor: &Editor| {
+            editor
+                .pending
+                .as_ref()
+                .is_some_and(|(from, gesture)| *from == b && gesture.is_move())
+        };
+        let moved_to = |destination| {
+            let mut expected = doc.wires.clone();
+            let wire = expected
+                .iter_mut()
+                .find(|wire| wire.from == b && wire.to == origin && wire.input == "value")
+                .unwrap();
+            wire.to = destination;
+            wire.input = "a".into();
+            expected
+        };
+
+        let _ = paint(&mut editor, vec![]);
+        apply_filter(&mut paint, &mut editor, &format!("#{origin}"));
+        click(
+            &mut paint,
+            &mut editor,
+            &format!("← #{dispatch} 出力 B"),
+            egui::PointerButton::Secondary,
+        );
+        click(&mut paint, &mut editor, "この配線を移動", left);
+        assert!(arm_is_b(&editor));
+        apply_filter(&mut paint, &mut editor, "入口");
+        let stale_label = format!("#{stale} 入力 A");
+        let wanted_label = format!("#{wanted} 入力 A");
+        let baseline = paint(&mut editor, vec![]);
+        assert!(visible(&baseline, &stale_label).is_some());
+        assert!(visible(&baseline, &wanted_label).is_none());
+        let lease = editor.session.lease();
+
+        let _ = paint(&mut editor, vec![key(egui::Key::A, true, command)]);
+        let _ = paint(&mut editor, vec![key(egui::Key::A, false, command)]);
+        let _ = paint(&mut editor, vec![egui::Event::Ime(egui::ImeEvent::Enabled)]);
+        let composing = paint(
+            &mut editor,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit("出口".into()))],
+        );
+        assert!(ctx.memory(|m| m.has_focus(filter_id)));
+        assert!(editor.node_filter.composing);
+        assert_eq!(editor.node_filter.draft, "出口");
+        assert_eq!(editor.node_filter.applied, "入口");
+        assert!(visible(&composing, &wanted_label).is_none());
+        let at = visible(&composing, &stale_label)
+            .expect("old destination still painted during preedit");
+
+        let _ = paint(&mut editor, vec![egui::Event::PointerMoved(at)]);
+        assert!(
+            editor.node_filter.composing,
+            "preedit must still be active when the pointer goes down"
+        );
+        assert!(arm_is_b(&editor));
+        let _ = paint(&mut editor, vec![pointer(at, left, true)]);
+        assert!(ctx.input(|input| input.pointer.primary_down()));
+        assert!(editor.session.lease_is_current(&lease));
+        assert_eq!(editor.session.encoded(), before);
+        assert!(arm_is_b(&editor) && !editor.session.can_undo());
+        let _ = paint(
+            &mut editor,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Disabled),
+                pointer(at, left, false),
+            ],
+        );
+        assert!(!ctx.input(|input| input.pointer.primary_down()));
+        assert!(
+            !editor.node_filter.composing,
+            "the release ends the preedit interaction"
+        );
+        assert_eq!(editor.node_filter.applied, "入口");
+        if editor.session.encoded() != before {
+            assert_eq!(
+                editor.session.document().wires,
+                moved_to(stale),
+                "a different route changed on preedit release"
+            );
+            assert!(!editor.session.lease_is_current(&lease) && editor.session.can_undo());
+            panic!(
+                "a press begun during Japanese preedit moved Dispatch B to the stale destination"
+            );
+        }
+        assert!(arm_is_b(&editor));
+        assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+
+        let _ = paint(&mut editor, vec![key(egui::Key::F, true, command)]);
+        let _ = paint(&mut editor, vec![key(egui::Key::F, false, command)]);
+        assert!(ctx.memory(|m| m.has_focus(filter_id)));
+        let _ = paint(&mut editor, vec![key(egui::Key::A, true, command)]);
+        let _ = paint(&mut editor, vec![key(egui::Key::A, false, command)]);
+        let _ = paint(&mut editor, vec![egui::Event::Ime(egui::ImeEvent::Enabled)]);
+        let _ = paint(
+            &mut editor,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit("出口".into()))],
+        );
+        let committed = paint(
+            &mut editor,
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("出口".into()))],
+        );
+        assert_eq!(editor.node_filter.applied, "出口");
+        assert!(
+            visible(&committed, &stale_label).is_none()
+                && visible(&committed, &wanted_label).is_some()
+        );
+        assert_eq!(editor.session.encoded(), before);
+        assert!(arm_is_b(&editor));
+        click(&mut paint, &mut editor, &wanted_label, left);
+        assert_eq!(editor.session.document().wires, moved_to(wanted));
+        assert!(editor.pending.is_none());
+        assert!(editor.session.undo().unwrap());
+        assert_eq!(editor.session.encoded(), before);
+        assert!(!editor.session.can_undo());
+    }
+
     #[test]
     fn japanese_filter_preedit_never_retargets_a_pending_wire_before_commit() {
         let mut g = Graph::default();
