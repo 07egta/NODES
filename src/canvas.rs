@@ -576,14 +576,21 @@ fn note_text_editor(
                 scroll = scroll.vertical_scroll_offset(0.);
             }
             scroll.show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(text)
-                        .id(text_id)
-                        .font(FontId::proportional(12. * zoom))
-                        .frame(false)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(3),
-                )
+                let (response, committed) =
+                    crate::app::ime_input::composition_text(ui, text_id, text, |ui, draft, id| {
+                        ui.add(
+                            egui::TextEdit::multiline(draft)
+                                .id(id)
+                                .font(FontId::proportional(12. * zoom))
+                                .frame(false)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(3),
+                        )
+                    });
+                if let Some(committed) = committed {
+                    *text = committed;
+                }
+                response
             })
         },
     )
@@ -2352,6 +2359,7 @@ impl GraphCanvas {
             // active editor/focus across a reorder to a different note.
             if let Some(index) = self.editing_note.take() {
                 let text_id = ui.make_persistent_id(("note_text", index));
+                crate::app::ime_input::discard(ui, text_id);
                 ui.memory_mut(|memory| memory.surrender_focus(text_id));
             }
             self.note_focus = false;
@@ -4343,6 +4351,7 @@ impl GraphCanvas {
             let editor_rect = editor_rect.intersect(rect);
             if editing && !editor_rect.is_positive() {
                 // Hidden text widgets must not hold focus or return in edit mode.
+                crate::app::ime_input::discard(ui, text_id);
                 ui.memory_mut(|memory| memory.surrender_focus(text_id));
                 self.editing_note = None;
                 self.note_focus = false;
@@ -4368,6 +4377,11 @@ impl GraphCanvas {
             }
             if editing {
                 if let Some(n) = p.graph.notes.get_mut(ni) {
+                    if self.note_focus {
+                        // Widget IDs use indices; a fresh edit must not inherit
+                        // composition state from a previous note at this index.
+                        crate::app::ime_input::discard(ui, text_id);
+                    }
                     let te = note_text_editor(
                         ui,
                         &mut n.text,
@@ -4396,6 +4410,7 @@ impl GraphCanvas {
                         if inside_press {
                             te.request_focus();
                         } else {
+                            crate::app::ime_input::discard(ui, text_id);
                             self.editing_note = None;
                         }
                     }
@@ -4449,10 +4464,19 @@ impl GraphCanvas {
             && ni < p.graph.notes.len()
         {
             p.graph.notes.remove(ni);
-            self.editing_note = None;
+            if let Some(index) = self.editing_note.take() {
+                let text_id = ui.make_persistent_id(("note_text", index));
+                crate::app::ime_input::discard(ui, text_id);
+                ui.memory_mut(|memory| memory.surrender_focus(text_id));
+            }
+            self.note_focus = false;
         }
-        if self.editing_note.is_some_and(|i| i >= p.graph.notes.len()) {
+        if let Some(index) = self.editing_note.filter(|i| *i >= p.graph.notes.len()) {
+            let text_id = ui.make_persistent_id(("note_text", index));
+            crate::app::ime_input::discard(ui, text_id);
+            ui.memory_mut(|memory| memory.surrender_focus(text_id));
             self.editing_note = None;
+            self.note_focus = false;
         }
     }
     /// Start editing a note that was just created.
@@ -6928,7 +6952,10 @@ mod premium_tests {
             }
         }
         fn frame(&mut self, events: Vec<egui::Event>) {
-            let _ = self.ctx.run(
+            let _ = self.frame_output(events);
+        }
+        fn frame_output(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(
                         Pos2::ZERO,
@@ -6942,7 +6969,7 @@ mod premium_tests {
                         self.canvas.show(ui, &mut self.project, None, false);
                     });
                 },
-            );
+            )
         }
         fn point(&self) -> Pos2 {
             to_screen(
@@ -6973,6 +7000,78 @@ mod premium_tests {
             assert_eq!(self.canvas.editing_note, Some(0));
             assert!(self.ctx.wants_keyboard_input());
         }
+    }
+
+    #[test]
+    fn japanese_note_preedit_stays_out_of_saved_model_until_commit() {
+        use egui::{Event, ImeEvent, Shape};
+
+        fn paints_text(shape: &Shape, needle: &str) -> bool {
+            match shape {
+                Shape::Text(text) => text.galley.text().contains(needle),
+                Shape::Vec(shapes) => shapes.iter().any(|shape| paints_text(shape, needle)),
+                _ => false,
+            }
+        }
+        let mut f = NoteFixture::new();
+        f.project.graph.notes[0].text = "原稿".into();
+        annotations::add_note(&mut f.project.graph, "別のノート", [380., 250.]).unwrap();
+        let before = f.project.graph.notes.clone();
+        f.open_editor();
+        let focus = f
+            .ctx
+            .memory(|m| m.focused())
+            .expect("actual multiline note focus");
+        let draft = f.frame_output(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("みかくてい".into())),
+        ]);
+        assert_eq!(f.canvas.editing_note, Some(0));
+        assert!(f.ctx.memory(|m| m.has_focus(focus)));
+        assert!(
+            draft
+                .shapes
+                .iter()
+                .any(|s| paints_text(&s.shape, "みかくてい")),
+            "unqualified fixture: preedit did not reach the real note widget"
+        );
+        let encoded = serde_json::to_vec(&f.project).unwrap();
+        let transient = serde_json::from_slice::<Project>(&encoded).unwrap();
+        assert_eq!(
+            transient.graph.notes[0].text, before[0].text,
+            "unconfirmed Japanese preedit reached the serialized canvas note"
+        );
+        assert_eq!(f.project.graph.notes[1].text, before[1].text);
+        f.frame(vec![Event::Ime(ImeEvent::Disabled)]);
+        assert_eq!(f.project.graph.notes[0].text, before[0].text);
+        assert_eq!(f.project.graph.notes[1].text, before[1].text);
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        f.frame(vec![key(egui::Key::End, true)]);
+        f.frame(vec![key(egui::Key::End, false)]);
+        f.frame(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("かくてい".into())),
+        ]);
+        assert_eq!(f.project.graph.notes[0].text, before[0].text);
+        f.frame(vec![Event::Ime(ImeEvent::Commit("確定".into()))]);
+        f.frame(vec![Event::Ime(ImeEvent::Disabled)]);
+        f.frame(vec![]);
+        assert_eq!(f.project.graph.notes[0].text, "原稿確定");
+        f.frame(vec![key(egui::Key::End, true)]);
+        f.frame(vec![key(egui::Key::End, false)]);
+        f.frame(vec![key(egui::Key::Enter, true)]);
+        f.frame(vec![key(egui::Key::Enter, false)]);
+        assert_eq!(f.project.graph.notes[0].text, "原稿確定\n");
+        let reopened =
+            serde_json::from_slice::<Project>(&serde_json::to_vec(&f.project).unwrap()).unwrap();
+        assert_eq!(reopened.graph.notes[0].text, "原稿確定\n");
+        assert_eq!(reopened.graph.notes[1].text, before[1].text);
     }
 
     #[test]

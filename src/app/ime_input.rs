@@ -77,7 +77,7 @@ struct Draft {
     frame: u64,
 }
 
-pub(super) fn discard(ui: &mut egui::Ui, id: egui::Id) {
+pub(crate) fn discard(ui: &mut egui::Ui, id: egui::Id) {
     ui.data_mut(|data| {
         data.remove::<Draft>(id.with("ime_draft"));
         data.remove::<egui::text_edit::TextEditState>(id);
@@ -87,7 +87,9 @@ pub(super) fn discard(ui: &mut egui::Ui, id: egui::Id) {
 /// Draw the ordinary native TextEdit against a temporary buffer. Only ordinary
 /// edits or completed compositions are published to the caller. The widget,
 /// not NODES, lays out the preedit and provides the platform candidate anchor.
-pub(super) fn singleline(
+pub(super) use composition_text as singleline;
+
+pub(crate) fn composition_text(
     ui: &mut egui::Ui,
     id: egui::Id,
     value: &str,
