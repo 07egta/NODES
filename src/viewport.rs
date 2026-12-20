@@ -1907,6 +1907,7 @@ impl Viewport {
                 camera,
                 cursor,
                 grid,
+                section: self.section.plane(),
             }) {
                 let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
                 if rect.contains(pos) {
@@ -4652,6 +4653,56 @@ mod box_select_gesture_tests {
         fixture.press(first, egui::Modifiers::NONE);
         fixture.release(first, egui::Modifiers::NONE);
         assert_eq!(fixture.picked, Some(POINT_NODE));
+    }
+
+    #[test]
+    fn measurement_cannot_capture_an_endpoint_behind_the_active_section() {
+        let mut f = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        f.view.snap.enable_for_test();
+        f.view.show_grid = false;
+        f.view.section.enabled = true;
+        f.view.section.axis = section_display::Axis::X;
+        f.view.section.position = 0.;
+        f.view.section.keep_positive = true;
+        f.frame(no, vec![]);
+        let origin = f.view.test_project([0., 0., 0.]).unwrap();
+        let hidden = f.view.test_project([-60., 0., 0.]).unwrap();
+        let visible = f.view.test_project([60., 0., 0.]).unwrap();
+        let area = f.view.test_viewport_rect().unwrap();
+        assert!(area.contains(origin) && area.contains(hidden) && area.contains(visible));
+        assert!(hidden.distance(origin) > 20.);
+        let mut segments = f
+            .view
+            .display_scene()
+            .segments
+            .iter()
+            .filter(|s| s.node_id == CURVE_NODE);
+        let kept = segments
+            .next()
+            .expect("the positive part remains a drawn curve");
+        assert!(kept.a[0] >= 0. && kept.b[0] >= 0.);
+        assert!(segments.all(|s| s.a[0] >= 0. && s.b[0] >= 0.));
+        assert!(f.view.pick(hidden).is_none());
+        f.view.precision_measure.begin_capture();
+        f.press(origin, no);
+        f.release(origin, no);
+        assert!(f.view.precision_measure.capturing());
+        assert!(f.view.precision_measure.captured_value().is_none());
+        f.press(hidden, no);
+        f.release(hidden, no);
+        assert_eq!(
+            f.view.precision_measure.captured_value(),
+            None,
+            "measurement captured an endpoint hidden by the active section"
+        );
+        assert!(f.view.precision_measure.capturing());
+        assert!(f.picked.is_none());
+        f.press(visible, no);
+        f.release(visible, no);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.));
+        assert!(!f.view.precision_measure.capturing());
+        assert!(f.picked.is_none());
     }
 
     impl BoxGestureFixture {
