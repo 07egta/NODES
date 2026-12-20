@@ -1131,7 +1131,10 @@ impl eframe::App for Editor {
                         for (port, axis) in AXES {
                             let endpoint = PortRef { node: id, port };
                             let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
-                            let output = ui.push_id(("source", id, port), |ui| ui.add(egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))).inner;
+                            let output = ui.push_id(("source", id, port), |ui| {
+                                ui.add_enabled(!moving, egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))
+                            }).inner
+                              .on_disabled_hover_text("配線を移動中です。別の出力を選ぶには、先に移動を取り消してください。");
                             let output = output.on_hover_ui(|ui| {
                                 ui.label(crate::output_port_metadata::tooltip(kind, port));
                             });
@@ -1755,22 +1758,28 @@ mod tests {
 
     #[test]
     fn actual_tab_to_caption_and_arrow_to_destination_move_only_the_named_wire() {
-        exercise_keyboard_move_with_optional_filter_miss(false, false);
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false);
     }
 
     #[test]
     fn keyboard_filter_miss_does_not_replace_an_armed_move_with_another_output() {
-        exercise_keyboard_move_with_optional_filter_miss(true, false);
+        exercise_keyboard_move_with_optional_filter_miss(true, false, false);
     }
 
     #[test]
     fn keyboard_move_cycle_rejection_retains_the_arm_for_a_different_empty_input() {
-        exercise_keyboard_move_with_optional_filter_miss(false, true);
+        exercise_keyboard_move_with_optional_filter_miss(false, true, false);
+    }
+
+    #[test]
+    fn clicking_other_output_does_not_change_the_armed_exact_move() {
+        exercise_keyboard_move_with_optional_filter_miss(false, false, true);
     }
 
     fn exercise_keyboard_move_with_optional_filter_miss(
         probe_filter_miss: bool,
         probe_cycle: bool,
+        probe_mouse_output: bool,
     ) {
         use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
         let mut graph = Graph::default();
@@ -1942,6 +1951,36 @@ mod tests {
                 );
             }
         }
+        if probe_mouse_output {
+            filter(&mut draw, &mut editor, point);
+            let layout = draw(&mut editor, vec![]);
+            let text = format!("#{point} 出力 Y");
+            let pos = layout
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    find(&shape.shape, &text).filter(|&p| shape.clip_rect.contains(p))
+                })
+                .expect("Point.Y must be painted at the clicked point");
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = draw(&mut editor, vec![egui::Event::PointerMoved(pos)]);
+            let _ = draw(&mut editor, vec![pointer(true)]);
+            let _ = draw(&mut editor, vec![pointer(false)]);
+            assert!(
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, gesture)| *from == b && gesture.is_move()),
+                "a Point output click replaced the armed Dispatch B move"
+            );
+            assert_eq!(editor.session.encoded(), before);
+            assert!(!editor.session.can_undo());
+        }
         if let Some(cycle) = cycle {
             filter(&mut draw, &mut editor, cycle);
             let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
@@ -1994,7 +2033,7 @@ mod tests {
         expected[0].to = new;
         assert_eq!(editor.session.document().wires, expected);
         assert!(editor.session.can_undo());
-        if probe_cycle {
+        if probe_cycle || probe_mouse_output {
             assert!(editor.session.undo().unwrap());
             assert_eq!(editor.session.encoded(), before);
             assert!(!editor.session.can_undo());
