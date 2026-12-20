@@ -7075,6 +7075,74 @@ mod premium_tests {
     }
 
     #[test]
+    fn standalone_note_preedit_is_not_written_by_save_or_recovery() {
+        use egui::{Event, ImeEvent};
+        use nodes::persistence;
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-note-ime-save-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("メモの作品.morph");
+        let slot = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        let mut f = NoteFixture::new();
+        f.project.graph.notes[0].text = "原稿".into();
+        f.open_editor();
+        let key_end = |pressed| Event::Key {
+            key: egui::Key::End,
+            physical_key: Some(egui::Key::End),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        f.frame(vec![key_end(true)]);
+        f.frame(vec![key_end(false)]);
+        assert_eq!(f.project.graph.notes[0].text, "原稿");
+        persistence::save(&path, &f.project).unwrap();
+        slot.save(&f.project).unwrap();
+        f.frame(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("みかくてい".into())),
+        ]);
+        assert_eq!(f.project.graph.notes[0].text, "原稿");
+        persistence::save(&path, &f.project).unwrap();
+        slot.save(&f.project).unwrap();
+        assert_eq!(
+            persistence::load(&path).unwrap().graph.notes[0].text,
+            "原稿"
+        );
+        assert_eq!(
+            persistence::load_recovery(slot.path()).unwrap().graph.notes[0].text,
+            "原稿"
+        );
+        assert_eq!(f.canvas.editing_note, Some(0));
+        f.frame(vec![Event::Ime(ImeEvent::Commit("確定".into()))]);
+        f.frame(vec![Event::Ime(ImeEvent::Disabled)]);
+        assert_eq!(f.project.graph.notes[0].text, "原稿確定");
+        persistence::save(&path, &f.project).unwrap();
+        slot.save(&f.project).unwrap();
+        assert_eq!(
+            persistence::load(&path).unwrap().graph.notes[0].text,
+            "原稿確定"
+        );
+        assert_eq!(
+            persistence::load_recovery(slot.path()).unwrap().graph.notes[0].text,
+            "原稿確定"
+        );
+    }
+
+    #[test]
     fn resized_offscreen_note_does_not_return_stuck_in_an_unfocused_editor() {
         let mut f = NoteFixture::new();
         f.open_editor();
