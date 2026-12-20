@@ -2354,6 +2354,109 @@ mod tests {
     }
 
     #[test]
+    fn genuinely_coaxial_step_walls_still_merge_after_translation() {
+        use mt::{Point3, Vector3, builder};
+
+        let radius = 5.;
+        let height = 4.;
+        let lo = builder::vertex(Point3::new(0., -radius, 0.));
+        let hi = builder::vertex(Point3::new(0., radius, 0.));
+        let right = builder::circle_arc(&lo, &hi, Point3::new(radius, 0., 0.));
+        let left = builder::circle_arc(&hi, &lo, Point3::new(-radius, 0., 0.));
+        let profile: mt::Wire = vec![right, left].into();
+        assert!(profile.is_closed());
+        let cap = builder::try_attach_plane(&[profile]).expect("control profile must be planar");
+        let stock = Body::new(builder::tsweep(&cap, Vector3::new(0., 0., height))).unwrap();
+        assert!(crate::boolean_checked::has_closed_native_shells(&stock));
+        assert_eq!(stock.face_count(), 4);
+        let folder = std::env::var_os("NODES_STEP_COAXIAL_FILES").map(std::path::PathBuf::from);
+
+        for (label, shift) in [("origin", Vec3::ZERO), ("translated", Vec3::new(65536., -32768., 16384.))] {
+            let body = crate::ops::transform(&stock, shift, Vec3::ZERO, Vec3::Z, 0.).unwrap();
+            let (raw, _, _, _) = brep_exchange(&body, false).unwrap();
+            let (merged, _, _, _) = brep_exchange(&body, true).unwrap();
+            assert_eq!(shell_face_count(&raw), 4, "{label} must start as two wall faces");
+            assert_eq!(shell_face_count(&merged), 3, "{label} genuinely coaxial walls must still merge");
+
+            let text = crate::step_export(&[&body], "coaxial-control").unwrap();
+            let p21 = p21::parse(&text).unwrap();
+            let faces = shell_face_count(&p21);
+            let cylinders = p21.entities.values().filter(|e| e.name() == "CYLINDRICAL_SURFACE").count();
+            eprintln!("coaxial-control {label}: faces={faces} analytic_cylinders={cylinders}");
+            assert_eq!((faces, cylinders), (3, 1), "{label} should emit the selected optimized cylinder");
+            let imported = crate::step_import(&text).unwrap();
+            assert!(imported.warnings.is_empty(), "{label}: {:?}", imported.warnings);
+            assert_eq!(imported.bodies.len(), 1);
+            let restored = &imported.bodies[0].body;
+            assert_eq!(restored.face_count(), 3);
+            assert!(crate::boolean_checked::has_closed_native_shells(restored));
+            if let Some(dir) = &folder {
+                use std::io::Write as _;
+                let path = dir.join(format!("{label}-coaxial.step"));
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+                file.write_all(text.as_bytes()).unwrap();
+                file.sync_all().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn oblique_coaxial_step_walls_still_merge_after_translation() {
+        use mt::{Point3, Vector3, builder};
+
+        let radius = 5.;
+        let height = 4.;
+        let lo = builder::vertex(Point3::new(0., -radius, 0.));
+        let hi = builder::vertex(Point3::new(0., radius, 0.));
+        let right = builder::circle_arc(&lo, &hi, Point3::new(radius, 0., 0.));
+        let left = builder::circle_arc(&hi, &lo, Point3::new(-radius, 0., 0.));
+        let profile: mt::Wire = vec![right, left].into();
+        assert!(profile.is_closed());
+        let cap = builder::try_attach_plane(&[profile]).expect("control profile must be planar");
+        let stock = Body::new(builder::tsweep(&cap, Vector3::new(0., 0., height))).unwrap();
+        assert!(crate::boolean_checked::has_closed_native_shells(&stock));
+        assert_eq!(stock.face_count(), 4);
+        let folder = std::env::var_os("NODES_STEP_OBLIQUE_COAXIAL_FILES").map(std::path::PathBuf::from);
+
+        for (label, shift) in [("origin", Vec3::ZERO), ("translated", Vec3::new(65536., -32768., 16384.))] {
+            let body = crate::ops::transform(&stock, shift, Vec3::ZERO, Vec3::Y, 0.71).unwrap();
+            assert_eq!(body.face_count(), 4);
+            assert!(crate::boolean_checked::has_closed_native_shells(&body));
+            let (raw, _, _, _) = brep_exchange(&body, false).unwrap();
+            let (merged, _, _, _) = brep_exchange(&body, true).unwrap();
+            assert_eq!(shell_face_count(&raw), 4, "{label} must start as two wall faces");
+            assert_eq!(shell_face_count(&merged), 3, "{label} genuinely coaxial walls must still merge");
+
+            let text = crate::step_export(&[&body], "coaxial-control").unwrap();
+            let p21 = p21::parse(&text).unwrap();
+            let faces = shell_face_count(&p21);
+            let cylinders = p21
+                .entities
+                .values()
+                .filter(|e| {
+                    e.name() == "ADVANCED_FACE"
+                        && e.params().get(2).and_then(|p| p.as_ref_id()).and_then(|id| p21.get(id)).is_some_and(|s| s.name() == "CYLINDRICAL_SURFACE")
+                })
+                .count();
+            eprintln!("coaxial-control {label}: faces={faces} analytic_cylinders={cylinders}");
+            assert_eq!((faces, cylinders), (3, 1), "{label} should emit the selected optimized cylinder");
+            let imported = crate::step_import(&text).unwrap();
+            assert!(imported.warnings.is_empty(), "{label}: {:?}", imported.warnings);
+            assert_eq!(imported.bodies.len(), 1);
+            let restored = &imported.bodies[0].body;
+            assert_eq!(restored.face_count(), 3);
+            assert!(crate::boolean_checked::has_closed_native_shells(restored));
+            if let Some(dir) = &folder {
+                use std::io::Write as _;
+                let path = dir.join(format!("{label}-coaxial.step"));
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+                file.write_all(text.as_bytes()).unwrap();
+                file.sync_all().unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn islands_are_solids_of_their_own_not_voids() {
         use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
         let square = |a: f64, b: f64| Loop2::polygon(&[Vec2::new(a, a), Vec2::new(b, a), Vec2::new(b, b), Vec2::new(a, b)]);
