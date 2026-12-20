@@ -4631,3 +4631,7 @@
 - [Draft #2433](https://github.com/07egta/NODES/pull/2433) `5e63579801df0ad977bfaef9e243675b461df7b1`。部品名の変換中は確定済みの日本語だけを書き出す。同じ名前の別の部品に切り替えても変換中の文字は引き継がれず、新しく確定した名前は編集した部品だけに反映。実際の描画・クリック・部品出力と既存ライブラリを含む3件合格。
 - [Draft #2432](https://github.com/07egta/NODES/pull/2432) `461a840a8a872ced661585933527430526a84af8`。正しく読み取れる複数出力ファイルを普通の「開く」で選んだときだけ、専用エディタの開き方を表示する。現行プロジェクト、Undo、ファイルはいずれも書き換えない。不明な形式・破損・将来版は通常のエラーのまま。実操作2件と判定1件合格。
 - Linuxで両変更の同居状態を検証し、変更ファイルは別々のDraftに分けた。Windows実機・各Draft単独のホストCIは未検証。まだ未マージ。
+
+### 2026-12-21 00:00 JST — 保存とエディタ操作を追加確認
+- [#2433](https://github.com/07egta/NODES/pull/2433) と [#2432](https://github.com/07egta/NODES/pull/2432) を同時に反映した、前回と同じ検証済みLinuxビルドで対象を拡大。部品操作5件、通常の「開く」7件、日本語入力補助5件、保存・復元・履歴など31件の計48件に合格。前回の6件を含む。任意のベンチマーク1件は未実行。Windowsの実機検証はない。
+- [#2433のCheck](https://github.com/07egta/NODES/actions/runs/50639979369) と [#2432のCheck](https://github.com/07egta/NODES/actions/runs/50639977559) は既存のClippyエラーで終了し、GitHub上の機能テストとWindowsは未実行。[マージキュー](https://github.com/07egta/NODES/actions/runs/50640576817) の対象25件で、マージ可能0件。
