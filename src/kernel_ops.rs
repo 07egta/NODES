@@ -1593,7 +1593,7 @@ pub struct MassProperties {
 /// origin are summed analytically, as are cylinder patches whose control net proves a straight
 /// axial extrusion of one circular arc and whose trims unroll to straight lines. Any other body
 /// keeps the existing tessellated measurement.
-/// Centroid and volume continue to use [`mass_properties`] unchanged.
+/// The certified-area route does not populate or read the tessellated mass result.
 pub fn exact_area(b: &BrepValue, stop: Stop) -> R<f64> {
     stopped(stop)?;
     if !b.body().is_mesh()
@@ -1614,16 +1614,25 @@ pub fn mass_properties(b: &BrepValue, stop: Stop) -> R<MassProperties> {
     if b.body().is_mesh() {
         return Err("メッシュではなく厳密 B-rep を接続してください。".into());
     }
+    if let Some(value) = b.cached_native_mass() {
+        // Apply the same explicit and ambient cancellation checks even on a warm hit.
+        return kernel("質量特性", stop, || Ok(value));
+    }
     let m = kernel("質量特性", stop, || sk::measure_mass(b.body()))?;
     let centroid = p3(m.centroid);
     if !(m.volume.is_finite() && m.area.is_finite() && centroid.iter().all(|c| c.is_finite())) {
         return Err("質量特性が有限の値になりませんでした。形状を確認してください。".into());
     }
-    Ok(MassProperties {
+    let value = MassProperties {
         volume: m.volume.abs(),
         area: m.area,
         centroid,
-    })
+    };
+    // An open sheet retains its current measurement semantics, without memoizing it.
+    if b.native_is_closed() {
+        b.remember_native_mass(value);
+    }
+    Ok(value)
 }
 
 pub fn delete_face_healed(b: &BrepValue, face: f64, stop: Stop) -> R<BrepValue> {
@@ -3214,5 +3223,85 @@ mod intersection_projection_tests {
             start.elapsed()
         );
         assert_eq!(successful, 10_000);
+    }
+}
+
+#[cfg(test)]
+mod native_mass_cache_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn bits(value: MassProperties) -> [u64; 5] {
+        [
+            value.volume.to_bits(),
+            value.area.to_bits(),
+            value.centroid[0].to_bits(),
+            value.centroid[1].to_bits(),
+            value.centroid[2].to_bits(),
+        ]
+    }
+
+    fn uncached(b: &BrepValue) -> MassProperties {
+        let raw = sk::measure_mass(b.body()).unwrap();
+        MassProperties {
+            volume: raw.volume.abs(),
+            area: raw.area,
+            centroid: p3(raw.centroid),
+        }
+    }
+
+    #[test]
+    fn native_mass_cache_preserves_cancellation_and_transform_boundaries() {
+        let go = &|| false;
+        let stop = &|| true;
+        let b = kb::torus(20., 3., go).unwrap();
+        assert!(b.native_is_closed());
+        assert!(b.body().certified_area(go).is_none());
+        assert!(b.cached_native_mass().is_none());
+
+        assert_eq!(mass_properties(&b, stop).unwrap_err(), kb::STOPPED);
+        let cancelled = || sk::watch::cancellable(Arc::new(|| true), || mass_properties(&b, go));
+        assert_eq!(cancelled().unwrap_err(), kb::STOPPED);
+        assert!(b.cached_native_mass().is_none());
+        let area = exact_area(&b, go).unwrap();
+        let reference = uncached(&b);
+        assert_eq!(area.to_bits(), reference.area.to_bits());
+        assert_eq!(bits(b.cached_native_mass().unwrap()), bits(reference));
+        assert_eq!(bits(mass_properties(&b, go).unwrap()), bits(reference));
+        assert_eq!(mass_properties(&b, stop).unwrap_err(), kb::STOPPED);
+        assert_eq!(cancelled().unwrap_err(), kb::STOPPED);
+        assert_eq!(bits(b.cached_native_mass().unwrap()), bits(reference));
+
+        let offset = [3., -7., 11.];
+        let moved = kb::translate(&b, offset, go).unwrap();
+        assert!(moved.cached_native_mass().is_none());
+        let moved_reference = uncached(&moved);
+        let moved_value = mass_properties(&moved, go).unwrap();
+        assert_eq!(bits(moved_value), bits(moved_reference));
+        assert_eq!(
+            bits(moved.cached_native_mass().unwrap()),
+            bits(moved_reference)
+        );
+        assert!(
+            moved_value
+                .centroid
+                .iter()
+                .zip(reference.centroid)
+                .zip(offset)
+                .all(|((&after, before), d)| (after - before - d).abs() < 0.03)
+        );
+        assert_eq!(bits(b.cached_native_mass().unwrap()), bits(reference));
+    }
+
+    #[test]
+    fn certified_area_does_not_warm_native_mass() {
+        let go = &|| false;
+        let b = kb::cylinder([0.; 3], [0., 0., 1.], 3., 8., go).unwrap();
+        let certified = b.body().certified_area(go).unwrap();
+        assert_eq!(exact_area(&b, go).unwrap().to_bits(), certified.to_bits());
+        assert!(b.cached_native_mass().is_none());
+        assert_eq!(bits(mass_properties(&b, go).unwrap()), bits(uncached(&b)));
+        assert!(b.cached_native_mass().is_some());
+        assert_eq!(exact_area(&b, go).unwrap().to_bits(), certified.to_bits());
     }
 }

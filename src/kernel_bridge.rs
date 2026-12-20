@@ -14,7 +14,7 @@ use solidcraft_geom::bspline::basis_bezier;
 use solidcraft_geom::{Loop2, MAX_BEZIER_CTRL, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel::{self as sk, Body, KernelError};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub type R<T> = Result<T, String>;
 pub type Stop<'a> = &'a dyn Fn() -> bool;
@@ -147,6 +147,7 @@ pub(crate) fn kernel<T>(what: &str, stop: Stop, f: impl FnOnce() -> sk::Result<T
 pub struct BrepValue {
     body: Body,
     preview: Arc<Mesh>,
+    native_mass: OnceLock<Arc<crate::kernel_ops::MassProperties>>,
     closed: bool,
     native_closed: bool,
     recovered_boolean_preview: bool,
@@ -188,6 +189,7 @@ impl BrepValue {
         Ok(Self {
             body,
             preview,
+            native_mass: OnceLock::new(),
             closed,
             native_closed,
             recovered_boolean_preview: false,
@@ -196,6 +198,16 @@ impl BrepValue {
     pub fn body(&self) -> &Body {
         &self.body
     }
+    pub(crate) fn cached_native_mass(&self) -> Option<crate::kernel_ops::MassProperties> {
+        self.native_mass.get().map(|value| **value)
+    }
+
+    pub(crate) fn remember_native_mass(&self, value: crate::kernel_ops::MassProperties) {
+        // Parallel cold callers may both measure. Do not make a running caller wait for
+        // another caller's work or share its cancellation result.
+        let _ = self.native_mass.set(Arc::new(value));
+    }
+
     /// Welded triangle mesh for display and STL. A Boolean may use a separately
     /// faceted preview while retaining the original B-rep.
     pub fn preview(&self) -> &Arc<Mesh> {
