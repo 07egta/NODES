@@ -899,9 +899,24 @@ impl eframe::App for Editor {
                 .take(SHOWN_LIMIT)
                 .collect();
 
+            let return_id = ui.make_persistent_id("typed_dispatch_return_to_inputs");
+            let requested = ui.data_mut(|data| {
+                let requested = data.get_temp::<(PortRef, f32)>(return_id);
+                data.remove::<(PortRef, f32)>(return_id);
+                requested
+            });
+            let fresh_wheel = ui.input(|input| input.raw.events.iter().any(|event| matches!(event, egui::Event::MouseWheel { .. })));
             let mut scroll = egui::ScrollArea::vertical();
             if filter_changed {
                 scroll = scroll.vertical_scroll_offset(0.);
+            } else if let Some((port, offset)) = requested
+                && compact_view && !fresh_wheel
+                && Some(port) == self.pending.as_ref().map(|(port, _)| *port)
+            {
+                // A residual from the wheel that revealed the button is not
+                // a second user scroll. A new wheel gesture always wins.
+                ui.input_mut(|input| input.smooth_scroll_delta.y = 0.);
+                scroll = scroll.vertical_scroll_offset(offset);
             }
             scroll.show(ui, |ui| {
                 if !query.is_empty() && sources.is_empty() && targets.is_empty() {
@@ -911,7 +926,7 @@ impl eframe::App for Editor {
                 }
                 let mut first_output = None;
                 let mut first_input = None;
-                let mut first_target_row = None;
+                let content_top = ui.min_rect().top();
                 if !compact_view && sources.iter().any(|(_, kind, _)| *kind == NodeKind::SetDispatch) {
                     ui.heading("点・ベクトル・振り分けの出力");
                 } else {
@@ -920,7 +935,8 @@ impl eframe::App for Editor {
                 for source in sources.iter().filter(|(_, kind, _)| !compact_view || *kind != NodeKind::SetDispatch) {
                     self.output_row(ui, source, cancel, move_to_match, &mut first_output);
                 }
-                ui.heading("接続先の入力");
+                let target_heading = ui.heading("接続先の入力").rect.top();
+                let target_offset = (!targets.is_empty()).then_some((target_heading - content_top - ui.spacing().item_spacing.y).max(0.));
                 for (id, title, inputs) in targets {
                     let folded = self.folded_nodes.contains(&id);
                     node_rows(ui, folded, |ui| {
@@ -947,9 +963,6 @@ impl eframe::App for Editor {
                             }).inner;
                             if input.clicked() {
                                 self.target(id, key, name, replacing);
-                            }
-                            if first_target_row.is_none() {
-                                first_target_row = Some(input.clone());
                             }
                             if move_to_match && first_input.is_none() && input.enabled() {
                                 first_input = Some(input);
@@ -980,13 +993,14 @@ impl eframe::App for Editor {
                     for source in sources.iter().filter(|(_, kind, _)| *kind == NodeKind::SetDispatch) {
                         self.output_row(ui, source, cancel, move_to_match, &mut first_output);
                     }
-                    // Narrow screens prioritize existing input rows. Selecting
-                    // a lane below them brings the target controls back into view.
+                    // Keep keyboard focus where the click put it; just show the
+                    // target section once the pending connection has enabled it.
                     let selected = self.pending.as_ref().map(|(port, _)| *port);
-                    if selected.is_some() && selected != previous
-                        && let Some(row) = first_target_row.as_ref()
+                    if selected != previous
+                        && let (Some(selected), Some(offset)) = (selected, target_offset)
                     {
-                        row.scroll_to_me(Some(egui::Align::Center));
+                        ui.data_mut(|data| data.insert_temp(return_id, (selected, offset)));
+                        ui.ctx().request_repaint();
                     }
                 }
                 ui.label("絞り込み後、出力元と接続先はそれぞれ最大256ノードまで表示します。");
@@ -2593,6 +2607,156 @@ mod tests {
         );
         assert_eq!(fs::read(&source).unwrap(), before);
     }
+    #[test]
+    fn compact_dispatch_click_reveals_offscreen_input_without_another_wheel() {
+        use nodes::multi_port::DISPATCH_B_PORT;
+
+        let mut graph = Graph::default();
+        let xyz = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let others: Vec<_> = (0..5)
+            .map(|_| graph.add(NodeKind::Add, [0.; 2]).unwrap())
+            .collect();
+        let mut doc = PortProject::from_legacy(Project::new("狭い画面の配線", graph)).unwrap();
+        let other = others[0];
+        let unaffected = PortRef {
+            node: xyz,
+            port: X_PORT,
+        };
+        doc.connect(unaffected, other, "a").unwrap();
+        let before = doc.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unwritten.morph"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        fn center(shape: &egui::Shape, clip: egui::Rect, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == text
+                        && !t.galley.elided
+                        && clip.contains(t.pos)
+                        && clip.contains(t.pos + t.galley.size()) =>
+                {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(v) => v.iter().find_map(|s| center(s, clip, text)),
+                _ => None,
+            }
+        }
+        let visible = |frame: &egui::FullOutput, text: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|s| center(&s.shape, s.clip_rect, text))
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 1.;
+        let mut draw = |doc: &mut Editor, events| {
+            time += 1. / 60.;
+            ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560., 500.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(doc, c, &mut frame),
+            )
+        };
+        let target_label = format!("#{target} 入力 B");
+        let lane_label = format!("#{dispatch} 出力 B");
+        let _ = draw(&mut editor, vec![]);
+        let initial = draw(&mut editor, vec![]);
+        assert!(
+            visible(&initial, &target_label).is_some(),
+            "fixture: compact original input not in view"
+        );
+        assert!(
+            visible(&initial, &lane_label).is_none(),
+            "fixture: Dispatch started on screen"
+        );
+        let scroll_point = egui::pos2(300., 390.);
+        let mut lane = None;
+        for _ in 0..24 {
+            let _ = draw(
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(scroll_point),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -155.),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..4 {
+                let f = draw(&mut editor, vec![]);
+                if let Some(point) = visible(&f, &lane_label) {
+                    assert!(
+                        visible(&f, &target_label).is_none(),
+                        "fixture: target visible before auto return"
+                    );
+                    lane = Some(point);
+                    break;
+                }
+            }
+            if lane.is_some() {
+                break;
+            }
+        }
+        let lane = lane.expect("fixture: scrolling never exposed the real B button");
+        let button = |at, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw(
+            &mut editor,
+            vec![egui::Event::PointerMoved(lane), button(lane, true)],
+        );
+        let _ = draw(&mut editor, vec![button(lane, false)]);
+        let expected = PortRef {
+            node: dispatch,
+            port: DISPATCH_B_PORT,
+        };
+        assert_eq!(editor.pending.as_ref().map(|(p, _)| *p), Some(expected));
+        assert_eq!(editor.session.encoded(), before);
+        let at = (0..40)
+            .find_map(|_| visible(&draw(&mut editor, vec![]), &target_label))
+            .expect(
+                "selecting compact Dispatch B did not reveal the offscreen target automatically",
+            );
+        let _ = draw(
+            &mut editor,
+            vec![egui::Event::PointerMoved(at), button(at, true)],
+        );
+        let _ = draw(&mut editor, vec![button(at, false)]);
+        assert_eq!(editor.input_source(target, "b"), Some(expected));
+        assert_eq!(editor.input_source(other, "a"), Some(unaffected));
+        let undo = visible(&draw(&mut editor, vec![]), "元に戻す").expect("real undo button");
+        let _ = draw(
+            &mut editor,
+            vec![egui::Event::PointerMoved(undo), button(undo, true)],
+        );
+        let _ = draw(&mut editor, vec![button(undo, false)]);
+        assert_eq!(editor.session.encoded(), before);
+    }
+
     #[test]
     fn real_dispatch_lane_buttons_create_independent_typed_wires() {
         use nodes::model::{Tree, Value};
