@@ -8,8 +8,8 @@ use eframe::egui;
 use nodes::model::{Node, NodeId, NodeKind};
 use nodes::multi_port::session::{PortEditLease, PortSession, WireGesture};
 use nodes::multi_port::{
-    PRIMARY_PORT, PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT, declared_outputs,
-    is_copyable_xyz_source,
+    DISPATCH_A_PORT, DISPATCH_B_PORT, PRIMARY_PORT, PortProject, PortRef, Wire, X_PORT, Y_PORT,
+    Z_PORT, declared_outputs, is_copyable_xyz_source,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -26,6 +26,7 @@ const SHOWN_LIMIT: usize = 256;
 // One conservative UTF-8 leaf limit for copies shared between filesystems.
 const PORTABLE_COPY_FILENAME_BYTES: usize = 255;
 const AXES: [(u32, &str); 3] = [(X_PORT, "X"), (Y_PORT, "Y"), (Z_PORT, "Z")];
+const DISPATCH_LANES: [(u32, &str); 2] = [(DISPATCH_A_PORT, "A"), (DISPATCH_B_PORT, "B")];
 
 /// One node's wrapped rows. An expanded node's title row is only as tall as the
 /// title (like the former standalone title label), so folding controls do not
@@ -557,6 +558,54 @@ impl Editor {
 
     /// Only the presentation changes: neither the session lease nor the pending
     /// endpoint is touched. Keep title controls out of the existing port Tab order.
+    fn output_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: &(NodeId, NodeKind, String),
+        cancel: bool,
+        move_to_match: bool,
+        first_output: &mut Option<egui::Response>,
+    ) {
+        let (id, kind, title) = (source.0, source.1, source.2.as_str());
+        // Dispatch starts with A/B on one row, but can still be expanded.
+        let folded = self.folded_nodes.contains(&id) ^ (kind == NodeKind::SetDispatch);
+        node_rows(ui, folded, |ui| {
+            self.fold_header(ui, id, title, folded);
+            if !folded {
+                ui.end_row();
+            }
+            // Both modes use the same output buttons and endpoint IDs.
+            let outputs: &[(u32, &str)] = if kind == NodeKind::SetDispatch {
+                &DISPATCH_LANES
+            } else {
+                &AXES
+            };
+            for &(port, axis) in outputs {
+                let endpoint = PortRef { node: id, port };
+                let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
+                let output = ui
+                    .push_id(("source", id, port), |ui| {
+                        ui.add(egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))
+                    })
+                    .inner;
+                let output = output.on_hover_ui(|ui| {
+                    ui.label(crate::output_port_metadata::tooltip(kind, port));
+                });
+                if output.clicked() {
+                    output.request_focus();
+                    match self.session.begin_wire(endpoint) {
+                        Ok(gesture) => self.pending = Some((endpoint, gesture)),
+                        Err(err) => self.notice = err,
+                    }
+                }
+                self.output_disconnect_menu(&output, endpoint, cancel);
+                if move_to_match && first_output.is_none() && output.enabled() {
+                    *first_output = Some(output);
+                }
+            }
+        });
+    }
+
     fn fold_header(&mut self, ui: &mut egui::Ui, id: NodeId, title: &str, folded: bool) {
         let hint = if folded {
             "展開する"
@@ -591,9 +640,7 @@ impl Editor {
             || title.clicked()
             || title.secondary_clicked()
         {
-            if folded {
-                self.folded_nodes.remove(&id);
-            } else {
+            if !self.folded_nodes.remove(&id) {
                 self.folded_nodes.insert(id);
             }
             // Finish the current frame using one consistent layout snapshot.
@@ -774,7 +821,12 @@ impl eframe::App for Editor {
                 ui.heading("複数出力の配線（試験版）");
                 self.node_filter.show(ui, filter_id)
             }).inner;
-            ui.label("点・ベクトルの出力 X・Y・Z を選び、足し算・直方体・円柱・球の入力を選んで接続します。元の作品は上書きしません。");
+            let compact_view = ui.available_width() < 580.;
+            if compact_view {
+                ui.label("点・ベクトルの出力 X・Y・Z を選び、足し算・直方体・円柱・球の入力を選んで接続します。元の作品は上書きしません。");
+            } else {
+                ui.label("点・ベクトルの出力 X・Y・Z や振り分けの出力 A・B を選び、足し算・直方体・円柱・球の入力を選んで接続します。元の作品は上書きしません。");
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.session.can_undo(), egui::Button::new("元に戻す")).clicked() {
                     self.history(true);
@@ -812,14 +864,19 @@ impl eframe::App for Editor {
             let sources: Vec<_> = model
                 .nodes
                 .iter()
-                .filter(|n| is_copyable_xyz_source(n.kind) && matches_filter(n))
+                .filter(|n| {
+                    matches_filter(n)
+                        && (is_copyable_xyz_source(n.kind)
+                            || (n.kind == NodeKind::SetDispatch && n.baked.is_none()))
+                })
                 .take(SHOWN_LIMIT)
                 .map(|n| {
-                    let kind = match (n.kind == NodeKind::ConstructVector, n.baked.is_some()) {
-                        (true, true) => "ベクトル（値として固定）",
-                        (true, false) => "ベクトル",
-                        (false, true) => "点（値として固定）",
-                        (false, false) => "点",
+                    let kind = match (n.kind, n.baked.is_some()) {
+                        (NodeKind::SetDispatch, _) => "振り分け",
+                        (NodeKind::ConstructVector, true) => "ベクトル（値として固定）",
+                        (NodeKind::ConstructVector, false) => "ベクトル",
+                        (_, true) => "点（値として固定）",
+                        (_, false) => "点",
                     };
                     (n.id, n.kind, node_caption(n, kind))
                 })
@@ -854,35 +911,14 @@ impl eframe::App for Editor {
                 }
                 let mut first_output = None;
                 let mut first_input = None;
-                ui.heading("点・ベクトルの出力");
-                for (id, kind, title) in sources {
-                    let folded = self.folded_nodes.contains(&id);
-                    node_rows(ui, folded, |ui| {
-                        self.fold_header(ui, id, &title, folded);
-                        if !folded {
-                            ui.end_row();
-                        }
-                        // Both modes use the same output buttons and endpoint IDs.
-                        for (port, axis) in AXES {
-                            let endpoint = PortRef { node: id, port };
-                            let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
-                            let output = ui.push_id(("source", id, port), |ui| ui.add(egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))).inner;
-                            let output = output.on_hover_ui(|ui| {
-                                ui.label(crate::output_port_metadata::tooltip(kind, port));
-                            });
-                            if output.clicked() {
-                                output.request_focus();
-                                match self.session.begin_wire(endpoint) {
-                                    Ok(gesture) => self.pending = Some((endpoint, gesture)),
-                                    Err(err) => self.notice = err,
-                                }
-                            }
-                            self.output_disconnect_menu(&output, endpoint, cancel);
-                            if move_to_match && first_output.is_none() && output.enabled() {
-                                first_output = Some(output);
-                            }
-                        }
-                    });
+                let mut first_target_row = None;
+                if !compact_view && sources.iter().any(|(_, kind, _)| *kind == NodeKind::SetDispatch) {
+                    ui.heading("点・ベクトル・振り分けの出力");
+                } else {
+                    ui.heading("点・ベクトルの出力");
+                }
+                for source in sources.iter().filter(|(_, kind, _)| !compact_view || *kind != NodeKind::SetDispatch) {
+                    self.output_row(ui, source, cancel, move_to_match, &mut first_output);
                 }
                 ui.heading("接続先の入力");
                 for (id, title, inputs) in targets {
@@ -912,6 +948,9 @@ impl eframe::App for Editor {
                             if input.clicked() {
                                 self.target(id, key, name, replacing);
                             }
+                            if first_target_row.is_none() {
+                                first_target_row = Some(input.clone());
+                            }
                             if move_to_match && first_input.is_none() && input.enabled() {
                                 first_input = Some(input);
                             }
@@ -934,6 +973,21 @@ impl eframe::App for Editor {
                             }
                         }
                     });
+                }
+                if compact_view && sources.iter().any(|(_, kind, _)| *kind == NodeKind::SetDispatch) {
+                    ui.heading("振り分けの出力");
+                    let previous = self.pending.as_ref().map(|(port, _)| *port);
+                    for source in sources.iter().filter(|(_, kind, _)| *kind == NodeKind::SetDispatch) {
+                        self.output_row(ui, source, cancel, move_to_match, &mut first_output);
+                    }
+                    // Narrow screens prioritize existing input rows. Selecting
+                    // a lane below them brings the target controls back into view.
+                    let selected = self.pending.as_ref().map(|(port, _)| *port);
+                    if selected.is_some() && selected != previous
+                        && let Some(row) = first_target_row.as_ref()
+                    {
+                        row.scroll_to_me(Some(egui::Align::Center));
+                    }
                 }
                 ui.label("絞り込み後、出力元と接続先はそれぞれ最大256ノードまで表示します。");
                 // Focus only after both lists handle their events. A coincident
@@ -1817,10 +1871,6 @@ mod tests {
             assert!(visible(&format!("← #{xyz} 出力 Z")).is_none());
             assert!(visible(&format!("← #{dispatch} 出力 X")).is_none());
             assert!(visible(&format!("← #{dispatch} 出力 Y")).is_none());
-            // The experimental editor does not offer Dispatch A/B as
-            // editable output buttons. Captions are not new editing support.
-            assert!(visible(&format!("#{dispatch} 出力 A")).is_none());
-            assert!(visible(&format!("#{dispatch} 出力 B")).is_none());
             assert_eq!(editor.session.encoded(), before);
             assert!(!editor.session.can_undo());
             assert!(editor.pending.is_none());
@@ -2543,6 +2593,158 @@ mod tests {
         );
         assert_eq!(fs::read(&source).unwrap(), before);
     }
+    #[test]
+    fn real_dispatch_lane_buttons_create_independent_typed_wires() {
+        use nodes::model::{Tree, Value};
+        use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluator};
+        use std::collections::BTreeMap;
+
+        let mut graph = Graph::default();
+        let mut add = |kind| graph.add(kind, [0.; 2]).unwrap();
+        let xyz = add(NodeKind::Point);
+        let list = add(NodeKind::Number);
+        let pattern = add(NodeKind::Number);
+        let dispatch = add(NodeKind::SetDispatch);
+        let frozen = add(NodeKind::SetDispatch);
+        let sink = add(NodeKind::Add);
+        let unrelated = add(NodeKind::Add);
+        let num = |v: &[f64]| Tree {
+            branches: BTreeMap::from([(vec![0], v.iter().copied().map(Value::Number).collect())]),
+        };
+        graph.bake_node(list, &num(&[10., 20., 30., 40.])).unwrap();
+        graph.bake_node(pattern, &num(&[1., 0.])).unwrap();
+        graph.bake_node(frozen, &num(&[99.])).unwrap();
+        graph.connect(list, dispatch, "list").unwrap();
+        graph.connect(pattern, dispatch, "pattern").unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("配線の分配テスト", graph)).unwrap();
+        let xyz_a = PortRef {
+            node: xyz,
+            port: X_PORT,
+        };
+        doc.connect(xyz_a, unrelated, "a").unwrap();
+        let original = doc.encode().unwrap();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = Scratch(std::env::temp_dir().join(format!(
+            "nodes-dispatch-disk-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&temp.0).unwrap();
+        let source = temp.0.join("元の配線.morph");
+        let destination = temp.0.join("分配の配線.morph");
+        std::fs::write(&source, &original).unwrap();
+        let mut editor = Editor::open(source.clone()).unwrap();
+        editor.filename = "分配の配線.morph".into();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let point = |f: &egui::FullOutput, label: &str| {
+            f.shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|p| s.clip_rect.contains(*p)))
+        };
+        let _ = paint(&mut editor, vec![]);
+        let before = paint(&mut editor, vec![]);
+        assert!(
+            point(&before, &format!("#{xyz} 出力 X")).is_some(),
+            "real existing source qualification"
+        );
+        assert!(
+            point(&before, &format!("#{sink} 入力 A")).is_some(),
+            "real input qualification"
+        );
+        assert!(
+            point(&before, &format!("#{frozen} 出力 A")).is_none(),
+            "frozen result must not get named buttons"
+        );
+        assert!(point(&before, &format!("#{frozen} 出力 B")).is_none());
+        assert!(
+            point(&before, &format!("#{dispatch} 出力 A")).is_some()
+                && point(&before, &format!("#{dispatch} 出力 B")).is_some(),
+            "unbaked Dispatch has no selectable A/B output buttons"
+        );
+        let mut click = |e: &mut Editor, label: &str| {
+            let at = point(&paint(e, vec![]), label)
+                .unwrap_or_else(|| panic!("button not visible: {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(e, vec![egui::Event::PointerMoved(at), event(true)]);
+            let _ = paint(e, vec![event(false)]);
+        };
+        let [a, b] = [DISPATCH_A_PORT, DISPATCH_B_PORT].map(|port| PortRef {
+            node: dispatch,
+            port,
+        });
+        click(&mut editor, &format!("#{dispatch} 出力 B"));
+        assert_eq!(editor.pending.as_ref().map(|(p, _)| *p), Some(b));
+        click(&mut editor, &format!("#{sink} 入力 B"));
+        let only_b = editor.session.encoded().to_vec();
+        click(&mut editor, &format!("#{dispatch} 出力 A"));
+        assert_eq!(editor.pending.as_ref().map(|(p, _)| *p), Some(a));
+        click(&mut editor, &format!("#{sink} 入力 A"));
+        assert_eq!(editor.input_source(sink, "a"), Some(a));
+        assert_eq!(editor.input_source(sink, "b"), Some(b));
+        assert_eq!(editor.input_source(unrelated, "a"), Some(xyz_a));
+        let connected = editor.session.encoded().to_vec();
+        click(&mut editor, "元に戻す");
+        assert_eq!(editor.session.encoded(), only_b);
+        click(&mut editor, "やり直す");
+        assert_eq!(editor.session.encoded(), connected);
+        click(&mut editor, "試験形式のコピーを保存");
+        assert_eq!(editor.last_copy.as_deref(), Some(destination.as_path()));
+        assert_eq!(std::fs::read(&destination).unwrap(), connected);
+        let reopened = PortSession::open_tagged(&std::fs::read(&destination).unwrap()).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        editor.filename = "出力を落としてはいけない.morph".into();
+        click(&mut editor, "通常形式のコピーを保存");
+        assert!(!temp.0.join("出力を落としてはいけない.morph").exists());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(editor.session.encoded(), connected);
+        assert_ne!(connected, original);
+        let out = PortRef::primary(sink);
+        let values = PortEvaluator::default()
+            .evaluate_safe(reopened.document(), &[a, b, out], &|| false)
+            .unwrap();
+        let numbers = |p| {
+            values.outputs[&p]
+                .as_ref()
+                .unwrap()
+                .branches
+                .values()
+                .flatten()
+                .map(|v| v.number().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(numbers(a), vec![10., 30.]);
+        assert_eq!(numbers(b), vec![20., 40.]);
+        assert_eq!(numbers(out), vec![30., 70.]);
+    }
+
     #[test]
     fn real_point_output_buttons_drive_native_box_dimensions() {
         real_xyz_buttons_drive_native_box_dimensions(NodeKind::Point);
