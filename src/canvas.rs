@@ -7233,6 +7233,264 @@ mod premium_tests {
     }
 
     #[test]
+    fn closing_note_title_popup_drops_preedit_before_reopen() {
+        use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Shape};
+
+        fn paints_in(frame: &egui::FullOutput, target: Rect, needle: &str) -> bool {
+            fn on_shape(shape: &Shape, clip: Rect, target: Rect, needle: &str) -> bool {
+                match shape {
+                    Shape::Text(text) => {
+                        text.galley.text().contains(needle)
+                            && target
+                                .intersect(clip)
+                                .intersect(text.visual_bounding_rect())
+                                .is_positive()
+                    }
+                    Shape::Vec(shapes) => shapes
+                        .iter()
+                        .any(|shape| on_shape(shape, clip, target, needle)),
+                    _ => false,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .any(|s| on_shape(&s.shape, s.clip_rect, target, needle))
+        }
+        fn open_title(f: &mut NoteFixture, index: usize) -> (Id, Rect, egui::LayerId) {
+            let viewport = f.canvas.last_rect.expect("rendered canvas");
+            let note = &f.project.graph.notes[index];
+            let point = to_screen(note.position, viewport, f.project.pan, f.project.zoom)
+                + egui::vec2(42., 19.);
+            assert!(viewport.contains(point), "fixture note is on the canvas");
+            f.frame(vec![Event::PointerMoved(point)]);
+            for pressed in [true, false] {
+                f.frame(vec![Event::PointerButton {
+                    pos: point,
+                    button: PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            let popup = f.frame_output(vec![]);
+            assert!(
+                paints_in(&popup, Rect::EVERYTHING, "メモの見出し")
+                    && paints_in(&popup, Rect::EVERYTHING, "メモを削除"),
+                "unqualified fixture: right-click did not visibly open the real note popup"
+            );
+            let (actual, id, field, layer) = f.canvas.note_title_widget.expect("real title field");
+            assert_eq!(actual, index);
+            assert!(field.is_positive());
+            assert_eq!(layer.order, egui::Order::Foreground);
+            for _ in 0..16 {
+                if f.ctx.memory(|m| m.has_focus(id)) {
+                    break;
+                }
+                for pressed in [true, false] {
+                    f.frame(vec![Event::Key {
+                        key: Key::Tab,
+                        physical_key: Some(Key::Tab),
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }]);
+                }
+            }
+            assert!(f.ctx.memory(|m| m.has_focus(id)), "real Tab title focus");
+            assert_eq!(f.canvas.editing_note, None);
+            (id, field, layer)
+        }
+        fn close_outside(f: &mut NoteFixture, field_id: Id, layer: egui::LayerId, outside: Pos2) {
+            let popup = f
+                .ctx
+                .memory(|m| m.area_rect(layer.id))
+                .expect("measured note popup");
+            let canvas = f.canvas.last_rect.expect("rendered canvas");
+            assert!(
+                canvas.contains(outside)
+                    && !popup.expand(12.).contains(outside)
+                    && f.ctx.layer_id_at(outside) == Some(egui::LayerId::background()),
+                "actual empty canvas outside popup and note cards"
+            );
+            f.frame(vec![Event::PointerMoved(outside)]);
+            f.button(outside, true);
+            f.button(outside, false);
+            for _ in 0..2 {
+                f.frame(vec![]);
+            }
+            let closed = f.frame_output(vec![]);
+            assert!(
+                f.canvas.note_title_widget.is_none()
+                    && !paints_in(&closed, Rect::EVERYTHING, "メモの見出し"),
+                "unqualified fixture: physical outside click did not close the popup"
+            );
+            assert!(
+                !f.ctx.memory(|m| m.has_focus(field_id)),
+                "unqualified fixture: closed title field kept keyboard focus"
+            );
+        }
+
+        let mut f = NoteFixture::new();
+        f.project.graph.notes[0].title = "共通見出し".into();
+        let sibling =
+            annotations::add_note(&mut f.project.graph, "別の本文", [380., 250.]).unwrap();
+        f.project.graph.notes[sibling].title = "共通見出し".into();
+        let before = f.project.graph.notes.clone();
+        f.frame(vec![]);
+        f.frame(vec![]);
+
+        let (first_id, _, first_layer) = open_title(&mut f, 0);
+        let abandoned = "未確定の下書き";
+        let composing = f.frame_output(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit(abandoned.into())),
+        ]);
+        let (_, current_id, current_field, current_layer) =
+            f.canvas.note_title_widget.expect("composing title field");
+        assert_eq!((current_id, current_layer), (first_id, first_layer));
+        assert!(f.ctx.memory(|m| m.has_focus(first_id)));
+        assert!(
+            paints_in(&composing, current_field, abandoned),
+            "unqualified fixture: preedit was not visible before real dismissal"
+        );
+        assert_eq!(f.project.graph.notes, before);
+
+        // No synthetic Disabled/Commit: the real click dismisses the popup.
+        close_outside(&mut f, first_id, first_layer, egui::pos2(70., 440.));
+        assert_eq!(f.project.graph.notes, before);
+        let (reopened_id, _, _) = open_title(&mut f, 0);
+        assert_eq!(reopened_id, first_id, "reopen the exact same note field");
+        let reopened = f.frame_output(vec![]);
+        let (_, _, reopened_field, _) = f
+            .canvas
+            .note_title_widget
+            .expect("reopened title still rendered");
+        assert!(paints_in(&reopened, reopened_field, "共通見出し"));
+        assert!(
+            !paints_in(&reopened, reopened_field, abandoned),
+            "closing and reopening the note popup resurrected abandoned title preedit"
+        );
+        assert_eq!(f.project.graph.notes, before);
+    }
+
+    #[test]
+    fn note_title_escape_cancels_ime_before_it_closes_the_popup() {
+        use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Shape};
+
+        fn visible_text(frame: &egui::FullOutput, bounds: Rect, needle: &str) -> bool {
+            fn painted(shape: &Shape, clip: Rect, bounds: Rect, needle: &str) -> bool {
+                match shape {
+                    Shape::Text(text) => {
+                        text.galley.text().contains(needle)
+                            && bounds
+                                .intersect(clip)
+                                .intersect(text.visual_bounding_rect())
+                                .is_positive()
+                    }
+                    Shape::Vec(rows) => rows.iter().any(|row| painted(row, clip, bounds, needle)),
+                    _ => false,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .any(|shape| painted(&shape.shape, shape.clip_rect, bounds, needle))
+        }
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut f = NoteFixture::new();
+        f.project.graph.notes[0].title = "見出し原稿".into();
+        annotations::add_note(&mut f.project.graph, "別の本文", [380., 250.]).unwrap();
+        f.project.graph.notes[1].title = "別の見出し".into();
+        let before = f.project.graph.notes.clone();
+        f.frame(vec![]);
+        f.frame(vec![]);
+        let click_at = f.point();
+        f.frame(vec![Event::PointerMoved(click_at)]);
+        for pressed in [true, false] {
+            f.frame(vec![Event::PointerButton {
+                pos: click_at,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        let opened = f.frame_output(vec![]);
+        let (index, id, clip, layer) = f.canvas.note_title_widget.expect("actual title popup");
+        assert_eq!(index, 0);
+        assert!(clip.is_positive());
+        assert_eq!(layer.order, egui::Order::Foreground);
+        assert!(
+            visible_text(&opened, Rect::EVERYTHING, "メモの見出し")
+                && visible_text(&opened, Rect::EVERYTHING, "メモを削除"),
+            "unqualified fixture: physical right-click did not visibly open the popup"
+        );
+        for _ in 0..16 {
+            if f.ctx.memory(|m| m.has_focus(id)) {
+                break;
+            }
+            f.frame(vec![key(Key::Tab, true)]);
+            f.frame(vec![key(Key::Tab, false)]);
+        }
+        assert!(
+            f.ctx.memory(|m| m.has_focus(id)),
+            "unqualified fixture: the actual popup heading did not gain Tab focus"
+        );
+        assert_eq!(f.canvas.editing_note, None);
+        let marked = "みかくてい";
+        let composing = f.frame_output(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit(marked.into())),
+        ]);
+        let (draft_index, draft_id, draft_clip, draft_layer) = f
+            .canvas
+            .note_title_widget
+            .expect("active title composition");
+        assert_eq!((draft_index, draft_id, draft_layer), (index, id, layer));
+        assert!(f.ctx.memory(|m| m.has_focus(id)));
+        assert!(
+            visible_text(&composing, draft_clip, marked),
+            "unqualified fixture: the active preedit was not visibly painted"
+        );
+        assert_eq!(f.project.graph.notes, before);
+
+        // The IME consumes the first Escape and notifies egui that conversion ended.
+        f.frame(vec![key(Key::Escape, true), Event::Ime(ImeEvent::Disabled)]);
+        f.frame(vec![key(Key::Escape, false)]);
+        let after_cancel = f.frame_output(vec![]);
+        let (same_index, same_id, after_clip, same_layer) = f
+            .canvas
+            .note_title_widget
+            .expect("conversion Escape closed the note title popup");
+        assert_eq!((same_index, same_id, same_layer), (index, id, layer));
+        assert!(
+            f.ctx.memory(|m| m.has_focus(id)),
+            "conversion Escape removed focus from the same title field"
+        );
+        assert!(visible_text(&after_cancel, after_clip, "見出し原稿"));
+        assert!(!visible_text(&after_cancel, after_clip, marked));
+        assert_eq!(f.project.graph.notes, before);
+
+        // A second, fresh plain Escape should still close the popup normally.
+        f.frame(vec![key(Key::Escape, true)]);
+        f.frame(vec![key(Key::Escape, false)]);
+        let _ = f.frame_output(vec![]);
+        let closed = f.frame_output(vec![]);
+        assert!(
+            f.canvas.note_title_widget.is_none()
+                && !visible_text(&closed, Rect::EVERYTHING, "メモの見出し")
+                && !f.ctx.memory(|m| m.has_focus(id)),
+            "a fresh plain Escape did not close the popup and release title focus"
+        );
+        assert_eq!(f.project.graph.notes, before);
+    }
+
+    #[test]
     fn standalone_note_preedit_is_not_written_by_save_or_recovery() {
         use egui::{Event, ImeEvent};
         use nodes::persistence;
