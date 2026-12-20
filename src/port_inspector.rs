@@ -13,6 +13,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const MAX_ROWS: usize = 128;
+// u64 can be written with up to 20 decimal digits, plus '#' and the
+// optional ASCII '+' accepted by the existing parser. Leave one extra
+// character in the widget to distinguish truncation from a complete ID.
+const MAX_FOCUS_QUERY_CHARS: usize = 22;
+
 const MAX_TARGETS: usize = 6;
 const PREVIEW: usize = 6;
 type Summaries = BTreeMap<PortRef, Preview>;
@@ -401,6 +406,12 @@ impl Inspector {
     }
 
     fn apply_focus_query(&mut self, query: &str) {
+        // Check the raw edit, not its trimmed form: a sentinel may be white space.
+        // Do not feed a truncated sentinel prefix to NodeId or clear the old scope.
+        if query.chars().take(MAX_FOCUS_QUERY_CHARS + 1).count() > MAX_FOCUS_QUERY_CHARS {
+            self.filter_error = Some("ノード番号が長すぎます。");
+            return;
+        }
         let t = query.trim();
         if t.is_empty() {
             self.filter_error = None;
@@ -870,7 +881,7 @@ impl eframe::App for Inspector {
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut self.filter_text)
                             .desired_width(96.)
-                            .char_limit(21)
+                            .char_limit(MAX_FOCUS_QUERY_CHARS + 1)
                             .hint_text("例: #42"),
                     );
                     if ui.button("ノード番号で絞る").clicked()
@@ -1839,6 +1850,180 @@ mod inspector_tests {
                 assert!(!view.rows.iter().any(|row| row.endpoint.node == hidden));
             }
         }
+    }
+
+    #[test]
+    fn overlong_pasted_node_id_does_not_select_its_valid_prefix_or_lose_trace() {
+        use egui::{Event, FullOutput, Key, Modifiers, PointerButton, Pos2};
+
+        let mut graph = Graph::default();
+        let kept = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let wrong = graph.add(NodeKind::Point, [0., 80.]).unwrap();
+        let destination = graph.add(NodeKind::Add, [130., 0.]).unwrap();
+        graph.node_mut(destination).unwrap().name = "入力確認".into();
+        let kept_port = PortRef {
+            node: kept,
+            port: 3,
+        };
+        let wrong_port = PortRef {
+            node: wrong,
+            port: 3,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("番号を省略しない", graph)).unwrap();
+        doc.connect(kept_port, destination, "a").unwrap();
+        doc.connect(wrong_port, destination, "b").unwrap();
+        let bytes = doc.encode().unwrap();
+        let mut view = Inspector::new(PortProject::decode(&bytes));
+        assert!(view.rows.iter().any(|row| row.endpoint == wrong_port));
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 1.;
+        let mut draw = |view: &mut Inspector, events| {
+            time += 1. / 60.;
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(1024., 720.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, &mut frame),
+            )
+        };
+        type Draw<'a> = dyn FnMut(&mut Inspector, Vec<Event>) -> FullOutput + 'a;
+        fn position(output: &FullOutput, label: &str) -> Option<Pos2> {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+        }
+        fn click(draw: &mut Draw<'_>, view: &mut Inspector, label: &str) {
+            let pos = position(&draw(view, vec![]), label)
+                .unwrap_or_else(|| panic!("unqualified fixture: visible control {label:?} absent"));
+            let _ = draw(view, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = draw(
+                    view,
+                    vec![Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        }
+        fn apply(draw: &mut Draw<'_>, view: &mut Inspector, presented: &str) -> FullOutput {
+            click(draw, view, "ノード番号で絞る");
+            assert!(matches!(
+                view.focus_action.as_ref(),
+                Some(FocusAction::Apply(query)) if query == presented
+            ));
+            draw(view, vec![])
+        }
+
+        let _ = draw(&mut view, vec![]);
+        let _ = draw(&mut view, vec![]);
+        let prefix = format!("#{wrong:020}");
+        assert_eq!(prefix.chars().count(), 21);
+        click(&mut draw, &mut view, "例: #42");
+        let _ = draw(&mut view, vec![Event::Paste(prefix.clone())]);
+        assert_eq!(view.filter_text, prefix);
+        let valid = apply(&mut draw, &mut view, &prefix);
+        assert_eq!(view.focused_node, Some(wrong));
+        assert!(position(&valid, &format!("出力 Z [3] · #{wrong}")).is_some());
+        click(&mut draw, &mut view, "一覧に戻る");
+        let _ = draw(&mut view, vec![]);
+        assert!(view.focused_node.is_none() && view.filter_text.is_empty());
+
+        let old_query = format!("#{kept}");
+        click(&mut draw, &mut view, "例: #42");
+        let _ = draw(&mut view, vec![Event::Paste(old_query.clone())]);
+        assert_eq!(view.filter_text, old_query);
+        let _ = apply(&mut draw, &mut view, &old_query);
+        assert_eq!(view.focused_node, Some(kept));
+        click(
+            &mut draw,
+            &mut view,
+            &format!("接続先 #{destination} / a: 入力確認"),
+        );
+        let trace = Trace {
+            from: kept_port,
+            to: destination,
+            input: "a".into(),
+        };
+        assert_eq!(view.trace.as_ref(), Some(&trace));
+
+        click(&mut draw, &mut view, &old_query);
+        for pressed in [true, false] {
+            let _ = draw(
+                &mut view,
+                vec![Event::Key {
+                    key: Key::A,
+                    physical_key: Some(Key::A),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+            );
+        }
+        let invalid = format!("{prefix}x");
+        let _ = draw(&mut view, vec![Event::Paste(invalid.clone())]);
+        let presented = view.filter_text.clone();
+        assert!(
+            presented == invalid || presented == prefix,
+            "unqualified fixture: actual paste did not replace the old query: {presented:?}"
+        );
+        assert_eq!(view.focused_node, Some(kept));
+        assert_eq!(view.trace.as_ref(), Some(&trace));
+        let filtered = apply(&mut draw, &mut view, &presented);
+        assert!(view.job.is_none() && view.results.is_none() && view.published.is_empty());
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+        assert_eq!(
+            (view.focused_node, view.trace.as_ref()),
+            (Some(kept), Some(&trace)),
+            "legacy inspector accepted a truncated valid prefix of an invalid pasted node ID"
+        );
+        assert!(view.filter_error.is_some());
+        assert!(position(&filtered, &format!("ノード #{kept}")).is_some());
+        assert!(position(&filtered, &format!("ノード #{wrong}")).is_none());
+
+        // More than the entire widget's capacity: the sentinel itself may still
+        // be numeric, so parsing rather than checking the length would retarget.
+        click(&mut draw, &mut view, &presented);
+        for pressed in [true, false] {
+            let _ = draw(
+                &mut view,
+                vec![Event::Key {
+                    key: Key::A,
+                    physical_key: Some(Key::A),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+            );
+        }
+        let valid_looking_sentinel_prefix = format!("#{wrong:022}");
+        assert_eq!(
+            valid_looking_sentinel_prefix.chars().count(),
+            MAX_FOCUS_QUERY_CHARS + 1
+        );
+        let too_long = format!("{valid_looking_sentinel_prefix}x");
+        let _ = draw(&mut view, vec![Event::Paste(too_long)]);
+        assert_eq!(view.filter_text, valid_looking_sentinel_prefix);
+        let _ = apply(&mut draw, &mut view, &valid_looking_sentinel_prefix);
+        assert_eq!(view.filter_error, Some("ノード番号が長すぎます。"));
+        assert_eq!(
+            (view.focused_node, view.trace.as_ref()),
+            (Some(kept), Some(&trace))
+        );
+        assert!(view.job.is_none() && view.results.is_none() && view.published.is_empty());
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
     }
 
     #[test]
