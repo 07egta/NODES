@@ -72,6 +72,8 @@ mod work_plane_ui;
 
 mod design_study;
 #[cfg(test)]
+mod library_favorite_keyboard_tests;
+#[cfg(test)]
 mod save_filesystem_boundary_tests;
 #[path = "statusbar_metrics.rs"]
 mod statusbar_metrics;
@@ -3533,15 +3535,47 @@ impl NodesApp {
                         }
                         ui.horizontal(|ui| {
                             let starred = self.shelf.is_favorite(kind);
-                            if ui
-                                .small_button(if starred { "★" } else { "☆" })
-                                .on_hover_text(if starred {
-                                    "お気に入りから外す"
+                            let favorite_button = ui
+                                .push_id(
+                                    ("library-favorite", std::mem::discriminant(&kind)),
+                                    |ui| ui.small_button(if starred { "★" } else { "☆" }),
+                                )
+                                .inner;
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|data| {
+                                data.insert_temp(
+                                    egui::Id::new((
+                                        "library-favorite-test-response",
+                                        std::mem::discriminant(&kind),
+                                    )),
+                                    (
+                                        favorite_button.id,
+                                        favorite_button.rect,
+                                        favorite_button.interact_rect,
+                                    ),
+                                );
+                            });
+                            let action = || {
+                                if starred {
+                                    format!("「{}」をお気に入りから外す", spec.label)
                                 } else {
-                                    "お気に入りに追加"
-                                })
-                                .clicked()
+                                    format!("「{}」をお気に入りに追加", spec.label)
+                                }
+                            };
+                            // Keep the compact star, but name its action when
+                            // reached via Tab as well as when hovered.
+                            if favorite_button.has_focus()
+                                && favorite_button
+                                    .interact_rect
+                                    .contains(favorite_button.rect.center())
                             {
+                                favorite_button.show_tooltip_text(action());
+                            } else {
+                                favorite_button.clone().on_hover_ui(|ui| {
+                                    ui.label(action());
+                                });
+                            }
+                            if favorite_button.clicked() {
                                 favorite = Some(kind);
                             }
                             let (r, _) =
