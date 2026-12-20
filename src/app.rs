@@ -340,16 +340,32 @@ fn tagged_port_editor_command(
     command
 }
 
-fn launch_tagged_port_editor(source: &std::path::Path) -> Result<(), String> {
+type PortEditorChildExit = std::sync::mpsc::Receiver<std::io::Result<std::process::ExitStatus>>;
+
+fn watch_tagged_port_editor(
+    mut child: std::process::Child,
+    ctx: egui::Context,
+) -> PortEditorChildExit {
+    let (done, receive) = std::sync::mpsc::sync_channel(1);
+    // Reap off the UI thread. A terminal notification never waits on the UI.
+    std::thread::spawn(move || {
+        let result = child.wait();
+        if done.try_send(result).is_ok() {
+            ctx.request_repaint();
+        }
+    });
+    receive
+}
+
+fn launch_tagged_port_editor(
+    source: &std::path::Path,
+    ctx: egui::Context,
+) -> Result<PortEditorChildExit, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut child = tagged_port_editor_command(&executable, source)
+    let child = tagged_port_editor_command(&executable, source)
         .spawn()
         .map_err(|error| error.to_string())?;
-    // Do not block the current workspace or leave the child unreaped.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    Ok(watch_tagged_port_editor(child, ctx))
 }
 
 #[derive(Clone)]
@@ -691,6 +707,7 @@ pub struct NodesApp {
     partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
     toast: toast::ToastQueue,
+    port_editor_children: Vec<PortEditorChildExit>,
     confirm_action: Option<PendingAction>,
     allow_close: bool,
     preview_mode: u8,
@@ -885,6 +902,7 @@ impl NodesApp {
             external_open_failure,
             project_open_failure: None,
             file_picker: None,
+            port_editor_children: Vec::new(),
             after_save: None,
             dirty: false,
             status_edges,
@@ -1632,14 +1650,43 @@ impl NodesApp {
             })
             .unwrap_or_else(|| PathBuf::from("."))
     }
+    fn finish_tagged_port_editor_children(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let mut failures = Vec::new();
+        self.port_editor_children
+            .retain(|child| match child.try_recv() {
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => false,
+                Ok(Ok(status)) if status.success() => false,
+                Ok(Ok(status)) => {
+                    failures.push(match status.code() {
+                        Some(code) => format!(
+                            "複数出力エディターがエラーで終了しました（終了コード {code}）。"
+                        ),
+                        None => "複数出力エディターが中断されました。".into(),
+                    });
+                    false
+                }
+                Ok(Err(_)) => {
+                    failures.push("複数出力エディターの終了を確認できませんでした。".into());
+                    false
+                }
+            });
+        for message in failures {
+            self.notify(message, true);
+        }
+    }
+
     fn file_dialog(&mut self, ctx: &egui::Context) {
-        self.file_dialog_with_port_editor(ctx, launch_tagged_port_editor);
+        self.file_dialog_with_port_editor(ctx, |source| {
+            launch_tagged_port_editor(source, ctx.clone())
+        });
     }
 
     fn file_dialog_with_port_editor(
         &mut self,
         ctx: &egui::Context,
-        launch: impl FnOnce(&std::path::Path) -> Result<(), String>,
+        launch: impl FnOnce(&std::path::Path) -> Result<PortEditorChildExit, String>,
     ) {
         // An unaccepted backup belongs to the document for which it was opened.
         if self
@@ -1672,14 +1719,13 @@ impl NodesApp {
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
-                    FileTask::EditTaggedPorts => {
-                        if let Err(error) = launch(&path) {
-                            self.notify(
-                                format!("複数出力エディターを開けませんでした: {error}"),
-                                true,
-                            );
-                        }
-                    }
+                    FileTask::EditTaggedPorts => match launch(&path) {
+                        Ok(child) => self.port_editor_children.push(child),
+                        Err(error) => self.notify(
+                            format!("複数出力エディターを開けませんでした: {error}"),
+                            true,
+                        ),
+                    },
                     FileTask::SaveCopy => {
                         self.apply_departing_gcode_drafts(ctx);
                         self.save_copy_to(path);
@@ -6556,6 +6602,7 @@ impl eframe::App for NodesApp {
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
+        self.finish_tagged_port_editor_children();
         self.cage_edit
             .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
@@ -12057,6 +12104,72 @@ mod tagged_port_file_menu_tests {
     use nodes::multi_port::{PortProject, PortRef, X_PORT, session::PortSession};
     use std::ffi::OsStr;
 
+    #[cfg(unix)]
+    #[test]
+    fn parent_observes_a_real_child_error_without_blocking_or_repeating_it() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        for (script, expected) in [
+            (
+                "IFS= read -r line || exit 9; exit 7",
+                Some("複数出力エディターがエラーで終了しました（終了コード 7）。"),
+            ),
+            ("IFS= read -r line || exit 9; exit 0", None),
+        ] {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-child-status.png")));
+            app.toast = Default::default();
+            let before = app.project.clone();
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let receiver = watch_tagged_port_editor(child, ctx.clone());
+            app.port_editor_children.push(receiver);
+            for _ in 0..3 {
+                let _ = ctx.run(egui::RawInput::default(), |_| {
+                    app.finish_tagged_port_editor_children()
+                });
+                assert_eq!(
+                    app.port_editor_children.len(),
+                    1,
+                    "gated child is still running"
+                );
+                assert!(app.toast.is_empty(), "no notice before an actual exit");
+            }
+            stdin.write_all(b"continue\n").unwrap();
+            drop(stdin);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !app.port_editor_children.is_empty() && Instant::now() < deadline {
+                let _ = ctx.run(egui::RawInput::default(), |_| {
+                    app.finish_tagged_port_editor_children()
+                });
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.port_editor_children.is_empty(), "reaper never retired");
+            match expected {
+                Some(expected) => {
+                    let toast = app.toast.active().expect("visible child error notice");
+                    assert!(toast.error);
+                    assert_eq!(toast.message, expected);
+                }
+                None => assert!(app.toast.is_empty(), "ordinary exit must stay silent"),
+            }
+            app.toast = Default::default();
+            let _ = ctx.run(egui::RawInput::default(), |_| {
+                app.finish_tagged_port_editor_children()
+            });
+            assert!(app.toast.is_empty(), "one child exit must not report again");
+            assert_eq!(app.project, before);
+        }
+    }
+
     #[test]
     fn copy_only_ports_menu_keeps_both_projects_untouched() {
         struct Scratch(PathBuf);
@@ -12124,7 +12237,7 @@ mod tagged_port_file_menu_tests {
                             [OsStr::new("--edit-ports"), path.as_os_str()]
                         );
                         launches.borrow_mut().push(path.to_owned());
-                        PortSession::load_tagged(path).map(|_| ())
+                        PortSession::load_tagged(path).map(|_| std::sync::mpsc::sync_channel(1).1)
                     });
                 },
             )
