@@ -802,6 +802,18 @@ fn edge_samples(ex: &p21::Exchange, edge: u64) -> Option<Vec<V3>> {
 /// `n + 1` points along an edge's curve, ends included (its ends for a line, None for a conic it
 /// cannot sample).
 fn edge_points(ex: &p21::Exchange, edge: u64, n: usize) -> Option<Vec<V3>> {
+    sampled_edge_points(ex, edge, n, false)
+}
+
+/// The optional carrier crop must not use a whole-curve uniform grid as
+/// evidence for a multi-span trim. A narrow span can contain an excursion
+/// between grid points. Keep the original carrier in that case, rather than
+/// changing the boundary or making the crop depend on a denser grid.
+fn crop_boundary_points(ex: &p21::Exchange, edge: u64) -> Option<Vec<V3>> {
+    sampled_edge_points(ex, edge, 16, true)
+}
+
+fn sampled_edge_points(ex: &p21::Exchange, edge: u64, n: usize, single_span_only: bool) -> Option<Vec<V3>> {
     use truck_modeling::{BoundedCurve, ParametricCurve};
     let p = ex.get(edge)?.params();
     let ends = [vertex_point(ex, p.get(1)?.as_ref_id()?)?, vertex_point(ex, p.get(2)?.as_ref_id()?)?];
@@ -809,10 +821,19 @@ fn edge_points(ex: &p21::Exchange, edge: u64, n: usize) -> Option<Vec<V3>> {
     let sample = |f: &dyn Fn(f64) -> truck_modeling::Point3, (t0, t1): (f64, f64)| {
         (0..=n).map(|k| f(t0 + (t1 - t0) * k as f64 / n.max(1) as f64)).map(|q| [q.x, q.y, q.z]).collect::<Vec<V3>>()
     };
+    let may_sample = |knots: &truck_modeling::KnotVec, (lo, hi): (f64, f64)| {
+        !single_span_only || (lo.is_finite() && hi.is_finite() && lo < hi && !knots.iter().any(|&k| lo < k && k < hi))
+    };
     match crate::step_in::geom::curve(&cx, p.get(3)?.as_ref_id()?, 0).ok()? {
         crate::step_in::geom::CurveGeo::Line { .. } => Some(ends.to_vec()),
-        crate::step_in::geom::CurveGeo::BSpline(c) => Some(sample(&|t| c.subs(t), c.range_tuple())),
-        crate::step_in::geom::CurveGeo::Nurbs(c) => Some(sample(&|t| c.subs(t), c.range_tuple())),
+        crate::step_in::geom::CurveGeo::BSpline(c) => {
+            let range = c.range_tuple();
+            may_sample(c.knot_vec(), range).then(|| sample(&|t| c.subs(t), range))
+        }
+        crate::step_in::geom::CurveGeo::Nurbs(c) => {
+            let range = c.range_tuple();
+            may_sample(c.knot_vec(), range).then(|| sample(&|t| c.subs(t), range))
+        }
         crate::step_in::geom::CurveGeo::Conic { .. }
         | crate::step_in::geom::CurveGeo::Hyperbola { .. }
         | crate::step_in::geom::CurveGeo::Parabola { .. } => None,
@@ -1449,7 +1470,8 @@ fn trimmed_sheets(ex: &p21::Exchange, analytic: &HashMap<u64, V3>) -> HashMap<u6
         if !(se.has("B_SPLINE_SURFACE") || se.name() == "B_SPLINE_SURFACE_WITH_KNOTS") || planar_bspline(ex, se).is_some() {
             continue;
         }
-        let Some(pts) = face_edges(ex, e).and_then(|ls| ls.iter().flatten().map(|(x, _)| edge_points(ex, *x, 16)).collect::<Option<Vec<_>>>()) else {
+        let Some(pts) = face_edges(ex, e).and_then(|ls| ls.iter().flatten().map(|(x, _)| crop_boundary_points(ex, *x)).collect::<Option<Vec<_>>>())
+        else {
             continue;
         };
         let pts: Vec<V3> = pts.into_iter().flatten().collect();
@@ -2270,6 +2292,180 @@ pub fn step_export_bodies(bodies: &[ExportBody], header: &StepHeader) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_step_carrier_must_cover_the_lobe_between_default_trim_samples() {
+        use mt::{BoundedCurve, ParametricCurve, ParametricSurface, Point3, SearchNearestParameter};
+
+        // Exact graph: S(u,v)=(u,v,u²/8) on [0,1]². Profile is swept along Z (not along
+        // changing surface normals), so the two parabolic caps are exact translates.
+        let origin_surface = mt::Surface::BSplineSurface(mt::BSplineSurface::new(
+            (mt::KnotVec::bezier_knot(2), mt::KnotVec::bezier_knot(1)),
+            [(0., 0.), (0.5, 0.), (1., 0.125)].into_iter().map(|(x, z)| vec![Point3::new(x, 0., z), Point3::new(x, 1., z)]).collect(),
+        ));
+        let point = |x: f64, y: f64| Point3::new(x, y, x * x / 8.);
+        let x_at = |t: f64| 0.2 + 0.6 * t;
+        let tl = mt::Vertex::new(point(0.2, 0.6));
+        let tr = mt::Vertex::new(point(0.8, 0.6));
+        let bl = mt::Vertex::new(point(0.2, 0.4));
+        let br = mt::Vertex::new(point(0.8, 0.4));
+
+        // Degree four across three spans; one (not three) topological edge. A multiplicity
+        // of four shares one pole at each join. Physical derivatives match there because
+        // the bump has zero value and slope at its endpoints.
+        let cuts = [0., 1. / 64., 3. / 64., 1.];
+        let mut controls = Vec::new();
+        for (k, span) in cuts.windows(2).enumerate() {
+            let x = x_at(span[0]);
+            let dx = x_at(span[1]) - x;
+            for i in if k == 0 { 0..=4 } else { 1..=4 } {
+                let i = f64::from(i);
+                let z = (x * x + 2. * x * dx * (i / 4.) + dx * dx * (i * (i - 1.) / 12.)) / 8.;
+                let y = if k == 1 && i == 2. { 0.6 + 0.03 * 16. / 6. } else { 0.6 };
+                controls.push(Point3::new(x + dx * (i / 4.), y, z));
+            }
+        }
+        let knots = [vec![0.; 5], vec![cuts[1]; 4], vec![cuts[2]; 4], vec![1.; 5]].concat();
+        let curve = mt::Curve::BSplineCurve(mt::BSplineCurve::try_new(mt::KnotVec::from(knots), controls).unwrap());
+        let (lo, hi) = curve.range_tuple();
+        assert_eq!((lo, hi), (0., 1.));
+        assert!((0..=16).all(|i| (curve.subs(f64::from(i) / 16.).y - 0.6).abs() < 1e-12));
+        assert!((curve.subs(1. / 32.).y - 0.63).abs() < 1e-12);
+        let lobe = mt::Edge::new(&tl, &tr, curve);
+
+        let lower = mt::Curve::BSplineCurve(mt::BSplineCurve::new(
+            mt::KnotVec::bezier_knot(2),
+            vec![point(0.2, 0.4), Point3::new(0.5, 0.4, 0.2 * 0.8 / 8.), point(0.8, 0.4)],
+        ));
+        let wire: mt::Wire = vec![mt::Edge::new(&bl, &br, lower), mt::builder::line(&br, &tr), lobe.inverse(), mt::builder::line(&tl, &bl)].into();
+        assert!(wire.is_closed(), "unqualified topology fixture");
+        let face = mt::Face::try_new(vec![wire], origin_surface).expect("unqualified native spline face");
+        let solid: mt::Solid = mt::builder::tsweep(&face, mt::Vector3::new(0., 0., 0.1));
+        let body = Body::new(solid).expect("unqualified closed spline-lobe stock");
+        assert!(crate::boolean_checked::has_closed_native_shells(&body));
+        assert_eq!(body.face_count(), 6);
+
+        // Identify the upper horizontal-parameter parabolic cap in actual Part 21 by its
+        // unique physical lobe endpoints plus its carrier's interior y. The adjoining swept
+        // wall shares the endpoints but cannot reach y<.57. No entity IDs are pinned.
+        let find_cap = |ex: &p21::Exchange, shift: Vec3, stage: &str| {
+            let xyz = |p: Point3| Vec3::new(p.x, p.y, p.z);
+            let left = xyz(point(0.2, 0.6)) + shift + Vec3::new(0., 0., 0.1);
+            let right = xyz(point(0.8, 0.6)) + shift + Vec3::new(0., 0., 0.1);
+            let same = |p: Vec3, q: Vec3| p.dist(left).max(q.dist(right)).min(p.dist(right).max(q.dist(left))) < 1e-6;
+            let context = crate::step_in::Ctx { ex, len: 1., ang: 1., tol: 1e-6, snap: 1e-6 };
+            let mut caps = Vec::new();
+            // Truck's raw writer uses FACE_SURFACE; the recomposed exporter writes ADVANCED_FACE.
+            // Both carry the same bound and geometry slots.
+            let faces: Vec<_> = ex.entities.values().filter(|e| matches!(e.name(), "FACE_SURFACE" | "ADVANCED_FACE")).collect();
+            let mut endpoint_matches = 0;
+            for f in &faces {
+                let Some(wires) = face_edges(ex, f) else { continue };
+                let matching_edges: Vec<_> = wires
+                    .iter()
+                    .flatten()
+                    .filter_map(|&(eid, _)| {
+                        let p = ex.get(eid)?.params();
+                        let a = vertex_point(ex, p.get(1)?.as_ref_id()?)?;
+                        let b = vertex_point(ex, p.get(2)?.as_ref_id()?)?;
+                        same(Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2])).then_some(eid)
+                    })
+                    .collect();
+                if matching_edges.len() != 1 {
+                    continue;
+                }
+                endpoint_matches += 1;
+                let sid = f.params()[2].as_ref_id().unwrap();
+                let Some(se) = ex.get(sid) else { continue };
+                let surface = match crate::step_in::geom::bspline_surface(&context, se) {
+                    Ok(surface) => surface,
+                    Err(error) => {
+                        println!("spline-lobe {stage}: matched {} carrier {} not a decoded spline: {error}", f.name(), se.name());
+                        continue;
+                    }
+                };
+                let (Some((u0, u1)), Some((v0, v1))) = surface.try_range_tuple() else { continue };
+                let local_mid_y = surface.subs((u0 + u1) * 0.5, (v0 + v1) * 0.5).y - shift.y;
+                println!("spline-lobe {stage}: matched {} carrier {}, midpoint local y={local_mid_y:.12}", f.name(), se.name());
+                if local_mid_y < 0.57 {
+                    caps.push((sid, surface, matching_edges[0]));
+                }
+            }
+            assert_eq!(
+                caps.len(),
+                1,
+                "unqualified {stage} exchange: found {} face records and {endpoint_matches} endpoint matches, but could not bind one authored spline cap",
+                faces.len()
+            );
+            caps.pop().unwrap()
+        };
+
+        let mut wrong_domains = Vec::new();
+        for (name, shift) in [("origin", Vec3::ZERO), ("translated", Vec3::new(65536., -32768., 16384.))] {
+            let moved;
+            let tested = if shift == Vec3::ZERO {
+                &body
+            } else {
+                moved = crate::ops::transform(&body, shift, Vec3::ZERO, Vec3::Z, 0.).expect("unqualified translated spline-lobe stock");
+                &moved
+            };
+            assert!(crate::boolean_checked::has_closed_native_shells(tested));
+            let (plain, _, _, _) = brep_exchange(tested, false).expect("unqualified original carrier exchange");
+            let (sid, original, eid) = find_cap(&plain, shift, &format!("{name} plain"));
+            let stock_samples = edge_points(&plain, eid, 16).expect("must use production sampler");
+            assert_eq!(stock_samples.len(), 17);
+            assert!(stock_samples.iter().all(|p| (p[1] - shift.y - 0.6).abs() < 1e-8));
+            let edge_params = plain.get(eid).unwrap().params();
+            let ctx = crate::step_in::Ctx { ex: &plain, len: 1., ang: 1., tol: 1e-6, snap: 1e-6 };
+            let id = edge_params[3].as_ref_id().unwrap();
+            let crate::step_in::geom::CurveGeo::BSpline(curve) = crate::step_in::geom::curve(&ctx, id, 0).unwrap() else {
+                panic!("unqualified exchange: the single lobe edge must remain polynomial B-spline");
+            };
+            let (a, b) = curve.range_tuple();
+            assert!((curve.subs(a + (b - a) / 32.).y - shift.y - 0.63).abs() < 1e-8);
+
+            // Use the production maps, not a hand-coded crop. "Safe abstention" is acceptable
+            // after a repair: emit the old full carrier when coverage cannot be proved.
+            let analytic = analytic_sheets(&plain, &std::collections::HashSet::new());
+            let crops = trimmed_sheets(&plain, &analytic);
+            let (optimized_layout, _, export_crops, _) = brep_exchange(tested, true).unwrap();
+            let (optimized_sid, _, _) = find_cap(&optimized_layout, shift, &format!("{name} optimized layout"));
+            let peak_u = x_at(1. / 32.);
+            let peak = Point3::new(peak_u + shift.x, 0.63 + shift.y, peak_u * peak_u / 8. + 0.1 + shift.z);
+            let proper = |s: &mt::Surface| {
+                let (Some((u0, u1)), Some((v0, v1))) = s.try_range_tuple() else { return false };
+                let maximum_y = [s.subs((u0 + u1) / 2., v0).y, s.subs((u0 + u1) / 2., v1).y].into_iter().fold(f64::NEG_INFINITY, f64::max);
+                maximum_y >= peak.y - 1e-8
+                    && s.search_nearest_parameter(peak, None, 100).is_some_and(|(u, v)| from_p3(s.subs(u, v)).dist(from_p3(peak)) < 1e-7)
+            };
+            assert!(proper(&original), "unqualified exchange: original carrier must cover the authored peak");
+            let proposed = crops.get(&sid).map(&proper);
+            let routed = export_crops.get(&optimized_sid).map(&proper);
+            println!(
+                "spline-lobe {name}: stock 17 max y=.6 and withheld y=.63; direct crop present/covers={proposed:?}, merge=true production crop present/covers={routed:?}"
+            );
+
+            let text = crate::step_export(&[tested], "closed spline lobe crop witness")
+                .expect("native STEP export failed before an artifact could be examined");
+            if let Some(dir) = std::env::var_os("NODES_STEP_SPLINE_LOBE_RECEIPT_DIR") {
+                let path = std::path::Path::new(&dir).join(format!("{name}.step"));
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+                use std::io::Write as _;
+                file.write_all(text.as_bytes()).unwrap();
+                file.sync_all().unwrap();
+                drop(file);
+                assert_eq!(std::fs::read(path).unwrap(), text.as_bytes());
+            }
+            let written = p21::parse(&text).unwrap();
+            let (_, final_carrier, _) = find_cap(&written, shift, &format!("{name} emitted"));
+            let covers = proper(&final_carrier);
+            println!("spline-lobe {name}: final carrier covers authored peak={covers}");
+            if !covers {
+                wrong_domains.push(name);
+            }
+        }
+        assert!(wrong_domains.is_empty(), "STEP export cropped out the real spline trim lobe in: {wrong_domains:?}");
+    }
 
     #[test]
     fn islands_are_solids_of_their_own_not_voids() {
