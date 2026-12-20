@@ -4635,3 +4635,7 @@
 ### 2026-12-21 00:00 JST — 保存とエディタ操作を追加確認
 - [#2433](https://github.com/07egta/NODES/pull/2433) と [#2432](https://github.com/07egta/NODES/pull/2432) を同時に反映した、前回と同じ検証済みLinuxビルドで対象を拡大。部品操作5件、通常の「開く」7件、日本語入力補助5件、保存・復元・履歴など31件の計48件に合格。前回の6件を含む。任意のベンチマーク1件は未実行。Windowsの実機検証はない。
 - [#2433のCheck](https://github.com/07egta/NODES/actions/runs/50639979369) と [#2432のCheck](https://github.com/07egta/NODES/actions/runs/50639977559) は既存のClippyエラーで終了し、GitHub上の機能テストとWindowsは未実行。[マージキュー](https://github.com/07egta/NODES/actions/runs/50640576817) の対象25件で、マージ可能0件。
+
+### 2026-12-21 00:10 JST — 円筒の2件を組み合わせて検証
+- [#2430の面積精度](https://github.com/07egta/NODES/pull/2430) と [#2431の面積・曲面重心](https://github.com/07egta/NODES/pull/2431) を同じLinuxビルドに重ね、型付きAPI・カーネルの計23件に合格。
+- 水平に切った円筒は原点付近と大きく移動した場合も解析面積との差が0.0000001 mm²未満。斜めに切った円筒は認定の対象外のまま、従来の面積計算を保持した。これはローカルでの組み合わせ検証で、Windowsや統合済みmainの結果ではない。
