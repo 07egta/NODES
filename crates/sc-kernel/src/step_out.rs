@@ -2284,6 +2284,162 @@ mod tests {
     use super::*;
 
     #[test]
+    fn translated_short_spline_trim_pieces_survive_step_reopen() {
+        use mt::{BoundedCurve, ParametricCurve, Point3};
+
+        // Exact graph: S(u,v)=(u,v,u²/8) on [0,1]². Profile is swept along Z (not along
+        // changing surface normals), so the two parabolic caps are exact translates.
+        let origin_surface = mt::Surface::BSplineSurface(mt::BSplineSurface::new(
+            (mt::KnotVec::bezier_knot(2), mt::KnotVec::bezier_knot(1)),
+            [(0., 0.), (0.5, 0.), (1., 0.125)].into_iter().map(|(x, z)| vec![Point3::new(x, 0., z), Point3::new(x, 1., z)]).collect(),
+        ));
+        let point = |x: f64, y: f64| Point3::new(x, y, x * x / 8.);
+        let x_at = |t: f64| 0.2 + 0.6 * t;
+        let tl = mt::Vertex::new(point(0.2, 0.6));
+        let tr = mt::Vertex::new(point(0.8, 0.6));
+        let bl = mt::Vertex::new(point(0.2, 0.4));
+        let br = mt::Vertex::new(point(0.8, 0.4));
+
+        // Degree four across three spans; one (not three) topological edge. A multiplicity
+        // of four shares one pole at each join. Physical derivatives match there because
+        // the bump has zero value and slope at its endpoints.
+        let cuts = [0., 1. / 64., 3. / 64., 1.];
+        let mut controls = Vec::new();
+        for (k, span) in cuts.windows(2).enumerate() {
+            let x = x_at(span[0]);
+            let dx = x_at(span[1]) - x;
+            for i in if k == 0 { 0..=4 } else { 1..=4 } {
+                let i = f64::from(i);
+                let z = (x * x + 2. * x * dx * (i / 4.) + dx * dx * (i * (i - 1.) / 12.)) / 8.;
+                let y = if k == 1 && i == 2. { 0.6 + 0.03 * 16. / 6. } else { 0.6 };
+                controls.push(Point3::new(x + dx * (i / 4.), y, z));
+            }
+        }
+        let knots = [vec![0.; 5], vec![cuts[1]; 4], vec![cuts[2]; 4], vec![1.; 5]].concat();
+        let curve = mt::Curve::BSplineCurve(mt::BSplineCurve::try_new(mt::KnotVec::from(knots), controls).unwrap());
+        let (lo, hi) = curve.range_tuple();
+        assert_eq!((lo, hi), (0., 1.));
+        assert!((0..=16).all(|i| (curve.subs(f64::from(i) / 16.).y - 0.6).abs() < 1e-12));
+        assert!((curve.subs(1. / 32.).y - 0.63).abs() < 1e-12);
+        let lobe = mt::Edge::new(&tl, &tr, curve);
+
+        let lower = mt::Curve::BSplineCurve(mt::BSplineCurve::new(
+            mt::KnotVec::bezier_knot(2),
+            vec![point(0.2, 0.4), Point3::new(0.5, 0.4, 0.2 * 0.8 / 8.), point(0.8, 0.4)],
+        ));
+        let wire: mt::Wire = vec![mt::Edge::new(&bl, &br, lower), mt::builder::line(&br, &tr), lobe.inverse(), mt::builder::line(&tl, &bl)].into();
+        assert!(wire.is_closed(), "unqualified topology fixture");
+        let face = mt::Face::try_new(vec![wire], origin_surface).expect("unqualified native spline face");
+        let solid: mt::Solid = mt::builder::tsweep(&face, mt::Vector3::new(0., 0., 0.1));
+        let body = Body::new(solid).expect("unqualified closed spline-lobe stock");
+        assert!(crate::boolean_checked::has_closed_native_shells(&body));
+        assert_eq!(body.face_count(), 6);
+
+        // Diagnostic only: existing source curve and carrier, differing only in where the
+        // topological edge is split. Keep identical unoptimized Part 21 routes so the optional
+        // crop cannot restart on pieces that have become single-span.
+        let dir = std::env::var_os("NODES_STEP_TRIM_SEGMENT_RECEIPT_DIR");
+        let mut observed = Vec::new();
+        {
+            let on_trim = |t, y| {
+                let x = x_at(t);
+                Vec3::new(x, y, 0.1 + x * x / 8.)
+            };
+            let shoulders = [on_trim(cuts[1], 0.6), on_trim(cuts[2], 0.6)];
+            let peak = on_trim(1. / 32., 0.63);
+            let verify_shared_vertex = |split: &Body, point: Vec3| {
+                let cnt = split
+                    .solid
+                    .face_iter()
+                    .filter(|face| {
+                        face.boundaries()
+                            .iter()
+                            .flat_map(|w| w.edge_iter())
+                            .any(|edge| [edge.front().point(), edge.back().point()].into_iter().any(|p| from_p3(p).dist(point) < 1e-7))
+                    })
+                    .count();
+                assert_eq!(cnt, 2, "unqualified trim diagnostic: {point:?} is not on both incident faces");
+            };
+            // Locate two monotone-span shoulders first, then search for the peak
+            // on the short middle edge instead of sampling the full long edge.
+            let central_piece = crate::splitface::split_edges_at(&body, &shoulders).expect("unqualified trim diagnostic: shoulder split failed");
+            for shoulder in shoulders {
+                verify_shared_vertex(&central_piece, shoulder);
+            }
+            assert_eq!(central_piece.edge_count(), body.edge_count() + 2);
+            assert!(crate::boolean_checked::has_closed_native_shells(&central_piece));
+            assert_eq!(central_piece.face_count(), body.face_count());
+            let split = crate::splitface::split_edges_at(&central_piece, &[peak]).expect("unqualified trim diagnostic: middle edge split failed");
+            assert!(crate::boolean_checked::has_closed_native_shells(&split));
+            assert_eq!(split.face_count(), body.face_count());
+            for point in [shoulders[0], peak, shoulders[1]] {
+                verify_shared_vertex(&split, point);
+            }
+            assert_eq!(split.edge_count(), body.edge_count() + 3);
+            for (file, variant) in [("unsegmented.step", &body), ("shoulders.step", &central_piece), ("segmented.step", &split)] {
+                for (label, shift) in [("", Vec3::ZERO), ("translated-", Vec3::new(65536., -32768., 16384.))] {
+                    let moved;
+                    let variant = if shift == Vec3::ZERO {
+                        variant
+                    } else {
+                        moved = crate::ops::transform(variant, shift, Vec3::ZERO, Vec3::Z, 0.).expect("unqualified translated diagnostic source");
+                        assert!(crate::boolean_checked::has_closed_native_shells(&moved));
+                        assert_eq!(moved.face_count(), variant.face_count());
+                        assert_eq!(moved.edge_count(), variant.edge_count());
+                        &moved
+                    };
+                    let file = format!("{label}{file}");
+                    let part = ExportProduct {
+                        name: "same authored spline trim".into(),
+                        bodies: vec![ExportBody { name: "Body1".into(), body: variant, color: None }],
+                        children: vec![],
+                    };
+                    let text = products_text(&[part], 0, &StepHeader::default(), false, None)
+                        .expect("unqualified trim diagnostic: plain STEP writer rejected native body");
+                    let actual = if let Some(dir) = dir.as_ref() {
+                        let path = std::path::Path::new(dir).join(&file);
+                        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+                        use std::io::Write as _;
+                        out.write_all(text.as_bytes()).unwrap();
+                        out.sync_all().unwrap();
+                        drop(out);
+                        let actual = std::fs::read_to_string(path).unwrap();
+                        assert_eq!(actual.as_bytes(), text.as_bytes());
+                        actual
+                    } else {
+                        text
+                    };
+                    let raw = crate::step::truck_step(&[variant], "raw witness").unwrap();
+                    let count = |text: &str| p21::parse(text).unwrap().entities.values().filter(|e| e.name() == "EDGE_CURVE").count();
+                    let raw_count = count(&raw);
+                    let step_count = count(&actual);
+                    let expected = variant.edge_count();
+                    assert_eq!(raw_count, expected, "unqualified: short edges were already missing before writer cleanup");
+                    eprintln!("short_trim_counts file={file} native={expected} raw={raw_count} step={step_count}");
+                    match crate::step_import(&actual) {
+                        Ok(report) => {
+                            let stats = report
+                                .bodies
+                                .iter()
+                                .map(|item| {
+                                    (crate::boolean_checked::has_closed_native_shells(&item.body), item.body.face_count(), item.body.edge_count())
+                                })
+                                .collect::<Vec<_>>();
+                            eprintln!("trim_native_reopen file={file} stats={stats:?} warnings={:?}", report.warnings);
+                            if step_count != expected || stats != [(true, 6, expected)] || !report.warnings.is_empty() {
+                                observed.push((file, expected, step_count, stats, report.warnings));
+                            }
+                        }
+                        Err(error) => observed.push((file, expected, step_count, Vec::new(), vec![error.to_string()])),
+                    }
+                }
+            }
+        }
+
+        assert!(observed.is_empty(), "STEP export lost real short spline trim pieces: {observed:?}");
+    }
+
+    #[test]
     fn islands_are_solids_of_their_own_not_voids() {
         use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
         let square = |a: f64, b: f64| Loop2::polygon(&[Vec2::new(a, a), Vec2::new(b, a), Vec2::new(b, b), Vec2::new(a, b)]);
