@@ -1395,7 +1395,17 @@ impl NodesApp {
     }
     fn finish_save_picker(&mut self, path: PathBuf, ctx: &egui::Context) {
         let action = self.after_save.take();
-        if self.save_to(path) {
+        let saved = if manual_backup::managed_destination(&path) {
+            self.refresh_dirty();
+            self.notify(
+                "自動バックアップ・復旧用の場所には保存できません。別の場所を指定してください。",
+                true,
+            );
+            false
+        } else {
+            self.save_to(path)
+        };
+        if saved {
             if let Some(action) = action {
                 self.perform(action, ctx);
             }
