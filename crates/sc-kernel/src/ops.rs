@@ -2016,11 +2016,15 @@ pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Ve
 /// Largest operand size (diagonal of its vertices' bounding box, mm) the intersection takes as
 /// it lies; larger operands are intersected at [`WORKING_SIZE`].
 const WORKING_SIZE_MAX: f64 = 1.0e4;
-/// The size operands larger than [`WORKING_SIZE_MAX`] are brought to.
+/// The size operands larger than [`WORKING_SIZE_MAX`] are brought to, and the least size
+/// operands smaller than [`WORKING_SIZE_MIN`] are brought to.
 const WORKING_SIZE: f64 = 100.0;
+/// Smallest operand size (mm, as [`WORKING_SIZE_MAX`]) the intersection takes as it lies;
+/// smaller operands are intersected on copies scaled up by a power of two.
+const WORKING_SIZE_MIN: f64 = 1.0;
 
-/// A uniform scaling about the operands' centre that brings them to [`WORKING_SIZE`], and its
-/// inverse.
+/// A uniform scaling that brings the operands to [`WORKING_SIZE`] (about their centre, or by a
+/// power of two about the origin for small ones), and its inverse.
 pub(crate) struct WorkingFrame {
     into: mt::Matrix4,
     back: mt::Matrix4,
@@ -2081,9 +2085,17 @@ impl WorkingFrame {
 /// undone on the result. `None` up to [`WORKING_SIZE_MAX`], where the operands are taken
 /// exactly as before. The result's intersection curves are evaluated later in the operands' own
 /// frame, where the vendored truck-geometry's `nearest` searches keep them evaluating at large
-/// sizes. Small operands are not scaled up: at a hundredth of a millimetre the same evaluation
-/// compares points with `TOLERANCE` itself, and a result made at a larger size would not
-/// evaluate back there.
+/// sizes.
+///
+/// Operands under [`WORKING_SIZE_MIN`] meet the same tolerances from the other side: a part
+/// 0.04 mm across is only 4e4 `TOLERANCE`s wide, and a torus of that size and a box came out of
+/// the intersection with no result while the same boolean at 1 and 1e-2 succeeded (a box less a
+/// sphere succeeded, 4e-7 off in area). They are scaled up by the power of two that takes the
+/// larger to [`WORKING_SIZE`] or more, about the origin: exact both ways (every coordinate is
+/// only multiplied by a power of two), and since a scaling about the origin keeps every ratio
+/// of position to size, the copies are the same boolean in every way but the tolerances'
+/// absolute size. The result's intersection curves evaluate back at the small size through
+/// `nearest::project`, which settles searches that truck's own stops on its hint there.
 pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
     let bounds = |s: &Solid| {
         let mut bounds = solidcraft_geom::Aabb3::EMPTY;
@@ -2095,6 +2107,12 @@ pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
     let (ba, bb) = (bounds(a), bounds(b));
     // The larger operand's own size: two small parts far apart are not one large one.
     let size = ba.diagonal().max(bb.diagonal());
+    if size.is_finite() && size > 0.0 && size < WORKING_SIZE_MIN {
+        let scale = (WORKING_SIZE / size).log2().ceil().exp2();
+        let into = mt::Matrix4::from_scale(scale);
+        let back = mt::Matrix4::from_scale(1.0 / scale);
+        return Some(WorkingFrame { into, back, scale });
+    }
     if !size.is_finite() || size <= WORKING_SIZE_MAX {
         return None;
     }
@@ -3268,6 +3286,32 @@ mod working_frame_tests {
         let back = frame.placed(&moved, false);
         for (p, q) in a.solid.vertex_iter().zip(back.vertex_iter()) {
             assert!(from_p3(p.point()).dist(from_p3(q.point())) < 1e-9);
+        }
+        Ok(())
+    }
+
+    /// Operands under a millimetre are scaled up by a power of two, about the origin, and come
+    /// back to the same bits.
+    #[test]
+    fn operands_under_a_millimetre_are_scaled_up_exactly() -> Result<()> {
+        let cube = |at: Vec3, side: f64| crate::box_solid(at, at + Vec3::new(side, side, side));
+        // A millimetre part with a smaller one is taken as it lies, as is a small part beside a
+        // large one.
+        assert!(working_frame(&cube(Vec3::ZERO, 1.0)?.solid, &cube(Vec3::X * 0.3, 0.1)?.solid).is_none());
+        assert!(working_frame(&cube(Vec3::ZERO, 10.)?.solid, &cube(Vec3::X * 0.3, 0.1)?.solid).is_none());
+        let at = Vec3::new(5.0, -3.0, 0.7);
+        let (a, b) = (cube(at, 0.04)?, cube(at + Vec3::X * 0.01, 0.01)?);
+        let frame = working_frame(&a.solid, &b.solid).expect("under a millimetre");
+        assert_eq!(frame.scale, frame.scale.log2().round().exp2(), "a power of two");
+        let moved = frame.placed(&a.solid, true);
+        let size = moved.vertex_iter().fold(solidcraft_geom::Aabb3::EMPTY, |mut x, v| {
+            x.add(from_p3(v.point()));
+            x
+        });
+        assert!(size.diagonal() >= WORKING_SIZE && size.diagonal() < 2.0 * WORKING_SIZE, "{}", size.diagonal());
+        let back = frame.placed(&moved, false);
+        for (p, q) in a.solid.vertex_iter().zip(back.vertex_iter()) {
+            assert_eq!(p.point(), q.point());
         }
         Ok(())
     }

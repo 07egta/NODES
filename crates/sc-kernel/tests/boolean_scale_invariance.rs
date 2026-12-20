@@ -2,23 +2,25 @@
 //! tolerances (mm), so operands far larger than those were made for are intersected at a
 //! working size and placed back (`ops::working_frame`): a 100 m box minus a 40 m sphere used to
 //! take seconds of retries and fail, while the same shapes a thousand times smaller succeeded.
+//! Operands under a millimetre are intersected on copies scaled up by a power of two: a torus
+//! and a box 0.04 mm across had no result, while the same pair at 1 and 1e-2 had.
 //!
-//! Each pair below is built at scales from 1 mm parts up to well past the largest a node takes
-//! (1e5 mm), and every result must be a closed solid whose volume and area, divided by the
-//! scale's cube and square, match the result at scale 1 (100 mm parts).
+//! Each pair below is built at scales from parts 0.04 mm across up to well past the largest a
+//! node takes (1e5 mm), and every result must be a closed solid whose volume and area, divided
+//! by the scale's cube and square, match the result at scale 1 (40 mm parts).
 use std::time::{Duration, Instant};
 
 use solidcraft_geom::Vec3;
 use solidcraft_kernel::boolean_checked::has_closed_native_shells;
 use solidcraft_kernel::{Body, BoolOp, boolean, box_solid, cylinder, measure_mass, sphere, torus};
 
-const SCALES: [f64; 4] = [1e-2, 1.0, 1e3, 1e5];
+const SCALES: [f64; 5] = [1e-3, 1e-2, 1.0, 1e3, 1e5];
 /// Relative agreement of volume and area with the scale-1 result, at every scale. The measure
 /// meshes every result at the same fraction of its size (a part under 1 mm on a copy scaled up,
 /// see `measure::small_mass`: its meshes' floors in mm once put scale 1e-2 5e-4 off). The
-/// results agree to 1e-9, except the torus cut at scale 1e-2, whose area is 3.3e-7 off: its
-/// intersection curve is found to truck's fixed `TOLERANCE` (1e-6 mm), which a part 0.4 mm
-/// across feels.
+/// results agree to 1e-9, except the torus cut at scale 1e-3, whose area is 2.8e-7 off (volume
+/// 1.6e-8): its intersection curve evaluates at that size, where truck's fixed `TOLERANCE` (1e-6
+/// mm) is 1.7e-4 of the torus's minor radius.
 const MATCH: f64 = 1e-6;
 /// Per boolean, in a debug build (each takes 0.1 to 2.5 s here).
 const BUDGET: Duration = Duration::from_secs(60);
@@ -30,7 +32,7 @@ fn v(x: f64, y: f64, z: f64, s: f64) -> Vec3 {
 }
 
 // Scale 1 is a node's default box (40 mm); scale 1e5 is near the kernel's largest box (1e7 mm
-// across), scale 1e-2 a box 0.4 mm wide.
+// across), scale 1e-2 a box 0.4 mm wide and scale 1e-3 one 0.04 mm wide.
 const PAIRS: [Pair; 3] = [
     ("box - sphere", BoolOp::Cut, |s| (box_solid(v(-20., -20., 0., s), v(20., 20., 40., s)).unwrap(), sphere(v(0., 0., 40., s), 16. * s).unwrap())),
     ("cylinder + box", BoolOp::Union, |s| {
