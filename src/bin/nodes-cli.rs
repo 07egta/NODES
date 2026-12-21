@@ -46,6 +46,7 @@ Usage:
   nodes-cli port-migrate PROJECT.morph TAGGED.morph
   nodes-cli port-inspect TAGGED.morph
   nodes-cli port-evaluate TAGGED.morph
+  nodes-cli port-evaluate-one TAGGED.morph NODE_ID PORT_ID
   nodes-cli cad PROJECT.morph REQUEST.json OUTPUT.stl
   nodes-cli files load|create|save|apply|import|export ... (host-scoped workspace)
   nodes-cli validate PROJECT.morph
@@ -81,7 +82,8 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-capability-apply, cad, cad-preview, cad-apply, port-evaluate, convert-ghx, manufacturing-check or
+capability-apply, cad, cad-preview, cad-apply, port-evaluate, port-evaluate-one,
+convert-ghx, manufacturing-check or
 site-analysis to limit cooperative graph evaluation (not file I/O).
 recognize-scan also accepts --timeout-ms to limit cooperative scan processing.
 Commands return one JSON document on stdout, including operational errors.
@@ -94,6 +96,8 @@ diff compares native files without evaluating them; diff-content ignores present
 Legacy evaluation failures also include error.diagnostics; exit code remains 1.
 Port commands use the experimental tagged format; port-evaluate reports each declared
 output, including unconnected ports, with bounded tree previews and endpoint errors.
+port-evaluate-one reports only the selected output and evaluates its dependencies
+after validating the entire typed project.
 collab-review reports three-way changes and conflicts; collab-merge requires revision-bound decisions.
 collab-merge writes merged.morph only to a newly created directory; originals stay untouched.
 build and apply evaluate every node before an atomic project save.
@@ -822,7 +826,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "table-convert" | "table-import" | "table-import-skip-text" | "tree-import" => 2,
         "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" | "cad-apply"
         | "collab-review" => 3,
-        "table-export" | "tree-export" => 3,
+        "table-export" | "tree-export" | "port-evaluate-one" => 3,
         "collab-merge" => 5,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
@@ -839,6 +843,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             | "recognize-scan"
             | "site-analysis"
             | "port-evaluate"
+            | "port-evaluate-one"
             | "manufacturing-check"
             | "cad-preview"
             | "cad-apply"
@@ -885,6 +890,12 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "capabilities" => Ok(json!({"catalog": capabilities::catalog()})),
         "port-inspect" => ports::inspect(Path::new(&arguments[0])),
         "port-evaluate" => ports::evaluate(Path::new(&arguments[0]), budget),
+        "port-evaluate-one" => ports::evaluate_one(
+            Path::new(&arguments[0]),
+            &arguments[1],
+            &arguments[2],
+            budget,
+        ),
         "port-migrate" => ports::migrate(Path::new(&arguments[0]), Path::new(&arguments[1])),
         "capability-apply" => {
             let destination = Path::new(&arguments[2]);
