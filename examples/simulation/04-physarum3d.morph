@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "name": "3D Physarum 粘菌模様（近似）",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "sim_physarum_points",
+        "name": "3D Physarum 粘菌模様（近似）",
+        "position": [
+          30,
+          40
+        ],
+        "params": {
+          "side": 16,
+          "depth": 12,
+          "spacing": 2,
+          "agents": 300,
+          "steps": 40,
+          "diffusion": 0.12,
+          "evaporation": 0.05,
+          "deposit": 1,
+          "threshold": 0.2,
+          "boundary": 0,
+          "seed": 7
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          530,
+          40
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 2
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

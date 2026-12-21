@@ -1,0 +1,18 @@
+{
+  "frame": {
+    "crs": "LocalMetres",
+    "origin": [
+      5,
+      5
+    ],
+    "elevation_origin_m": 0,
+    "mm_per_m": 1
+  },
+  "dem_ascii": "ncols 3\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 10\n20 30 40\n0 10 20",
+  "vertical_datum": "synthetic local height in metres",
+  "source_terms": "Synthetic test data; MIT OR Apache-2.0",
+  "contour_levels_m": [
+    15
+  ],
+  "base_elevation_m": -5
+}
