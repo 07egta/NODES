@@ -108,9 +108,13 @@ fn unique(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 }
 
 fn parse(raw: &str) -> Vec<PathBuf> {
-    serde_json::from_str::<Vec<StoredPath>>(raw)
-        .unwrap_or_default()
+    let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(raw)
+    else {
+        return Vec::new();
+    };
+    entries
         .into_iter()
+        .filter_map(|entry| serde_json::from_value::<StoredPath>(entry).ok())
         .map(StoredPath::into_path_buf)
         .collect()
 }
@@ -320,6 +324,25 @@ mod tests {
         let duplicate = serde_json::to_string(&vec![file.clone(), file.clone()]).unwrap();
         let loaded = RecentProjects::from_setting(Some(&duplicate), false);
         assert_eq!(loaded.paths, vec![file]);
+    }
+
+    #[test]
+    fn recent_projects_keeps_valid_entries_next_to_corrupt_or_other_format_entries() {
+        let scratch = Scratch::new();
+        let first = scratch.file("先頭の作品.morph");
+        let second = scratch.file("最後の作品.morph");
+        let raw = serde_json::json!([
+            first.to_str().unwrap(),
+            42,
+            null,
+            {"other": "format"},
+            {"wide": "not-a-list"},
+            {"bytes": [999]},
+            second.to_str().unwrap(),
+        ])
+        .to_string();
+        let loaded = RecentProjects::from_setting(Some(&raw), false);
+        assert_eq!(loaded.paths, vec![first, second]);
     }
 
     #[test]

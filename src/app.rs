@@ -6873,11 +6873,7 @@ impl eframe::App for NodesApp {
         let mut project_drops = Vec::new();
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
-                if let Some(kind) = FileTask::import_kind_for_path(&path) {
-                    if let Some(error) = import_path_error(&path, kind) {
-                        self.notify(error, true);
-                        continue;
-                    }
+                if let Some(kind) = FileTask::dropped_import_kind(&path) {
                     if self.cluster_editor.is_open() {
                         self.notify(
                             "部品の中ではファイルをドロップできません。ホームに戻ってください。",
@@ -6895,6 +6891,19 @@ impl eframe::App for NodesApp {
                         .and_then(|p| self.canvas.world_at(&self.project, p));
                     self.set_import_file(&path, kind, None, at);
                 } else {
+                    // Import-named paths excluded by `dropped_import_kind`
+                    // (missing, non-regular, or invalid) must keep reporting
+                    // the import error instead of falling through as projects.
+                    if let Some(kind) = FileTask::import_kind_for_path(&path) {
+                        match import_path_error(&path, kind) {
+                            Some(error) => self.notify(error, true),
+                            None => self.notify(
+                                "読み込むファイルの状態が変わりました。もう一度ドロップしてください。",
+                                true,
+                            ),
+                        }
+                        continue;
+                    }
                     if let Some(error) = project_open_path_error(&path) {
                         self.notify(error, true);
                         continue;
@@ -8414,15 +8423,37 @@ mod import_relink_target_tests {
         let ctx = egui::Context::default();
         let (mut app, id) = fixture(&scratch.0, &ctx);
         let replacement = scratch.0.join("replacement.step");
+        // Pass file prevalidation so the stale target check itself is exercised.
+        std::fs::write(&replacement, b"ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
         let before = app.project.graph.clone();
         let before_dirty = app.dirty;
         app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
         assert_eq!(app.project.graph, before);
         assert_eq!(app.dirty, before_dirty);
+        let toast = app.toast.active().expect("stale target must be reported");
+        assert!(toast.error);
+        assert!(
+            toast.message.contains("再指定するノードが見つかりません"),
+            "{}",
+            toast.message
+        );
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
         app.project.graph = Graph::default();
         app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
         assert!(app.project.graph.nodes.is_empty());
         assert_eq!(app.dirty, before_dirty);
+        let toast = app.toast.active().expect("missing target must be reported");
+        assert!(toast.error);
+        assert!(
+            toast.message.contains("再指定するノードが見つかりません"),
+            "{}",
+            toast.message
+        );
     }
 }
 
@@ -8573,6 +8604,23 @@ mod file_path_prevalidation_tests {
             |root| root.join("bad\u{0001}.morph"),
             "制御文字",
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cold_open_rejects_windows_invalid_startup_paths() {
+        let scratch = Scratch::new("cold-open-invalid");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let invalid = scratch.0.join("base:secret.morph");
+        let app = NodesApp::new(&cc, Some(invalid), Some(scratch.0.join("unused.png")));
+        assert_eq!(app.file_path, None);
+        let failure = app
+            .external_open_failure
+            .as_ref()
+            .expect("invalid cold-open path must surface a failure");
+        let details = format!("{failure:?}");
+        assert!(details.contains("コロン"), "{details}");
     }
 
     #[test]
