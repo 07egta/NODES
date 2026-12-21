@@ -322,7 +322,7 @@ pub fn boundary_edges(m: &Mesh) -> Vec<(u32, u32)> {
 pub fn display_mesh(body: &Body, stop: Stop) -> R<Mesh> {
     let size = body.size();
     let raw = kernel("メッシュ化", stop, || {
-        body.tessellate(tol::body_chord(body))
+        body.tessellate_for_preview(tol::body_chord(body))
     })?;
     weld_tessellation(&raw, size, stop)
 }
