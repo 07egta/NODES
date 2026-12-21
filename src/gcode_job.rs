@@ -1676,17 +1676,9 @@ impl Body<'_> {
             return Ok(());
         }
         let run = std::mem::take(&mut self.run);
-        let tol = self.job.profile.arc_tol_mm;
-        if tol <= 0.0 || run.len() < MIN_ARC_SEGMENTS {
-            for m in &run {
-                self.print_line(m)?;
-            }
-            return Ok(());
-        }
-        let mut pts: Vec<[f64; 3]> = Vec::with_capacity(run.len() + 1);
-        pts.push(run[0].from);
-        pts.extend(run.iter().map(|m| m.to));
-        for piece in fit_arcs(&pts, tol) {
+        let pieces = run_pieces(&run, self.job.profile.arc_tol_mm);
+        let pts = run_points(&run);
+        for piece in pieces {
             match piece {
                 Piece::Line(k) => {
                     if let Some(m) = run.get(k) {
@@ -1734,11 +1726,24 @@ impl Body<'_> {
         let (Some(first), Some(end)) = (segs.first(), segs.last()) else {
             return Ok(());
         };
+        let (radius, sweep) =
+            arc_geometry([start[0], start[1]], [end.to[0], end.to[1]], center, ccw)
+                .ok_or_else(|| "円弧の形状を計算できません。".to_string())?;
+        let chord_sum: f64 = segs.iter().map(|m| dist3(m.from, m.to)).sum();
+        let planned_e: f64 = segs.iter().map(|m| m.e).sum();
+        let rate = if chord_sum > 1e-12 {
+            planned_e / chord_sum
+        } else {
+            self.job.e_per_mm()
+        };
+        let e_arc = radius * sweep * rate;
+        if !e_arc.is_finite() {
+            return Err("円弧の押出量が有限ではありません。".into());
+        }
         let relative = self.job.profile.relative_e;
-        let e_sum: f64 = segs.iter().map(|m| m.e).sum();
         self.top_z = self.top_z.max(end.to[2]);
-        self.e_abs += e_sum;
-        let e = if relative { e_sum } else { self.e_abs };
+        self.e_abs += e_arc;
+        let e = if relative { e_arc } else { self.e_abs };
         let mut words = vec![if ccw { "G3" } else { "G2" }.to_string()];
         words.extend(self.axis_words(end.to));
         words.push(format!(
@@ -2583,9 +2588,56 @@ pub(crate) enum Piece {
     },
 }
 
+/// Radius and positive sweep angle (radians) from `start` to `end` around `center`
+/// in the given direction. Equal start and end points mean a full circle (2π), as in
+/// G-code. Returns `None` for a zero or non-finite radius.
+pub(crate) fn arc_geometry(
+    start: [f64; 2],
+    end: [f64; 2],
+    center: [f64; 2],
+    ccw: bool,
+) -> Option<(f64, f64)> {
+    let radius = (start[0] - center[0]).hypot(start[1] - center[1]);
+    let end_radius = (end[0] - center[0]).hypot(end[1] - center[1]);
+    if !radius.is_finite() || !end_radius.is_finite() || radius <= 1e-9 || end_radius <= 1e-9 {
+        return None;
+    }
+    let sweep = if (end[0] - start[0]).hypot(end[1] - start[1]) <= 1e-12 {
+        2.0 * PI
+    } else {
+        let t0 = (start[1] - center[1]).atan2(start[0] - center[0]);
+        let t1 = (end[1] - center[1]).atan2(end[0] - center[0]);
+        if ccw {
+            (t1 - t0).rem_euclid(2.0 * PI)
+        } else {
+            (t0 - t1).rem_euclid(2.0 * PI)
+        }
+    };
+    (sweep.is_finite() && sweep > 0.0).then_some((radius, sweep))
+}
+
+/// Points of a held print run: its start followed by every move's end.
+pub(crate) fn run_points(run: &[Move]) -> Vec<[f64; 3]> {
+    let mut pts = Vec::with_capacity(run.len() + 1);
+    if let Some(first) = run.first() {
+        pts.push(first.from);
+        pts.extend(run.iter().map(|m| m.to));
+    }
+    pts
+}
+
+/// Pieces emitted for a held print run. With arcs off, or for too short a run,
+/// every move stays one line.
+pub(crate) fn run_pieces(run: &[Move], tol: f64) -> Vec<Piece> {
+    if tol <= 0.0 || run.len() < MIN_ARC_SEGMENTS {
+        return (0..run.len()).map(Piece::Line).collect();
+    }
+    fit_arcs(&run_points(run), tol)
+}
+
 /// Greedy arc fitting over a polyline `pts` (segment k runs from `pts[k]` to `pts[k+1]`).
-/// Every point an arc covers lies within `tol` of its circle, and the arc keeps the
-/// polyline's direction of travel.
+/// Every point an arc covers lies within `tol` of its circle, every chord stays within
+/// `tol` of the arc, and the arc keeps the polyline's direction of travel.
 pub(crate) fn fit_arcs(pts: &[[f64; 3]], tol: f64) -> Vec<Piece> {
     let segments = pts.len().saturating_sub(1);
     let mut out = Vec::new();
@@ -2642,7 +2694,7 @@ fn arc_through(window: &[[f64; 3]], tol: f64) -> Option<(bool, [f64; 2])> {
     let ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
     let uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
     let r = (ax - ux).hypot(ay - uy);
-    if !r.is_finite() || r > MAX_ARC_RADIUS_MM {
+    if !r.is_finite() || r <= 1e-9 || r > MAX_ARC_RADIUS_MM {
         return None;
     }
     let ccw = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) > 0.0;
@@ -2666,6 +2718,26 @@ fn arc_through(window: &[[f64; 3]], tol: f64) -> Option<(bool, [f64; 2])> {
     }
     if prev <= 0.0 || prev >= 2.0 * PI - 1e-6 {
         return None;
+    }
+    // Being on the circle is not enough: a straight chord between two vertices
+    // cuts inside the arc. The closest point of each chord to the centre gives the
+    // maximum gap (the sagitta when the vertices are on the circle), which must
+    // stay within the same tolerance as the vertices.
+    for pair in window.windows(2) {
+        let (Some(p), Some(q)) = (pair.first(), pair.get(1)) else {
+            return None;
+        };
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let len2 = dx * dx + dy * dy;
+        let closest = if len2 > 1e-24 {
+            let t = (((ux - p[0]) * dx + (uy - p[1]) * dy) / len2).clamp(0.0, 1.0);
+            (p[0] + t * dx - ux).hypot(p[1] + t * dy - uy)
+        } else {
+            (p[0] - ux).hypot(p[1] - uy)
+        };
+        if (r - closest).abs() > tol + 1e-9 {
+            return None;
+        }
     }
     Some((ccw, [ux, uy]))
 }
@@ -3554,6 +3626,122 @@ mod tests {
                 .any(|l| l.starts_with("G2 ") || l.starts_with("G3 "))
         );
         assert!(lines(arcs.as_str()) < lines(plain.as_str()));
+    }
+
+    #[test]
+    fn arc_fitting_rejects_coarse_and_asymmetric_chords() {
+        let pts = |degrees: &[f64]| -> Vec<[f64; 3]> {
+            degrees
+                .iter()
+                .map(|&d| {
+                    let t = d.to_radians();
+                    [30.0 + 10.0 * t.cos(), 30.0 + 10.0 * t.sin(), 0.2]
+                })
+                .collect()
+        };
+        for degrees in [[0.0, 10.0, 20.0, 180.0], [0.0, 60.0, 120.0, 180.0]] {
+            let pieces = fit_arcs(&pts(&degrees), 0.001);
+            assert_eq!(pieces.len(), 3, "{pieces:?}");
+            assert!(
+                pieces.iter().all(|p| matches!(*p, Piece::Line(_))),
+                "{degrees:?}: {pieces:?}"
+            );
+        }
+        // A 60 degree chord of radius 10 has a 1.34 mm sagitta. It only fits
+        // when the tolerance is at least that gap.
+        let coarse = pts(&[0.0, 60.0, 120.0, 180.0]);
+        assert!(
+            fit_arcs(&coarse, 1.0)
+                .iter()
+                .all(|p| matches!(*p, Piece::Line(_)))
+        );
+        let pieces = fit_arcs(&coarse, 1.4);
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        assert!(
+            matches!(
+                pieces[0],
+                Piece::Arc {
+                    first: 0,
+                    last: 3,
+                    ..
+                }
+            ),
+            "{pieces:?}"
+        );
+
+        // The rendered job uses lines, not an arc that would round the corners.
+        let mut job = job_with(vec![PathSeg {
+            pts: pts(&[0.0, 10.0, 20.0, 180.0]),
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }]);
+        job.profile.arc_tol_mm = 0.001;
+        let (text, _) = job.render(&never).unwrap();
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("G2 ") || l.starts_with("G3 ")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn arc_extrusion_uses_arc_length_not_chord_sum() {
+        let pts: Vec<[f64; 3]> = (0..=6)
+            .map(|k| {
+                let t = PI * k as f64 / 6.0;
+                [50.0 + 10.0 * t.cos(), 50.0 + 10.0 * t.sin(), 0.2]
+            })
+            .collect();
+        let arc_len = PI * 10.0;
+        let chord_len = 6.0 * 2.0 * 10.0 * (PI / 12.0).sin();
+        assert!(
+            (arc_len - chord_len).abs() > 0.1,
+            "{arc_len} vs {chord_len}"
+        );
+        for relative in [false, true] {
+            let mut job = job_with(vec![PathSeg {
+                pts: pts.clone(),
+                kind: PathKind::Outer,
+                layer: 0,
+                rank: 0,
+                closed: false,
+            }]);
+            job.profile.relative_e = relative;
+            job.profile.arc_tol_mm = 0.5;
+            let e_per_mm = extrusion_e(
+                1.0,
+                job.profile.width,
+                job.profile.layer_h,
+                job.printer.filament_d,
+            ) * job.profile.flow_pct
+                / 100.0;
+            let (text, _) = job.render(&never).unwrap();
+            let arcs: Vec<&str> = text
+                .lines()
+                .filter(|l| l.starts_with("G2 ") || l.starts_with("G3 "))
+                .collect();
+            assert_eq!(arcs.len(), 1, "{text}");
+            assert!(arcs[0].starts_with("G3 "), "{}", arcs[0]);
+            let e: f64 = arcs[0]
+                .split_ascii_whitespace()
+                .find_map(|w| w.strip_prefix('E'))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let expected = arc_len * e_per_mm;
+            assert!(
+                (e - expected).abs() < 0.002,
+                "relative={relative}: arc E {e}, expected {expected}"
+            );
+            assert!(
+                (e - chord_len * e_per_mm).abs() > 0.005,
+                "relative={relative}: arc E {e} still matches chord sum {}",
+                chord_len * e_per_mm
+            );
+        }
     }
 
     #[test]
