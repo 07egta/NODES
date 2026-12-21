@@ -516,7 +516,7 @@ mod step_style_override {
 
     const PLAIN: &str = include_str!("fixtures/step_style_box.stp");
 
-    fn with_override(base: u64, over: u64, membership: &str) -> String {
+    fn with_override(plain: &str, base: u64, over: u64, membership: &str) -> String {
         let blue = format!("#{base}=STYLED_ITEM('blue',(#130),#123);");
         let red = format!("#{over}=OVER_RIDING_STYLED_ITEM('red',(#142),#123,#{base});");
         let defs = r#"#136=COLOUR_RGB('',1.,0.,0.);
@@ -526,16 +526,21 @@ mod step_style_override {
 #140=SURFACE_SIDE_STYLE('',(#139));
 #141=SURFACE_STYLE_USAGE(.BOTH.,#140);
 #142=PRESENTATION_STYLE_ASSIGNMENT((#141));"#;
-        PLAIN
+        let normal = plain.replace("\r\n", "\n");
+        let (data, suffix) = normal
+            .rsplit_once("\nENDSEC;\nEND-ISO-10303-21;")
+            .expect("STEP test fixture footer missing");
+        assert!(data.contains("#131=STYLED_ITEM('color',(#130),#123);"));
+        assert!(data.contains(
+            "#135=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#131),#9);"
+        ));
+        let prepared = data
             .replace("#131=STYLED_ITEM('color',(#130),#123);", &blue)
             .replace(
                 "#135=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#131),#9);",
                 membership,
-            )
-            .replace(
-                "\nENDSEC;\nEND-ISO-10303-21;",
-                &format!("\n{defs}\n{red}\nENDSEC;\nEND-ISO-10303-21;"),
-            )
+            );
+        format!("{prepared}\n{defs}\n{red}\nENDSEC;\nEND-ISO-10303-21;{suffix}")
     }
 
     fn surface_color(text: &str) -> [f32; 3] {
@@ -550,14 +555,22 @@ mod step_style_override {
 
     #[test]
     fn explicit_same_presentation_override_wins_in_either_entity_numbering() {
-        for (base, over) in [(131, 143), (143, 131)] {
-            let membership = format!(
-                "#135=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#{base},#{over}),#9);"
-            );
-            assert_eq!(
-                surface_color(&with_override(base, over, &membership)),
-                [1., 0., 0.]
-            );
+        let base_text = PLAIN.replace("\r\n", "\n");
+        for line_ending in ["\n", "\r\n"] {
+            let source = base_text.replace("\n", line_ending);
+            for (base, over) in [(131, 143), (143, 131)] {
+                let membership = format!(
+                    "#135=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#{base},#{over}),#9);"
+                );
+                let input = with_override(&source, base, over, &membership);
+                let lf = input.replace("\r\n", "\n");
+                let formatted = lf.replace("\n", line_ending);
+                assert_eq!(
+                    surface_color(&formatted),
+                    [1., 0., 0.],
+                    "source line ending {line_ending:?}"
+                );
+            }
         }
     }
 
@@ -567,9 +580,14 @@ mod step_style_override {
         assert_eq!(surface_color(PLAIN), blue);
         let member = "#135=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#143),#9);";
         let other = "#144=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#131),#9);";
-        assert_eq!(surface_color(&with_override(143, 131, member)), blue);
+        assert_eq!(surface_color(&with_override(PLAIN, 143, 131, member)), blue);
         assert_eq!(
-            surface_color(&with_override(143, 131, &format!("{member}\n{other}"))),
+            surface_color(&with_override(
+                PLAIN,
+                143,
+                131,
+                &format!("{member}\n{other}")
+            )),
             blue
         );
     }
