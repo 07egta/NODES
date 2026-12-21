@@ -278,7 +278,13 @@ pub fn guarded() -> bool {
 }
 
 /// Run third-party kernel code, converting a panic into an error.
+///
+/// Once the work is cancelled ([`watch::cancellable`]) a guarded step does not start: it fails
+/// at once, so the steps after a cancellation cost nothing (their results are thrown away).
 pub fn guard<T>(what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if watch::is_cancelled() {
+        return Err(watch::cancelled_error(what));
+    }
     struct Depth;
     impl Drop for Depth {
         fn drop(&mut self) {
