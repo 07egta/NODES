@@ -1236,9 +1236,10 @@ impl Viewport {
                 Sense::click_and_drag(),
             )
         });
-        let cube_input = cube_response.as_ref().is_some_and(|cube| {
-            cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked() || cube.hovered()
+        let cube_engaged = cube_response.as_ref().is_some_and(|cube| {
+            cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked()
         });
+        let cube_input = cube_engaged || cube_response.as_ref().is_some_and(|cube| cube.hovered());
         if let (Some(area), Some(cube)) = (cube_rect, cube_response.as_ref())
             && cube.clicked_by(PointerButton::Primary)
             && let Some(pointer) = cube.interact_pointer_pos()
@@ -1381,15 +1382,17 @@ impl Viewport {
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         let (alt, primary_down) = ui.input(|i| (i.modifiers.alt, i.pointer.primary_down()));
         let was_capturing = self.precision_measure.capturing();
-        let box_available = focused
+        let scene_input_available = focused
             && !touch.block_pointer
-            && !cube_input
             && self.box_select_enabled
             && items.is_some()
             && self.cage_overlay.is_none()
             && !gumball_used;
+        let box_available = scene_input_available && !cube_input;
+        // Passive hover still reserves the cube's screen region, but doesn't
+        // change the view or invalidate a measurement already in progress.
         self.precision_measure
-            .validate_capture(self.generation, box_available);
+            .validate_capture(self.generation, scene_input_available && !cube_engaged);
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -4645,6 +4648,91 @@ mod box_select_gesture_tests {
         /// Explicit input clock, so separate presses never merge into an
         /// egui double click (egui otherwise advances 1/60 s per frame).
         time: f64,
+    }
+
+    #[test]
+    fn passive_orientation_cube_hover_keeps_the_measurement_anchor() {
+        let mut fixture = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        fixture.view.snap.enable_for_test();
+        fixture.view.show_grid = false;
+        fixture.view.show_orientation_cube = true;
+        fixture.frame(no, vec![]);
+        let viewport = fixture.view.test_viewport_rect().unwrap();
+        let widget = orientation::region(viewport).unwrap().center();
+        let a = fixture.view.test_project([0., 0., 0.]).unwrap();
+        let b = fixture.view.test_project([60., 0., 0.]).unwrap();
+        fixture.view.precision_measure.begin_capture();
+        fixture.press(a, no);
+        fixture.release(a, no);
+        assert!(fixture.view.precision_measure.capturing());
+        let camera = (
+            fixture.view.yaw,
+            fixture.view.pitch,
+            fixture.view.generation,
+        );
+
+        fixture.frame(no, vec![egui::Event::PointerMoved(widget)]);
+        assert_eq!(
+            (
+                fixture.view.yaw,
+                fixture.view.pitch,
+                fixture.view.generation
+            ),
+            camera
+        );
+        assert!(
+            fixture.view.precision_measure.capturing(),
+            "passive cube hover canceled an unfinished measurement"
+        );
+        assert!(fixture.picked.is_none());
+
+        fixture.press(b, no);
+        fixture.release(b, no);
+        assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.));
+        assert!(fixture.picked.is_none());
+    }
+
+    #[test]
+    fn genuine_orientation_cube_press_still_cancels_measurement() {
+        let mut fixture = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        fixture.view.set_view("front");
+        fixture.view.snap.enable_for_test();
+        fixture.view.show_grid = false;
+        fixture.view.show_orientation_cube = true;
+        fixture.frame(no, vec![]);
+        let viewport = fixture.view.test_viewport_rect().unwrap();
+        let widget = orientation::region(viewport).unwrap().center() + Vec2::new(14., -14.);
+        let a = fixture.view.test_project([0., 0., 0.]).unwrap();
+        fixture.view.precision_measure.begin_capture();
+        fixture.press(a, no);
+        fixture.release(a, no);
+        assert!(fixture.view.precision_measure.capturing());
+        let before = (
+            fixture.view.yaw,
+            fixture.view.pitch,
+            fixture.view.generation,
+        );
+        fixture.frame(no, vec![egui::Event::PointerMoved(widget)]);
+        assert!(fixture.view.precision_measure.capturing());
+        fixture.press(widget, no);
+        assert!(!fixture.view.precision_measure.capturing());
+        assert_eq!(fixture.view.precision_measure.captured_value(), None);
+        assert_eq!(
+            (
+                fixture.view.yaw,
+                fixture.view.pitch,
+                fixture.view.generation
+            ),
+            before
+        );
+        assert!(fixture.picked.is_none());
+        fixture.release(widget, no);
+        assert!((fixture.view.yaw + FRAC_PI_4).abs() < 1e-12);
+        assert!((fixture.view.pitch - (1_f64 / 2_f64.sqrt()).atan()).abs() < 1e-12);
+        assert!(!fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
     }
 
     #[test]
