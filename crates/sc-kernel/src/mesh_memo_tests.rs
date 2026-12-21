@@ -1,5 +1,8 @@
 use super::*;
 use crate::{BoolOp, boolean, box_solid, cylinder, measure};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
 
 /// A plate with a row of holes and a rounded rim along one edge (so that it is no prism the 2D
 /// route would take), as a large body many small regions are cut from.
@@ -62,4 +65,107 @@ fn a_copy_with_another_solid_makes_its_own_meshes() {
     let m = swapped.tessellate_with(0.5, true).unwrap();
     assert_eq!(m.triangles.len(), other.tessellate_with(0.5, true).unwrap().triangles.len());
     assert!(swapped.boolean_meshes(0.01).is_none());
+}
+
+/// A cancelled caller neither waits for the mesh memo's lock nor takes a cached mesh, whether
+/// another thread is holding the lock to initialize the memo or the mesh is already cached.
+#[test]
+fn cancelled_tessellation_does_not_wait_for_or_take_the_mesh_memo() {
+    let kept = box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap().keeping_meshes();
+    let memo = kept.meshes.as_ref().unwrap();
+    let held = Barrier::new(2);
+    std::thread::scope(|s| {
+        let locker = s.spawn(|| {
+            let guard = memo.made.lock().unwrap();
+            held.wait();
+            std::thread::sleep(Duration::from_millis(1000));
+            drop(guard);
+        });
+        held.wait();
+        let started = Instant::now();
+        let r = crate::watch::cancellable(Arc::new(|| true), || kept.tessellate(0.5));
+        let waited = started.elapsed();
+        assert!(r.is_err_and(|e| e.to_string().contains("cancelled")), "cancelled caller must not get a mesh");
+        assert!(waited < Duration::from_millis(500), "cancelled caller waited {waited:?} for the memo lock");
+        locker.join().unwrap();
+    });
+    let reference = kept.tessellate(0.5).unwrap();
+    assert!(!memo.made.lock().unwrap().is_empty());
+    let r = crate::watch::cancellable(Arc::new(|| true), || kept.tessellate(0.5));
+    assert!(r.is_err_and(|e| e.to_string().contains("cancelled")), "cancelled caller must not take the cached mesh");
+    assert_eq!(kept.tessellate(0.5).unwrap().triangles, reference.triangles);
+}
+
+/// Boolean shells in the memo obey the same cancellation rule as tessellations.
+#[test]
+fn cancelled_boolean_meshes_does_not_wait_for_or_take_the_shell_memo() {
+    let kept = box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap().keeping_meshes();
+    let memo = kept.meshes.as_ref().unwrap();
+    let held = Barrier::new(2);
+    std::thread::scope(|s| {
+        let locker = s.spawn(|| {
+            let guard = memo.shells.lock().unwrap();
+            held.wait();
+            std::thread::sleep(Duration::from_millis(1000));
+            drop(guard);
+        });
+        held.wait();
+        let started = Instant::now();
+        let r = crate::watch::cancellable(Arc::new(|| true), || kept.boolean_meshes(0.05));
+        let waited = started.elapsed();
+        assert!(r.is_none(), "cancelled caller must not get boolean meshes");
+        assert!(waited < Duration::from_millis(500), "cancelled caller waited {waited:?} for the shell memo lock");
+        locker.join().unwrap();
+    });
+    let reference = kept.boolean_meshes(0.05).expect("uncancelled boolean meshes");
+    assert!(!memo.shells.lock().unwrap().is_empty());
+    let r = crate::watch::cancellable(Arc::new(|| true), || kept.boolean_meshes(0.05));
+    assert!(r.is_none(), "cancelled caller must not take cached boolean meshes");
+    let cached = kept.boolean_meshes(0.05).expect("cached boolean meshes");
+    assert_eq!(cached.len(), reference.len());
+}
+
+/// A cached volume is not returned to a caller cancelled before asking.
+#[test]
+fn cancelled_volume_lookup_does_not_take_the_cached_volume() {
+    let body = box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap();
+    let want = body.volume_at(0.05).expect("volume");
+    assert!(want > 0.0);
+    let r = crate::watch::cancellable(Arc::new(|| true), || body.volume_at(0.05));
+    assert!(r.is_none(), "cancelled caller must not get the cached volume");
+    assert_eq!(body.volume_at(0.05), Some(want));
+}
+
+/// A check that lets the first cancellation check pass (before taking a lock) and says stop
+/// from the second (after taking it) on.
+fn check_after_first() -> (Arc<dyn Fn() -> bool + Send + Sync>, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    (Arc::new(move || count.fetch_add(1, Ordering::Relaxed) > 0), calls)
+}
+
+/// The check before taking a memo's lock passes, and the one after taking it must still keep a
+/// cached result away from the cancelled caller.
+#[test]
+fn cancellation_after_taking_a_cache_lock_keeps_the_cached_result_away() {
+    let kept = box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap().keeping_meshes();
+    let mesh = kept.tessellate(0.5).unwrap();
+    let shells = kept.boolean_meshes(0.05).expect("boolean meshes");
+    let (check, calls) = check_after_first();
+    let r = crate::watch::cancellable(check, || kept.tessellate(0.5));
+    assert!(r.is_err_and(|e| e.to_string().contains("cancelled")), "cancelled caller must not take the cached mesh");
+    assert!(calls.load(Ordering::Relaxed) >= 2);
+    assert_eq!(kept.tessellate(0.5).unwrap().triangles, mesh.triangles);
+    let (check, calls) = check_after_first();
+    let r = crate::watch::cancellable(check, || kept.boolean_meshes(0.05));
+    assert!(r.is_none(), "cancelled caller must not take the cached boolean meshes");
+    assert!(calls.load(Ordering::Relaxed) >= 2);
+    assert_eq!(kept.boolean_meshes(0.05).expect("cached boolean meshes").len(), shells.len());
+    let body = box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap();
+    let want = body.volume_at(0.05).expect("volume");
+    let (check, calls) = check_after_first();
+    let r = crate::watch::cancellable(check, || body.volume_at(0.05));
+    assert!(r.is_none(), "cancelled caller must not take the cached volume");
+    assert!(calls.load(Ordering::Relaxed) >= 2);
+    assert_eq!(body.volume_at(0.05), Some(want));
 }
