@@ -28,6 +28,9 @@ impl NodesApp {
     /// Unlike Save/Save As, this never updates the active path, clears the
     /// dirty flag, advances the autosave clock or deletes a recovery slot.
     pub(super) fn manual_backup_to(&mut self, destination: &Path) -> bool {
+        if self.refuse_pending_open_overwrite(destination) {
+            return false;
+        }
         let protected = self
             .file_path
             .as_deref()
