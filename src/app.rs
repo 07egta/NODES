@@ -680,7 +680,7 @@ pub struct NodesApp {
     edits: EditTracker,
     last_autosave: Instant,
     recovery: Vec<PathBuf>,
-    recovery_inspection: Option<(PathBuf, String)>,
+    recovery_inspection: Option<RecoveryInspection>,
     recovery_slot: Option<persistence::RecoverySlot>,
     /// A recovered document must first be published at a new, unused path.
     recovered_copy: bool,
@@ -6282,9 +6282,8 @@ impl NodesApp {
                 self.notify(format!("復旧できませんでした: {error}"), true);
             }
         } else if let Some(path) = inspect {
-            let summary = persistence::recovery_comparison_label(&path)
-                .unwrap_or_else(|error| format!("復旧できません: {error}"));
-            self.recovery_inspection = Some((path, summary));
+            let snapshot = persistence::inspect_recovery(&path);
+            self.recovery_inspection = Some(RecoveryInspection { path, snapshot });
             ctx.request_repaint();
         }
     }
@@ -6292,7 +6291,25 @@ impl NodesApp {
     fn restore_recovery(&mut self, path: &Path, ctx: &egui::Context) -> Result<(), String> {
         // Validate (including the recovery checksum) before mutating the
         // active document or any UI state.
-        let recovery = persistence::load_recovery(path)?;
+        let recovery = match self
+            .recovery_inspection
+            .as_mut()
+            .filter(|inspected| inspected.path == path)
+        {
+            Some(inspected) => {
+                let result = match &inspected.snapshot {
+                    Ok(snapshot) => snapshot.open_if_current(path),
+                    Err(_) => return Err("内容を確認し直してください。".into()),
+                };
+                if let Err(error) = &result {
+                    // Keep the row blocked until re-inspection, including if
+                    // this Open click happened during atomic checkpoint replacement.
+                    inspected.snapshot = Err(error.clone());
+                }
+                result?
+            }
+            None => persistence::load_recovery(path)?,
+        };
         self.install_document(recovery, None, true, ctx);
         self.recovery_inspection = None;
         Ok(())
@@ -7562,11 +7579,16 @@ mod import_path_ui_tests {
     }
 }
 
+struct RecoveryInspection {
+    path: PathBuf,
+    snapshot: Result<persistence::RecoveryComparison, String>,
+}
+
 /// Returns (row to open, skip, row to inspect). Inspection is read-only.
 fn recovery_modal_choice(
     ctx: &egui::Context,
     recovery: &[PathBuf],
-    inspection: Option<&(PathBuf, String)>,
+    inspection: Option<&RecoveryInspection>,
 ) -> (Option<PathBuf>, bool, Option<PathBuf>) {
     let mut selected = None;
     let mut inspect = None;
@@ -7604,10 +7626,15 @@ fn recovery_modal_choice(
                     if ui.button("内容と世代差分を確認").clicked() {
                         inspect = Some(path.clone());
                     }
-                    if let Some((inspected, summary)) = inspection
-                        && inspected == path
+                    if let Some(inspected) = inspection
+                        && &inspected.path == path
                     {
-                        ui.label(theme::small(summary.clone()));
+                        let text = inspected
+                            .snapshot
+                            .as_ref()
+                            .map(|snapshot| snapshot.label.as_str())
+                            .unwrap_or_else(|error| error.as_str());
+                        ui.label(theme::small(text));
                     }
                 }
             });
@@ -9438,6 +9465,114 @@ mod startup_recovery_tests {
         assert_eq!(app.recovery, vec![snapshot.clone()]);
         assert_eq!(std::fs::read(&project_path).unwrap(), original);
         assert_eq!(persistence::load(&snapshot).unwrap(), unsaved);
+    }
+
+    #[test]
+    fn recovery_preview_does_not_authorize_a_checkpoint_rewritten_in_place() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+
+        let root = scratch("confirmed-recovery-generation");
+        let original_path = root.0.join("現在の作品.morph");
+        let original = Project::new("現在の作品", Graph::default());
+        persistence::save(&original_path, &original).unwrap();
+        let original_bytes = std::fs::read(&original_path).unwrap();
+        let legacy = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let inspected = Project::new("確認した版", Graph::default());
+        let replacement = Project::new("後から書かれた版", Graph::default());
+        slot.save(&inspected).unwrap();
+        let candidate = slot.path().to_path_buf();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app =
+            NodesApp::new_with_recovery_path(&cc, Some(original_path.clone()), None, Some(legacy));
+
+        fn text_pos(shape: &Shape, clip: Rect, text: &str, exact: bool) -> Option<Pos2> {
+            match shape {
+                Shape::Text(label) => {
+                    let content = label.galley.text();
+                    let hit = if exact {
+                        content == text
+                    } else {
+                        content.contains(text)
+                    };
+                    let pos = label.visual_bounding_rect().center();
+                    (hit && clip.contains(pos)).then_some(pos)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|s| text_pos(s, clip, text, exact)),
+                _ => None,
+            }
+        }
+        let run = |a: &mut NodesApp, events| {
+            ctx.run(
+                RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 760.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| a.recovery_dialog(ctx),
+            )
+        };
+        let find = |frame: &egui::FullOutput, text, exact| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|s| text_pos(&s.shape, s.clip_rect, text, exact))
+        };
+        let click = |a: &mut NodesApp, title| {
+            let _ = run(a, vec![]);
+            let seen = run(a, vec![]);
+            let pos = find(&seen, title, true).expect("actual recovery modal button");
+            let _ = run(a, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = run(
+                    a,
+                    vec![Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        assert_eq!(app.recovery, vec![candidate.clone()]);
+        click(&mut app, "内容と世代差分を確認");
+        assert!(find(&run(&mut app, vec![]), "確認した版", false).is_some());
+        slot.save(&replacement).unwrap();
+        let newer_bytes = std::fs::read(&candidate).unwrap();
+        assert!(
+            find(&run(&mut app, vec![]), "確認した版", false).is_some(),
+            "precondition: the on-screen preview is still the inspected bytes"
+        );
+        click(&mut app, "復旧ファイル 1 を開く");
+        assert_eq!(
+            app.project, original,
+            "opening installed a different generation than the visible preview"
+        );
+        assert_eq!(app.file_path.as_ref(), Some(&original_path));
+        assert!(!app.recovered_copy);
+        assert!(find(&run(&mut app, vec![]), "内容を確認し直してください", false).is_some());
+
+        // A repeated click still cannot authorize unseen bytes.
+        click(&mut app, "復旧ファイル 1 を開く");
+        assert_eq!(app.project, original);
+        assert_eq!(std::fs::read(&candidate).unwrap(), newer_bytes);
+        assert_eq!(persistence::load_recovery(&candidate).unwrap(), replacement);
+        assert_eq!(
+            persistence::load_recovery(&candidate.with_file_name("previous.morph")).unwrap(),
+            inspected
+        );
+
+        click(&mut app, "内容と世代差分を確認");
+        assert!(find(&run(&mut app, vec![]), "後から書かれた版", false).is_some());
+        click(&mut app, "復旧ファイル 1 を開く");
+        assert_eq!(app.project, replacement);
+        assert!(app.file_path.is_none() && app.recovered_copy);
+        assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&candidate).unwrap(), newer_bytes);
     }
 
     #[test]
