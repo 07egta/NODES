@@ -213,6 +213,26 @@ fn three_four_five_and_seven_sided_planes_keep_their_boundary_and_curvature() {
 }
 
 #[test]
+fn regular_triangles_quads_pentagons_and_octagons_fill_their_plane() {
+    for sides in [3usize, 4, 5, 8] {
+        let vertices: Vec<_> = (0..sides).map(|k| radial(TAU * k as f64 / sides as f64) * 10.0).collect();
+        let mut stations = |k: usize, ts: &[f64]| -> Result<Vec<Station>, String> {
+            let (a, b) = (vertices[k], vertices[(k + 1) % sides]);
+            Ok(ts.iter().map(|&t| Station { p: a.lerp(b, t), up: Vec3::Z, across: None, corner: t == 0.0, clash: false }).collect())
+        };
+        let fill = fill_general(sides, &mut stations, &spec(&[])).unwrap();
+        assert!(fill.deviation <= TOL, "{sides} sides: {}", fill.deviation);
+        assert_eq!(fill.curvature_samples, 0);
+        for u in 1..10 {
+            for v in 1..10 {
+                let p = at(&fill.surface, u as f64 / 10.0, v as f64 / 10.0);
+                assert!(p.z.abs() < 1e-8, "{sides} sides: {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn final_point_check_does_not_reuse_the_pre_deformation_gap() {
     let plane = |z: f64| {
         let points = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X + Vec3::Y].map(|p| p + Vec3::Z * z);

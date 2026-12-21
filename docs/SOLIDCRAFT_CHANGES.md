@@ -32,6 +32,8 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
+| 2026-12-15 | `crates/sc-kernel/src/par.rs`, `vendor/truck-meshalgo/src/cancel.rs` ほか（`vendor/README.md`） | 取り消しの確認を持つ仕事の並列処理は、その仕事専用の rayon プール（使い終わったら次の仕事に再利用）で動かす（`truck_meshalgo::cancel::isolated`） | 共有プールでは、止めた仕事のスレッドが別の仕事の面を盗んで終わるまで戻れず（停止後最大約 0.5 秒）、新しい仕事は空きスレッドを待った（開始まで最大約 0.4 秒）ため。結果は変わらない |
+| 2026-12-14 | `crates/sc-kernel/src/{watch,lib,par,body,ops,offset,heal,boolean_record}.rs`, `crates/sc-kernel/src/step_in/mod.rs`, `vendor/truck-meshalgo`, `vendor/truck-shapeops` | `watch::cancellable` と `watch::Cancel` を追加し、テッセレーション（面の三角形分割の途中を含む）とブーリアン（面の組・面の分割・交線ごと）の中で取り消しを確かめる。取り消し後の結果は捨て、本体のキャッシュにも残さない。truck 側の変更は `vendor/README.md` | パラメータ変更のあとも重いノードが数秒〜数十秒 CPU を使い続けたため。取り消しが無いときの結果はビット単位で同じ |
 | 2026-12-07 | `crates/sc-geom/src/bvh{,_triangles,_tests}.rs` | 三角形専用 BVH の分割、探索、Refit、点・領域検索とベンチマーク | f64 と既存 API を維持し、依存を増やさず大規模メッシュを扱う |
 | 2026-12-07 | `crates/sc-geom/src/mass_quadrature.rs` | 非トリムNURBSの求積格子で軸基底と局所同次制御格子を再利用 | 評価位置・加算順・許容誤差・細分規則を変えずに曲面偏導関数の重複計算を削減 |
 | 2026-11-27 | `crates/sc-geom/Cargo.toml`, `crates/sc-kernel/Cargo.toml` | `workspace = true` の継承を明示値に置き換え、`publish = false`、`rust-version = "1.88"`。lint 設定は SolidCraft の workspace と同じ内容を各 crate に複写 | NODES の workspace は SolidCraft の workspace 定義を持たないため |
@@ -116,3 +118,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
 | 2026-11-29 | `crates/sc-kernel/src/tess/uv.rs` | 平面投影の3D残差判定、上限付き探索候補選別、回帰テスト | 許容誤差を超える境界点の拒否と曲面探索の改善。詳細は [移植記録](development/NVIDIA_KERNEL_OMEGA10.md) |
+
+## 2026-12-12 曲線のノット削減
+
+既存の `sc-geom` の単一ノット削除と逆挿入の計算を共有し、複数のノットを削減するときに元の曲線からの位置誤差を区間ごとに追跡する処理を NODES で実装。対象は `spline_reduction.rs` と `spline_reduction/adaptive.rs`。検証方法は[ノット削減の記録](development/NURBS_SPLINE_REDUCTION_259.md)を参照。

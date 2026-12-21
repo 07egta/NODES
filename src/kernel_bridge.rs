@@ -35,15 +35,41 @@ pub mod tol {
     pub const CHORD_FRACTION: f64 = 1e-3;
     pub const CHORD_MIN: f64 = 0.005;
     pub const CHORD_MAX: f64 = 0.25;
+    /// The finest chord a large body is meshed at, as a fraction of its size. [`CHORD_MAX`]
+    /// alone made the triangle count grow with the body (a sphere of radius 1e4 mm needed
+    /// 700 000 triangles, beyond [`super::limits::MAX_TRIANGLES`]), so above
+    /// `CHORD_MAX / CHORD_LARGE_FRACTION` (2.5 m) the chord follows the size again. A body
+    /// then never has more than 10 000 chords across its diagonal: about 90 000 triangles for
+    /// the densest primitive (a torus), whatever its size. Below 2.5 m nothing changes.
+    pub const CHORD_LARGE_FRACTION: f64 = 1e-4;
     /// Maximum volume difference accepted for a faceted Boolean preview.
     pub const BOOLEAN_PREVIEW_VOLUME_ERROR: f64 = 0.01;
-    /// Chord tolerance for a body of the given size (bounding-box diagonal, mm).
+    /// Chord tolerance for a body in one piece of the given size (bounding-box diagonal, mm).
     pub fn chord(size: f64) -> f64 {
+        chord_in_pieces(size, size)
+    }
+    /// Chord tolerance for a body of the given size whose largest separate piece has the size
+    /// `piece`. Only the piece makes the chord grow past [`CHORD_MAX`]: two 10 mm cylinders
+    /// 130 m apart span 130 m, yet a 13 m chord would flatten each of them into a sliver whose
+    /// mesh neither closes nor has a volume. A `piece` that is not finite, not positive, or
+    /// larger than `size` counts as `size`.
+    pub fn chord_in_pieces(size: f64, piece: f64) -> f64 {
         if size.is_finite() && size > 0. {
-            (size * CHORD_FRACTION).clamp(CHORD_MIN, CHORD_MAX)
+            let piece = if piece.is_finite() && piece > 0. {
+                piece.min(size)
+            } else {
+                size
+            };
+            (size * CHORD_FRACTION)
+                .clamp(CHORD_MIN, CHORD_MAX)
+                .max(piece * CHORD_LARGE_FRACTION)
         } else {
             CHORD_MAX
         }
+    }
+    /// [`chord_in_pieces`] for `body`: its size and the size of its largest piece.
+    pub fn body_chord(body: &solidcraft_kernel::Body) -> f64 {
+        chord_in_pieces(body.size(), body.piece_size())
     }
     /// Weld distance for display meshes of a body of the given size.
     pub fn weld(size: f64) -> f64 {
@@ -100,11 +126,16 @@ pub fn kernel_error(what: &str, e: KernelError) -> String {
 }
 
 /// Run a kernel call with panic protection, cancel checks and a Japanese error.
+/// Once the kernel's cancellation is set (`sk::watch::cancellable`, installed by the evaluator's
+/// caller) the call's result, error or not, is the stop itself: work cut short is never used.
 pub(crate) fn kernel<T>(what: &str, stop: Stop, f: impl FnOnce() -> sk::Result<T>) -> R<T> {
     stopped(stop)?;
-    let result = sk::guard(what, f).map_err(|e| kernel_error(what, e));
+    let result = sk::guard(what, f);
+    if sk::watch::is_cancelled() {
+        return Err(STOPPED.into());
+    }
     stopped(stop)?;
-    result
+    result.map_err(|e| kernel_error(what, e))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -291,7 +322,7 @@ pub fn boundary_edges(m: &Mesh) -> Vec<(u32, u32)> {
 pub fn display_mesh(body: &Body, stop: Stop) -> R<Mesh> {
     let size = body.size();
     let raw = kernel("メッシュ化", stop, || {
-        body.tessellate(tol::chord(size))
+        body.tessellate(tol::body_chord(body))
     })?;
     weld_tessellation(&raw, size, stop)
 }
@@ -310,9 +341,12 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
     }) {
         return Err("メッシュに無効な座標が含まれています。形の寸法を確認してください。".into());
     }
-    let (vertices, map) = weld(&points, tol::weld(size));
+    let (vertices, map) = weld_until(&points, tol::weld(size), stop).ok_or(STOPPED)?;
     let mut triangles = Vec::with_capacity(raw.triangles.len());
-    for t in &raw.triangles {
+    for (n, t) in raw.triangles.iter().enumerate() {
+        if n > 0 && n % CANCEL_STRIDE == 0 {
+            stopped(stop)?;
+        }
         let mut out = [0u32; 3];
         for k in 0..3 {
             let i = map
@@ -336,18 +370,32 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
 /// points and the new index of every input point. The distance test is inclusive.
 /// Invalid (negative or non-finite) tolerances leave the points unmerged.
 pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
+    // Never stopped, so always `Some`.
+    weld_until(points, eps, &|| false).unwrap_or_default()
+}
+
+/// How many points or triangles a mesh loop handles between two looks at the cancel flag
+/// (a few milliseconds of work). A mesh smaller than this is not looked at in between: the
+/// kernel call that made it has just looked.
+const CANCEL_STRIDE: usize = 65_536;
+
+/// [`weld`] that looks at the cancel flag as it goes: `None` once `stop` says so.
+fn weld_until(points: &[[f64; 3]], eps: f64, stop: Stop) -> Option<(Vec<[f64; 3]>, Vec<u32>)> {
     if !eps.is_finite() || eps < 0.0 {
-        return (
+        return Some((
             points.to_vec(),
             (0..points.len()).map(|i| i as u32).collect(),
-        );
+        ));
     }
     let cell = eps.max(f64::MIN_POSITIVE) * 4.;
     let key = |p: [f64; 3]| p.map(|v| (v / cell).floor() as i64);
     let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::with_capacity(points.len());
     let mut out: Vec<[f64; 3]> = Vec::with_capacity(points.len());
     let mut map = Vec::with_capacity(points.len());
-    for &p in points {
+    for (n, &p) in points.iter().enumerate() {
+        if n > 0 && n % CANCEL_STRIDE == 0 && stop() {
+            return None;
+        }
         let k = key(p);
         let mut found = None;
         'search: for dx in -1..=1 {
@@ -387,7 +435,7 @@ pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
         };
         map.push(i);
     }
-    (out, map)
+    Some((out, map))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -486,11 +534,19 @@ impl Piece {
 
 /// A curve as Bézier pieces in order, and whether it is closed.
 pub fn curve_pieces(c: &Curve, stop: Stop) -> R<(Vec<Piece>, bool)> {
+    curve_pieces_up_to(c, solidcraft_geom::bspline::MAX_SPLINE_DEGREE, stop)
+}
+
+/// [`curve_pieces`] with exact Bézier pieces for NURBS up to `degree`; a
+/// NURBS of higher degree (or another kind of geometry) becomes a polyline
+/// through its preview.
+fn curve_pieces_up_to(c: &Curve, degree: usize, stop: Stop) -> R<(Vec<Piece>, bool)> {
     let pieces = match c.geometry.as_ref() {
         Some(g) => match g.as_nurbs() {
             Some(n) if n.degree() <= solidcraft_geom::bspline::MAX_SPLINE_DEGREE => {
                 nurbs_pieces(n, g.domain(), stop)?
             }
+            Some(n) if n.degree() <= degree => nurbs_pieces_by_insertion(n, g.domain(), stop)?,
             _ => polyline_pieces(&g.preview(512, stop)?, g.closed()?)?,
         },
         None => polyline_pieces(&c.points, c.closed)?,
@@ -602,6 +658,84 @@ fn nurbs_pieces(n: &NurbsCurve, interval: [f64; 2], stop: Stop) -> R<Vec<Piece>>
             }
         }
         pieces.push(Piece { h: bez });
+    }
+    if reversed {
+        pieces.reverse();
+        for piece in &mut pieces {
+            piece.h.reverse();
+        }
+    }
+    Ok(pieces)
+}
+
+/// Exact Bézier decomposition of a NURBS of any degree over `interval`
+/// (reversed when it runs backwards): Boehm insertion of every break to
+/// multiplicity `degree` on the homogeneous control polygon, so each span's
+/// `degree + 1` controls are its Bézier controls. [`nurbs_pieces`] is limited
+/// to the spline kernel's degree; the curve-curve intersection uses this for
+/// higher degrees instead of a polyline through the preview.
+fn nurbs_pieces_by_insertion(n: &NurbsCurve, interval: [f64; 2], stop: Stop) -> R<Vec<Piece>> {
+    let p = n.degree();
+    let mut knots = n.knots().to_vec();
+    let mut h: Vec<[f64; 4]> = n
+        .control_points()
+        .into_iter()
+        .zip(n.weights())
+        .map(|(q, w)| [q[0] * w, q[1] * w, q[2] * w, w])
+        .collect();
+    let (lo, hi, reversed) = if interval[0] <= interval[1] {
+        (interval[0], interval[1], false)
+    } else {
+        (interval[1], interval[0], true)
+    };
+    let [start, end] = [knots[p], knots[h.len()]];
+    if !(lo.is_finite() && hi.is_finite() && hi > lo && lo >= start && hi <= end) {
+        return Err("曲線の定義域が空です。".into());
+    }
+    let mut breaks = vec![lo];
+    breaks.extend(knots.iter().copied().filter(|&k| k > lo && k < hi));
+    breaks.push(hi);
+    breaks.dedup();
+    if breaks.len() > limits::MAX_PIECES + 1 {
+        return Err(
+            "曲線のノットが多すぎます。「曲線を再構築」で制御点を減らしてください。".into(),
+        );
+    }
+    for &t in &breaks {
+        stopped(stop)?;
+        while knots.iter().filter(|&&k| k == t).count() < p {
+            // The non-empty span [knots[k], knots[k + 1]) holding `t`, or
+            // the last one for the domain's end.
+            let k = (p..h.len())
+                .rev()
+                .find(|&k| knots[k] < t || (knots[k] == t && t < end))
+                .ok_or("曲線の分解に失敗しました。")?;
+            let mut next = Vec::with_capacity(h.len() + 1);
+            for i in 0..=h.len() {
+                next.push(if i + p <= k {
+                    h[i]
+                } else if i > k {
+                    h[i - 1]
+                } else {
+                    let alpha = (t - knots[i]) / (knots[i + p] - knots[i]);
+                    std::array::from_fn(|d| h[i - 1][d] * (1. - alpha) + h[i][d] * alpha)
+                });
+            }
+            h = next;
+            knots.insert(k + 1, t);
+        }
+    }
+    let mut pieces = Vec::with_capacity(breaks.len());
+    for w in breaks.windows(2) {
+        // The last knot index at the span's start; its `p + 1` controls end there.
+        let k = knots
+            .iter()
+            .rposition(|&x| x == w[0])
+            .filter(|&k| k >= p && k < h.len())
+            .ok_or("曲線の分解に失敗しました。")?;
+        pieces.push(Piece {
+            h: h[k - p..=k].to_vec(),
+        });
     }
     if reversed {
         pieces.reverse();
@@ -1439,7 +1573,7 @@ fn faceted_boolean_preview(
     op: sk::BoolOp,
     stop: Stop,
 ) -> R<Mesh> {
-    let chord = tol::chord(result.size());
+    let chord = tol::body_chord(result);
     let a = a.keeping_meshes();
     let (target, tool) = kernel("ブーリアンの表示メッシュ", stop, || {
         Ok((a.tessellate(chord)?, b.tessellate(chord)?))
@@ -1616,7 +1750,7 @@ fn planned_native_boolean_preview(
 /// Edge pick points: every edge, or the listed edge numbers.
 pub(crate) fn edge_picks(b: &BrepValue, only: &[usize], stop: Stop) -> R<Vec<Vec3>> {
     let edges = kernel("稜線の取得", stop, || {
-        b.body().edges(tol::chord(b.body().size()))
+        b.body().edges(tol::body_chord(b.body()))
     })?;
     if only.is_empty() {
         return Ok(edges.iter().map(|e| e.mid).collect());
@@ -1662,7 +1796,7 @@ pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> 
     let t = positive("厚みの絶対値", thickness.abs())?;
     require_closed_brep("シェル", b, stop)?;
     let faces = kernel("面の取得", stop, || {
-        b.body().faces(tol::chord(b.body().size()))
+        b.body().faces(tol::body_chord(b.body()))
     })?;
     let selected = match open {
         Some(usize::MAX) => Some(
@@ -1785,9 +1919,9 @@ pub fn cap_holes(b: &BrepValue, stop: Stop) -> R<BrepValue> {
             loops.entry(root).or_default().push((pa, pc));
         }
     }
-    let size = b.body().size();
-    let edges = kernel("稜線の取得", stop, || b.body().edges(tol::chord(size)))?;
-    let near = tol::chord(size) * 4. + tol::ABS;
+    let chord = tol::body_chord(b.body());
+    let edges = kernel("稜線の取得", stop, || b.body().edges(chord))?;
+    let near = chord * 4. + tol::ABS;
     let mut caps: Vec<Body> = Vec::new();
     let mut keys: Vec<_> = loops.keys().copied().collect();
     keys.sort_unstable();
@@ -2292,7 +2426,10 @@ pub fn rebuild_curve(c: &Curve, count: usize, degree: usize, stop: Stop) -> R<Cu
 type Sample = (usize, f64, P3);
 
 fn dense(c: &Curve, stop: Stop) -> R<(Vec<Piece>, Vec<Sample>)> {
-    let (pieces, _) = curve_pieces(c, stop)?;
+    dense_pieces(curve_pieces(c, stop)?.0)
+}
+
+fn dense_pieces(pieces: Vec<Piece>) -> R<(Vec<Piece>, Vec<Sample>)> {
     let mut out = Vec::new();
     for (i, piece) in pieces.iter().enumerate() {
         let k = if piece.degree() <= 1 {
@@ -2370,7 +2507,7 @@ fn segment_closest(a0: P3, a1: P3, b0: P3, b1: P3) -> (f64, f64, f64) {
 /// De Casteljau's penultimate row gives the homogeneous derivative. No finite
 /// differences of nearly equal world coordinates and no heap allocation per jet.
 fn intersection_jet(piece: &Piece, t: f64, origin: P3) -> Option<(P3, P3)> {
-    const CAP: usize = solidcraft_geom::bspline::MAX_SPLINE_DEGREE + 1;
+    const CAP: usize = crate::curve_geometry::MAX_DEGREE + 1;
     let n = piece.h.len();
     if !(2..=CAP).contains(&n) || !(0.0..=1.0).contains(&t) {
         return None;
@@ -2404,11 +2541,135 @@ fn intersection_jet(piece: &Piece, t: f64, origin: P3) -> Option<(P3, P3)> {
     p.iter().chain(&d).all(|x| x.is_finite()).then_some((p, d))
 }
 
+/// Rational Bézier point with its first and second derivatives, in the same
+/// translated local frame as [`intersection_jet`].
+fn intersection_jet2(piece: &Piece, t: f64, origin: P3) -> Option<[P3; 3]> {
+    const CAP: usize = crate::curve_geometry::MAX_DEGREE + 1;
+    let n = piece.h.len();
+    if !(2..=CAP).contains(&n) || !(0.0..=1.0).contains(&t) {
+        return None;
+    }
+    let mut c = [[0.; 4]; CAP];
+    for (dst, h) in c.iter_mut().zip(&piece.h) {
+        if !h.iter().all(|x| x.is_finite()) || h[3] <= 0. {
+            return None;
+        }
+        for (k, value) in dst[..3].iter_mut().enumerate() {
+            *value = (-origin[k]).mul_add(h[3], h[k]);
+        }
+        dst[3] = h[3];
+    }
+    let casteljau = |src: &[[f64; 4]]| -> [f64; 4] {
+        let mut w = [[0.; 4]; CAP];
+        w[..src.len()].copy_from_slice(src);
+        for row in 1..src.len() {
+            for i in 0..src.len() - row {
+                let (a, b) = (w[i], w[i + 1]);
+                w[i] = std::array::from_fn(|k| a[k] * (1. - t) + b[k] * t);
+            }
+        }
+        w[0]
+    };
+    let degree = n - 1;
+    let mut d1 = [[0.; 4]; CAP];
+    for i in 0..degree {
+        d1[i] = std::array::from_fn(|k| (c[i + 1][k] - c[i][k]) * degree as f64);
+    }
+    let mut d2 = [[0.; 4]; CAP];
+    for i in 0..degree.saturating_sub(1) {
+        d2[i] = std::array::from_fn(|k| (d1[i + 1][k] - d1[i][k]) * (degree - 1) as f64);
+    }
+    let h = casteljau(&c[..n]);
+    let dh = casteljau(&d1[..degree]);
+    let ddh = if degree >= 2 {
+        casteljau(&d2[..degree - 1])
+    } else {
+        [0.; 4]
+    };
+    if h[3] <= 0. || !h[3].is_finite() {
+        return None;
+    }
+    let p: P3 = std::array::from_fn(|k| h[k] / h[3]);
+    let d: P3 = std::array::from_fn(|k| (-p[k]).mul_add(dh[3], dh[k]) / h[3]);
+    let dd: P3 = std::array::from_fn(|k| (ddh[k] - 2. * d[k] * dh[3] - p[k] * ddh[3]) / h[3]);
+    p.iter()
+        .chain(&d)
+        .chain(&dd)
+        .all(|x| x.is_finite())
+        .then_some([p, d, dd])
+}
+
+/// Full Newton on the gradient of half the squared gap, with a descent line
+/// search. At a transverse root this converges quadratically. At a tangential
+/// touch the Gauss-Newton Jacobian is rank one and the gap is only quadratic
+/// in the parameter error, so Gauss-Newton may stop anywhere inside the
+/// residual allowance, displaced along the common tangent by up to the square
+/// root of that allowance. Newton with curvature terms still converges
+/// (linearly) to the contact itself.
+fn polish_curve_pair(
+    a: &Piece,
+    b: &Piece,
+    mut u: f64,
+    mut v: f64,
+    origin: P3,
+    stop: Stop,
+) -> R<(f64, f64)> {
+    let gap2 = |u: f64, v: f64| -> Option<f64> {
+        let p = intersection_jet(a, u, origin)?.0;
+        let q = intersection_jet(b, v, origin)?.0;
+        let r = sub(p, q);
+        Some(dot(r, r))
+    };
+    for _ in 0..96 {
+        stopped(stop)?;
+        let (Some([p, da, dda]), Some([q, db, ddb])) = (
+            intersection_jet2(a, u, origin),
+            intersection_jet2(b, v, origin),
+        ) else {
+            break;
+        };
+        let r = sub(p, q);
+        let f = dot(r, r);
+        if f == 0. {
+            break;
+        }
+        let g = [dot(r, da), -dot(r, db)];
+        let h00 = dot(da, da) + dot(r, dda);
+        let h11 = dot(db, db) - dot(r, ddb);
+        let h01 = -dot(da, db);
+        let det = h00.mul_add(h11, -(h01 * h01));
+        let du = -h11.mul_add(g[0], -(h01 * g[1])) / det;
+        let dv = -h00.mul_add(g[1], -(h01 * g[0])) / det;
+        if !du.is_finite() || !dv.is_finite() {
+            break;
+        }
+        let mut factor: f64 = 1.;
+        let mut accepted = None;
+        for _ in 0..12 {
+            let nu = factor.mul_add(du, u).clamp(0., 1.);
+            let nv = factor.mul_add(dv, v).clamp(0., 1.);
+            if nu == u && nv == v {
+                break;
+            }
+            if gap2(nu, nv).is_some_and(|nf| nf < f) {
+                accepted = Some((nu, nv));
+                break;
+            }
+            factor *= 0.5;
+        }
+        let Some(next) = accepted else {
+            break;
+        };
+        (u, v) = next;
+    }
+    Ok((u, v))
+}
+
 /// Bounded, residual-decreasing Gauss-Newton correction. Solve with the cross
 /// product of unit tangent columns rather than squaring their condition
 /// number in the Gram determinant. Rank-one projection remains available at a
 /// singular tangent pair. This is numerical refinement, not a root certificate.
-fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -> R<(P3, f64)> {
+fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -> R<Refined> {
     let origin = a.point_at(u);
     let jet = |piece: &Piece, t| {
         intersection_jet(piece, t, origin).ok_or_else(|| "曲線交差の微分が無効です。".to_string())
@@ -2468,21 +2729,146 @@ fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -
         };
         (u, v) = (nu, nv);
     }
-    let p = jet(a, u)?.0;
-    let q = jet(b, v)?.0;
-    let midpoint = add(origin, add(scale(p, 0.5), scale(q, 0.5)));
-    Ok((midpoint, intersection_norm(sub(p, q))))
+    (u, v) = polish_curve_pair(a, b, u, v, origin, stop)?;
+    let ((p, da), (q, db)) = (jet(a, u)?, jet(b, v)?);
+    let r = sub(p, q);
+    let (la, lb) = (intersection_norm(da), intersection_norm(db));
+    let parallel = la > 0.
+        && lb > 0.
+        && intersection_norm(intersection_cross(scale(da, 1. / la), scale(db, 1. / lb))) <= 1e-3;
+    // Whether the gap still decreases past a clamped piece end, judged with
+    // the other parameter at its own nearest point (the joint search may stop
+    // before that 1D optimum, which can flip the sign of the derivative).
+    // The descent search approaches a clamped end geometrically without
+    // always landing on it, so "at the end" allows a 1e-6 parameter margin.
+    let outward = |fixed: &Piece, t: f64, free: &Piece, s: f64| -> (bool, bool) {
+        let (at_end, at_start) = (t >= 1. - 1e-6, t <= 1e-6);
+        if !at_end && !at_start {
+            return (false, false);
+        }
+        let Some([p, dp, _]) = intersection_jet2(fixed, t, origin) else {
+            return (false, false);
+        };
+        let mut s = s;
+        for _ in 0..16 {
+            let Some([q, dq, ddq]) = intersection_jet2(free, s, origin) else {
+                break;
+            };
+            let r = sub(p, q);
+            let h = dot(dq, dq) - dot(r, ddq);
+            let next = (s + dot(r, dq) / h).clamp(0., 1.);
+            if !next.is_finite() || h <= 0. || next == s {
+                break;
+            }
+            s = next;
+        }
+        let Some((q, _)) = intersection_jet(free, s, origin) else {
+            return (false, false);
+        };
+        let g = dot(sub(p, q), dp);
+        (at_end && g < 0., at_start && g > 0.)
+    };
+    Ok(Refined {
+        point: add(origin, add(scale(p, 0.5), scale(q, 0.5))),
+        residual: intersection_norm(r),
+        u,
+        v,
+        parallel,
+        a_out: outward(a, u, b, v),
+        b_out: outward(b, v, a, u),
+    })
+}
+
+/// A refined candidate. `*_out` = (stopped at the piece end with the gap still
+/// decreasing past it, stopped at the piece start likewise).
+#[derive(Clone, Copy)]
+struct Refined {
+    point: P3,
+    residual: f64,
+    u: f64,
+    v: f64,
+    /// Tangents parallel within 1e-3 rad: a tangential touch or a coincident stretch.
+    parallel: bool,
+    a_out: (bool, bool),
+    b_out: (bool, bool),
+}
+
+/// True when a candidate clamped at a piece end could continue into an
+/// adjacent piece of the same curve, so that piece owns the contact.
+fn continues_past(out: (bool, bool), piece: usize, count: usize, closed: bool) -> bool {
+    across_joint(out, piece, count, closed).is_some()
+}
+
+/// The adjacent piece and its parameter at the shared joint, for a candidate
+/// clamped at a piece end with the gap still decreasing past it.
+fn across_joint(
+    out: (bool, bool),
+    piece: usize,
+    count: usize,
+    closed: bool,
+) -> Option<(usize, f64)> {
+    if out.0 && (piece + 1 < count || closed) {
+        Some(((piece + 1) % count, 0.))
+    } else if out.1 && (piece > 0 || closed) {
+        Some(((piece + count - 1) % count, 1.))
+    } else {
+        None
+    }
+}
+
+mod ccx_overlap;
+
+/// A stretch over which two curves coincide (gap at round-off level), as its
+/// two end points on curve A in A's direction. `closed` marks two closed
+/// curves that coincide everywhere (then `start == end`, A's seam point).
+#[derive(Clone, Debug)]
+pub struct CurveOverlap {
+    pub start: P3,
+    pub end: P3,
+    pub closed: bool,
+}
+
+/// Curve-curve intersection events: isolated points and coincident
+/// stretches. Points inside or at the ends of a stretch are not repeated in
+/// `points`.
+#[derive(Clone, Debug, Default)]
+pub struct CurveCurveReport {
+    pub points: Vec<P3>,
+    pub overlaps: Vec<CurveOverlap>,
+}
+
+/// Isolated intersection points and coincident stretches of two curves.
+pub fn curve_curve_report(a: &Curve, b: &Curve, stop: Stop) -> R<CurveCurveReport> {
+    Ok(curve_curve_events(a, b, stop)?.0)
 }
 
 /// Candidate intersections, with a fixed maximum residual of ten times [`tol::ABS`]
-/// after refinement on the exact pieces.
+/// after refinement on the exact pieces. A coincident stretch (overlapping
+/// lines, arcs of one circle, identical NURBS spans) is not a cloud of points:
+/// it contributes only its two end points, in A's parameter order with the
+/// isolated points (one point for two closed curves that coincide
+/// everywhere). Use [`curve_curve_report`] to tell the two kinds apart.
 pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
-    let (pa, sa) = dense(a, stop)?;
-    let (pb, sb) = dense(b, stop)?;
+    Ok(curve_curve_events(a, b, stop)?.1)
+}
+
+fn curve_curve_events(a: &Curve, b: &Curve, stop: Stop) -> R<(CurveCurveReport, Vec<P3>)> {
+    // Exact pieces up to the curve model's own degree limit, not a polyline
+    // through the preview above the spline kernel's (crossings near the ends
+    // of degree-8/9 curves were 1e-5 off on that polyline).
+    let degree = crate::curve_geometry::MAX_DEGREE;
+    let (pa, closed_a) = curve_pieces_up_to(a, degree, stop)?;
+    let (pb, closed_b) = curve_pieces_up_to(b, degree, stop)?;
+    let (pa, sa) = dense_pieces(pa)?;
+    let (pb, sb) = dense_pieces(pb)?;
     // Keep the existing residual allowance for numerical refinement, without
     // loosening it as the same curves are moved farther from the world origin.
     let intersection_distance = tol::ABS * 10.;
     let mut found: Vec<P3> = Vec::new();
+    // Every seed inside a coincident stretch converges to a contact with
+    // parallel tangents, so without one there is no stretch to look for.
+    let mut parallel_contact = false;
+    let mut hops: Vec<((usize, usize, f64, f64), Refined)> = Vec::new();
     let mut pairs = 0usize;
     for wa in sa.windows(2) {
         stopped(stop)?;
@@ -2511,15 +2897,125 @@ pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
             };
             let u = x0.1 + (x1.1 - x0.1) * s;
             let v = y0.1 + (y1.1 - y0.1) * t;
-            let (m, residual) = refine_curve_pair(qa, qb, u, v, stop)?;
-            if residual <= intersection_distance
-                && !found.iter().any(|f| dist(*f, m) <= tol::ABS * 100.)
+            let mut refined = refine_curve_pair(qa, qb, u, v, stop)?;
+            // A search clamped at a piece joint with the gap still decreasing
+            // past it continues on the adjacent piece. Two roots can share one
+            // pair of dense segments (a shallow secant across a piece joint);
+            // the pair then seeds only one of them, and the other one is
+            // reached only from a neighbouring piece across the joint.
+            let (mut ia, mut ib) = (x0.0, y0.0);
+            for _ in 0..4 {
+                if refined.residual <= intersection_distance * 1e-5 {
+                    break;
+                }
+                let next_a = across_joint(refined.a_out, ia, pa.len(), closed_a);
+                let next_b = across_joint(refined.b_out, ib, pb.len(), closed_b);
+                if next_a.is_none() && next_b.is_none() {
+                    break;
+                }
+                let ((na, nu), (nb, nv)) = (
+                    next_a.unwrap_or((ia, refined.u)),
+                    next_b.unwrap_or((ib, refined.v)),
+                );
+                let (Some(qa), Some(qb)) = (pa.get(na), pb.get(nb)) else {
+                    break;
+                };
+                (ia, ib) = (na, nb);
+                // Many seeds stop at the same joint point; refine from it once.
+                let key = (na, nb, nu, nv);
+                let near = |k: &(usize, usize, f64, f64)| {
+                    k.0 == na && k.1 == nb && (k.2 - nu).abs() <= 1e-9 && (k.3 - nv).abs() <= 1e-9
+                };
+                refined = match hops.iter().find(|h| near(&h.0)) {
+                    Some(h) => h.1,
+                    None => {
+                        let r = refine_curve_pair(qa, qb, nu, nv, stop)?;
+                        hops.push((key, r));
+                        r
+                    }
+                };
+            }
+            let (m, residual) = (refined.point, refined.residual);
+            // A gap that is not yet at round-off level at a clamped piece
+            // joint is a displaced near-duplicate of a tangential contact that
+            // the adjacent piece's own seeds reach exactly.
+            if residual > intersection_distance * 1e-5
+                && (continues_past(refined.a_out, ia, pa.len(), closed_a)
+                    || continues_past(refined.b_out, ib, pb.len(), closed_b))
             {
+                continue;
+            }
+            if residual > intersection_distance {
+                continue;
+            }
+            parallel_contact |= refined.parallel;
+            if !found.iter().any(|f| dist(*f, m) <= tol::ABS * 100.) {
                 found.push(m);
             }
         }
     }
-    Ok(found)
+    let da = ccx_overlap::Dense {
+        pieces: &pa,
+        samples: &sa,
+        closed: closed_a,
+    };
+    let db = ccx_overlap::Dense {
+        pieces: &pb,
+        samples: &sb,
+        closed: closed_b,
+    };
+    let runs = if parallel_contact {
+        ccx_overlap::coincident_runs(&da, &db, stop)?
+    } else {
+        Vec::new()
+    };
+    if runs.is_empty() {
+        let report = CurveCurveReport {
+            points: found.clone(),
+            overlaps: Vec::new(),
+        };
+        return Ok((report, found));
+    }
+    let span = pa.len() as f64;
+    let ends: Vec<(f64, P3)> = runs
+        .iter()
+        .flat_map(|r| [r.g0, r.g1])
+        .map(|g| {
+            let g = if closed_a { g.rem_euclid(span) } else { g };
+            (g, da.point(g))
+        })
+        .collect();
+    let mut events: Vec<(f64, P3)> = Vec::new();
+    let mut points = Vec::new();
+    for p in found {
+        stopped(stop)?;
+        let g = da.project(p).0;
+        if ends.iter().any(|e| dist(e.1, p) <= tol::ABS * 100.)
+            || runs
+                .iter()
+                .any(|r| ccx_overlap::absorbed(&da, &db, r, g, intersection_distance))
+        {
+            continue;
+        }
+        points.push(p);
+        events.push((g, p));
+    }
+    for e in ends {
+        if !events.iter().any(|x| dist(x.1, e.1) <= tol::ABS * 100.) {
+            events.push(e);
+        }
+    }
+    events.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let overlaps = runs
+        .iter()
+        .map(|r| CurveOverlap {
+            start: da.point(r.g0),
+            end: da.point(r.g1),
+            closed: r.whole,
+        })
+        .collect();
+    let report = CurveCurveReport { points, overlaps };
+    Ok((report, events.into_iter().map(|e| e.1).collect()))
 }
 
 /// A numerical contact of an exact NURBS Bézier piece with an infinite plane.
@@ -2908,7 +3404,7 @@ fn segment_triangle(p0: P3, p1: P3, tri: [P3; 3]) -> Option<f64> {
 pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
     let (pieces, samples) = dense(c, stop)?;
     let mesh = b.preview();
-    let chord = tol::chord(b.body().size());
+    let chord = tol::body_chord(b.body());
     // (piece, exact-ish parameter on that piece, parameter range of the sampled
     // segment, approximate hit on the display mesh). The parameter is kept
     // because mesh-triangle order is unrelated to curve direction.
@@ -3215,41 +3711,89 @@ impl Map2 for P3 {
 }
 
 /// The segment where two triangles cross, if they do.
+///
+/// Every side decision uses the certified [`orient3d`](crate::robust_geometry::orient3d)
+/// sign of the represented corners (binary64 error-bound filter, then exact
+/// expansions, interval filter and exact integer fallback),
+/// never a rounded plane distance. Pairs whose boxes are strictly apart, or
+/// whose pieces on the planes' common line are exactly disjoint, are rejected
+/// before any crossing point is built. Exact ties are handled one way only:
+/// coplanar or degenerate pairs and single-point contacts give `None`; a corner
+/// exactly on the other plane is returned as itself, so a shared edge comes back
+/// with its own endpoints. Only the crossing points inside an edge are rounded:
+/// their parameter comes from double-double plane distances and is clamped to
+/// that edge.
 fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
-    let plane = |t: [P3; 3]| {
-        let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-        (n, dot(n, t[0]))
+    use crate::robust_geometry::{OrientPlane, PlaneEstimate};
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    // Exact sides of `t`'s corners against `plane`; `None` for non-finite
+    // corners. Each plane's minors are prepared once for its three queries.
+    let sides = |plane: [P3; 3], t: [P3; 3]| -> Option<[std::cmp::Ordering; 3]> {
+        let plane = OrientPlane::new(plane[0], plane[1], plane[2])?;
+        Some([plane.side(t[0])?, plane.side(t[1])?, plane.side(t[2])?])
     };
-    let crossing = |t: [P3; 3], n: P3, d: f64| -> Option<(P3, P3)> {
-        let s = t.map(|p| dot(n, p) - d);
-        if s.iter().all(|&x| x > 0.) || s.iter().all(|&x| x < 0.) {
-            return None;
-        }
-        let mut pts = Vec::with_capacity(2);
+    let separated = |s: [std::cmp::Ordering; 3]| {
+        s.iter().all(|&x| x == Greater) || s.iter().all(|&x| x == Less)
+    };
+    // The part of `t` on the plane of `other`, from exact sides `s`.
+    let crossing = |t: [P3; 3], s: [std::cmp::Ordering; 3], other: [P3; 3]| -> Option<(P3, P3)> {
+        // Estimated distances only place a point inside an edge whose ends
+        // are already certified to lie strictly on opposite sides.
+        // Each corner's distance is estimated at most once.
+        let plane = PlaneEstimate::new(other[0], other[1], other[2]);
+        let mut dist = [None; 3];
+        let mut dist_at = |k: usize| *dist[k].get_or_insert_with(|| plane.value(t[k]));
+        let mut pts = [[0.; 3]; 3];
+        let mut count = 0;
         for k in 0..3 {
             let (a, b) = (k, (k + 1) % 3);
-            let (sa, sb) = (s.get(a).copied()?, s.get(b).copied()?);
-            let (pa, pb) = (t.get(a).copied()?, t.get(b).copied()?);
-            if sa == 0. {
-                pts.push(pa);
-            }
-            if (sa < 0. && sb > 0.) || (sa > 0. && sb < 0.) {
-                pts.push(add(pa, scale(sub(pb, pa), sa / (sa - sb))));
+            let (pa, pb) = (t[a], t[b]);
+            let (sa, sb) = (s[a], s[b]);
+            if sa == Equal {
+                pts[count] = pa;
+                count += 1;
+            } else if sb != Equal && sa != sb {
+                let (da, db) = (dist_at(a), dist_at(b));
+                let u = da / (da - db);
+                let u = if u.is_finite() { u.clamp(0., 1.) } else { 0.5 };
+                pts[count] = add(pa, scale(sub(pb, pa), u));
+                count += 1;
             }
         }
-        match pts.as_slice() {
-            [a, b, ..] => Some((*a, *b)),
-            _ => None,
-        }
+        (count == 2).then_some((pts[0], pts[1]))
     };
-    let (n1, d1) = plane(t1);
-    let (n2, d2) = plane(t2);
-    let dir = cross(n1, n2);
-    if norm(dir) <= 1e-300 {
+    // Boxes strictly apart on one axis: the triangles cannot even touch.
+    // Exact comparisons of represented coordinates; NaN compares false and
+    // is refused below like every non-finite corner.
+    for i in 0..3 {
+        let lo = |t: [P3; 3]| t[0][i].min(t[1][i]).min(t[2][i]);
+        let hi = |t: [P3; 3]| t[0][i].max(t[1][i]).max(t[2][i]);
+        if hi(t1) < lo(t2) || hi(t2) < lo(t1) {
+            return None;
+        }
+    }
+    let s1 = sides(t2, t1)?;
+    if separated(s1) {
         return None;
     }
-    let (a0, a1) = crossing(t1, n2, d2)?;
-    let (b0, b1) = crossing(t2, n1, d1)?;
+    let s2 = sides(t1, t2)?;
+    // All corners on the other plane: coplanar faces or a degenerate triangle.
+    if separated(s2) || s1.iter().all(|&x| x == Equal) || s2.iter().all(|&x| x == Equal) {
+        return None;
+    }
+    if !closed_crossing_overlaps(t1, s1, t2, s2) {
+        return None;
+    }
+    let (a0, a1) = crossing(t1, s1, t2)?;
+    let (b0, b1) = crossing(t2, s2, t1)?;
+    // Both pieces lie on the planes' common line; measure along the longer
+    // piece instead of a rounded cross product of two nearly parallel normals.
+    let (da, db) = (sub(a1, a0), sub(b1, b0));
+    let dir = if dot(da, da) >= dot(db, db) { da } else { db };
+    let len2 = dot(dir, dir);
+    if len2.is_nan() || len2 <= 0. {
+        return None;
+    }
     let (ta0, ta1) = (dot(a0, dir), dot(a1, dir));
     let (tb0, tb1) = (dot(b0, dir), dot(b1, dir));
     let (alo, ahi, pa_lo, pa_hi) = if ta0 <= ta1 {
@@ -3266,6 +3810,60 @@ fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
     let hi = if ahi <= bhi { pa_hi } else { pb_hi };
     (alo.max(blo) < ahi.min(bhi)).then_some((lo, hi))
 }
+
+/// Guigue and Devillers' exact overlap test (2003) for two triangles that
+/// each straddle or touch the other's plane, neither lying in it: whether the
+/// closed pieces of the two triangles on the planes' common line meet.
+///
+/// `s1` are the sides of `t1`'s corners against `t2`'s plane and `s2` the
+/// reverse. Both triangles are relabelled so that the first corner is alone
+/// on its side; the pieces then overlap exactly when two further certified
+/// orientations are not positive.
+fn closed_crossing_overlaps(
+    t1: [P3; 3],
+    s1: [std::cmp::Ordering; 3],
+    t2: [P3; 3],
+    s2: [std::cmp::Ordering; 3],
+) -> bool {
+    use crate::robust_geometry::orient3d_side;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    // Rotation (first corner index) and whether the other triangle's last two
+    // corners swap, from the sides of one triangle's corners.
+    let canonical = |s: [std::cmp::Ordering; 3]| -> (usize, bool) {
+        match (s[0], s[1], s[2]) {
+            (Greater, Greater, _) => (2, true),
+            (Greater, _, Greater) => (1, true),
+            (Greater, _, _) => (0, false),
+            (Less, Less, _) => (2, false),
+            (Less, _, Less) => (1, false),
+            (Less, _, _) => (0, true),
+            (Equal, Less, Equal | Greater) => (1, true),
+            (Equal, Less, Less) => (0, false),
+            (Equal, Greater, Greater) => (0, true),
+            (Equal, Greater, _) => (1, false),
+            (Equal, Equal, Greater) => (2, false),
+            (Equal, Equal, _) => (2, true),
+        }
+    };
+    let rotate = |t: [P3; 3], r: usize| [t[r], t[(r + 1) % 3], t[(r + 2) % 3]];
+    let (r1, flip2) = canonical(s1);
+    let [a, b, c] = rotate(t1, r1);
+    let (x, y, z, d2) = if flip2 {
+        (t2[0], t2[2], t2[1], [s2[0], s2[2], s2[1]])
+    } else {
+        (t2[0], t2[1], t2[2], s2)
+    };
+    // The same relabelling for the second triangle, swapping the first's
+    // last two corners instead.
+    let (r2, flip1) = canonical(d2);
+    let [p2, q2, rr2] = rotate([x, y, z], r2);
+    let (p1, q1, rr1) = if flip1 { (a, c, b) } else { (a, b, c) };
+    let positive = |p: P3, q: P3, r: P3, s: P3| orient3d_side(p, q, r, s) == Some(Greater);
+    !(positive(q1, p2, p1, q2) || positive(p1, p2, rr1, rr2))
+}
+
+#[cfg(test)]
+mod triangle_triangle_tests;
 
 /// Closed solids: checked fitted intersection curves, or an explicit error.
 /// Open sheets: the documented mesh approximation. No silent fallback on solid failure.
@@ -3436,7 +4034,7 @@ mod native_closure_tests {
         let raw = sk::boolean(&sphere, &cutter, sk::BoolOp::Cut)
             .unwrap()
             .unwrap();
-        let chord = tol::chord(raw.size());
+        let chord = tol::body_chord(&raw);
         let native = sk::encode_native_body(&raw).unwrap();
         let reference = Cell::new(0usize);
         let baseline = planned_native_boolean_preview(&raw, chord, &|| {

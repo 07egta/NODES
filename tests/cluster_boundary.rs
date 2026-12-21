@@ -2,6 +2,7 @@
 use nodes::cluster::boundary::{ClusterBoundary, ClusterOutput};
 use nodes::cluster::{self, ClusterDef, ClusterPort};
 use nodes::engine::Evaluator;
+use nodes::engine::Outputs;
 use nodes::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 use nodes::multi_port::{PRIMARY_PORT, PortRef};
 use std::collections::BTreeMap;
@@ -63,7 +64,7 @@ fn scalar(n: f64) -> Tree {
 #[test]
 fn output_ids_are_stable_and_instances_are_isolated() {
     let (graph, mut boundary, a, b, first, second) = fixture();
-    let upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
+    let upstream = Outputs::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
     let one = boundary.call(&graph, first, &upstream, &|| false).unwrap();
     assert_eq!(one[&PRIMARY_PORT], Ok(scalar(18.)));
     assert_eq!(one[&17], Ok(scalar(6.)));
@@ -86,7 +87,7 @@ fn preserves_tree_paths_and_legacy_primary() {
             (vec![5, 0], vec![Value::Number(6.)]),
         ]),
     };
-    let upstream = BTreeMap::from([(a, Ok(tree)), (b, Ok(scalar(1.)))]);
+    let upstream = Outputs::from([(a, Ok(tree)), (b, Ok(scalar(1.)))]);
     let result = boundary.call(&graph, first, &upstream, &|| false).unwrap();
     let expected = Tree {
         branches: BTreeMap::from([
@@ -99,7 +100,7 @@ fn preserves_tree_paths_and_legacy_primary() {
     graph.node_mut(a).unwrap().params.insert("value".into(), 2.);
     graph.node_mut(b).unwrap().params.insert("value".into(), 1.);
     let eval = Evaluator::default().evaluate(&graph, &|| false);
-    let scalar_upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(1.)))]);
+    let scalar_upstream = Outputs::from([(a, Ok(scalar(2.))), (b, Ok(scalar(1.)))]);
     let scalar_result = boundary
         .call(&graph, first, &scalar_upstream, &|| false)
         .unwrap();
@@ -117,7 +118,7 @@ fn separate_descriptor_and_unchanged_v1_graph_round_trip() {
     let manifest = serde_json::to_vec(&boundary).unwrap();
     let restored: ClusterBoundary = serde_json::from_slice(&manifest).unwrap();
     assert_eq!(restored, boundary);
-    let upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
+    let upstream = Outputs::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
     assert_eq!(
         restored
             .call(&loaded.graph, first, &upstream, &|| false)
@@ -129,12 +130,12 @@ fn separate_descriptor_and_unchanged_v1_graph_round_trip() {
 #[test]
 fn rejects_stale_ports_wrong_type_and_cancelled_calls() {
     let (graph, boundary, a, b, first, _) = fixture();
-    let upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
+    let upstream = Outputs::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
     assert!(boundary.call(&graph, first, &upstream, &|| true).is_err());
     assert!(boundary.call(&graph, a, &upstream, &|| false).is_err());
     assert!(
         boundary
-            .call(&graph, first, &BTreeMap::new(), &|| false)
+            .call(&graph, first, &Outputs::new(), &|| false)
             .is_err()
     );
     let mut invalid = boundary.clone();
@@ -173,7 +174,7 @@ fn internal_failure_is_port_local_but_legacy_remains_fail_fast() {
         });
     }
     graph.validate().unwrap();
-    let upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
+    let upstream = Outputs::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
     let result = boundary.call(&graph, first, &upstream, &|| false).unwrap();
     assert_eq!(result[&PRIMARY_PORT], Ok(scalar(18.)));
     assert_eq!(result[&17], Ok(scalar(6.)));
@@ -198,7 +199,7 @@ fn one_shot_cancel_never_publishes_partial_results() {
     use std::cell::Cell;
 
     let (graph, boundary, a, b, first, _) = fixture();
-    let upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
+    let upstream = Outputs::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
     let total = Cell::new(0);
     boundary
         .call(&graph, first, &upstream, &|| {

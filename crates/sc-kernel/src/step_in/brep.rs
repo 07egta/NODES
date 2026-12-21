@@ -609,9 +609,15 @@ impl Builder {
                 if ids.is_empty() || ids.len() > MAX_LOOP {
                     return Err(format!("edge loop with {} edges", ids.len()));
                 }
-                let mut v = Vec::new();
+                let mut v: Vec<mt::Edge> = Vec::new();
                 for oe in ids {
                     v.extend(self.oriented_edge(cx, oe, 0)?);
+                }
+                // A seam is used once each way; the same edge twice in one direction bounds
+                // nothing (and a loop repeating it thousands of times stalls tessellation).
+                let mut runs = std::collections::HashSet::new();
+                if v.iter().any(|e| !runs.insert((e.id(), e.orientation()))) {
+                    return Err(format!("edge loop #{lp_id} runs along the same edge twice in the same direction"));
                 }
                 v
             }
@@ -846,6 +852,12 @@ impl Builder {
         };
         if faces.len() > MAX_FACES {
             return Err(format!("shell with {} faces", faces.len()));
+        }
+        // Each face bounds a shell once; a list repeating one face thousands of times would
+        // rebuild it each time.
+        let mut listed = std::collections::HashSet::with_capacity(faces.len());
+        if let Some(f) = faces.iter().find(|f| !listed.insert(**f)) {
+            return Err(format!("shell #{id} lists face #{f} more than once"));
         }
         self.allow_periodic_cylinder = self.strict_open && !closed && faces.len() == 1;
         let mut out = Vec::with_capacity(faces.len());
