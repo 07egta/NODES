@@ -58,6 +58,8 @@ pub fn permitted(kind: NodeKind) -> bool {
             | ScaleXyz
             | Mirror
             | Twist
+            | FeaPlaneShape
+            | FeaPlaneValues
             | Wave
             | LinearArray
             | RadialArray

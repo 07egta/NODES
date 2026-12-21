@@ -152,7 +152,8 @@ fn multiply<const N: usize, const M: usize>(a: &[[f64; M]; N], x: &[f64; M]) -> 
     std::array::from_fn(|i| dot(&a[i], x))
 }
 
-fn constitutive(material: Material, mode: Mode) -> Result<[[f64; 3]; 3], Error> {
+/// Isotropic stress-strain matrix for [exx, eyy, gamma_xy].
+pub fn constitutive(material: Material, mode: Mode) -> Result<[[f64; 3]; 3], Error> {
     let Material {
         young: e,
         poisson: v,

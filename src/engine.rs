@@ -1478,6 +1478,8 @@ pub(crate) fn evaluate_node(
                 crate::point_cloud::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_extra::is_list_kind(node.kind) {
                 crate::gh_extra::run_list(node.kind, &lists, cancel)?
+            } else if crate::fea_plane::is_kind(node.kind) {
+                crate::fea_plane::run(node.kind, &lists, cancel)?
             } else if crate::scientific::is_kind(node.kind) {
                 crate::scientific::run(node.kind, &lists, cancel)?
             } else if crate::gh_sets::is_list_kind(node.kind) {

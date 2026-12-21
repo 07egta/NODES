@@ -47,6 +47,7 @@ pub mod extension_contract;
 pub mod external_references;
 pub mod fabrication_calibration;
 pub mod fabrication_estimates;
+pub mod fea_plane;
 mod field_nodes;
 pub mod forms_primitives;
 pub mod friendly;
