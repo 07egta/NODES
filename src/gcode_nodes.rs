@@ -1116,11 +1116,11 @@ fn join(inputs: &[Tree]) -> Result<Tree, String> {
     let mut job = (**first).clone();
     let mut layer_shift = job.layer_count();
     for extra in a.iter().flat_map(|(_, j)| j.iter()).skip(1) {
-        append(&mut job, extra, &mut layer_shift);
+        append(&mut job, extra, &mut layer_shift)?;
     }
     let mut last_end: Option<Script> = None;
     for extra in b.iter().flat_map(|(_, j)| j.iter()) {
-        append(&mut job, extra, &mut layer_shift);
+        append(&mut job, extra, &mut layer_shift)?;
         if extra.end.mode != ScriptMode::Auto {
             last_end = Some(extra.end.clone());
         }
@@ -1134,20 +1134,21 @@ fn join(inputs: &[Tree]) -> Result<Tree, String> {
     Ok(Tree::single(Value::Gcode(Arc::new(job))))
 }
 
-fn append(job: &mut GcodeJob, other: &GcodeJob, layer_shift: &mut u32) {
-    for p in &other.paths {
-        let mut p = p.clone();
-        p.layer = p.layer.saturating_add(*layer_shift);
-        job.paths.push(p);
-    }
+fn append(job: &mut GcodeJob, other: &GcodeJob, layer_shift: &mut u32) -> Result<(), String> {
+    job.ensure_join_compatible(other)?;
     let shifted: Vec<u32> = other
         .color_changes
         .iter()
         .map(|l| l.saturating_add(*layer_shift))
         .collect();
-    // Past the limit the extra changes are dropped; the safety check still sees the rest.
-    let _ = job.add_color_changes(&shifted);
+    job.add_color_changes(&shifted)?;
+    for p in &other.paths {
+        let mut p = p.clone();
+        p.layer = p.layer.saturating_add(*layer_shift);
+        job.paths.push(p);
+    }
     *layer_shift = layer_shift.saturating_add(other.layer_count());
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1786,7 +1787,7 @@ pub fn span(path: &PathSeg) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gcode_job::Preset;
+    use crate::gcode_job::{Origin, Preset};
     use crate::model::Graph;
 
     fn never() -> bool {
@@ -2169,6 +2170,236 @@ mod tests {
         let (text, stats) = job.render(&never).unwrap();
         assert_eq!(text.matches("M600").count(), 4);
         assert_eq!(stats.color_changes, 4);
+    }
+
+    fn join_tree(job: GcodeJob) -> Tree {
+        Tree::single(Value::Gcode(Arc::new(job)))
+    }
+
+    fn join_trees(a: Tree, b: Tree) -> Result<GcodeJob, String> {
+        let tree = join(&[a, b])?;
+        let Some(Value::Gcode(job)) = tree.branches.values().flatten().next() else {
+            return Err("結合結果に Gコードがありません。".into());
+        };
+        Ok((**job).clone())
+    }
+
+    fn join_jobs(a: GcodeJob, b: GcodeJob) -> Result<GcodeJob, String> {
+        join_trees(join_tree(a), join_tree(b))
+    }
+
+    fn join_test_job(printer: Printer, layers: &[u32]) -> GcodeJob {
+        let mut job = GcodeJob::new(printer);
+        for &layer in layers {
+            let z = 0.2 * f64::from(layer + 1);
+            job.paths.push(PathSeg {
+                pts: vec![[20.0, 20.0, z], [40.0, 20.0, z], [40.0, 40.0, z]],
+                kind: PathKind::Outer,
+                layer,
+                rank: 0,
+                closed: false,
+            });
+        }
+        job
+    }
+
+    #[test]
+    fn join_rejects_corner_and_center_origin_mix() {
+        let a = join_test_job(Printer::from_preset(Preset::BambuA1MiniCorner), &[0]);
+        let b = join_test_job(Printer::from_preset(Preset::BambuA1MiniCenter), &[0]);
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("原点") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        // Even with the same machine spec, a changed origin offset is refused.
+        let a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        let mut b = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        b.printer.origin = Origin::Center;
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("原点") && err.contains("一致しません"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn join_rejects_mismatched_printer_firmware_and_bed() {
+        // Different firmware (Marlin vs Bambu Lab), same corner origin.
+        let a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        let b = join_test_job(Printer::from_preset(Preset::BambuA1MiniCorner), &[0]);
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("ファームウェア") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        // Different machine, same firmware, origin and bed size.
+        let a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        let kobra = crate::printer_presets::by_id("kobra_2_neo").unwrap();
+        let b = join_test_job(Printer::from_spec(kobra), &[0]);
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("機種") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        // Same machine but different bed size.
+        let a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        let mut b = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        b.printer.bed[0] = 200.0;
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("ベッド") && err.contains("一致しません"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn join_rejects_mismatched_layer_width_filament_and_extrusion_mode() {
+        let base = || Printer::from_preset(Preset::GenericMarlin);
+        let check = |b: GcodeJob, needle: &str| {
+            let a = join_test_job(base(), &[0]);
+            let err = join_jobs(a, b).unwrap_err();
+            assert!(
+                err.contains(needle) && err.contains("一致しません"),
+                "{needle}: {err}"
+            );
+        };
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.layer_h = 0.3;
+        check(b, "層の高さ");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.width = 0.5;
+        check(b, "線幅");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.printer.filament_d = 2.85;
+        check(b, "フィラメント径");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.relative_e = true;
+        check(b, "押出モード");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.flow_pct = 120.0;
+        check(b, "流量");
+
+        // Matching settings still join.
+        let a = join_test_job(base(), &[0]);
+        let b = join_test_job(base(), &[0]);
+        assert!(join_jobs(a, b).is_ok());
+    }
+
+    #[test]
+    fn join_propagates_color_change_limit_error_and_accepts_exact_limit() {
+        let mut a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[127]);
+        a.color_changes = (1..=200).collect();
+        let mut b = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        b.color_changes = (1..=200).collect();
+        // A has 128 layers, so B's changes shift to 129..=328: 328 distinct changes.
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(err.contains("色替え") && err.contains("256"), "{err}");
+
+        // Exactly MAX_COLOR_CHANGES is accepted.
+        let mut a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[127]);
+        a.color_changes = (1..=128).collect();
+        let mut b = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        b.color_changes = (1..=128).collect();
+        let job = join_jobs(a, b).unwrap();
+        assert_eq!(
+            job.color_changes,
+            (1..=MAX_COLOR_CHANGES as u32).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn join_keeps_a_settings_start_and_b_end_while_shifting_layers() {
+        let mut printer = Printer::from_preset(Preset::GenericMarlin);
+        printer.m600_confirmed = true;
+
+        let mut a = join_test_job(printer.clone(), &[0, 1]);
+        a.start = Script {
+            mode: ScriptMode::AutoPlus,
+            text: "; A start".into(),
+        };
+        a.end = Script {
+            mode: ScriptMode::Custom,
+            text: "; A end".into(),
+        };
+        a.add_color_changes(&[1]).unwrap();
+
+        let mut b = join_test_job(printer, &[0, 1]);
+        b.start = Script {
+            mode: ScriptMode::Custom,
+            text: "; B start".into(),
+        };
+        b.end = Script {
+            mode: ScriptMode::AutoPlus,
+            text: "; B end".into(),
+        };
+        // Purely stylistic settings may differ; A's values still win.
+        b.profile.speed_outer = 12.0;
+        b.add_color_changes(&[1]).unwrap();
+
+        let job = join_jobs(a.clone(), b.clone()).unwrap();
+        assert_eq!(job.printer.spec.id, "generic_marlin");
+        assert_eq!(job.profile, a.profile);
+        assert_eq!(job.start, a.start);
+        assert_eq!(job.end, b.end);
+        assert_eq!(job.color_changes, vec![1, 3]);
+        assert_eq!(
+            job.paths.iter().map(|p| p.layer).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        let (text, stats) = job.render(&never).unwrap();
+        assert!(text.contains("; A start"), "{text}");
+        assert!(!text.contains("; B start"), "{text}");
+        assert!(!text.contains("; A end"), "{text}");
+        assert!(text.contains("; B end"), "{text}");
+        assert_eq!(text.matches("M600").count(), 2);
+        assert_eq!(stats.color_changes, 2);
+        assert_eq!(stats.layers, 4);
+
+        // An Auto end on B leaves A's end in place.
+        let mut b_auto = b;
+        b_auto.end = Script::default();
+        let job = join_jobs(a, b_auto).unwrap();
+        assert_eq!(job.end.mode, ScriptMode::Custom);
+        assert_eq!(job.end.text, "; A end");
+    }
+
+    #[test]
+    fn join_error_reaches_downstream_safety_estimate_and_preview_nodes() {
+        let mut g = Graph::default();
+        let printer_a = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        let printer_b = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        g.node_mut(printer_b)
+            .unwrap()
+            .params
+            .extend([("preset".to_string(), 1.)]);
+        let join_node = g.add(K::GcodeJoin, [0., 0.]).unwrap();
+        g.connect(printer_a, join_node, "a").unwrap();
+        g.connect(printer_b, join_node, "b").unwrap();
+        let err = eval(&g, join_node).unwrap_err();
+        assert!(
+            err.contains("原点") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        let safety = g.add(K::GcodeSafety, [0., 0.]).unwrap();
+        let estimate = g.add(K::GcodeEstimate, [0., 0.]).unwrap();
+        let preview = g.add(K::GcodePreview, [0., 0.]).unwrap();
+        g.connect(join_node, safety, "job").unwrap();
+        g.connect(join_node, estimate, "job").unwrap();
+        g.connect(join_node, preview, "job").unwrap();
+        for id in [safety, estimate, preview] {
+            let err = eval(&g, id).unwrap_err();
+            assert!(err.contains("入力元にエラー"), "{err}");
+        }
     }
 
     #[test]
