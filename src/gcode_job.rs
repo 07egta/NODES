@@ -910,27 +910,31 @@ fn for_segment_cells(
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
     let mut cx = cell_axis(from[0]);
     let mut cy = cell_axis(from[1]);
-    let (mut sx, mut sy) = (0, 0);
-    let (mut tx, mut ty) = (f64::INFINITY, f64::INFINITY);
-    if dx > 0.0 {
-        sx = 1;
-        tx = ((f64::from(cx) + 1.0) * GRID_CELL_MM - from[0]) / dx;
-    } else if dx < 0.0 {
-        sx = -1;
-        tx = (f64::from(cx) * GRID_CELL_MM - from[0]) / dx;
-    }
-    if dy > 0.0 {
-        sy = 1;
-        ty = ((f64::from(cy) + 1.0) * GRID_CELL_MM - from[1]) / dy;
-    } else if dy < 0.0 {
-        sy = -1;
-        ty = (f64::from(cy) * GRID_CELL_MM - from[1]) / dy;
-    }
+    let (sx, sy) = (
+        if dx > 0.0 {
+            1
+        } else if dx < 0.0 {
+            -1
+        } else {
+            0
+        },
+        if dy > 0.0 {
+            1
+        } else if dy < 0.0 {
+            -1
+        } else {
+            0
+        },
+    );
     let mut t0 = 0.0;
     let mut visited = 0usize;
     loop {
+        let tx = axis_crossing_t(from[0], dx, cx, sx);
+        let ty = axis_crossing_t(from[1], dy, cy, sy);
         let next = tx.min(ty);
-        let t1 = next.clamp(t0, 1.0);
+        let t1 = next.min(1.0).max(t0);
+        debug_assert!((0.0..=1.0).contains(&t0));
+        debug_assert!(t0 <= t1 && t1 <= 1.0);
         visited += 1;
         if visited > limit {
             return false;
@@ -945,10 +949,13 @@ fn for_segment_cells(
             && ty.is_finite()
             && (tx - ty).abs() <= GRID_CORNER_T_EPS * tx.abs().max(ty.abs()).max(1.0);
         if corner {
-            // The segment passes through a grid corner, up to accumulation rounding.
-            // Include both side cells so a wall and a travel crossing the same corner
-            // share a cell, even when their exact paths differ by rounding error.
+            // The segment passes through a grid corner, up to rounding. Include both
+            // side cells so a wall and a travel crossing the same corner share a cell,
+            // even when their exact paths differ by rounding error.
             let (lo, hi) = if tx <= ty { (tx, ty) } else { (ty, tx) };
+            let lo = lo.min(1.0).max(t0);
+            let hi = hi.min(1.0).max(lo);
+            debug_assert!(t0 <= lo && lo <= hi && hi <= 1.0);
             for key in [(cx.saturating_add(sx), cy), (cx, cy.saturating_add(sy))] {
                 visited += 1;
                 if visited > limit {
@@ -958,19 +965,18 @@ fn for_segment_cells(
                     return true;
                 }
             }
+            if hi >= 1.0 {
+                break;
+            }
             t0 = hi;
             cx = cx.saturating_add(sx);
             cy = cy.saturating_add(sy);
-            tx += GRID_CELL_MM / dx.abs();
-            ty += GRID_CELL_MM / dy.abs();
         } else if tx < ty {
-            t0 = next;
+            t0 = next.clamp(0.0, 1.0);
             cx = cx.saturating_add(sx);
-            tx += GRID_CELL_MM / dx.abs();
         } else {
-            t0 = next;
+            t0 = next.clamp(0.0, 1.0);
             cy = cy.saturating_add(sy);
-            ty += GRID_CELL_MM / dy.abs();
         }
     }
     let end = cell(to[0], to[1]);
@@ -1231,6 +1237,20 @@ fn cell_axis(v: f64) -> i32 {
     (v / GRID_CELL_MM).floor().clamp(-1e9, 1e9) as i32
 }
 
+/// Parameter at which an axis leaves `cell` in `step` direction, computed directly from
+/// the segment origin so repeated additions do not accumulate rounding drift.
+fn axis_crossing_t(from: f64, delta: f64, cell: i32, step: i32) -> f64 {
+    if step == 0 {
+        return f64::INFINITY;
+    }
+    let boundary = if step > 0 {
+        (f64::from(cell) + 1.0) * GRID_CELL_MM
+    } else {
+        f64::from(cell) * GRID_CELL_MM
+    };
+    (boundary - from) / delta
+}
+
 fn cell(x: f64, y: f64) -> (i32, i32) {
     (cell_axis(x), cell_axis(y))
 }
@@ -1463,10 +1483,8 @@ impl GcodeJob {
                         cells_full = true;
                     }
                 }
-                Op::Travel if !m.hop => {
-                    if crosses_wall(&printed, m.from, m.to) {
-                        *crossings.entry(m.layer).or_insert(0) += 1;
-                    }
+                Op::Travel if !m.hop && crosses_wall(&printed, m.from, m.to) => {
+                    *crossings.entry(m.layer).or_insert(0) += 1;
                 }
                 _ => {}
             }
@@ -3263,6 +3281,27 @@ mod tests {
         assert!(crosses_wall(&grid, [90.0, 110.0, 0.2], [110.0, 90.0, 0.2]));
         // Passing above the wall still does not count as a crossing.
         assert!(!crosses_wall(&grid, [90.0, 120.0, 0.4], [110.0, 80.0, 0.4]));
+    }
+
+    #[test]
+    fn segment_cells_stay_within_unit_interval_at_grid_corner_endpoints() {
+        for (from, to) in [
+            ([90.0, 120.0], [110.0, 80.0]),
+            ([110.0, 80.0], [90.0, 120.0]),
+        ] {
+            let mut cells = Vec::new();
+            let complete = for_segment_cells(from, to, 100, |key, t0, t1| {
+                assert!((0.0..=1.0).contains(&t0), "{key:?} t0={t0}");
+                assert!((0.0..=1.0).contains(&t1), "{key:?} t1={t1}");
+                assert!(t0 <= t1, "{key:?} {t0}..{t1}");
+                cells.push(key);
+                true
+            });
+            assert!(complete);
+            assert!(cells.contains(&cell(from[0], from[1])));
+            assert!(cells.contains(&cell(to[0], to[1])));
+            assert!(cells.contains(&(50, 50)));
+        }
     }
 
     #[test]
