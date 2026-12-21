@@ -1,6 +1,9 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
+mod order_cache;
+mod outputs;
 pub mod port_eval;
+pub use outputs::{NodeResult, Outputs};
 
 use crate::data_tree as dt;
 use crate::model::*;
@@ -11,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod expression_cache;
 mod scheduler;
 
 /// Wall-clock time spent processing one top-level node during this evaluation.
@@ -38,7 +42,8 @@ impl NodeTiming {
 
 #[derive(Clone, Debug, Default)]
 pub struct Evaluation {
-    pub outputs: BTreeMap<NodeId, Result<Tree, String>>,
+    /// Results shared with the evaluator's cache (copy-on-write, see [`Outputs`]).
+    pub outputs: Outputs,
     /// Only visited nodes have timings. Interrupted nodes have partial timings
     /// without cached outputs; disabled nodes have non-cached bookkeeping time.
     pub node_timings: BTreeMap<NodeId, NodeTiming>,
@@ -47,6 +52,68 @@ pub struct Evaluation {
     pub elapsed_ms: f64,
     pub cancelled: bool,
 }
+/// One evaluation's live-node membership and published dependency revisions.
+/// Dense IDs use direct indexing; sparse/serialized IDs never determine allocation size.
+/// A live node not yet published has revision 0, just like an absent or disabled source
+/// in the existing cache key. Membership still distinguishes absent IDs for cache cleanup.
+struct RevisionTable {
+    dense: Vec<Option<u64>>,
+    sparse: BTreeMap<NodeId, u64>,
+}
+
+impl RevisionTable {
+    fn for_graph(graph: &Graph) -> Self {
+        let mut table = Self {
+            dense: vec![None; graph.nodes.len()],
+            sparse: BTreeMap::new(),
+        };
+        for node in &graph.nodes {
+            table.insert(node.id, 0);
+        }
+        table
+    }
+
+    fn get(&self, id: NodeId) -> Option<u64> {
+        if let Ok(index) = usize::try_from(id)
+            && let Some(slot) = self.dense.get(index)
+        {
+            *slot
+        } else {
+            self.sparse.get(&id).copied()
+        }
+    }
+
+    fn insert(&mut self, id: NodeId, revision: u64) {
+        if let Ok(index) = usize::try_from(id)
+            && let Some(slot) = self.dense.get_mut(index)
+        {
+            *slot = Some(revision);
+        } else {
+            self.sparse.insert(id, revision);
+        }
+    }
+}
+
+/// Published dependency revisions as seen by a cache key. An absent or
+/// unpublished source reads as revision 0.
+trait Revisions {
+    fn revision(&self, id: NodeId) -> u64;
+}
+
+impl Revisions for RevisionTable {
+    fn revision(&self, id: NodeId) -> u64 {
+        self.get(id).unwrap_or(0)
+    }
+}
+
+/// Unit-test fixtures describe revisions as plain maps.
+#[cfg(test)]
+impl Revisions for BTreeMap<NodeId, u64> {
+    fn revision(&self, id: NodeId) -> u64 {
+        self.get(&id).copied().unwrap_or(0)
+    }
+}
+
 struct Key {
     kind: NodeKind,
     params: Vec<(String, u64)>,
@@ -62,13 +129,17 @@ impl Key {
     fn matches(
         &self,
         node: &Node,
-        revisions: &BTreeMap<NodeId, u64>,
+        revisions: &impl Revisions,
         extra: &crate::cluster::CacheExtra,
         remote: Option<NodeId>,
     ) -> bool {
         // Reject cheap key mismatches before walking a potentially large fixed tree.
         // Ordinary connected values are identified by source ID and revision below,
         // not by a hash (or a traversal) of their payload.
+        let inputs = node
+            .inputs
+            .iter()
+            .map(|(key, id)| (key, *id, revisions.revision(*id)));
         self.kind == node.kind
             && &self.extra == extra
             && self.remote == Key::remote_of(remote, revisions)
@@ -80,23 +151,17 @@ impl Key {
                 .inputs
                 .iter()
                 .map(|(key, id, rev)| (key, *id, *rev))
-                .eq(node
-                    .inputs
-                    .iter()
-                    .map(|(key, id)| (key, *id, revisions.get(id).copied().unwrap_or(0))))
+                .eq(inputs)
             && same_baked(&self.baked, &node.baked)
     }
 
-    fn remote_of(
-        remote: Option<NodeId>,
-        revisions: &BTreeMap<NodeId, u64>,
-    ) -> Option<(NodeId, u64)> {
-        remote.map(|source| (source, revisions.get(&source).copied().unwrap_or(0)))
+    fn remote_of(remote: Option<NodeId>, revisions: &impl Revisions) -> Option<(NodeId, u64)> {
+        remote.map(|source| (source, revisions.revision(source)))
     }
 
     fn new(
         node: &Node,
-        revisions: &BTreeMap<NodeId, u64>,
+        revisions: &impl Revisions,
         extra: crate::cluster::CacheExtra,
         remote: Option<NodeId>,
     ) -> Self {
@@ -113,7 +178,7 @@ impl Key {
             inputs: node
                 .inputs
                 .iter()
-                .map(|(key, id)| (key.clone(), *id, revisions.get(id).copied().unwrap_or(0)))
+                .map(|(key, id)| (key.clone(), *id, revisions.revision(*id)))
                 .collect(),
             extra,
         }
@@ -158,35 +223,78 @@ fn same_baked_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 
 #[cfg(test)]
 mod cache_key_regressions;
+#[cfg(test)]
+mod sweep_loft_properties;
 
 // Reuse a dependency revision only when equality is exact. Derived PartialEq
 // treats +0.0 and -0.0 as equal; downstream numeric operations can distinguish
 // them. Geometry payloads are shared and immutable, so pointer identity is
 // sufficient; never perform expensive or approximate deep geometry comparisons.
+#[inline]
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+        (Value::Point(a), Value::Point(b)) => {
+            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+        }
+        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
+        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
+        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
+        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
+        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
+        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
+        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+        (Value::Plane(a), Value::Plane(b)) => a == b,
+        (Value::Path(a), Value::Path(b)) => a == b,
+        (Value::Null, Value::Null) => true,
+        (Value::Text(a), Value::Text(b)) => a == b,
+        _ => false,
+    }
+}
+
+// Check a long list's last item before walking its prefix. A tail edit or
+// replacement of a shared geometry at the tail is then rejected immediately.
+// Equal lists still compare every item exactly once. The threshold avoids
+// additional branches on very short scalar/list outputs.
+const OUTPUT_TAIL_PROBE_MIN_ITEMS: usize = 64;
+
+fn same_items(a: &[Value], b: &[Value]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if a.len() >= OUTPUT_TAIL_PROBE_MIN_ITEMS {
+        let (a_last, a_prefix) = a.split_last().unwrap();
+        let (b_last, b_prefix) = b.split_last().unwrap();
+        return same_value(a_last, b_last)
+            && a_prefix.iter().zip(b_prefix).all(|(a, b)| same_value(a, b));
+    }
+    a.iter().zip(b).all(|(a, b)| same_value(a, b))
+}
+
 fn same_output(a: &Tree, b: &Tree) -> bool {
-    a.branches.len() == b.branches.len()
-        && a.branches
-            .iter()
-            .zip(&b.branches)
-            .all(|((pa, va), (pb, vb))| {
-                pa == pb
-                    && va.len() == vb.len()
-                    && va.iter().zip(vb).all(|(a, b)| match (a, b) {
-                        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-                        (Value::Point(a), Value::Point(b)) => {
-                            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-                        }
-                        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
-                        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
-                        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
-                        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
-                        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
-                        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
-                        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
-                        (Value::Plane(a), Value::Plane(b)) => a == b,
-                        _ => false,
-                    })
-            })
+    if a.branches.len() != b.branches.len() {
+        return false;
+    }
+    // A last-path/count change or last-item change can invalidate a huge
+    // prefix. Probe only one endpoint, not a second full metadata traversal.
+    // A matching probe is never proof of equality.
+    if a.branches.len() > 1 {
+        let (pa, va) = a.branches.last_key_value().unwrap();
+        let (pb, vb) = b.branches.last_key_value().unwrap();
+        if pa != pb
+            || va.len() != vb.len()
+            || va
+                .last()
+                .zip(vb.last())
+                .is_some_and(|(a, b)| !same_value(a, b))
+        {
+            return false;
+        }
+    }
+    a.branches
+        .iter()
+        .zip(&b.branches)
+        .all(|((pa, va), (pb, vb))| pa == pb && same_items(va, vb))
 }
 
 // Separate the cache's estimated retained bytes from the graph's logical output limit.
@@ -279,27 +387,69 @@ struct Cache {
     key: Key,
     revision: u64,
     last_access: u128,
-    result: Result<Tree, String>,
+    result: Arc<NodeResult>,
     weight: usize,
     estimated_bytes: usize,
 }
+/// Opaque session state for callers that abandon an otherwise completed evaluation.
+pub struct RecorderCheckpoint(BTreeMap<NodeId, crate::data_session::GraphRecorder>);
+
 #[derive(Default)]
 pub struct Evaluator {
+    recorders: BTreeMap<NodeId, crate::data_session::GraphRecorder>,
+    order_cache: order_cache::OrderCache,
     cache: BTreeMap<NodeId, Cache>,
     // Recency is independent of the semantic revision used by downstream keys.
     cache_order: BTreeSet<(u128, NodeId)>,
     access_clock: u128,
     cache_weight: usize,
+    // Data Dam holds are session-local and survive ordinary cache eviction.
+    dam_holds: BTreeMap<NodeId, Arc<Tree>>,
     cache_bytes: usize,
     cache_budget: Option<usize>,
     cache_evictions: usize,
     revision: u64,
     cluster_keys: crate::cluster::CacheKeys,
-    /// Thread cap override (`None`: all available cores, up to `MAX_THREADS`).
+    /// Requested cap (None: reserve CPU capacity for the foreground).
     max_threads: Option<usize>,
 }
+/// Opaque snapshot of Data Dam state only, not the ordinary result cache.
+/// Shared trees keep checkpointing proportional to the number of dams.
+pub struct DataDamCheckpoint(BTreeMap<NodeId, Arc<Tree>>);
+
 impl Evaluator {
-    /// Limits the worker threads used for one graph level (1 = fully sequential).
+    pub fn recorder_checkpoint(&self) -> RecorderCheckpoint {
+        RecorderCheckpoint(self.recorders.clone())
+    }
+
+    pub fn restore_recorders(&mut self, checkpoint: RecorderCheckpoint) {
+        self.recorders = checkpoint.0;
+    }
+
+    /// Start an independent document session without retaining historical values.
+    pub fn reset_recorders(&mut self) {
+        self.recorders.clear();
+    }
+
+    /// Snapshot holds before evaluating a potentially superseded GUI request.
+    pub fn data_dam_checkpoint(&self) -> DataDamCheckpoint {
+        DataDamCheckpoint(self.dam_holds.clone())
+    }
+
+    /// Roll back a request that the document owner did not adopt.
+    /// Data Dam bypasses result-cache hits, so subsequent evaluation reconciles
+    /// output revisions even if the ordinary cache contains speculative results.
+    pub fn restore_data_dam_checkpoint(&mut self, checkpoint: DataDamCheckpoint) {
+        self.dam_holds = checkpoint.0;
+    }
+
+    /// Start an independent document session without retaining held values.
+    pub fn reset_data_dams(&mut self) {
+        self.dam_holds.clear();
+    }
+
+    /// Upper bound on worker threads (1 = sequential); CPU availability and
+    /// the shared worker budget may lower the effective cap.
     pub fn set_max_threads(&mut self, threads: usize) {
         self.max_threads = Some(threads);
     }
@@ -377,7 +527,7 @@ impl Evaluator {
         id: NodeId,
         key: Key,
         revision: u64,
-        result: &Result<Tree, String>,
+        result: &Arc<NodeResult>,
         weight: usize,
         key_bytes: usize,
     ) {
@@ -404,7 +554,8 @@ impl Evaluator {
                 key,
                 revision,
                 last_access: access,
-                result: result.clone(),
+                // Shared with the returned evaluation, not copied.
+                result: Arc::clone(result),
                 weight,
                 estimated_bytes,
             },
@@ -412,6 +563,24 @@ impl Evaluator {
     }
 
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
+        self.evaluate_impl(graph, None, cancel)
+    }
+
+    /// Opt-in scalar IR; ordinary cache, scheduling and publication stay authoritative.
+    pub fn evaluate_compiled(
+        &mut self,
+        plan: &crate::graph_compiler::ScalarPlan<'_>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
+        self.evaluate_impl(plan.graph(), Some(plan), cancel)
+    }
+
+    fn evaluate_impl(
+        &mut self,
+        graph: &Graph,
+        plan: Option<&crate::graph_compiler::ScalarPlan<'_>>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
         let start = Instant::now();
         let mut out = Evaluation::default();
         // Latch cancellation: a one-shot callback must not become a cached node error.
@@ -427,7 +596,7 @@ impl Evaluator {
             out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
             return out;
         }
-        let order = match graph.topological_nodes() {
+        let order = match self.order_cache.order(graph) {
             Ok(o) => o,
             Err(e) => {
                 for n in &graph.nodes {
@@ -438,7 +607,20 @@ impl Evaluator {
                 return out;
             }
         };
-        let hidden = crate::remote_nodes::sources(graph);
+        // All phases of this immutable snapshot share the sender index.
+        // The graph validator also uses indexed sources; no per-node full
+        // graph scans are needed for remote cache keys or evaluation here.
+        let remote_index = crate::remote_nodes::RemoteIndex::new(graph);
+        let hidden = remote_index.sources();
+        let compute_node = |node: &Node, outputs: &Outputs| {
+            if let Some(result) = plan.and_then(|plan| plan.try_evaluate(node.id, outputs, &stop)) {
+                result
+            } else if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
+                remote_index.evaluate(node, outputs)
+            } else {
+                crate::cluster::evaluate_any(graph, node, outputs, &stop)
+            }
+        };
         // The graph was validated above. Avoid building a membership tree and
         // walking all cached IDs when the graph stores a contiguous ID range.
         // Sparse ordered IDs can be merged with the ordered cache keys instead.
@@ -483,14 +665,37 @@ impl Evaluator {
             }
         }
         self.cluster_keys.begin(graph);
-        let threads = if graph.nodes.len() > 1 {
-            self.max_threads
-                .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
-                .clamp(1, MAX_THREADS)
-        } else {
-            1
-        };
-        let mut revisions = BTreeMap::new();
+        let mut staged_recorders = self.recorders.clone();
+        staged_recorders.retain(|id, _| {
+            graph.node(*id).is_some_and(|node| {
+                node.kind == NodeKind::DataRecorder && !node.off && node.baked.is_none()
+            })
+        });
+        let live_dams: BTreeSet<_> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::DataDam && !n.off && n.baked.is_none())
+            .map(|n| n.id)
+            .collect();
+        // Treat removals as staged changes as well: a cancelled snapshot may
+        // temporarily omit, disable or bake a dam that is still live afterward.
+        let mut held_weight: usize = self
+            .dam_holds
+            .iter()
+            .filter(|&(id, _)| live_dams.contains(id))
+            .map(|(_, tree)| tree.weight())
+            .sum();
+        // Only successful, non-cancelled evaluations publish new held values.
+        let mut staged_dams = BTreeMap::new();
+        let worker_limit = scheduler::worker_limit(
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+            MAX_THREADS,
+        );
+        let threads = self
+            .max_threads
+            .unwrap_or(worker_limit)
+            .clamp(1, worker_limit);
+        let mut revisions = RevisionTable::for_graph(graph);
         let mut retained = 0usize;
         'levels: for level in levels(&order, &hidden) {
             if stop() {
@@ -515,13 +720,36 @@ impl Evaluator {
                         .insert(id, NodeTiming::since(node_start, false));
                     continue;
                 }
-                let extra = self.cluster_keys.key_for(graph, node);
+                let extra = if crate::remote_nodes::is_kind(node.kind) {
+                    crate::cluster::CacheExtra::Text(remote_index.key_extra(node))
+                } else {
+                    self.cluster_keys.key_for(graph, node)
+                };
                 let remote = hidden.get(&id).copied();
-                let hit = self
-                    .cache
-                    .get(&id)
-                    .filter(|c| c.key.matches(node, &revisions, &extra, remote))
-                    .map(|c| (c.result.clone(), c.revision, c.weight));
+                let (dam_fresh, dam_release) = if live_dams.contains(&id) {
+                    match crate::data_dam::resolve(
+                        node,
+                        &out.outputs,
+                        self.dam_holds.get(&id).map(Arc::as_ref),
+                        &stop,
+                    ) {
+                        Ok((tree, release)) => (Some(Ok(tree)), release),
+                        Err(error) => (Some(Err(error)), false),
+                    }
+                } else {
+                    (None, false)
+                };
+                let hit = if dam_fresh.is_some() {
+                    None
+                } else {
+                    self.cache
+                        .get(&id)
+                        .filter(|c| {
+                            (node.kind != NodeKind::DataRecorder || node.baked.is_some())
+                                && c.key.matches(node, &revisions, &extra, remote)
+                        })
+                        .map(|c| (Arc::clone(&c.result), c.revision, c.weight))
+                };
                 let key = if hit.is_some() {
                     self.touch_cached(id);
                     None
@@ -537,7 +765,8 @@ impl Evaluator {
                     node,
                     key,
                     hit,
-                    fresh: None,
+                    fresh: dam_fresh,
+                    dam_release,
                     prep: node_start.elapsed(),
                     compute: Duration::ZERO,
                 });
@@ -545,8 +774,45 @@ impl Evaluator {
             // Phase 2: compute the misses. Nodes of one level never depend on each other, so
             // they may run in parallel; results are slotted by index, so the outcome does
             // not depend on scheduling.
+            // Recorders are session-local and must not run in a parallel pure-node lane.
+            // Stage candidates until the normal output budget accepts them.
+            let mut pending_recorders = BTreeMap::new();
+            for slot in &mut slots {
+                if stop() {
+                    break;
+                }
+                if slot.node.kind != NodeKind::DataRecorder || slot.node.baked.is_some() {
+                    continue;
+                }
+                let began = Instant::now();
+                let new_count = pending_recorders
+                    .keys()
+                    .filter(|id| !staged_recorders.contains_key(*id))
+                    .count();
+                let result = if !staged_recorders.contains_key(&slot.id)
+                    && staged_recorders.len().saturating_add(new_count)
+                        >= crate::data_session::MAX_ACTIVE_RECORDERS
+                {
+                    Err("同時に記録できるノード数の上限を超えました。".into())
+                } else {
+                    crate::data_session::evaluate_recorder(
+                        slot.node,
+                        &out.outputs,
+                        staged_recorders.get(&slot.id),
+                        &stop,
+                    )
+                    .map(|(state, tree)| {
+                        pending_recorders.insert(slot.id, state);
+                        tree
+                    })
+                };
+                slot.compute = began.elapsed();
+                if !stop() {
+                    slot.fresh = Some(result);
+                }
+            }
             let misses: Vec<usize> = (0..slots.len())
-                .filter(|&i| slots[i].hit.is_none())
+                .filter(|&i| slots[i].hit.is_none() && slots[i].fresh.is_none())
                 .collect();
             let outputs = &out.outputs;
             if scheduler::should_parallelize(
@@ -558,13 +824,15 @@ impl Evaluator {
                 // The existing batch limit bounds unpublished output memory.
                 let mut results: [Option<Computed>; MAX_LEVEL_BATCH_NODES] =
                     std::array::from_fn(|_| None);
-                scheduler::with_pool(threads, misses.len(), |pool| {
+                // The kernel's cancellation of this evaluation (if the caller set one, see
+                // `solidcraft_kernel::watch::cancellable`) goes with each node to its lane.
+                let kernel_cancel = solidcraft_kernel::watch::Cancel::current();
+                scheduler::with_pool(threads, misses.len(), worker_limit, |pool| {
                     let work = |k: usize, cell: &mut Option<Computed>| {
                         if !stop() {
                             let i = misses[k];
                             let began = Instant::now();
-                            let r =
-                                crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                            let r = kernel_cancel.run(|| compute_node(slots[i].node, outputs));
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
@@ -585,7 +853,7 @@ impl Evaluator {
                         break;
                     }
                     let began = Instant::now();
-                    let r = crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                    let r = compute_node(slots[i].node, outputs);
                     slots[i].compute = began.elapsed();
                     if !stop() {
                         slots[i].fresh = Some(r);
@@ -593,10 +861,23 @@ impl Evaluator {
                 }
             }
             // Phase 3 (sequential, in level order): revisions, weight budget, cache, outputs.
-            for slot in slots {
+            for mut slot in slots {
                 let phase3 = Instant::now();
                 let id = slot.id;
                 let base = slot.prep + slot.compute;
+                let previous_hold = self.dam_holds.get(&id).map_or(0, |tree| tree.weight());
+                if slot.dam_release
+                    && let Some(Ok(tree)) = &slot.fresh
+                    && held_weight
+                        .saturating_sub(previous_hold)
+                        .saturating_add(tree.weight())
+                        > crate::data_dam::HOLD_WEIGHT_LIMIT
+                {
+                    slot.fresh = Some(Err(
+                        "データダムの保持容量が上限を超えました。入力を減らしてください。".into(),
+                    ));
+                    slot.dam_release = false;
+                }
                 let (result, revision, is_cached, weight) = match (slot.hit, slot.fresh) {
                     (Some((r, rev, weight)), _) => (r, rev, true, weight),
                     (None, Some(r)) => {
@@ -611,7 +892,7 @@ impl Evaluator {
                             if old.weight != weight {
                                 return None;
                             }
-                            match (&old.result, &r) {
+                            match (&*old.result, &r) {
                                 (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
                                 (Err(a), Err(b))
                                     if a == b
@@ -627,7 +908,7 @@ impl Evaluator {
                             self.revision = self.revision.wrapping_add(1).max(1);
                             self.revision
                         });
-                        (r, revision, false, weight)
+                        (Arc::new(r), revision, false, weight)
                     }
                     (None, None) => {
                         out.cancelled = true;
@@ -657,7 +938,20 @@ impl Evaluator {
                     continue;
                 }
                 retained = retained.saturating_add(weight);
-                if result
+                if result.is_ok()
+                    && let Some(state) = pending_recorders.remove(&id)
+                {
+                    staged_recorders.insert(id, state);
+                }
+                if slot.dam_release
+                    && let Ok(tree) = &*result
+                {
+                    held_weight = held_weight
+                        .saturating_sub(previous_hold)
+                        .saturating_add(weight);
+                    staged_dams.insert(id, Arc::new(tree.clone()));
+                }
+                if (*result)
                     .as_ref()
                     .err()
                     .is_some_and(|e| e.contains(crate::optimization_nodes::TIMEOUT_ERROR))
@@ -672,7 +966,7 @@ impl Evaluator {
                     }
                 }
                 revisions.insert(id, revision);
-                out.outputs.insert(id, result);
+                out.outputs.insert_shared(id, result);
                 out.node_timings
                     .insert(id, NodeTiming::spent(base + phase3.elapsed(), is_cached));
             }
@@ -680,6 +974,13 @@ impl Evaluator {
         // Cache-only, disabled-only and empty graphs may never execute a kernel.
         // Observe cancellation before returning even when no fresh slot was missing.
         out.cancelled |= stop();
+        if !out.cancelled {
+            self.recorders = staged_recorders;
+        }
+        if !out.cancelled {
+            self.dam_holds.retain(|id, _| live_dams.contains(id));
+            self.dam_holds.extend(staged_dams);
+        }
         out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
         out
     }
@@ -701,9 +1002,10 @@ struct Slot<'a> {
     node: &'a Node,
     /// Cache key, built only for nodes that are not cache hits.
     key: Option<(Key, usize)>,
-    /// Cached result, its revision and its weight.
-    hit: Option<(Result<Tree, String>, u64, usize)>,
+    /// Cached result (shared, not copied), its revision and its weight.
+    hit: Option<(Arc<NodeResult>, u64, usize)>,
     fresh: Option<Result<Tree, String>>,
+    dam_release: bool,
     /// Time spent preparing the cache key, and computing the node.
     prep: Duration,
     compute: Duration,
@@ -715,18 +1017,43 @@ struct Slot<'a> {
 /// parents of a batch are already published. Order follows `order`, which keeps the
 /// budget decisions deterministic.
 fn levels<'a>(order: &[&'a Node], hidden: &BTreeMap<NodeId, NodeId>) -> Vec<Vec<&'a Node>> {
+    // The validated order contains unique IDs. New graphs commonly use IDs
+    // 0..N; use indexed scratch storage in that case rather than one tree
+    // lookup/insertion per dependency/node. Sparse loaded or edited graphs keep
+    // the old bounded map path (never allocate by the largest serialized ID).
+    let dense = order.iter().all(|node| node.id < order.len() as NodeId);
+    let mut dense_levels = if dense {
+        vec![0usize; order.len()]
+    } else {
+        Vec::new()
+    };
     let mut level_of: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut out: Vec<Vec<&'a Node>> = Vec::new();
+    // Store level + 1, reserving 0 for an absent parent. This preserves the
+    // existing max-parent rule and the exact deterministic order of batches.
     for &node in order {
         let level = node
             .inputs
             .values()
             .chain(hidden.get(&node.id))
-            .filter_map(|p| level_of.get(p))
-            .map(|l| l + 1)
+            .map(|parent| {
+                if dense {
+                    usize::try_from(*parent)
+                        .ok()
+                        .and_then(|i| dense_levels.get(i))
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    level_of.get(parent).copied().unwrap_or(0)
+                }
+            })
             .max()
             .unwrap_or(0);
-        level_of.insert(node.id, level);
+        if dense {
+            dense_levels[node.id as usize] = level + 1;
+        } else {
+            level_of.insert(node.id, level + 1);
+        }
         if out.len() <= level {
             out.resize_with(level + 1, Vec::new);
         }
@@ -749,7 +1076,7 @@ fn levels<'a>(order: &[&'a Node], hidden: &BTreeMap<NodeId, NodeId>) -> Vec<Vec<
 // Only defaults and port transforms need their own tree allocations.
 pub(crate) fn node_inputs<'a>(
     node: &Node,
-    outputs: &'a BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &'a Outputs,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Cow<'a, Tree>>, String> {
     let specs = node.kind.spec().inputs;
@@ -794,6 +1121,24 @@ pub(crate) fn node_inputs<'a>(
         } else {
             tree
         };
+        let tree = if node.params.get(&format!(
+            "{}{}",
+            crate::data_tree_nodes::INVERT_PREFIX,
+            spec.key
+        )) == Some(&1.)
+        {
+            if !crate::data_tree_nodes::supports_invert(node.kind, spec.key) {
+                return Err("入力反転のポートが無効です。".into());
+            }
+            let mut tree = tree.into_owned();
+            for value in tree.branches.values_mut().flatten() {
+                cancelled(cancel)?;
+                *value = Value::Number(if value.number()? == 0. { 1. } else { 0. });
+            }
+            Cow::Owned(tree)
+        } else {
+            tree
+        };
         for (path, values) in &tree.branches {
             for (index, value) in values.iter().enumerate() {
                 cancelled(cancel)?;
@@ -835,13 +1180,19 @@ pub(crate) fn node_inputs<'a>(
 
 pub(crate) fn evaluate_node(
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &Outputs,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
     puffin::profile_scope!("node_eval", node.kind.spec().label);
     // A fixed node returns its stored value and never runs its (cut) upstream computation.
     if let Some(baked) = &node.baked {
         return crate::baked::decode_tree(&baked.data, cancel);
+    }
+    if node.kind == NodeKind::DataRecorder {
+        return Err("データレコーダーはトップレベルのセッションでのみ使用できます。".into());
+    }
+    if node.kind == NodeKind::DataDam {
+        return Err("データダムは現在、通常グラフの評価セッションでのみ使えます。".into());
     }
     let inputs = node_inputs(node, outputs, cancel)?;
     if node.kind == NodeKind::PointComponent
@@ -870,9 +1221,8 @@ pub(crate) fn evaluate_node(
         );
     }
     if crate::data_tree_nodes::is_tree_kind(node.kind) {
-        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
-            crate::data_tree_nodes::run_tree(node, &inputs, cancel)?,
+            crate::data_tree_nodes::run_tree_borrowed(node, &inputs, cancel)?,
             cancel,
         );
     }
@@ -898,6 +1248,11 @@ pub(crate) fn evaluate_node(
                 .into_owned(),
             cancel,
         );
+    }
+    // テキストパネル: the text is in `script` and it has no inputs (see `text_nodes`).
+    if node.kind == NodeKind::TextPanel {
+        let text = crate::text_nodes::panel_value(&node.script)?;
+        return checked_tree(Tree::single(text), cancel);
     }
     if node.kind == NodeKind::ExactStepImport {
         return checked_tree(crate::nurbs_nodes::read_step(&node.script, cancel)?, cancel);
@@ -964,7 +1319,7 @@ pub(crate) fn evaluate_node(
         return checked_tree(Tree::default(), cancel);
     }
     let formula = if node.kind == NodeKind::Expression {
-        Some(crate::expr::CompiledExpr::compile(&node.script)?)
+        Some(expression_cache::compile_cached(&node.script)?)
     } else {
         None
     };
@@ -1007,41 +1362,42 @@ pub(crate) fn evaluate_node(
                 paths.extend(tree.branches.keys().cloned());
             }
         }
-        legacy = paths
-            .into_iter()
-            .map(|path| {
-                let lists: Vec<&[Value]> = inputs
-                    .iter()
-                    .map(|t| {
-                        t.branches
-                            .get(&path)
-                            .or_else(|| {
-                                if t.branches.len() == 1 {
-                                    t.branches.values().next()
-                                } else {
-                                    None
-                                }
-                            })
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[])
-                    })
-                    .collect();
-                dt::BranchMatch { path, lists }
-            })
-            .collect::<Vec<_>>()
-            .into_iter();
+        legacy = paths.into_iter().map(|path| {
+            let lists: Vec<&[Value]> = inputs
+                .iter()
+                .map(|t| {
+                    t.branches
+                        .get(&path)
+                        .or_else(|| {
+                            if t.branches.len() == 1 {
+                                t.branches.values().next()
+                            } else {
+                                None
+                            }
+                        })
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[])
+                })
+                .collect();
+            dt::BranchMatch { path, lists }
+        });
         &mut legacy
     };
-    let mut result = Tree::default();
+    // Both matchers yield unique paths in ascending order (master keys then
+    // the extension past the last key, or a BTreeSet). Collect the branches
+    // and bulk-build the map once instead of searching it twice per branch.
+    // The reference-only `args` scratch is local to this node invocation. Its capacity
+    // is bounded by ItemMatches' 64-port admission limit, and it drops on all exits.
+    let mut args = Vec::new();
+    let mut result: Vec<(dt::Path, Vec<Value>)> = Vec::new();
     let mut total_items = 0usize;
     let mut total_weight = 0usize;
     for dt::BranchMatch { path, lists } in matched {
         cancelled(cancel)?;
         total_weight = total_weight.saturating_add(path.len() + 1);
-        if total_weight > MAX_TOTAL_WEIGHT / 2 || result.branches.len() >= MAX_ITEMS {
+        if total_weight > MAX_TOTAL_WEIGHT / 2 || result.len() >= MAX_ITEMS {
             return Err("データツリーの枝数または容量が上限を超えました。".into());
         }
-        result.branches.entry(path.clone()).or_default();
         let values = (|| -> Result<Vec<Value>, String> {
             // Empty lists are data, including non-leading lists such as cut parameters
             // or edit indices. Only a missing FirstItem scalar setting suppresses a
@@ -1080,6 +1436,18 @@ pub(crate) fn evaluate_node(
                 )?
             } else if crate::math_nodes::is_list_kind(node.kind) {
                 crate::math_nodes::run_list(node.kind, &lists, cancel)?
+            } else if let Some(batch) = crate::math_nodes::try_point_frame_batch(
+                node.kind,
+                &lists,
+                item_mode,
+                MAX_ITEMS.saturating_sub(total_items),
+                (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
+                cancel,
+            ) {
+                let values = batch?;
+                // Only weight-one, single-output point nodes enter this path.
+                total_weight = total_weight.saturating_add(values.len());
+                values
             } else if node.kind == NodeKind::BioSpaceColonization {
                 crate::biomorph::run_colonization(
                     &lists,
@@ -1091,6 +1459,8 @@ pub(crate) fn evaluate_node(
                 crate::generative::run_list(node.kind, &lists, cancel)?
             } else if node.kind == NodeKind::MeshConstruct {
                 crate::mesh_fabrication::run_list(&lists, cancel)?
+            } else if crate::mesh_generation::is_list_kind(node.kind) {
+                crate::mesh_generation::run_list(node.kind, &lists, cancel)?
             } else if crate::physics_nodes::is_list_kind(node.kind) {
                 crate::physics_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nurbs_nodes::is_list_kind(node.kind) {
@@ -1117,6 +1487,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_maths::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_vector::is_list_kind(node.kind) {
                 crate::gh_vector::run_list(node.kind, &lists, cancel)?
+            } else if crate::text_nodes::is_list_kind(node.kind) {
+                crate::text_nodes::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
                 crate::curve_nodes::run_list(node.kind, &lists, cancel)?
             } else if list_kind {
@@ -1142,7 +1514,6 @@ pub(crate) fn evaluate_node(
                     values = batch?;
                     total_weight = total_weight.saturating_add(values.len());
                 } else {
-                    let mut args = Vec::with_capacity(lists.len());
                     let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
                     let mut processed = 0usize;
                     while matches.next_into(&mut args) {
@@ -1205,9 +1576,14 @@ pub(crate) fn evaluate_node(
             Ok(values)
         })()
         .map_err(|e| format!("枝 {}: {e}", dt::path_text(&path)))?;
-        result.branches.insert(path, values);
+        result.push((path, values));
     }
-    checked_tree(result, cancel)
+    checked_tree(
+        Tree {
+            branches: result.into_iter().collect(),
+        },
+        cancel,
+    )
 }
 pub(crate) fn checked_tree(tree: Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     if tree.branches.len() > MAX_ITEMS || tree.branches.keys().any(|p| p.len() > 32) {
@@ -1231,6 +1607,7 @@ pub(crate) fn checked_tree(tree: Tree, cancel: &dyn Fn() -> bool) -> Result<Tree
                 return Err("曲線の座標または大きさが無効です。".into());
             }
             Value::Mesh(m) => validate_mesh(m, cancel)?,
+            Value::Path(p) => dt::validate_path(p)?,
             _ => {}
         }
     }
@@ -1311,6 +1688,7 @@ fn preflight_run(
         }
         // Outer and inner copies plus the stitched rim.
         NodeKind::Shell => (shape(args)?.weight().saturating_mul(3), 1),
+        k if crate::mesh_generation::is_item_kind(k) => crate::mesh_generation::estimate(k, args)?,
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::estimate(k, args)?,
         k if crate::implicit::is_kind(k) => crate::implicit::estimate(k, args)?,
         k if crate::mathematical_surfaces::is_kind(k) => {
@@ -1383,6 +1761,46 @@ pub(crate) fn as_mesh(mesh: Mesh, cancel: &dyn Fn() -> bool) -> Result<Vec<Value
     validate_mesh(&mesh, cancel)?;
     Ok(vec![Value::Mesh(Arc::new(mesh))])
 }
+/// Validate and forward an already-owned immutable triangle preview without
+/// cloning its vertices or faces. Other mesh producers still use `as_mesh`.
+pub(crate) fn as_shared_mesh(
+    mesh: &Arc<Mesh>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    validate_mesh(mesh, cancel)?;
+    Ok(vec![Value::Mesh(Arc::clone(mesh))])
+}
+
+#[cfg(test)]
+mod shared_mesh_tests {
+    use super::*;
+
+    #[test]
+    fn shared_preview_reuses_buffers_and_keeps_validation() {
+        let mesh = Arc::new(Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        });
+        let output = as_shared_mesh(&mesh, &|| false).unwrap();
+        let [Value::Mesh(result)] = output.as_slice() else {
+            panic!("one mesh expected");
+        };
+        assert!(Arc::ptr_eq(&mesh, result));
+        assert!(as_shared_mesh(&mesh, &|| true).is_err());
+
+        let bad_index = Arc::new(Mesh {
+            vertices: mesh.vertices.clone(),
+            triangles: vec![[0, 1, 3]],
+        });
+        assert!(as_shared_mesh(&bad_index, &|| false).is_err());
+        let degenerate = Arc::new(Mesh {
+            vertices: mesh.vertices.clone(),
+            triangles: vec![[0, 1, 1]],
+        });
+        assert!(as_shared_mesh(&degenerate, &|| false).is_err());
+    }
+}
+
 pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>, String> {
     if points.iter().any(|p| !finite_point(*p)) {
         return Err("曲線の座標が大きすぎます。".into());
@@ -1397,11 +1815,18 @@ pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>
     }))])
 }
 
-fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+pub(crate) fn run(
+    kind: NodeKind,
+    a: &[&Value],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     use NodeKind::*;
     match kind {
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::run(k, a, cancel),
         k if crate::implicit::is_kind(k) => crate::implicit::run(k, a, cancel),
+        k if crate::mesh_generation::is_item_kind(k) => {
+            crate::mesh_generation::run_item(k, a, cancel)
+        }
         k if crate::mesh_fields::is_kind(k) => crate::mesh_fields::run(k, a, cancel),
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::run(k, a, cancel)
@@ -1421,6 +1846,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_extra::is_item_kind(k) => crate::gh_extra::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::gh_vector::is_item_kind(k) => crate::gh_vector::run_item(k, a, cancel),
+        k if crate::text_nodes::is_kind(k) => crate::text_nodes::run_item(k, a, cancel),
         k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
@@ -1455,8 +1881,8 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let y = num(a, 1)?;
             let v = match kind {
                 Subtract => x - y,
-                Min => x.min(y),
-                Max => x.max(y),
+                Min => ordered_min(x, y),
+                Max => ordered_max(x, y),
                 Modulo => {
                     if y == 0. {
                         return Err(
@@ -1517,7 +1943,14 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                 } else if i + 1 == count {
                     end
                 } else {
-                    start + span * i as f64 / (count - 1) as f64
+                    let offset = span * i as f64 / (count - 1) as f64;
+                    // An underflowed offset can lose the correct rounding of
+                    // the final value. Keep the legacy formula elsewhere.
+                    if i != 0 && span != 0. && offset.abs() < f64::MIN_POSITIVE {
+                        crate::number_interpolation::lerp(start, end, i as f64 / (count - 1) as f64)
+                    } else {
+                        start + offset
+                    }
                 };
                 if !value.is_finite() {
                     return Err("計算結果が有限の数値ではありません。".into());
@@ -1535,7 +1968,14 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                 if i % 256 == 0 {
                     cancelled(cancel)?;
                 }
-                let value = start + step * i as f64;
+                // A subnormal step may round when its product becomes normal,
+                // before cancellation by start. Fuse only that exceptional
+                // path; ordinary Series results retain their old rounding.
+                let value = if step.is_subnormal() {
+                    step.mul_add(i as f64, start)
+                } else {
+                    start + step * i as f64
+                };
                 if !value.is_finite() {
                     return Err("計算結果が有限の数値ではありません。".into());
                 }
@@ -1795,7 +2235,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | PointArray | Rotate3d | Shear | Taper | FractalTree | CylinderWrap | Delaunay2d
         | PopulateMesh | CurveArray | NoiseField | LifeGrid | ShapeMorph | InsetCell
         | MeshFacePanels | TruchetPattern | AsanohaPattern | ShippoPattern | PowerDiagram2d
-        | LloydRelax2d => crate::generative::run_item(kind, a, cancel),
+        | LloydRelax2d | CrystalGrid | PenroseTriangles | TextilePlainWeave => {
+            crate::generative::run_item(kind, a, cancel)
+        }
         Random | Populate | Noise | NoiseDeform | Shell | OverhangCheck | Distance
         | PointComponent => crate::gh_nodes::run_item(kind, a, cancel),
         ArcCurve | Polyline | SmoothCurve | OffsetCurve | PointOnCurve | DivideCurve | Pipe
@@ -1805,6 +2247,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         PlaneSurface
         | NurbsPanel
+        | SurfaceSoftMove
         | BilinearSurface
         | CylinderSurface
         | FrustumSurface
@@ -1887,9 +2330,13 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshTopologyStats
         | MeshMinThickness => crate::mesh_fabrication::run_item(kind, a, cancel),
         PrintPreflight | PrintRiskFaces => crate::print_preflight::run(kind, a, cancel),
-        MeshVertexNeighbours | MeshVertexFacets | MeshEdgeFacets | MeshFacetNeighbours => {
-            crate::mesh_topology_queries::run(kind, a, cancel)
-        }
+        MeshVertexNeighbours
+        | MeshVertexFacets
+        | MeshEdgeFacets
+        | MeshFacetNeighbours
+        | MeshVertexValenceAt
+        | MeshFaceComponentIds
+        | MeshBoundaryLoopIndices => crate::mesh_topology_queries::run(kind, a, cancel),
         MeshConstruct | Loft | Merge | Flatten | Graft | Output | Reroute | Script | Cluster
         | ListItem | ListLength | ReverseList | SortList | CullPattern | ShiftList | ConcatList
         | SubList | Bounds | Remap | Expression | GraphProfile | ImportMesh | Exact3dmImport
@@ -1903,6 +2350,23 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
     }
 }
 
+/// IEEE 754-2019 `minimum` for non-NaN inputs: equal zeros order -0 below +0.
+/// `f64::min` leaves the sign of a zero tie unspecified.
+pub(crate) fn ordered_min(a: f64, b: f64) -> f64 {
+    if a == b {
+        if a.is_sign_negative() { a } else { b }
+    } else {
+        a.min(b)
+    }
+}
+/// IEEE 754-2019 `maximum` for non-NaN inputs: equal zeros order +0 above -0.
+pub(crate) fn ordered_max(a: f64, b: f64) -> f64 {
+    if a == b {
+        if a.is_sign_negative() { b } else { a }
+    } else {
+        a.max(b)
+    }
+}
 pub(crate) fn finite_point(p: [f64; 3]) -> bool {
     p.into_iter().all(|v| v.is_finite() && v.abs() <= 1e9)
 }
@@ -2021,7 +2485,7 @@ fn map_shape_impl(
             "精密曲面・B-rep・ケージは専用ノードで変換するか、明示的にメッシュ化してください。"
                 .into(),
         ),
-        Value::Gcode(_) | Value::Plane(_) => {
+        Value::Gcode(_) | Value::Plane(_) | Value::Path(_) | Value::Null | Value::Text(_) => {
             Err("点・曲線・メッシュのいずれかを接続してください。".into())
         }
     }
@@ -2327,21 +2791,37 @@ fn sphere(
     rings: usize,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Mesh, String> {
-    checked_size(segments * (rings - 1) + 2, segments * (rings - 1) * 2)?;
+    if segments < 3 || rings < 2 || !radius.is_finite() || radius <= 0. {
+        return Err("球には正の半径、周3以上、縦2以上の分割が必要です。".into());
+    }
+    let count = segments.saturating_mul(rings - 1);
+    let vertices = count.saturating_add(2);
+    let triangles = count.saturating_mul(2);
+    checked_size(vertices, triangles)?;
+    cancelled(cancel)?;
     let mut m = Mesh {
-        vertices: vec![[0., 0., radius]],
-        triangles: Vec::new(),
+        vertices: Vec::with_capacity(vertices),
+        triangles: Vec::with_capacity(triangles),
     };
+    m.vertices.push([0., 0., radius]);
+    let mut angles = Vec::with_capacity(segments);
+    for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
+        }
+        let a = TAU * j as f64 / segments as f64;
+        angles.push((a.cos(), a.sin()));
+    }
     for row in 1..rings {
         cancelled(cancel)?;
         let p = PI * row as f64 / rings as f64;
-        for j in 0..segments {
-            let a = TAU * j as f64 / segments as f64;
-            m.vertices.push([
-                radius * p.sin() * a.cos(),
-                radius * p.sin() * a.sin(),
-                radius * p.cos(),
-            ]);
+        let r = radius * p.sin();
+        let z = radius * p.cos();
+        for (j, &(cos, sin)) in angles.iter().enumerate() {
+            if j % 512 == 0 {
+                cancelled(cancel)?;
+            }
+            m.vertices.push([r * cos, r * sin, z]);
         }
     }
     let south = m.vertices.len() as u32;
@@ -2351,7 +2831,11 @@ fn sphere(
             .push([0, (1 + j) as u32, (1 + (j + 1) % segments) as u32]);
     }
     for row in 0..rings - 2 {
+        cancelled(cancel)?;
         for j in 0..segments {
+            if j % 512 == 0 {
+                cancelled(cancel)?;
+            }
             let a = (1 + row * segments + j) as u32;
             let b = (1 + row * segments + (j + 1) % segments) as u32;
             let c = a + segments as u32;
@@ -2504,6 +2988,65 @@ fn signed_xy_area(points: &[[f64; 3]]) -> f64 {
         / 2.
 }
 
+/// Matches each closed loft section to the one before it: the same winding and the
+/// cyclic start point (seam) that best lines the points up, so the walls join
+/// corresponding points instead of twisting round. The score is the correlation of the
+/// centred points, which ignores a section's size and position; ties keep the given
+/// order, so already-matched sections are unchanged.
+fn align_closed_sections(
+    sections: &mut [Vec<[f64; 3]>],
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    fn centred(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+        let n = points.len().max(1) as f64;
+        let c = points.iter().fold([0.; 3], |a, p| {
+            [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]
+        });
+        points.iter().map(|p| sub(*p, c)).collect()
+    }
+    for row in 1..sections.len() {
+        let previous = centred(&sections[row - 1]);
+        let current = centred(&sections[row]);
+        let n = current.len();
+        let score = |reversed: bool, shift: usize| -> f64 {
+            (0..n)
+                .map(|j| {
+                    let k = if reversed {
+                        (n + shift - j % n) % n
+                    } else {
+                        (j + shift) % n
+                    };
+                    dot(previous[j], current[k])
+                })
+                .sum()
+        };
+        let mut best = (false, 0, score(false, 0));
+        for reversed in [false, true] {
+            for shift in 0..n {
+                cancelled(cancel)?;
+                let s = score(reversed, shift);
+                if s > best.2 + 1e-9 * best.2.abs().max(1e-300) {
+                    best = (reversed, shift, s);
+                }
+            }
+        }
+        let (reversed, shift, _) = best;
+        if reversed || shift != 0 {
+            let old = std::mem::take(&mut sections[row]);
+            sections[row] = (0..n)
+                .map(|j| {
+                    if reversed {
+                        old[(n + shift - j % n) % n]
+                    } else {
+                        old[(j + shift) % n]
+                    }
+                })
+                .collect();
+        }
+    }
+    Ok(())
+}
+
 fn loft(values: &[Value], cap: bool, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     if values.len() < 2 {
         return Err(
@@ -2528,10 +3071,14 @@ fn loft(values: &[Value], cap: bool, cancel: &dyn Fn() -> bool) -> Result<Mesh, 
         return Err("ロフトの断面は点数と開閉状態をそろえてください。".into());
     }
     checked_size(n * curves.len(), n * (curves.len() - 1) * 2 + n * 2)?;
+    let mut sections: Vec<Vec<[f64; 3]>> = curves.iter().map(|c| c.points.clone()).collect();
+    if closed {
+        align_closed_sections(&mut sections, cancel)?;
+    }
     let mut m = Mesh::default();
-    for c in &curves {
+    for section in &sections {
         cancelled(cancel)?;
-        m.vertices.extend(&c.points);
+        m.vertices.extend(section);
     }
     let edges = if closed { n } else { n - 1 };
     for row in 0..curves.len() - 1 {
@@ -2545,8 +3092,8 @@ fn loft(values: &[Value], cap: bool, cancel: &dyn Fn() -> bool) -> Result<Mesh, 
         }
     }
     if cap && closed {
-        let first = triangulate_polygon(&curves[0].points, cancel)?;
-        let last = triangulate_polygon(&curves[curves.len() - 1].points, cancel)?;
+        let first = triangulate_polygon(&sections[0], cancel)?;
+        let last = triangulate_polygon(&sections[sections.len() - 1], cancel)?;
         for [a, b, c] in first {
             m.triangles.push([c, b, a]);
         }
@@ -2829,6 +3376,240 @@ mod tests {
     fn add(g: &mut Graph, k: NodeKind) -> NodeId {
         g.add(k, [0., 0.]).unwrap()
     }
+    #[test]
+    fn dam_stops_downstream_revisions_and_releases_latest_tree() {
+        let mut graph = Graph::default();
+        let source = add(&mut graph, NodeKind::Number);
+        let dam = add(&mut graph, NodeKind::DataDam);
+        let sink = add(&mut graph, NodeKind::Add);
+        graph.connect(source, dam, "data").unwrap();
+        graph.connect(dam, sink, "a").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 2.);
+        let mut evaluator = Evaluator::default();
+        let eval = evaluator.evaluate(&graph, &|| false);
+        let initial = eval.outputs[&sink].as_ref().unwrap().clone();
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 7.);
+        let held = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(held.outputs[&sink].as_ref().unwrap(), &initial);
+        assert!(held.node_timings[&sink].cached);
+        // An evicted cache entry does not erase the session-local held tree.
+        evaluator.remove_cached(dam);
+        let held = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            held.outputs[&dam].as_ref().unwrap(),
+            &Tree::single(Value::Number(2.))
+        );
+        let reset = Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(reset.outputs[&dam].as_ref().unwrap(), &Tree::default());
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 1.);
+        let released = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            released.outputs[&dam].as_ref().unwrap(),
+            &Tree::single(Value::Number(7.))
+        );
+        assert!(!released.node_timings[&sink].cached);
+        graph.validate().unwrap();
+        let serialized = serde_json::to_string(&graph).unwrap();
+        let restored: Graph = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored, graph);
+    }
+
+    #[test]
+    fn dam_cancelled_cleanup_does_not_discard_last_release() {
+        use std::sync::atomic::AtomicUsize;
+
+        let mut graph = Graph::default();
+        let source = add(&mut graph, NodeKind::Number);
+        let dam = add(&mut graph, NodeKind::DataDam);
+        graph.connect(source, dam, "data").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 2.);
+        let mut evaluator = Evaluator::default();
+        let initial = evaluator.evaluate(&graph, &|| false);
+        let expected = Tree::single(Value::Number(2.));
+        assert_eq!(initial.outputs[&dam].as_ref().unwrap(), &expected);
+
+        // First cancellation probe passes; the next happens after the live
+        // dam set has been built. The old implementation pruned here.
+        graph.node_mut(dam).unwrap().off = true;
+        let probes = AtomicUsize::new(0);
+        let cancelled = evaluator.evaluate(&graph, &|| probes.fetch_add(1, Ordering::Relaxed) > 0);
+        assert!(cancelled.cancelled);
+        let node = graph.node_mut(dam).unwrap();
+        node.off = false;
+        node.params.insert("pass".into(), 0.);
+        evaluator.clear_cache();
+        let held = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(held.outputs[&dam].as_ref().unwrap(), &expected);
+
+        // An accepted disable, unlike an obsolete one, clears the hold.
+        graph.node_mut(dam).unwrap().off = true;
+        assert!(!evaluator.evaluate(&graph, &|| false).cancelled);
+        graph.node_mut(dam).unwrap().off = false;
+        let cleared = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(cleared.outputs[&dam].as_ref().unwrap(), &Tree::default());
+    }
+
+    #[test]
+    fn dam_disconnect_error_empty_release_and_fanout_recover() {
+        let mut graph = Graph::default();
+        let source = add(&mut graph, NodeKind::Number);
+        let dam = add(&mut graph, NodeKind::DataDam);
+        let left = add(&mut graph, NodeKind::Reroute);
+        let right = add(&mut graph, NodeKind::Reroute);
+        graph.connect(source, dam, "data").unwrap();
+        graph.connect(dam, left, "value").unwrap();
+        graph.connect(dam, right, "value").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 3.);
+        let mut evaluator = Evaluator::default();
+        let initial = evaluator.evaluate(&graph, &|| false);
+        let expected = Tree::single(Value::Number(3.));
+        for id in [dam, left, right] {
+            assert_eq!(initial.outputs[&id].as_ref().unwrap(), &expected);
+        }
+
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        graph.disconnect(dam, "data");
+        for _ in 0..2 {
+            let held = evaluator.evaluate(&graph, &|| false);
+            for id in [dam, left, right] {
+                assert_eq!(held.outputs[&id].as_ref().unwrap(), &expected);
+            }
+        }
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 1.);
+        let failed = evaluator.evaluate(&graph, &|| false);
+        assert!(failed.outputs[&dam].is_err());
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        let recovered = evaluator.evaluate(&graph, &|| false);
+        for id in [dam, left, right] {
+            assert_eq!(recovered.outputs[&id].as_ref().unwrap(), &expected);
+        }
+
+        graph.connect(source, dam, "data").unwrap();
+        graph.node_mut(source).unwrap().off = true;
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 1.);
+        let empty = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(empty.outputs[&dam].as_ref().unwrap(), &Tree::default());
+        graph.node_mut(source).unwrap().off = false;
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        let held_empty = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(held_empty.outputs[&dam].as_ref().unwrap(), &Tree::default());
+    }
+
+    #[test]
+    fn manual_trigger_and_timer_recompute_without_implicit_ticks() {
+        let mut graph = Graph::default();
+        let trigger = add(&mut graph, NodeKind::ManualTrigger);
+        let timer = add(&mut graph, NodeKind::Timer);
+        graph.connect(trigger, timer, "elapsed").unwrap();
+        graph
+            .node_mut(timer)
+            .unwrap()
+            .params
+            .insert("run".into(), 1.);
+        let mut evaluator = Evaluator::default();
+        for (press, pass, expected) in [(1., 1., 1.), (3., 1., 3.), (3., 0., 0.), (3., 1., 3.)] {
+            let node = graph.node_mut(trigger).unwrap();
+            node.params.insert("press".into(), press);
+            node.params.insert("pass".into(), pass);
+            let expected = Tree::single(Value::Number(expected));
+            for _ in 0..2 {
+                let result = evaluator.evaluate(&graph, &|| false);
+                assert_eq!(result.outputs[&timer].as_ref().unwrap(), &expected);
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_port_invert_is_opt_in_and_round_trips() {
+        let mut graph = Graph::default();
+        let source = add(&mut graph, NodeKind::Number);
+        let target = add(&mut graph, NodeKind::Add);
+        graph.connect(source, target, "a").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), -2.);
+        let key = format!("{}a", crate::data_tree_nodes::INVERT_PREFIX);
+        graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(key.clone(), 1.);
+        graph.validate().unwrap();
+        let json = serde_json::to_string(&graph).unwrap();
+        let restored: Graph = serde_json::from_str(&json).unwrap();
+        let mut evaluator = Evaluator::default();
+        let inverted = evaluator.evaluate(&restored, &|| false);
+        assert_eq!(
+            inverted.outputs[&target].as_ref().unwrap(),
+            &Tree::single(Value::Number(10.))
+        );
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 0.);
+        let inverted = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            inverted.outputs[&target].as_ref().unwrap(),
+            &Tree::single(Value::Number(11.))
+        );
+        graph.node_mut(target).unwrap().params.remove(&key);
+        let normal = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            normal.outputs[&target].as_ref().unwrap(),
+            &Tree::single(Value::Number(10.))
+        );
+        graph.node_mut(target).unwrap().params.insert(key, 2.);
+        assert!(graph.validate().is_err());
+    }
+
     fn mesh_of(ev: &Evaluation, id: NodeId) -> Arc<Mesh> {
         let t = ev.outputs[&id].as_ref().unwrap();
         match t.branches.values().flatten().next().unwrap() {
@@ -2888,7 +3669,7 @@ mod tests {
         graph.connect(source, sibling, "geometry").unwrap();
         let input = merge_fixture(4096);
         let input_tree = Tree::single(Value::Mesh(Arc::clone(&input)));
-        let outputs = BTreeMap::from([(source, Ok(input_tree))]);
+        let outputs = Outputs::from([(source, Ok(input_tree))]);
         let mut a = evaluate_node(graph.node(merge).unwrap(), &outputs, &|| false).unwrap();
         let b = evaluate_node(graph.node(sibling).unwrap(), &outputs, &|| false).unwrap();
         let path = vec![0];
@@ -3052,6 +3833,21 @@ mod tests {
     }
 
     #[test]
+    fn sphere_generation_preserves_closed_poles_and_rejects_invalid_counts() {
+        for (u, v) in [(3, 2), (16, 8), (192, 96)] {
+            let m = sphere(2., u, v, &|| false).unwrap();
+            assert_eq!(m.vertices.len(), u * (v - 1) + 2);
+            assert_eq!(m.triangles.len(), 2 * u * (v - 1));
+            closed_positive(&m);
+            assert!(m.vertices.iter().all(|p| (length(*p) - 2.).abs() < 1e-12));
+        }
+        assert!(sphere(2., 3, 0, &|| false).is_err());
+        assert!(sphere(2., usize::MAX, 2, &|| false).is_err());
+        assert!(sphere(0., 8, 4, &|| false).is_err());
+        assert!(sphere(2., 8, 4, &|| true).is_err());
+    }
+
+    #[test]
     fn wide_levels_are_batched_without_crossing_dependency_boundaries() {
         let mut graph = Graph::default();
         let roots: Vec<_> = (0..(MAX_LEVEL_BATCH_NODES * 3 + 1))
@@ -3076,6 +3872,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             roots.into_iter().chain([tip]).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn dense_and_sparse_levels_preserve_hidden_and_duplicate_wire_order() {
+        let mut graph = Graph::default();
+        let root = add(&mut graph, NodeKind::Number);
+        let independent = add(&mut graph, NodeKind::Number);
+        let send = add(&mut graph, NodeKind::RemoteSend);
+        let receive = add(&mut graph, NodeKind::RemoteReceive);
+        let tip = add(&mut graph, NodeKind::Add);
+        graph.node_mut(send).unwrap().script = "level".into();
+        graph.node_mut(receive).unwrap().script = "level".into();
+        graph.connect(root, send, "value").unwrap();
+        graph.connect(receive, tip, "a").unwrap();
+        graph.connect(receive, tip, "b").unwrap();
+        let batches = |graph: &Graph| {
+            let order = graph.topological_nodes().unwrap();
+            let hidden = crate::remote_nodes::sources(graph);
+            levels(&order, &hidden)
+                .into_iter()
+                .map(|batch| batch.into_iter().map(|node| node.id).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let dense = batches(&graph);
+        assert_eq!(
+            dense,
+            vec![vec![root, independent], vec![send, receive], vec![tip]]
+        );
+
+        // Extremely sparse IDs must not lead to allocations of their maximum.
+        let sparse_id = |id: NodeId| NodeId::MAX - 100 + id * 3;
+        for node in &mut graph.nodes {
+            node.id = sparse_id(node.id);
+            for source in node.inputs.values_mut() {
+                *source = sparse_id(*source);
+            }
+        }
+        graph.next_id = NodeId::MAX;
+        graph.nodes.reverse();
+        let expected = dense
+            .into_iter()
+            .map(|batch| batch.into_iter().map(sparse_id).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(batches(&graph), expected);
     }
 
     #[test]
@@ -3162,7 +4002,7 @@ mod tests {
             assert!(engine.cache_order.contains(&(cached.last_access, *id)));
             assert_eq!(
                 cached.weight,
-                cached.result.as_ref().map(Tree::weight).unwrap_or(0)
+                (*cached.result).as_ref().map(Tree::weight).unwrap_or(0)
             );
         }
         assert_eq!(
@@ -3170,7 +4010,7 @@ mod tests {
             engine
                 .cache
                 .values()
-                .map(|c| c.result.as_ref().map(Tree::weight).unwrap_or(0))
+                .map(|c| (*c.result).as_ref().map(Tree::weight).unwrap_or(0))
                 .sum::<usize>()
         );
         assert_eq!(
@@ -3216,7 +4056,7 @@ mod tests {
         assert!(bytes >= base_bytes + 8192);
         let mut engine = Evaluator::default();
         let key = Key::new(node, &BTreeMap::new(), extra, None);
-        let result = Err("x".repeat(4096));
+        let result = Arc::new(Err("x".repeat(4096)));
         engine.set_cache_budget_bytes(bytes + 4095);
         engine.store_cached(id, key, 1, &result, 0, bytes);
         assert!(engine.cache.is_empty());
@@ -3710,7 +4550,7 @@ mod tests {
                 (vec![2], vec![Value::Number(4.)]),
             ]),
         };
-        let outputs = BTreeMap::from([(source, Ok(original))]);
+        let outputs = Outputs::from([(source, Ok(original))]);
         let original = outputs[&source].as_ref().unwrap();
         let inputs = node_inputs(graph.node(target).unwrap(), &outputs, &|| false).unwrap();
         assert!(matches!(&inputs[0], Cow::Borrowed(t) if std::ptr::eq(*t, original)));
@@ -3742,7 +4582,7 @@ mod tests {
                 (vec![4, 2], vec![Value::Number(8.)]),
             ]),
         };
-        let outputs = BTreeMap::from([(source, Ok(input.clone()))]);
+        let outputs = Outputs::from([(source, Ok(input.clone()))]);
         let result = evaluate_node(graph.node(graft).unwrap(), &outputs, &|| false).unwrap();
         assert_eq!(result.item_count(), input.item_count());
         assert_eq!(result.branches[&vec![0, 0]], vec![Value::Number(42.)]);
@@ -3863,3 +4703,6 @@ mod generation_regressions {
         assert!(generation_buffer::<Value>(usize::MAX).is_err());
     }
 }
+
+#[cfg(test)]
+mod output_identity_tests;

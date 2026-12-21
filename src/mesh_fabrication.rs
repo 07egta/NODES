@@ -8,8 +8,11 @@ use crate::model::*;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+mod closest_index;
 mod topology_ops;
-pub use topology_ops::{TopologySummary, boundary_loops, split_islands, topology_summary};
+pub use topology_ops::{
+    TopologySummary, boundary_loops, face_component_ids, split_islands, topology_summary,
+};
 
 type P = [f64; 3];
 type Edge = (u32, u32);
@@ -937,37 +940,61 @@ fn closest_segment(p: P, a: P, b: P) -> P {
         add(a, mul(d, (dot(sub(p, a), d) / dd).clamp(0., 1.)))
     }
 }
+/// All node-local outputs refer to the same winning triangle and query.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshClosestHit {
+    pub point: [f64; 3],
+    /// Zero-based index into the original NODES triangle array.
+    pub face_index: usize,
+    /// Unsigned Euclidean distance in model coordinate units.
+    pub distance: f64,
+    /// Triangle-local weights in vertex order, not a native GH Mesh Parameter.
+    /// None if numerical conditioning prevents a meaningful parameter.
+    pub barycentric: Option<[f64; 3]>,
+}
+
+/// Preserve the existing point-only API and saved graph output.
 pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, String> {
+    Ok(closest_point_hit(m, p, stop)?.point)
+}
+
+/// Keep the existing full triangle scan and candidate selection; retain the
+/// winning original face index rather than attempting a second search.
+pub fn closest_point_hit(
+    m: &Mesh,
+    p: P,
+    stop: &dyn Fn() -> bool,
+) -> Result<MeshClosestHit, String> {
     validate_mesh(m, stop)?;
     if !finite_point(p) {
         return Err("無効な点です。".into());
     }
-    let mut best = None::<P>;
-    for (i, t) in m.triangles.iter().enumerate() {
-        tick(i, stop)?;
-        let [a, b, c] = t.map(|v| m.vertices[v as usize]);
-        let n = cross(sub(b, a), sub(c, a));
-        let q = sub(p, mul(n, dot(sub(p, a), n) / dot(n, n)));
-        let inside = dot(cross(sub(b, a), sub(q, a)), n) >= 0.
-            && dot(cross(sub(c, b), sub(q, b)), n) >= 0.
-            && dot(cross(sub(a, c), sub(q, c)), n) >= 0.;
-        let mut consider = |x: P| {
-            if best.is_none_or(|previous| {
-                crate::robust_geometry::compare_squared_distances(p, x, previous)
-                    == Some(std::cmp::Ordering::Less)
-            }) {
-                best = Some(x);
-            }
-        };
-        if inside {
-            consider(q);
-        } else {
-            for (u, v) in [(a, b), (b, c), (c, a)] {
-                consider(closest_segment(p, u, v));
-            }
-        }
-    }
-    best.ok_or_else(|| "面がありません。".into())
+    let (point, face_index) = closest_index::scan_hit(m, p, stop)?;
+    let [a, b, c] = m.triangles[face_index].map(|v| m.vertices[v as usize]);
+    let d = sub(p, point);
+    Ok(MeshClosestHit {
+        point,
+        face_index,
+        distance: dot(d, d).sqrt(),
+        barycentric: triangle_weights(point, a, b, c),
+    })
+}
+
+/// Convert the selected point to triangle-local coordinates without changing
+/// the nearest-point search. Keep poorly conditioned parameters unavailable.
+fn triangle_weights(p: P, a: P, b: P, c: P) -> Option<P> {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let n = cross(ab, ac);
+    let nn = dot(n, n);
+    let v = dot(cross(ap, ac), n) / nn;
+    let w = dot(cross(ab, ap), n) / nn;
+    let weights = [1. - v - w, v, w];
+    weights
+        .into_iter()
+        .all(|x| (-1e-9..=1. + 1e-9).contains(&x))
+        .then_some(weights)
 }
 fn bounds(m: &Mesh) -> Result<(P, P), String> {
     let mut lo = *m.vertices.first().ok_or("頂点がありません。")?;
@@ -1004,6 +1031,19 @@ fn mesh_arg<'a>(a: &[&'a Value]) -> Result<&'a Mesh, String> {
         _ => Err("メッシュを接続してください。".into()),
     }
 }
+/// Node-local grouped outputs, ready for the native multi-port migration.
+/// Argument order stays Mesh, Point for existing NODES projects.
+pub fn run_closest_outputs(
+    a: &[&Value],
+    stop: &dyn Fn() -> bool,
+) -> Result<MeshClosestHit, String> {
+    let m = mesh_arg(a)?;
+    let Some(Value::Point(p)) = a.get(1) else {
+        return Err("点を接続してください。".into());
+    };
+    closest_point_hit(m, *p, stop)
+}
+
 fn numbers(a: impl IntoIterator<Item = f64>) -> Vec<Value> {
     a.into_iter().map(Value::Number).collect()
 }
@@ -1116,6 +1156,10 @@ pub fn run_item(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     use NodeKind::*;
+    if kind == MeshClosest {
+        // Repeated queries of one mesh skip the per-call mesh checks.
+        return closest_index::run(a, stop);
+    }
     let m = mesh_arg(a)?;
     raw_check(m, stop)?;
     match kind {
@@ -1386,12 +1430,7 @@ pub fn run_item(
             }
             as_mesh(out, stop)
         }
-        MeshClosest => {
-            let Some(Value::Point(p)) = a.get(1) else {
-                return Err("点を接続してください。".into());
-            };
-            Ok(vec![Value::Point(closest_point(m, *p, stop)?)])
-        }
+        MeshClosest => closest_index::run(a, stop),
         MeshFlip => {
             let mut out = m.clone();
             for (i, t) in out.triangles.iter_mut().enumerate() {

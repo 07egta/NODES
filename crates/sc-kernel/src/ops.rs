@@ -548,8 +548,14 @@ fn trivial(
     if ma.triangles.len() + mb.triangles.len() > 80_000 {
         return None;
     }
+    // Each of these steps takes up to a few hundred milliseconds on large meshes: none once
+    // cancelled (the answer is thrown away, see `crate::watch::cancellable`).
+    let going_on = || (!crate::watch::is_cancelled()).then_some(());
+    going_on()?;
     let (ia, ib) = (ma.inside_index(), mb.inside_index());
+    going_on()?;
     let (b_in_a, a_in_b) = overlap(ma, mb, &ia, &ib)?;
+    going_on()?;
     const ALL: f64 = 0.997;
     let disjoint = b_in_a < NONE && a_in_b < NONE;
     // The samples only say that nearly all of one body is clear of, or inside, the other. A
@@ -649,9 +655,19 @@ fn take_attempt() -> bool {
 /// The result carries its exact history ([`Body::history`]) over the operands `[a, b]`,
 /// whichever way it was made, or none where a step it took does not report one.
 pub fn boolean(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
-    crate::profile::timed(crate::profile::Kind::Boolean, || match boolean_untimed(a, b, op)? {
-        Some(body) => checked_near_tangent_candidate(a, b, op, body).map(Some),
-        None => Ok(None),
+    crate::profile::timed(crate::profile::Kind::Boolean, || {
+        // Retries call this again: once cancelled, none starts.
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("boolean"));
+        }
+        let result = boolean_untimed(a, b, op);
+        // Retries and fallbacks give up quickly once cancelled; what they made is not the answer.
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("boolean"));
+        }
+        let result = result?;
+        check_certified_box_presence(a, b, op, result.is_some())?;
+        result.map(|body| checked_near_tangent_candidate(a, b, op, body)).transpose()
     })
 }
 
@@ -1194,6 +1210,29 @@ fn built_box_bounds(body: &Body) -> Option<solidcraft_geom::Aabb3> {
         }
     }
     Some(bb)
+}
+
+/// Reject impossible empty/nonempty results for two construction-certified live
+/// axis-aligned boxes. Compare represented endpoints, not sampled meshes or a
+/// volume product: a positive-width slab is material even below chord tolerance.
+/// This is only an existence check, not certification of a nonempty candidate.
+pub(crate) fn check_certified_box_presence(a: &Body, b: &Body, op: BoolOp, present: bool) -> Result<()> {
+    if present && op == BoolOp::Union {
+        return Ok(());
+    }
+    guard("certified box Boolean presence", || {
+        let (Some(a), Some(b)) = (built_box_bounds(a), built_box_bounds(b)) else { return Ok(()) };
+        let spans = [(a.min.x, a.max.x, b.min.x, b.max.x), (a.min.y, a.max.y, b.min.y, b.max.y), (a.min.z, a.max.z, b.min.z, b.max.z)];
+        let expected = match op {
+            BoolOp::Cut => spans.iter().any(|&(lo, hi, blo, bhi)| lo < blo || hi > bhi),
+            BoolOp::Intersect => spans.iter().all(|&(lo, hi, blo, bhi)| lo.max(blo) < hi.min(bhi)),
+            BoolOp::Union => true,
+        };
+        if expected != present {
+            return Err(KernelError::Failed(format!("certified box {op:?}: expected material presence {expected}, got {present}")));
+        }
+        Ok(())
+    })
 }
 
 fn built_boxes_clearly_apart(a: &Body, b: &Body) -> bool {
@@ -1924,18 +1963,32 @@ pub(crate) fn nudged(r: Body, nb: &Body, counts: &[(usize, usize)]) -> Body {
 /// copies) keep the operands' face and edge order, and so does moving the result back, so the
 /// history truck records holds for the operands themselves.
 pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Vector3>, tol: f64) -> Result<(Solid, Option<recorded::Shapeops>)> {
+    if crate::watch::is_cancelled() {
+        return Err(crate::watch::cancelled_error("boolean"));
+    }
     if !take_attempt() {
         return Err(KernelError::Failed("no result in the tries it was given".into()));
     }
-    guard("boolean", || {
+    let made = guard("boolean", || {
         let (mut sa, mut sb) = (a.deep_copy(), b.deep_copy());
         if let Some(shift) = shift {
             sa = mt::builder::translated(&sa, shift);
             sb = mt::builder::translated(&sb, shift);
         }
+        // Operands far outside the sizes the intersection's fixed tolerances are made for are
+        // intersected at a working size and the result is placed back (see [`working_frame`]).
+        let frame = working_frame(&sa, &sb);
+        let tol = match &frame {
+            Some(frame) => {
+                sa = frame.placed(&sa, true);
+                sb = frame.placed(&sb, true);
+                tol * frame.scale
+            }
+            None => tol,
+        };
         let tool_edges = (op == BoolOp::Cut).then(|| record::edge_origins(&sb, 1));
         // A body that keeps its meshes is meshed once for all its booleans at this tolerance.
-        let meshed = shift.is_none().then(|| a.boolean_meshes(tol)).flatten();
+        let meshed = (shift.is_none() && frame.is_none()).then(|| a.boolean_meshes(tol)).flatten();
         let and = |sa: &Solid, sb: &Solid| match &meshed {
             Some(m) => truck_shapeops::and_with_history_meshed(sa, m, sb, tol),
             None => truck_shapeops::and_with_history(sa, sb, tol),
@@ -1950,8 +2003,107 @@ pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Ve
         };
         let (s, h) = res.ok_or_else(|| KernelError::Failed("no result".into()))?;
         let h = h.and_then(|h| recorded::shapeops(&h, &sb, tool_edges.as_ref()));
+        let s = match &frame {
+            Some(frame) => frame.placed(&s, false),
+            None => s,
+        };
         Ok((if let Some(shift) = shift { mt::builder::translated(&s, -shift) } else { s }, h))
-    })
+    });
+    // Cut short by a cancellation: not a result, whatever came out.
+    if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error("boolean")) } else { made }
+}
+
+/// Largest operand size (diagonal of its vertices' bounding box, mm) the intersection takes as
+/// it lies; larger operands are intersected at [`WORKING_SIZE`].
+const WORKING_SIZE_MAX: f64 = 1.0e4;
+/// The size operands larger than [`WORKING_SIZE_MAX`] are brought to.
+const WORKING_SIZE: f64 = 100.0;
+
+/// A uniform scaling about the operands' centre that brings them to [`WORKING_SIZE`], and its
+/// inverse.
+pub(crate) struct WorkingFrame {
+    into: mt::Matrix4,
+    back: mt::Matrix4,
+    scale: f64,
+}
+
+impl WorkingFrame {
+    /// `solid` taken into the frame (`into`) or back out of it.
+    ///
+    /// Two of its parts are moved by hand rather than by truck's `transformed`. An intersection
+    /// curve's tolerance is kept in proportion to its size: truck multiplies it by the matrix's
+    /// operator norm, which is at least 1 for any matrix that keeps `w`, so a curve shrunk a
+    /// thousandfold would keep its old tolerance. And a surface of revolution (a sphere's
+    /// patches, a torus) taken in is rebuilt from its moved profile: truck only records the
+    /// matrix with it and does every parameter search on the surface as it was, at the size the
+    /// frame is there to avoid. Taken back out, it keeps that record, so later searches on the
+    /// result run at the working size too.
+    fn placed(&self, solid: &Solid, into: bool) -> Solid {
+        use mt::{Invertible, One, Transform, Transformed};
+        let (matrix, factor) = if into { (self.into, self.scale) } else { (self.back, 1.0 / self.scale) };
+        solid.mapped(
+            &|p: &mt::Point3| matrix.transform_point(*p),
+            &|c: &mt::Curve| match c {
+                mt::Curve::IntersectionCurve(ic) => {
+                    let mut moved = ic.transformed(matrix);
+                    *moved.editor().tol = ic.tolerance() * factor;
+                    mt::Curve::IntersectionCurve(moved)
+                }
+                other => other.transformed(matrix),
+            },
+            &|surface: &mt::Surface| match surface {
+                mt::Surface::RevolutedCurve(p) if into && *p.transform() == mt::Matrix4::one() => {
+                    let entity = p.entity();
+                    let axis = matrix.transform_vector(entity.axis());
+                    let rebuilt =
+                        mt::RevolutedCurve::by_revolution(entity.entity_curve().transformed(matrix), matrix.transform_point(entity.origin()), axis);
+                    let mut moved = mt::Processor::new(rebuilt);
+                    if !p.orientation() {
+                        moved.invert();
+                    }
+                    mt::Surface::RevolutedCurve(moved)
+                }
+                other => other.transformed(matrix),
+            },
+        )
+    }
+}
+
+/// The frame the intersection of `a` and `b` runs in, when they are much larger than the sizes
+/// it is made for. truck's intersection compares points with fixed tolerances (`TOLERANCE` =
+/// 1e-6 mm) and stops its projections onto a surface by tests whose residuals grow with the
+/// square of the surface's size: about right for parts up to a few metres, but at 100 m the
+/// projections of an intersection's points onto a sphere no longer settle within `TOLERANCE`
+/// and every intersection curve is refused ("no result" after seconds of retries), while the
+/// same boolean a thousand times smaller succeeds. So it runs at that size: one uniform scaling,
+/// taking the larger operand to [`WORKING_SIZE`], about the centre of both operands' vertex box
+/// (exact up to rounding, and the same for both, so nothing about where they meet changes),
+/// undone on the result. `None` up to [`WORKING_SIZE_MAX`], where the operands are taken
+/// exactly as before. The result's intersection curves are evaluated later in the operands' own
+/// frame, where the vendored truck-geometry's `nearest` searches keep them evaluating at large
+/// sizes. Small operands are not scaled up: at a hundredth of a millimetre the same evaluation
+/// compares points with `TOLERANCE` itself, and a result made at a larger size would not
+/// evaluate back there.
+pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
+    let bounds = |s: &Solid| {
+        let mut bounds = solidcraft_geom::Aabb3::EMPTY;
+        for v in s.vertex_iter() {
+            bounds.add(from_p3(v.point()));
+        }
+        bounds
+    };
+    let (ba, bb) = (bounds(a), bounds(b));
+    // The larger operand's own size: two small parts far apart are not one large one.
+    let size = ba.diagonal().max(bb.diagonal());
+    if !size.is_finite() || size <= WORKING_SIZE_MAX {
+        return None;
+    }
+    let scale = WORKING_SIZE / size;
+    let c = ba.union(&bb).center();
+    let centre = mt::Vector3::new(c.x, c.y, c.z);
+    let into = mt::Matrix4::from_scale(scale) * mt::Matrix4::from_translation(-centre);
+    let back = mt::Matrix4::from_translation(centre) * mt::Matrix4::from_scale(1.0 / scale);
+    Some(WorkingFrame { into, back, scale })
 }
 
 /// A boolean of `a` and `b` given as their pieces (`la`, `lb`); the result's pieces in one body.
@@ -2321,6 +2473,11 @@ pub fn half_space(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -
     // The box's own construction roles describe no face of the design: the cut face has none.
     let tool = half_box(body, plane, positive)?.with_face_sources(None);
     let (part, report) = capture_boolean_diagnostics(|| boolean(body, &tool, BoolOp::Intersect));
+    let check = |part: Option<Body>| -> Result<Option<Body>> {
+        check_certified_box_half_space_presence(body, plane, positive, part.is_some())?;
+        Ok(part)
+    };
+    let part = part.and_then(check);
     // Faces of the body lying in the plane coincide with the box's cap, which the boolean may
     // only take by nudging the box, by a share of its own size: the cut face then moves off the
     // plane, a different way for each part, and the parts lose the slab between (#1510). Moved
@@ -2338,7 +2495,7 @@ pub fn half_space(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -
     }
     if let Some(moved) = off_plane(body, plane, positive) {
         let (exact, moved_report) = capture_boolean_diagnostics(|| boolean(&moved, &tool, BoolOp::Intersect));
-        if let Ok(exact) = exact {
+        if let Ok(exact) = exact.and_then(check) {
             merge(moved_report);
             // The part's history over [body, box], through the moved body (its faces are the body's).
             let hb = recorded::placed(recorded::through(&moved, 0, recorded::kept(body, 0, 1).as_ref()), 0, 2);
@@ -2354,7 +2511,9 @@ pub fn half_space(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -
     // Faces close to the plane but off it bound real slivers, which no face may be moved over:
     // the body divided along the plane itself, its section exact (#2077). Taken over the
     // boolean's part only when that is sound and lies on its side.
-    if let Some(exact) = split_part(body, &tool, plane, positive) {
+    if let Some(exact) = split_part(body, &tool, plane, positive)
+        && check_certified_box_half_space_presence(body, plane, positive, true).is_ok()
+    {
         return Ok((Some(exact), tool));
     }
     merge(report);
@@ -2413,6 +2572,34 @@ fn split_part(body: &Body, tool: &Body, plane: &solidcraft_geom::Plane, positive
         && part.solid.vertex_iter().all(|v| side(v.point()) >= -tol)
         && crate::boolean_guard::check_retry(body, tool, BoolOp::Intersect, Some(&part)).is_ok())
     .then_some(part)
+}
+
+/// The half-box is an extrusion rather than a certified box. For a certified
+/// target and an exactly axis-aligned plane, independently check each side
+/// against the ORIGINAL target, including candidates from a moved-face retry.
+/// No assumption is made about curved bodies or tilted planes.
+fn check_certified_box_half_space_presence(body: &Body, plane: &solidcraft_geom::Plane, positive: bool, present: bool) -> Result<()> {
+    guard("certified box half-space presence", || {
+        let Some(bb) = built_box_bounds(body) else { return Ok(()) };
+        let n = plane.normal();
+        let (lo, hi, cut, sign) = if n == Vec3::X || n == -Vec3::X {
+            (bb.min.x, bb.max.x, plane.origin.x, n.x)
+        } else if n == Vec3::Y || n == -Vec3::Y {
+            (bb.min.y, bb.max.y, plane.origin.y, n.y)
+        } else if n == Vec3::Z || n == -Vec3::Z {
+            (bb.min.z, bb.max.z, plane.origin.z, n.z)
+        } else {
+            return Ok(());
+        };
+        if !plane.origin.is_finite() {
+            return Ok(());
+        }
+        let expected = if positive == (sign > 0.) { hi > cut } else { lo < cut };
+        if expected != present {
+            return Err(KernelError::Failed(format!("certified box half-space: expected material presence {expected}, got {present}")));
+        }
+        Ok(())
+    })
 }
 
 /// `body` with its planar faces lying in `plane` moved off it, a thousandth of the body's size,
@@ -2940,5 +3127,172 @@ mod certified_disjoint_boxes {
         assert_eq!(wrong.face_sources(), good.face_sources());
         assert_eq!(wrong.solid.boundaries()[0].shell_condition(), truck_topology::shell::ShellCondition::Closed);
         assert!(built_box_bounds(&wrong).is_none());
+    }
+}
+
+#[cfg(test)]
+mod certified_box_presence_tests {
+    use super::*;
+
+    #[test]
+    fn thin_box_material_cannot_be_classified_empty() -> Result<()> {
+        let cases = [(Vec3::ZERO, 10., 1. / 1024.), (Vec3::ZERO, 1. / 64., 1. / 65536.), (Vec3::X * 2_f64.powi(40), 10., 1. / 1024.)];
+        for (origin, side, delta) in cases {
+            let dims = Vec3::new(side, side, side);
+            let box_at = |p| crate::box_solid(p, p + dims);
+            let a = box_at(origin)?;
+            assert!(built_box_bounds(&a).is_some(), "target must exercise the certificate");
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let shifted = box_at(origin + axis * delta)?;
+                let sliver = box_at(origin + axis * (side - delta))?;
+                let touching = box_at(origin + axis * side)?;
+                let separated = box_at(origin + axis * (side + delta))?;
+                for b in [&shifted, &sliver, &touching, &separated] {
+                    assert!(built_box_bounds(b).is_some(), "tool must exercise the certificate");
+                }
+                // Each residual/overlap has positive analytic volume side² * delta.
+                assert!(side * side * delta > 0.);
+                for (b, op) in [(&shifted, BoolOp::Cut), (&sliver, BoolOp::Intersect)] {
+                    assert!(check_certified_box_presence(&a, b, op, true).is_ok());
+                    assert!(check_certified_box_presence(&a, b, op, false).is_err());
+                    assert!(crate::boolean_guard::check_retry(&a, b, op, None).is_err());
+                    assert!(check_certified_box_presence(b, &a, op, false).is_err());
+                }
+                for b in [&touching, &separated] {
+                    assert!(check_certified_box_presence(&a, b, BoolOp::Intersect, false).is_ok());
+                    assert!(check_certified_box_presence(&a, b, BoolOp::Intersect, true).is_err());
+                    assert!(check_certified_box_presence(&a, b, BoolOp::Cut, true).is_ok());
+                }
+            }
+            assert!(check_certified_box_presence(&a, &a, BoolOp::Cut, false).is_ok());
+            assert!(check_certified_box_presence(&a, &a, BoolOp::Cut, true).is_err());
+            assert!(check_certified_box_presence(&a, &a, BoolOp::Intersect, false).is_err());
+            assert!(check_certified_box_presence(&a, &a, BoolOp::Union, false).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn split_plane_must_not_lose_a_thin_side_or_invent_a_contact_volume() -> Result<()> {
+        let origin = Vec3::X * 2_f64.powi(40);
+        let side = 10.;
+        let delta = 1. / 1024.;
+        for origin in [Vec3::ZERO, origin] {
+            let a = crate::box_solid(origin, origin + Vec3::new(side, side, side))?;
+            assert!(built_box_bounds(&a).is_some());
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                for normal in [axis, -axis] {
+                    let plane_at = |d| solidcraft_geom::Plane::from_normal(origin + axis * d, normal).unwrap();
+                    for d in [delta, side - delta] {
+                        let plane = plane_at(d);
+                        for positive in [true, false] {
+                            assert!(check_certified_box_half_space_presence(&a, &plane, positive, true).is_ok());
+                            assert!(check_certified_box_half_space_presence(&a, &plane, positive, false).is_err());
+                        }
+                    }
+                    let top = plane_at(side);
+                    let high = normal == axis;
+                    assert!(check_certified_box_half_space_presence(&a, &top, high, false).is_ok());
+                    assert!(check_certified_box_half_space_presence(&a, &top, high, true).is_err());
+                    assert!(check_certified_box_half_space_presence(&a, &top, !high, true).is_ok());
+                    let bottom = plane_at(0.);
+                    assert!(check_certified_box_half_space_presence(&a, &bottom, !high, false).is_ok());
+                    assert!(check_certified_box_half_space_presence(&a, &bottom, !high, true).is_err());
+                    assert!(check_certified_box_half_space_presence(&a, &bottom, high, true).is_ok());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_thin_cut_and_plane_split_keep_analytic_volumes() -> Result<()> {
+        let a = crate::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.))?;
+        let b = crate::box_solid(Vec3::X * 0.125, Vec3::new(10.125, 10., 10.))?;
+        for (op, expected) in [(BoolOp::Cut, 12.5), (BoolOp::Intersect, 987.5), (BoolOp::Union, 1012.5)] {
+            let result = boolean(&a, &b, op)?.expect("analytic operation has material");
+            assert!(crate::boolean_checked::has_closed_native_shells(&result));
+            assert!(result.validity().is_empty(), "{:?}", result.validity());
+            let actual = crate::measure_mass(&result)?.volume;
+            assert!((actual - expected).abs() < 1e-6, "{op:?}: {actual} vs {expected}");
+        }
+        let plane = solidcraft_geom::Plane::from_normal(Vec3::X * 0.125, Vec3::X).unwrap();
+        let parts = split_by_plane(&a, &plane)?;
+        assert_eq!(parts.len(), 2);
+        for (i, (part, expected)) in parts.iter().zip([987.5, 12.5]).enumerate() {
+            assert!(crate::boolean_checked::has_closed_native_shells(part));
+            assert!(part.validity().is_empty(), "{:?}", part.validity());
+            let m = crate::measure_mass(part)?;
+            let cut = if i == 0 { m.bbox.min.x } else { m.bbox.max.x };
+            assert!((m.volume - expected).abs() < 1e-6, "{i}: {} vs {expected}", m.volume);
+            assert!((cut - 0.125).abs() < 1e-6, "{i}: cut coordinate {cut}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn uncertified_inputs_keep_existing_classification_path() -> Result<()> {
+        let a = crate::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.))?;
+        let round = crate::cylinder(Vec3::ZERO, Vec3::Z, 2., 10.)?;
+        let marked = a.clone().with_boundary_tol(Some(0.001));
+        for b in [&round, &marked] {
+            assert!(built_box_bounds(b).is_none());
+            assert!(check_certified_box_presence(&a, b, BoolOp::Intersect, false).is_ok());
+            assert!(check_certified_box_presence(&a, b, BoolOp::Cut, true).is_ok());
+        }
+        let plane = solidcraft_geom::Plane::from_normal(Vec3::ZERO, Vec3::new(1., 1., 0.)).unwrap();
+        assert!(check_certified_box_half_space_presence(&a, &plane, true, false).is_ok());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod working_frame_tests {
+    use super::*;
+
+    #[test]
+    fn only_operands_larger_than_ten_metres_are_moved() -> Result<()> {
+        let cube = |at: Vec3, side: f64| crate::box_solid(at, at + Vec3::new(side, side, side));
+        // Parts up to the limit, and small parts far apart, are taken as they lie.
+        assert!(working_frame(&cube(Vec3::ZERO, 5e3)?.solid, &cube(Vec3::X * 1e3, 10.)?.solid).is_none());
+        assert!(working_frame(&cube(Vec3::ZERO, 10.)?.solid, &cube(Vec3::X * 1e6, 10.)?.solid).is_none());
+        // A larger one brings the larger operand to the working size, and back exactly enough.
+        let (a, b) = (cube(Vec3::ZERO, 1e5)?, cube(Vec3::X * 3e4, 1e4)?);
+        let frame = working_frame(&a.solid, &b.solid).expect("1e5 mm is outside");
+        let moved = frame.placed(&a.solid, true);
+        let size = moved.vertex_iter().fold(solidcraft_geom::Aabb3::EMPTY, |mut x, v| {
+            x.add(from_p3(v.point()));
+            x
+        });
+        assert!((size.diagonal() / WORKING_SIZE - 1.).abs() < 1e-12);
+        let back = frame.placed(&moved, false);
+        for (p, q) in a.solid.vertex_iter().zip(back.vertex_iter()) {
+            assert!(from_p3(p.point()).dist(from_p3(q.point())) < 1e-9);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn intersection_curves_keep_their_tolerance_in_proportion() -> Result<()> {
+        let s = 1e5;
+        let block = crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * s, Vec3::new(0.5, 0.5, 1.) * s)?;
+        let ball = crate::sphere(Vec3::new(0., 0., 1.) * s, 0.4 * s)?;
+        let tol = s * 2e-3;
+        // truck's own result, before healing turns its curves into exact arcs.
+        let (cut, _) = truck_boolean(&block, &ball, BoolOp::Cut, None, tol)?;
+        let tolerances: Vec<f64> = cut
+            .edge_iter()
+            .filter_map(|e| match e.curve() {
+                mt::Curve::IntersectionCurve(c) => Some(c.tolerance()),
+                _ => None,
+            })
+            .collect();
+        assert!(!tolerances.is_empty(), "the cut meets the sphere along intersection curves");
+        // At the tolerance they were made with: truck's own transform scales it by the matrix's
+        // operator norm, which the frame's translation (6e4 mm here) inflates many times over.
+        for t in tolerances {
+            assert!((t / tol - 1.).abs() < 1e-9, "tolerance {t} against {tol}");
+        }
+        Ok(())
     }
 }

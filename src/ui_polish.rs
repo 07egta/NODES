@@ -760,6 +760,7 @@ pub enum PaletteCommand {
     Open,
     Save,
     SaveAs,
+    SaveCopy,
     Export,
     Help,
     Tutorial,
@@ -770,11 +771,12 @@ pub enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::New,
         Self::Open,
         Self::Save,
         Self::SaveAs,
+        Self::SaveCopy,
         Self::Export,
         Self::Help,
         Self::Tutorial,
@@ -790,6 +792,7 @@ impl PaletteCommand {
             Self::Open => "作品を開く",
             Self::Save => "保存",
             Self::SaveAs => "名前を付けて保存",
+            Self::SaveCopy => "作品コピーを保存",
             Self::Export => "STL / OBJ 書き出し",
             Self::Help => "選択ノードのヘルプ",
             Self::Tutorial => "初心者実習",
@@ -806,6 +809,7 @@ impl PaletteCommand {
             Self::Open => "open 読み込み ひらく",
             Self::Save => "save ほぞん",
             Self::SaveAs => "saveas 別名保存",
+            Self::SaveCopy => "save copy savecopy コピー保存",
             Self::Export => "export stl obj 3mf ply 保存 書き出し",
             Self::Help => "help dictionary f1 辞典 へるぷ",
             Self::Tutorial => "tutorial learn 練習 初心者 チュートリアル",
@@ -1326,6 +1330,23 @@ pub fn save_hover_labels(on: bool) -> Result<(), String> {
     })
 }
 
+/// The view cube is opt-in; missing or unknown settings keep the old layout.
+pub fn load_view_cube(settings: &SettingsSnapshot) -> bool {
+    matches!(settings.get("viewport_view_cube").as_deref(), Some("on"))
+}
+
+fn view_cube_setting(shown: bool) -> &'static str {
+    if shown {
+        "viewport_view_cube=on"
+    } else {
+        "viewport_view_cube=off"
+    }
+}
+
+pub fn save_view_cube(shown: bool) -> Result<(), String> {
+    save_setting_line(view_cube_setting(shown))
+}
+
 /// Missing and unrecognized values retain the historical animation behavior.
 pub fn load_reduce_motion(settings: &SettingsSnapshot) -> bool {
     matches!(settings.get("reduce_motion").as_deref(), Some("on"))
@@ -1363,12 +1384,42 @@ pub fn save_theme(mode: theme::Mode) -> Result<(), String> {
 
 /// The settings file read once. Startup asks several settings in a row (theme, node
 /// lists, tutorial, grid, workspace); one read replaces one file read per question.
-/// A missing or unreadable file behaves exactly like an empty one.
+/// Missing or unreadable settings use defaults; unexpected read errors are
+/// reported on initial GUI load without deleting or rewriting the file.
 pub struct SettingsSnapshot(Option<String>);
 
 impl SettingsSnapshot {
     pub fn load() -> Self {
-        Self(settings_path().and_then(|path| std::fs::read_to_string(path).ok()))
+        Self::load_with_warning().0
+    }
+
+    pub fn load_with_warning() -> (Self, Option<String>) {
+        Self::read_from(settings_path().as_deref())
+    }
+
+    fn read_from(path: Option<&Path>) -> (Self, Option<String>) {
+        let Some(path) = path else {
+            return (
+                Self(None),
+                Some("設定の保存場所が見つかりません。既定の設定で開始します。".into()),
+            );
+        };
+        match std::fs::read_to_string(path) {
+            Ok(text) => (Self(Some(text)), None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Self(None), None),
+            Err(error) => (
+                Self(None),
+                Some(format!(
+                    concat!(
+                        "設定を読み込めないため既定の設定で開始します。\n",
+                        "元の設定は変更していません。保存できない場合は、",
+                        "NODES を閉じて設定ファイルを別名に退避してください。\n{}: {}"
+                    ),
+                    path.display(),
+                    error
+                )),
+            ),
+        }
     }
 
     #[cfg(test)]
@@ -1445,8 +1496,8 @@ fn replace_settings(old: &str, lines: &[&str]) -> Result<String, String> {
     Ok(text)
 }
 
-/// Favorites are stored separately from the project and theme, using stable enum IDs.
-/// Corrupt or missing settings are harmless; the list is limited to real library nodes.
+/// Legacy favourites JSON, read only when the settings favourites key is absent.
+/// Corrupt or missing files are harmless; the list is limited to real library nodes.
 fn favorites_path() -> Option<PathBuf> {
     settings_path().map(|p| p.with_file_name("favorites.json"))
 }
@@ -1459,15 +1510,6 @@ pub fn load_favorites() -> BTreeSet<NodeKind> {
         .into_iter()
         .filter(|k| NodeKind::all().contains(k))
         .collect()
-}
-
-pub fn save_favorites(kinds: &BTreeSet<NodeKind>) -> Result<(), String> {
-    let path = favorites_path().ok_or("設定を保存する場所が見つかりません。")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("設定フォルダーを作れません: {e}"))?;
-    }
-    let text = serde_json::to_string(kinds).map_err(|e| e.to_string())?;
-    nodes::persistence::save_bytes_atomic(&path, text.as_bytes())
 }
 
 /// Shortcut cheat-sheet rows: (keys, what it does).
@@ -1505,18 +1547,30 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("ノード棚のボタンをドラッグ", "キャンバスの好きな場所に配置"),
     ("空きをダブルクリック", "その場所にノードを追加"),
     ("出力の丸から空きへドラッグ", "検索して、つないだ状態で追加"),
+    (
+        "接続中の入力を Shift+クリック / Shift で離す",
+        "同じ出力から連続接続",
+    ),
     ("Ctrl+E", "選択ノードを無効 / 有効"),
     ("Ctrl+Q", "選択ノードのプレビュー表示を切り替え"),
     (
         "入力の丸を右クリック",
         "Flatten・Graft・Simplify・Reverse、ワイヤ表示、切断",
     ),
-    ("Ctrl+G", "選択をグループで囲む"),
+    (
+        "Ctrl+入力の丸をドラッグ",
+        "接続済みの線を未接続の入力へ移動",
+    ),
+    (
+        "Ctrl+G",
+        "選択をグループで囲む（全メンバーを含めると入れ子）",
+    ),
     ("Ctrl+Shift+U", "選択ノードのグループを解除"),
     ("Ctrl+Shift+G", "格子への吸着を切り替え"),
     ("Ctrl+I", "選択を反転"),
     ("Ctrl+← / Ctrl+→", "上流 / 下流のノードへ選択を移す"),
-    ("F / Home", "形とキャンバスを画面に収める"),
+    ("F", "形とキャンバスを画面に収める"),
+    ("Home", "キャンバスの全ノードを画面に収める"),
     ("Shift+F", "選択ノードを画面に収める"),
     ("Ctrl+C / Ctrl+V", "ノードをコピー / 貼り付け（同じ作品内）"),
     ("F1", "選択ノードのヘルプ（ノード辞典）"),
@@ -1617,6 +1671,20 @@ mod tests {
     }
 
     #[test]
+    fn view_cube_preference_preserves_unrelated_settings_and_old_defaults() {
+        let old = "theme=dark\nunknown=a=b\n";
+        assert!(!load_view_cube(&SettingsSnapshot::from_text(old)));
+        assert!(!load_view_cube(&SettingsSnapshot::from_text(
+            "viewport_view_cube=invalid\n"
+        )));
+        let on = replace_settings(old, &[view_cube_setting(true)]).unwrap();
+        assert!(load_view_cube(&SettingsSnapshot::from_text(&on)));
+        let off = replace_settings(&on, &[view_cube_setting(false)]).unwrap();
+        assert!(!load_view_cube(&SettingsSnapshot::from_text(&off)));
+        assert_eq!(off, "theme=dark\nunknown=a=b\nviewport_view_cube=off\n");
+    }
+
+    #[test]
     fn reduce_motion_defaults_off_for_legacy_or_invalid_settings() {
         for text in [
             "",
@@ -1658,6 +1726,81 @@ mod tests {
         let empty = SettingsSnapshot(None);
         assert_eq!(empty.get("theme"), None);
         assert_eq!(load_theme_from(&empty), theme::Mode::Melt);
+    }
+
+    #[test]
+    fn startup_settings_failure_uses_defaults_without_changing_existing_files() {
+        struct Fixture(PathBuf);
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nodes-startup-settings-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let fixture = Fixture(root);
+        let profile = fixture.0.join("日本語 設定");
+        let path = profile.join("settings.txt");
+
+        let (settings, warning) = SettingsSnapshot::read_from(None);
+        assert!(warning.is_some());
+        assert_eq!(load_ui_scale(&settings), 1.);
+        let (settings, warning) = SettingsSnapshot::read_from(Some(&path));
+        assert!(warning.is_none());
+        assert_eq!(load_theme_from(&settings), theme::Mode::Melt);
+        assert!(!profile.exists());
+
+        save_setting_lines_to(&path, &["theme=dark", "ui_scale=1.2"]).unwrap();
+        let (settings, warning) = SettingsSnapshot::read_from(Some(&path));
+        assert!(warning.is_none());
+        assert_eq!(load_theme_from(&settings), theme::Mode::Dark);
+        assert_eq!(load_ui_scale(&settings), 1.2);
+
+        let recovery = profile.join("recovery.morph");
+        let favorites = profile.join("favorites.json");
+        std::fs::write(&recovery, b"recovery sentinel").unwrap();
+        std::fs::write(&favorites, b"favorites sentinel").unwrap();
+        let corrupt = [0xff, 0xfe, 0x80, 0x00];
+        std::fs::write(&path, corrupt).unwrap();
+        let (settings, warning) = SettingsSnapshot::read_from(Some(&path));
+        assert!(warning.unwrap().contains("元の設定は変更していません"));
+        assert_eq!(load_theme_from(&settings), theme::Mode::Melt);
+        assert_eq!(load_ui_scale(&settings), 1.);
+        assert!(save_setting_lines_to(&path, &["theme=light"]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let sentinel = path.join("keep");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let (settings, warning) = SettingsSnapshot::read_from(Some(&path));
+        assert!(warning.is_some());
+        assert_eq!(load_theme_from(&settings), theme::Mode::Melt);
+        assert!(save_setting_lines_to(&path, &["theme=light"]).is_err());
+        assert_eq!(std::fs::read(sentinel).unwrap(), b"keep");
+        assert_eq!(std::fs::read(recovery).unwrap(), b"recovery sentinel");
+        assert_eq!(std::fs::read(favorites).unwrap(), b"favorites sentinel");
+    }
+
+    #[test]
+    fn startup_invalid_scalar_settings_keep_existing_safe_defaults() {
+        for value in ["NaN", "inf", "-inf", "0", "1e30", "invalid"] {
+            let settings = SettingsSnapshot::from_text(&format!(
+                "theme=unknown\nui_scale={value}\nnavigation_preset=unknown\n"
+            ));
+            assert_eq!(load_ui_scale(&settings), 1.);
+            assert_eq!(load_theme_from(&settings), theme::Mode::Melt);
+            assert_eq!(load_nav_preset(&settings), NavPreset::Standard);
+        }
     }
 
     fn all() -> Vec<NodeKind> {
@@ -2253,6 +2396,9 @@ mod tests {
         for (query, expected) in [
             ("> 保存", Save),
             (">save", Save),
+            (">名前を付けて保存", SaveAs),
+            (">コピー保存", SaveCopy),
+            (">save copy", SaveCopy),
             ("＞ ＳＴＬ", Export),
             (">初心者", Tutorial),
             (">help", Help),
@@ -2442,6 +2588,99 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), vec![0xff, 0xfe]);
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn palette_lists_migrate_once_and_empty_favorites_survive_restart() {
+        use crate::node_shelf::{list_setting_lines, restore_lists, toggle_favorite};
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-palette-lists-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("settings.txt");
+        std::fs::write(
+            &path,
+            "theme=dark\nunknown=keep\nrecent=box,circle,box,missing\n",
+        )
+        .unwrap();
+        let read = || SettingsSnapshot::from_text(&std::fs::read_to_string(&path).unwrap());
+        let write = |favorites: &[NodeKind], recent: &[NodeKind]| {
+            let [favorites, recent] = list_setting_lines(favorites, recent);
+            save_setting_lines_to(&path, &[&favorites, &recent])
+        };
+        let now = std::time::Instant::now();
+        let legacy = || BTreeSet::from([NodeKind::Box]);
+        let (mut favorites, mut recent, mut persistence) = restore_lists(&read(), legacy);
+        assert_eq!(favorites, vec![NodeKind::Box]);
+        assert_eq!(recent.kinds(), &[NodeKind::Box, NodeKind::Circle]);
+        // Simulate a failed migration write, followed by removing the legacy entry.
+        assert_eq!(
+            persistence.flush(&favorites, recent.kinds(), now, false, |_, _| {
+                Err("disk".into())
+            }),
+            Some("disk".into())
+        );
+        toggle_favorite(&mut favorites, NodeKind::Box);
+        // A forced flush must write the empty key, even with recents unchanged.
+        assert_eq!(
+            persistence.flush(&favorites, recent.kinds(), now, true, write),
+            None
+        );
+        recent.record(NodeKind::Circle);
+        assert_eq!(
+            persistence.flush(&favorites, recent.kinds(), now, false, write),
+            None
+        );
+        let (favorites, recent, _) = restore_lists(&read(), || panic!("legacy must not be read"));
+        assert!(favorites.is_empty());
+        assert_eq!(recent.kinds(), &[NodeKind::Circle, NodeKind::Box]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("theme=dark\nunknown=keep\n"));
+        assert!(text.contains("favorites=\n"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn untouched_legacy_favorites_migrate_without_a_user_edit() {
+        use crate::node_shelf::{list_setting_lines, restore_lists};
+        let settings = SettingsSnapshot::from_text("theme=dark\n");
+        let (favorites, recent, mut persistence) =
+            restore_lists(&settings, || BTreeSet::from([NodeKind::Circle]));
+        let now = std::time::Instant::now();
+        let mut written = None;
+        assert_eq!(
+            persistence.flush(&favorites, recent.kinds(), now, false, |f, r| {
+                let [favorites, recent] = list_setting_lines(f, r);
+                written = Some(replace_settings("theme=dark\n", &[&favorites, &recent])?);
+                Ok(())
+            }),
+            None
+        );
+        let written = written.unwrap();
+        let (restored, _, _) = restore_lists(&SettingsSnapshot::from_text(&written), || {
+            panic!("migration is complete")
+        });
+        assert_eq!(restored, vec![NodeKind::Circle]);
+    }
+
+    #[test]
+    fn explicit_favorite_order_and_recent_limit_survive_settings_reload() {
+        use crate::node_shelf::{format_kinds, restore_lists};
+        let kinds = NodeKind::all();
+        let text = format!(
+            "favorites=circle,box,circle,missing\nrecent={}\n",
+            format_kinds(&kinds[..RECENT_LIMIT + 2])
+        );
+        let (favorites, recent, _) = restore_lists(&SettingsSnapshot::from_text(&text), || {
+            panic!("explicit list wins")
+        });
+        assert_eq!(favorites, vec![NodeKind::Circle, NodeKind::Box]);
+        assert_eq!(recent.kinds(), &kinds[..RECENT_LIMIT]);
     }
 
     #[test]
