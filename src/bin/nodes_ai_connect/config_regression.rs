@@ -91,10 +91,11 @@ fn assert_codex_entry(doc: &toml_edit::DocumentMut, launch: &Launch) {
 fn codex_preserves_existing_tables_and_every_original_byte() {
     let launch = literal_launch();
     let fixture = include_str!("fixtures/codex-independent.toml");
+    let lf = fixture.replace("\r\n", "\n");
     for source in [
-        fixture.to_owned(),
-        fixture.replace('\n', "\r\n"),
-        fixture.trim_end_matches('\n').to_owned(),
+        lf.clone(),
+        crlf_test_fixture(fixture),
+        lf.trim_end_matches('\n').to_owned(),
     ] {
         let added = edit_codex(&source, &launch, Action::Register).unwrap();
         assert!(added.changed);
@@ -193,7 +194,7 @@ fn codex_file_preview_backup_roundtrip_and_stale_refusal() {
     fs::create_dir(&root.0).unwrap();
     let path = root.0.join("config.toml");
     let unrelated = root.0.join("unrelated.txt");
-    let source = include_str!("fixtures/codex-independent.toml").replace('\n', "\r\n");
+    let source = crlf_test_fixture(include_str!("fixtures/codex-independent.toml"));
     fs::write(&path, &source).unwrap();
     fs::write(&unrelated, b"keep").unwrap();
     let launch = literal_launch();
