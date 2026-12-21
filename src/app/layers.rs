@@ -302,6 +302,12 @@ impl Layers {
         self.book.flags(self.book.layer_of(id)).selectable()
     }
 
+    #[cfg(test)]
+    pub(super) fn set_locked_for_test(&mut self, locked: bool) {
+        self.book
+            .set_flags(&BTreeSet::from([DEFAULT_LAYER]), None, Some(locked));
+    }
+
     // Only live nodes directly assigned to chosen layers are selected.
     // Keep canvas editing independent of the viewport layer policy.
     fn select_chosen_nodes(&self, graph: &Graph, selection: &mut BTreeSet<NodeId>) -> bool {

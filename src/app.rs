@@ -4978,6 +4978,56 @@ impl NodesApp {
         };
     }
 
+    /// Right-click selects the rendered source without conflating its node ID
+    /// with an independent CAD object ID. Preserve an existing multi-selection
+    /// when the clicked source already belongs to it. Shared by the primary and
+    /// auxiliary viewports so both route the same validated actions.
+    fn apply_viewport_context(
+        &mut self,
+        current: bool,
+        items: Option<&Arc<Vec<PreviewItem>>>,
+        context_selection: Option<u64>,
+        context_action: Option<(u64, ViewportContextAction)>,
+    ) {
+        let context_live = |id: u64| {
+            current
+                && self.layers.selectable(id)
+                && self.project.graph.node(id).is_some()
+                && items.is_some_and(|items| items.iter().any(|item| item.node_id == id))
+        };
+        if let Some(id) = context_selection.filter(|id| context_live(*id))
+            && !self.canvas.selected.contains(&id)
+        {
+            self.canvas.select_only(id);
+        }
+        if let Some((_id, action)) =
+            context_action.filter(|(id, _)| context_live(*id) && self.canvas.selected.contains(id))
+        {
+            match action {
+                ViewportContextAction::LocateSourceNode => {
+                    self.canvas.fit_selection_requested = true;
+                    self.notify(
+                        "元ノードをキャンバスに表示します。ノードの移動は形状の移動ではありません。",
+                        false,
+                    );
+                }
+                ViewportContextAction::DuplicateSourceNode => {
+                    self.duplicate_selected();
+                }
+                ViewportContextAction::DeleteSourceNode => {
+                    self.delete_selected();
+                }
+                ViewportContextAction::ToggleSourcePreview => {
+                    self.toggle_preview_selected();
+                }
+                ViewportContextAction::OpenSourceProperties => {
+                    self.show_inspector = true;
+                    self.show_workspace = true;
+                }
+            }
+        }
+    }
+
     /// Callers refresh the cage overlay first (see `refresh_cage_overlay`).
     /// `gumball_current` gates committing a pending gumball transform.
     fn show_primary_preview(
@@ -5039,48 +5089,7 @@ impl NodesApp {
                 Err(error) => self.notify(error, true),
             }
         }
-        // Right-click selects the rendered source without conflating its
-        // node ID with an independent CAD object ID. Preserve an existing
-        // multi-selection when the clicked source already belongs to it.
-        let context_live = |id: u64| {
-            current
-                && self.layers.selectable(id)
-                && self.project.graph.node(id).is_some()
-                && items
-                    .as_ref()
-                    .is_some_and(|items| items.iter().any(|item| item.node_id == id))
-        };
-        if let Some(id) = context_selection.filter(|id| context_live(*id))
-            && !self.canvas.selected.contains(&id)
-        {
-            self.canvas.select_only(id);
-        }
-        if let Some((_id, action)) =
-            context_action.filter(|(id, _)| context_live(*id) && self.canvas.selected.contains(id))
-        {
-            match action {
-                ViewportContextAction::LocateSourceNode => {
-                    self.canvas.fit_selection_requested = true;
-                    self.notify(
-                        "元ノードをキャンバスに表示します。ノードの移動は形状の移動ではありません。",
-                        false,
-                    );
-                }
-                ViewportContextAction::DuplicateSourceNode => {
-                    self.duplicate_selected();
-                }
-                ViewportContextAction::DeleteSourceNode => {
-                    self.delete_selected();
-                }
-                ViewportContextAction::ToggleSourcePreview => {
-                    self.toggle_preview_selected();
-                }
-                ViewportContextAction::OpenSourceProperties => {
-                    self.show_inspector = true;
-                    self.show_workspace = true;
-                }
-            }
-        }
+        self.apply_viewport_context(current, items.as_ref(), context_selection, context_action);
         if items.is_none() {
             ui.painter().text(
                 rect.center(),
