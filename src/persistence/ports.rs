@@ -241,4 +241,99 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"competing");
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
     }
+
+    struct TestDir(PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_dir(label: &str) -> TestDir {
+        let path = std::env::temp_dir().join(format!(
+            "nodes-part-target-{label}-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        TestDir(path)
+    }
+
+    /// The hidden staging directory and the normal atomic-write temp name.
+    fn staging_leftovers(directory: &Path) -> Vec<String> {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".nodes-port-save-") || name.starts_with(".morphlet-"))
+            .collect()
+    }
+
+    #[test]
+    fn part_target_created_after_staging_is_not_replaced_or_left_behind() {
+        let dir = test_dir("staged-race");
+        let path = dir.0.join("my-part.morphpart");
+        let third_party = b"a different .morphpart written by another process\n";
+        assert!(!path.exists());
+        // The callback runs after the payload is staged and immediately before
+        // the no-replace hard link: the window where an unconfirmed SavePart
+        // destination can be contested.
+        let error = publish_new_after_staging(&path, b"our staged part bytes", || {
+            fs::write(&path, third_party).map_err(|e| e.to_string())
+        })
+        .unwrap_err();
+        assert!(error.contains("コピーを公開できませんでした"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), third_party);
+        assert_eq!(
+            fs::read_dir(&dir.0).unwrap().count(),
+            1,
+            "only the competing file remains"
+        );
+        assert!(
+            staging_leftovers(&dir.0).is_empty(),
+            "the staging directory must be removed"
+        );
+    }
+
+    #[test]
+    fn part_target_directory_is_refused_without_a_write() {
+        let dir = test_dir("directory");
+        let path = dir.0.join("taken.morphpart");
+        fs::create_dir(&path).unwrap();
+        let error = crate::persistence::save_new_bytes_atomic(&path, b"part bytes").unwrap_err();
+        assert!(error.contains("すでに存在"), "{error}");
+        assert!(path.is_dir());
+        assert_eq!(
+            fs::read_dir(&path).unwrap().count(),
+            0,
+            "the directory is untouched"
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        assert!(staging_leftovers(&dir.0).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn part_target_dangling_symlink_is_refused_without_a_write() {
+        use std::os::unix::fs::symlink;
+        let dir = test_dir("dangling");
+        let path = dir.0.join("dangling.morphpart");
+        let missing = dir.0.join("nowhere.morph");
+        symlink(&missing, &path).unwrap();
+        let error = crate::persistence::save_new_bytes_atomic(&path, b"part bytes").unwrap_err();
+        assert!(error.contains("すでに存在"), "{error}");
+        assert!(
+            fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the symlink is untouched"
+        );
+        assert!(
+            !missing.exists(),
+            "the symlink was not followed or materialized"
+        );
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        assert!(staging_leftovers(&dir.0).is_empty());
+    }
 }

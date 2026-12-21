@@ -1,6 +1,6 @@
 use nodes_plugin_sdk::{
-    Access, Atom, AtomType, ErrorCode, MAX_MESSAGE_BYTES, Manifest, NamedValue, NodeSpec,
-    PROTOCOL, Payload, PortSpec, Release, SdkError, decode_request, dispatch, encode_manifest,
+    Access, Atom, AtomType, ErrorCode, MAX_MESSAGE_BYTES, Manifest, NamedValue, NodeSpec, PROTOCOL,
+    Payload, PortSpec, Release, SdkError, decode_request, dispatch, encode_manifest,
     encode_response,
 };
 use std::io::{self, Read, Write};
@@ -34,8 +34,18 @@ fn manifest() -> Manifest {
                 port("datum", "Datum", AtomType::Number, Access::Item),
             ],
             outputs: vec![
-                port("height_delta", "Height delta", AtomType::Number, Access::Item),
-                port("projected", "Projected point", AtomType::Point, Access::Item),
+                port(
+                    "height_delta",
+                    "Height delta",
+                    AtomType::Number,
+                    Access::Item,
+                ),
+                port(
+                    "projected",
+                    "Projected point",
+                    AtomType::Point,
+                    Access::Item,
+                ),
                 port("coordinates", "XYZ", AtomType::Number, Access::List),
             ],
         }],
@@ -44,12 +54,18 @@ fn manifest() -> Manifest {
 
 fn evaluate(id: &str, inputs: &[NamedValue]) -> Result<Vec<NamedValue>, SdkError> {
     let ("point_report", [point, datum]) = (id, inputs) else {
-        return Err(SdkError::new(ErrorCode::EvaluationFailed, "unexpected node"));
+        return Err(SdkError::new(
+            ErrorCode::EvaluationFailed,
+            "unexpected node",
+        ));
     };
     let (Payload::Item(Atom::Point(p)), Payload::Item(Atom::Number(z))) =
         (&point.value, &datum.value)
     else {
-        return Err(SdkError::new(ErrorCode::EvaluationFailed, "unexpected input"));
+        return Err(SdkError::new(
+            ErrorCode::EvaluationFailed,
+            "unexpected input",
+        ));
     };
     let height = p[2] - z;
     if !height.is_finite() {
@@ -101,9 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodes_plugin_sdk::{
-        Outcome, Request, decode_manifest, decode_response, validate_response,
-    };
+    use nodes_plugin_sdk::{Outcome, Request, decode_manifest, decode_response, validate_response};
     use serde_json::{Value, json};
 
     const REQUEST: &[u8] = include_bytes!("../fixtures/point_report_request.json");

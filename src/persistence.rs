@@ -333,6 +333,11 @@ pub(crate) fn publish_new_bytes(path: &Path, bytes: &[u8]) -> Result<(), String>
     ports::publish_new_after_staging(path, bytes, || Ok(()))
 }
 
+/// Publish a complete small auxiliary file without replacing a destination.
+pub(crate) fn save_new_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    ports::publish_new_after_staging(path, bytes, || Ok(()))
+}
+
 /// Manual saves retain the previous validated document, byte for byte, in a
 /// per-filename backup directory. The v1 file itself is unchanged. A broken,
 /// unsupported, or read-only destination is never replaced by this operation.
@@ -505,7 +510,7 @@ pub(crate) fn atomic_write(
     atomic_write_after_staging(path, write, || Ok(()))
 }
 
-fn atomic_write_after_staging(
+pub(crate) fn atomic_write_after_staging(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
     after_staging: impl FnOnce() -> Result<(), String>,
