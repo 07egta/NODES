@@ -615,10 +615,13 @@ fn same_analytic(a: &AnalyticKind, b: &AnalyticKind) -> bool {
     let close = |x: f64, y: f64| (x - y).abs() <= 1e-7 * (1.0 + x.abs().max(y.abs()));
     let same_pt = |p: V3, q: V3| norm(sub(p, q)) <= 1e-7 * (1.0 + norm(p));
     let parallel = |p: V3, q: V3| norm(cross(p, q)) <= 1e-9;
-    let on_line = |p: V3, o: V3, d: V3| norm(cross(sub(p, o), d)) <= 1e-7 * (1.0 + norm(p));
     match (a, b) {
         (AnalyticKind::Cylinder { o, z, r, .. }, AnalyticKind::Cylinder { o: o2, z: z2, r: r2, .. }) => {
-            parallel(*z, *z2) && on_line(*o2, *o, *z) && close(*r, *r2)
+            // Axis distance is compared at the scale of the two carriers.
+            // A world-space translation cannot turn distinct axes into one.
+            let axis_tolerance = 1e-7 * (1.0 + r.abs().max(r2.abs()));
+            let delta = sub(*o2, *o);
+            parallel(*z, *z2) && norm(cross(delta, *z)).max(norm(cross(delta, *z2))) <= axis_tolerance && close(*r, *r2)
         }
         (AnalyticKind::Cone { o, z, r, angle, .. }, AnalyticKind::Cone { o: o2, z: z2, r: r2, angle: a2, .. }) => {
             // Same apex, axis direction and angle.
@@ -2270,6 +2273,188 @@ pub fn step_export_bodies(bodies: &[ExportBody], header: &StepHeader) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cylindrical_step_lens_does_not_merge_distinct_translated_axes() {
+        use mt::{Point3, Vector3, builder};
+        let d: f64 = 1. / 256.;
+        let r: f64 = 5.;
+        let h: f64 = 4.;
+        let y = (r * r - d * d / 4.).sqrt();
+        let lo = builder::vertex(Point3::new(0., -y, 0.));
+        let hi = builder::vertex(Point3::new(0., y, 0.));
+        let right = builder::circle_arc(&lo, &hi, Point3::new(r - d / 2., 0., 0.));
+        let left = builder::circle_arc(&hi, &lo, Point3::new(-r + d / 2., 0., 0.));
+        let profile: mt::Wire = vec![right, left].into();
+        assert!(profile.is_closed());
+        let cap = builder::try_attach_plane(&[profile]).expect("unqualified: lens is not planar");
+        let stock = Body::new(builder::tsweep(&cap, Vector3::new(0., 0., h))).unwrap();
+        assert!(crate::boolean_checked::has_closed_native_shells(&stock));
+        assert_eq!(stock.face_count(), 4);
+        let folder = std::env::var_os("NODES_STEP_LENS_PRECISION_FILES").map(std::path::PathBuf::from);
+        let mut flags = Vec::new();
+        let mut public_bad = Vec::new();
+        for (label, shift) in [("origin", Vec3::ZERO), ("translated", Vec3::new(65536., -32768., 16384.))] {
+            let moved;
+            let body = if shift == Vec3::ZERO {
+                &stock
+            } else {
+                moved = crate::ops::transform(&stock, shift, Vec3::ZERO, Vec3::Z, 0.).unwrap();
+                &moved
+            };
+            let left = AnalyticKind::Cylinder { o: [shift.x - d / 2., shift.y, shift.z], z: [0., 0., 1.], x: [1., 0., 0.], r };
+            let right = AnalyticKind::Cylinder { o: [shift.x + d / 2., shift.y, shift.z], z: [0., 0., 1.], x: [-1., 0., 0.], r };
+            let classifier = same_analytic(&left, &right);
+            let coaxial = AnalyticKind::Cylinder { o: [shift.x - d / 2., shift.y, shift.z + h], z: [0., 0., -1.], x: [0., 1., 0.], r };
+            assert!(same_analytic(&coaxial, &left) && same_analytic(&left, &coaxial), "{label} coaxial control");
+            assert_eq!(classifier, same_analytic(&right, &left), "{label} axis comparison must be symmetric");
+            let (raw, _, _, _) = brep_exchange(body, false).unwrap();
+            let (merge, _, _, _) = brep_exchange(body, true).unwrap();
+            assert_eq!(shell_face_count(&raw), 4, "unqualified {label} raw writer");
+            let part = ExportProduct { name: "lens".into(), bodies: vec![ExportBody { name: "lens".into(), body, color: None }], children: vec![] };
+            let header = StepHeader::default();
+            let plain = products_text(std::slice::from_ref(&part), 0, &header, false, None).unwrap();
+            let candidate = products_text(std::slice::from_ref(&part), 0, &header, true, None).unwrap();
+            let final_text = step_export_products(std::slice::from_ref(&part), 0, &header).unwrap();
+            let inspect = |text: &str| {
+                let exchange = p21::parse(text).unwrap();
+                let faces = shell_face_count(&exchange);
+                let read = crate::step_import(text).unwrap();
+                let topology =
+                    read.bodies.iter().map(|b| (crate::boolean_checked::has_closed_native_shells(&b.body), b.body.face_count())).collect::<Vec<_>>();
+                (faces, topology, read.warnings)
+            };
+            let ordinary = inspect(&plain);
+            let optimized = inspect(&candidate);
+            let published = inspect(&final_text);
+            assert_eq!(ordinary, (4, vec![(true, 4)], Vec::new()), "unqualified {label} plain");
+            eprintln!(
+                "lens_precision {label}: same={classifier} raw={} merged={} native={optimized:?} selected={published:?} fallback={}",
+                shell_face_count(&raw),
+                shell_face_count(&merge),
+                final_text == plain
+            );
+            if let Some(folder) = folder.as_ref() {
+                for (name, text) in [("plain", plain), ("candidate", candidate), ("final", final_text)] {
+                    use std::io::Write as _;
+                    let path = folder.join(format!("{label}-{name}.step"));
+                    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+                    file.write_all(text.as_bytes()).unwrap();
+                    file.sync_all().unwrap();
+                }
+            }
+            if classifier {
+                flags.push(label);
+            }
+            if published != ordinary {
+                public_bad.push(label);
+            }
+        }
+        assert!(flags.is_empty() && public_bad.is_empty(), "distinct lens cylinder axes matched in {flags:?}; output changed in {public_bad:?}");
+    }
+
+    #[test]
+    fn genuinely_coaxial_step_walls_still_merge_after_translation() {
+        use mt::{Point3, Vector3, builder};
+
+        let radius = 5.;
+        let height = 4.;
+        let lo = builder::vertex(Point3::new(0., -radius, 0.));
+        let hi = builder::vertex(Point3::new(0., radius, 0.));
+        let right = builder::circle_arc(&lo, &hi, Point3::new(radius, 0., 0.));
+        let left = builder::circle_arc(&hi, &lo, Point3::new(-radius, 0., 0.));
+        let profile: mt::Wire = vec![right, left].into();
+        assert!(profile.is_closed());
+        let cap = builder::try_attach_plane(&[profile]).expect("control profile must be planar");
+        let stock = Body::new(builder::tsweep(&cap, Vector3::new(0., 0., height))).unwrap();
+        assert!(crate::boolean_checked::has_closed_native_shells(&stock));
+        assert_eq!(stock.face_count(), 4);
+        let folder = std::env::var_os("NODES_STEP_COAXIAL_FILES").map(std::path::PathBuf::from);
+
+        for (label, shift) in [("origin", Vec3::ZERO), ("translated", Vec3::new(65536., -32768., 16384.))] {
+            let body = crate::ops::transform(&stock, shift, Vec3::ZERO, Vec3::Z, 0.).unwrap();
+            let (raw, _, _, _) = brep_exchange(&body, false).unwrap();
+            let (merged, _, _, _) = brep_exchange(&body, true).unwrap();
+            assert_eq!(shell_face_count(&raw), 4, "{label} must start as two wall faces");
+            assert_eq!(shell_face_count(&merged), 3, "{label} genuinely coaxial walls must still merge");
+
+            let text = crate::step_export(&[&body], "coaxial-control").unwrap();
+            let p21 = p21::parse(&text).unwrap();
+            let faces = shell_face_count(&p21);
+            let cylinders = p21.entities.values().filter(|e| e.name() == "CYLINDRICAL_SURFACE").count();
+            eprintln!("coaxial-control {label}: faces={faces} analytic_cylinders={cylinders}");
+            assert_eq!((faces, cylinders), (3, 1), "{label} should emit the selected optimized cylinder");
+            let imported = crate::step_import(&text).unwrap();
+            assert!(imported.warnings.is_empty(), "{label}: {:?}", imported.warnings);
+            assert_eq!(imported.bodies.len(), 1);
+            let restored = &imported.bodies[0].body;
+            assert_eq!(restored.face_count(), 3);
+            assert!(crate::boolean_checked::has_closed_native_shells(restored));
+            if let Some(dir) = &folder {
+                use std::io::Write as _;
+                let path = dir.join(format!("{label}-coaxial.step"));
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+                file.write_all(text.as_bytes()).unwrap();
+                file.sync_all().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn oblique_coaxial_step_walls_still_merge_after_translation() {
+        use mt::{Point3, Vector3, builder};
+
+        let radius = 5.;
+        let height = 4.;
+        let lo = builder::vertex(Point3::new(0., -radius, 0.));
+        let hi = builder::vertex(Point3::new(0., radius, 0.));
+        let right = builder::circle_arc(&lo, &hi, Point3::new(radius, 0., 0.));
+        let left = builder::circle_arc(&hi, &lo, Point3::new(-radius, 0., 0.));
+        let profile: mt::Wire = vec![right, left].into();
+        assert!(profile.is_closed());
+        let cap = builder::try_attach_plane(&[profile]).expect("control profile must be planar");
+        let stock = Body::new(builder::tsweep(&cap, Vector3::new(0., 0., height))).unwrap();
+        assert!(crate::boolean_checked::has_closed_native_shells(&stock));
+        assert_eq!(stock.face_count(), 4);
+        let folder = std::env::var_os("NODES_STEP_OBLIQUE_COAXIAL_FILES").map(std::path::PathBuf::from);
+
+        for (label, shift) in [("origin", Vec3::ZERO), ("translated", Vec3::new(65536., -32768., 16384.))] {
+            let body = crate::ops::transform(&stock, shift, Vec3::ZERO, Vec3::Y, 0.71).unwrap();
+            assert_eq!(body.face_count(), 4);
+            assert!(crate::boolean_checked::has_closed_native_shells(&body));
+            let (raw, _, _, _) = brep_exchange(&body, false).unwrap();
+            let (merged, _, _, _) = brep_exchange(&body, true).unwrap();
+            assert_eq!(shell_face_count(&raw), 4, "{label} must start as two wall faces");
+            assert_eq!(shell_face_count(&merged), 3, "{label} genuinely coaxial walls must still merge");
+
+            let text = crate::step_export(&[&body], "coaxial-control").unwrap();
+            let p21 = p21::parse(&text).unwrap();
+            let faces = shell_face_count(&p21);
+            let cylinders = p21
+                .entities
+                .values()
+                .filter(|e| {
+                    e.name() == "ADVANCED_FACE"
+                        && e.params().get(2).and_then(|p| p.as_ref_id()).and_then(|id| p21.get(id)).is_some_and(|s| s.name() == "CYLINDRICAL_SURFACE")
+                })
+                .count();
+            eprintln!("coaxial-control {label}: faces={faces} analytic_cylinders={cylinders}");
+            assert_eq!((faces, cylinders), (3, 1), "{label} should emit the selected optimized cylinder");
+            let imported = crate::step_import(&text).unwrap();
+            assert!(imported.warnings.is_empty(), "{label}: {:?}", imported.warnings);
+            assert_eq!(imported.bodies.len(), 1);
+            let restored = &imported.bodies[0].body;
+            assert_eq!(restored.face_count(), 3);
+            assert!(crate::boolean_checked::has_closed_native_shells(restored));
+            if let Some(dir) = &folder {
+                use std::io::Write as _;
+                let path = dir.join(format!("{label}-coaxial.step"));
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+                file.write_all(text.as_bytes()).unwrap();
+                file.sync_all().unwrap();
+            }
+        }
+    }
 
     #[test]
     fn islands_are_solids_of_their_own_not_voids() {
