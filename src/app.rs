@@ -76,6 +76,36 @@ mod save_filesystem_boundary_tests;
 #[path = "statusbar_metrics.rs"]
 mod statusbar_metrics;
 
+pub(crate) fn ime_singleline(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    ime_input::code_singleline(ui, id, value, add)
+}
+
+pub(crate) fn ime_multiline(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    ime_input::multiline(ui, id, value, add)
+}
+
+pub(crate) fn ime_composing(ctx: &egui::Context, id: egui::Id) -> bool {
+    ime_input::composing(ctx, id)
+}
+
+pub(crate) fn ime_discard(ui: &mut egui::Ui, id: egui::Id) {
+    ime_input::discard(ui, id);
+}
+
+pub(crate) fn ime_discard_id(ctx: &egui::Context, id: egui::Id) {
+    ime_input::discard_at(ctx, id);
+}
+
 struct ComputeRequest {
     revision: u64,
     document_generation: u64,
@@ -9069,6 +9099,118 @@ mod save_shortcut_ui_tests {
         assert_eq!(saved.graph.node(id).unwrap().script, AFTER);
         assert!(app.history.can_undo());
         assert!(!app.dirty);
+    }
+
+    #[test]
+    fn save_shortcut_ignores_gcode_preedit_and_saves_committed_text_after_commit() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-gcode-ime-save-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("preedit.morph");
+        const BEFORE: &str = "; before save";
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::GcodeStart, [0., 0.]).unwrap();
+        graph.node_mut(id).unwrap().script = BEFORE.into();
+        persistence::save(&path, &Project::new("Script preedit", graph)).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        app.show_workspace = true;
+        app.show_inspector = true;
+        app.canvas.select_only(id);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 1400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut frame),
+            )
+        };
+        run(&mut app, vec![]);
+        let widget = crate::gcode_ui::rendered_script_widget_id(&ctx, id)
+            .expect("the G-code script editor must be rendered");
+        ctx.memory_mut(|memory| memory.request_focus(widget));
+        run(&mut app, vec![]);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        run(
+            &mut app,
+            vec![key(
+                egui::Key::A,
+                egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+            )],
+        );
+        run(
+            &mut app,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit("にほん".into())),
+            ],
+        );
+        assert_eq!(app.project.graph.node(id).unwrap().script, BEFORE);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+
+        run(&mut app, vec![key(egui::Key::S, egui::Modifiers::COMMAND)]);
+        assert_eq!(app.project.graph.node(id).unwrap().script, BEFORE);
+        assert_eq!(
+            persistence::load(&path)
+                .unwrap()
+                .graph
+                .node(id)
+                .unwrap()
+                .script,
+            BEFORE
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+
+        run(
+            &mut app,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Commit("日本".into())),
+                egui::Event::Ime(egui::ImeEvent::Disabled),
+            ],
+        );
+        assert_eq!(app.project.graph.node(id).unwrap().script, BEFORE);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+
+        run(&mut app, vec![key(egui::Key::S, egui::Modifiers::COMMAND)]);
+        assert_eq!(app.project.graph.node(id).unwrap().script, "日本");
+        assert_eq!(
+            persistence::load(&path)
+                .unwrap()
+                .graph
+                .node(id)
+                .unwrap()
+                .script,
+            "日本"
+        );
+        assert!(!app.project.graph.node(id).unwrap().script.contains('\n'));
     }
 
     #[test]
