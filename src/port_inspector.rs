@@ -102,6 +102,11 @@ struct Trace {
     to: NodeId,
     input: String,
 }
+#[cfg(test)]
+fn receiver_widget_key(trace: &Trace) -> egui::Id {
+    egui::Id::new(("wired-receiver-test-id", trace.from, trace.to, &trace.input))
+}
+
 #[derive(Debug)]
 struct Receiver {
     trace: Trace,
@@ -806,7 +811,7 @@ impl eframe::App for Inspector {
                         egui::Button::new("結果を計算"),
                     )
                     .on_hover_text(
-                        "表示中の接続済みの出力を計算します。未接続の出力は個別に計算できます。",
+                        "表示中の接続済みの出力をまとめて計算します。各出力は個別にも計算できます。",
                     )
                     .clicked()
                 {
@@ -956,29 +961,39 @@ impl eframe::App for Inspector {
                 for row in &self.rows {
                     ui.push_id((row.endpoint.node, row.endpoint.port), |ui| {
                         ui.group(|ui| {
-                            let heading = ui.label(RichText::new(row.heading()).strong());
-                            if jump_to == Some(row.endpoint) {
-                                heading.scroll_to_me(Some(egui::Align::Center));
-                            }
-                            let _ = heading.on_hover_text(
-                                self.published.get(&row.endpoint).map_or_else(
-                                    || {
-                                        let state = if self.job.as_ref().is_some_and(|job| {
-                                            job.requested.contains(&row.endpoint)
-                                        }) {
-                                            "計算中"
-                                        } else {
-                                            "未計算"
-                                        };
-                                        format!(
-                                            "登録型: {} · 状態: {}",
-                                            row.declared_kind.label(),
-                                            state
-                                        )
-                                    },
-                                    |result| result.metadata(row.declared_kind),
-                                ),
-                            );
+                            let can_calculate = self.job.is_none() && self.focus_action.is_none();
+                            ui.horizontal_wrapped(|ui| {
+                                let heading = ui.label(RichText::new(row.heading()).strong());
+                                if jump_to == Some(row.endpoint) {
+                                    heading.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                let _ = heading.on_hover_text(
+                                    self.published.get(&row.endpoint).map_or_else(
+                                        || {
+                                            let state = if self.job.as_ref().is_some_and(|job| {
+                                                job.requested.contains(&row.endpoint)
+                                            }) {
+                                                "計算中"
+                                            } else {
+                                                "未計算"
+                                            };
+                                            format!(
+                                                "登録型: {} · 状態: {}",
+                                                row.declared_kind.label(),
+                                                state
+                                            )
+                                        },
+                                        |result| result.metadata(row.declared_kind),
+                                    ),
+                                );
+                                if row.total_receivers != 0
+                                    && ui
+                                        .add_enabled(can_calculate, egui::Button::new("この出力を計算"))
+                                        .clicked()
+                                {
+                                    requested = Some(row.endpoint);
+                                }
+                            });
                             ui.add(egui::Label::new(&row.title).truncate())
                                 .on_hover_ui(|ui| {
                                     ui.label(&row.title);
@@ -994,10 +1009,7 @@ impl eframe::App for Inspector {
                                 ui.horizontal(|ui| {
                                     ui.label("配線なし");
                                     if ui
-                                        .add_enabled(
-                                            self.job.is_none(),
-                                            egui::Button::new("この出力を計算"),
-                                        )
+                                        .add_enabled(can_calculate, egui::Button::new("この出力を計算"))
                                         .clicked()
                                     {
                                         requested = Some(row.endpoint);
@@ -1028,6 +1040,10 @@ impl eframe::App for Inspector {
                                                 .truncate(),
                                             )
                                             .on_hover_text("この配線を確認");
+                                        #[cfg(test)]
+                                        ui.ctx().data_mut(|data| {
+                                            data.insert_temp(receiver_widget_key(&r.trace), response.id);
+                                        });
                                         if focus_after_clear.as_ref() == Some(&r.trace) {
                                             response.request_focus();
                                         }
@@ -1327,6 +1343,131 @@ mod inspector_tests {
         );
         assert_eq!(output_declaration(None, unknown), None);
         assert_eq!(doc.encode().unwrap(), before);
+    }
+
+    #[test]
+    fn wired_row_calculates_only_the_clicked_endpoint_without_clearing_its_siblings() {
+        use nodes::multi_port::{X_PORT, Y_PORT, Z_PORT};
+
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        for (axis, value) in [("x", 2.), ("y", 7.), ("z", 19.)] {
+            graph
+                .node_mut(point)
+                .unwrap()
+                .params
+                .insert(axis.into(), value);
+        }
+        let destinations = [0., 100., 200.].map(|y| graph.add(NodeKind::Add, [200., y]).unwrap());
+        let [x, y, z] = [X_PORT, Y_PORT, Z_PORT].map(|port| PortRef { node: point, port });
+        let mut doc = PortProject::from_legacy(Project::new("Single wired output", graph)).unwrap();
+        for (endpoint, to) in [x, y, z].into_iter().zip(destinations) {
+            doc.connect(endpoint, to, "a").unwrap();
+        }
+        let bytes = doc.encode().unwrap();
+        let mut inspector = Inspector::new(Ok(doc));
+        assert_eq!(inspector.wired_requests(), [x, y, z]);
+        assert_eq!(inspector.rows.len(), 3);
+        assert!(inspector.rows.iter().all(|row| row.total_receivers == 1));
+        inspector.trace = Some(Trace {
+            from: z,
+            to: destinations[2],
+            input: "a".into(),
+        });
+        let established_trace = inspector.trace.clone();
+        for (endpoint, label) in [(x, "old X"), (y, "kept Y"), (z, "kept Z")] {
+            inspector
+                .published
+                .insert(endpoint, Preview::message(label.into()));
+        }
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |view: &mut Inspector, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, &mut frame),
+            )
+        };
+        let action = |view: &egui::FullOutput| {
+            view.shapes
+                .iter()
+                .filter_map(|s| {
+                    find(&s.shape, "この出力を計算").filter(|pos| s.clip_rect.contains(*pos))
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+        };
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw(&mut inspector, vec![]);
+        let rendered = draw(&mut inspector, vec![]);
+        assert!(
+            has_full_text(&rendered, &inspector.rows[0].heading()),
+            "wired X heading is not actually visible"
+        );
+        let button = action(&rendered).expect("wired X row has no individual calculation button");
+        let _ = draw(
+            &mut inspector,
+            vec![egui::Event::PointerMoved(button), click(button, true)],
+        );
+        let _ = draw(&mut inspector, vec![click(button, false)]);
+        assert_eq!(inspector.job.as_ref().unwrap().requested, [x]);
+        assert!(!inspector.published.contains_key(&x));
+        assert_eq!(inspector.published[&y].headline, "kept Y");
+        assert_eq!(inspector.published[&z].headline, "kept Z");
+        assert_eq!(inspector.trace, established_trace);
+
+        let wait_until = Instant::now() + Duration::from_secs(5);
+        while inspector.job.is_some() && Instant::now() < wait_until {
+            inspector.poll_job();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(inspector.job.is_none(), "real preview did not finish");
+        assert!(matches!(inspector.results, Some(Ok(()))));
+        let preview = &inspector.published[&x];
+        assert_eq!(preview.state, OutputState::Ready);
+        assert_eq!(preview.detail.as_ref().unwrap().branches[0].1, ["2"]);
+        assert_eq!(inspector.published[&y].headline, "kept Y");
+        assert_eq!(inspector.published[&z].headline, "kept Z");
+
+        // While a real action would be blocked by another pending worker,
+        // a fresh pointer click must not cancel or supersede that worker nor
+        // clear the selected endpoint's now-visible result.
+        let (sender, result) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        inspector.job = Some(Job {
+            requested: vec![z],
+            cancel: stop.clone(),
+            result,
+        });
+        let rendered = draw(&mut inspector, vec![]);
+        let button = action(&rendered).expect("busy row no longer renders its action");
+        let _ = draw(
+            &mut inspector,
+            vec![egui::Event::PointerMoved(button), click(button, true)],
+        );
+        let _ = draw(&mut inspector, vec![click(button, false)]);
+        assert_eq!(inspector.job.as_ref().unwrap().requested, [z]);
+        assert!(!stop.load(Ordering::Relaxed));
+        assert_eq!(inspector.published[&x].state, OutputState::Ready);
+        assert_eq!(inspector.trace, established_trace);
+        assert_eq!(
+            inspector.document.as_ref().unwrap().encode().unwrap(),
+            bytes
+        );
+        drop(sender);
     }
 
     #[test]
@@ -2519,17 +2660,33 @@ mod inspector_tests {
             };
             let a_text = format!("出力 A [1] · #{dispatch} → 入力 values · #{a}");
             let b_text = format!("出力 B [2] · #{dispatch} → 入力 values · #{b}");
-            let first = if keyboard {
-                // Calculate, node-ID entry and its apply button precede
-                // the first selectable wire in ordinary tab order.
-                for _ in 0..4 {
-                    keytap(
-                        &mut inspector,
-                        &mut fw,
-                        egui::Key::Tab,
-                        egui::Modifiers::NONE,
-                    );
+            let focus_receiver = |app: &mut Inspector, fw: &mut eframe::Frame, trace: Trace| {
+                let marker = receiver_widget_key(&trace);
+                let expected = ctx
+                    .data(|data| data.get_temp::<egui::Id>(marker))
+                    .expect("receiver widget did not render");
+                for _ in 0..16 {
+                    if ctx.memory(|memo| memo.focused()) == Some(expected) {
+                        return;
+                    }
+                    keytap(app, fw, egui::Key::Tab, egui::Modifiers::NONE);
                 }
+                assert_eq!(
+                    ctx.memory(|memo| memo.focused()),
+                    Some(expected),
+                    "Tab could not focus the exact receiver {trace:?}"
+                );
+            };
+            let first = if keyboard {
+                focus_receiver(
+                    &mut inspector,
+                    &mut fw,
+                    Trace {
+                        from: a_output,
+                        to: a,
+                        input: "values".into(),
+                    },
+                );
                 keytap(
                     &mut inspector,
                     &mut fw,
@@ -2554,11 +2711,14 @@ mod inspector_tests {
             );
             assert!(has_full_text(&first, &a_text) && lookup(&first, &b_text).is_none());
             let second = if keyboard {
-                keytap(
+                focus_receiver(
                     &mut inspector,
                     &mut fw,
-                    egui::Key::Tab,
-                    egui::Modifiers::NONE,
+                    Trace {
+                        from: b_output,
+                        to: b,
+                        input: "values".into(),
+                    },
                 );
                 keytap(
                     &mut inspector,
