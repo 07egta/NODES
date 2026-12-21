@@ -6812,6 +6812,16 @@ impl eframe::App for NodesApp {
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
+                    // A Save As or departure confirmation owns input, even
+                    // if it was dismissed earlier in this same input batch.
+                    // Keyboard Save As opens after drop handling in this update,
+                    // so reserve the drop before that picker exists.
+                    if departure_modal_at_start
+                        || self.departure_modal_active()
+                        || save_shortcut == Some(true)
+                    {
+                        continue;
+                    }
                     if self.cluster_editor.is_open() {
                         self.notify(
                             "部品の中ではファイルをドロップできません。ホームに戻ってください。",
@@ -12029,3 +12039,6 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod save_as_geometry_drop_tests;
