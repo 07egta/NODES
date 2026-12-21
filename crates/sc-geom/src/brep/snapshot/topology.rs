@@ -512,7 +512,9 @@ mod tests {
 
     #[test]
     fn tetra_audit_and_scale_independence() -> Result<(), Invalid> {
-        for (size, origin) in [(1e-12, [0.; 3]), (1., [0.; 3]), (1e12, [0.; 3]), (1e-3, [1e12; 3])] {
+        // Shells must stay inside the validated model box (|coordinate| <= 1e12,
+        // see `brep.rs`); the far-offset case sits one decade inside it.
+        for (size, origin) in [(1e-12, [0.; 3]), (1., [0.; 3]), (1e12, [0.; 3]), (1e-3, [1e11; 3])] {
             let s = snapshot(tetra(size, origin))?;
             let sh = indexed(&s)?;
             assert!(sh.audit_topology().is_closed_oriented_manifold());

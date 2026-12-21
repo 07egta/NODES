@@ -4,7 +4,8 @@
 //! Postings are necessary conditions, not relevance scores.
 
 use super::{MIN_FUZZY_CHARS, SearchEntry};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 pub(super) struct SearchCatalog<K> {
     entries: Vec<(K, SearchEntry)>,
@@ -13,7 +14,31 @@ pub(super) struct SearchCatalog<K> {
     bigrams: BTreeMap<(char, char), Vec<usize>>,
 }
 
-fn insert_posting<T: Ord>(map: &mut BTreeMap<T, Vec<usize>>, key: T, id: usize) {
+/// Multiplicative hash for the built-in registry's `char` and `(char, char)`
+/// keys while the index is built. The keys are fixed program text, so a
+/// flood-resistant hash buys nothing here; the finished map is still ordered.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u32(u32::from(*byte));
+        }
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(value)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type BuildPostings<T> = HashMap<T, Vec<usize>, BuildHasherDefault<KeyHasher>>;
+
+fn insert_posting<T: Eq + Hash>(map: &mut BuildPostings<T>, key: T, id: usize) {
     let posting = map.entry(key).or_default();
     // Entries arrive in increasing ID order. Deduplicate across fields in O(1).
     if posting.last().copied() != Some(id) {
@@ -21,12 +46,21 @@ fn insert_posting<T: Ord>(map: &mut BTreeMap<T, Vec<usize>>, key: T, id: usize) 
     }
 }
 
+/// Collect hashed postings into the ordered map used for lookups. A tree search
+/// per character occurrence was most of the index build time; hashing while
+/// building and sorting only the distinct keys once gives the identical map.
+fn into_ordered<T: Ord>(map: BuildPostings<T>) -> BTreeMap<T, Vec<usize>> {
+    let mut postings: Vec<_> = map.into_iter().collect();
+    postings.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    postings.into_iter().collect()
+}
+
 impl<K: Copy + Ord> SearchCatalog<K> {
     pub(super) fn new(entries: impl IntoIterator<Item = (K, SearchEntry)>) -> Self {
         let entries: Vec<_> = entries.into_iter().collect();
         let mut positions = BTreeMap::new();
-        let mut characters = BTreeMap::new();
-        let mut bigrams = BTreeMap::new();
+        let mut characters = BuildPostings::default();
+        let mut bigrams = BuildPostings::default();
         for (id, (key, entry)) in entries.iter().enumerate() {
             positions.insert(*key, id);
             for field in [
@@ -50,8 +84,8 @@ impl<K: Copy + Ord> SearchCatalog<K> {
         Self {
             entries,
             positions,
-            characters,
-            bigrams,
+            characters: into_ordered(characters),
+            bigrams: into_ordered(bigrams),
         }
     }
 
@@ -226,6 +260,78 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    type Postings = (
+        BTreeMap<char, Vec<usize>>,
+        BTreeMap<(char, char), Vec<usize>>,
+    );
+
+    /// The original one tree insert per occurrence, kept as the oracle.
+    fn inserted_postings<K>(catalog: &SearchCatalog<K>) -> Postings {
+        fn insert<T: Ord>(map: &mut BTreeMap<T, Vec<usize>>, key: T, id: usize) {
+            let posting = map.entry(key).or_default();
+            if posting.last().copied() != Some(id) {
+                posting.push(id);
+            }
+        }
+        let mut characters = BTreeMap::new();
+        let mut bigrams = BTreeMap::new();
+        for (id, (_, entry)) in catalog.entries.iter().enumerate() {
+            for field in [
+                &entry.label,
+                &entry.keywords,
+                &entry.category,
+                &entry.gh,
+                &entry.english,
+                &entry.discovery,
+            ] {
+                let mut previous = None;
+                for c in field.chars() {
+                    insert(&mut characters, c, id);
+                    if let Some(p) = previous {
+                        insert(&mut bigrams, (p, c), id);
+                    }
+                    previous = Some(c);
+                }
+            }
+        }
+        (characters, bigrams)
+    }
+
+    #[test]
+    fn hashed_postings_equal_tree_insertion() {
+        let registry = SearchCatalog::new(
+            NodeKind::all()
+                .iter()
+                .copied()
+                .map(|kind| (kind, SearchEntry::new(kind))),
+        );
+        let synthetic = synthetic_catalog(12_000);
+        let repeated = SearchCatalog::new([
+            (
+                0,
+                SearchEntry {
+                    label: "aaaa".into(),
+                    keywords: "aa ab".into(),
+                    category: String::new(),
+                    gh: "ba".into(),
+                    english: "a".into(),
+                    discovery: "aaaa".into(),
+                },
+            ),
+            (1, SearchEntry::new(NodeKind::all()[0])),
+        ]);
+        let (characters, bigrams) = inserted_postings(&registry);
+        assert!(!characters.is_empty() && !bigrams.is_empty());
+        assert_eq!(registry.characters, characters);
+        assert_eq!(registry.bigrams, bigrams);
+        let (characters, bigrams) = inserted_postings(&synthetic);
+        assert_eq!(synthetic.characters, characters);
+        assert_eq!(synthetic.bigrams, bigrams);
+        let (characters, bigrams) = inserted_postings(&repeated);
+        assert_eq!(repeated.characters, characters);
+        assert_eq!(repeated.bigrams, bigrams);
     }
 
     #[test]

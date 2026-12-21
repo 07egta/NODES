@@ -1,11 +1,15 @@
 //! Offline console entry point. Keep the Windows console subsystem default:
 //! the separate NODES GUI binary intentionally uses the Windows GUI subsystem.
+#[path = "nodes_ai_files/mod.rs"]
+mod ai_files;
+
+use nodes::cad_command::Invocation;
 use nodes::compute::{self, AcceleratorFailure, Backend, ComputeError, ComputeMode, Vector};
 use nodes::compute_wgpu::WgpuVectorAccelerator;
 use nodes::diagnostics::{self, DiagnosticReport};
 use nodes::engine::Evaluation;
 use nodes::ghx;
-use nodes::graph_api::{self, Request};
+use nodes::graph_api::{self, Request, capabilities};
 use nodes::model::{NodeKind, Tree, Value};
 use nodes::node_package::Package;
 use nodes::persistence::{self, Project};
@@ -19,6 +23,10 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+mod nodes_cli_quality;
+#[path = "nodes-cli/ports.rs"]
+mod ports;
+mod scan_report;
 #[path = "nodes_workflow/mod.rs"]
 mod workflow;
 
@@ -32,15 +40,30 @@ NODES offline console CLI
 Usage:
   nodes-cli version (or --version)
   nodes-cli catalog
+  nodes-cli capabilities
+  nodes-cli capability-apply PROJECT.morph REQUEST.json OUTPUT.morph
+  nodes-cli port-edit TAGGED.morph REQUEST.json OUTPUT.morph
+  nodes-cli port-migrate PROJECT.morph TAGGED.morph
+  nodes-cli port-inspect TAGGED.morph
+  nodes-cli port-evaluate TAGGED.morph
+  nodes-cli cad PROJECT.morph REQUEST.json OUTPUT.stl
+  nodes-cli files load|create|save|apply|import|export ... (host-scoped workspace)
   nodes-cli validate PROJECT.morph
   nodes-cli evaluate PROJECT.morph
   nodes-cli diagnose PROJECT.morph
   nodes-cli diff BEFORE.morph AFTER.morph
   nodes-cli diff-content BEFORE.morph AFTER.morph
+  nodes-cli collab-review BASE.morph OURS.morph THEIRS.morph
+  nodes-cli collab-merge BASE.morph OURS.morph THEIRS.morph RESOLUTIONS.json NEW_DIRECTORY
   nodes-cli build REQUEST.json OUTPUT.morph
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
+  nodes-cli cad-preview PROJECT.morph REQUEST.json|REQUEST.cadcmd
+  nodes-cli cad-apply PROJECT.morph REQUEST.json|REQUEST.cadcmd OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
+  nodes-cli manufacturing-check PROJECT.morph
   nodes-cli vector-add REQUEST.json <cpu|gpu>
+  nodes-cli recognize-scan INPUT.xyz TOLERANCE
+  nodes-cli site-analysis REQUEST.json OUTPUT.obj|OUTPUT.stl
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
   nodes-cli migration-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
@@ -48,10 +71,19 @@ Usage:
   nodes-cli inspect-package PACKAGE.nodespkg
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
   nodes-cli workflow WORKSPACE PLAN.json [--validate|--evaluate-only]
+  nodes-cli quality PROJECT.morph NODE_ID PATH_JSON INDEX SETTINGS.json|- [--timeout-ms MS]
+  nodes-cli table-convert INPUT.{csv,tsv,json,xlsx} OUTPUT.{csv,tsv,json,xlsx}
+  nodes-cli table-import INPUT.{csv,tsv,json,xlsx} OUTPUT.morph
+  nodes-cli table-import-skip-text INPUT.{csv,tsv,json,xlsx} OUTPUT.morph
+  nodes-cli table-export PROJECT.morph NODE_ID OUTPUT.{csv,tsv,json,xlsx}
+  nodes-cli tree-export PROJECT.morph NODE_ID OUTPUT.json
+  nodes-cli tree-import INPUT.json OUTPUT.morph
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-or convert-ghx to limit cooperative graph evaluation (not file I/O).
+capability-apply, cad, cad-preview, cad-apply, port-evaluate, convert-ghx, manufacturing-check or
+site-analysis to limit cooperative graph evaluation (not file I/O).
+recognize-scan also accepts --timeout-ms to limit cooperative scan processing.
 Commands return one JSON document on stdout, including operational errors.
 version reports the compiled Cargo app version, not the CLI/API protocol version.
 A null release_channel means the executable alone does not verify its release channel.
@@ -59,16 +91,25 @@ Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage
 validate checks structure and the restricted capability policy without evaluation.
 diagnose evaluates once and reports root failure candidates and measured node costs.
 diff compares native files without evaluating them; diff-content ignores presentation and metadata.
-Evaluation failures also include error.diagnostics; exit code remains 1.
+Legacy evaluation failures also include error.diagnostics; exit code remains 1.
+Port commands use the experimental tagged format; port-evaluate reports each declared
+output, including unconnected ports, with bounded tree previews and endpoint errors.
+collab-review reports three-way changes and conflicts; collab-merge requires revision-bound decisions.
+collab-merge writes merged.morph only to a newly created directory; originals stay untouched.
 build and apply evaluate every node before an atomic project save.
 apply preserves project metadata and supports saving back to the input project.
-export-stl requires explicit, enabled, nonempty Output nodes containing only Mesh.
+cad-preview is read-only; cad-apply requires a different explicit .morph output.
+export-stl and manufacturing-check require explicit, enabled, nonempty mesh Output nodes.
+manufacturing-check returns read-only JSON and text, using the default 180 mm bed profile.
+It does not certify printability or modify the project.
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
 GHX migration reports retain unsupported objects and unverified replacement candidates.
 Package commands inspect or copy data-only Cluster parts without evaluating them.
 vector-add accepts two arrays of f32 vectors (lhs and rhs). The gpu mode checks
 each result against the CPU and reports the backend that produced the output.
+recognize-scan returns analytic face parameters, residual summaries and editable support geometry;
+it does not reconstruct trim boundaries or automatically complete missing solids.
 Request limit: 1 MiB. Project and GHX limit: 8 MiB. Parent output directories must exist.
 ";
 
@@ -78,6 +119,7 @@ struct CliError {
     message: String,
     nodes: Vec<Json>,
     diagnostics: Option<Box<DiagnosticReport>>,
+    port_evaluation: Option<Box<Json>>,
 }
 
 fn problem(code: &'static str, message: impl AsRef<str>) -> CliError {
@@ -86,6 +128,7 @@ fn problem(code: &'static str, message: impl AsRef<str>) -> CliError {
         message: message.as_ref().chars().take(MAX_ERROR_CHARS).collect(),
         nodes: Vec::new(),
         diagnostics: None,
+        port_evaluation: None,
     }
 }
 
@@ -282,6 +325,7 @@ fn checked_evaluate(project: &Project, budget: Option<Duration>) -> Result<Evalu
             },
             nodes: errors,
             diagnostics: Some(Box::new(diagnostics::diagnose(&project.graph, &result))),
+            port_evaluation: None,
         });
     }
     Ok(result)
@@ -298,6 +342,10 @@ fn value_kind(value: &Value) -> &'static str {
         Value::Brep(_) => "brep",
         Value::Cage(_) => "cage",
         Value::Gcode(_) => "gcode",
+        Value::Plane(_) => "plane",
+        Value::Path(_) => "path",
+        Value::Null => "null",
+        Value::Text(_) => "text",
     }
 }
 
@@ -324,6 +372,12 @@ fn preview(value: &Value) -> Json {
         Value::Gcode(job) => json!({
             "kind": "gcode", "path_count": job.paths.len(), "layers": job.layer_count()
         }),
+        Value::Plane(p) => json!({
+            "kind": "plane", "origin": p.origin, "x_axis": p.x_axis, "y_axis": p.y_axis
+        }),
+        Value::Path(path) => json!({"kind": "path", "indices": path}),
+        Value::Null => json!({"kind": "null"}),
+        Value::Text(text) => json!({"kind": "text", "chars": text.chars().count()}),
     }
 }
 
@@ -395,31 +449,11 @@ fn save_evaluated(
     }))
 }
 
-fn export_stl(
+// Shared selection rules for export and read-only manufacturing inspection.
+fn mesh_outputs(
     project_path: &Path,
-    destination: &Path,
     budget: Option<Duration>,
-) -> Result<Json, CliError> {
-    if project_path == destination
-        || matches!((fs::canonicalize(project_path), fs::canonicalize(destination)),
-            (Ok(source), Ok(target)) if source == target)
-    {
-        return Err(problem(
-            "invalid_destination",
-            "STL output must differ from the input project.",
-        ));
-    }
-    // Keep extensionless output for existing automation, but never write
-    // binary STL to a filename that explicitly advertises another format.
-    if destination
-        .extension()
-        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
-    {
-        return Err(problem(
-            "invalid_destination",
-            "STL output extension must be .stl if specified.",
-        ));
-    }
+) -> Result<(Project, Vec<Tree>, Vec<u64>), CliError> {
     let project = load_project(project_path)?;
     let mut evaluation = checked_evaluate(&project, budget)?;
     let outputs: Vec<_> = project
@@ -487,6 +521,62 @@ fn export_stl(
         output_ids.push(node.id);
         trees.push(tree);
     }
+    Ok((project, trees, output_ids))
+}
+
+fn manufacturing_check(project_path: &Path, budget: Option<Duration>) -> Result<Json, CliError> {
+    let start = Instant::now();
+    let (project, trees, output_ids) = mesh_outputs(project_path, budget)?;
+    let stop = || budget.is_some_and(|limit| start.elapsed() >= limit);
+    let meshes: Vec<_> = trees
+        .iter()
+        .flat_map(|tree| tree.branches.values().flatten())
+        .filter_map(|value| match value {
+            Value::Mesh(mesh) => Some(mesh.as_ref()),
+            _ => None,
+        })
+        .take(17)
+        .collect();
+    let report = nodes::manufacturing_report::inspect(
+        &meshes,
+        nodes::manufacturing_report::Settings::default(),
+        &stop,
+    )
+    .map_err(|message| problem("manufacturing_check_failed", message))?;
+    Ok(json!({
+        "project": project_summary(&project),
+        "output_node_ids": output_ids,
+        "report": report,
+        "text": report.to_text()
+    }))
+}
+
+fn export_stl(
+    project_path: &Path,
+    destination: &Path,
+    budget: Option<Duration>,
+) -> Result<Json, CliError> {
+    if project_path == destination
+        || matches!((fs::canonicalize(project_path), fs::canonicalize(destination)),
+            (Ok(source), Ok(target)) if source == target)
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output must differ from the input project.",
+        ));
+    }
+    // Keep extensionless output for existing automation, but never write
+    // binary STL to a filename that explicitly advertises another format.
+    if destination
+        .extension()
+        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output extension must be .stl if specified.",
+        ));
+    }
+    let (project, trees, output_ids) = mesh_outputs(project_path, budget)?;
     // Every selected value was checked before any write. The shared exporter
     // validates indices, coordinates, degeneracy and f32 STL precision, then
     // uses persistence::atomic_write; no intermediate graph output is exported.
@@ -515,18 +605,243 @@ fn export_stl(
     }))
 }
 
+fn table_command(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    use nodes::tabular::{self, Format};
+    let input = Path::new(&arguments[0]);
+    let output = Path::new(&arguments[arguments.len() - 1]);
+    protect_input(input, output, "Table output must differ from its input.")?;
+    let fail = |message: String| problem("table_exchange", message);
+    match command {
+        "table-convert" => {
+            let workbook = Format::for_path(input)
+                .and_then(|format| format.decode(&tabular::read_file(input)?))
+                .map_err(fail)?;
+            let bytes = Format::for_path(output)
+                .and_then(|format| format.encode(&workbook))
+                .map_err(fail)?;
+            persistence::save_bytes_atomic(output, &bytes).map_err(fail)?;
+            Ok(json!({"sheets": workbook.sheets.len(), "bytes": bytes.len()}))
+        }
+        "table-import" | "table-import-skip-text" | "tree-import" => {
+            if !output
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("morph"))
+            {
+                return Err(problem("invalid_destination", "Expected .morph output."));
+            }
+            let bytes = tabular::read_file(input).map_err(fail)?;
+            let mut graph = nodes::model::Graph::default();
+            let (id, missing, skipped) = if command == "tree-import" {
+                let tree = tabular::decode_tree_json(&bytes).map_err(fail)?;
+                let id = graph.add(NodeKind::Number, [0., 0.]).map_err(fail)?;
+                graph.bake_node(id, &tree).map_err(fail)?;
+                (id, 0, Vec::new())
+            } else {
+                let workbook = Format::for_path(input)
+                    .and_then(|format| format.decode(&bytes))
+                    .map_err(fail)?;
+                let (id, projected) = workbook
+                    .import_fixed(&mut graph, [0., 0.], command == "table-import-skip-text")
+                    .map_err(fail)?;
+                (id, projected.missing, projected.skipped)
+            };
+            let project = Project::new("Table snapshot", graph);
+            persistence::save(output, &project).map_err(fail)?;
+            Ok(json!({
+                "node_id": id, "missing": missing, "skipped_paths": skipped,
+                "fixed_snapshot": true
+            }))
+        }
+        "table-export" | "tree-export" => {
+            let id = arguments[1]
+                .to_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| problem("usage", "Expected numeric node ID."))?;
+            let project = load_project(input)?;
+            let evaluation = checked_evaluate(&project, None)?;
+            let tree = evaluation
+                .outputs
+                .get(&id)
+                .ok_or_else(|| problem("table_exchange", "Node not found."))?
+                .as_ref()
+                .map_err(|message| problem("table_exchange", message))?;
+            let bytes = if command == "tree-export" {
+                if Format::for_path(output).map_err(fail)? != Format::Json {
+                    return Err(problem("invalid_destination", "Expected .json output."));
+                }
+                tabular::encode_tree_json(tree).map_err(fail)?
+            } else {
+                let book = tabular::workbook_from_tree(tree).map_err(fail)?;
+                Format::for_path(output)
+                    .and_then(|format| format.encode(&book))
+                    .map_err(fail)?
+            };
+            persistence::save_bytes_atomic(output, &bytes).map_err(fail)?;
+            Ok(json!({"node_id": id, "bytes": bytes.len()}))
+        }
+        _ => Err(problem("usage", "Unknown table command.")),
+    }
+}
+
+fn cad_command(
+    input: &Path,
+    request: &Path,
+    destination: Option<&Path>,
+    budget: Option<Duration>,
+) -> Result<Json, CliError> {
+    if let Some(destination) = destination {
+        protect_request(request, destination)?;
+        protect_input(
+            input,
+            destination,
+            "CAD output must differ from the source project.",
+        )?;
+        if !destination
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("morph"))
+        {
+            return Err(problem("invalid_destination", "CAD output must be .morph."));
+        }
+    }
+    let mut project = load_project(input)?;
+    let bytes = read_request_bytes(request)?;
+    let invocation: Invocation = if request
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cadcmd"))
+    {
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| problem("invalid_request", error.to_string()))?;
+        Invocation::from_named_text(text).map_err(|error| problem("invalid_request", error))?
+    } else {
+        serde_json::from_slice(&bytes)
+            .map_err(|error| problem("invalid_request", error.to_string()))?
+    };
+    let start = Instant::now();
+    let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
+    let mut runner = invocation
+        .prepare(&project.graph, 0, [0., 0.], &expired)
+        .map_err(|message| {
+            if expired() {
+                problem("evaluation_timeout", message)
+            } else {
+                problem("cad_command_failed", message)
+            }
+        })?;
+    let kind = runner
+        .kind()
+        .ok_or_else(|| problem("cad_command_failed", "Missing command."))?;
+    let preview = tree_summary(
+        runner
+            .preview()
+            .ok_or_else(|| problem("cad_command_failed", "Missing preview."))?,
+    );
+    if expired() {
+        return Err(problem("evaluation_timeout", "CAD command timed out."));
+    }
+    let Some(destination) = destination else {
+        runner.cancel();
+        return Ok(json!({"command_id": kind.id(), "confirmed": false, "preview": preview}));
+    };
+    let id = runner
+        .confirm(&mut project.graph, 0)
+        .map_err(|message| problem("cad_command_failed", message))?;
+    let remaining = budget.map(|limit| limit.saturating_sub(start.elapsed()));
+    let mut result = save_evaluated(&project, destination, remaining)?;
+    result["command_id"] = json!(kind.id());
+    result["output_node_id"] = json!(id);
+    result["confirmed"] = json!(true);
+    result["preview"] = preview;
+    Ok(result)
+}
+
+fn collaboration_command(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    use nodes::collaboration::{self, Resolutions};
+    let load = |index: usize| {
+        persistence::load(Path::new(&arguments[index]))
+            .map_err(|message| problem("invalid_project", message))
+    };
+    let (base, ours, theirs) = (load(0)?, load(1)?, load(2)?);
+    let resolutions = if command == "collab-merge" {
+        let bytes = read_request_bytes(Path::new(&arguments[3]))?;
+        Some(
+            serde_json::from_slice::<Resolutions>(&bytes)
+                .map_err(|error| problem("invalid_resolution", error.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let prepared = collaboration::prepare(&base, &ours, &theirs, resolutions.as_ref(), &|| false)
+        .map_err(|message| problem("collaboration_failed", message))?;
+    if command == "collab-review" || !prepared.review.applicable {
+        return Ok(json!({"review": prepared.review, "saved": false}));
+    }
+    // Reread all snapshots before publication. Do not replace any input,
+    // existing directory, symlink or previous merge output.
+    for (index, expected) in [&base, &ours, &theirs].into_iter().enumerate() {
+        let current = load(index)?;
+        let exact = |project: &Project| {
+            persistence::encode_normal_copy(project)
+                .map_err(|message| problem("collaboration_failed", message))
+        };
+        if exact(expected)? != exact(&current)? {
+            return Err(problem("stale_revision", "Input changed; review again."));
+        }
+    }
+    let candidate = prepared
+        .candidate()
+        .ok_or_else(|| problem("collaboration_failed", "No validated candidate."))?;
+    let directory = Path::new(&arguments[4]);
+    fs::create_dir(directory).map_err(|error| problem("new_directory", error.to_string()))?;
+    if let Err(message) = persistence::save(&directory.join("merged.morph"), candidate) {
+        let _ = fs::remove_dir(directory);
+        return Err(problem("save_failed", message));
+    }
+    Ok(json!({"review": prepared.review, "saved": true}))
+}
+
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    if command == "files" {
+        return ai_files::run(arguments);
+    }
     let expected = match command {
-        "catalog" | "version" | "--version" => 0,
-        "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
+        "catalog" | "capabilities" | "version" | "--version" => 0,
+        "validate"
+        | "evaluate"
+        | "diagnose"
+        | "inspect-package"
+        | "port-inspect"
+        | "port-evaluate"
+        | "manufacturing-check" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "migration-ghx" | "unpack-part" | "vector-add" => 2,
-        "apply" | "pack-part" => 3,
+        | "unpack-part" | "vector-add" | "recognize-scan" | "site-analysis" | "port-migrate"
+        | "cad-preview" => 2,
+        "migration-ghx" => 2,
+        "table-convert" | "table-import" | "table-import-skip-text" | "tree-import" => 2,
+        "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" | "cad-apply"
+        | "collab-review" => 3,
+        "table-export" | "tree-export" => 3,
+        "collab-merge" => 5,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
+        "evaluate"
+            | "diagnose"
+            | "build"
+            | "apply"
+            | "export-stl"
+            | "convert-ghx"
+            | "capability-apply"
+            | "cad"
+            | "recognize-scan"
+            | "site-analysis"
+            | "port-evaluate"
+            | "manufacturing-check"
+            | "cad-preview"
+            | "cad-apply"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -560,7 +875,80 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             "app_version": env!("CARGO_PKG_VERSION"),
             "release_channel": null
         })),
+        "table-convert"
+        | "table-import"
+        | "table-import-skip-text"
+        | "tree-import"
+        | "table-export"
+        | "tree-export" => table_command(command, arguments),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
+        "capabilities" => Ok(json!({"catalog": capabilities::catalog()})),
+        "port-inspect" => ports::inspect(Path::new(&arguments[0])),
+        "port-evaluate" => ports::evaluate(Path::new(&arguments[0]), budget),
+        "port-migrate" => ports::migrate(Path::new(&arguments[0]), Path::new(&arguments[1])),
+        "capability-apply" => {
+            let destination = Path::new(&arguments[2]);
+            protect_request(Path::new(&arguments[1]), destination)?;
+            let mut project = load_project(Path::new(&arguments[0]))?;
+            let bytes = read_request_bytes(Path::new(&arguments[1]))?;
+            let request = capabilities::parse_graph_request(&bytes)
+                .map_err(|message| problem("invalid_request", message))?;
+            let aliases = capabilities::apply_graph(&mut project.graph, &request)
+                .map_err(|message| problem("apply_failed", message))?;
+            let mut result = save_evaluated(&project, destination, budget)?;
+            let ids: BTreeMap<_, _> = aliases
+                .into_iter()
+                .map(|(alias, id)| (alias, id.to_string()))
+                .collect();
+            result["node_ids"] = json!(ids);
+            Ok(result)
+        }
+        "port-edit" => {
+            let source = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[2]);
+            protect_input(
+                source,
+                destination,
+                "Tagged port edit requires a separate output.",
+            )?;
+            protect_request(Path::new(&arguments[1]), destination)?;
+            let bytes = read_request_bytes(Path::new(&arguments[1]))?;
+            let request = capabilities::parse_port_request(&bytes)
+                .map_err(|message| problem("invalid_request", message))?;
+            let mut project = nodes::multi_port::PortProject::load_tagged(source)
+                .map_err(|message| problem("invalid_project", message))?;
+            capabilities::apply_port_wires(&mut project, &request)
+                .map_err(|message| problem("apply_failed", message))?;
+            let encoded = project
+                .encode()
+                .map_err(|message| problem("invalid_project", message))?;
+            persistence::save_bytes_atomic(destination, &encoded)
+                .map_err(|message| problem("save_failed", message))?;
+            Ok(json!({
+                "destination": destination.to_string_lossy(),
+                "port_schema_version": nodes::multi_port::PORT_SCHEMA_VERSION,
+                "wire_count": project.wires.len(),
+                "evaluation_performed": false
+            }))
+        }
+        "cad" => {
+            let destination = Path::new(&arguments[2]);
+            protect_request(Path::new(&arguments[1]), destination)?;
+            let bytes = read_request_bytes(Path::new(&arguments[1]))?;
+            let request = capabilities::parse_cad_request(&bytes)
+                .map_err(|message| problem("invalid_request", message))?;
+            match request.command {
+                capabilities::CadCommand::ExportStl => {
+                    export_stl(Path::new(&arguments[0]), destination, budget)
+                }
+            }
+        }
+        "cad-preview" | "cad-apply" => cad_command(
+            Path::new(&arguments[0]),
+            Path::new(&arguments[1]),
+            arguments.get(2).map(Path::new),
+            budget,
+        ),
         "validate" => {
             let project = load_project(Path::new(&arguments[0]))?;
             Ok(json!({"project": project_summary(&project), "evaluation_performed": false}))
@@ -589,6 +977,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
                 .map_err(|message| problem("diff_failed", message))?;
             Ok(json!(report))
         }
+        "collab-review" | "collab-merge" => collaboration_command(command, arguments),
         "build" => {
             protect_request(Path::new(&arguments[0]), Path::new(&arguments[1]))?;
             let request = read_request(Path::new(&arguments[0]))?;
@@ -683,7 +1072,19 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             }
             Ok(json!({"package": package.info()}))
         }
+        "recognize-scan" => scan_report::run(Path::new(&arguments[0]), &arguments[1], budget),
+        "site-analysis" => {
+            let input = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[1]);
+            protect_request(input, destination)?;
+            let bytes = read_request_bytes(input)?;
+            let start = Instant::now();
+            let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
+            nodes::site_analysis::export_request(&bytes, destination, &expired)
+                .map_err(|message| problem("site_analysis_failed", message))
+        }
         "vector-add" => vector_add(Path::new(&arguments[0]), &arguments[1]),
+        "manufacturing-check" => manufacturing_check(Path::new(&arguments[0]), budget),
         "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1]), budget),
         _ => unreachable!(),
     }
@@ -703,7 +1104,22 @@ fn main() -> ExitCode {
     if command == "workflow" {
         return workflow::entry(&arguments[1..]);
     }
-    let (result, status) = match run(command, &arguments[1..]) {
+    let response = if command == "quality" {
+        nodes_cli_quality::run(&arguments[1..])
+    } else {
+        run(command, &arguments[1..])
+    };
+    let (result, status) = match response {
+        Ok(value) if command == "collab-merge" && value["saved"] == json!(false) => (
+            json!({
+                "cli_version": CLI_VERSION, "api_version": graph_api::API_VERSION,
+                "command": command, "ok": false, "error": {
+                    "code": "merge_blocked", "message": "Resolve conflicts or validation errors first.",
+                    "nodes": []
+                }, "result": value
+            }),
+            ExitCode::FAILURE,
+        ),
         Ok(value) => (
             json!({
                 "cli_version": CLI_VERSION, "api_version": graph_api::API_VERSION,
@@ -724,6 +1140,9 @@ fn main() -> ExitCode {
             });
             if let Some(diagnostics) = error.diagnostics {
                 response["error"]["diagnostics"] = json!(diagnostics);
+            }
+            if let Some(report) = error.port_evaluation {
+                response["error"]["port_evaluation"] = *report;
             }
             (response, status)
         }
@@ -752,7 +1171,7 @@ mod tests {
             device_type: wgpu::DeviceType::Cpu,
             driver: String::new(),
             driver_info: "fixture OpenGL 4.5".into(),
-            backend: wgpu::Backend::Gl,
+            ..wgpu::AdapterInfo::new(wgpu::DeviceType::Cpu, wgpu::Backend::Gl)
         };
         assert_eq!(
             vector_adapter_report(&info),

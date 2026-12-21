@@ -314,6 +314,8 @@ impl StlExportUi {
             OutputFormat::StlBinary | OutputFormat::StlAscii => FileTask::ExportStl,
             OutputFormat::Obj => FileTask::ExportObj,
             OutputFormat::Ply => FileTask::ExportPly,
+            OutputFormat::Gltf => FileTask::ExportGltf,
+            OutputFormat::Glb => FileTask::ExportGlb,
             OutputFormat::ThreeMf => FileTask::ExportThreeMf,
         };
         let directory = self
@@ -593,6 +595,8 @@ fn estimated_bytes(format: OutputFormat, triangles: usize) -> u64 {
         OutputFormat::StlAscii => 260 * t,
         OutputFormat::ThreeMf | OutputFormat::Obj => 100 * t,
         OutputFormat::Ply => 40 * t,
+        OutputFormat::Gltf => 2048 + 64 * t,
+        OutputFormat::Glb => 2048 + 48 * t,
     }
 }
 
@@ -768,6 +772,9 @@ impl StlExportUi {
     }
 
     fn placement_options(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.options.format, OutputFormat::Gltf | OutputFormat::Glb) {
+            ui.label("glTF / GLB は形状のみを書き出します。元の位置を保つには床配置と中心移動を無効にしてください。");
+        }
         ui.checkbox(
             &mut self.options.split_bodies,
             "離れた部品ごとに別ファイルにする（部品が複数あるとき）",
@@ -811,6 +818,20 @@ impl StlExportUi {
                 if ui.small_button(format!("×{factor}")).clicked() {
                     self.options.scale = (self.options.scale * factor).clamp(1.0e-6, 1.0e6);
                 }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("軸ごとの倍率");
+            for (label, value) in ["X", "Y", "Z"]
+                .iter()
+                .zip(self.options.axis_scale.iter_mut())
+            {
+                ui.label(*label);
+                ui.add(
+                    egui::DragValue::new(value)
+                        .speed(0.001)
+                        .range(1.0e-6..=1.0e6),
+                );
             }
         });
         ui.label(theme::small(

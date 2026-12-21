@@ -1048,11 +1048,16 @@ fn camera_obscura(a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, S
     if factor > 0.
         && let Value::Mesh(mesh) = &mut mapped
     {
-        let flipped = Mesh {
-            vertices: mesh.vertices.clone(),
-            triangles: mesh.triangles.iter().map(|t| [t[0], t[2], t[1]]).collect(),
-        };
-        *mesh = Arc::new(flipped);
+        // map_affine_shape produced a fresh mesh. Flip its owned index buffer
+        // in place rather than allocating a second set of vertices and faces.
+        // If a future mapper shares this Arc, make_mut preserves its aliases.
+        let mesh = Arc::make_mut(mesh);
+        for (i, t) in mesh.triangles.iter_mut().enumerate() {
+            if i % 512 == 0 {
+                cancelled(stop)?;
+            }
+            t.swap(1, 2);
+        }
     }
     Ok(vec![mapped])
 }
@@ -1304,12 +1309,17 @@ pub fn run_list(
         K::SetDisjoint => {
             let keys: std::collections::BTreeSet<[u64; 4]> =
                 list.iter().map(set_key).collect::<Result<_, _>>()?;
-            for value in other {
-                if keys.contains(&set_key(value)?) {
-                    return Ok(vec![Value::Number(0.)]);
+            let mut shared = false;
+            for (index, value) in other.iter().enumerate() {
+                if index.is_multiple_of(1024) {
+                    cancelled(stop)?;
                 }
+                // Validate the entire set even after finding an intersection.
+                // An unsupported element must not depend on operand/item order.
+                let key = set_key(value)?;
+                shared = shared || keys.contains(&key);
             }
-            Ok(vec![Value::Number(1.)])
+            Ok(vec![Value::Number(if shared { 0. } else { 1. })])
         }
         K::MeshDeleteFaces | K::MeshCullFaces | K::MeshDeleteVertices | K::MeshCullVertices => {
             edit_mesh_branch(kind, list, other, stop)

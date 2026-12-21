@@ -71,7 +71,7 @@ fn meet_curves(body: &Body, stop: Stop) -> R<Vec<Curve>> {
         .history()
         .ok_or("交線の由来が記録されていません。")?
         .clone();
-    let fine = (tol::chord(body.size()) * 0.05).max(1e-4);
+    let fine = (tol::body_chord(body) * 0.05).max(1e-4);
     let edges = kernel("交線の取得", stop, || body.edges(fine))?;
     if edges.len() != history.edges.len() {
         return Err("交線の記録と稜線の数が一致しません。".into());
@@ -110,8 +110,114 @@ fn meet_curves(body: &Body, stop: Stop) -> R<Vec<Curve>> {
     Ok(curves)
 }
 
-/// A point on both surfaces near `p`: alternating projections, kept only if they converge.
+/// Maximum movement from a Boolean-derived intersection seed. Keep the existing
+/// local-search contract: never jump to a different distant branch.
+const INTERSECTION_SEED_LIMIT: f64 = 0.5;
+const INTERSECTION_PROJECTION_TOL: f64 = 1e-7;
+
+/// Normal of an analytic support at its projected point, not at the input seed.
+/// At singularities (or signed spindle tori) leave refinement to the existing
+/// alternating projection rather than inventing a direction.
+fn intersection_normal(surface: &sk::FaceSurface, q: Vec3) -> Option<Vec3> {
+    match *surface {
+        sk::FaceSurface::Plane { normal, .. } => Some(normal.vec()),
+        sk::FaceSurface::Cylinder { origin, axis, .. } => {
+            let w = q - origin;
+            (w - axis * w.dot(axis)).normalized()
+        }
+        sk::FaceSurface::Sphere { center, .. } => (q - center).normalized(),
+        sk::FaceSurface::Cone {
+            apex,
+            axis,
+            half_angle,
+        } => {
+            let w = q - apex;
+            if w.dot(axis) <= 0.0 {
+                return None;
+            }
+            let radial = (w - axis * w.dot(axis)).normalized()?;
+            (radial * half_angle.cos() - axis * half_angle.sin()).normalized()
+        }
+        sk::FaceSurface::Torus {
+            center,
+            axis,
+            major,
+            ..
+        } if major > 0.0 => {
+            let w = q - center;
+            let ring = (w - axis * w.dot(axis)).normalized()? * major;
+            (w - ring).normalized()
+        }
+        _ => None,
+    }
+}
+
+fn intersection_residual(a: &sk::FaceSurface, b: &sk::FaceSurface, x: Vec3) -> Option<f64> {
+    let ra = a.nearest(x)?.dist(x);
+    let rb = b.nearest(x)?.dist(x);
+    (ra.is_finite() && rb.is_finite()).then_some(ra.max(rb))
+}
+
+/// Solve the two linearized signed-distance constraints in their normal plane.
+/// Orthogonalizing the second normal avoids subtracting nearly equal squared
+/// dot products (1 - cos²(angle)) at shallow transverse intersections.
+fn refine_intersection_seed(a: &sk::FaceSurface, b: &sk::FaceSurface, seed: Vec3) -> Option<Vec3> {
+    let mut x = seed;
+    for _ in 0..24 {
+        let qa = a.nearest(x)?;
+        let qb = b.nearest(x)?;
+        let ra = qa.dist(x);
+        let rb = qb.dist(x);
+        if !ra.is_finite() || !rb.is_finite() {
+            return None;
+        }
+        let residual = ra.max(rb);
+        if residual <= 1e-10 {
+            return Some(x);
+        }
+        let (Some(na), Some(nb)) = (intersection_normal(a, qa), intersection_normal(b, qb)) else {
+            break;
+        };
+        let cosine = na.dot(nb);
+        let orthogonal = nb - na * cosine;
+        let sine = orthogonal.len();
+        if !sine.is_finite() || sine <= 1e-10 {
+            break;
+        }
+        let da = (qa - x).dot(na);
+        let db = (qb - x).dot(nb);
+        let mut step = na * da + orthogonal * ((db - cosine * da) / (sine * sine));
+        if !step.is_finite() {
+            break;
+        }
+        // Backtrack against the actual geometric residual and seed trust region.
+        // The residual need not decrease under a full Newton step on curved supports.
+        let mut next = None;
+        for _ in 0..16 {
+            let candidate = x + step;
+            if candidate.dist(seed) <= INTERSECTION_SEED_LIMIT
+                && intersection_residual(a, b, candidate).is_some_and(|r| r < residual)
+            {
+                next = Some(candidate);
+                break;
+            }
+            step = step * 0.5;
+        }
+        let Some(candidate) = next else { break };
+        x = candidate;
+    }
+    intersection_residual(a, b, x)
+        .filter(|r| *r <= INTERSECTION_PROJECTION_TOL)
+        .map(|_| x)
+}
+
+/// A point on both surfaces near `p`: try a bounded local Newton correction
+/// first; fall back to alternating projections when normals are singular or
+/// the step cannot be validated. The later curve-fit residual check remains mandatory.
 fn onto_both(a: &sk::FaceSurface, b: &sk::FaceSurface, p: P3) -> P3 {
+    if let Some(q) = refine_intersection_seed(a, b, v3(p)) {
+        return p3(q);
+    }
     let mut x = v3(p);
     for _ in 0..400 {
         let Some(pa) = a.nearest(x) else { return p };
@@ -123,7 +229,11 @@ fn onto_both(a: &sk::FaceSurface, b: &sk::FaceSurface, p: P3) -> P3 {
         }
     }
     match (a.nearest(x), b.nearest(x)) {
-        (Some(qa), Some(qb)) if qa.dist(x) < 1e-7 && qb.dist(x) < 1e-7 && x.dist(v3(p)) < 0.5 => {
+        (Some(qa), Some(qb))
+            if qa.dist(x) < INTERSECTION_PROJECTION_TOL
+                && qb.dist(x) < INTERSECTION_PROJECTION_TOL
+                && x.dist(v3(p)) < INTERSECTION_SEED_LIMIT =>
+        {
             p3(x)
         }
         _ => p,
@@ -499,7 +609,7 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
 /// The number of the highest face (the usual one to open for a cup).
 pub fn top_face(b: &BrepValue, stop: Stop) -> R<usize> {
     let faces = kernel("面の取得", stop, || {
-        b.body().faces(tol::chord(b.body().size()))
+        b.body().faces(tol::body_chord(b.body()))
     })?;
     faces
         .iter()
@@ -517,7 +627,7 @@ pub fn fillet_variable(b: &BrepValue, edge: usize, r0: f64, r1: f64, stop: Stop)
     let (r0, r1) = (positive("始点の半径", r0)?, positive("終点の半径", r1)?);
     kb::require_closed_brep("可変フィレット", b, stop)?;
     let edges = kernel("稜線の取得", stop, || {
-        b.body().edges(tol::chord(b.body().size()))
+        b.body().edges(tol::body_chord(b.body()))
     })?;
     let e = edges.get(edge).ok_or_else(|| {
         format!(
@@ -540,6 +650,10 @@ fn variable_fillet_refusal(message: String) -> String {
         "曲線の稜線では、端の半径を 0 にできません。端の半径を正の値にするか、直線の稜線で試してください。"
     } else if message.contains("accuracy and section limits") {
         "曲線に沿って半径が変わる形を、許容差の中で作れませんでした。両端の半径の差を小さくするか、稜線を分けて別々に丸めてください。"
+    } else if message.contains("larger than the neighbouring faces") {
+        // The law is carried past each end of the edge with its own end slope,
+        // so a steep law can push the end of the blend beyond the side faces.
+        "曲線の稜線では、半径の変化に沿って端の先まで伸ばした丸めが両側の面に収まりません。両端の半径の差を小さくするか、半径を小さくしてください。"
     } else {
         "曲線の稜線では、稜線の形と両側の面の組み合わせによって計算できない場合があります。両側の面を確かめるか、半径を変えて試してください。"
     };
@@ -565,7 +679,7 @@ pub fn draft(b: &BrepValue, angle_deg: f64, stop: Stop) -> R<BrepValue> {
         return Err("ドラフト角は -89° より大きく 89° より小さくしてください。".into());
     }
     let faces = kernel("面の取得", stop, || {
-        b.body().faces(tol::chord(b.body().size()))
+        b.body().faces(tol::body_chord(b.body()))
     })?;
     let walls: Vec<Vec3> = faces
         .iter()
@@ -705,7 +819,16 @@ pub fn pipe(rail: &Curve, radius: f64, stop: Stop) -> R<BrepValue> {
     if is_polyline {
         reject_crossing_pipe_rail(&pts, stop)?;
     }
-    let tangent = unit(sub(next, start)).ok_or("レールの向きを決められません。")?;
+    // A closed non-planar rail (a knot, a saddle loop) has no corner at its start: the
+    // circle stands square to the tangent through it, as the sweep's stations do. Planar
+    // rails keep the leading chord, unchanged.
+    let before = match pts.as_slice() {
+        [.., before, last] if pts.len() > 3 && norm(sub(*last, start)) <= tol::ABS => Some(*before),
+        _ => None,
+    }
+    .filter(|_| kb::fit_plane(&pts, None).is_err());
+    let tangent =
+        unit(sub(next, before.unwrap_or(start))).ok_or("レールの向きを決められません。")?;
     let circle = CurveGeometry::circle(start, tangent, r)?;
     let profile = kb::curve_value(circle, stop)?;
     kb::sweep1(&profile, rail, stop)
@@ -781,6 +904,55 @@ pub fn planar_patch(c: &Curve, stop: Stop) -> R<BrepValue> {
     };
     let body = kernel("パッチ", stop, || sk::patch_region(&plane, &region))?;
     brep(body, stop)
+}
+
+/// Fill a picked, closed loop of native B-rep edges as a separate trimmed sheet.
+/// The kernel supports G0/G1/G2 per edge and interior points through `PatchSpec`.
+/// `max_sampled_curvature_mismatch` is an optional limit in 1/mm on the kernel's
+/// reported cross-boundary curvature residual (not a certification of full G2).
+/// Preview contact checks are bounded, approximate, and intentionally fail closed.
+/// Neither the source body nor the legacy planar ExactPatch node is changed.
+pub fn multi_sided_patch(
+    source: &BrepValue,
+    picks: &[P3],
+    spec: &sk::PatchSpec,
+    max_sampled_curvature_mismatch: Option<f64>,
+    stop: Stop,
+) -> R<(BrepValue, sk::PatchReport)> {
+    stopped(stop)?;
+    if picks.is_empty()
+        || picks.len() > solidcraft_geom::fill::MAX_LOOP_POINTS / 32
+        || picks.iter().flatten().any(|x| !x.is_finite())
+    {
+        return Err("多辺パッチ: 有効な閉じた境界の稜線を指定してください。".into());
+    }
+    if max_sampled_curvature_mismatch.is_some_and(|x| !x.is_finite() || x < 0.0) {
+        return Err("多辺パッチ: 曲率誤差の上限は有限の非負値を指定してください。".into());
+    }
+    let picks: Vec<Vec3> = picks.iter().copied().map(v3).collect();
+    let (body, report) = kernel("多辺パッチ", stop, || {
+        sk::patch_edges_report(source.body(), &picks, spec)
+    })?;
+    if let Some(limit) = max_sampled_curvature_mismatch
+        && (!report.general
+            || report.curvature_samples == 0
+            || !report.curvature_mismatch.is_finite()
+            || report.curvature_mismatch > limit)
+    {
+        return Err("多辺パッチ: 指定した曲率誤差上限を確認できません。".into());
+    }
+    let patch = brep(body, stop)?;
+    if patch.face_count() != 1 || patch.preview().triangles.is_empty() {
+        return Err("多辺パッチ: 有効な単一の面を生成できませんでした。".into());
+    }
+    let contacts = crate::mesh_geometry_checks::nonadjacent_contacts(patch.preview(), stop)?;
+    if contacts != 0 {
+        return Err(format!(
+            "多辺パッチ: プレビューに自己接触の候補が {contacts} 件あります。"
+        ));
+    }
+    stopped(stop)?;
+    Ok((patch, report))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1164,7 +1336,7 @@ pub fn zebra(b: &BrepValue, stripes: f64, axis: usize, stop: Stop) -> R<crate::m
         .iter()
         .map(|n| stripes * dot(*n, dir).clamp(-1., 1.).acos() / std::f64::consts::PI)
         .collect();
-    let lift = tol::chord(b.body().size()) * 0.5;
+    let lift = tol::body_chord(b.body()) * 0.5;
     let lifted = crate::model::Mesh {
         vertices: m
             .vertices
@@ -1226,7 +1398,7 @@ pub fn diagnose(b: &BrepValue, stop: Stop) -> R<Vec<f64>> {
         },
         body.unmeshed_faces() as f64,
         b.volume().unwrap_or(0.),
-        tol::chord(body.size()),
+        tol::body_chord(body),
         tol::ABS,
     ])
 }
@@ -1569,7 +1741,7 @@ fn grade(v: f64) -> sk::Continuity {
 fn edge_point(b: &BrepValue, edge: f64, stop: Stop) -> R<Vec3> {
     let index = whole("稜線番号", edge)?;
     let edges = kernel("稜線の取得", stop, || {
-        b.body().edges(tol::chord(b.body().size()))
+        b.body().edges(tol::body_chord(b.body()))
     })?;
     edges.get(index).map(|e| e.mid).ok_or_else(|| {
         format!(
@@ -1630,7 +1802,7 @@ pub fn match_sheet(
     }
     let index = whole("面番号", face)?;
     let faces = kernel("面の取得", stop, || {
-        sheet.body().faces(tol::chord(sheet.body().size()))
+        sheet.body().faces(tol::body_chord(sheet.body()))
     })?;
     let at = faces.get(index).map(|f| f.centroid).ok_or_else(|| {
         format!(
@@ -2042,6 +2214,78 @@ fn trim_regions_refusal(e: String) -> String {
         "面でトリム（複数領域）: 計算できませんでした。ツールの面番号と残す点を確認してください。"
     };
     format!("{advice}（詳細: {e}）")
+}
+
+/// A failed tolerance test. Keep metric maxima separate: they may occur at
+/// different points on the same edge. The marker is the worst observation
+/// of the lowest-order test that failed, never a comparison of unlike units.
+#[derive(Clone, Copy, Debug)]
+pub struct SeamFailure {
+    pub edge: usize,
+    pub order: u8,
+    pub maxima: [f64; 3],
+    pub at: P3,
+    pub fraction: f64,
+}
+
+/// Require every condition from G0 up to the requested order, inclusive.
+/// Negative one selects all two-sided edges. Single-edge selection avoids
+/// remeasuring an entire model when tuning a local join.
+pub fn seam_failures(
+    b: &BrepValue,
+    edge: f64,
+    order: f64,
+    samples: f64,
+    tolerances: [f64; 3],
+    stop: Stop,
+) -> R<Vec<SeamFailure>> {
+    stopped(stop)?;
+    if !(-1.0..=100_000.).contains(&edge) || edge.fract() != 0. {
+        return Err("稜線番号は -1 または 0 以上の整数を指定してください。".into());
+    }
+    if !(0.0..=2.).contains(&order) || order.fract() != 0. {
+        return Err("連続性は 0、1、2 のいずれかを指定してください。".into());
+    }
+    if !(3.0..=257.).contains(&samples) || samples.fract() != 0. {
+        return Err("測定点は 3〜257 の整数を指定してください。".into());
+    }
+    if !tolerances.iter().all(|x| (0.0..1e9).contains(x)) || tolerances[1] > 180. {
+        return Err("許容値は非負の有限値、角度は 180 度以下にしてください。".into());
+    }
+    let selected = [edge as usize];
+    let edges = if edge < 0. { &[][..] } else { &selected[..] };
+    let limits = sk::ContinuityTolerances {
+        gap_mm: tolerances[0],
+        angle_deg: tolerances[1],
+        curvature_per_mm: tolerances[2],
+    };
+    let reports = kernel("稜線ごとの連続性", stop, || {
+        sk::adaptive_seams(b.body(), edges, samples as usize, limits, stop)
+    })?;
+    let mut failures = Vec::new();
+    for s in reports {
+        stopped(stop)?;
+        let (failed, worst) = match s.verdict {
+            sk::SeamVerdict::Gap => (0, s.gap_mm),
+            sk::SeamVerdict::Sharp => (1, s.normal_angle_deg),
+            sk::SeamVerdict::CurvatureJump => (2, s.curvature_jump_per_mm),
+            sk::SeamVerdict::Smooth => continue,
+        };
+        if failed <= order as u8 {
+            failures.push(SeamFailure {
+                edge: s.edge,
+                order: failed,
+                maxima: [
+                    s.gap_mm.value,
+                    s.normal_angle_deg.value,
+                    s.curvature_jump_per_mm.value,
+                ],
+                at: p3(worst.at),
+                fraction: worst.edge_fraction,
+            });
+        }
+    }
+    Ok(failures)
 }
 
 /// Measure every two-sided seam between faces. Returns `[seams, smooth, curvature jump, sharp,
@@ -2898,5 +3142,77 @@ mod trim_by_curve_tests {
         );
         assert_eq!(sheet.face_count(), faces);
         assert!((area(&sheet) - before).abs() < 1e-12);
+    }
+}
+
+#[cfg(test)]
+mod intersection_projection_tests {
+    use super::*;
+
+    fn plane(normal: Vec3, point: Vec3) -> sk::FaceSurface {
+        sk::FaceSurface::Plane {
+            normal: normal.unit().unwrap(),
+            point,
+        }
+    }
+
+    #[test]
+    fn shallow_crossings_refine_at_both_scales_and_operand_orders() {
+        for translation in [0.0, 1e6] {
+            let origin = Vec3::new(translation, -translation, translation);
+            let a = plane(Vec3::Z, origin);
+            for k in 0..128 {
+                let slope = 0.001 + f64::from((k * 37) % 128) * 0.0002;
+                let y = 0.025 + f64::from((k * 71) % 128) * 0.001;
+                let b = plane(Vec3::new(0.0, -slope, 1.0), origin);
+                let seed = origin + Vec3::new(f64::from(k) * 0.01, y, slope * y * 0.5);
+                let exact = Vec3::new(seed.x, origin.y, origin.z);
+                for (first, second) in [(&a, &b), (&b, &a)] {
+                    let q = v3(onto_both(first, second, p3(seed)));
+                    assert!(q.dist(exact) < 2e-5, "seed {seed:?}, result {q:?}");
+                    assert!(intersection_residual(first, second, q).unwrap() <= 1e-7);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tangent_and_disjoint_supports_do_not_invent_a_remote_intersection() {
+        let a = plane(Vec3::Z, Vec3::new(0.0, 0.0, 1.0));
+        let b = sk::FaceSurface::Sphere {
+            center: Vec3::ZERO,
+            radius: 1.0,
+        };
+        let seed = Vec3::new(0.04, 0.0, 1.0);
+        let q = v3(onto_both(&a, &b, p3(seed)));
+        assert!(intersection_residual(&a, &b, q).unwrap() <= 1e-7);
+        assert!(q.dist(seed) <= INTERSECTION_SEED_LIMIT);
+
+        let c = plane(Vec3::Z, Vec3::new(0.0, 0.0, 1.01));
+        assert!(refine_intersection_seed(&a, &c, seed).is_none());
+        assert_eq!(onto_both(&a, &c, p3(seed)), p3(seed));
+        assert_eq!(onto_both(&a, &a, p3(seed)), p3(seed));
+    }
+
+    #[test]
+    #[ignore = "manual release-mode timing"]
+    fn benchmark_shallow_intersection_projection() {
+        let a = plane(Vec3::Z, Vec3::ZERO);
+        let b = plane(Vec3::new(0.0, -0.001, 1.0), Vec3::ZERO);
+        let start = std::time::Instant::now();
+        let mut worst = 0.0_f64;
+        let mut successful = 0;
+        for k in 0..10_000 {
+            let p = [f64::from(k) * 0.001, 0.1, 0.00005];
+            let q = v3(onto_both(&a, &b, std::hint::black_box(p)));
+            let r = intersection_residual(&a, &b, q).unwrap();
+            successful += usize::from(r <= INTERSECTION_PROJECTION_TOL);
+            worst = worst.max(r);
+        }
+        eprintln!(
+            "10,000 shallow seeds: {successful} successes, max residual {worst:e}, {:?}",
+            start.elapsed()
+        );
+        assert_eq!(successful, 10_000);
     }
 }

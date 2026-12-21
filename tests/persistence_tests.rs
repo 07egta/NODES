@@ -1,9 +1,10 @@
 use nodes::engine::Evaluator;
 use nodes::gh_nodes;
 use nodes::ghx::{convert, inspect};
-use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
+use nodes::model::{Graph, Mesh, NodeId, NodeKind, Plane, Tree, Value};
 use nodes::persistence::{
-    self, HISTORY_LIMIT, History, MAX_CONTROLS, MAX_PROJECT_BYTES, Project, decode_project,
+    self, HISTORY_LIMIT, History, MAX_CONTROLS, MAX_PROJECT_BYTES, MAX_PROJECT_NAME_BYTES, Project,
+    decode_project,
 };
 use nodes::templates;
 use std::fs;
@@ -97,6 +98,29 @@ fn subd_finite_crease_project_roundtrip_and_reedit() {
     assert!(evaluate_one(&loaded.graph, mesh).is_ok());
     persistence::save(&path, &loaded).unwrap();
     assert_eq!(persistence::load(&path).unwrap(), loaded);
+}
+
+#[test]
+fn plane_value_fills_missing_fields_from_older_data_and_new_kinds_roundtrip() {
+    // Older files have no plane fields: they read as the world XY plane at the origin.
+    assert_eq!(
+        serde_json::from_str::<Plane>("{}").unwrap(),
+        Plane::default()
+    );
+    let partial: Plane = serde_json::from_str(r#"{"origin":[1.0,2.0,3.0]}"#).unwrap();
+    assert_eq!(partial.origin, [1., 2., 3.]);
+    assert_eq!(partial.x_axis, [1., 0., 0.]);
+    assert_eq!(partial.y_axis, [0., 1., 0.]);
+
+    // Existing kind names keep their meaning; the two appended kinds have stable names.
+    assert_eq!(
+        serde_json::from_str::<NodeKind>("\"exact_heal_report\"").unwrap(),
+        NodeKind::ExactHealReport
+    );
+    for kind in [NodeKind::ConstructPlane, NodeKind::DeconstructPlane] {
+        let id = serde_json::to_string(&kind).unwrap();
+        assert_eq!(serde_json::from_str::<NodeKind>(&id).unwrap(), kind);
+    }
 }
 
 #[test]
@@ -1813,6 +1837,68 @@ fn recovery_retains_previous_checkpoint_and_does_not_rotate_unchanged() {
 }
 
 #[test]
+fn unreadable_latest_recovery_continues_in_a_new_slot_and_keeps_the_old_snapshot() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    let second = templates::create(1);
+    slot.save(&first).unwrap();
+    let first_bytes = fs::read(slot.path()).unwrap();
+    let fallback = slot.path().with_file_name("previous.morph");
+    slot.save(&second).unwrap();
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+
+    // The latest snapshot cannot be decoded. Autosave must still advance,
+    // while the broken file and the known-good fallback stay untouched.
+    let broken = slot.path().to_path_buf();
+    fs::write(&broken, b"{broken").unwrap();
+    let third = templates::create(2);
+    slot.save_rotating(&third).unwrap();
+    assert_ne!(slot.path(), &broken);
+    assert_eq!(fs::read(&broken).unwrap(), b"{broken");
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    assert_eq!(persistence::load(&fallback).unwrap(), first);
+    assert_eq!(persistence::load(slot.path()).unwrap(), third);
+
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert!(candidates.contains(&broken));
+    assert!(candidates.contains(&fallback));
+    assert!(candidates.contains(&slot.path().to_path_buf()));
+}
+
+#[test]
+fn read_only_latest_recovery_continues_in_a_new_slot_without_replacing_it() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    let second = templates::create(1);
+    slot.save(&first).unwrap();
+    let original_path = slot.path().to_path_buf();
+    let original = fs::read(&original_path).unwrap();
+    let permissions = fs::metadata(&original_path).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&original_path, readonly).unwrap();
+
+    let result = slot.save_rotating(&second);
+    // Restore before assertions so the temporary directory can be cleaned up.
+    fs::set_permissions(&original_path, permissions).unwrap();
+    result.unwrap();
+
+    assert_ne!(slot.path(), &original_path);
+    assert_eq!(fs::read(&original_path).unwrap(), original);
+    assert_eq!(persistence::load(&original_path).unwrap(), first);
+    assert_eq!(persistence::load(slot.path()).unwrap(), second);
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.contains(&original_path));
+    assert!(candidates.contains(&slot.path().to_path_buf()));
+}
+
+#[test]
 fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
     let temp = TempDir::new();
     let legacy = temp.file("recovery.morph");
@@ -1824,6 +1910,30 @@ fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
     assert!(slot.save(&templates::create(1)).is_err());
     assert_eq!(fs::read(slot.path()).unwrap(), before);
     assert_eq!(persistence::load(slot.path()).unwrap(), first);
+}
+
+#[test]
+fn project_name_byte_limit_matches_save_validation_and_handles_japanese() {
+    let temp = TempDir::new();
+    let path = temp.file("名前.morph");
+    // 341 Japanese characters are 1023 bytes; one ASCII byte reaches the
+    // exact 1024-byte limit that validate() accepts.
+    let japanese = "あ".repeat(MAX_PROJECT_NAME_BYTES / 3);
+    assert_eq!(japanese.len(), 1023);
+    assert!(persistence::valid_project_name(&japanese));
+    let exact = format!("{japanese}a");
+    assert_eq!(exact.len(), MAX_PROJECT_NAME_BYTES);
+    assert!(persistence::valid_project_name(&exact));
+    persistence::save(&path, &Project::new(exact.clone(), Graph::default())).unwrap();
+    assert_eq!(persistence::load(&path).unwrap().name, exact);
+
+    let too_long = format!("{exact}a");
+    assert_eq!(too_long.len(), MAX_PROJECT_NAME_BYTES + 1);
+    assert!(!persistence::valid_project_name(&too_long));
+    let before = fs::read(&path).unwrap();
+    assert!(persistence::save(&path, &Project::new(too_long, Graph::default())).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!persistence::valid_project_name("nul\0name"));
 }
 
 #[test]
@@ -2565,6 +2675,127 @@ fn old_plane_part_selectors_load_and_keep_their_point_outputs() {
             let tree = evaluate_one(graph, id).unwrap();
             let items: Vec<_> = tree.branches.values().flatten().cloned().collect();
             assert_eq!(items, vec![Value::Point(point)]);
+        }
+    }
+}
+
+mod read_boundary_regressions {
+    use super::*;
+
+    // Literal v1 fixture: optional fields intentionally omitted. Do not use
+    // the current serializer as the compatibility oracle.
+    const LEGACY: &str = r#"{"schema_version":1,"name":"旧作","graph":{"nodes":[{"id":0,"kind":"number","name":"数値","position":[0,0],"params":{"value":-0.0},"inputs":{},"preview":false}],"next_id":1}}"#;
+
+    #[test]
+    fn legacy_read_boundary_keeps_defaults_and_parameter_bits() {
+        let project = decode_project(LEGACY.as_bytes()).unwrap();
+        assert_eq!(project.name, "旧作");
+        assert_eq!(project.pan, [0., 0.]);
+        assert_eq!(project.zoom, 1.);
+        assert!(project.controls.is_empty());
+        assert_eq!(
+            project.graph.nodes[0].params["value"].to_bits(),
+            (-0.0_f64).to_bits()
+        );
+    }
+
+    #[test]
+    fn malformed_project_boundaries_are_errors() {
+        let invalid = [
+            LEGACY.replace("\"schema_version\":1,", ""),
+            LEGACY.replace("\"schema_version\":1", "\"schema_version\":4294967295"),
+            LEGACY.replace("\"schema_version\":1", "\"schema_version\":4294967296"),
+            LEGACY.replace("\"next_id\":1", "\"next_id\":-1"),
+            LEGACY.replace("\"id\":0", "\"id\":18446744073709551616"),
+            LEGACY.replace("[0,0]", "[0,0,0]"),
+            LEGACY.replace("[0,0]", "[0]"),
+            LEGACY.replace("\"value\":-0.0", "\"value\":1e999"),
+            LEGACY.replace("\"value\":-0.0", "\"value\":0,\"value\":1"),
+            LEGACY.replace("\"preview\":false", "\"preview\":null"),
+            LEGACY.replace("\"kind\":\"number\"", "\"kind\":\"unknown_kind\""),
+            format!("{LEGACY} trailing"),
+        ];
+        for (index, text) in invalid.iter().enumerate() {
+            assert!(decode_project(text.as_bytes()).is_err(), "case {index}");
+        }
+        assert!(
+            decode_project(
+                LEGACY
+                    .replace("\"schema_version\":1", "\"schema_version\":42")
+                    .as_bytes()
+            )
+            .unwrap_err()
+            .contains("v42")
+        );
+        assert!(decode_project(&[0xff, 0xfe]).is_err());
+        assert!(decode_project(&vec![b' '; MAX_PROJECT_BYTES + 1]).is_err());
+        let mut at_limit = LEGACY.as_bytes().to_vec();
+        at_limit.resize(MAX_PROJECT_BYTES, b' ');
+        assert!(decode_project(&at_limit).is_ok());
+        at_limit.push(b' ');
+        assert!(decode_project(&at_limit).is_err());
+    }
+
+    // A second literal seed exercises the nested fixed-value reader as well.
+    const FIXED: &str = r#"{"schema_version":1,"name":"fixed","graph":{"nodes":[{"id":0,"kind":"number","name":"number","position":[0,0],"params":{"value":1.0},"inputs":{},"preview":false,"baked":{"data":{"branches":[{"path":[0],"items":[{"type":"number","value":2.0}]}]}}}],"next_id":1}}"#;
+
+    #[test]
+    fn corrupt_fixed_values_are_rejected_without_rewriting_source() {
+        let temp = TempDir::new();
+        let path = temp.file("corrupt.morph");
+        assert!(decode_project(FIXED.as_bytes()).is_ok());
+        let invalid = [
+            FIXED.replace("\"value\":2.0", "\"value\":null"),
+            FIXED.replace("\"value\":2.0", "\"unexpected\":2.0"),
+            FIXED.replace("[0]", "[-1]"),
+            FIXED.replace("[0]", "[4294967296]"),
+            FIXED.replace(
+                "{\"type\":\"number\",\"value\":2.0}",
+                "{\"type\":\"mesh\",\"vertices\":[[0,0,0]],\"triangles\":[[0,1,4294967295]]}",
+            ),
+        ];
+        for (index, text) in invalid.iter().enumerate() {
+            fs::write(&path, text).unwrap();
+            assert!(persistence::load(&path).is_err(), "case {index}");
+            assert_eq!(fs::read(&path).unwrap(), text.as_bytes());
+        }
+    }
+
+    // Reproducible byte mutation fuzz smoke test, with no additional runtime or
+    // Cargo dependency. Any panic fails the normal all-targets CI gate.
+    #[test]
+    fn deterministic_project_read_mutation_fuzz() {
+        for fixture in [LEGACY, FIXED] {
+            fuzz_seed(fixture.as_bytes());
+        }
+    }
+
+    fn fuzz_seed(seed: &[u8]) {
+        for end in 0..seed.len() {
+            assert!(decode_project(&seed[..end]).is_err(), "prefix {end}");
+        }
+
+        let mut state = 0x4e4f_4445_u32;
+        for case in 0..2048 {
+            let mut bytes = seed.to_vec();
+            for _ in 0..=case % 4 {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let index = state as usize % bytes.len();
+                match state % 3 {
+                    0 => bytes[index] = (state >> 8) as u8,
+                    1 => {
+                        bytes.remove(index);
+                    }
+                    _ => bytes.insert(index, (state >> 8) as u8),
+                }
+            }
+            if let Ok(project) = decode_project(&bytes) {
+                project.validate().unwrap();
+                let encoded = serde_json::to_vec(&project).unwrap();
+                assert_eq!(decode_project(&encoded).unwrap(), project, "case {case}");
+            }
         }
     }
 }
