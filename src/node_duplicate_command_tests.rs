@@ -13,7 +13,7 @@ fn fixture(graph: Graph) -> (egui::Context, NodesApp) {
     );
     app.project = Project::new("Duplicate command fixture", graph);
     app.canvas = GraphCanvas::default();
-    app.toast = None;
+    app.toast = Default::default();
     (ctx, app)
 }
 
@@ -147,7 +147,7 @@ fn duplicate_command_without_selection_is_a_noop() {
 
     assert_eq!(app.project.graph, before);
     assert!(app.canvas.selected.is_empty());
-    assert!(app.toast.is_none());
+    assert!(app.toast.active().is_none());
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn duplicate_command_rejection_preserves_selection_and_original_graph() {
 
     assert_eq!(app.project.graph, before);
     assert_eq!(app.canvas.selected, selection);
-    assert!(app.toast.as_ref().is_some_and(|(_, error, _)| *error));
+    assert!(app.toast.active().is_some_and(|t| t.error));
 }
 
 fn clipboard_event(ctx: &egui::Context, app: &mut NodesApp, event: egui::Event) {

@@ -526,10 +526,10 @@ fn legacy_plan(project: &PortProject, revisions: &BTreeMap<NodeId, u64>) -> Plan
         .collect()
 }
 
-fn legacy_inputs(node: &Node, request: &Request) -> (Node, BTreeMap<NodeId, Result<Tree, String>>) {
+fn legacy_inputs(node: &Node, request: &Request) -> (Node, super::super::Outputs) {
     let mut local = node.clone();
     local.inputs.clear();
-    let mut values = BTreeMap::new();
+    let mut values = super::super::Outputs::new();
     for (index, input) in request.inputs.iter().enumerate() {
         let id = index as NodeId;
         assert!(local.inputs.insert(input.input.clone(), id).is_none());

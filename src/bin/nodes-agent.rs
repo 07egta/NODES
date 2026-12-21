@@ -1,5 +1,8 @@
-//! Local MCP 2026-07-28 transaction endpoint for an isolated CAD workspace.
+//! Unified local MCP endpoint for modern and legacy clients.
 //! The operator, not the model, selects the project and launch permissions.
+#[path = "nodes-agent/port_tools.rs"]
+mod port_tools;
+
 use nodes::engine::Evaluation;
 use nodes::graph_api;
 use nodes::model::{Graph, Mesh, NodeId, Value as CadValue};
@@ -15,7 +18,27 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "nodes-agent/input_validation.rs"]
+mod input_validation;
+
 const VERSION: &str = "2026-07-28";
+const LEGACY_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const SUPPORTED_VERSIONS: &[&str] = &[
+    VERSION,
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+
+#[derive(Clone, Copy, Default)]
+enum LegacySession {
+    #[default]
+    Uninitialized,
+    Modern,
+    Pending(&'static str),
+    Ready(&'static str),
+}
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
 const COMPLETED: u8 = 2;
@@ -58,6 +81,16 @@ impl Budget {
             .compare_exchange(RUNNING, COMPLETED, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| ())
             .map_err(|_| "cancelled before commit".into())
+    }
+
+    fn finish(&self, outcome: Result<Value, String>) -> Result<Value, String> {
+        if self.cancelled.load(Ordering::Acquire) == COMPLETED {
+            outcome
+        } else {
+            // An evaluator may report cancellation when the deadline, rather
+            // than a client notification, triggered its cooperative stop.
+            self.check().and(outcome)
+        }
     }
 
     fn check(&self) -> Result<(), String> {
@@ -147,6 +180,9 @@ struct Workspace {
     revision: u64,
     permissions: Permissions,
     evaluated: Option<Evaluation>,
+    // Exactly one graph is authoritative. When tagged is Some, graph is empty.
+    tagged: Option<nodes::multi_port::PortProject>,
+    legacy: LegacySession,
 }
 
 impl Workspace {
@@ -162,6 +198,8 @@ impl Workspace {
             revision: 0,
             permissions,
             evaluated: None,
+            tagged: None,
+            legacy: LegacySession::default(),
         })
     }
 
@@ -183,6 +221,12 @@ impl Workspace {
 
     fn call(&mut self, name: &str, args: Value, budget: &Budget) -> Result<Value, String> {
         budget.check()?;
+        if port_tools::is_tool(name) {
+            return port_tools::call(self, name, args, budget);
+        }
+        if self.tagged.is_some() && !matches!(name, "agent_catalog" | "agent_status") {
+            return Err("secondary wires are active; use agent_port_graph, agent_port_output or agent_port_connect; legacy operations cannot represent this graph".into());
+        }
         match name {
             "agent_catalog" => {
                 let page: CatalogPage = decode(args)?;
@@ -193,6 +237,12 @@ impl Workspace {
                     .into_iter()
                     .skip(page.offset)
                     .take(PAGE)
+                    .map(|entry| {
+                        let outputs = nodes::multi_port::declared_outputs(entry.kind);
+                        let mut value = json!(entry);
+                        value["outputs"] = json!(outputs);
+                        value
+                    })
                     .collect();
                 Ok(json!({
                     "api_version": catalog.api_version, "total": total,
@@ -203,7 +253,8 @@ impl Workspace {
                 let _: EmptyArgs = decode(args)?;
                 Ok(json!({
                     "project": self.project, "revision": self.revision,
-                    "node_count": self.graph.nodes.len(),
+                    "node_count": self.tagged.as_ref().map_or(self.graph.nodes.len(), |doc| doc.project.graph.nodes.len()),
+                    "secondary_wires_active": self.tagged.is_some(),
                     "edit_allowed": self.permissions.edit, "export_allowed": self.permissions.export,
                     "evaluated": self.evaluated.is_some(), "persistent": false
                 }))
@@ -230,6 +281,67 @@ impl Workspace {
                 self.verify(&arg.project, arg.revision)?;
                 let node = self.graph.node(node_id(&arg.node)?).ok_or("unknown node")?;
                 Ok(json!({"revision": self.revision, "node": node_json(node)}))
+            }
+            "agent_preview" => {
+                let arg: EditArg = decode(args)?;
+                self.verify(&arg.project, arg.revision)?;
+                let bytes = serde_json::to_vec(&arg.request).map_err(|error| error.to_string())?;
+                let request = graph_api::parse_request(&bytes)?;
+                if request.edits.is_empty() || request.edits.len() > MAX_EDITS {
+                    return Err("preview must contain 1 to 128 edits".into());
+                }
+                let additions = request
+                    .edits
+                    .iter()
+                    .filter(|edit| matches!(edit, graph_api::Edit::Add { .. }))
+                    .count();
+                if self.graph.nodes.len().saturating_add(additions) > MAX_NODES {
+                    return Err("preview may exceed workspace node limit".into());
+                }
+                // Reuse #809's preview on the explicitly selected revision.
+                let base = Project::new("Agent preview", self.graph.clone());
+                let mut candidate = base.clone();
+                let aliases = graph_api::apply(&mut candidate.graph, &request)?;
+                validate_workspace(&candidate.graph)?;
+                candidate.validate()?;
+                budget.check()?;
+                let diff = nodes::project_diff::compare(&base, &candidate, false)?;
+                let evaluation = graph_api::evaluate(&candidate.graph, &|| budget.stopped())?;
+                let report =
+                    nodes::diagnostics::diagnose_cancellable(&candidate.graph, &evaluation, || {
+                        budget.stopped()
+                    })
+                    .ok_or("preview cancelled")?;
+                budget.check()?;
+                let aliases: BTreeMap<_, _> = aliases
+                    .into_iter()
+                    .map(|(alias, id)| (alias, id.to_string()))
+                    .collect();
+                let outputs: Vec<_> = candidate
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter(|node| node.kind == nodes::model::NodeKind::Output)
+                    .map(|node| {
+                        let count = evaluation
+                            .outputs
+                            .get(&node.id)
+                            .and_then(|result| result.as_ref().ok())
+                            .map(|tree| tree.item_count());
+                        json!({"id":node.id.to_string(),"disabled":node.off,"item_count":count})
+                    })
+                    .collect();
+                Ok(json!({
+                    "revision":self.revision,
+                    "applied":false,
+                    "snapshot_unchanged":true,
+                    "evaluation_succeeded":report.summary.complete && report.summary.failed_count == 0,
+                    "manufacturability_verified":false,
+                    "diff":diff,
+                    "aliases":aliases,
+                    "output_nodes":outputs,
+                    "diagnostics":report
+                }))
             }
             "agent_edit" => {
                 if !self.permissions.edit {
@@ -507,6 +619,9 @@ fn tool(name: &str, description: &str, schema: Value, read_only: bool) -> Value 
 }
 
 fn output_schema(name: &str) -> Value {
+    if port_tools::is_tool(name) {
+        return port_tools::output_schema(name);
+    }
     let integer = json!({"type":"integer","minimum":0});
     let string = json!({"type":"string"});
     let boolean = json!({"type":"boolean"});
@@ -515,7 +630,9 @@ fn output_schema(name: &str) -> Value {
         "agent_catalog" => object(
             json!({
                 "api_version":integer,"total":integer,"next_offset":pagination,
-                "nodes":{"type":"array","items":{"type":"object"}}
+                "nodes":{"type":"array","items":{"type":"object",
+                    "properties":{"outputs":{"type":"array","items":port_tools::port_schema()}},
+                    "required":["outputs"]}}
             }),
             &["api_version", "total", "next_offset", "nodes"],
         ),
@@ -523,12 +640,14 @@ fn output_schema(name: &str) -> Value {
             json!({
                 "project":string,"revision":integer,"node_count":integer,
                 "edit_allowed":boolean,"export_allowed":boolean,"evaluated":boolean,
+                "secondary_wires_active":boolean,
                 "persistent":{"const":false}
             }),
             &[
                 "project",
                 "revision",
                 "node_count",
+                "secondary_wires_active",
                 "edit_allowed",
                 "export_allowed",
                 "evaluated",
@@ -547,6 +666,27 @@ fn output_schema(name: &str) -> Value {
                 "revision":integer,"node":{"type":"object"}
             }),
             &["revision", "node"],
+        ),
+        "agent_preview" => object(
+            json!({
+                "revision":integer,"applied":{"const":false},
+                "snapshot_unchanged":{"const":true},"evaluation_succeeded":boolean,
+                "manufacturability_verified":{"const":false},"diff":{"type":"object"},
+                "aliases":{"type":"object","additionalProperties":{"type":"string"}},
+                "output_nodes":{"type":"array","items":{"type":"object"}},
+                "diagnostics":{"type":"object"}
+            }),
+            &[
+                "revision",
+                "applied",
+                "snapshot_unchanged",
+                "evaluation_succeeded",
+                "manufacturability_verified",
+                "diff",
+                "aliases",
+                "output_nodes",
+                "diagnostics",
+            ],
         ),
         "agent_edit" => object(
             json!({
@@ -670,6 +810,12 @@ fn tools(permissions: Permissions) -> Vec<Value> {
             true,
         ),
     ];
+    result.push(tool(
+        "agent_preview",
+        "Evaluate a temporary revision-bound edit and return diff and diagnostics without saving.",
+        edit_schema(),
+        true,
+    ));
     if permissions.edit {
         result.push(tool("agent_edit",
             "Commit one atomic native edit batch to the in-memory graph; requires current revision.",
@@ -683,13 +829,17 @@ fn tools(permissions: Permissions) -> Vec<Value> {
             true,
         ));
     }
+    result.extend(port_tools::tools(permissions));
     result
 }
 
 fn available(name: &str, permissions: Permissions) -> bool {
+    if port_tools::is_tool(name) {
+        return name != "agent_port_connect" || permissions.edit;
+    }
     match name {
         "agent_catalog" | "agent_status" | "agent_graph" | "agent_node" | "agent_evaluate"
-        | "agent_errors" | "agent_geometry" => true,
+        | "agent_errors" | "agent_geometry" | "agent_preview" => true,
         "agent_edit" => permissions.edit,
         "agent_export_3mf" => permissions.export,
         _ => false,
@@ -712,31 +862,172 @@ fn valid_id(id: &Value) -> bool {
     id.is_i64() || id.is_u64() || id.as_str().is_some_and(|text| text.len() <= 128)
 }
 
+// A frame cannot simultaneously be a request/notification and a response.
+fn request_envelope_valid(message: &Value) -> bool {
+    message.is_object()
+        && message["jsonrpc"] == "2.0"
+        && message["method"].is_string()
+        && message.get("result").is_none()
+        && message.get("error").is_none()
+}
+
+// Cancellation is a notification, not an RPC. Ignore malformed notifications
+// instead of allowing an invalid request to change the active job's state.
+fn notification_params_valid(message: &Value) -> bool {
+    message
+        .get("params")
+        .is_none_or(|params| params.is_object() && params.get("_meta").is_none_or(Value::is_object))
+}
+
+fn cancellation_id(message: &Value) -> Option<&Value> {
+    if !request_envelope_valid(message)
+        || message["method"] != "notifications/cancelled"
+        || message.get("id").is_some()
+        || !notification_params_valid(message)
+    {
+        return None;
+    }
+    let params = message.get("params")?;
+    if !params.get("reason").is_none_or(Value::is_string) {
+        return None;
+    }
+    params.get("requestId").filter(|id| valid_id(id))
+}
+
+fn client_info_valid(info: &Value) -> bool {
+    info["name"].as_str().is_some() && info["version"].as_str().is_some()
+}
+
 fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Value {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
-    if message["jsonrpc"] != "2.0" || !valid_id(&id) || !message["method"].is_string() {
+    if !request_envelope_valid(message) || !valid_id(&id) {
         return rpc_error(Value::Null, -32600, "Invalid Request");
     }
     let method = message["method"].as_str().unwrap_or_default();
+    // These methods are notifications only. An ID-bearing variant must not
+    // change the wire era, initialize a session, or cancel another request.
+    if matches!(
+        method,
+        "notifications/initialized" | "notifications/cancelled"
+    ) {
+        return rpc_error(id, -32600, "Notification must not have an ID");
+    }
     let params = &message["params"];
+    if message.get("params").is_some() && !params.is_object() {
+        return rpc_error(id, -32602, "params must be an object");
+    }
     let meta = &params["_meta"];
-    let Some(version) = meta["io.modelcontextprotocol/protocolVersion"].as_str() else {
+    if params.get("_meta").is_some() && !meta.is_object() {
+        return rpc_error(id, -32602, "_meta must be an object");
+    }
+    if let Some(version_value) = meta.get("io.modelcontextprotocol/protocolVersion") {
+        let Some(version) = version_value.as_str() else {
+            return rpc_error(id, -32602, "protocolVersion must be a string");
+        };
+        if version != VERSION {
+            return json!({"jsonrpc":"2.0","id":id,"error":{
+                "code":-32022,"message":"Unsupported protocol version",
+                "data":{"supported":SUPPORTED_VERSIONS,"requested":version}
+            }});
+        }
+        if !meta["io.modelcontextprotocol/clientCapabilities"].is_object() {
+            return rpc_error(id, -32602, "clientCapabilities object required");
+        }
+        if let Some(info) = meta.get("io.modelcontextprotocol/clientInfo")
+            && !client_info_valid(info)
+        {
+            return rpc_error(id, -32602, "invalid clientInfo");
+        }
+        // Pin the wire era, not the per-request version or client identity.
+        if matches!(
+            workspace.legacy,
+            LegacySession::Pending(_) | LegacySession::Ready(_)
+        ) {
+            return rpc_error(id, -32600, "Cannot mix MCP protocol eras");
+        }
+        if method == "initialize" {
+            return rpc_error(id, -32601, "Initialize is a legacy MCP method");
+        }
+        // A discovery probe is not a handshake. If the client times out
+        // waiting for its reply, allow legacy initialize on the same pipe.
+        if method != "server/discover" {
+            workspace.legacy = LegacySession::Modern;
+        }
+        return dispatch_call(workspace, id, method, params, budget);
+    }
+    if matches!(workspace.legacy, LegacySession::Modern) {
         return rpc_error(id, -32602, "MCP 2026-07-28 per-request metadata required");
-    };
-    if version != VERSION {
-        return json!({"jsonrpc":"2.0","id":id,"error":{
-            "code":-32022,"message":"Unsupported protocol version",
-            "data":{"supported":[VERSION],"requested":version}
+    }
+    if method == "server/discover" {
+        return rpc_error(id, -32602, "MCP 2026-07-28 per-request metadata required");
+    }
+    if method == "initialize" {
+        if !matches!(workspace.legacy, LegacySession::Uninitialized) {
+            return rpc_error(id, -32600, "legacy session already initialized");
+        }
+        let Some(requested) = params["protocolVersion"].as_str() else {
+            return rpc_error(id, -32602, "protocolVersion required");
+        };
+        if !params["capabilities"].is_object() || !client_info_valid(&params["clientInfo"]) {
+            return rpc_error(id, -32602, "capabilities and clientInfo required");
+        }
+        let version = LEGACY_VERSIONS
+            .iter()
+            .copied()
+            .find(|version| *version == requested)
+            .unwrap_or(LEGACY_VERSIONS[0]);
+        workspace.legacy = LegacySession::Pending(version);
+        return json!({"jsonrpc":"2.0","id":id,"result":{
+            "protocolVersion":version,
+            "capabilities":{"tools":{}},
+            "serverInfo":{"name":"nodes-agent","version":env!("CARGO_PKG_VERSION")},
+            "instructions":"Use agent_status to obtain a workspace handle and revision."
         }});
     }
-    if !meta["io.modelcontextprotocol/clientCapabilities"].is_object() {
-        return rpc_error(id, -32602, "clientCapabilities object required");
+    let version = match workspace.legacy {
+        LegacySession::Ready(version) => version,
+        _ if method == "ping" => LEGACY_VERSIONS[0],
+        _ => {
+            return rpc_error(
+                id,
+                -32602,
+                "initialize and notifications/initialized required",
+            );
+        }
+    };
+    let mut response = dispatch_call(workspace, id, method, params, budget);
+    if let Some(result) = response.get_mut("result").and_then(Value::as_object_mut) {
+        result.remove("resultType");
+        result.remove("_meta");
+        if matches!(version, "2024-11-05" | "2025-03-26") {
+            result.remove("structuredContent");
+            if let Some(list) = result.get_mut("tools").and_then(Value::as_array_mut) {
+                for tool in list {
+                    if let Some(tool) = tool.as_object_mut() {
+                        tool.remove("outputSchema");
+                        if version == "2024-11-05" {
+                            tool.remove("annotations");
+                        }
+                    }
+                }
+            }
+        }
     }
+    response
+}
+
+fn dispatch_call(
+    workspace: &mut Workspace,
+    id: Value,
+    method: &str,
+    params: &Value,
+    budget: &Budget,
+) -> Value {
     match method {
         "server/discover" => rpc_result(
             id,
             json!({
-                "supportedVersions":[VERSION],"capabilities":{"tools":{}},
+                "supportedVersions":SUPPORTED_VERSIONS,"capabilities":{"tools":{}},
                 "instructions":"Call agent_status for an explicit workspace handle. Edits are process-local and never save the source."
             }),
         ),
@@ -752,7 +1043,8 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
                 return rpc_error(id, -32602, "tool name required");
             };
             if !available(name, workspace.permissions) {
-                eprintln!(
+                let _ = writeln!(
+                    io::stderr().lock(),
                     "{}",
                     json!({"event":"agent_tool_denied","revision":workspace.revision})
                 );
@@ -763,14 +1055,17 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let outcome = workspace.call(name, args, budget).and_then(|value| {
-                if budget.cancelled.load(Ordering::Acquire) != COMPLETED {
-                    budget.check()?;
-                }
-                Ok(value)
+            if !args.is_object() {
+                return rpc_error(id, -32602, "tool arguments must be an object");
+            }
+            let validation = input_validation::validate(workspace, name, &args);
+            let outcome = budget.finish(match &validation {
+                Ok(()) => workspace.call(name, args, budget),
+                Err(error) => Err(error.message.clone()),
             });
             // Do not log project paths, node values, request IDs or arguments.
-            eprintln!(
+            let _ = writeln!(
+                io::stderr().lock(),
                 "{}",
                 json!({"event":"agent_tool","tool":name,
                 "revision_before":before,"revision_after":workspace.revision,
@@ -778,10 +1073,16 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
             );
             let (value, failed) = match outcome {
                 Ok(value) => (value, false),
-                Err(error) => (
-                    json!({"error":error.chars().take(1024).collect::<String>()}),
-                    true,
-                ),
+                Err(error) => {
+                    let details = match validation {
+                        Err(input) if input.message == error => input.payload(),
+                        _ => json!({
+                            "error":error.chars().take(1024).collect::<String>(),
+                            "code":"tool_error"
+                        }),
+                    };
+                    (details, true)
+                }
             };
             let text = value.to_string();
             if text.len() > MAX_RESPONSE / 3 {
@@ -807,6 +1108,7 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
 
 struct Active {
     id: Value,
+    cancellable: bool,
     cancelled: Arc<AtomicU8>,
 }
 
@@ -816,12 +1118,14 @@ struct Job {
 }
 
 fn write_response(response: &Value) -> io::Result<()> {
-    let bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
-    if bytes.len() > MAX_RESPONSE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "response too large",
-        ));
+    let mut bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
+    if bytes.len() >= MAX_RESPONSE {
+        bytes = serde_json::to_vec(&rpc_error(
+            response["id"].clone(),
+            1002,
+            "response exceeds size limit",
+        ))
+        .map_err(io::Error::other)?;
     }
     let mut out = io::stdout().lock();
     out.write_all(&bytes)?;
@@ -829,7 +1133,7 @@ fn write_response(response: &Value) -> io::Result<()> {
     out.flush()
 }
 
-fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) -> io::Result<()> {
+fn read_requests(active: &Mutex<Option<Active>>, sender: &mpsc::SyncSender<Job>) -> io::Result<()> {
     let mut input = io::stdin().lock();
     loop {
         let mut line = Vec::new();
@@ -845,6 +1149,12 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
                 "request too large",
             ));
         }
+        if line.last() != Some(&b'\n') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unterminated request",
+            ));
+        }
         let message: Value = match serde_json::from_slice(&line) {
             Ok(message) => message,
             Err(_) => {
@@ -852,17 +1162,35 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
                 continue;
             }
         };
-        if message["jsonrpc"] != "2.0" || !message["method"].is_string() {
-            write_response(&rpc_error(Value::Null, -32600, "Invalid Request"))?;
-            continue;
-        }
         let mut slot = active
             .lock()
             .map_err(|_| io::Error::other("active request poisoned"))?;
+        if !request_envelope_valid(&message) {
+            // Invalid cancellation/initialized notifications have no reply.
+            if message.get("id").is_none()
+                && matches!(
+                    message["method"].as_str(),
+                    Some("notifications/cancelled" | "notifications/initialized")
+                )
+            {
+                continue;
+            }
+            // Preserve a readable request ID, but never produce a second
+            // response for an active request using the same ID.
+            let id = message
+                .get("id")
+                .filter(|id| valid_id(id))
+                .filter(|id| slot.as_ref().is_none_or(|current| &current.id != *id))
+                .cloned()
+                .unwrap_or(Value::Null);
+            write_response(&rpc_error(id, -32600, "Invalid Request"))?;
+            continue;
+        }
         let Some(id) = message.get("id").cloned() else {
-            if message["method"] == "notifications/cancelled"
+            if let Some(request_id) = cancellation_id(&message)
                 && let Some(current) = slot.as_ref()
-                && message["params"]["requestId"] == current.id
+                && current.cancellable
+                && request_id == &current.id
             {
                 // A transaction that already crossed its commit point is complete.
                 let _ = current.cancelled.compare_exchange(
@@ -871,6 +1199,20 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 );
+            } else if message["method"] == "notifications/initialized"
+                && slot.is_none()
+                && notification_params_valid(&message)
+                && message["params"]["_meta"]
+                    .get("io.modelcontextprotocol/protocolVersion")
+                    .is_none()
+            {
+                // Queue ahead of the next request without writing a response.
+                sender
+                    .send(Job {
+                        message,
+                        budget: Budget::new(),
+                    })
+                    .map_err(|_| io::Error::other("workspace stopped"))?;
             }
             // Notifications never receive a response.
             continue;
@@ -881,6 +1223,7 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
         }
         if let Some(current) = slot.as_ref() {
             let reply = if current.id == id {
+                // Never emit a second response correlated to the active request.
                 rpc_error(Value::Null, -32600, "Duplicate in-flight ID")
             } else {
                 // Application-defined code outside the reserved JSON-RPC range.
@@ -892,6 +1235,7 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
         let budget = Budget::new();
         *slot = Some(Active {
             id,
+            cancellable: message["method"] != "initialize",
             cancelled: Arc::clone(&budget.cancelled),
         });
         sender
@@ -904,8 +1248,29 @@ fn serve(mut workspace: Workspace) -> io::Result<()> {
     let active = Arc::new(Mutex::new(None));
     let reader_active = Arc::clone(&active);
     let (sender, receiver) = mpsc::sync_channel::<Job>(1);
-    let reader = std::thread::spawn(move || read_requests(&reader_active, sender));
+    let reader = std::thread::spawn(move || {
+        let result = read_requests(&reader_active, &sender);
+        // EOF and malformed framing both abandon any in-flight cooperative work.
+        // Keep the sender alive until cancellation has been signaled.
+        if let Ok(slot) = reader_active.lock()
+            && let Some(current) = slot.as_ref()
+        {
+            let _ = current.cancelled.compare_exchange(
+                RUNNING,
+                CANCELLED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+        result
+    });
     for job in receiver {
+        if job.message["method"] == "notifications/initialized" && job.message.get("id").is_none() {
+            if let LegacySession::Pending(version) = workspace.legacy {
+                workspace.legacy = LegacySession::Ready(version);
+            }
+            continue;
+        }
         let response = dispatch(&mut workspace, &job.message, &job.budget);
         // Finish the reply and release the active slot under the same lock so
         // sequential clients do not observe a false busy result.
@@ -950,7 +1315,7 @@ fn main() -> ExitCode {
     match launch().and_then(|workspace| serve(workspace).map_err(|error| error.to_string())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("nodes-agent: {error}");
+            let _ = writeln!(io::stderr().lock(), "nodes-agent: {error}");
             ExitCode::FAILURE
         }
     }
@@ -986,6 +1351,36 @@ mod tests {
             "io.modelcontextprotocol/clientCapabilities":{}
         });
         json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+    }
+
+    #[test]
+    fn cancellation_notification_requires_valid_envelope_and_params() {
+        let valid = json!({
+            "jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":"active","reason":"stop","_meta":{}}
+        });
+        assert_eq!(cancellation_id(&valid), Some(&json!("active")));
+        let mut numeric = valid.clone();
+        numeric["params"]["requestId"] = json!(7);
+        numeric["params"].as_object_mut().unwrap().remove("reason");
+        assert_eq!(cancellation_id(&numeric), Some(&json!(7)));
+
+        for invalid in [
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled"}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":[]}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":null}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1.5}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active","reason":42}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active","_meta":[]}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"notifications/cancelled","params":{"requestId":"active"}}),
+            json!({"jsonrpc":"1.0","method":"notifications/cancelled","params":{"requestId":"active"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active"},"result":null}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active"},"error":{}}),
+        ] {
+            assert!(cancellation_id(&invalid).is_none(), "{invalid}");
+        }
+        assert!(!notification_params_valid(&json!({"params":{"_meta":[]}})));
+        assert!(notification_params_valid(&json!({})));
     }
 
     #[test]
@@ -1048,8 +1443,17 @@ mod tests {
                 .is_err()
         );
         assert_eq!(ws.revision, 0);
+        assert_eq!(
+            expired
+                .finish(Err("evaluation cancelled".into()))
+                .unwrap_err(),
+            "cooperative timeout"
+        );
         let budget = Budget::new();
         assert!(budget.commit().is_ok());
+        let mut budget = budget;
+        budget.start = Instant::now() - TIMEOUT;
+        assert_eq!(budget.finish(Ok(json!(true))).unwrap(), true);
         assert!(
             budget
                 .cancelled
@@ -1079,7 +1483,7 @@ mod tests {
         assert_eq!(response["result"]["resultType"], "complete");
         assert_eq!(response["result"]["supportedVersions"][0], VERSION);
         let response = dispatch(&mut ws, &rpc("tools/list", json!({})), &budget);
-        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 10);
         let forbidden = rpc(
             "tools/call",
             json!({"name":"agent_edit","arguments":edit(0,box_edit())}),

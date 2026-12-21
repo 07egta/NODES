@@ -1,7 +1,7 @@
 //! CPU dense scalar-grid sampling for implicit blends and graded TPMS only.
 //! The independent two-plane sampler in nodes_shape is deliberately untouched.
 use crate::engine::cancelled;
-use crate::nodes_shape::Lattice;
+use crate::nodes_shape::{Lattice, break_tie};
 
 const MAX_SIDE: usize = super::MAX_RES + 2;
 
@@ -32,7 +32,7 @@ pub(super) fn fill(
                 if !g.is_finite() {
                     return Err("距離場の値が無効です。".into());
                 }
-                lattice.values.push(if g.abs() < 1e-9 { 1e-9 } else { g });
+                lattice.values.push(break_tie(g, &lattice.step));
             }
         }
     }
@@ -71,7 +71,7 @@ mod tests {
                     if !g.is_finite() {
                         return Err("距離場の値が無効です。".into());
                     }
-                    lattice.values.push(if g.abs() < 1e-9 { 1e-9 } else { g });
+                    lattice.values.push(break_tie(g, &lattice.step));
                 }
             }
         }

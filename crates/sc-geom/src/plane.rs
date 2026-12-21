@@ -23,8 +23,22 @@ impl Plane {
     pub const YZ: Plane = Plane { origin: Vec3::ZERO, x: Vec3::Y, y: Vec3::Z };
 
     /// Plane through `origin` with the given axes, re-orthonormalised. `None` if degenerate.
+    /// In addition to the existing length threshold, reject axes whose angular sine is
+    /// at most 1e-9, independent of the magnitude of the second axis.
     pub fn new(origin: Vec3, x: Vec3, y: Vec3) -> Option<Plane> {
         let x = x.normalized()?;
+        if !y.is_finite() {
+            return None;
+        }
+        let scale = y.x.abs().max(y.y.abs()).max(y.z.abs());
+        if scale == 0.0 {
+            return None;
+        }
+        let direction = y / scale;
+        // This is dimensionless, unlike the absolute length guard in normalized().
+        if x.cross(direction).len() <= 1e-9 * direction.len() {
+            return None;
+        }
         let n = x.cross(y).normalized()?;
         let y = n.cross(x).normalized()?;
         origin.is_finite().then_some(Plane { origin, x, y })
