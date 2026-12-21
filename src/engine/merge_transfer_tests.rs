@@ -77,7 +77,8 @@ fn merge_keeps_branch_paths_empty_branches_and_output_validation() {
             ),
         ]),
     };
-    let outputs = BTreeMap::from([(source, Ok(input))]);
+    let mut outputs = Outputs::new();
+    outputs.insert(source, Ok(input));
     let result = evaluate_node(node, &outputs, &|| false).unwrap();
     assert_eq!(result.branches.len(), 3);
     let Value::Mesh(single) = &result.branches[&vec![2, 1]][0] else {
@@ -94,7 +95,8 @@ fn merge_keeps_branch_paths_empty_branches_and_output_validation() {
         vertices: a.vertices.clone(),
         triangles: vec![[0, 1, 99]],
     });
-    let invalid = BTreeMap::from([(source, Ok(Tree::single(Value::Mesh(malformed))))]);
+    let mut invalid = Outputs::new();
+    invalid.insert(source, Ok(Tree::single(Value::Mesh(malformed))));
     assert!(evaluate_node(node, &invalid, &|| false).is_err());
 }
 
