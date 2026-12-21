@@ -2282,6 +2282,7 @@ pub(crate) fn run(
         | SurfaceCurvatureDirections
         | SurfacePrincipalTrace
         | SurfaceNormalCurvature
+        | SurfaceGeodesic
         | SurfaceUvCondition
         | SurfaceInsertKnot
         | SurfaceTranspose

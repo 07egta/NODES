@@ -1040,6 +1040,7 @@ pub enum NodeKind {
     SurfaceCurvatureDirections,
     SurfacePrincipalTrace,
     SurfaceNormalCurvature,
+    SurfaceGeodesic,
     SurfaceUvCondition,
     // Minimum wall thickness colour check (per-face classes), appended.
     MeshMinThickness,
@@ -1618,6 +1619,7 @@ impl NodeKind {
             Self::SurfaceCurvatureDirections,
             Self::SurfacePrincipalTrace,
             Self::SurfaceNormalCurvature,
+            Self::SurfaceGeodesic,
             Self::SurfaceUvCondition,
             Self::SurfaceInsertKnot,
             Self::MeshMinThickness,
