@@ -75,17 +75,14 @@ fn name_ok(name: &str) -> bool {
 }
 
 fn linked(metadata: &Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
-    {
+    let reparse_point = {
         use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return true;
-        }
-    }
-    false
+        metadata.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let reparse_point = false;
+    metadata.file_type().is_symlink() || reparse_point
 }
 
 fn regular(metadata: &Metadata) -> bool {
