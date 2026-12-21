@@ -862,38 +862,86 @@ pub fn discover_recovery_paths(legacy_path: &Path) -> Result<(Vec<PathBuf>, bool
     scan_recovery_paths(legacy_path, false)
 }
 
+/// Bound directory entries examined under the recovery root so a huge or
+/// adversarial directory cannot stall startup.
+const MAX_RECOVERY_DIRECTORY_ENTRIES: usize = 4096;
+/// Keep only this many newest candidate snapshots without sorting every
+/// candidate. Tests use a smaller bound to exercise truncation cheaply.
+#[cfg(not(test))]
+const MAX_RECOVERY_CANDIDATES: usize = 64;
+#[cfg(test)]
+const MAX_RECOVERY_CANDIDATES: usize = 4;
+
+fn record_recovery_entry_error(
+    strict: bool,
+    partial: &mut bool,
+    message: String,
+) -> Result<(), String> {
+    if strict {
+        Err(message)
+    } else {
+        *partial = true;
+        Ok(())
+    }
+}
+
+/// Add one regular-file candidate, keeping only the newest bounded set.
+/// Returns true when the candidate cap was hit (the scan is partial).
+fn add_recovery_candidate(
+    candidates: &mut Vec<(SystemTime, PathBuf)>,
+    path: PathBuf,
+) -> Result<bool, String> {
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            let candidate = (metadata.modified().unwrap_or(UNIX_EPOCH), path);
+            if candidates.len() < MAX_RECOVERY_CANDIDATES {
+                candidates.push(candidate);
+                return Ok(false);
+            }
+            // Replace the current worst (oldest, then greatest path) only when
+            // the new candidate sorts ahead of it, so no full sort is needed.
+            let worst = candidates
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)))
+                .map(|(index, _)| index)
+                .expect("candidate cap is nonzero");
+            let better = candidate.0 > candidates[worst].0
+                || (candidate.0 == candidates[worst].0 && candidate.1 < candidates[worst].1);
+            if better {
+                candidates[worst] = candidate;
+            }
+            Ok(true)
+        }
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("復旧ファイルを確認できませんでした: {e}")),
+    }
+}
+
 fn scan_recovery_paths(legacy_path: &Path, strict: bool) -> Result<(Vec<PathBuf>, bool), String> {
     let mut partial = false;
-    let mut record_entry_error = |message: String| -> Result<(), String> {
-        if strict {
-            Err(message)
-        } else {
-            partial = true;
-            Ok(())
-        }
-    };
     let mut candidates = Vec::new();
-    let mut add = |path: PathBuf| -> Result<(), String> {
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_file() => {
-                candidates.push((metadata.modified().unwrap_or(UNIX_EPOCH), path));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("復旧ファイルを確認できませんでした: {e}")),
-        }
-        Ok(())
-    };
-    if let Err(error) = add(legacy_path.to_path_buf()) {
-        record_entry_error(error)?;
+    if let Err(error) = add_recovery_candidate(&mut candidates, legacy_path.to_path_buf()) {
+        record_recovery_entry_error(strict, &mut partial, error)?;
     }
     match fs::read_dir(recovery_root(legacy_path)) {
         Ok(entries) => {
+            let mut examined = 0usize;
             for entry in entries {
+                if examined >= MAX_RECOVERY_DIRECTORY_ENTRIES {
+                    partial = true;
+                    break;
+                }
+                examined += 1;
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(error) => {
-                        record_entry_error(format!("復旧先を確認できませんでした: {error}"))?;
+                        record_recovery_entry_error(
+                            strict,
+                            &mut partial,
+                            format!("復旧先を確認できませんでした: {error}"),
+                        )?;
                         continue;
                     }
                 };
@@ -903,14 +951,22 @@ fn scan_recovery_paths(legacy_path: &Path, strict: bool) -> Result<(Vec<PathBuf>
                 match entry.file_type() {
                     Ok(kind) if kind.is_dir() => {
                         for name in ["recovery.morph", "previous.morph"] {
-                            if let Err(error) = add(entry.path().join(name)) {
-                                record_entry_error(error)?;
+                            match add_recovery_candidate(&mut candidates, entry.path().join(name)) {
+                                Ok(true) => partial = true,
+                                Ok(false) => {}
+                                Err(error) => {
+                                    record_recovery_entry_error(strict, &mut partial, error)?;
+                                }
                             }
                         }
                     }
                     Ok(_) => {}
                     Err(error) => {
-                        record_entry_error(format!("復旧先を確認できませんでした: {error}"))?;
+                        record_recovery_entry_error(
+                            strict,
+                            &mut partial,
+                            format!("復旧先を確認できませんでした: {error}"),
+                        )?;
                     }
                 }
             }
@@ -918,6 +974,7 @@ fn scan_recovery_paths(legacy_path: &Path, strict: bool) -> Result<(Vec<PathBuf>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("復旧先を確認できませんでした: {e}")),
     }
+    // Only the bounded retained set is sorted, newest first then path.
     candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     Ok((
         candidates.into_iter().map(|(_, path)| path).collect(),
@@ -2275,6 +2332,63 @@ mod atomic_save_regression {
         assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bounded_recovery_scan_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nodes-bounded-recovery-{}-{}",
+                std::process::id(),
+                TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn discovery_keeps_newest_bounded_candidates_and_reports_partial() {
+        let scratch = Scratch::new();
+        let legacy = scratch.0.join("recovery.morph");
+        let total = MAX_RECOVERY_CANDIDATES + 5;
+        let base = UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let mut expected = Vec::new();
+        for index in 0..total {
+            let directory = scratch.0.join(format!("recovery-slot-{index:02}"));
+            fs::create_dir(&directory).unwrap();
+            let path = directory.join("recovery.morph");
+            fs::write(&path, b"snapshot").unwrap();
+            let modified = base + std::time::Duration::from_secs(index as u64 + 1);
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            expected.push((modified, path));
+        }
+        expected.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        expected.truncate(MAX_RECOVERY_CANDIDATES);
+        let expected: Vec<PathBuf> = expected.into_iter().map(|(_, path)| path).collect();
+
+        let (paths, partial) = discover_recovery_paths(&legacy).unwrap();
+        assert!(partial);
+        assert_eq!(paths, expected);
+        // Repeated scans stay read-only and return the same bounded result.
+        assert_eq!(discover_recovery_paths(&legacy).unwrap(), (expected, true));
     }
 }
 
