@@ -10,6 +10,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
+pub mod capabilities;
 pub mod guarded;
 
 pub const API_VERSION: u32 = 1;
@@ -108,13 +109,19 @@ pub fn permitted(kind: NodeKind) -> bool {
             | MeshConstruct
             | MeshSelfContact
             | MeshThicknessSample
+            | MeshMinThickness
             | MeshBedFit
+            | PrintPreflight
+            | PrintRiskFaces
             | MeshCompact
             | MeshNonManifold
             | MeshVertexNeighbours
             | MeshVertexFacets
             | MeshEdgeFacets
             | MeshFacetNeighbours
+            | MeshVertexValenceAt
+            | MeshFaceComponentIds
+            | MeshBoundaryLoopIndices
             | MeshContactPairs
             | MeshSplitPlane
             | MeshOrthogonalUnion

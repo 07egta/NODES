@@ -240,7 +240,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MathDivideDomain2 => node_spec!(
             "2次元区間を等分割",
             "数値",
-            "U 区間と V 区間でできた長方形を、U 方向・V 方向に等分します。小区間ごとに 4 数値 [u0, u1, v0, v1] を、U 方向を先に進めて並べます。",
+            "U 区間と V 区間でできた長方形を、U 方向・V 方向に等分します。小区間ごとに 4 数値 [u0, u1, v0, v1] を、U 方向を先に進めて並べます。反転区間は方向を保ち、数値精度で分割できない場合はエラーにします。",
             "divide domain2 grid cells 2d domain 2次元区間 格子 等分割",
             DataType::Number,
             [
@@ -759,19 +759,34 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 return Err("分割数は 1〜64 の整数です。".into());
             }
             let (cu, cv) = (cu as usize, cv as usize);
-            let at = |from: f64, to: f64, step: usize, count: usize| {
-                lerp(from, to, step as f64 / count as f64)
+            // Compute each boundary once, preserving the original endpoints
+            // and signed direction. Never emit collapsed cells accidentally.
+            let bounds = |from: f64, to: f64, count: usize| -> Result<Vec<f64>, String> {
+                let mut edges = Vec::with_capacity(count + 1);
+                edges.push(from);
+                for step in 1..count {
+                    cancelled(stop)?;
+                    edges.push(lerp(from, to, step as f64 / count as f64));
+                }
+                edges.push(to);
+                if edges.iter().any(|x| !x.is_finite())
+                    || edges
+                        .windows(2)
+                        .any(|w| (from < to && w[0] >= w[1]) || (from > to && w[0] <= w[1]))
+                {
+                    return Err(
+                        "分割境界を数値精度で区別できません。分割数を減らしてください。".into(),
+                    );
+                }
+                Ok(edges)
             };
+            let u = bounds(u0, u1, cu)?;
+            let v = bounds(v0, v1, cv)?;
             let mut out = Vec::with_capacity(cu * cv * 4);
-            for row in 0..cv {
+            for vv in v.windows(2) {
                 cancelled(stop)?;
-                for col in 0..cu {
-                    out.extend([
-                        at(u0, u1, col, cu),
-                        at(u0, u1, col + 1, cu),
-                        at(v0, v1, row, cv),
-                        at(v0, v1, row + 1, cv),
-                    ]);
+                for uu in u.windows(2) {
+                    out.extend([uu[0], uu[1], vv[0], vv[1]]);
                 }
             }
             many(out)
@@ -819,16 +834,29 @@ pub fn run_list(
             stop,
         )?),
         K::MathRelativeDifferences => {
-            let v = numbers(list)?;
-            many(v.windows(2).map(|w| w[1] - w[0]).collect())
+            let Some((first, rest)) = list.split_first() else {
+                return Ok(Vec::new());
+            };
+            let mut previous = first.number()?;
+            let mut out = Vec::with_capacity(rest.len());
+            for value in rest {
+                let current = value.number()?;
+                out.push(current - previous);
+                previous = current;
+            }
+            many(out)
         }
         K::MathBounds => {
-            let v = numbers(list)?;
-            if v.is_empty() {
+            if list.is_empty() {
                 return Ok(Vec::new());
             }
-            let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
-            let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for value in list {
+                let v = value.number()?;
+                lo = crate::engine::ordered_min(lo, v);
+                hi = crate::engine::ordered_max(hi, v);
+            }
             many(vec![lo, hi])
         }
         K::MathTruncate => {
@@ -896,39 +924,45 @@ pub fn run_list(
                 return many(v);
             }
             let count = v.len();
+            // One scratch buffer, swapped each round, instead of cloning per round.
+            // Every slot is rewritten, so the buffer never carries stale values.
+            let mut next = v.clone();
             for _ in 0..rounds {
                 cancelled(stop)?;
-                let old = v.clone();
-                for (k, slot) in v.iter_mut().enumerate() {
+                for k in 0..count {
                     if lock && (k == 0 || k + 1 == count) {
+                        next[k] = v[k];
                         continue;
                     }
                     let mut sum = 0.;
                     let mut neighbours = 0.;
                     if k > 0 {
-                        sum += old[k - 1];
+                        sum += v[k - 1];
                         neighbours += 1.;
                     }
                     if k + 1 < count {
-                        sum += old[k + 1];
+                        sum += v[k + 1];
                         neighbours += 1.;
                     }
-                    if neighbours > 0. {
-                        let blended = old[k] * (1. - strength) + strength * sum / neighbours;
-                        *slot = if blended.is_finite() {
+                    next[k] = if neighbours > 0. {
+                        let blended = v[k] * (1. - strength) + strength * sum / neighbours;
+                        if blended.is_finite() {
                             blended
                         } else {
                             // The mean and its convex blend are finite even if
                             // the legacy intermediate sum or blend overflowed.
                             let mean = if neighbours == 2. {
-                                old[k - 1].midpoint(old[k + 1])
+                                v[k - 1].midpoint(v[k + 1])
                             } else {
                                 sum
                             };
-                            lerp(old[k], mean, strength)
-                        };
-                    }
+                            lerp(v[k], mean, strength)
+                        }
+                    } else {
+                        v[k]
+                    };
                 }
+                std::mem::swap(&mut v, &mut next);
             }
             many(v)
         }
@@ -1219,6 +1253,31 @@ mod tests {
         assert!(item(K::MathTriangle, &[0., 0., 0., 3., 4., 0.]).is_err());
         assert!(item(K::MathTriangle, &[60., 60., 60., 0., 0., 0.]).is_err());
         assert!(item(K::MathTriangle, &[100., 90., 0., 5., 0., 0.]).is_err());
+    }
+
+    #[test]
+    fn domain2_preserves_direction_and_rejects_unrepresentable_cells() {
+        assert_eq!(
+            item(K::MathDivideDomain2, &[2., 0., 4., 2., 2., 2.]),
+            Ok(vec![
+                2., 1., 4., 3., 1., 0., 4., 3., 2., 1., 3., 2., 1., 0., 3., 2.,
+            ])
+        );
+        let next = f64::from_bits(1_f64.to_bits() + 1);
+        for (a, b) in [(1., next), (next, 1.)] {
+            assert!(item(K::MathDivideDomain2, &[a, b, 0., 1., 2., 1.]).is_err());
+            assert_eq!(
+                item(K::MathDivideDomain2, &[a, b, 0., 1., 1., 1.]),
+                Ok(vec![a, b, 0., 1.])
+            );
+        }
+        assert_eq!(
+            item(K::MathDivideDomain2, &[1., 1., 0., 1., 2., 1.]),
+            Ok(vec![1., 1., 0., 1., 1., 1., 0., 1.])
+        );
+        for bad in [0., 1.5, 65., f64::NAN, f64::INFINITY] {
+            assert!(item(K::MathDivideDomain2, &[0., 1., 0., 1., bad, 1.]).is_err());
+        }
     }
 
     #[test]

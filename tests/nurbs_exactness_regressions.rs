@@ -123,12 +123,17 @@ fn step_round_trip_keeps_closure_and_volume() {
 #[test]
 fn display_tolerance_follows_the_one_policy() {
     use kb::tol;
-    for size in [1., 10., 100., 1e4] {
+    for size in [1., 10., 100., 1e3, 2500.] {
         let c = tol::chord(size);
         assert!(
             (tol::CHORD_MIN..=tol::CHORD_MAX).contains(&c),
             "{size}: {c}"
         );
+    }
+    // Larger bodies keep a fixed number of chords across their size, so their meshes stay
+    // within the triangle budget.
+    for size in [1e4, 1e5, 1e6] {
+        assert_eq!(tol::chord(size), size * tol::CHORD_LARGE_FRACTION, "{size}");
     }
     assert_eq!(tol::chord(f64::NAN), tol::CHORD_MAX);
     assert_eq!(tol::chord(-1.), tol::CHORD_MAX);
@@ -184,10 +189,16 @@ fn variable_fillet_on_an_arc_edge_stays_closed_and_watertight() {
 fn variable_fillet_on_an_arc_edge_refuses_a_law_it_cannot_fit_in_japanese() {
     let body = arc_walled_block();
     let edge = edge_at(&body, [0., 10., 0.]);
-    // The kernel's own limit for this edge: 2 -> 4 is outside the fitted strip.
+    // The kernel's own limit for this edge: 2 -> 4 cannot be built. Since the
+    // radius law is extended past the edge ends with its exact end slope (#2115),
+    // the refusal may come from the fit or from the extended blend overrunning
+    // the neighbouring faces; either way the advice is to soften the law.
     let e = ko::fillet_variable(&body, edge, 2., 4., &go).unwrap_err();
     assert!(e.starts_with("可変フィレット"), "{e}");
-    assert!(e.contains("許容差"), "{e}");
+    assert!(
+        e.contains("許容差") || e.contains("両側の面に収まりません"),
+        "{e}"
+    );
     assert!(e.contains("両端の半径の差を小さく"), "{e}");
 }
 

@@ -244,10 +244,13 @@ mod tests {
             name: "group".into(),
             color: GROUP_COLORS[0],
             nodes: ids.to_vec(),
+            description: String::new(),
+            collapsed: false,
         });
         project.graph.notes.push(Note {
             text: "note".into(),
             position: [77., 33.],
+            title: String::new(),
         });
 
         let before = project.clone();

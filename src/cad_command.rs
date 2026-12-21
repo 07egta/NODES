@@ -4,6 +4,7 @@
 use crate::engine::{Evaluation, Evaluator};
 use crate::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 use crate::persistence::same_parameter_bits;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 const COORD_LIMIT: f64 = 100_000.;
@@ -23,10 +24,45 @@ pub enum ArgType {
     BrepNode,
 }
 
+/// Canonical physical unit of numeric command arguments, independent of UI text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandUnit {
+    Millimeter,
+}
+
+/// Native selection needed by a step. The evaluated value is checked again
+/// before preview; this describes the required selection, not a geometry cache.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionRequirement {
+    SingleBrepNode,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Step {
     pub label: &'static str,
     pub arg_type: ArgType,
+}
+
+impl Step {
+    pub const fn unit(self) -> Option<CommandUnit> {
+        match self.arg_type {
+            ArgType::Point | ArgType::Length => Some(CommandUnit::Millimeter),
+            ArgType::BrepNode => None,
+        }
+    }
+
+    pub const fn selection_requirement(self) -> Option<SelectionRequirement> {
+        match self.arg_type {
+            ArgType::BrepNode => Some(SelectionRequirement::SingleBrepNode),
+            ArgType::Point | ArgType::Length => None,
+        }
+    }
+
+    /// Check the argument type, numeric range and referenced node kind/state.
+    /// A successful check does not replace the runner's cross-step or preview checks.
+    pub fn validate_arg(self, arg: Arg, graph: &Graph) -> Result<(), String> {
+        arg.validate(self.arg_type, graph)
+    }
 }
 
 impl CommandKind {
@@ -45,6 +81,72 @@ impl CommandKind {
             Self::Line => "直線 (Line)",
             Self::Box => "厳密直方体 (Box)",
             Self::MoveBrep => "B-rep 移動 (Move)",
+        }
+    }
+
+    /// Stable IDs and explicit aliases only; fuzzy matches never execute commands.
+    pub fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Line => &["Line", "直線", "ちょくせん"],
+            Self::Box => &["Box", "厳密直方体", "直方体", "ちょくほうたい"],
+            Self::MoveBrep => &["Move", "MoveBrep", "移動", "B-rep 移動", "いどう"],
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        Self::ALL.into_iter().find(|kind| {
+            kind.id().eq_ignore_ascii_case(name)
+                || kind
+                    .aliases()
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// Search is advisory: exact resolution remains the only text execution path.
+    /// Exact, prefix and substring matches are ranked in that order; ties keep
+    /// the registry order. All aliases are drawn from the same typed registry.
+    pub fn search(query: &str) -> Vec<Self> {
+        let query = query.trim().to_ascii_lowercase();
+        if query.is_empty() {
+            return Self::ALL.to_vec();
+        }
+        let mut matches: Vec<_> = Self::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let rank = kind
+                    .aliases()
+                    .iter()
+                    .copied()
+                    .chain([kind.id(), kind.label()])
+                    .filter_map(|name| {
+                        let name = name.to_ascii_lowercase();
+                        if name == query {
+                            Some(0)
+                        } else if name.starts_with(&query) {
+                            Some(1)
+                        } else if name.contains(&query) {
+                            Some(2)
+                        } else {
+                            None
+                        }
+                    })
+                    .min()?;
+                Some((rank, kind))
+            })
+            .collect();
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, kind)| kind).collect()
+    }
+
+    /// Stable named-text keys in the same order as the typed v1 arguments.
+    /// These identifiers are independent of translated prompt labels.
+    pub fn option_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Line => &["start", "end"],
+            Self::Box => &["origin", "width", "depth", "height"],
+            Self::MoveBrep => &["source", "delta"],
         }
     }
 
@@ -92,7 +194,8 @@ impl CommandKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Arg {
     Point([f64; 3]),
     Length(f64),
@@ -106,10 +209,23 @@ impl Arg {
             return Err("入力が長すぎます。".into());
         }
         fn number(text: &str) -> Result<f64, String> {
-            let value: f64 = text
-                .trim()
+            // Text input is converted to canonical millimetres; typed JSON
+            // arguments retain their existing numeric millimetre contract.
+            let text = text.trim().to_ascii_lowercase();
+            let (numeric, scale) = [
+                ("mm", 1.),
+                ("cm", 10.),
+                ("in", 25.4),
+                ("ft", 304.8),
+                ("m", 1000.),
+            ]
+            .into_iter()
+            .find_map(|(suffix, scale)| text.strip_suffix(suffix).map(|n| (n.trim(), scale)))
+            .unwrap_or((text.as_str(), 1.));
+            let value: f64 = numeric
                 .parse()
-                .map_err(|_| "数値を入力してください。")?;
+                .map_err(|_| "数値と単位を確認してください。")?;
+            let value = value * scale;
             if !value.is_finite() {
                 return Err("有限の数値を入力してください。".into());
             }
@@ -192,6 +308,7 @@ pub struct CommandRunner {
     active: Option<Session>,
     last: Option<CommandKind>,
     serial: u64,
+    history: VecDeque<CommandKind>,
 }
 
 impl CommandRunner {
@@ -201,6 +318,11 @@ impl CommandRunner {
 
     pub fn last(&self) -> Option<CommandKind> {
         self.last
+    }
+
+    /// Confirmed command kinds only; no stale selections or argument values.
+    pub fn history(&self) -> &VecDeque<CommandKind> {
+        &self.history
     }
 
     pub fn args(&self) -> &[Arg] {
@@ -260,6 +382,29 @@ impl CommandRunner {
         Ok(())
     }
 
+    /// Start and submit a full invocation atomically with respect to session
+    /// state. Never cancel a pre-existing active command on a failed start.
+    pub fn start_with_args(
+        &mut self,
+        kind: CommandKind,
+        args: &[Arg],
+        graph: &Graph,
+        revision: u64,
+        at: [f32; 2],
+    ) -> Result<(), String> {
+        if args.len() != kind.steps().len() {
+            return Err("コマンドの引数数が一致しません。".into());
+        }
+        self.start(kind, graph, revision, at)?;
+        for &arg in args {
+            if let Err(error) = self.submit(arg) {
+                self.cancel();
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub fn repeat(&mut self, graph: &Graph, revision: u64, at: [f32; 2]) -> Result<(), String> {
         let kind = self.last.ok_or("確定したコマンドがありません。")?;
         self.start(kind, graph, revision, at)
@@ -275,7 +420,7 @@ impl CommandRunner {
             .steps()
             .get(session.args.len())
             .ok_or("すべての引数が指定されています。")?;
-        arg.validate(step.arg_type, &session.base)?;
+        step.validate_arg(arg, &session.base)?;
         if let (CommandKind::Line, [Arg::Point(a)], Arg::Point(b)) =
             (session.kind, session.args.as_slice(), arg)
             && a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>() < 1e-12
@@ -400,7 +545,100 @@ impl CommandRunner {
         let prepared = session.ready.ok_or("プレビューがありません。")?;
         *graph = prepared.graph;
         self.last = Some(session.kind);
+        if self.history.len() >= 32 {
+            let _ = self.history.pop_front();
+        }
+        self.history.push_back(session.kind);
         Ok(prepared.output)
+    }
+}
+
+/// Versioned transport-neutral invocation for restricted, headless hosts.
+/// Numeric lengths and XYZ are in millimetres. Selection uses native node IDs.
+/// Creating a ready runner does not mutate the source graph or confirm anything.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invocation {
+    pub version: u32,
+    pub command: String,
+    pub args: Vec<Arg>,
+}
+
+impl Invocation {
+    /// Explicit named text grammar: exact command; key=value; key=value.
+    /// All keys are required exactly once; order is arbitrary. Numeric units
+    /// are converted to v1 millimetres. No command or geometry is executed.
+    pub fn from_named_text(text: &str) -> Result<Self, String> {
+        if text.len() > 1024 {
+            return Err("コマンド入力が長すぎます。".into());
+        }
+        let mut fields = text.trim().split(';');
+        let name = fields.next().unwrap_or_default();
+        let kind = CommandKind::from_name(name).ok_or("未知のコマンドです。")?;
+        let keys = kind.option_keys();
+        let mut args = vec![None; keys.len()];
+        for field in fields {
+            let (key, value) = field
+                .split_once('=')
+                .ok_or("key=value を指定してください。")?;
+            let index = keys
+                .iter()
+                .position(|candidate| candidate.eq_ignore_ascii_case(key.trim()))
+                .ok_or("未知のオプションです。")?;
+            if args[index].is_some() {
+                return Err("オプションが重複しています。".into());
+            }
+            let arg = match kind.steps()[index].arg_type {
+                ArgType::BrepNode => Arg::BrepNode(
+                    value
+                        .trim()
+                        .parse::<NodeId>()
+                        .map_err(|_| "形状参照 ID が無効です。")?,
+                ),
+                other => Arg::parse_numeric(other, value)?,
+            };
+            args[index] = Some(arg);
+        }
+        let args = args
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or("必須オプションが不足しています。")?;
+        Ok(Self {
+            version: 1,
+            command: kind.id().into(),
+            args,
+        })
+    }
+
+    pub fn prepare(
+        &self,
+        graph: &Graph,
+        revision: u64,
+        at: [f32; 2],
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<CommandRunner, String> {
+        if self.version != 1 || self.command.len() > 128 || stop() {
+            return Err("コマンドの版、名前、または取消状態が無効です。".into());
+        }
+        let kind = CommandKind::from_name(&self.command).ok_or("未知のコマンドです。")?;
+        if self.args.len() != kind.steps().len() {
+            return Err("コマンドの引数数が一致しません。".into());
+        }
+        // Headless clients must never execute scripts or external imports.
+        crate::graph_api::validate_safe_with_cancel(graph, stop)?;
+        let mut runner = CommandRunner::default();
+        runner.start_with_args(kind, &self.args, graph, revision, at)?;
+        let evaluation = if kind == CommandKind::MoveBrep {
+            Some(crate::graph_api::evaluate(graph, stop)?)
+        } else {
+            None
+        };
+        let request = runner.request_preview(graph, revision, evaluation.as_ref())?;
+        let prepared = request.run(stop)?;
+        if stop() || !runner.accept_preview(prepared) {
+            return Err("コマンドが取り消されたか、プレビューが無効です。".into());
+        }
+        Ok(runner)
     }
 }
 
@@ -569,6 +807,88 @@ mod tests {
             .unwrap()
             .run(&|| false)
             .unwrap()
+    }
+
+    #[test]
+    fn registry_units_and_selection_validation_are_shared() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let brep = graph.add(NodeKind::ExactBox, [0., 0.]).unwrap();
+        for kind in CommandKind::ALL {
+            for step in kind.steps() {
+                if step.arg_type == ArgType::BrepNode {
+                    assert_eq!(step.unit(), None);
+                    assert_eq!(
+                        step.selection_requirement(),
+                        Some(SelectionRequirement::SingleBrepNode)
+                    );
+                    assert!(step.validate_arg(Arg::BrepNode(point), &graph).is_err());
+                    assert!(step.validate_arg(Arg::BrepNode(brep), &graph).is_ok());
+                    assert!(step.validate_arg(Arg::Point([0.; 3]), &graph).is_err());
+                } else {
+                    assert_eq!(step.unit(), Some(CommandUnit::Millimeter));
+                    assert_eq!(step.selection_requirement(), None);
+                }
+            }
+        }
+
+        let step = CommandKind::MoveBrep.steps()[0];
+        graph.node_mut(brep).unwrap().off = true;
+        assert!(step.validate_arg(Arg::BrepNode(brep), &graph).is_err());
+        let mut runner = CommandRunner::default();
+        runner
+            .start(CommandKind::MoveBrep, &graph, 0, [0.; 2])
+            .unwrap();
+        assert!(runner.submit(Arg::BrepNode(brep)).is_err());
+        assert!(runner.args().is_empty());
+    }
+
+    #[test]
+    fn command_search_is_ranked_and_never_executes_partial_names() {
+        assert_eq!(CommandKind::search(""), CommandKind::ALL.to_vec());
+        assert_eq!(CommandKind::search(" LIN "), vec![CommandKind::Line]);
+        assert_eq!(
+            CommandKind::search("ちょく"),
+            vec![CommandKind::Line, CommandKind::Box]
+        );
+        assert_eq!(CommandKind::search("cad.move"), vec![CommandKind::MoveBrep]);
+        assert!(CommandKind::search("not-a-command").is_empty());
+        assert_eq!(CommandKind::from_name("lin"), None);
+        assert_eq!(CommandKind::from_name("ちょく"), None);
+    }
+
+    #[test]
+    fn text_units_convert_to_canonical_mm_without_relaxing_validation() {
+        for (text, mm) in [
+            ("10", 10.),
+            ("10mm", 10.),
+            ("1 CM", 10.),
+            ("0.01m", 10.),
+            ("1in", 25.4),
+            ("1ft", 304.8),
+        ] {
+            assert_eq!(
+                Arg::parse_numeric(ArgType::Length, text),
+                Ok(Arg::Length(mm))
+            );
+        }
+        assert_eq!(
+            Arg::parse_numeric(ArgType::Point, "1 cm, 0.02m, 30mm"),
+            Ok(Arg::Point([10., 20., 30.]))
+        );
+        assert_eq!(
+            Arg::parse_numeric(ArgType::Point, "1cm 2cm 3cm"),
+            Ok(Arg::Point([10., 20., 30.]))
+        );
+        for text in ["1km", "1m2", "1cm mm", "mm", "NaNmm", "1e308m"] {
+            assert!(Arg::parse_numeric(ArgType::Length, text).is_err());
+        }
+        let graph = Graph::default();
+        let mut runner = CommandRunner::default();
+        runner.start(CommandKind::Line, &graph, 0, [0.; 2]).unwrap();
+        let out_of_range = Arg::parse_numeric(ArgType::Point, "101m, 0, 0").unwrap();
+        assert!(runner.submit(out_of_range).is_err());
+        assert!(runner.args().is_empty());
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! Not a general firmware interpreter or a certificate of machine safety.
 
 use crate::gcode_job::{
-    Firmware, GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, dist3, extrusion_e,
-    leveling_command, purge_span,
+    Firmware, GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, bridge_fan_switch,
+    dist3, extrusion_e, leveling_command, purge_span,
 };
 use std::io::Write;
 use std::path::Path;
@@ -268,7 +268,16 @@ fn verify_checked(
     let mut fan = false;
     let mut next_change = 0;
     let mut last_layer = None;
+    let normal_fan = (pf.fan_pct * 2.55).round();
+    let bridge_fan = pf.bridge_fan_pct.map(|p| (p * 2.55).round());
+    let mut bridge_active = false;
     job.walk(cancel, &mut |m| {
+        if m.op != Op::Layer {
+            let want = fan && m.op == Op::Print && m.bridge;
+            if let Some(v) = bridge_fan_switch(&mut bridge_active, want, normal_fan, bridge_fan) {
+                expect(&mut lines, &format!("M106 S{v:.0}"))?;
+            }
+        }
         match m.op {
             Op::Layer => {
                 if last_layer.is_some_and(|previous| previous > m.layer) {
@@ -376,6 +385,9 @@ fn verify_checked(
         }
         Ok(())
     })?;
+    if let Some(v) = bridge_fan_switch(&mut bridge_active, false, normal_fan, bridge_fan) {
+        expect(&mut lines, &format!("M106 S{v:.0}"))?;
+    }
     if lines.next().is_some() || markers.next().is_some() {
         return Err(fail("本体に余分な命令または層マーカーがあります。"));
     }
@@ -515,8 +527,25 @@ pub fn verify_vase(
             if delta < 0.0 {
                 return Err(fail("花瓶モードの押出量が逆行しています。"));
             }
-            // Two endpoints rounded to 0.001 mm and two E values to 0.00001 mm.
-            within(delta, length * e_per_mm, 0.0015 * e_per_mm + 0.000011)?;
+            // The first spiral loop ramps its bead from zero (see `bead_fraction`).
+            let flat_top = report.flat_layers as f64 * settings.layer_height_mm;
+            let fraction = crate::gcode::bead_fraction(
+                (pos[2] + previous[2]) / 2.0,
+                flat_top,
+                settings.layer_height_mm,
+            );
+            // Two endpoints rounded to 0.001 mm and two E values to 0.00001 mm. Inside
+            // the ramp the fraction also depends on two Z values rounded to 0.0001 mm.
+            let ramp_tolerance = if fraction < 1.0 {
+                length * e_per_mm * 0.0001 / settings.layer_height_mm
+            } else {
+                0.0
+            };
+            within(
+                delta,
+                length * e_per_mm * fraction,
+                0.0015 * e_per_mm + ramp_tolerance + 0.000011,
+            )?;
             if !is_body && (length <= 0.0 || delta <= 0.0) {
                 return Err(fail("捨て打ち線の長さまたは押出量がゼロです。"));
             }

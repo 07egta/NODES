@@ -274,10 +274,11 @@ fn tagged_source_target_and_port_ids_fail_all_tagged_readers() {
 
 #[test]
 fn ordinary_v1_refuses_unintegrated_cad_scene_instead_of_dropping_it() {
-    // The independent CAD scene schema is not present in main. This is a
-    // refusal test, not a CAD object-ID validator or a new schema.
+    // The independent CAD scene schema (#1134) is now part of a project, so
+    // an incomplete scene is refused by that schema rather than as an unknown
+    // field. It must still never be dropped.
     let dir = TempDir::new();
     let mut value = parse(V1);
     value["cad_scene"] = json!({"objects": [{"id": 1}, {"id": 1}]});
-    assert_bad_v1(&dir, &serde_json::to_vec(&value).unwrap(), "unknown field");
+    assert_bad_v1(&dir, &serde_json::to_vec(&value).unwrap(), "geometry");
 }

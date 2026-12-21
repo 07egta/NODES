@@ -13,6 +13,9 @@
 //! [`crate::smooth_edges`] decides whether a join needs a *display* line; this module measures
 //! the join, and backs the engine's `inspect.continuity`.
 
+mod adaptive;
+pub use adaptive::adaptive_seams;
+
 use serde::Serialize;
 use solidcraft_geom::Vec3;
 use truck_modeling as mt;
@@ -144,6 +147,11 @@ pub fn pick_edges(body: &Body, picks: &[EdgePick]) -> Result<Vec<usize>> {
 /// one of them) at `samples` stations along each edge's own parameter, the ends included, with
 /// the tolerances the seams are judged against.
 pub fn seam_diagnostics(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityTolerances) -> Result<ContinuityReport> {
+    check_request(body, samples, tolerances)?;
+    crate::guard("continuity", || measure(body, edges, samples, tolerances))
+}
+
+fn check_request(body: &Body, samples: usize, tolerances: ContinuityTolerances) -> Result<()> {
     body.require_brep("continuity")?;
     if !(MIN_SAMPLES..=MAX_SAMPLES).contains(&samples) {
         return Err(KernelError::Invalid(format!("`samples` must be {MIN_SAMPLES}…{MAX_SAMPLES}")));
@@ -154,7 +162,7 @@ pub fn seam_diagnostics(body: &Body, edges: &[usize], samples: usize, tolerances
             return Err(KernelError::Invalid(format!("the {name} tolerance must be a finite number, 0 or more")));
         }
     }
-    crate::guard("continuity", || measure(body, edges, samples, tolerances))
+    Ok(())
 }
 
 /// The body's unique edges and the faces meeting at each of them, either under the caps.
@@ -198,14 +206,12 @@ fn nearest_edge(edges: &[mt::Edge], p: Vec3, reach: f64) -> Result<usize> {
     }
 }
 
-fn measure(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityTolerances) -> Result<ContinuityReport> {
-    let (list, adjacent) = topology(body)?;
-    let faces: Vec<&mt::Face> = body.solid.face_iter().collect();
+fn select_edges(edges: &[usize], adjacent: &[Vec<usize>]) -> Result<(Vec<usize>, usize)> {
     let mut selected: Vec<usize> = Vec::new();
     let mut skipped = 0usize;
     if edges.is_empty() {
-        for index in 0..list.len() {
-            if two_sided(&adjacent, index) {
+        for index in 0..adjacent.len() {
+            if two_sided(adjacent, index) {
                 selected.push(index);
             } else {
                 skipped += 1;
@@ -216,14 +222,21 @@ fn measure(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityT
         selected.sort_unstable();
         selected.dedup();
         for &index in &selected {
-            if index >= list.len() {
+            if index >= adjacent.len() {
                 return Err(KernelError::Invalid(format!("the body has no edge {index}")));
             }
-            if !two_sided(&adjacent, index) {
+            if !two_sided(adjacent, index) {
                 return Err(KernelError::Invalid(format!("edge {index} of this body is not a seam between two faces")));
             }
         }
     }
+    Ok((selected, skipped))
+}
+
+fn measure(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityTolerances) -> Result<ContinuityReport> {
+    let (list, adjacent) = topology(body)?;
+    let faces: Vec<&mt::Face> = body.solid.face_iter().collect();
+    let (selected, mut skipped) = select_edges(edges, &adjacent)?;
     let mut seams = Vec::new();
     let mut unmeasured = 0usize;
     let mut budget = MAX_STATIONS;
@@ -246,6 +259,43 @@ fn measure(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityT
     Ok(ContinuityReport { seams, skipped, unmeasured })
 }
 
+/// One measurement on the actual edge. Both projections and both
+/// curvatures must be available before accepting a station.
+#[derive(Clone, Copy)]
+struct Station {
+    at: Vec3,
+    values: [f64; 3],
+}
+
+fn station(curve: &mt::Curve, t: f64, on_a: &mut FaceSurface, on_b: &mut FaceSurface) -> Option<Station> {
+    use mt::ParametricCurve;
+    let at = from_p3(curve.subs(t));
+    if !at.is_finite() {
+        return None;
+    }
+    let (qa, na, uv_a) = on_a.project(at)?;
+    let (qb, nb, uv_b) = on_b.project(at)?;
+    let tangent = curve.der(t);
+    let tangent = Vec3::new(tangent.x, tangent.y, tangent.z).normalized()?;
+    let ka = on_a.normal_curvature(uv_a, na, across(na, tangent))?;
+    let kb = on_b.normal_curvature(uv_b, nb, across(nb, tangent))?;
+    // Compare both normal curvatures in the same frame on a knife edge.
+    let signed = if na.dot(nb) < 0.0 { ka + kb } else { ka - kb };
+    Some(Station { at, values: [qa.dist(qb), normal_angle_deg(na, nb), signed.abs()] })
+}
+
+fn verdict([gap, angle, jump]: [f64; 3], tolerances: ContinuityTolerances) -> SeamVerdict {
+    if gap > tolerances.gap_mm {
+        SeamVerdict::Gap
+    } else if angle > tolerances.angle_deg {
+        SeamVerdict::Sharp
+    } else if jump > tolerances.curvature_per_mm {
+        SeamVerdict::CurvatureJump
+    } else {
+        SeamVerdict::Smooth
+    }
+}
+
 /// One edge's worst gap, normal angle and curvature jump.
 fn seam(index: usize, edge: &mt::Edge, face_a: &mt::Face, face_b: &mt::Face, samples: usize, tolerances: ContinuityTolerances) -> Option<SeamReport> {
     use mt::ParametricCurve;
@@ -262,38 +312,14 @@ fn seam(index: usize, edge: &mt::Edge, face_a: &mt::Face, face_b: &mt::Face, sam
     let mut points = Vec::with_capacity(samples);
     for k in 0..samples {
         let f = fraction(k);
-        let at = from_p3(curve.subs(t0 + (t1 - t0) * f));
-        if !at.is_finite() {
-            continue;
-        }
-        // Both projections and both curvatures, or the station says nothing.
-        let (Some((qa, na, uv_a)), Some((qb, nb, uv_b))) = (on_a.project(at), on_b.project(at)) else { continue };
-        let tangent = curve.der(t0 + (t1 - t0) * f);
-        let Some(tangent) = Vec3::new(tangent.x, tangent.y, tangent.z).normalized() else { continue };
-        // The normal sections square to the seam: one direction per face, in its tangent plane.
-        let (Some(ka), Some(kb)) = (on_a.normal_curvature(uv_a, na, across(na, tangent)), on_b.normal_curvature(uv_b, nb, across(nb, tangent)))
-        else {
-            continue;
-        };
-        // The faces' outward normals agree on a smooth seam; where they are opposed (a knife
-        // edge) the curvatures are compared in one frame, since bending away from one face is
-        // bending towards the other.
-        let signed = if na.dot(nb) < 0.0 { ka + kb } else { ka - kb };
+        let Some(Station { at, values: [g, a, j] }) = station(&curve, t0 + (t1 - t0) * f, &mut on_a, &mut on_b) else { continue };
         points.push(at);
-        keep(&mut gap, qa.dist(qb), at, f);
-        keep(&mut angle, normal_angle_deg(na, nb), at, f);
-        keep(&mut jump, signed.abs(), at, f);
+        keep(&mut gap, g, at, f);
+        keep(&mut angle, a, at, f);
+        keep(&mut jump, j, at, f);
     }
     let (gap, angle, jump) = (gap?, angle?, jump?);
-    let verdict = if gap.value > tolerances.gap_mm {
-        SeamVerdict::Gap
-    } else if angle.value > tolerances.angle_deg {
-        SeamVerdict::Sharp
-    } else if jump.value > tolerances.curvature_per_mm {
-        SeamVerdict::CurvatureJump
-    } else {
-        SeamVerdict::Smooth
-    };
+    let verdict = verdict([gap.value, angle.value, jump.value], tolerances);
     let length = points.windows(2).map(|w| w.first().zip(w.get(1)).map_or(0.0, |(a, b)| a.dist(*b))).sum();
     Some(SeamReport {
         edge: index,
@@ -330,7 +356,8 @@ fn keep(worst: &mut Option<SeamWorst>, value: f64, at: Vec3, edge_fraction: f64)
 /// A face's surface, kept over the stations of one edge so each search can start at the last
 /// answer (stations run along the edge, so the parameters move smoothly).
 struct FaceSurface {
-    surface: mt::Surface,
+    /// The surface, with the grid of its cold searches kept for the edge's later stations.
+    search: crate::nearest_search::NearestSearch,
     hint: Option<(f64, f64)>,
 }
 
@@ -338,22 +365,40 @@ impl FaceSurface {
     /// The face's own outward-facing surface (`oriented_surface`: a reversed face's surface is
     /// inverted, so its normal is the material's outward normal).
     fn new(face: &mt::Face) -> Self {
-        Self { surface: face.oriented_surface(), hint: None }
+        Self { search: crate::nearest_search::NearestSearch::new(face.oriented_surface()), hint: None }
     }
 
     /// The nearest point of the surface to `p`, the outward unit normal there and the
     /// parameters. `None` where the search or the normal is unusable.
     fn project(&mut self, p: Vec3) -> Option<(Vec3, Vec3, (f64, f64))> {
         use mt::{ParametricSurface, ParametricSurface3D, SearchNearestParameter};
-        let uv = self.surface.search_nearest_parameter(p3(p), self.hint, 100).or_else(|| self.surface.search_nearest_parameter(p3(p), None, 100))?;
-        if !(uv.0.is_finite() && uv.1.is_finite()) {
-            return None;
+        // A Newton solve seeded at the previous station can converge to
+        // the antipode on a cylinder. It is a stationary point of distance
+        // too. Refinement deliberately visits nonconsecutive stations, so
+        // compare against a fresh projection if the seed misses the edge.
+        let search = &self.search;
+        let surface = search.surface();
+        let candidate = |hint: Option<(f64, f64)>| {
+            let uv = match hint {
+                Some(hint) => surface.search_nearest_parameter(p3(p), hint, 100)?,
+                None => search.nearest(p3(p), 100)?,
+            };
+            if !(uv.0.is_finite() && uv.1.is_finite()) {
+                return None;
+            }
+            let q = from_p3(surface.subs(uv.0, uv.1));
+            let residual = q.dist(p);
+            residual.is_finite().then_some((uv, q, residual))
+        };
+        let mut best = self.hint.and_then(|hint| candidate(Some(hint)));
+        if best.is_none_or(|(_, _, d)| d > 0.0)
+            && let Some(cold) = candidate(None)
+            && best.is_none_or(|(_, _, d)| cold.2 < d)
+        {
+            best = Some(cold);
         }
-        let q = from_p3(self.surface.subs(uv.0, uv.1));
-        let n = self.surface.normal(uv.0, uv.1);
-        if !q.is_finite() {
-            return None;
-        }
+        let (uv, q, _) = best?;
+        let n = self.search.surface().normal(uv.0, uv.1);
         let normal = Vec3::new(n.x, n.y, n.z).normalized()?;
         self.hint = Some(uv);
         Some((q, normal, uv))
@@ -367,8 +412,8 @@ impl FaceSurface {
     /// the surface has no curvature.
     fn normal_curvature(&self, uv: (f64, f64), normal: Vec3, direction: Vec3) -> Option<f64> {
         use mt::ParametricSurface;
-        let ru = vec3(self.surface.uder(uv.0, uv.1));
-        let rv = vec3(self.surface.vder(uv.0, uv.1));
+        let ru = vec3(self.search.surface().uder(uv.0, uv.1));
+        let rv = vec3(self.search.surface().vder(uv.0, uv.1));
         let (ru_len, rv_len) = (ru.len(), rv.len());
         if !(ru_len > 0.0 && rv_len > 0.0) {
             return None;
@@ -393,9 +438,9 @@ impl FaceSurface {
             return None;
         }
         let second = normal.dot(
-            vec3(self.surface.uuder(uv.0, uv.1)) * (du * du)
-                + vec3(self.surface.uvder(uv.0, uv.1)) * (2.0 * du * dv)
-                + vec3(self.surface.vvder(uv.0, uv.1)) * (dv * dv),
+            vec3(self.search.surface().uuder(uv.0, uv.1)) * (du * du)
+                + vec3(self.search.surface().uvder(uv.0, uv.1)) * (2.0 * du * dv)
+                + vec3(self.search.surface().vvder(uv.0, uv.1)) * (dv * dv),
         );
         (second / (speed * speed)).is_finite().then_some(second / (speed * speed))
     }

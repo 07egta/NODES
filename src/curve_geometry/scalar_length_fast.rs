@@ -254,7 +254,11 @@ mod tests {
                 };
                 assert!((new - expected).abs() <= tolerance, "{name}: {new}");
                 if !fast {
-                    assert_eq!(new, legacy.total(), "{name}");
+                    // Excluded geometry keeps the dispatcher's earlier path: main's
+                    // polynomial-quadratic shortcut where it applies, else the table.
+                    let earlier = super::super::scalar_quadratic_length::try_length(&c)
+                        .unwrap_or_else(|| legacy.total());
+                    assert_eq!(new, earlier, "{name}");
                 }
                 assert!(c.length_value(&|| true).is_err());
                 // The existing inverse continues to use the unchanged table.

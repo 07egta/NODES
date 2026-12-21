@@ -135,6 +135,168 @@ fn non_manifold_edge_and_bad_faces_are_not_silently_repaired() {
     assert!(boundary_loops(&reversed, &go).is_err());
 }
 
+// These oracles are authored as literal indexed-edge sets, not derived from
+// the production topology map. 1/2/3+ means incident triangle occurrences.
+// The native MeshEdges node exposes all edges in one output; the GH E1/E2/E3
+// multi-port adapter is developed independently in PR #1455.
+type EdgeSegment = ([f64; 3], [f64; 3]);
+
+fn edge_segments(mesh: &Mesh, kind: K) -> Result<Vec<EdgeSegment>, String> {
+    let value = Value::Mesh(std::sync::Arc::new(mesh.clone()));
+    nodes::mesh_fabrication::run_item(kind, &[&value], &go)?
+        .into_iter()
+        .map(|value| match value {
+            Value::Curve(curve) if !curve.closed && curve.points.len() == 2 => {
+                Ok((curve.points[0], curve.points[1]))
+            }
+            _ => Err("expected an open two-point edge curve".to_string()),
+        })
+        .collect()
+}
+
+fn edge_ids(mesh: &Mesh, kind: K) -> Result<std::collections::BTreeSet<(u32, u32)>, String> {
+    let segments = edge_segments(mesh, kind)?;
+    let mut keys = std::collections::BTreeSet::new();
+    for (a, b) in segments {
+        let x = mesh
+            .vertices
+            .iter()
+            .position(|p| *p == a)
+            .ok_or("missing endpoint")? as u32;
+        let y = mesh
+            .vertices
+            .iter()
+            .position(|p| *p == b)
+            .ok_or("missing endpoint")? as u32;
+        if x == y || !keys.insert((x.min(y), x.max(y))) {
+            return Err("duplicate or collapsed edge".into());
+        }
+    }
+    Ok(keys)
+}
+
+fn keys(edges: &[(u32, u32)]) -> std::collections::BTreeSet<(u32, u32)> {
+    edges.iter().copied().collect()
+}
+
+#[test]
+fn mesh_edge_classes_closed_and_open_fixtures() {
+    // A closed tetrahedron: six two-face edges, no boundary/nonmanifold edges.
+    let closed = tetra();
+    let tetra_edges = keys(&[(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]);
+    assert_eq!(edge_ids(&closed, K::MeshEdges).unwrap(), tetra_edges);
+    assert!(edge_ids(&closed, K::MeshBoundary).unwrap().is_empty());
+    assert!(edge_ids(&closed, K::MeshNonManifold).unwrap().is_empty());
+
+    // An open triangulated square: four naked rim edges and one shared diagonal.
+    let open = Mesh {
+        vertices: vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+    };
+    let boundary = keys(&[(0, 1), (1, 2), (2, 3), (0, 3)]);
+    let interior = keys(&[(0, 2)]);
+    let all: std::collections::BTreeSet<_> = boundary.union(&interior).copied().collect();
+    assert_eq!(edge_ids(&open, K::MeshEdges).unwrap(), all);
+    assert_eq!(edge_ids(&open, K::MeshBoundary).unwrap(), boundary);
+    assert_eq!(
+        edge_ids(&open, K::MeshEdges)
+            .unwrap()
+            .difference(&boundary)
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        interior
+    );
+    assert!(edge_ids(&open, K::MeshNonManifold).unwrap().is_empty());
+    assert_eq!(audit(&open, &go).unwrap().boundary_edges, 4);
+
+    // Winding reversal does not change undirected edge class membership.
+    let mut reverse = open.clone();
+    for face in &mut reverse.triangles {
+        face.swap(1, 2);
+    }
+    for kind in [K::MeshEdges, K::MeshBoundary, K::MeshNonManifold] {
+        assert_eq!(
+            edge_ids(&open, kind).unwrap(),
+            edge_ids(&reverse, kind).unwrap()
+        );
+    }
+}
+
+#[test]
+fn mesh_edge_classes_nonmanifold_duplicate_and_components() {
+    // Three triangles use edge (0,1); six remaining spokes are naked.
+    let fan = Mesh {
+        vertices: vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., -1., 0.],
+            [0., 0., 1.],
+        ],
+        triangles: vec![[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+    };
+    let rim = keys(&[(0, 2), (1, 2), (0, 3), (1, 3), (0, 4), (1, 4)]);
+    let shared = keys(&[(0, 1)]);
+    assert_eq!(edge_ids(&fan, K::MeshBoundary).unwrap(), rim);
+    assert_eq!(edge_ids(&fan, K::MeshNonManifold).unwrap(), shared);
+    assert_eq!(edge_ids(&fan, K::MeshEdges).unwrap().len(), 7);
+    let report = audit(&fan, &go).unwrap();
+    assert_eq!((report.boundary_edges, report.non_manifold_edges), (6, 1));
+
+    // Two copies of one face are separate face occurrences, not a topology
+    // repair. Their three shared edges have incidence two (interior).
+    let duplicate = Mesh {
+        vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+        triangles: vec![[0, 1, 2], [2, 1, 0]],
+    };
+    assert_eq!(edge_ids(&duplicate, K::MeshEdges).unwrap().len(), 3);
+    assert!(edge_ids(&duplicate, K::MeshBoundary).unwrap().is_empty());
+    assert!(edge_ids(&duplicate, K::MeshNonManifold).unwrap().is_empty());
+    assert_eq!(audit(&duplicate, &go).unwrap().duplicate_faces, 1);
+    // A third duplicate promotes every edge to 3-face nonmanifold.
+    let mut triple = duplicate.clone();
+    triple.triangles.push([0, 1, 2]);
+    assert_eq!(edge_ids(&triple, K::MeshEdges).unwrap().len(), 3);
+    assert_eq!(
+        edge_ids(&triple, K::MeshNonManifold).unwrap(),
+        keys(&[(0, 1), (0, 2), (1, 2)])
+    );
+    assert!(edge_ids(&triple, K::MeshBoundary).unwrap().is_empty());
+
+    // Two disconnected closed tetrahedra, separate indices, 12 interior edges.
+    let mut shells = tetra();
+    shells.vertices.extend(
+        tetra()
+            .vertices
+            .into_iter()
+            .map(|p| [p[0] + 5., p[1], p[2]]),
+    );
+    shells
+        .triangles
+        .extend(tetra().triangles.into_iter().map(|f| f.map(|v| v + 4)));
+    assert_eq!(edge_ids(&shells, K::MeshEdges).unwrap().len(), 12);
+    assert!(edge_ids(&shells, K::MeshBoundary).unwrap().is_empty());
+    assert!(edge_ids(&shells, K::MeshNonManifold).unwrap().is_empty());
+    assert_eq!(topology_summary(&shells, &go).unwrap().edge_components, 2);
+}
+
+#[test]
+fn mesh_edge_classification_empty_invalid_and_cancel() {
+    let empty = Mesh::default();
+    for kind in [K::MeshEdges, K::MeshBoundary, K::MeshNonManifold] {
+        assert!(edge_segments(&empty, kind).unwrap().is_empty());
+        let value = Value::Mesh(std::sync::Arc::new(tetra()));
+        assert!(nodes::mesh_fabrication::run_item(kind, &[&value], &|| true).is_err());
+    }
+    let invalid = Mesh {
+        vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+        triangles: vec![[0, 1, 99]],
+    };
+    for kind in [K::MeshEdges, K::MeshBoundary, K::MeshNonManifold] {
+        assert!(edge_segments(&invalid, kind).is_err());
+    }
+}
+
 #[test]
 fn nonplanar_boundary_is_not_fan_filled() {
     let m = Mesh {

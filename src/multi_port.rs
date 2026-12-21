@@ -11,8 +11,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
+pub mod demand;
 pub mod graph;
 mod legacy_copy;
+pub mod list_item;
+pub mod native_file;
 pub mod preview;
 pub mod session;
 
@@ -92,6 +95,20 @@ pub fn declared_outputs(kind: NodeKind) -> Vec<OutputPort> {
         });
     }
     ports
+}
+
+// Resolve by persistent identity, not declaration order or display label.
+// A future duplicate declaration must never silently select the first port.
+fn resolve_output(
+    ports: impl IntoIterator<Item = OutputPort>,
+    id: PortId,
+) -> Result<OutputPort, String> {
+    let mut matches = ports.into_iter().filter(|port| port.id == id);
+    let output = matches.next().ok_or("unknown source output port")?;
+    if matches.next().is_some() {
+        return Err("ambiguous source output port ID".into());
+    }
+    Ok(output)
 }
 
 /// The beta can materialize XYZ of these authored tuple sources as ordinary
@@ -203,6 +220,14 @@ impl PortProject {
             return Err(stopped());
         }
         let bytes = bytes?;
+        let syntax = persistence::unique_json::validate(&bytes);
+        if stop() {
+            return Err(stopped());
+        }
+        if let Err(syntax) = syntax {
+            let typed = serde_json::from_slice::<Self>(&bytes).map_err(|e| e.to_string());
+            return Err(persistence::unique_json::explain(syntax, typed));
+        }
         let decoded = serde_json::from_slice::<Self>(&bytes);
         if stop() {
             return Err(stopped());
@@ -222,6 +247,17 @@ impl PortProject {
         if bytes.len() > MAX_PROJECT_BYTES {
             return Err("port graph file exceeds the project byte limit".into());
         }
+        if let Err(syntax) = persistence::unique_json::validate(bytes) {
+            return Err(persistence::unique_json::explain(
+                syntax,
+                Self::decode_typed(bytes),
+            ));
+        }
+        Self::decode_typed(bytes)
+    }
+
+    /// The typed part of `decode`, after the shared syntax guard.
+    fn decode_typed(bytes: &[u8]) -> Result<Self, String> {
         #[derive(Deserialize)]
         struct Header {
             schema_version: u32,
@@ -363,8 +399,22 @@ impl PortProject {
             (None, None) => unreachable!("an absent route to itself was handled above"),
         }
         candidate.validate()?;
+        self.reject_new_node_cycle(&candidate)?;
         *self = candidate;
         Ok(true)
+    }
+
+    /// The lowered evaluation graph tracks Dispatch A/B separately from the
+    /// primary output, so it accepts e.g. `Dispatch.A -> ... -> side` of the
+    /// same Dispatch. The native port graph (#1042) and NativePortEvaluator
+    /// order work per node and reject such a document as a cycle. Refuse an
+    /// edit that closes a node-level loop; a document that already holds one
+    /// (saved before this check) still opens, evaluates and accepts edits.
+    fn reject_new_node_cycle(&self, candidate: &PortProject) -> Result<(), String> {
+        if graph::has_node_cycle(candidate) && !graph::has_node_cycle(self) {
+            return Err("wire would create a node-level dependency cycle".into());
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -415,11 +465,7 @@ impl PortProject {
                 .get(&source.node)
                 .ok_or("unknown source node")?
                 .kind;
-            declared_outputs(kind)
-                .into_iter()
-                .find(|port| port.id == source.port)
-                .map(|port| port.kind)
-                .ok_or_else(|| "unknown source output port".into())
+            resolve_output(declared_outputs(kind), source.port).map(|port| port.kind)
         };
 
         let mut needed = BTreeSet::new();
@@ -809,6 +855,33 @@ mod tests {
     use super::*;
     use crate::model::{Graph, Value};
 
+    #[test]
+    fn output_lookup_rejects_duplicate_id_in_either_order() {
+        let first = OutputPort {
+            id: 1,
+            label: "X",
+            kind: DataType::Number,
+        };
+        let duplicate = OutputPort {
+            id: 1,
+            label: "different",
+            kind: DataType::Any,
+        };
+        for ports in [[first, duplicate], [duplicate, first]] {
+            assert_eq!(
+                resolve_output(ports, 1).unwrap_err(),
+                "ambiguous source output port ID"
+            );
+            assert_eq!(
+                resolve_output(ports, 99).unwrap_err(),
+                "unknown source output port"
+            );
+        }
+        let second = OutputPort { id: 2, ..first };
+        assert_eq!(resolve_output([second, first], 1).unwrap(), first);
+        assert_eq!(resolve_output([first, second], 2).unwrap(), second);
+    }
+
     fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
         graph.add(kind, [0., 0.]).unwrap()
     }
@@ -928,7 +1001,9 @@ mod tests {
             .insert("b".into(), 100.);
         graph.node_mut(box_id).unwrap().baked = Some(crate::model::Baked {
             inputs: Default::default(),
-            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":step}]}]}),
+            data:
+                serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":step}]}]})
+                    .into(),
         });
         let z = PortRef { node: p, port: 3 };
         let mut doc = PortProject::from_legacy(Project::new("preview stop", graph)).unwrap();
@@ -1019,7 +1094,7 @@ mod tests {
         assert_eq!(number(&run, z), 19.);
         p.project.graph.node_mut(point).unwrap().baked = Some(crate::model::Baked {
             inputs: Default::default(),
-            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":"invalid"}]}]}),
+            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":"invalid"}]}]}).into(),
         });
         for trusted in [true, false] {
             let calls = std::sync::atomic::AtomicUsize::new(0);

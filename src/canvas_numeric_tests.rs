@@ -852,3 +852,152 @@ fn hidpi_canvas_zoom_anchor_stays_within_one_physical_pixel() {
         }
     }
 }
+
+// RawInput drives the actual node-header gesture used by the desktop UI.
+#[test]
+fn grid_snap_respects_ctrl_at_release_and_configured_spacing() {
+    for (enabled, ctrl_at_release) in [(false, false), (true, false), (true, true)] {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+        let mut test = CanvasTest::new(graph, 1.);
+        test.canvas.snap = enabled;
+        test.canvas.set_grid_step(32);
+        test.frame(vec![]);
+        let start = test.canvas.last_rect.unwrap().min + egui::vec2(140., 120.);
+        let end = start + egui::vec2(41., 26.);
+        let button = |pos, pressed, ctrl| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers {
+                ctrl,
+                command: ctrl,
+                ..Default::default()
+            },
+        };
+        test.frame(vec![egui::Event::PointerMoved(start)]);
+        test.frame(vec![button(start, true, false)]);
+        test.frame(vec![egui::Event::PointerMoved(end)]);
+        let moved = test.project.graph.node(id).unwrap().position;
+        assert_ne!(moved, [100., 100.]);
+        test.frame(vec![button(end, false, ctrl_at_release)]);
+        let expected = if enabled && !ctrl_at_release {
+            moved.map(|v| ui_polish::snap(v, 32.))
+        } else {
+            moved
+        };
+        assert_eq!(test.project.graph.node(id).unwrap().position, expected);
+        assert_eq!(test.canvas.snap, enabled);
+        assert_eq!(test.canvas.grid_step(), 32);
+    }
+}
+
+#[test]
+fn canvas_grid_spacing_is_bounded_and_default_is_unchanged() {
+    let mut canvas = GraphCanvas::default();
+    assert_eq!(canvas.grid_step(), 24);
+    assert!(!canvas.snap);
+    canvas.set_grid_step(0);
+    assert_eq!(canvas.grid_step(), 1);
+    canvas.set_grid_step(u16::MAX);
+    assert_eq!(canvas.grid_step(), 1024);
+    canvas.snap = true;
+    assert_eq!(canvas.snap_status(false), "吸着 ON · 1024");
+}
+
+#[test]
+fn canvas_numeric_drafts_do_not_reach_the_evaluator() {
+    // Exercise an ordinary component input, not just the Number slider or a
+    // detached DragValue. The same evaluator must retain both cached results
+    // while the actual canvas text editor holds an uncommitted draft.
+    for (text, cancel, expected) in [
+        ("-1.25e-2", false, -0.0125_f64),
+        ("2.5E+1", false, 25.0),
+        ("2000000", false, 1_000_000.0),
+        ("-2000000", false, -1_000_000.0),
+        ("NaN", false, 7.0),
+        ("inf", false, 7.0),
+        ("-inf", false, 7.0),
+        ("Infinity", false, 7.0),
+        ("-Infinity", false, 7.0),
+        ("1e999", false, 7.0),
+        ("1e-", false, 7.0),
+        ("12.5", true, 7.0),
+    ] {
+        let mut graph = Graph::default();
+        let edited = graph.add(NodeKind::Add, [40., 40.]).unwrap();
+        let downstream = graph.add(NodeKind::Add, [400., 40.]).unwrap();
+        let params = &mut graph.node_mut(edited).unwrap().params;
+        params.insert("a".into(), 7.);
+        params.insert("b".into(), 2.);
+        graph
+            .node_mut(downstream)
+            .unwrap()
+            .params
+            .insert("b".into(), 3.);
+        graph.connect(edited, downstream, "a").unwrap();
+        let before = graph.clone();
+        let mut test = CanvasTest::new(graph, 1.);
+        let mut evaluator = Evaluator::default();
+        let initial = evaluator.evaluate(&test.project.graph, &|| false);
+        assert_eq!(scalar(&initial, edited), 9.);
+        assert_eq!(scalar(&initial, downstream), 12.);
+
+        test.focus_number(edited, 0);
+        let select_all = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        test.frame(vec![
+            key(egui::Key::A, true, select_all),
+            key(egui::Key::A, false, select_all),
+        ]);
+        for character in text.chars() {
+            test.frame(vec![egui::Event::Text(character.to_string())]);
+            assert_eq!(test.project.graph, before, "draft {text}: {character}");
+            assert!(persistence::same_parameter_bits(
+                &before,
+                &test.project.graph
+            ));
+            let evaluated = evaluator.evaluate(&test.project.graph, &|| false);
+            assert_eq!(evaluated.computed, 0, "draft {text}: {character}");
+            assert_eq!(scalar(&evaluated, edited), 9.);
+            assert_eq!(scalar(&evaluated, downstream), 12.);
+        }
+
+        if cancel {
+            for pressed in [true, false] {
+                test.frame(vec![key(egui::Key::Escape, pressed, egui::Modifiers::NONE)]);
+            }
+            test.frame(vec![]);
+            assert!(!test.context.wants_keyboard_input());
+        } else {
+            test.confirm();
+        }
+        let mut expected_graph = before;
+        expected_graph
+            .node_mut(edited)
+            .unwrap()
+            .params
+            .insert("a".into(), expected);
+        assert_eq!(test.project.graph, expected_graph, "final {text}");
+        assert!(persistence::same_parameter_bits(
+            &expected_graph,
+            &test.project.graph
+        ));
+        test.project.graph.validate().unwrap();
+        let evaluated = evaluator.evaluate(&test.project.graph, &|| false);
+        assert_eq!(evaluated.computed, if expected == 7. { 0 } else { 2 });
+        // The edited input is clamped to its declared range, so the edited
+        // Add evaluates. A clamped extreme pushes its result past the
+        // downstream Add's declared input range: main's input validation
+        // rejects that downstream, which is not a numeric-editor failure.
+        assert_eq!(scalar(&evaluated, edited), expected + 2.);
+        if (expected + 2.).abs() > 1_000_000. {
+            assert!(evaluated.outputs[&downstream].is_err());
+        } else {
+            assert_eq!(scalar(&evaluated, downstream), (expected + 2.) + 3.);
+        }
+    }
+}

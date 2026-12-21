@@ -137,6 +137,7 @@ fn nested_fixed_project() -> (Project, NodeId) {
     inner.notes.push(Note {
         text: "内部メモ".into(),
         position: [20., 30.],
+        title: String::new(),
     });
     let mut graph = Graph::default();
     graph.clusters.push(ClusterDef {
@@ -199,7 +200,7 @@ fn broken_nested_payload_is_rejected_on_read_and_before_save() {
         .baked
         .as_mut()
         .unwrap()
-        .data = json!({"branches": "broken"});
+        .data = json!({"branches": "broken"}).into();
     assert!(persistence::encode_normal_copy(&project).is_err());
     assert!(persistence::save(&path, &project).is_err());
     assert_eq!(fs::read(&path).unwrap(), before);

@@ -3,11 +3,95 @@ use solidcraft_geom::{
     bspline::{
         Dir, HPoint, MAX_SPLINE_DEGREE, NurbsSurface, SplineError, SplineResult, insert_knot,
     },
-    spline_reduction::{reduce_bezier_degree, remove_curve_knot},
+    spline_reduction::{reduce_bezier_degree, reduce_curve_knots, remove_curve_knot},
 };
 
 fn missing() -> SplineError {
     SplineError::Invalid("expected a removable knot".into())
+}
+
+#[test]
+fn disjoint_spans_share_the_tolerance_but_overlapping_edits_accumulate() -> SplineResult<()> {
+    fn reduce(y: &[f64]) -> SplineResult<(usize, f64)> {
+        let mut knots = vec![0.];
+        let mut ctrl = Vec::new();
+        for (i, &value) in y.iter().enumerate() {
+            knots.push(i as f64);
+            ctrl.push(HPoint::weighted(Vec3::new(1e12 + i as f64, value, 0.), 1.));
+        }
+        knots.push((y.len() - 1) as f64);
+        let result = reduce_curve_knots(1, &knots, &ctrl, 0.1, &|| false)?.ok_or_else(missing)?;
+        let bound = result.position_error_bound;
+        let (new_knots, new_ctrl) = result.value;
+        // The difference of two piecewise-linear polynomial curves is
+        // affine on each original span. Its maximum occurs at a knot.
+        for &t in &knots {
+            let a = de_boor(1, &knots, &ctrl, t)?;
+            let b = de_boor(1, &new_knots, &new_ctrl, t)?;
+            assert!(
+                a.dist(b) <= bound + 1e-13,
+                "t={t}: {a:?} {b:?}, bound={bound}"
+            );
+        }
+        assert!(bound <= 0.1);
+        Ok((new_ctrl.len(), bound))
+    }
+    // Two independent 0.075 changes are both legal under one 0.1 budget.
+    let (count, bound) = reduce(&[0., 0.075, 0., -1., 0., 0.075, 0.])?;
+    assert_eq!(count, 5);
+    assert!((0.075..0.076).contains(&bound));
+    // Each individual removal can be cheap, but a single straight line
+    // would miss the middle by 0.12. Reusing 0.1 at every step is wrong.
+    let (count, _) = reduce(&[0., 0.095, 0.12, 0.095, 0.])?;
+    assert!((3..5).contains(&count));
+    Ok(())
+}
+
+#[test]
+fn adaptive_reduction_checks_all_degrees_with_an_independent_de_boor() -> SplineResult<()> {
+    let mut seed = 0x2026_1212_u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 11) as f64 / ((1_u64 << 53) as f64)
+    };
+    for degree in 1..=MAX_SPLINE_DEGREE {
+        let mut removed = 0;
+        for case in 0..48 {
+            let mut knots = vec![-1.; degree + 1];
+            for k in 1..10 {
+                let t = -1. + k as f64 * 0.2;
+                knots.extend(std::iter::repeat_n(t, 1 + (k + case) % degree));
+            }
+            knots.extend(std::iter::repeat_n(1., degree + 1));
+            let mut ctrl = (0..knots.len() - degree - 1)
+                .map(|_| HPoint::weighted(Vec3::new(random(), random(), random()), 0.1 + random()))
+                .collect::<Vec<_>>();
+            for t in [-0.95, -0.15, 0.06, 0.95] {
+                (knots, ctrl) = insert_knot(degree, &knots, &ctrl, t)?;
+            }
+            let tolerance = [1e-9, 0.02, 0.4, 1.5][case % 4];
+            let r = reduce_curve_knots(degree, &knots, &ctrl, tolerance, &|| false)?
+                .ok_or_else(missing)?;
+            let (rk, rc) = r.value;
+            assert!(r.position_error_bound <= tolerance);
+            assert_eq!(ctrl.first(), rc.first());
+            assert_eq!(ctrl.last(), rc.last());
+            removed += ctrl.len() - rc.len();
+            for span in knots.windows(2).filter(|s| s[0] < s[1]) {
+                for f in [0., 0.13, 0.5, 0.94] {
+                    let t = span[0] + f * (span[1] - span[0]);
+                    let a = de_boor(degree, &knots, &ctrl, t)?;
+                    let b = de_boor(degree, &rk, &rc, t)?;
+                    assert!(
+                        a.dist(b) <= r.position_error_bound + 2e-12,
+                        "degree={degree} case={case} t={t}"
+                    );
+                }
+            }
+        }
+        assert!(removed >= 48 * 4, "degree {degree} removed {removed}");
+    }
+    Ok(())
 }
 
 // Independent point oracle: de Boor recursion, not the removal equations
