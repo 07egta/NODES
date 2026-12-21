@@ -811,7 +811,10 @@ mod tests {
         assert!(error.err().is_some_and(|text| text.contains("APIキー")));
 
         let busy = DryRun::replying(409, "");
-        let start = send(&busy, PrinterKind::OctoPrint, &t, None, b"G28\n", "a", true);
+        // The upload is refused first, so check the start step on its own.
+        let requests =
+            plan_send(PrinterKind::OctoPrint, &t, None, b"G28\n", "a", true).unwrap_or_default();
+        let start = run(&busy, requests.get(1..).unwrap_or_default());
         assert!(
             start
                 .err()

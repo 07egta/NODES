@@ -493,13 +493,10 @@ pub fn verify_vase(
         let pos = [required(x)?, required(y)?, required(z)?];
         bounded(pos, settings.bed_mm)?;
         if !is_body {
-            let purge_x = if purge_moves == 1 {
-                10.0
-            } else {
-                130.0_f64.min(settings.bed_mm[0] - 10.0)
-            };
+            let (x0, x1, y) = purge_span(&printer);
+            let purge_x = if purge_moves == 1 { x0 } else { x1 };
             within(pos[0], purge_x, 0.0005)?;
-            within(pos[1], 4.0, 0.0)?;
+            within(pos[1], y, 0.0005)?;
             within(pos[2], settings.layer_height_mm, 0.00005)?;
         }
         if let Some(f) = f {
