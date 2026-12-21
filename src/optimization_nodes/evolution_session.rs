@@ -96,16 +96,16 @@ impl EvolutionRequest {
     }
 }
 
-fn score(f: &expr::Expr, genes: &[f64], maximize: bool) -> Result<f64, String> {
+fn score(f: &expr::Expr, genes: &[f64], maximize: bool) -> f64 {
     let mut vars = [0.; 4];
     for (slot, &gene) in vars.iter_mut().zip(genes) {
         *slot = gene;
     }
-    let value = f.eval(vars)?;
-    if !value.is_finite() {
-        return Ok(f64::INFINITY);
-    }
-    Ok(if maximize { -value } else { value })
+    let value = match f.eval(vars) {
+        Ok(value) if value.is_finite() => value,
+        _ => return f64::INFINITY,
+    };
+    if maximize { -value } else { value }
 }
 
 /// Candidate RNG and selection remain on the calling thread. Worker completion
@@ -123,7 +123,7 @@ pub(super) fn score_batch(
         let mut scores = Vec::with_capacity(population.len());
         for genes in population {
             budget.check()?;
-            scores.push(score(f, genes, maximize)?);
+            scores.push(score(f, genes, maximize));
             budget.check()?;
         }
         return Ok(scores);
@@ -142,7 +142,7 @@ pub(super) fn score_batch(
                     if Instant::now() >= deadline {
                         return Err(super::TIMEOUT_ERROR.into());
                     }
-                    values.push(score(f, gene, maximize)?);
+                    values.push(score(f, gene, maximize));
                 }
                 Ok::<_, String>(values)
             });

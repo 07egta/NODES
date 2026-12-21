@@ -398,33 +398,57 @@ fn ranks(pop: &[Candidate], directions: &[Direction]) -> Vec<Vec<usize>> {
     result
 }
 
+#[allow(clippy::needless_range_loop)] // objective and gene dimension indexing
+fn add_spread(
+    pop: &[Candidate],
+    front: &[usize],
+    distance: &mut [f64],
+    order: &mut Vec<usize>,
+    value: impl Fn(&Candidate) -> f64,
+) -> bool {
+    order.clear();
+    order.extend_from_slice(front);
+    order.sort_by(|&a, &b| {
+        value(&pop[a])
+            .total_cmp(&value(&pop[b]))
+            .then(pop[a].id.cmp(&pop[b].id))
+    });
+    let (Some(&first), Some(&last)) = (order.first(), order.last()) else {
+        return false;
+    };
+    let low = value(&pop[first]);
+    let high = value(&pop[last]);
+    let scale = low.abs().max(high.abs());
+    if low == high || scale == 0. {
+        return false;
+    }
+    // Scale before subtracting, avoiding overflow on extreme finite values.
+    let range = high / scale - low / scale;
+    if range <= 0. {
+        return false;
+    }
+    distance[first] = f64::INFINITY;
+    distance[last] = f64::INFINITY;
+    for window in order.windows(3) {
+        let span = value(&pop[window[2]]) / scale - value(&pop[window[0]]) / scale;
+        distance[window[1]] += span / range;
+    }
+    true
+}
+
 fn crowding(pop: &[Candidate], front: &[usize], dimensions: usize, distance: &mut [f64]) {
+    let mut order = Vec::with_capacity(front.len());
+    let mut varied = false;
     for d in 0..dimensions {
-        let mut order = front.to_vec();
-        order.sort_by(|&a, &b| {
-            pop[a].objectives[d]
-                .total_cmp(&pop[b].objectives[d])
-                .then(pop[a].id.cmp(&pop[b].id))
-        });
-        let (Some(&first), Some(&last)) = (order.first(), order.last()) else {
-            continue;
-        };
-        let low = pop[first].objectives[d];
-        let high = pop[last].objectives[d];
-        let scale = low.abs().max(high.abs());
-        if low == high || scale == 0. {
-            continue;
-        }
-        // Scale before subtracting, avoiding overflow on extreme finite values.
-        let range = high / scale - low / scale;
-        if range <= 0. {
-            continue;
-        }
-        distance[first] = f64::INFINITY;
-        distance[last] = f64::INFINITY;
-        for window in order.windows(3) {
-            let span = pop[window[2]].objectives[d] / scale - pop[window[0]].objectives[d] / scale;
-            distance[window[1]] += span / range;
+        varied = add_spread(pop, front, distance, &mut order, |c| c.objectives[d]) || varied;
+    }
+    // When every objective is constant/duplicated across the front, objective
+    // crowding cannot spread survivors. Normalize by gene coordinates so the
+    // choice is not left only to the attempt-ID tie-break.
+    if !varied && !front.is_empty() {
+        let gene_dimensions = pop[front[0]].genes.len();
+        for d in 0..gene_dimensions {
+            add_spread(pop, front, distance, &mut order, |c| c.genes[d]);
         }
     }
 }

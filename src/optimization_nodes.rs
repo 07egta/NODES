@@ -564,7 +564,7 @@ pub fn validate_evolution_objectives(script: &str) -> Result<(), String> {
     objective_lines(script).map(|_| ())
 }
 
-/// Score to minimize. Non-finite values rank last instead of aborting.
+/// Score to minimize. Invalid or non-finite values rank last instead of aborting.
 fn evolution_score(
     f: &expr::Expr,
     genes: &[f64],
@@ -576,11 +576,12 @@ fn evolution_score(
     for (slot, &gene) in vars.iter_mut().zip(genes) {
         *slot = gene;
     }
-    let raw = f.eval(vars)?;
+    let raw = f.eval(vars);
     budget.check()?;
-    if !raw.is_finite() {
-        return Ok(f64::INFINITY);
-    }
+    let raw = match raw {
+        Ok(value) if value.is_finite() => value,
+        _ => return Ok(f64::INFINITY),
+    };
     Ok(if maximize { -raw } else { raw })
 }
 
@@ -636,6 +637,57 @@ fn eigen_symmetric(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
     ((0..n).map(|i| a[i][i]).collect(), v)
 }
 
+const COVARIANCE_FLOOR: f64 = 1e-12;
+
+fn reset_covariance(cov: &mut [Vec<f64>]) {
+    for (i, row) in cov.iter_mut().enumerate() {
+        for (j, value) in row.iter_mut().enumerate() {
+            *value = f64::from(u8::from(i == j));
+        }
+    }
+}
+
+/// Symmetrize and project a covariance matrix onto finite symmetric positive
+/// definite matrices whose eigenvalues are at least `floor`. Non-finite input
+/// or a failed decomposition resets the matrix to identity. Returns whether the
+/// matrix stayed usable without a reset.
+#[allow(clippy::needless_range_loop)] // dense symmetric matrix index arithmetic
+fn repair_covariance(cov: &mut [Vec<f64>], floor: f64) -> bool {
+    let n = cov.len();
+    if !floor.is_finite() || floor <= 0. || cov.iter().any(|row| row.iter().any(|v| !v.is_finite()))
+    {
+        reset_covariance(cov);
+        return false;
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            let value = 0.5 * cov[i][j] + 0.5 * cov[j][i];
+            cov[i][j] = value;
+            cov[j][i] = value;
+        }
+    }
+    let (values, basis) = eigen_symmetric(cov);
+    if values.iter().any(|v| !v.is_finite())
+        || basis.iter().any(|row| row.iter().any(|v| !v.is_finite()))
+    {
+        reset_covariance(cov);
+        return false;
+    }
+    let clamped: Vec<f64> = values.iter().map(|&value| value.max(floor)).collect();
+    for i in 0..n {
+        for j in i..n {
+            let value: f64 = (0..n).map(|k| basis[i][k] * clamped[k] * basis[j][k]).sum();
+            if !value.is_finite() {
+                reset_covariance(cov);
+                return false;
+            }
+            cov[i][j] = value;
+            cov[j][i] = value;
+        }
+    }
+    true
+}
+
 /// Standard (mu/mu_w, lambda)-CMA-ES. Samples are clamped to the bounds before
 /// evaluation; the update uses the clamped steps.
 #[allow(clippy::needless_range_loop)] // dense matrix and vector index arithmetic
@@ -679,7 +731,10 @@ fn cma_es(setup: &EvolutionSetup, f: &expr::Expr, budget: &Budget<'_>) -> Result
     for generation in 0..setup.generations {
         budget.check()?;
         let (eigenvalues, basis) = eigen_symmetric(&cov);
-        let roots: Vec<f64> = eigenvalues.iter().map(|&e| e.max(1e-300).sqrt()).collect();
+        let roots: Vec<f64> = eigenvalues
+            .iter()
+            .map(|&e| e.max(COVARIANCE_FLOOR).sqrt())
+            .collect();
         let mut samples: Vec<(f64, Vec<f64>, Vec<f64>)> = Vec::with_capacity(lambda);
         for _ in 0..lambda {
             budget.check()?;
@@ -753,8 +808,17 @@ fn cma_es(setup: &EvolutionSetup, f: &expr::Expr, budget: &Budget<'_>) -> Result
                 cov[i][j] = value;
             }
         }
+        let repaired = repair_covariance(&mut cov, COVARIANCE_FLOOR);
+        if !repaired {
+            p_c.fill(0.);
+            p_s.fill(0.);
+        }
         sigma *= ((c_s / d_s) * (p_s_norm / chi - 1.)).exp();
-        let max_root = roots.iter().cloned().fold(0., f64::max);
+        let max_root = if repaired {
+            roots.iter().cloned().fold(0., f64::max)
+        } else {
+            1.
+        };
         if !sigma.is_finite() || sigma * max_root < 1e-12 {
             break;
         }
@@ -790,7 +854,14 @@ fn nsga2(
             };
             objectives.len()
         ],
-        constraints: Vec::new(),
+        // Mark candidates with an invalid or non-finite objective as infeasible so
+        // they rank behind finite candidates, matching the GA/CMA-ES rank-last rule.
+        constraints: vec![evolution_search::Constraint {
+            relation: evolution_search::Relation::AtMost,
+            target: 0.,
+            tolerance: 0.,
+            scale: 1.,
+        }],
         population: setup.population,
         generations: setup.generations,
         evaluation_budget: setup.population * setup.generations,
@@ -812,8 +883,15 @@ fn nsga2(
                 *slot = gene;
             }
             let mut values = Vec::with_capacity(objectives.len());
+            let mut invalid = false;
             for f in objectives {
-                values.push(f.eval(vars)?);
+                match f.eval(vars) {
+                    Ok(value) if value.is_finite() => values.push(value),
+                    _ => {
+                        invalid = true;
+                        values.push(0.);
+                    }
+                }
             }
             if budget.check().is_err() {
                 halt.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -821,7 +899,7 @@ fn nsga2(
             }
             Ok(evolution_search::Observation {
                 objectives: values,
-                constraints: Vec::new(),
+                constraints: vec![if invalid { 1. } else { 0. }],
             })
         },
     )?;
@@ -1165,6 +1243,95 @@ mod tests {
         .unwrap();
         assert!((genes[0] - 1.).abs() < 0.05, "{genes:?}");
         assert!((genes[1] - 1.).abs() < 0.1, "{genes:?}");
+    }
+
+    #[test]
+    fn covariance_repair_keeps_symmetry_spd_and_recovers_nonfinite() {
+        let mut asymmetric_indefinite = vec![vec![4., 10.], vec![0., 4.]];
+        assert!(repair_covariance(
+            &mut asymmetric_indefinite,
+            COVARIANCE_FLOOR
+        ));
+        assert_eq!(asymmetric_indefinite[0][1], asymmetric_indefinite[1][0]);
+        assert!(
+            asymmetric_indefinite
+                .iter()
+                .flatten()
+                .all(|value| value.is_finite())
+        );
+        let (values, _) = eigen_symmetric(&asymmetric_indefinite);
+        assert!(
+            values.iter().all(|&value| value >= COVARIANCE_FLOOR * 0.5),
+            "{values:?}"
+        );
+
+        let mut broken = vec![vec![f64::NAN, 1.], vec![1., f64::INFINITY]];
+        assert!(!repair_covariance(&mut broken, COVARIANCE_FLOOR));
+        let (values, _) = eigen_symmetric(&broken);
+        assert!(
+            values.iter().all(|&value| (value - 1.).abs() < 1e-12),
+            "{values:?}"
+        );
+        assert_eq!(broken[0][1], 0.);
+        assert_eq!(broken[1][0], 0.);
+    }
+
+    #[test]
+    fn invalid_objective_candidates_rank_last_across_evolution_methods() {
+        let f = expr::parse("sqrt(x)").unwrap();
+        let s = EvolutionSetup {
+            bounds: vec![(-4., 4.)],
+            population: 16,
+            generations: 12,
+            seed: 7,
+            maximize: false,
+        };
+        let inputs = vec![
+            list(&[-4.]),
+            list(&[4.]),
+            Tree::single(Value::Number(16.)),
+            Tree::single(Value::Number(12.)),
+            Tree::single(Value::Number(7.)),
+            Tree::single(Value::Number(0.)),
+            Tree::single(Value::Number(250.)),
+        ];
+        let ga = evolve(&inputs, &f, &open_budget()).unwrap();
+        let cma = cma_es(&s, &f, &open_budget()).unwrap();
+        let objectives = objective_lines("sqrt(x)").unwrap();
+        let nsga = nsga2(&s, &objectives, &open_budget()).unwrap();
+        assert_eq!(ga.len(), 1);
+        assert_eq!(cma.len(), 1);
+        assert!(!nsga.is_empty());
+        for genes in [&ga, &cma].into_iter().chain(nsga.iter()) {
+            assert!(genes.iter().all(|value| value.is_finite()), "{genes:?}");
+            assert!(genes[0] >= 0., "{genes:?}");
+        }
+    }
+
+    #[test]
+    fn all_invalid_evaluations_fail_consistently_across_evolution_methods() {
+        let f = expr::parse("sqrt(x)").unwrap();
+        let s = EvolutionSetup {
+            bounds: vec![(-4., -1.)],
+            population: 8,
+            generations: 4,
+            seed: 3,
+            maximize: false,
+        };
+        let inputs = vec![
+            list(&[-4.]),
+            list(&[-1.]),
+            Tree::single(Value::Number(8.)),
+            Tree::single(Value::Number(4.)),
+            Tree::single(Value::Number(3.)),
+            Tree::single(Value::Number(0.)),
+            Tree::single(Value::Number(250.)),
+        ];
+        let message = "評価値が有限の解が見つかりませんでした。";
+        assert_eq!(evolve(&inputs, &f, &open_budget()).unwrap_err(), message);
+        assert_eq!(cma_es(&s, &f, &open_budget()).unwrap_err(), message);
+        let objectives = objective_lines("sqrt(x)").unwrap();
+        assert_eq!(nsga2(&s, &objectives, &open_budget()).unwrap_err(), message);
     }
 
     #[test]
