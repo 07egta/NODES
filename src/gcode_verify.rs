@@ -2,9 +2,9 @@
 //! Not a general firmware interpreter or a certificate of machine safety.
 
 use crate::gcode_job::{
-    Firmware, GcodeJob, MAX_OUTPUT_BYTES, Move, Op, PathKind, Piece, ScriptMode, Stats,
-    arc_geometry, bridge_fan_switch, dist3, extrusion_e, leveling_command, purge_span, run_pieces,
-    run_points,
+    Firmware, GcodeJob, MAX_OUTPUT_BYTES, MIN_ARC_SEGMENTS, Move, Op, PathKind, Piece, ScriptMode,
+    Stats, arc_geometry, bridge_fan_switch, dist3, extrusion_e, leveling_command, purge_span,
+    run_pieces, run_points,
 };
 use std::io::Write;
 use std::path::Path;
@@ -509,8 +509,14 @@ impl<'a> BodyRead<'a> {
             return Ok(());
         }
         let run = std::mem::take(&mut self.run);
-        let pts = run_points(&run);
         let tol = self.job.profile.arc_tol_mm;
+        if tol <= 0.0 || run.len() < MIN_ARC_SEGMENTS {
+            for m in &run {
+                self.line_piece(m)?;
+            }
+            return Ok(());
+        }
+        let pts = run_points(&run);
         for piece in run_pieces(&run, tol) {
             match piece {
                 Piece::Line(k) => {
@@ -906,6 +912,31 @@ mod tests {
         job
     }
 
+    fn body_read<'a>(job: &'a GcodeJob, lines: Vec<&'a str>, start: [f64; 3]) -> BodyRead<'a> {
+        BodyRead {
+            job,
+            lines: lines.into_iter(),
+            markers: Vec::new().into_iter(),
+            off: job.printer.offset(),
+            report: OutputAudit::default(),
+            e_abs: 0.0,
+            actual_e: 0.0,
+            expected_filament: 0.0,
+            expected_length: 0.0,
+            last_position: Some(start),
+            last_z: start[2],
+            top_z: 0.0,
+            feed: None,
+            fan: false,
+            next_change: 0,
+            last_layer: None,
+            normal_fan: 0.0,
+            bridge_fan: None,
+            bridge_active: false,
+            run: Vec::new(),
+        }
+    }
+
     #[test]
     fn automatic_round_trip_checks_both_e_modes_and_origins() {
         for preset in [
@@ -946,7 +977,13 @@ mod tests {
             text.replacen("M82", "M83", 1),
             text.replacen(print, &format!("{print} E0"), 1),
             text.replacen(print, &print.replacen(e, "E999", 1), 1),
+            text.replacen(print, &format!("{print} I0.000"), 1),
+            text.replacen(print, &format!("{print} J0.000"), 1),
+            text.replacen(print, &format!("{print} I0.000 J0.000"), 1),
             text.replacen(travel, &travel.replacen(f, "F-1", 1), 1),
+            text.replacen(travel, &format!("{travel} I0.000"), 1),
+            text.replacen(travel, &format!("{travel} J0.000"), 1),
+            text.replacen(travel, &format!("{travel} I0.000 J0.000"), 1),
             text.replacen(travel, "G0 XNaN Y0 Z0 F9000", 1),
             text.replacen("M104 S220", "M104 S301", 1),
             text.replacen("M140 S0", "", 1),
@@ -1158,6 +1195,7 @@ mod tests {
             tokens[0] = "G1";
             tokens.join(" ")
         };
+        let straight_with_center = arc.replacen("G3", "G1", 1);
         for corrupt in [
             arc.replacen("G3", "G2", 1),
             without('I'),
@@ -1170,6 +1208,7 @@ mod tests {
             replace('I', "Iabc"),
             format!("{arc} K1"),
             straight,
+            straight_with_center,
         ] {
             assert_ne!(corrupt, arc);
             let changed = text.replacen(arc, &corrupt, 1);
@@ -1194,6 +1233,58 @@ mod tests {
         assert!((quarter.1 - PI / 2.0).abs() < 1e-12);
         assert!(arc_geometry([0.0, 0.0], [1.0, 0.0], [0.0, 0.0], true).is_none());
         assert!(arc_geometry([1.0, 0.0], [0.0, 0.0], [0.0, 0.0], true).is_none());
+    }
+
+    #[test]
+    fn arc_piece_accepts_a_full_circle() {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
+        job.profile.relative_e = false;
+        let feed = 50.0;
+        let rate = extrusion_e(
+            1.0,
+            job.profile.width,
+            job.profile.layer_h,
+            job.printer.filament_d,
+        ) * job.profile.flow_pct
+            / 100.0;
+        let center = [60.0, 50.0];
+        let points = [
+            [50.0, 50.0],
+            [60.0, 40.0],
+            [70.0, 50.0],
+            [60.0, 60.0],
+            [50.0, 50.0],
+        ];
+        let mut segs = Vec::new();
+        for pair in points.windows(2) {
+            let from = [pair[0][0], pair[0][1], 0.2];
+            let to = [pair[1][0], pair[1][1], 0.2];
+            segs.push(Move {
+                op: Op::Print,
+                from,
+                to,
+                feed,
+                e: dist3(from, to) * rate,
+                kind: PathKind::Outer,
+                layer: 0,
+                hop: false,
+                bridge: false,
+            });
+        }
+        let arc_len = 2.0 * PI * 10.0;
+        let expected_e = arc_len * rate;
+        let line = format!(
+            "G3 X50.000 Y50.000 Z0.200 I10.000 J0.000 E{expected_e:.5} F{:.0}",
+            feed * 60.0
+        );
+        let start = segs[0].from;
+        let mut read = body_read(&job, vec![line.as_str()], start);
+        read.arc_piece(&segs, start, true, center).unwrap();
+        assert_eq!(read.report.print_moves, 1);
+        assert!((read.report.print_mm - arc_len).abs() < 1e-9);
+        assert!((read.report.filament_mm - expected_e).abs() < 0.00001);
+        assert!((read.expected_length - arc_len).abs() < 1e-9);
+        assert!((read.expected_filament - expected_e).abs() < 1e-9);
     }
 
     #[test]

@@ -1676,7 +1676,14 @@ impl Body<'_> {
             return Ok(());
         }
         let run = std::mem::take(&mut self.run);
-        let pieces = run_pieces(&run, self.job.profile.arc_tol_mm);
+        let tol = self.job.profile.arc_tol_mm;
+        if tol <= 0.0 || run.len() < MIN_ARC_SEGMENTS {
+            for m in &run {
+                self.print_line(m)?;
+            }
+            return Ok(());
+        }
+        let pieces = run_pieces(&run, tol);
         let pts = run_points(&run);
         for piece in pieces {
             match piece {
@@ -2566,7 +2573,7 @@ fn in_range(v: f64, lo: f64, hi: f64) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Fewest segments that may become one arc. Shorter runs stay lines.
-const MIN_ARC_SEGMENTS: usize = 3;
+pub(crate) const MIN_ARC_SEGMENTS: usize = 3;
 /// Most segments one arc may cover.
 const MAX_ARC_SEGMENTS: usize = 64;
 /// Larger radii are nearly straight; lines are kept there.
@@ -2720,14 +2727,21 @@ fn arc_through(window: &[[f64; 3]], tol: f64) -> Option<(bool, [f64; 2])> {
         return None;
     }
     // Being on the circle is not enough: a straight chord between two vertices
-    // cuts inside the arc. The closest point of each chord to the centre gives the
-    // maximum gap (the sagitta when the vertices are on the circle), which must
-    // stay within the same tolerance as the vertices.
+    // cuts across the circle. For a chord sweeping at most half a turn, the
+    // largest gap to the swept arc is the sagitta `r - closest`. For a chord
+    // sweeping more than half a turn the chord stays on the minor side while the
+    // arc goes the long way round, so the largest gap is `r + closest`.
     for pair in window.windows(2) {
         let (Some(p), Some(q)) = (pair.first(), pair.get(1)) else {
             return None;
         };
         let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let (tp, tq) = (angle(p), angle(q));
+        let sweep = if ccw {
+            (tq - tp).rem_euclid(2.0 * PI)
+        } else {
+            (tp - tq).rem_euclid(2.0 * PI)
+        };
         let len2 = dx * dx + dy * dy;
         let closest = if len2 > 1e-24 {
             let t = (((ux - p[0]) * dx + (uy - p[1]) * dy) / len2).clamp(0.0, 1.0);
@@ -2735,7 +2749,12 @@ fn arc_through(window: &[[f64; 3]], tol: f64) -> Option<(bool, [f64; 2])> {
         } else {
             (p[0] - ux).hypot(p[1] - uy)
         };
-        if (r - closest).abs() > tol + 1e-9 {
+        let gap = if sweep > PI {
+            r + closest
+        } else {
+            (r - closest).abs()
+        };
+        if gap > tol + 1e-9 {
             return None;
         }
     }
@@ -3685,6 +3704,81 @@ mod tests {
                 .any(|l| l.starts_with("G2 ") || l.starts_with("G3 ")),
             "{text}"
         );
+    }
+
+    #[test]
+    fn arc_fitting_rejects_chords_sweeping_more_than_half_a_turn() {
+        let pts = |radius: f64, degrees: &[f64]| -> Vec<[f64; 3]> {
+            degrees
+                .iter()
+                .map(|&d| {
+                    let t = d.to_radians();
+                    [30.0 + radius * t.cos(), 30.0 + radius * t.sin(), 0.2]
+                })
+                .collect()
+        };
+        // Radius 10, tolerance 0.02: the minor-side gap of a 6 degree chord is
+        // only 0.014 mm, but the swept 354 degree arc goes almost 20 mm away from
+        // that chord. Leading and trailing major chords in both directions must
+        // stay straight lines.
+        for degrees in [
+            &[0.0, 354.0, 356.0, 358.0][..],
+            &[0.0, 2.0, 4.0, 358.0][..],
+            &[0.0, -354.0, -356.0, -358.0][..],
+            &[0.0, -2.0, -4.0, -358.0][..],
+        ] {
+            let window = pts(10.0, degrees);
+            assert!(arc_through(&window, 0.02).is_none(), "{degrees:?}");
+            let pieces = fit_arcs(&window, 0.02);
+            assert_eq!(pieces.len(), degrees.len() - 1, "{degrees:?}: {pieces:?}");
+            assert!(
+                pieces.iter().all(|p| matches!(*p, Piece::Line(_))),
+                "{degrees:?}: {pieces:?}"
+            );
+        }
+        let mut job = job_with(vec![PathSeg {
+            pts: pts(10.0, &[0.0, 354.0, 356.0, 358.0]),
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }]);
+        job.profile.arc_tol_mm = 0.02;
+        let (text, _) = job.render(&never).unwrap();
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("G2 ") || l.starts_with("G3 ")),
+            "{text}"
+        );
+
+        // A major arc whose individual chords each sweep no more than half a turn
+        // is still valid: 240 degrees in 60 degree chords.
+        let major = pts(2.0, &[0.0, 60.0, 120.0, 180.0, 240.0]);
+        let pieces = fit_arcs(&major, 0.4);
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        assert!(
+            matches!(
+                pieces[0],
+                Piece::Arc {
+                    first: 0,
+                    last: 4,
+                    ccw: true,
+                    ..
+                }
+            ),
+            "{pieces:?}"
+        );
+        let mut job = job_with(vec![PathSeg {
+            pts: major,
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }]);
+        job.profile.arc_tol_mm = 0.4;
+        let (text, _) = job.render(&never).unwrap();
+        assert!(text.lines().any(|l| l.starts_with("G3 ")), "{text}");
     }
 
     #[test]
