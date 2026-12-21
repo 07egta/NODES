@@ -1,7 +1,7 @@
 //! Cluster input fan-out contracts. Run with cargo test --test cluster_fanout.
 use nodes::cluster::{self, ClusterPort};
 use nodes::engine::Evaluator;
-use nodes::model::{Graph, NodeId, NodeKind, Tree};
+use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
 
 fn evaluate(graph: &Graph, id: NodeId) -> Result<Tree, String> {
     Evaluator::default()
@@ -123,6 +123,141 @@ fn renaming_an_inner_node_updates_the_outside_port_label() {
     let after = cluster::input_label(&graph, &outer, 0, spec);
     assert!(after.starts_with("足し算の新しい名前"), "got {after}");
     assert_ne!(before, after);
+}
+
+/// Definition `state + step` wrapped in a repetition node. Input 1 starts at `start` and is
+/// fed back each repetition; input 2 is the fixed `step` (1), so the result is `start + count`.
+fn counting_loop(count: f64, start: f64) -> Result<(Graph, NodeId), String> {
+    let mut graph = Graph::default();
+    let first = graph.add(NodeKind::Number, [0., 0.])?;
+    let step = graph.add(NodeKind::Number, [0., 100.])?;
+    graph
+        .node_mut(first)
+        .ok_or("missing number")?
+        .params
+        .insert("value".into(), start);
+    graph
+        .node_mut(step)
+        .ok_or("missing number")?
+        .params
+        .insert("value".into(), 1.);
+    let add = graph.add(NodeKind::Add, [200., 0.])?;
+    graph.connect(first, add, "a")?;
+    graph.connect(step, add, "b")?;
+    let grouped = cluster::group_nodes(&mut graph, &[add], "Step")?;
+    let def_id = graph
+        .node(grouped)
+        .and_then(|node| node.cluster)
+        .ok_or("missing definition")?;
+    let looped = cluster::instantiate_loop(&mut graph, def_id, [400., 0.])?;
+    graph.connect(first, looped, "in0")?;
+    graph.connect(step, looped, "in1")?;
+    graph
+        .node_mut(looped)
+        .ok_or("missing loop")?
+        .params
+        .insert(cluster::LOOP_COUNT_KEY.into(), count);
+    Ok((graph, looped))
+}
+
+#[test]
+fn repetition_feeds_each_output_back_into_the_first_input() -> Result<(), String> {
+    for count in [1., 2., 7.] {
+        let (graph, looped) = counting_loop(count, 10.)?;
+        graph.validate()?;
+        // start 10, plus one step per repetition.
+        let value = evaluate(&graph, looped)?;
+        let expected = Tree::single(Value::Number(10. + count));
+        assert_eq!(value, expected, "count {count}");
+    }
+    Ok(())
+}
+
+#[test]
+fn repetition_count_must_be_an_integer_from_one_to_one_thousand() -> Result<(), String> {
+    for bad in [0., -1., 1.5, 1001., f64::NAN] {
+        let (graph, _) = counting_loop(bad, 0.)?;
+        assert!(graph.validate().is_err(), "count {bad} was accepted");
+    }
+    let (graph, _) = counting_loop(1000., 0.)?;
+    graph.validate()?;
+    Ok(())
+}
+
+#[test]
+fn repetition_stops_when_cancelled() -> Result<(), String> {
+    let (graph, _) = counting_loop(50., 0.)?;
+    let evaluation = Evaluator::default().evaluate(&graph, &|| true);
+    assert!(evaluation.cancelled);
+    Ok(())
+}
+
+#[test]
+fn nested_feedback_and_independent_instances_survive_project_round_trip() -> Result<(), String> {
+    let (mut graph, inner) = counting_loop(3., 10.)?;
+    let outer = cluster::group_nodes(&mut graph, &[inner], "Nested step")?;
+    let node = graph.node(outer).ok_or("missing outer")?.clone();
+    let def_id = node.cluster.ok_or("missing outer definition")?;
+    let first = cluster::instantiate_loop(&mut graph, def_id, [600., 0.])?;
+    let second = cluster::instantiate_loop(&mut graph, def_id, [600., 100.])?;
+    for id in [first, second] {
+        for (key, source) in &node.inputs {
+            graph.connect(*source, id, key)?;
+        }
+    }
+    for (id, count) in [(first, 2.), (second, 4.)] {
+        graph
+            .node_mut(id)
+            .ok_or("missing loop")?
+            .params
+            .insert(cluster::LOOP_COUNT_KEY.into(), count);
+    }
+    graph.validate()?;
+    let project = nodes::persistence::Project::new("Nested repetition", graph.clone());
+    let bytes = serde_json::to_vec(&project).map_err(|e| e.to_string())?;
+    let loaded = nodes::persistence::decode_project(&bytes)?;
+    assert_eq!(loaded.graph, graph);
+    // Each outer repetition runs three inner repetitions.
+    for candidate in [&graph, &loaded.graph] {
+        assert_eq!(
+            evaluate(candidate, outer)?,
+            Tree::single(Value::Number(13.))
+        );
+        assert_eq!(
+            evaluate(candidate, first)?,
+            Tree::single(Value::Number(16.))
+        );
+        assert_eq!(
+            evaluate(candidate, second)?,
+            Tree::single(Value::Number(22.))
+        );
+        assert_eq!(
+            evaluate(candidate, first)?,
+            Tree::single(Value::Number(16.))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn creating_feedback_without_a_state_port_is_atomic() -> Result<(), String> {
+    let mut inner = Graph::default();
+    let output = inner.add(NodeKind::Number, [0., 0.])?;
+    let mut graph = Graph {
+        clusters: vec![cluster::ClusterDef {
+            id: 1,
+            name: "Constant".into(),
+            graph: inner,
+            inputs: Vec::new(),
+            output,
+        }],
+        ..Graph::default()
+    };
+    graph.validate()?;
+    let before = graph.clone();
+    assert!(cluster::instantiate_loop(&mut graph, 1, [0., 0.]).is_err());
+    assert_eq!(graph, before);
+    Ok(())
 }
 
 /// Regression tests moved from cluster_bake_topology_graph.rs.

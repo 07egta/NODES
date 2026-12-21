@@ -290,6 +290,18 @@ const TIPS: &[(NodeKind, &str)] = &[
         NodeKind::RevolvePoints,
         "点のリストを輪郭として Z 軸のまわりに回します。輪郭の両端を Z 軸上（X・Y が 0）に置くと、閉じた器になります。",
     ),
+    (
+        NodeKind::MeshVertexValenceAt,
+        "頂点番号は0始まりです。次数は異なる隣接頂点の数で、孤立頂点は0になります。同じ座標でも頂点番号が異なれば別に扱います。",
+    ),
+    (
+        NodeKind::MeshFaceComponentIds,
+        "開始面番号と最大取得数で元の面順の成分番号を取得します。共有辺で連結する面を同じ番号にし、頂点だけの接触は別成分です。",
+    ),
+    (
+        NodeKind::MeshBoundaryLoopIndices,
+        "ループ番号と開始位置は0始まりです。面の向きに沿った元の頂点番号を取得します。閉じるための最初の番号は繰り返しません。",
+    ),
 ];
 
 pub fn tip(kind: NodeKind) -> &'static str {
@@ -326,6 +338,9 @@ fn type_hint(kind: DataType) -> &'static str {
         DataType::Cage => "SubD / T-spline の制御ケージ",
         DataType::Gcode => "Gコード（機種・設定・経路）",
         DataType::Plane => "平面（原点と X・Y 軸）",
+        DataType::Path => "データツリーの枝のパス（番号の並び）",
+        DataType::Null => "値がないこと（空の枝とは別）",
+        DataType::Text => "文字列（テキストパネル・文字列の節）",
     }
 }
 
@@ -717,11 +732,9 @@ impl HelpWindow {
         }
         let mut open = true;
         let mut add = None;
-        egui::Window::new("ヘルプ · ノード辞典")
+        crate::panel_layout::FloatingPanel::Help
+            .window(ctx)
             .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([760., 540.])
             .show(ctx, |ui| {
                 let search_changed = ui
                     .horizontal(|ui| {

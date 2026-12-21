@@ -85,7 +85,7 @@ impl Report {
         let body = source.body();
         let (topology, declared_tol) = body.inspection_topology()?;
         let uses = topology.shells.iter().map(incidences).collect();
-        let chord = tol::chord(body.size());
+        let chord = tol::body_chord(body);
         let preview = source.preview();
         let count = body.face_count();
         // Separate reference run; IDs are kernel-global, not shell-local.

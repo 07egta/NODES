@@ -1,0 +1,7 @@
+{
+  "call": {"protocol":{"major":1,"minor":0},"plugin_id":"example.point-report","release":{"major":1,"minor":0,"patch":0},"node_id":"point_report","request_id":42},
+  "inputs": [
+    {"key": "point", "value": {"access": "item", "data": {"type": "point", "value": [3.0, -4.0, 12.0]}}},
+    {"key": "datum", "value": {"access": "item", "data": {"type": "number", "value": 7.5}}}
+  ]
+}
