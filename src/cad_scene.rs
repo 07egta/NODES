@@ -5,12 +5,19 @@
 //! scene. No operation silently converts exact geometry into a mesh.
 use crate::baked;
 use crate::engine::{self, Evaluator};
-use crate::model::{Graph, NodeId, NodeKind, Tree, Value};
+use crate::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 use crate::persistence::{self, Project};
 use crate::surface_kernel::{ExactSurface, Surface, SurfaceValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
+
+mod presentation;
+mod selection;
+pub use presentation::{
+    CadLayerStyle, CadLineType, CadObjectPresentation, EffectiveCadPresentation,
+};
+pub use selection::{CadSelectionFilter, CadSelectionKind};
 
 pub const MAX_CAD_OBJECTS: usize = 1024;
 pub const MAX_CAD_REFERENCES: usize = 4096;
@@ -94,6 +101,8 @@ pub struct CadObject {
     /// across project history. The legacy graph's Bake data is not canonical.
     geometry: Arc<serde_json::Value>,
     metadata: CadMetadata,
+    #[serde(default, skip_serializing_if = "CadObjectPresentation::is_default")]
+    presentation: CadObjectPresentation,
     transform: Transform,
     source: Option<SourceSlot>,
     revision: u64,
@@ -108,6 +117,10 @@ impl CadObject {
         &self.metadata
     }
 
+    pub fn presentation(&self) -> &CadObjectPresentation {
+        &self.presentation
+    }
+
     pub fn transform(&self) -> Transform {
         self.transform
     }
@@ -118,6 +131,28 @@ impl CadObject {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Read the existing validated Bake item discriminant without decoding or
+    /// tessellating geometry. Unknown tags are not misidentified as a type.
+    pub fn geometry_type(&self) -> Option<DataType> {
+        match self
+            .geometry
+            .get("branches")?
+            .get(0)?
+            .get("items")?
+            .get(0)?
+            .get("type")?
+            .as_str()?
+        {
+            "point" => Some(DataType::Point),
+            "curve" => Some(DataType::Curve),
+            "surface" => Some(DataType::Surface),
+            "brep" => Some(DataType::Brep),
+            "mesh" => Some(DataType::Mesh),
+            "cage" => Some(DataType::Cage),
+            _ => None,
+        }
     }
 
     pub fn local_value(&self, cancel: &dyn Fn() -> bool) -> Result<Value, String> {
@@ -165,13 +200,18 @@ pub struct CadScene {
     next_id: u64,
     objects: Vec<CadObject>,
     references: Vec<CadReference>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    layer_styles: BTreeMap<String, CadLayerStyle>,
 }
 
 impl CadScene {
     /// Once used, keep the ID high-water mark even after deleting everything.
     /// Only a never-used scene may be omitted for old v1 compatibility.
     pub fn is_pristine(&self) -> bool {
-        self.next_id == 0 && self.objects.is_empty() && self.references.is_empty()
+        self.next_id == 0
+            && self.objects.is_empty()
+            && self.references.is_empty()
+            && self.layer_styles.is_empty()
     }
 
     /// Undo and redo may restore geometry, but IDs already handed out in this
@@ -243,6 +283,7 @@ impl CadScene {
         {
             return Err("CAD オブジェクトの個数または ID が無効です。".into());
         }
+        self.validate_layer_styles()?;
         let mut seen = BTreeSet::new();
         for reference in &self.references {
             let object = self
@@ -600,6 +641,7 @@ impl Project {
             id,
             geometry,
             metadata,
+            presentation: CadObjectPresentation::default(),
             transform: IDENTITY_TRANSFORM,
             source,
             revision: 0,
@@ -696,6 +738,7 @@ impl Project {
         value: &Value,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(), String> {
+        self.cad_scene.require_unlocked(id)?;
         let mut candidate = self.clone();
         let object = candidate.cad_scene.get_mut(id)?;
         compatible_geometry(&object.local_value(cancel)?, value)?;
@@ -713,6 +756,7 @@ impl Project {
         transform: Transform,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(), String> {
+        self.cad_scene.require_unlocked(id)?;
         let mut candidate = self.clone();
         let object = candidate.cad_scene.get_mut(id)?;
         if object.transform != transform {
@@ -737,6 +781,7 @@ impl Project {
         id: ObjectId,
         cancel: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), String> {
+        self.cad_scene.require_unlocked(id)?;
         let source = self
             .cad_scene
             .get(id)
@@ -840,6 +885,7 @@ impl Project {
 
     /// No implicit cascading deletion of references or source nodes.
     pub fn cad_remove(&mut self, id: ObjectId) -> Result<(), String> {
+        self.cad_scene.require_unlocked(id)?;
         let mut candidate = self.clone();
         if candidate
             .cad_scene

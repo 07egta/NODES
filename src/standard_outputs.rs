@@ -198,7 +198,17 @@ fn curve_evaluation(
     let [point, derivative] = current.as_slice() else {
         return Err("曲線の微分結果が不足しています。".into());
     };
-    let tangent = unit(*derivative)?;
+    // Normalize the direction rather than its physical speed. Even finite
+    // derivative components can have an overflowing or subnormal length.
+    let unit_tangent = |d: Point3| {
+        let scale = d.iter().map(|x| x.abs()).fold(0_f64, f64::max);
+        if scale > 0. && scale.is_finite() {
+            unit(d.map(|x| x / scale))
+        } else {
+            unit(d)
+        }
+    };
+    let tangent = unit_tangent(*derivative)?;
     let endpoint = parameter == start || parameter == end;
     let angle = if endpoint && !geometry.closed()? {
         0.
@@ -214,7 +224,7 @@ fn curve_evaluation(
         let [_, derivative] = other.as_slice() else {
             return Err("曲線の微分結果が不足しています。".into());
         };
-        let other = unit(*derivative)?;
+        let other = unit_tangent(*derivative)?;
         norm(cross(tangent, other)).atan2(dot(tangent, other))
     };
     Ok(single([
@@ -303,12 +313,16 @@ fn item_values(
             let Value::Surface(surface) = args[0] else {
                 return Err("曲面を接続してください。".into());
             };
-            let sample = surface
-                .geometry()
-                .evaluate(args[1].number()?, args[2].number()?)?;
+            let geometry = surface.geometry();
+            let (u, v) = (args[1].number()?, args[2].number()?);
+            let sample = geometry.evaluate(u, v)?;
+            // Analytic sphere normals remain defined at the UV poles even
+            // when the U derivative vanishes. Keep generic singularities
+            // as errors by delegating to the existing surface normal API.
+            let normal = sample.normal().or_else(|_| geometry.normal(u, v))?;
             Ok(single([
                 Value::Point(sample.point),
-                Value::Point(sample.normal()?),
+                Value::Point(normal),
                 Value::Point(sample.du),
                 Value::Point(sample.dv),
             ]))

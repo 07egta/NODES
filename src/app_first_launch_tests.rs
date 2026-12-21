@@ -78,7 +78,7 @@ fn check_initial_profile(profile: &Path) {
     assert!(!app.canvas.hide_grid);
     assert!(app.file_path.is_none());
     assert!(app.recovery.is_empty());
-    assert!(app.toast.is_none());
+    assert!(app.toast.active().is_none());
     assert!(!app.dirty);
     let kinds: Vec<_> = app
         .project

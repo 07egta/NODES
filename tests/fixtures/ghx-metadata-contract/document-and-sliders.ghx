@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Archive name="Root">
+  <items count="1"><item name="ArchiveVersion">1</item></items>
+  <chunks count="1">
+    <chunk name="Definition">
+      <items count="0"/>
+      <chunks count="2">
+        <chunk name="DefinitionProperties">
+          <items count="3">
+            <item name="Name">Metadata roundtrip source</item>
+            <item name="Description">Independent GHX metadata fixture - 日本語 &amp; entities</item>
+            <item name="DocumentID">a1a1a1a1-b2b2-4c4c-8d8d-eeeeeeeeeeee</item>
+          </items>
+          <chunks count="0"/>
+        </chunk>
+        <chunk name="DefinitionObjects">
+          <items count="1"><item name="ObjectCount">2</item></items>
+          <chunks count="2">
+            <chunk name="Object" index="0">
+              <items count="2">
+                <item name="GUID">57da07bd-ecab-415d-9d86-af36d7073abc</item>
+                <item name="Name">Number Slider</item>
+              </items>
+              <chunks count="1">
+                <chunk name="Container">
+                  <items count="5">
+                    <item name="InstanceGuid">11111111-2222-4333-8444-555555555555</item>
+                    <item name="Name">Number Slider</item>
+                    <item name="NickName">半径 &amp; height</item>
+                    <item name="Description">User slider description &amp; 文書</item>
+                    <item name="SourceCount">0</item>
+                  </items>
+                  <chunks count="2">
+                    <chunk name="Attributes">
+                      <items count="2">
+                        <item name="Pivot"><X>-125.5</X><Y>89.25</Y></item>
+                        <item name="Selected">false</item>
+                      </items>
+                      <chunks count="0"/>
+                    </chunk>
+                    <chunk name="Slider">
+                      <items count="3">
+                        <item name="Min">-100</item>
+                        <item name="Max">100</item>
+                        <item name="Value">7.5</item>
+                      </items>
+                      <chunks count="0"/>
+                    </chunk>
+                  </chunks>
+                </chunk>
+              </chunks>
+            </chunk>
+            <chunk name="Object" index="1">
+              <items count="2">
+                <item name="GUID">57da07bd-ecab-415d-9d86-af36d7073abc</item>
+                <item name="Name">Number Slider</item>
+              </items>
+              <chunks count="1">
+                <chunk name="Container">
+                  <items count="5">
+                    <item name="InstanceGuid">66666666-7777-4888-8999-aaaaaaaaaaaa</item>
+                    <item name="Name">Number Slider</item>
+                    <item name="NickName">Second slider</item>
+                    <item name="Description">Separate description</item>
+                    <item name="SourceCount">0</item>
+                  </items>
+                  <chunks count="2">
+                    <chunk name="Attributes">
+                      <items count="2">
+                        <item name="Pivot"><X>250.125</X><Y>-310.5</Y></item>
+                        <item name="Selected">false</item>
+                      </items>
+                      <chunks count="0"/>
+                    </chunk>
+                    <chunk name="Slider">
+                      <items count="3">
+                        <item name="Min">0</item>
+                        <item name="Max">10</item>
+                        <item name="Value">2</item>
+                      </items>
+                      <chunks count="0"/>
+                    </chunk>
+                  </chunks>
+                </chunk>
+              </chunks>
+            </chunk>
+          </chunks>
+        </chunk>
+      </chunks>
+    </chunk>
+  </chunks>
+</Archive>

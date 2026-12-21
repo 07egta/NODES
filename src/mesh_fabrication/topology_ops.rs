@@ -59,6 +59,17 @@ fn face_groups(
     Ok((labels, count))
 }
 
+/// Component number for each original triangle, ordered by the smallest
+/// original face index. Uses the same validity and connectivity contract as
+/// split_islands, but does not copy or renumber geometry.
+pub fn face_component_ids(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<usize>, String> {
+    checked_surface(m, stop)?;
+    let edges = topology(m, stop)?;
+    let (labels, _) = face_groups(&edges, m.triangles.len(), stop)?;
+    cancelled(stop)?;
+    Ok(labels)
+}
+
 pub fn topology_summary(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<TopologySummary, String> {
     let report = checked_surface(m, stop)?;
     let edges = topology(m, stop)?;

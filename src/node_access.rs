@@ -53,7 +53,8 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
     matches!(
         kind,
         NodeKind::Merge | NodeKind::Loft | NodeKind::MeshConstruct | NodeKind::BioSpaceColonization
-    ) || crate::gh_nodes::is_list_kind(kind)
+    ) || crate::mesh_generation::is_list_kind(kind)
+        || crate::gh_nodes::is_list_kind(kind)
         || crate::data_tree_nodes::is_list_kind(kind)
         || crate::math_nodes::is_list_kind(kind)
         || crate::curve_nodes::is_list_kind(kind)
@@ -72,6 +73,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::point_cloud::is_list_kind(kind)
         || crate::gh_extra::is_list_kind(kind)
         || crate::scientific::is_kind(kind)
+        || crate::text_nodes::is_list_kind(kind)
 }
 
 /// Return the actual input-access contract, or None for a nonexistent port.
@@ -84,9 +86,18 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
     kind.spec().inputs.get(index)?;
     let access = match kind {
         Script | Cluster => Custom,
+        DataRecorder if index == 0 => Tree,
+        DataRecorder => SingleItem,
         k if crate::optimization_nodes::is_kind(k) => Custom,
         ImportMesh => FirstItem,
         Output | Reroute | Flatten | Graft => Tree,
+        DataDam => {
+            if index == 0 {
+                Tree
+            } else {
+                Custom
+            }
+        }
         k if crate::gcode_nodes::is_kind(k) => Tree,
         MergeTree | EntwineTree | UnflattenTree => Tree,
         StreamFilter | StreamGate | TreeMergeMany => Tree,
@@ -110,7 +121,9 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         }
         Merge | Loft if index == 0 => List,
         Loft => FirstItem,
-        MeshConstruct => List,
+        MeshConstruct | MeshConstructQuads => List,
+        MeshFromGrid if index == 0 => List,
+        MeshFromGrid => SingleItem,
         ExactNetworkSurface if index <= 1 => List,
         ExactFilletEach if index == 0 => SingleItem,
         ExactFilletEach => List,
@@ -132,12 +145,12 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ExactStepExport => Tree,
         PowerDiagram2d if index <= 1 => List,
         CurveWeightedNurbs if index <= 2 => List,
-        CurveShatter if index <= 1 => List,
+        CurveShatter | CurveTweenThrough if index <= 1 => List,
         PointArray if index == 1 => SingleItem,
         // These adapters consume both leading lists, not only the first one.
         ConcatList | SetContains | SetUnion | SetIntersection | SetDifference
         | DomainIntersection | DomainUnion | EvaluateDomain | ClosestPoint | MatrixMultiply
-        | LinearSolve | MultiAttractor
+        | MatrixAdd | LinearSolve | MultiAttractor
             if index <= 1 =>
         {
             List

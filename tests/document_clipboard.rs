@@ -84,6 +84,8 @@ fn group_capacity_and_id_exhaustion_leave_destination_unchanged() {
             name: "existing".into(),
             color: [1, 2, 3],
             nodes: vec![b],
+            description: String::new(),
+            collapsed: false,
         };
         MAX_GROUPS
     ];

@@ -5,13 +5,13 @@
 //! 保持した値を返す（評価側は `decode_tree` を通す。結果はキャッシュされる）。
 //!
 //! 保存形式は `.morph` のノードの任意フィールド `baked`（末尾追加・既定では書かない）。
-//! 対応する値は数値・点・メッシュ（従来どおり）に加え、NURBS 曲線（非周期・らせん以外）、
+//! 対応する値は数値・点・メッシュ（従来どおり）・パス・Null に加え、NURBS 曲線（非周期・らせん以外）、
 //! 厳密な曲面（平面・NURBS（非周期）・円錐台・球・トーラス）、厳密 B-rep（STEP 文字列）、
 //! 多角形の SubD ケージ（格子・T-spline を除く）。ソリッド（閉じた箱）・Gコードは断る。
 //! 旧版は未知の値の種類を読めないため、こうした値を含む作品は旧版で開けない。
 use crate::curve_geometry::{CurveGeometry, NurbsCurve};
 use crate::kernel_bridge as kb;
-use crate::model::{Baked, Curve, Graph, Mesh, NodeId, Tree, Value};
+use crate::model::{Baked, Curve, Graph, MAX_ITEMS, MAX_TOTAL_WEIGHT, Mesh, NodeId, Tree, Value};
 use crate::subd::Cage;
 use crate::surface_kernel::{ExactSurface, Surface, SurfaceValue};
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,13 @@ enum ItemJson {
     Mesh {
         vertices: Vec<[f64; 3]>,
         triangles: Vec<[u32; 3]>,
+    },
+    Path {
+        path: Vec<u32>,
+    },
+    Null,
+    Text {
+        text: String,
     },
     /// A NURBS curve (or point list) with the display points it had when fixed.
     Curve {
@@ -120,6 +127,13 @@ enum ItemRef<'a> {
     Mesh {
         vertices: &'a [[f64; 3]],
         triangles: &'a [[u32; 3]],
+    },
+    Path {
+        path: &'a [u32],
+    },
+    Null,
+    Text {
+        text: &'a str,
     },
     Curve {
         curve: CurveRef<'a>,
@@ -204,6 +218,11 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
                 triangles: &m.triangles,
             })
         }
+        Value::Path(p) => {
+            crate::data_tree::validate_path(p)?;
+            Ok(ItemRef::Path { path: p.as_slice() })
+        }
+        Value::Null => Ok(ItemRef::Null),
         Value::Curve(c) => encode_curve(c).map(|curve| ItemRef::Curve { curve }),
         Value::Surface(s) => {
             let surface = s
@@ -222,8 +241,14 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
             Ok(ItemRef::Brep { step })
         }
         Value::Cage(c) => encode_cage(c).map(|cage| ItemRef::Cage { cage }),
+        Value::Text(t) => {
+            if t.len() > crate::text_nodes::MAX_TEXT_BYTES {
+                return Err(crate::text_nodes::too_long_message());
+            }
+            Ok(ItemRef::Text { text: t })
+        }
         other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
+            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・文字列・パス・Null・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
             other.kind().label()
         )),
     }
@@ -294,6 +319,12 @@ fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, Strin
             vertices,
             triangles,
         })),
+        ItemJson::Path { path } => {
+            crate::data_tree::validate_path(&path)?;
+            Value::Path(path)
+        }
+        ItemJson::Null => Value::Null,
+        ItemJson::Text { text } => Value::Text(Arc::from(text)),
         ItemJson::Curve { curve } => Value::Curve(Arc::new(decode_curve(curve)?)),
         ItemJson::Surface { surface } => {
             let geometry = Surface::from_exact_form(surface)?;
@@ -385,19 +416,44 @@ pub(crate) fn decode_tree(
 ) -> Result<Tree, String> {
     let json = <TreeJson<ItemJson> as Deserialize>::deserialize(data)
         .map_err(|_| "固定された値を読み込めません。ファイルが壊れている可能性があります。")?;
+    // Validate topology before any exact geometry is reconstructed. A compact
+    // surface/STEP payload can expand substantially during decoding, so the
+    // serialized byte limit alone is not a bound on retained geometry.
+    if json.branches.len() > MAX_ITEMS {
+        return Err("データツリーが大きすぎます。".into());
+    }
+    let limit_error =
+        || "生成データが上限を超えました。分割数や配列の個数を減らしてください。".to_string();
+    let mut weight = 0usize;
+    let mut count = 0usize;
+    {
+        let mut paths = BTreeSet::new();
+        for branch in &json.branches {
+            if branch.path.len() > MAX_PATH_LEN {
+                return Err("固定された値の枝が深すぎます。".into());
+            }
+            if !paths.insert(branch.path.as_slice()) {
+                return Err("固定された値の枝が重複しています。".into());
+            }
+            count = count.saturating_add(branch.items.len());
+            weight = weight.saturating_add(branch.path.len()).saturating_add(1);
+            if count > MAX_ITEMS || weight > MAX_TOTAL_WEIGHT / 2 {
+                return Err(limit_error());
+            }
+        }
+    }
     let mut branches = BTreeMap::new();
     for branch in json.branches {
-        if branch.path.len() > MAX_PATH_LEN {
-            return Err("固定された値の枝が深すぎます。".into());
+        let mut items = Vec::with_capacity(branch.items.len());
+        for item in branch.items {
+            let value = decode_item(item, cancel)?;
+            weight = weight.saturating_add(value.weight());
+            if weight > MAX_TOTAL_WEIGHT / 2 {
+                return Err(limit_error());
+            }
+            items.push(value);
         }
-        let items = branch
-            .items
-            .into_iter()
-            .map(|item| decode_item(item, cancel))
-            .collect::<Result<Vec<_>, String>>()?;
-        if branches.insert(branch.path, items).is_some() {
-            return Err("固定された値の枝が重複しています。".into());
-        }
+        branches.insert(branch.path, items);
     }
     crate::engine::checked_tree(Tree { branches }, cancel)
 }
@@ -622,6 +678,52 @@ mod tests {
         graph.bake_node(first, &tree).unwrap();
         let baked = graph.node(first).unwrap().baked.as_ref().unwrap();
         assert_eq!(decode_tree(&baked.data, &|| false).unwrap(), tree);
+    }
+
+    #[test]
+    fn invalid_fixed_tree_topology_is_rejected_before_reconstruction() {
+        let bad_item = serde_json::json!({"type": "brep", "step": "not STEP"});
+        let duplicate = serde_json::json!({
+            "branches": [
+                {"path": [0], "items": [bad_item.clone()]},
+                {"path": [0], "items": []}
+            ]
+        });
+        assert!(
+            decode_tree(&duplicate, &|| false)
+                .unwrap_err()
+                .contains("重複")
+        );
+
+        let too_many = serde_json::json!({
+            "branches": [
+                {"path": [0], "items": [bad_item]},
+                {"path": [1], "items": vec![serde_json::json!({"type": "number", "value": 1}); MAX_ITEMS]}
+            ]
+        });
+        assert!(stored_bytes(&too_many) <= MAX_BAKED_BYTES);
+        assert!(
+            decode_tree(&too_many, &|| false)
+                .unwrap_err()
+                .contains("上限")
+        );
+    }
+
+    #[test]
+    fn compact_surfaces_stop_at_existing_decoded_weight_limit() {
+        let sphere = Arc::new(SurfaceValue::new(Surface::sphere(2.).unwrap(), &|| false).unwrap());
+        let count = (MAX_TOTAL_WEIGHT / 2 - 2) / sphere.weight() + 1;
+        let tree = Tree::single(Value::Surface(sphere));
+        let (mut data, _) = encode_data(&tree).unwrap();
+        let item = data["branches"][0]["items"][0].clone();
+        let mut items = vec![item; count];
+        // A malformed final item must never reach the STEP reader after the
+        // earlier surfaces have already exceeded the decoded weight limit.
+        items.push(serde_json::json!({"type": "brep", "step": "not STEP"}));
+        assert!(items.len() <= MAX_ITEMS);
+        data["branches"][0]["items"] = serde_json::Value::Array(items);
+        assert!(stored_bytes(&data) <= MAX_BAKED_BYTES);
+        assert!(decode_tree(&data, &|| false).unwrap_err().contains("上限"));
     }
 
     #[test]
