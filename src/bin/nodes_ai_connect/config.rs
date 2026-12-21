@@ -1051,6 +1051,13 @@ mod destination_tests {
     }
 }
 
+// A fixture may already have CRLF after a Windows checkout. Rebuild the
+// requested fixture newline style without duplicating its carriage returns.
+#[cfg(test)]
+fn crlf_test_fixture(fixture: &str) -> String {
+    fixture.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1130,7 +1137,7 @@ mod tests {
     #[test]
     fn realistic_jsonc_fixture_preserves_other_mcp_and_hides_credentials() {
         let fixture = include_str!("fixtures/opencode-existing.jsonc");
-        let source = format!("\u{feff}{}", fixture.replace('\n', "\r\n"));
+        let source = format!("\u{feff}{}", crlf_test_fixture(fixture));
         let original = parse(&source, true).unwrap().value;
         let added = edit_config(
             &source,
@@ -1249,7 +1256,8 @@ mod tests {
     #[test]
     fn codex_preserves_existing_toml_bytes_and_secrets() {
         let fixture = include_str!("fixtures/codex-existing.toml");
-        for source in ["", fixture, "# comment without final newline"] {
+        let lf = fixture.replace("\r\n", "\n");
+        for source in ["", &lf, "# comment without final newline"] {
             let added = edit_codex(source, &launch(), Action::Register).unwrap();
             assert!(added.changed);
             assert!(added.after.starts_with(source));
@@ -1264,7 +1272,7 @@ mod tests {
             assert_eq!(removed.after, source);
             assert!(!removed.summary.contains("FIXTURE_NOT_A_REAL_SECRET"));
         }
-        let crlf = fixture.replace('\n', "\r\n");
+        let crlf = crlf_test_fixture(fixture);
         let added = edit_codex(&crlf, &launch(), Action::Register).unwrap();
         assert!(added.after.starts_with(&crlf));
         assert_eq!(
