@@ -1,6 +1,10 @@
 //! Registry and graph checks for the nodes reworked from closed PRs #50, #7 and #9.
-use nodes::engine::Evaluator;
-use nodes::model::{Graph, NodeId, NodeKind as K, Tree, Value};
+use nodes::engine::{Evaluation, Evaluator};
+use nodes::gh_extra::run_item;
+use nodes::model::{Curve, Graph, NodeId, NodeKind as K, Tree, Value};
+use nodes::persistence;
+use nodes::persistence::{Project, decode_project};
+use std::sync::Arc;
 
 fn add(graph: &mut Graph, kind: K) -> NodeId {
     graph.add(kind, [0., 0.]).unwrap()
@@ -52,6 +56,195 @@ fn quad_mesh_then_vertex_normals_in_a_graph() {
     assert!(out.iter().all(|v| *v == Value::Point([0., 0., 1.])));
 }
 
+fn check_error(output: &Evaluation) {
+    let error = output.outputs[&4].as_ref().unwrap_err();
+    assert!(error.contains("枝 {0;0}"), "{error}");
+    assert!(error.contains("数値と点のみ"), "{error}");
+}
+
+fn check_value(output: &Evaluation, value: f64) {
+    let tree = output.outputs[&4].as_ref().unwrap();
+    let expected = vec![Value::Number(value)];
+    assert_eq!(tree.branches.len(), 2);
+    assert_eq!(tree.branches[&vec![0, 0]], expected);
+    assert_eq!(tree.branches[&vec![0, 1]], expected);
+}
+
+#[test]
+fn saved_disjoint_set_checks_both_branches_even_after_an_overlap() {
+    let mut project =
+        persistence::decode_project(include_bytes!("fixtures/disjoint-type-order.morph")).unwrap();
+    let mut evaluator = Evaluator::default();
+    let mut run = |p: &persistence::Project| {
+        let reopened = persistence::decode_project(&serde_json::to_vec(p).unwrap()).unwrap();
+        evaluator.evaluate(&reopened.graph, &|| false)
+    };
+
+    check_error(&run(&project));
+
+    let set = project.graph.node_mut(4).unwrap();
+    set.inputs.insert("a".into(), 3);
+    set.inputs.insert("b".into(), 1);
+    check_error(&run(&project));
+
+    let concat = project.graph.node_mut(3).unwrap();
+    concat.inputs.insert("a".into(), 2);
+    concat.inputs.insert("b".into(), 1);
+    check_error(&run(&project));
+
+    let set = project.graph.node_mut(4).unwrap();
+    set.inputs.insert("a".into(), 1);
+    set.inputs.insert("b".into(), 1);
+    check_value(&run(&project), 0.);
+
+    let other = project.graph.node_mut(2).unwrap();
+    other.kind = K::Number;
+    other.params.clear();
+    other.params.insert("value".into(), 10.);
+    project
+        .graph
+        .node_mut(4)
+        .unwrap()
+        .inputs
+        .insert("b".into(), 2);
+    check_value(&run(&project), 1.);
+}
+
+fn text_panel(graph: &mut Graph, text: &str) -> NodeId {
+    let id = add(graph, K::TextPanel);
+    graph.node_mut(id).unwrap().script = text.into();
+    id
+}
+
+fn texts(tree: &Tree) -> Vec<String> {
+    values(tree)
+        .into_iter()
+        .map(|v| match v {
+            Value::Text(t) => t.to_string(),
+            other => panic!("text expected, got {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn text_join_and_length_pass_text_values_through_a_graph() {
+    let mut graph = Graph::default();
+    let front = text_panel(&mut graph, "ab");
+    let back = text_panel(&mut graph, "cd日");
+    let join = add(&mut graph, K::TextJoin);
+    graph.connect(front, join, "a").unwrap();
+    graph.connect(back, join, "b").unwrap();
+    let length = add(&mut graph, K::TextLength);
+    graph.connect(join, length, "text").unwrap();
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(
+        texts(result.outputs[&join].as_ref().unwrap()),
+        vec!["abcd日"]
+    );
+    assert_eq!(
+        values(result.outputs[&length].as_ref().unwrap()),
+        vec![Value::Number(5.)]
+    );
+}
+
+#[test]
+fn text_split_makes_one_item_per_piece() {
+    let mut graph = Graph::default();
+    let text = text_panel(&mut graph, "a,b,,c");
+    let separator = text_panel(&mut graph, ",");
+    let split = add(&mut graph, K::TextSplit);
+    graph.connect(text, split, "text").unwrap();
+    graph.connect(separator, split, "separator").unwrap();
+    let chars = text_panel(&mut graph, "");
+    let split_chars = add(&mut graph, K::TextSplit);
+    let word = text_panel(&mut graph, "xy");
+    graph.connect(word, split_chars, "text").unwrap();
+    graph.connect(chars, split_chars, "separator").unwrap();
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(
+        texts(result.outputs[&split].as_ref().unwrap()),
+        vec!["a", "b", "", "c"]
+    );
+    assert_eq!(
+        texts(result.outputs[&split_chars].as_ref().unwrap()),
+        vec!["x", "y"]
+    );
+}
+
+#[test]
+fn text_case_replace_and_format_follow_their_settings() {
+    let mut graph = Graph::default();
+    let word = text_panel(&mut graph, "Hello wOrld");
+    let case = add(&mut graph, K::TextCase);
+    graph.connect(word, case, "text").unwrap();
+    set(&mut graph, case, "mode", 1.);
+    let lower = add(&mut graph, K::TextCase);
+    graph.connect(word, lower, "text").unwrap();
+    set(&mut graph, lower, "mode", 2.);
+    let dash = text_panel(&mut graph, "a-b-c");
+    let minus = text_panel(&mut graph, "-");
+    let plus = text_panel(&mut graph, "+");
+    let replace = add(&mut graph, K::TextReplace);
+    graph.connect(dash, replace, "text").unwrap();
+    graph.connect(minus, replace, "from").unwrap();
+    graph.connect(plus, replace, "to").unwrap();
+    let template = text_panel(&mut graph, "値 {} mm");
+    let shown = add(&mut graph, K::TextFormat);
+    graph.connect(template, shown, "template").unwrap();
+    set(&mut graph, shown, "value", 12.345);
+    set(&mut graph, shown, "decimals", 1.);
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(
+        texts(result.outputs[&case].as_ref().unwrap()),
+        vec!["hello world"]
+    );
+    assert_eq!(
+        texts(result.outputs[&lower].as_ref().unwrap()),
+        vec!["Hello wOrld"]
+    );
+    assert_eq!(
+        texts(result.outputs[&replace].as_ref().unwrap()),
+        vec!["a+b+c"]
+    );
+    assert_eq!(
+        texts(result.outputs[&shown].as_ref().unwrap()),
+        vec!["値 12.3 mm"]
+    );
+}
+
+#[test]
+fn text_replace_refuses_an_empty_search_and_long_panels_fail() {
+    let mut graph = Graph::default();
+    let word = text_panel(&mut graph, "abc");
+    let empty = text_panel(&mut graph, "");
+    let replace = add(&mut graph, K::TextReplace);
+    graph.connect(word, replace, "text").unwrap();
+    graph.connect(empty, replace, "from").unwrap();
+    graph.connect(empty, replace, "to").unwrap();
+    let long = text_panel(&mut graph, &"a".repeat(20_001));
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    assert!(result.outputs[&replace].is_err());
+    assert!(result.outputs[&long].is_err());
+}
+
+#[test]
+fn text_panel_text_and_fixed_text_survive_save_and_reload() {
+    let mut graph = Graph::default();
+    let panel = text_panel(&mut graph, "保存\n改行");
+    let join = add(&mut graph, K::TextJoin);
+    graph
+        .bake_node(join, &Tree::single(Value::Text("固定".into())))
+        .unwrap();
+    let json = serde_json::to_string(&graph).unwrap();
+    let loaded: Graph = serde_json::from_str(&json).unwrap();
+    assert_eq!(loaded.node(panel).unwrap().script, "保存\n改行");
+    let result = Evaluator::default().evaluate(&loaded, &|| false);
+    assert_eq!(
+        texts(result.outputs[&panel].as_ref().unwrap()),
+        vec!["保存\n改行"]
+    );
+    assert_eq!(texts(result.outputs[&join].as_ref().unwrap()), vec!["固定"]);
+}
 #[cfg(test)]
 mod mesh_list_edits {
     use nodes::engine::Evaluator;
@@ -236,4 +429,179 @@ mod sift_integer_branches {
         let invalid = bad.outputs[&sift].as_ref().unwrap_err();
         assert!(invalid.contains("整数"), "{invalid}");
     }
+}
+
+#[cfg(test)]
+mod centroid_tree_graph {
+    use nodes::engine::Evaluator;
+    use nodes::gh_gaps2::run_list;
+    use nodes::model::{Graph, NodeKind, Tree, Value};
+    use nodes::persistence::{Project, decode_project};
+
+    fn challenge() -> [Value; 3] {
+        [
+            Value::Point([1e9, 1e9, 0.]),
+            Value::Point([-1e9, -1e9, 2.]),
+            Value::Point([1e-8, -2e-8, 4.]),
+        ]
+    }
+    fn want() -> Vec<Value> {
+        vec![Value::Point([1e-8 / 3., -2e-8 / 3., 2.])]
+    }
+
+    #[test]
+    fn centroid_preserves_small_coordinates_after_native_save_reload() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::PointCentroid, [0.; 2]).unwrap();
+        let points = challenge();
+        graph
+            .bake_node(
+                source,
+                &Tree {
+                    branches: [
+                        (vec![2, 3], points.to_vec()),
+                        (vec![4], points.into_iter().rev().collect()),
+                        (
+                            vec![8],
+                            vec![
+                                Value::Point([999_999_990., 0., 1.]),
+                                Value::Point([999_999_992., 0., 3.]),
+                            ],
+                        ),
+                        (vec![9, 1], vec![]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph.connect(source, target, "points").unwrap();
+        let bytes = serde_json::to_vec(&Project::new("centroid typed paths", graph)).unwrap();
+        let project = decode_project(&bytes).unwrap();
+        let result = Evaluator::default().evaluate(&project.graph, &|| false);
+        assert_eq!(
+            result.outputs[&target],
+            Ok(Tree {
+                branches: [
+                    (vec![2, 3], want()),
+                    (vec![4], want()),
+                    (vec![8], vec![Value::Point([999_999_991., 0., 2.])]),
+                    (vec![9, 1], vec![]),
+                ]
+                .into(),
+            }),
+        );
+    }
+
+    #[test]
+    fn direct_centroid_is_order_independent_and_cancels() {
+        use std::cell::Cell;
+
+        let mut p = challenge();
+        for _ in 0..p.len() {
+            assert_eq!(
+                run_list(NodeKind::PointCentroid, &[&p], &|| false),
+                Ok(want())
+            );
+            p.rotate_left(1);
+        }
+        let polls = Cell::new(0);
+        assert!(
+            run_list(NodeKind::PointCentroid, &[&p], &|| {
+                polls.set(polls.get() + 1);
+                polls.get() == 4
+            })
+            .is_err()
+        );
+    }
+}
+fn node(graph: &mut Graph, kind: K) -> NodeId {
+    graph.add(kind, [0.; 2]).unwrap()
+}
+
+#[test]
+fn saved_square_keeps_xy_orientation_after_translation_and_reverse() {
+    let mut g = Graph::default();
+    let mut combined = None;
+    for [x, y] in [[0., 0.], [1., 0.], [1., 1.], [0., 1.]] {
+        let id = node(&mut g, K::Point);
+        let p = &mut g.node_mut(id).unwrap().params;
+        p.insert("x".into(), x);
+        p.insert("y".into(), y);
+        combined = Some(if let Some(old) = combined {
+            let join = node(&mut g, K::MergeTree);
+            g.connect(old, join, "a").unwrap();
+            g.connect(id, join, "b").unwrap();
+            join
+        } else {
+            id
+        });
+    }
+    let original = node(&mut g, K::CurvePolyline);
+    g.connect(combined.unwrap(), original, "points").unwrap();
+    g.node_mut(original)
+        .unwrap()
+        .params
+        .insert("closed".into(), 1.);
+    let mut moved = original;
+    for _ in 0..20 {
+        let step = node(&mut g, K::Move);
+        let params = &mut g.node_mut(step).unwrap().params;
+        params.insert("x".into(), 100000.);
+        params.insert("y".into(), 100000.);
+        g.connect(moved, step, "geometry").unwrap();
+        moved = step;
+    }
+    let reversed = node(&mut g, K::CurveReverse);
+    g.connect(moved, reversed, "curve").unwrap();
+    let expected = [(original, 1.), (moved, 1.), (reversed, -1.)].map(|(curve, sign)| {
+        let test = node(&mut g, K::CurveOrientationXy);
+        g.connect(curve, test, "curve").unwrap();
+        (test, sign)
+    });
+    let saved = serde_json::to_vec(&Project::new("Translated XY orientation", g)).unwrap();
+    let graph = decode_project(&saved).unwrap().graph;
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    for (id, sign) in expected {
+        let branch = &result.outputs[&id].as_ref().unwrap().branches[&vec![0]];
+        assert_eq!(branch, &[Value::Number(sign)]);
+    }
+}
+
+fn orientation(points: Vec<[f64; 3]>) -> f64 {
+    let value = Value::Curve(Arc::new(Curve {
+        points,
+        closed: true,
+        geometry: None,
+    }));
+    run_item(K::CurveOrientationXy, &[&value], &|| false).unwrap()[0]
+        .number()
+        .unwrap()
+}
+
+#[test]
+fn cyclic_start_does_not_matter_and_true_degeneracy_stays_zero() {
+    let mut polygon = vec![
+        [0., 0., 0.],
+        [3., 0., 0.],
+        [3., 2., 0.],
+        [1., 1., 0.],
+        [0., 2., 0.],
+    ];
+    for p in &mut polygon {
+        p[0] += 2_000_000.;
+        p[1] -= 2_000_000.;
+    }
+    for _ in 0..polygon.len() {
+        assert_eq!(orientation(polygon.clone()), 1.);
+        polygon.rotate_left(1);
+    }
+    assert_eq!(
+        orientation(vec![
+            [2_000_000., 2_000_000., 0.],
+            [2_000_001., 2_000_001., 0.],
+            [2_000_003., 2_000_003., 0.]
+        ]),
+        0.
+    );
 }

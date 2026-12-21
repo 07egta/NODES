@@ -1,0 +1,813 @@
+{
+  "schema_version": 1,
+  "name": "golden-crossing",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "name": "math_pow2",
+        "kind": "math_pow2",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "x": -1074
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "name": "math_pow2",
+        "kind": "math_pow2",
+        "position": [
+          120,
+          0
+        ],
+        "params": {
+          "x": -1056
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 2,
+        "name": "math_pow2",
+        "kind": "math_pow2",
+        "position": [
+          240,
+          0
+        ],
+        "params": {
+          "x": -1038
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 3,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          360,
+          0
+        ],
+        "params": {
+          "a": -259240
+        },
+        "inputs": {
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          480,
+          0
+        ],
+        "params": {
+          "a": -124645
+        },
+        "inputs": {
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 5,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          600,
+          0
+        ],
+        "params": {
+          "a": -40503
+        },
+        "inputs": {
+          "b": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 6,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          720,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 3,
+          "b": 4
+        },
+        "preview": true
+      },
+      {
+        "id": 7,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          840,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 6,
+          "b": 5
+        },
+        "preview": true
+      },
+      {
+        "id": 8,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          960,
+          0
+        ],
+        "params": {
+          "a": -259239
+        },
+        "inputs": {
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 9,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          1080,
+          0
+        ],
+        "params": {
+          "a": -124645
+        },
+        "inputs": {
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 10,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          1200,
+          0
+        ],
+        "params": {
+          "a": -40503
+        },
+        "inputs": {
+          "b": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 11,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          1320,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 8,
+          "b": 9
+        },
+        "preview": true
+      },
+      {
+        "id": 12,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          0,
+          120
+        ],
+        "params": {},
+        "inputs": {
+          "a": 11,
+          "b": 10
+        },
+        "preview": true
+      },
+      {
+        "id": 13,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          120,
+          120
+        ],
+        "params": {
+          "a": -1564
+        },
+        "inputs": {
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 14,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          240,
+          120
+        ],
+        "params": {
+          "a": -511
+        },
+        "inputs": {
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 15,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          360,
+          120
+        ],
+        "params": {
+          "a": 0
+        },
+        "inputs": {
+          "b": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 16,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          480,
+          120
+        ],
+        "params": {},
+        "inputs": {
+          "a": 13,
+          "b": 14
+        },
+        "preview": true
+      },
+      {
+        "id": 17,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          600,
+          120
+        ],
+        "params": {},
+        "inputs": {
+          "a": 16,
+          "b": 15
+        },
+        "preview": true
+      },
+      {
+        "id": 18,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          720,
+          120
+        ],
+        "params": {
+          "a": -7
+        },
+        "inputs": {
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 19,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          840,
+          120
+        ],
+        "params": {
+          "a": 0
+        },
+        "inputs": {
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 20,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          960,
+          120
+        ],
+        "params": {
+          "a": 0
+        },
+        "inputs": {
+          "b": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 21,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          1080,
+          120
+        ],
+        "params": {},
+        "inputs": {
+          "a": 18,
+          "b": 19
+        },
+        "preview": true
+      },
+      {
+        "id": 22,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          1200,
+          120
+        ],
+        "params": {},
+        "inputs": {
+          "a": 21,
+          "b": 20
+        },
+        "preview": true
+      },
+      {
+        "id": 23,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          1320,
+          120
+        ],
+        "params": {
+          "a": 7
+        },
+        "inputs": {
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 24,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          0,
+          240
+        ],
+        "params": {
+          "a": 0
+        },
+        "inputs": {
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 25,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          120,
+          240
+        ],
+        "params": {
+          "a": 0
+        },
+        "inputs": {
+          "b": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 26,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          240,
+          240
+        ],
+        "params": {},
+        "inputs": {
+          "a": 23,
+          "b": 24
+        },
+        "preview": true
+      },
+      {
+        "id": 27,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          360,
+          240
+        ],
+        "params": {},
+        "inputs": {
+          "a": 26,
+          "b": 25
+        },
+        "preview": true
+      },
+      {
+        "id": 28,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          480,
+          240
+        ],
+        "params": {
+          "a": 1564
+        },
+        "inputs": {
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 29,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          600,
+          240
+        ],
+        "params": {
+          "a": 511
+        },
+        "inputs": {
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 30,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          720,
+          240
+        ],
+        "params": {
+          "a": 0
+        },
+        "inputs": {
+          "b": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 31,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          840,
+          240
+        ],
+        "params": {},
+        "inputs": {
+          "a": 28,
+          "b": 29
+        },
+        "preview": true
+      },
+      {
+        "id": 32,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          960,
+          240
+        ],
+        "params": {},
+        "inputs": {
+          "a": 31,
+          "b": 30
+        },
+        "preview": true
+      },
+      {
+        "id": 33,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          1080,
+          240
+        ],
+        "params": {
+          "a": 259239
+        },
+        "inputs": {
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 34,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          1200,
+          240
+        ],
+        "params": {
+          "a": 124645
+        },
+        "inputs": {
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 35,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          1320,
+          240
+        ],
+        "params": {
+          "a": 40503
+        },
+        "inputs": {
+          "b": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 36,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          0,
+          360
+        ],
+        "params": {},
+        "inputs": {
+          "a": 33,
+          "b": 34
+        },
+        "preview": true
+      },
+      {
+        "id": 37,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          120,
+          360
+        ],
+        "params": {},
+        "inputs": {
+          "a": 36,
+          "b": 35
+        },
+        "preview": true
+      },
+      {
+        "id": 38,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          240,
+          360
+        ],
+        "params": {
+          "a": 259240
+        },
+        "inputs": {
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 39,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          360,
+          360
+        ],
+        "params": {
+          "a": 124645
+        },
+        "inputs": {
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 40,
+        "name": "multiply",
+        "kind": "multiply",
+        "position": [
+          480,
+          360
+        ],
+        "params": {
+          "a": 40503
+        },
+        "inputs": {
+          "b": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 41,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          600,
+          360
+        ],
+        "params": {},
+        "inputs": {
+          "a": 38,
+          "b": 39
+        },
+        "preview": true
+      },
+      {
+        "id": 42,
+        "name": "add",
+        "kind": "add",
+        "position": [
+          720,
+          360
+        ],
+        "params": {},
+        "inputs": {
+          "a": 41,
+          "b": 40
+        },
+        "preview": true
+      },
+      {
+        "id": 43,
+        "name": "concat_list",
+        "kind": "concat_list",
+        "position": [
+          840,
+          360
+        ],
+        "params": {},
+        "inputs": {
+          "a": 7,
+          "b": 12
+        },
+        "preview": true
+      },
+      {
+        "id": 44,
+        "name": "concat_list",
+        "kind": "concat_list",
+        "position": [
+          960,
+          360
+        ],
+        "params": {},
+        "inputs": {
+          "a": 43,
+          "b": 17
+        },
+        "preview": true
+      },
+      {
+        "id": 45,
+        "name": "concat_list",
+        "kind": "concat_list",
+        "position": [
+          1080,
+          360
+        ],
+        "params": {},
+        "inputs": {
+          "a": 44,
+          "b": 22
+        },
+        "preview": true
+      },
+      {
+        "id": 46,
+        "name": "concat_list",
+        "kind": "concat_list",
+        "position": [
+          1200,
+          360
+        ],
+        "params": {},
+        "inputs": {
+          "a": 45,
+          "b": 27
+        },
+        "preview": true
+      },
+      {
+        "id": 47,
+        "name": "concat_list",
+        "kind": "concat_list",
+        "position": [
+          1320,
+          360
+        ],
+        "params": {},
+        "inputs": {
+          "a": 46,
+          "b": 32
+        },
+        "preview": true
+      },
+      {
+        "id": 48,
+        "name": "concat_list",
+        "kind": "concat_list",
+        "position": [
+          0,
+          480
+        ],
+        "params": {},
+        "inputs": {
+          "a": 47,
+          "b": 37
+        },
+        "preview": true
+      },
+      {
+        "id": 49,
+        "name": "concat_list",
+        "kind": "concat_list",
+        "position": [
+          120,
+          480
+        ],
+        "params": {},
+        "inputs": {
+          "a": 48,
+          "b": 42
+        },
+        "preview": true
+      },
+      {
+        "id": 50,
+        "name": "graft",
+        "kind": "graft",
+        "position": [
+          240,
+          480
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 49
+        },
+        "preview": true
+      },
+      {
+        "id": 51,
+        "name": "math_golden_ratio",
+        "kind": "math_golden_ratio",
+        "position": [
+          360,
+          480
+        ],
+        "params": {},
+        "inputs": {
+          "factor": 50
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 52
+  },
+  "pan": [
+    0,
+    0
+  ],
+  "zoom": 1
+}

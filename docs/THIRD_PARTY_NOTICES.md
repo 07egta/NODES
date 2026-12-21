@@ -51,6 +51,13 @@ Cargo の情報形式: [公式 cargo metadata ドキュメント](https://doc.ru
 | `vendor/truck-geometry` 0.5.0, `truck-meshalgo` 0.4.0, `truck-shapeops` 0.4.0, `truck-stepio` 0.3.0, `matext4cgmath` 0.1.0 | truck（https://github.com/ricosjp/truck）を SolidCraft が修正したもの。変更点は `vendor/README.md` | Apache-2.0、© RICOS Co. Ltd. | 各フォルダの `LICENSE` |
 | `src/cage_edit/edge_loop.rs` | [SolidCraft Forms の edge_loop](https://github.com/tangency-labs/solidcraft/blob/ca720fa791dbd50fbadcda6916574ae11872b529/crates/ui-egui/src/forms_prototype/selection.rs#L110-L148) を既存のケージ選択へ移植（表示素材は含まない） | MIT を選択、© 2026 SolidCraft contributors | [LICENSE-MIT](../licenses/solidcraft-forms/LICENSE-MIT) |
 
+### テスト用 STEP フィクスチャ（2026-12-10 追加）
+
+| 場所 | 出典 | ライセンス | 記録 |
+|---|---|---|---|
+| `tests/step-conformance/*.step.gz` | [step-conformance](https://github.com/dan335/step-conformance) `96f30bb` の生成物を SolidCraft `tests/step-conformance`（`1c8bc69`）から取得 | CC0-1.0 | `tests/STEP_FIXTURES.md` |
+| `tests/step-regressions/rod_doubled_edge.step.gz` | SolidCraft `tests/step-regressions`（`1c8bc69`、#4598 の公開コマンドで生成） | MIT OR Apache-2.0、© SolidCraft contributors | `tests/STEP_FIXTURES.md` |
+
 変更記録: [SOLIDCRAFT_CHANGES.md](SOLIDCRAFT_CHANGES.md)。GPL / LGPL / AGPL のコードは含めず、参照もしていません。
 
 ### この取り込みで Cargo.lock に増えた crates.io パッケージ

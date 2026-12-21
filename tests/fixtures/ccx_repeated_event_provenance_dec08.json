@@ -1,0 +1,49 @@
+{
+  "schema": "ccx-repeated-event-provenance-v1",
+  "provenance": "Hand-derived piecewise-linear geometry; not a Rhino or Grasshopper runtime capture.",
+  "a": {
+    "domain": [-1.0, 1.0],
+    "points": [
+      [-1.0, 0.0, 0.0],
+      [1.0, 0.0, 0.0]
+    ]
+  },
+  "b": {
+    "domain": [0.0, 5.0],
+    "points": [
+      [0.0, -1.0, 0.0],
+      [0.0, 1.0, 0.0],
+      [1.0, 1.0, 0.0],
+      [1.0, -1.0, 0.0],
+      [0.0, -1.0, 0.0],
+      [0.0, 1.0, 0.0]
+    ]
+  },
+  "events": [
+    {
+      "a_span": 0,
+      "b_span": 0,
+      "point": [0.0, 0.0, 0.0],
+      "t_a": 0.0,
+      "t_b": 0.5
+    },
+    {
+      "a_span": 0,
+      "b_span": 2,
+      "point": [1.0, 0.0, 0.0],
+      "t_a": 1.0,
+      "t_b": 2.5
+    },
+    {
+      "a_span": 0,
+      "b_span": 4,
+      "point": [0.0, 0.0, 0.0],
+      "t_a": 0.0,
+      "t_b": 4.5
+    }
+  ],
+  "legacy_unique_points": [
+    [0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0]
+  ]
+}

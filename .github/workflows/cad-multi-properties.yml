@@ -1,0 +1,26 @@
+name: CAD multi-selection inspector (target SHA)
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  inspector-fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record the exact tested revision
+        run: |
+          echo "Target SHA: $(git rev-parse HEAD)"
+          git status --short
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.88.0'
+          components: rustfmt
+      - name: Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Focused CAD selection display fixtures
+        run: cargo test --locked --bin NODES cad_multi_properties::tests -- --nocapture

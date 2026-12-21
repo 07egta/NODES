@@ -1,0 +1,26 @@
+name: Bug report privacy fixtures
+
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+      - name: Test synthetic privacy fixtures
+        run: python scripts/test_bug_report_summary.py -v

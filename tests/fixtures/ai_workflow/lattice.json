@@ -1,0 +1,141 @@
+{
+  "version": 1,
+  "candidates": [
+    {
+      "api_version": 1,
+      "edits": [
+        {
+          "op": "add",
+          "alias": "lattice",
+          "kind": "implicit_lattice",
+          "position": [
+            0,
+            0
+          ]
+        },
+        {
+          "op": "set",
+          "node": "lattice",
+          "input": "extent",
+          "value": 32
+        },
+        {
+          "op": "set",
+          "node": "lattice",
+          "input": "cell",
+          "value": 24
+        },
+        {
+          "op": "set",
+          "node": "lattice",
+          "input": "strut_radius",
+          "value": 12
+        },
+        {
+          "op": "set",
+          "node": "lattice",
+          "input": "resolution",
+          "value": 24
+        },
+        {
+          "op": "add",
+          "alias": "out",
+          "kind": "output",
+          "position": [
+            240,
+            0
+          ]
+        },
+        {
+          "op": "connect",
+          "from": "lattice",
+          "to": "out",
+          "input": "geometry"
+        }
+      ]
+    },
+    {
+      "api_version": 1,
+      "edits": [
+        {
+          "op": "add",
+          "alias": "lattice",
+          "kind": "implicit_lattice",
+          "position": [
+            0,
+            0
+          ]
+        },
+        {
+          "op": "set",
+          "node": "lattice",
+          "input": "extent",
+          "value": 32
+        },
+        {
+          "op": "set",
+          "node": "lattice",
+          "input": "cell",
+          "value": 24
+        },
+        {
+          "op": "set",
+          "node": "lattice",
+          "input": "strut_radius",
+          "value": 3
+        },
+        {
+          "op": "set",
+          "node": "lattice",
+          "input": "resolution",
+          "value": 24
+        },
+        {
+          "op": "add",
+          "alias": "out",
+          "kind": "output",
+          "position": [
+            240,
+            0
+          ]
+        },
+        {
+          "op": "connect",
+          "from": "lattice",
+          "to": "out",
+          "input": "geometry"
+        }
+      ]
+    }
+  ],
+  "goals": [
+    {
+      "kind": "range",
+      "metric": "width_mm",
+      "min": 60,
+      "max": 65
+    },
+    {
+      "kind": "range",
+      "metric": "signed_volume_mm3",
+      "min": 1,
+      "max": 262144
+    },
+    {
+      "kind": "closed_mesh"
+    }
+  ],
+  "save": "lattice.morph",
+  "exports": [
+    {
+      "file": "lattice.stl",
+      "format": "stl"
+    }
+  ],
+  "limits": {
+    "iterations": 2,
+    "timeout_ms": 60000,
+    "max_weight": 1000000,
+    "max_output_bytes": 16777216
+  }
+}

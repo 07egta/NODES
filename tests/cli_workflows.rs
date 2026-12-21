@@ -935,3 +935,231 @@ fn torsion_refuses_only_the_projected_nondifferentiable_knots_in_a_real_saved_gr
     assert_eq!(actual, [37, 41]);
     assert_eq!(fs::read(source).unwrap(), before);
 }
+
+fn failed_gui_startup_probe(profile: &Path, report: &Path) {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // The report failure occurs before eframe enters its event loop.
+    // Isolate the profile and never terminate another user's process.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_NODES"))
+        .arg("--startup-probe")
+        .arg(report)
+        .env("LOCALAPPDATA", profile)
+        .env("XDG_DATA_HOME", profile)
+        .current_dir(profile.parent().unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(1), "unexpected startup exit: {status}");
+            return;
+        }
+        if start.elapsed() >= Duration::from_secs(15) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("startup probe did not exit after report initialization failure");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn gui_startup_report_init_failure_is_bounded_and_preserves_user_data() {
+    let temporary = TemporaryDirectory::new();
+    let profile = temporary.path("日本語 profile");
+    let data = profile.join(if cfg!(target_os = "windows") {
+        "NODES"
+    } else {
+        "morphlet"
+    });
+    let missing_report = temporary.path("missing parent").join("probe.log");
+    failed_gui_startup_probe(&profile, &missing_report);
+    let log = data.join("startup-error.log");
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("Cannot create startup report")
+    );
+    assert!(!missing_report.exists());
+    assert!(!data.join("settings.txt").exists());
+
+    let report = temporary.path("existing.log");
+    fs::write(&report, b"previous evidence").unwrap();
+    let settings = data.join("settings.txt");
+    let recovery = data.join("recovery.morph");
+    let favorites = data.join("favorites.json");
+    let corrupt = [0xff, 0xfe, 0x80, 0x00];
+    fs::write(&settings, corrupt).unwrap();
+    fs::write(&recovery, b"recovery sentinel").unwrap();
+    fs::write(&favorites, b"favorites sentinel").unwrap();
+
+    failed_gui_startup_probe(&profile, &report);
+    assert_eq!(fs::read(&report).unwrap(), b"previous evidence");
+    assert_eq!(fs::read(settings).unwrap(), corrupt);
+    assert_eq!(fs::read(recovery).unwrap(), b"recovery sentinel");
+    assert_eq!(fs::read(favorites).unwrap(), b"favorites sentinel");
+    assert!(
+        fs::read_to_string(log)
+            .unwrap()
+            .contains("Cannot create startup report")
+    );
+}
+
+// Exercise the same public Path boundaries from a real CLI process and a
+// material import, not an independent imitation of the production path code.
+#[test]
+fn unicode_space_and_long_paths_preserve_project_asset_and_output() {
+    let temp = TemporaryDirectory::new();
+    let ordinary = temp.path("設計 🧩　（Ａ） data");
+    fs::create_dir(&ordinary).unwrap();
+    let mut long = ordinary.clone();
+    for _ in 0..5 {
+        long.push(format!("素材 🧩 {}", "x".repeat(65)));
+    }
+    fs::create_dir_all(&long).unwrap();
+    #[cfg(windows)]
+    assert!(long.to_str().unwrap().encode_utf16().count() > 260);
+
+    for directory in [ordinary, long] {
+        let project_path = directory.join("作品 🧩　（Ａ） data.morph");
+        let asset_path = directory.join("素材 🧩　（Ａ） data.OBJ");
+        let output_path = directory.join("出力 🧩　（Ａ） data.STL");
+        let mut project = Project::new("path fixture", mesh_graph(true));
+        persistence::save(&project_path, &project).unwrap();
+        assert_eq!(persistence::load(&project_path).unwrap(), project);
+        let original = fs::read(&project_path).unwrap();
+        project.name = "更新 🧩".into();
+        persistence::save_with_backup(&project_path, &project).unwrap();
+        assert_eq!(persistence::load(&project_path).unwrap(), project);
+        let backup = directory
+            .join(".nodes-backups")
+            .join(project_path.file_name().unwrap())
+            .join("previous.morph");
+        assert_eq!(fs::read(backup).unwrap(), original);
+        assert_eq!(
+            successful("validate", &[&project_path])["project"]["name"],
+            project.name
+        );
+
+        fs::write(&asset_path, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let asset = nodes::import::read_file(asset_path.to_str().unwrap(), &|| false).unwrap();
+        assert_eq!(asset.vertices.len(), 3);
+        assert_eq!(asset.triangles.len(), 1);
+        let report = successful("export-stl", &[&project_path, &output_path]);
+        assert_eq!(report["triangles"], 12);
+        let mesh = nodes::import::read_file(output_path.to_str().unwrap(), &|| false).unwrap();
+        assert_eq!(mesh.triangles.len(), 12);
+        assert_eq!(fs::read(&output_path).unwrap().len(), 84 + 50 * 12);
+        assert_eq!(persistence::load(&project_path).unwrap(), project);
+    }
+}
+
+// A directory's Windows READONLY attribute is not a write-denying ACL.
+// Deny only create-file/create-directory rights on a freshly owned child,
+// without inheritance or recursion, then restore even if an assertion fails.
+#[cfg(windows)]
+struct WindowsDirectoryWriteDeny<'a>(&'a Path);
+
+#[cfg(windows)]
+impl Drop for WindowsDirectoryWriteDeny<'_> {
+    fn drop(&mut self) {
+        match Command::new("icacls.exe")
+            .arg(self.0)
+            .args(["/remove:d", "*S-1-1-0"])
+            .output()
+        {
+            Ok(output) if output.status.success() => {}
+            result => eprintln!("Could not restore fixture directory ACL: {result:?}"),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_acl_denied_directory_allows_reads_but_refuses_save_and_export() {
+    let temp = TemporaryDirectory::new();
+    let folder = temp.path("読み取り専用 🧩 data");
+    fs::create_dir(&folder).unwrap();
+    let project_path = folder.join("作品.morph");
+    let asset_path = folder.join("素材.obj");
+    let existing_output = folder.join("出力.stl");
+    let new_output = folder.join("新規.stl");
+    let mut project = Project::new("original", mesh_graph(true));
+    persistence::save(&project_path, &project).unwrap();
+    fs::write(&asset_path, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+    successful("export-stl", &[&project_path, &existing_output]);
+    let original = fs::read(&project_path).unwrap();
+    let original_output = fs::read(&existing_output).unwrap();
+
+    let deny = WindowsDirectoryWriteDeny(&folder);
+    let output = Command::new("icacls.exe")
+        .arg(&folder)
+        .args(["/deny", "*S-1-1-0:(WD,AD)"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "icacls deny failed: {output:?}");
+    let probe = folder.join("permission-probe");
+    let error = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(persistence::load(&project_path).unwrap(), project);
+    successful("validate", &[&project_path]);
+    let mesh = nodes::import::read_file(asset_path.to_str().unwrap(), &|| false).unwrap();
+    assert_eq!(mesh.triangles.len(), 1);
+
+    project.name = "must not overwrite".into();
+    assert!(persistence::save_with_backup(&project_path, &project).is_err());
+    assert!(persistence::save(&folder.join("新規.morph"), &project).is_err());
+    failed("export-stl", &[&project_path, &existing_output]);
+    failed("export-stl", &[&project_path, &new_output]);
+    assert_eq!(fs::read(&project_path).unwrap(), original);
+    assert_eq!(fs::read(&existing_output).unwrap(), original_output);
+    assert!(!new_output.exists());
+    assert!(!folder.join("新規.morph").exists());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+
+    drop(deny);
+    // Prove restoration rather than silently leaving an inaccessible fixture.
+    fs::write(&probe, b"restored").unwrap();
+    fs::remove_file(probe).unwrap();
+}
+
+#[test]
+fn japanese_table_cli_roundtrip_and_fixed_graph() {
+    let temporary = TemporaryDirectory::new();
+    let csv = temporary.path("測定.csv");
+    let xlsx = temporary.path("測定.xlsx");
+    let json = temporary.path("測定.json");
+    let morph = temporary.path("測定.morph");
+    let tree = temporary.path("tree.json");
+    let restored = temporary.path("restored.morph");
+    let again = temporary.path("again.json");
+    let report = temporary.path("report.xlsx");
+    fs::write(&csv, "\u{feff}名前,値,欠損\r\n試料,12.5,\r\n").unwrap();
+    let original = fs::read(&csv).unwrap();
+
+    successful("table-convert", &[&csv, &xlsx]);
+    successful("table-convert", &[&xlsx, &json]);
+    let projected = successful("table-import-skip-text", &[&json, &morph]);
+    assert_eq!(projected["missing"], 1);
+    assert_eq!(projected["skipped_paths"].as_array().unwrap().len(), 4);
+    assert_eq!(projected["fixed_snapshot"], true);
+    let id_string = projected["node_id"].as_u64().unwrap().to_string();
+    let id = Path::new(&id_string);
+    successful("tree-export", &[&morph, id, &tree]);
+    successful("tree-import", &[&tree, &restored]);
+    successful("tree-export", &[&restored, Path::new("0"), &again]);
+    assert_eq!(fs::read(&tree).unwrap(), fs::read(&again).unwrap());
+    successful("table-export", &[&restored, Path::new("0"), &report]);
+    assert_eq!(fs::read(&csv).unwrap(), original);
+    assert!(failed("table-import", &[&csv, &morph])["code"].is_string());
+    assert!(failed("table-convert", &[&csv, &csv])["code"].is_string());
+    assert_eq!(fs::read(&csv).unwrap(), original);
+}

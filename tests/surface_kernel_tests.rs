@@ -276,11 +276,15 @@ fn all_precise_nodes_have_stable_specs_and_evaluate_on_examples() {
         assert_eq!(serde_json::from_str::<K>(&encoded).unwrap(), kind);
         for s in kind.spec().inputs.iter().filter(|s| s.default.is_none()) {
             let from = match s.key {
-                "surface" if kind == SurfacePrincipalLines => cylinder,
+                // Principal directions are undefined on a plane (umbilic everywhere).
+                "surface" if matches!(kind, SurfacePrincipalLines | SurfacePrincipalDirection) => {
+                    cylinder
+                }
                 "surface" => plane,
                 "solid" => solid,
                 "other" => shifted,
-                "point" | "p00" => points[0],
+                // SurfaceFrameAt reads a normalized UV from the point's X/Y.
+                "point" | "p00" | "uv" => points[0],
                 "p01" => points[1],
                 "p10" => points[2],
                 "p11" => points[3],
@@ -639,5 +643,241 @@ mod trim_region_pick {
         check_area(&both, 10000.);
         let right = trim_keep(&sheet, &tool, TrimKeep::Side(points[1])).unwrap();
         check_area(&right, 9900.);
+    }
+}
+
+// Regression: a translated rational NURBS patch keeps stable CPU normals and partials.
+mod tess_rational_local_frame {
+    use solidcraft_geom::Vec3;
+    use solidcraft_geom::tess::{EvalSurface, FacePlan, TessPlan};
+
+    #[test]
+    fn translated_weighted_bilinear_patch_keeps_cpu_normals_and_partials() {
+        let d = 2_f64.powi(-22);
+        let s = EvalSurface::Nurbs {
+            degree: [1, 1],
+            knots: [vec![0., 0., 1., 1.], vec![0., 0., 1., 1.]],
+            count: [2, 2],
+            // Cartesian controls (0,0,0), (d,d,0), (d,0,d), (2d,d,d); tensor weights.
+            ctrl: vec![
+                [0., 0., 0., 1.],
+                [2. * d, 2. * d, 0., 2.],
+                [4. * d, 0., 4. * d, 4.],
+                [16. * d, 8. * d, 8. * d, 8.],
+            ],
+            closed: [false, false],
+        };
+        let uv = vec![[1. / 3., 0.37], [0.7, 0.42], [0.0, 0.0]];
+        let plan = TessPlan {
+            surfaces: vec![s],
+            faces: vec![FacePlan {
+                surface: Some(0),
+                uv: uv.clone(),
+                triangles: vec![[0, 1, 2]],
+                flip: true,
+                ..FacePlan::default()
+            }],
+            ..TessPlan::default()
+        };
+        let expected_normal = Vec3::new(-1., 1., 1.) * (1. / 3_f64.sqrt());
+        for o in [0., 950272., -950272.] {
+            let shifted = plan.transformed(&[
+                [1., 0., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 0., 1., 0.],
+                [o, -o, o, 1.],
+            ]);
+            let mesh = shifted.evaluate();
+            assert_eq!(mesh.triangles, vec![[0, 1, 2]]);
+            for (i, &[u, v]) in uv.iter().enumerate() {
+                let (p, du, dv) = shifted.surfaces[0].derivs(u, v).unwrap();
+                // Separable rational fractions x_s=2u/(1+u) and x_t=4v/(1+3v).
+                let (x_s, x_t) = (2. * u / (1. + u), 4. * v / (1. + 3. * v));
+                let p_expected = Vec3::new(o + d * (x_s + x_t), -o + d * x_s, o + d * x_t);
+                assert!(p.dist(p_expected) <= 3e-10);
+                assert!(mesh.positions[i].dist(p_expected) <= 3e-10);
+                assert!(
+                    mesh.normals[i].dist(expected_normal) < 1e-12,
+                    "origin {o}, vertex {i}, wrong normal {:?}",
+                    mesh.normals[i]
+                );
+                assert!(du.dist(Vec3::new(1., 1., 0.) * (2. * d / (1. + u).powi(2))) < 1e-20);
+                assert!(dv.dist(Vec3::new(1., 0., 1.) * (4. * d / (1. + 3. * v).powi(2))) < 1e-20);
+            }
+        }
+    }
+
+    #[test]
+    fn unrepresentable_local_shift_preserves_original_finite_partials() {
+        let s = EvalSurface::Nurbs {
+            degree: [1, 1],
+            knots: [vec![0., 0., 10., 10.], vec![0., 0., 1., 1.]],
+            count: [2, 2],
+            ctrl: vec![
+                [1e308, 0., 0., 1.],
+                [-1e308, 0., 0., 1.],
+                [1e308, 10., 0., 1.],
+                [-1e308, 10., 0., 1.],
+            ],
+            closed: [false, false],
+        };
+        let (p, du, dv) = s.derivs(5., 0.5).unwrap();
+        assert_eq!(p, Vec3::new(0., 5., 0.));
+        assert!((du.x / -2e307 - 1.).abs() < 1e-15);
+        assert_eq!(dv, Vec3::new(0., 10., 0.));
+    }
+}
+
+#[test]
+fn divide_surface_grouped_native_grid_correspondence() {
+    use nodes::{
+        surface_kernel::{NurbsSurface, Surface},
+        surface_nodes::divide_surface::{GridParameters, divide},
+    };
+
+    // Bilinear skew plane with different native ranges in both axes.
+    let surface = Surface::nurbs(
+        NurbsSurface::new(
+            2,
+            2,
+            1,
+            1,
+            vec![2., 2., 6., 6.],
+            vec![-5., -5., 1., 1.],
+            vec![[2., 3., 4.], [5., 11., 4.], [8., 3., 4.], [11., 11., 4.]],
+            vec![1.; 4],
+        )
+        .unwrap(),
+    );
+    let native = divide(&surface, 2., 3., GridParameters::Native, &|| false).unwrap();
+    let unit = divide(&surface, 2., 3., GridParameters::Normalized, &|| false).unwrap();
+    assert_eq!(native.points.len(), 12);
+    assert_eq!(native.normals.len(), 12);
+    assert_eq!(native.parameters.len(), 12);
+    assert_eq!(unit.points, native.points);
+    assert_eq!(unit.normals, native.normals);
+    let expected_u = [2., 4., 6.];
+    let expected_v = [-5., -3., -1., 1.];
+    for (i, &u) in expected_u.iter().enumerate() {
+        for (j, &v) in expected_v.iter().enumerate() {
+            let k = i * 4 + j;
+            let a = (u - 2.) / 4.;
+            let b = (v + 5.) / 6.;
+            xyz(native.parameters[k], [u, v, 0.]);
+            xyz(unit.parameters[k], [a, b, 0.]);
+            xyz(native.points[k], [2. + 6. * a + 3. * b, 3. + 8. * b, 4.]);
+            xyz(native.normals[k], [0., 0., 1.]);
+        }
+    }
+    assert_eq!(native.parameters[0], [2., -5., 0.]);
+    assert_eq!(native.parameters[11], [6., 1., 0.]);
+}
+
+#[test]
+fn divide_surface_grouped_seams_and_sphere_poles_keep_indices() {
+    use nodes::{
+        surface_kernel::Surface,
+        surface_nodes::divide_surface::{GridParameters, divide},
+    };
+    use std::f64::consts::TAU;
+
+    let cylinder = Surface::frustum(2., 2., 6.).unwrap();
+    let grid = divide(&cylinder, 4., 2., GridParameters::Native, &|| false).unwrap();
+    assert_eq!(grid.points.len(), 15);
+    for i in 0..=4 {
+        for j in 0..=2 {
+            let k = i * 3 + j;
+            let u = i as f64 / 4.;
+            let v = j as f64 / 2.;
+            let (sin, cos) = (TAU * u).sin_cos();
+            xyz(grid.parameters[k], [u, v, 0.]);
+            xyz(grid.points[k], [2. * cos, 2. * sin, 6. * v]);
+            xyz(grid.normals[k], [cos, sin, 0.]);
+        }
+    }
+    for j in 0..3 {
+        assert_eq!(grid.points[j], grid.points[12 + j]);
+        assert_eq!(grid.normals[j], grid.normals[12 + j]);
+        assert_ne!(grid.parameters[j], grid.parameters[12 + j]);
+    }
+
+    let sphere = Surface::sphere(3.).unwrap();
+    let grid = divide(&sphere, 3., 1., GridParameters::Normalized, &|| false).unwrap();
+    assert_eq!(grid.points.len(), 8);
+    for i in 0..=3 {
+        xyz(grid.points[2 * i], [0., 0., -3.]);
+        xyz(grid.normals[2 * i], [0., 0., -1.]);
+        xyz(grid.points[2 * i + 1], [0., 0., 3.]);
+        xyz(grid.normals[2 * i + 1], [0., 0., 1.]);
+    }
+}
+
+#[test]
+fn divide_surface_grouped_invalid_counts_and_cancellation_are_atomic() {
+    use nodes::{
+        surface_kernel::Surface,
+        surface_nodes::divide_surface::{GridParameters, divide},
+    };
+    use std::cell::Cell;
+
+    let surface = Surface::plane(4., 6.).unwrap();
+    let mode = GridParameters::Normalized;
+    for invalid in [
+        0.,
+        -1.,
+        1.5,
+        33.,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert!(divide(&surface, invalid, 2., mode, &|| false).is_err());
+        assert!(divide(&surface, 2., invalid, mode, &|| false).is_err());
+    }
+    let smallest = divide(&surface, 1., 1., mode, &|| false).unwrap();
+    assert_eq!(smallest.points.len(), 4);
+    let largest = divide(&surface, 32., 32., mode, &|| false).unwrap();
+    assert_eq!(largest.points.len(), 1089);
+    assert_eq!(largest.normals.len(), 1089);
+    assert_eq!(largest.parameters.len(), 1089);
+    assert!(divide(&surface, 2., 3., mode, &|| true).is_err());
+    let calls = Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() >= 5
+    };
+    assert!(
+        divide(&surface, 2., 3., mode, &stop)
+            .unwrap_err()
+            .contains("停止")
+    );
+}
+
+#[test]
+fn divide_surface_grouped_legacy_point_count_is_unchanged() {
+    use nodes::{
+        surface_kernel::{Surface, SurfaceValue},
+        surface_nodes::{
+            self,
+            divide_surface::{GridParameters, divide},
+        },
+    };
+    use std::sync::Arc;
+
+    let surface = Surface::plane(4., 6.).unwrap();
+    let grouped = divide(&surface, 1., 2., GridParameters::Normalized, &|| false).unwrap();
+    let value = Value::Surface(Arc::new(SurfaceValue::new(surface, &|| false).unwrap()));
+    let legacy = surface_nodes::run(
+        K::DivideSurface,
+        &[&value, &Value::Number(2.), &Value::Number(3.)],
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(legacy.len(), 6);
+    for (value, expected) in legacy.iter().zip(grouped.points) {
+        let Value::Point(actual) = value else {
+            panic!("expected legacy point");
+        };
+        xyz(*actual, expected);
     }
 }

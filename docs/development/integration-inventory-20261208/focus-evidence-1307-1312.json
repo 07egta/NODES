@@ -1,0 +1,354 @@
+[
+  {
+    "number": 1307,
+    "title": "test(uv): independent planar, cylinder, sphere and seam oracles",
+    "url": "https://github.com/07egta/NODES/pull/1307",
+    "head_sha": "711ab11f7c24c8962cd18d90796bbf687cf542a2",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "test/mesh-uv-projection-oracles-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": false,
+    "state": "open",
+    "changed_files": 2,
+    "additions": 384,
+    "deletions": 0,
+    "diff_chars": 15663,
+    "hunks": 2,
+    "added_lines_observed": 384,
+    "added_symbols": [
+      "+  passing production test until exercised with the actual UV module.",
+      "+dependency head), copy the staged test to the root tests directory:",
+      "+    cargo test --locked --test mesh_uv_projection_oracles",
+      "+implementation; keep the dependency and the production test status explicit.",
+      "+fn mesh(vertices: Vec<[f64; 3]>, triangles: Vec<[u32; 3]>) -> Arc<Mesh> {",
+      "+fn near(actual: f64, expected: f64) {",
+      "+fn near_uv(actual: Uv, expected: Uv) {",
+      "+fn twice_area([a, b, c]: [Uv; 3]) -> f64 {",
+      "+fn assert_packed(layout: UvLayout, positive: bool) {",
+      "+fn planar_signed_coordinates_and_reordered_winding() {",
+      "+fn cylinder(split: bool) -> Arc<Mesh> {",
+      "+fn assert_cylinder_corners(layout: &UvLayout) {",
+      "+fn welded_cylinder_one_cut_preserves_original_vertex_correspondence() {",
+      "+fn already_split_cylinder_exports_distinct_vertex_uvs_without_welding() {",
+      "+fn sphere_both_poles_and_equatorial_corner_order() {",
+      "+fn cylinder_rejects_axis_crossing_edge() {",
+      "+fn sphere_rejects_center_crossing_edge() {",
+      "+fn near_antipodal_cylinder_does_not_cross_axis() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,98 @@\n+# Mesh UV projection: independent analytic regression fixture (2026-12-08)\n+\n+## Ownership and baseline\n+\n+- Main inspected: `1daf5712ac431d53aad5bdc8fa8db1e64cde10f5`.\n+- [Draft #1091](https://github.com/07egta/NODES/pull/1091) owns the projection, seam\n+  and atlas implementation. Reviewed source at\n+  `aad135a543e76b6e2c81888e0e142a053e80fdbf` (7 ahead / 69 behind main at inspection).\n+  No edits to its branch, source, or existing tests.\n+- [Draft #1005](https://github.com/07egta/NODES/pull/1005) owns vertex attributes\n+  (",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "711ab11f7c24c8962cd18d90796bbf687cf542a2",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944499318,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944499318"
+        },
+        {
+          "id": 47944499211,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944499211"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1308,
+    "title": "feat(implicit): exact primitive cylinder, torus and capsule SDFs",
+    "url": "https://github.com/07egta/NODES/pull/1308",
+    "head_sha": "83e090519fe4be4e444a13f5c96ce729e9706ae7",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "develop/implicit-primitive-sdf-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": false,
+    "state": "open",
+    "changed_files": 2,
+    "additions": 195,
+    "deletions": 1,
+    "diff_chars": 7423,
+    "hunks": 3,
+    "added_lines_observed": 195,
+    "added_symbols": [
+      "+pub fn cylinder_sdf(p: [f64; 3], radius: f64, half_height: f64) -> f64 {",
+      "+pub fn torus_sdf(p: [f64; 3], major_radius: f64, minor_radius: f64) -> f64 {",
+      "+pub fn capsule_sdf(p: [f64; 3], radius: f64, half_segment: f64) -> f64 {",
+      "+fn assert_distance(actual: f64, expected: f64) {",
+      "+fn existing_sphere_and_box_sign_and_distance_contracts() {",
+      "+fn capped_cylinder_side_cap_and_rim_have_euclidean_distances() {",
+      "+fn ring_torus_has_a_hole_and_a_circular_tube() {",
+      "+fn capsule_has_a_cylindrical_body_and_hemispherical_ends() {",
+      "+fn primitive_distances_scale_without_squaring_overflow_or_underflow() {",
+      "+fn new_primitives_do_not_mask_invalid_parameters_or_coordinates() {"
+    ],
+    "diff_excerpt": "@@ -1,5 +1,5 @@\n //! Independent, bounded implicit geometry. Scalar fields use negative-inside\n-//! semantics; only primitive sphere/box functions are exact signed distances.\n+//! semantics; the basic primitive functions are exact signed distances for valid dimensions.\n //! TPMS, smooth blends, metaballs and noise are level-set approximations.\n use crate::engine::{as_mesh, num};\n use crate::model::{DataType, InputSpec, Mesh, NodeKind as K, NodeSpec, Value, i, n};\n@@ -291,6 +291,61 @@ pub fn box_sdf(p: [f64; 3], half: [f64; 3]) -> f64 {\n     out",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "83e090519fe4be4e444a13f5c96ce729e9706ae7",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944517703,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944517703"
+        },
+        {
+          "id": 47944517616,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944517616"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1309,
+    "title": "test(mesh): independent QuadRemesh quality oracle and design audit (#1054)",
+    "url": "https://github.com/07egta/NODES/pull/1309",
+    "head_sha": "227a9ee335fbd7b87d00eb663f76b179c676b808",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "audit/quad-remesh-quality-oracle-1054-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 2,
+    "additions": 310,
+    "deletions": 0,
+    "diff_chars": 20853,
+    "hunks": 2,
+    "added_lines_observed": 310,
+    "added_symbols": [
+      "+- #1078 [Check](https://github.com/07egta/NODES/actions/runs/47822245858) and #1144 [Check](https://github.com/07egta/NODES/actions/runs/47844051928): completed failure at Linux f",
+      "+1. Preserve hard features and boundary loops as first-class constraints; compare independent bidirectional distances and topology before accepting. Do not silently close holes or "
+    ],
+    "diff_excerpt": "@@ -0,0 +1,65 @@\n+# Independent QuadRemesh quality audit (#1054 / #1078 / #1144)\n+\n+Inspected main: `1daf5712ac431d53aad5bdc8fa8db1e64cde10f5` (2026-12-08 JST).\n+This branch contains only an independent small-mesh oracle and this design note. No change to production geometry, SubD, editable decimation, shared conversions, dependencies, or existing owner branches. Do not close #1054/#724 or merge based on these results.\n+\n+## Existing implementation and boundaries\n+\n+- #1078, head `63e37d6e8cc11959c3bb41bdd3ab77dedb3d753e`, owns `src/quad_remesh",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "227a9ee335fbd7b87d00eb663f76b179c676b808",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944561934,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944561934"
+        },
+        {
+          "id": 47944561820,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944561820"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1310,
+    "title": "fix(point-cloud): robust density-scaled local PCA normals",
+    "url": "https://github.com/07egta/NODES/pull/1310",
+    "head_sha": "5fea9d67124a122cba701e1535244b9892601e24",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "fix/point-cloud-local-normal-robustness-20261208",
+    "merged": false,
+    "draft": true,
+    "mergeable": false,
+    "state": "open",
+    "changed_files": 4,
+    "additions": 380,
+    "deletions": 3,
+    "diff_chars": 15876,
+    "hunks": 6,
+    "added_lines_observed": 380,
+    "added_symbols": [
+      "+cargo test --release --locked --test point_cloud_normal_regressions -- --nocapture --test-threads=1",
+      "+The integration test prints end-to-end elapsed milliseconds and mean/max unsigned",
+      "+mod local_normals;",
+      "+fn dot(a: Point, b: Point) -> f64 {",
+      "+fn sub(a: Point, b: Point) -> Point {",
+      "+fn median(values: &mut [f64]) -> f64 {",
+      "+fn weighted_plane(points: &[Point], weights: &[f64]) -> Option<(Point, Point)> {",
+      "+pub(super) fn estimate(local: &[Point], stop: &dyn Fn() -> bool) -> Result<Point, String> {",
+      "+fn unit(p: Point) -> Point {",
+      "+fn angle(a: Point, b: Point) -> f64 {",
+      "+fn grid(curved: bool, nonuniform: bool, outliers: bool) -> (Vec<Point>, Vec<Point>) {",
+      "+fn sphere(n: usize) -> Vec<Point> {",
+      "+fn baseline(points: &[Point], k: usize) -> Vec<Point> {",
+      "+fn errors(normals: &[Point], truth: &[Point]) -> (f64, f64) {",
+      "+fn compare(label: &str, points: &[Point], truth: &[Point]) -> ((f64, f64), (f64, f64)) {",
+      "+fn analytic_plane_and_density() {",
+      "+fn analytic_sphere_and_plane_contamination() {",
+      "+fn scale_translation_small_support_and_degeneracy() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,57 @@\n+# Local point-cloud normal estimation\n+\n+Base: `1daf5712ac431d53aad5bdc8fa8db1e64cde10f5`. Existing public API, graph node, original order, KD-tree traversal,\n+shared visit budget, input limits, canonical sign and cancellation remain unchanged.\n+Only the local fit changes. #804 owns neighbor scratch reuse and touches the same\n+function: reconcile the one changed fit call when integrating, do not replace\n+its search optimizations. #947 owns plane detection and ICP; no dependency on it.\n+\n+For k >= 5, use query-relative scaled c",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "5fea9d67124a122cba701e1535244b9892601e24",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944566345,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944566345"
+        },
+        {
+          "id": 47944566362,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944566362"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1311,
+    "title": "fix(implicit): zero-width smooth Booleans and analytic boundary fixtures",
+    "url": "https://github.com/07egta/NODES/pull/1311",
+    "head_sha": "1ccf95b4300397c02c499786f74631cf65589d32",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "fix/sdf-smooth-boolean-zero-blend-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": false,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 134,
+    "deletions": 15,
+    "diff_chars": 9220,
+    "hunks": 7,
+    "added_lines_observed": 134,
+    "added_symbols": [
+      "+fn blend_distances(da: f64, db: f64, op: u8, round_intersection: bool, blend: f64) -> f64 {",
+      "+    fn smooth_boolean_analytic_values_and_blend_width() {",
+      "+    fn smooth_boolean_symmetry_order_and_sharp_limits() {",
+      "+    fn smooth_boolean_plane_zero_set_has_continuous_first_derivatives() {",
+      "+    fn zero_width_node_matches_sharp_modes_and_rejects_invalid_widths() {"
+    ],
+    "diff_excerpt": "@@ -3,6 +3,7 @@\n //! Formulas are the standard textbook trigonometric level-set approximations written\n //! from the mathematics; no external code or published implementation was used.\n use crate::engine::{as_mesh, cancelled, finite_point, num};\n+use crate::implicit::{smooth_max, smooth_min};\n use crate::model::{DataType, MAX_TRIANGLES, MAX_VERTICES, Mesh, NodeKind, NodeSpec, Value, i, n};\n use crate::nodes_shape::{CUBE_CORNERS, CUBE_TETS, Lattice, march_tet};\n use std::collections::HashMap;\n@@ -32,7 +33,7 @@ static TPMS_LATTICE: NodeSpec = Nod",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "1ccf95b4300397c02c499786f74631cf65589d32",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944575370,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944575370"
+        },
+        {
+          "id": 47944575271,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944575271"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1312,
+    "title": "feat(mesh): area-weighted barycentric normals with crease-aware fans",
+    "url": "https://github.com/07egta/NODES/pull/1312",
+    "head_sha": "2412b5cac9ff07f720f0c8d6594b9334e660f29d",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "develop/mesh-normal-sampling-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 3,
+    "additions": 294,
+    "deletions": 0,
+    "diff_chars": 11635,
+    "hunks": 3,
+    "added_lines_observed": 294,
+    "added_symbols": [
+      "+pub mod normal_sampling;",
+      "+struct FaceNormal {",
+      "+fn direction(v: P) -> Option<P> {",
+      "+pub struct MeshNormalSampler<'a> {",
+      "+    pub fn new(mesh: &'a Mesh, crease_degrees: f64, stop: Stop<'_>) -> Result<Self, String> {",
+      "+    fn smooth(&self, a: usize, b: usize) -> bool {",
+      "+    fn corner_normal(&self, face: usize, vertex: u32, stop: Stop<'_>) -> Result<P, String> {",
+      "+    pub fn sample(&self, face: usize, u: f64, v: f64, stop: Stop<'_>) -> Result<P, String> {",
+      "+fn never() -> bool {",
+      "+fn check(actual: [f64; 3], expected: [f64; 3]) {",
+      "+fn fold() -> Mesh {",
+      "+fn known_triangle_and_invalid_barycentrics() {",
+      "+fn unequal_area_weights_and_interior_barycentric_normal() {",
+      "+fn crease_is_discontinuous_on_the_same_shared_edge() {",
+      "+fn regular_cylinder_radial_error_and_smooth_diagonals() {",
+      "+fn point_only_and_duplicate_coordinate_contacts_do_not_smooth() {",
+      "+fn non_manifold_edges_and_undefined_faces_are_barriers() {"
+    ],
+    "diff_excerpt": "@@ -6,6 +6,7 @@\n //! than the model limits. Nothing here panics on hostile meshes.\n #![allow(clippy::needless_range_loop)]\n pub(crate) mod manifold_boolean;\n+pub mod normal_sampling;\n \n use crate::engine::cancelled;\n use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};\n@@ -0,0 +1,153 @@\n+//! Geometry-derived, face-local normal sampling. No stored attributes or display code.\n+//! SPDX-License-Identifier: MIT OR Apache-2.0\n+\n+use super::{EdgeMap, P, Stop, add, cross, dot, edge_map, mul, raw_check, sub, tick};\n+use crate::engine::cancelled;\n+use",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "2412b5cac9ff07f720f0c8d6594b9334e660f29d",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944596118,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944596118"
+        },
+        {
+          "id": 47944596660,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944596660"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  }
+]

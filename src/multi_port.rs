@@ -11,7 +11,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
+pub mod demand;
+pub mod graph;
 mod legacy_copy;
+pub mod list_item;
+pub mod native_file;
+pub mod preview;
 pub mod session;
 
 pub type PortId = u32;
@@ -22,6 +27,8 @@ pub const Z_PORT: PortId = 3;
 // Port identifiers are stable within a node kind, not globally named.
 pub const DISPATCH_A_PORT: PortId = 1;
 pub const DISPATCH_B_PORT: PortId = 2;
+/// Stable V output for SurfaceDomain; its primary output is U.
+pub const SURFACE_DOMAIN_V_PORT: PortId = 1;
 pub const PORT_SCHEMA_VERSION: u32 = 2;
 const FORMAT: &str = "nodes-port-graph";
 const MAX_WIRES: usize = 65_536;
@@ -55,7 +62,11 @@ pub fn declared_outputs(kind: NodeKind) -> Vec<OutputPort> {
     let output = kind.spec().output;
     let mut ports = vec![OutputPort {
         id: PRIMARY_PORT,
-        label: "Result",
+        label: if kind == NodeKind::SurfaceDomain {
+            "U Domain"
+        } else {
+            "Result"
+        },
         kind: output,
     }];
     if output == DataType::Point {
@@ -76,7 +87,28 @@ pub fn declared_outputs(kind: NodeKind) -> Vec<OutputPort> {
             }),
         );
     }
+    if kind == NodeKind::SurfaceDomain {
+        ports.push(OutputPort {
+            id: SURFACE_DOMAIN_V_PORT,
+            label: "V Domain",
+            kind: DataType::Number,
+        });
+    }
     ports
+}
+
+// Resolve by persistent identity, not declaration order or display label.
+// A future duplicate declaration must never silently select the first port.
+fn resolve_output(
+    ports: impl IntoIterator<Item = OutputPort>,
+    id: PortId,
+) -> Result<OutputPort, String> {
+    let mut matches = ports.into_iter().filter(|port| port.id == id);
+    let output = matches.next().ok_or("unknown source output port")?;
+    if matches.next().is_some() {
+        return Err("ambiguous source output port ID".into());
+    }
+    Ok(output)
 }
 
 /// The beta can materialize XYZ of these authored tuple sources as ordinary
@@ -188,6 +220,14 @@ impl PortProject {
             return Err(stopped());
         }
         let bytes = bytes?;
+        let syntax = persistence::unique_json::validate(&bytes);
+        if stop() {
+            return Err(stopped());
+        }
+        if let Err(syntax) = syntax {
+            let typed = serde_json::from_slice::<Self>(&bytes).map_err(|e| e.to_string());
+            return Err(persistence::unique_json::explain(syntax, typed));
+        }
         let decoded = serde_json::from_slice::<Self>(&bytes);
         if stop() {
             return Err(stopped());
@@ -207,6 +247,17 @@ impl PortProject {
         if bytes.len() > MAX_PROJECT_BYTES {
             return Err("port graph file exceeds the project byte limit".into());
         }
+        if let Err(syntax) = persistence::unique_json::validate(bytes) {
+            return Err(persistence::unique_json::explain(
+                syntax,
+                Self::decode_typed(bytes),
+            ));
+        }
+        Self::decode_typed(bytes)
+    }
+
+    /// The typed part of `decode`, after the shared syntax guard.
+    fn decode_typed(bytes: &[u8]) -> Result<Self, String> {
         #[derive(Deserialize)]
         struct Header {
             schema_version: u32,
@@ -348,8 +399,22 @@ impl PortProject {
             (None, None) => unreachable!("an absent route to itself was handled above"),
         }
         candidate.validate()?;
+        self.reject_new_node_cycle(&candidate)?;
         *self = candidate;
         Ok(true)
+    }
+
+    /// The lowered evaluation graph tracks Dispatch A/B separately from the
+    /// primary output, so it accepts e.g. `Dispatch.A -> ... -> side` of the
+    /// same Dispatch. The native port graph (#1042) and NativePortEvaluator
+    /// order work per node and reject such a document as a cycle. Refuse an
+    /// edit that closes a node-level loop; a document that already holds one
+    /// (saved before this check) still opens, evaluates and accepts edits.
+    fn reject_new_node_cycle(&self, candidate: &PortProject) -> Result<(), String> {
+        if graph::has_node_cycle(candidate) && !graph::has_node_cycle(self) {
+            return Err("wire would create a node-level dependency cycle".into());
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -400,16 +465,15 @@ impl PortProject {
                 .get(&source.node)
                 .ok_or("unknown source node")?
                 .kind;
-            declared_outputs(kind)
-                .into_iter()
-                .find(|port| port.id == source.port)
-                .map(|port| port.kind)
-                .ok_or_else(|| "unknown source output port".into())
+            resolve_output(declared_outputs(kind), source.port).map(|port| port.kind)
         };
 
         let mut needed = BTreeSet::new();
         let mut targets = BTreeSet::new();
-        for wire in &self.wires {
+        for (index, wire) in self.wires.iter().enumerate() {
+            if index.is_multiple_of(64) && cancel() {
+                return Err("evaluation cancelled".into());
+            }
             let output = output_type(wire.from)?;
             let target = authored_nodes.get(&wire.to).ok_or("unknown target node")?;
             let spec = target
@@ -429,13 +493,19 @@ impl PortProject {
                 needed.insert(wire.from);
             }
         }
-        for &source in requested {
+        for (index, &source) in requested.iter().enumerate() {
+            if index.is_multiple_of(64) && cancel() {
+                return Err("evaluation cancelled".into());
+            }
             output_type(source)?;
             if source.port != PRIMARY_PORT {
                 needed.insert(source);
             }
         }
 
+        if cancel() {
+            return Err("evaluation cancelled".into());
+        }
         let mut project = self.project.clone();
         let mut adapters = BTreeMap::new();
         // A separate namespace keeps a Z wire's runtime identity unchanged
@@ -467,7 +537,32 @@ impl PortProject {
         project.graph.nodes.reserve(needed.len());
         let mut highest = None::<NodeId>;
         for (offset, source) in needed.into_iter().enumerate() {
+            if offset.is_multiple_of(64) && cancel() {
+                return Err("evaluation cancelled".into());
+            }
             let authored = *authored_nodes.get(&source.node).ok_or("missing source")?;
+            let id = if stable_adapter_ids {
+                stable_adapter_id(source).ok_or("missing adapter ID")?
+            } else {
+                first_id + offset as NodeId
+            };
+            highest = Some(highest.map_or(id, |other| other.max(id)));
+            if authored.kind == NodeKind::SurfaceDomain {
+                if source.port != SURFACE_DOMAIN_V_PORT || authored.baked.is_some() {
+                    return Err("V domain cannot be recovered from a baked U output".into());
+                }
+                // Evaluate V from the very same surface input and matching settings,
+                // not from the flattened numeric U output.
+                let mut adapter = (*authored).clone();
+                adapter.id = id;
+                adapter.kind = NodeKind::SurfaceDomainV;
+                adapter.name = NodeKind::SurfaceDomainV.spec().label.into();
+                adapter.preview = false;
+                adapter.inputs.clear();
+                adapters.insert(source, id);
+                project.graph.nodes.push(adapter);
+                continue;
+            }
             let (adapter_kind, setting, value) = if authored.kind == NodeKind::SetDispatch {
                 if authored.baked.is_some() {
                     return Err("named Dispatch outputs cannot be recovered from one baked output; unbake the node first".into());
@@ -493,13 +588,7 @@ impl PortProject {
                 point_template
             };
             let mut adapter = templates.node(template).ok_or("missing adapter")?.clone();
-            let id = if stable_adapter_ids {
-                stable_adapter_id(source).ok_or("missing adapter ID")?
-            } else {
-                first_id + offset as NodeId
-            };
             adapter.id = id;
-            highest = Some(highest.map_or(id, |other| other.max(id)));
             adapter.preview = false;
             adapter.params.insert(setting.into(), value);
             if adapter_kind == NodeKind::SetDispatch {
@@ -533,7 +622,10 @@ impl PortProject {
             .enumerate()
             .map(|(index, node)| (node.id, index))
             .collect();
-        for wire in &self.wires {
+        for (index, wire) in self.wires.iter().enumerate() {
+            if index.is_multiple_of(64) && cancel() {
+                return Err("evaluation cancelled".into());
+            }
             let source = if wire.from.port == PRIMARY_PORT {
                 wire.from.node
             } else {
@@ -543,6 +635,18 @@ impl PortProject {
             project.graph.nodes[index]
                 .inputs
                 .insert(wire.input.clone(), source);
+            if project.graph.nodes[index].kind == NodeKind::SurfaceDomain
+                && wire.input == "surface"
+                && let Some(id) = adapters.get(&PortRef {
+                    node: wire.to,
+                    port: SURFACE_DOMAIN_V_PORT,
+                })
+            {
+                let i = *indices.get(id).ok_or("missing V domain adapter")?;
+                project.graph.nodes[i]
+                    .inputs
+                    .insert(wire.input.clone(), source);
+            }
             // A and B consume the same list/pattern trees, but explicitly
             // disregard the legacy primary output's chosen side or side wire.
             if project.graph.nodes[index].kind == NodeKind::SetDispatch
@@ -604,9 +708,27 @@ pub struct PortEvaluation {
 pub struct PortEvaluator {
     evaluator: Evaluator,
     stable_adapter_ids: Option<bool>,
+    max_threads: Option<usize>,
 }
 
 impl PortEvaluator {
+    /// Limit the existing engine's worker lanes (1 = serial). This is a cap,
+    /// not a guarantee that a particular graph will use that many workers.
+    pub fn set_max_threads(&mut self, threads: usize) {
+        self.max_threads = Some(threads);
+        self.evaluator.set_max_threads(threads);
+    }
+
+    /// Discard all results when changing document or kernel context, keeping
+    /// the caller's worker cap. This never modifies the authored graph.
+    pub fn clear_cache(&mut self) {
+        self.evaluator = Evaluator::default();
+        if let Some(threads) = self.max_threads {
+            self.evaluator.set_max_threads(threads);
+        }
+        self.stable_adapter_ids = None;
+    }
+
     /// Entry point for untrusted requests; unlike the trusted library evaluator,
     /// this rejects scripts, imports, clusters and other forbidden capabilities.
     pub fn evaluate_safe(
@@ -695,7 +817,7 @@ impl PortEvaluator {
         {
             // Neither authored IDs nor sequential adapters may reuse cache
             // entries left by a different namespace after file/ID changes.
-            self.evaluator = Evaluator::default();
+            self.clear_cache();
         }
         self.stable_adapter_ids = Some(lowered.stable_adapter_ids);
         let result = self.evaluator.evaluate(&lowered.project.graph, cancel);
@@ -732,6 +854,33 @@ impl PortEvaluator {
 mod tests {
     use super::*;
     use crate::model::{Graph, Value};
+
+    #[test]
+    fn output_lookup_rejects_duplicate_id_in_either_order() {
+        let first = OutputPort {
+            id: 1,
+            label: "X",
+            kind: DataType::Number,
+        };
+        let duplicate = OutputPort {
+            id: 1,
+            label: "different",
+            kind: DataType::Any,
+        };
+        for ports in [[first, duplicate], [duplicate, first]] {
+            assert_eq!(
+                resolve_output(ports, 1).unwrap_err(),
+                "ambiguous source output port ID"
+            );
+            assert_eq!(
+                resolve_output(ports, 99).unwrap_err(),
+                "unknown source output port"
+            );
+        }
+        let second = OutputPort { id: 2, ..first };
+        assert_eq!(resolve_output([second, first], 1).unwrap(), first);
+        assert_eq!(resolve_output([first, second], 2).unwrap(), second);
+    }
 
     fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
         graph.add(kind, [0., 0.]).unwrap()
@@ -852,7 +1001,9 @@ mod tests {
             .insert("b".into(), 100.);
         graph.node_mut(box_id).unwrap().baked = Some(crate::model::Baked {
             inputs: Default::default(),
-            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":step}]}]}),
+            data:
+                serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":step}]}]})
+                    .into(),
         });
         let z = PortRef { node: p, port: 3 };
         let mut doc = PortProject::from_legacy(Project::new("preview stop", graph)).unwrap();
@@ -943,7 +1094,7 @@ mod tests {
         assert_eq!(number(&run, z), 19.);
         p.project.graph.node_mut(point).unwrap().baked = Some(crate::model::Baked {
             inputs: Default::default(),
-            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":"invalid"}]}]}),
+            data: serde_json::json!({"branches":[{"path":[0],"items":[{"type":"brep","step":"invalid"}]}]}).into(),
         });
         for trusted in [true, false] {
             let calls = std::sync::atomic::AtomicUsize::new(0);

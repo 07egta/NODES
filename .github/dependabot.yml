@@ -5,6 +5,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # cadmpeg-codec-rhino は vendor/ に手を入れた版を [patch] で使っており、
+      # cadmpeg-core / cadmpeg-ir と同じ版でそろえる必要がある。0.6 → 0.7 は
+      # API が変わり、1つだけ上げる Dependabot の PR は必ずビルドに失敗するため、
+      # 0.x のマイナー以上は vendor の更新と一緒に手作業で上げる。
+      - dependency-name: "cadmpeg-*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: github-actions
     directory: /

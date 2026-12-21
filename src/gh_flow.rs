@@ -307,19 +307,15 @@ fn frame(t: P, n: P) -> Option<[P; 3]> {
     Some([t, n2, cross(t, n2)])
 }
 
-/// Closest point on the rail: arc length, segment, parameter on it, and the point itself.
+/// Closest point on the rail: arc length and the point itself.
 struct Hit {
     s: f64,
-    seg: usize,
-    u: f64,
     q: P,
 }
 
 fn nearest(rail: &Rail, v: P) -> Hit {
     let mut best = Hit {
         s: 0.,
-        seg: 0,
-        u: 0.,
         q: rail.pts.first().copied().unwrap_or([0.; 3]),
     };
     let mut best_d = f64::INFINITY;
@@ -338,8 +334,6 @@ fn nearest(rail: &Rail, v: P) -> Hit {
             let seg_len = rail.cum[k + 1] - rail.cum[k];
             best = Hit {
                 s: rail.cum[k] + u * seg_len,
-                seg: k,
-                u,
                 q,
             };
         }
@@ -369,10 +363,19 @@ fn locate(rail: &Rail, s: f64) -> (P, usize) {
 /// Moves one point from the base rail to the target rail, keeping its frame offset.
 fn flow_point(base: &Rail, target: &Rail, v: P) -> R<P> {
     let hit = nearest(base, v);
-    let fb = base.frames[if hit.u < 0.5 { hit.seg } else { hit.seg + 1 }];
+    // Use the same arc-length frame selection (including midpoint ties) for
+    // both rails. Otherwise even flowing a rail onto itself can rotate offsets.
+    let (_, bi) = locate(base, hit.s);
+    let fb = base.frames[bi];
     let o = sub(v, hit.q);
     let (x, y, z) = (dot(o, fb[0]), dot(o, fb[1]), dot(o, fb[2]));
-    let s = hit.s / base.total * target.total;
+    // Preserve the exact source arc length when both rails have equal length.
+    // A divide/multiply round trip can cross a frame-selection boundary.
+    let s = if base.total == target.total {
+        hit.s
+    } else {
+        hit.s / base.total * target.total
+    };
     let (center, fi) = locate(target, s);
     let ft = target.frames[fi];
     let p = add(
@@ -431,4 +434,41 @@ fn curve_output(mut points: Vec<P>, closed: bool) -> R<Vec<Value>> {
         closed,
         geometry: Some(geometry),
     }))])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flow_preserves_offsets_at_bent_rail_midpoints() {
+        let points = vec![[0., 0., 0.], [2., 0., 0.], [2., 2., 0.]];
+        let base = rail(&Curve {
+            points: points.clone(),
+            closed: false,
+            geometry: None,
+        })
+        .unwrap();
+        let translation = [10., -4., 3.];
+        let translated = rail(&Curve {
+            points: points.into_iter().map(|p| add(p, translation)).collect(),
+            closed: false,
+            geometry: None,
+        })
+        .unwrap();
+        // The closest point is exactly halfway along a segment, or just to
+        // either side. A nonzero offset exposes inconsistent frame choices.
+        for p in [
+            [0.9999, -0.5, 0.3],
+            [1., -0.5, 0.3],
+            [1.0001, -0.5, 0.3],
+            [2.5, 1., 0.3],
+        ] {
+            let unchanged = flow_point(&base, &base, p).unwrap();
+            assert!(dist(unchanged, p) < 1e-12, "{p:?} -> {unchanged:?}");
+            let moved = flow_point(&base, &translated, p).unwrap();
+            let expected = add(p, translation);
+            assert!(dist(moved, expected) < 1e-12, "{expected:?} != {moved:?}");
+        }
+    }
 }

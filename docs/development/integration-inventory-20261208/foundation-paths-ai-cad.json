@@ -1,0 +1,1003 @@
+[
+  {
+    "number": 1159,
+    "head_sha": "14050d84074a0b45948b111e0e7c4929f668ca45",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/development/ISSUE_1049_E2E.md",
+        "chars": 6800,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/fixtures/multi-port-e2e/oracle.json",
+        "chars": 1549,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/fixtures/multi-port-e2e/ordered-xyz.ghx",
+        "chars": 3420,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/issue_1049_multi_port_e2e.rs",
+        "chars": 14587,
+        "hunks": 1,
+        "added_symbols": [
+          "+struct Oracle {",
+          "+struct Expected {",
+          "+fn oracle() -> Oracle {",
+          "+fn endpoint(node: NodeId, port: u32) -> PortRef {",
+          "+fn tree(values: impl IntoIterator<Item = Value>) -> Tree {",
+          "+fn assert_numbers(result: &PortEvaluation, port: PortRef, expected: &[f64]) {",
+          "+fn xyz_to_dispatch_error_repair_and_snapshot_replay() {",
+          "+struct Temp(PathBuf);",
+          "+    fn new() -> Self {",
+          "+    fn file(&self, name: &str) -> PathBuf {",
+          "+    fn drop(&mut self) {",
+          "+fn cli(command: &str, args: &[&Path], success: bool) -> Json {",
+          "+fn cli_number(report: &Json, id: NodeId) -> f64 {",
+          "+fn ghx_to_xyz_to_ordinary_cli_edit_and_legacy_cluster() {",
+          "+fn ghx_inspection_preserves_multiple_output_identity_and_order_without_execution() {",
+          "+fn fanout(count: usize) {",
+          "+fn hundred_node_named_fanout() {",
+          "+fn large_named_fanout() {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "14050d84074a0b45948b111e0e7c4929f668ca45",
+      "status": "diverged",
+      "ahead_by": 2,
+      "behind_by": 49,
+      "total_commits": 2,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "html_url": "https://github.com/07egta/NODES/commit/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd"
+      },
+      "files": [
+        {
+          "filename": "docs/development/ISSUE_1049_E2E.md",
+          "status": "added",
+          "additions": 56,
+          "deletions": 0,
+          "changes": 56,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/fixtures/multi-port-e2e/oracle.json",
+          "status": "added",
+          "additions": 81,
+          "deletions": 0,
+          "changes": 81,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/fixtures/multi-port-e2e/ordered-xyz.ghx",
+          "status": "added",
+          "additions": 2,
+          "deletions": 0,
+          "changes": 2,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/issue_1049_multi_port_e2e.rs",
+          "status": "added",
+          "additions": 404,
+          "deletions": 0,
+          "changes": 404,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected; verify identity before using it. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1163,
+    "head_sha": "825286ecaa6d56c08b82a7b9d35a0eff80439ef9",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/development/MORPH_REJECTED_INSPECTION_1045.md",
+        "chars": 3321,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/lib.rs",
+        "chars": 187,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub mod morph_inspection;"
+        ]
+      },
+      {
+        "path": "src/morph_inspection.rs",
+        "chars": 11565,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub enum DiagnosticKind {",
+          "+pub struct Diagnostic {",
+          "+struct Hints {",
+          "+    fn add(&mut self, kind: DiagnosticKind, location: String, detail: String) {",
+          "+pub struct MorphInspection {",
+          "+    pub fn open(path: &Path) -> Result<Self, String> {",
+          "+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {",
+          "+    fn inspect(original: Vec<u8>) -> Result<Self, String> {",
+          "+    pub fn source_bytes(&self) -> &[u8] {",
+          "+    pub fn document(&self) -> Result<&PortProject, &str> {",
+          "+    pub fn into_document(self) -> Result<PortProject, String> {",
+          "+    pub fn diagnostics(&self) -> &[Diagnostic] {",
+          "+    pub fn diagnostics_truncated(&self) -> bool {",
+          "+fn excerpt(value: &str) -> String {",
+          "+fn inspect_rejected(root: &Value, hints: &mut Hints) {",
+          "+fn inspect_graph(",
+          "+fn inspect_wires(wires: &[Value], index: &NodeIndex, hints: &mut Hints) {"
+        ]
+      },
+      {
+        "path": "tests/fixtures/morph_1045_unknown_v2.morph",
+        "chars": 1238,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "tests/morph_inspection_1045.rs",
+        "chars": 7597,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn historical_stock_project_survives_strict_migration_and_downgrade() {",
+          "+fn known_tagged_outputs_keep_ids_wire_order_and_declared_types() {",
+          "+fn unknown_fixture_is_inert_and_preserves_every_original_byte() {",
+          "+fn nested_legacy_unknown_node_is_located_without_rewriting() {",
+          "+fn future_version_duplicate_fields_and_corruption_never_become_editable() {",
+          "+fn diagnostics_are_bounded_and_original_source_is_not_truncated() {",
+          "+fn known_node_fan_in_is_rejected_without_flattening_or_reordering() {",
+          "+fn opening_rejected_file_leaves_original_unchanged() {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "825286ecaa6d56c08b82a7b9d35a0eff80439ef9",
+      "status": "diverged",
+      "ahead_by": 3,
+      "behind_by": 49,
+      "total_commits": 3,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "html_url": "https://github.com/07egta/NODES/commit/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd"
+      },
+      "files": [
+        {
+          "filename": "docs/development/MORPH_REJECTED_INSPECTION_1045.md",
+          "status": "added",
+          "additions": 60,
+          "deletions": 0,
+          "changes": 60,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/lib.rs",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "changes": 1,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/morph_inspection.rs",
+          "status": "added",
+          "additions": 323,
+          "deletions": 0,
+          "changes": 323,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/fixtures/morph_1045_unknown_v2.morph",
+          "status": "added",
+          "additions": 27,
+          "deletions": 0,
+          "changes": 27,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/morph_inspection_1045.rs",
+          "status": "added",
+          "additions": 173,
+          "deletions": 0,
+          "changes": 173,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected; verify identity before using it. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1162,
+    "head_sha": "c12b0870a0fc44aba4688480aaae732b97696008",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/AI_MCP_UNIFIED.md",
+        "chars": 12825,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/bin/nodes-agent.rs",
+        "chars": 58968,
+        "hunks": 1,
+        "added_symbols": [
+          "+enum LegacySession {",
+          "+struct Permissions {",
+          "+struct Budget {",
+          "+    fn new() -> Self {",
+          "+    fn stopped(&self) -> bool {",
+          "+    fn commit(&self) -> Result<(), String> {",
+          "+    fn finish(&self, outcome: Result<Value, String>) -> Result<Value, String> {",
+          "+    fn check(&self) -> Result<(), String> {",
+          "+struct CatalogPage {",
+          "+struct EmptyArgs {}",
+          "+struct Revision {",
+          "+struct GraphPage {",
+          "+struct NodeArg {",
+          "+struct EditArg {",
+          "+fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, String> {",
+          "+fn node_id(text: &str) -> Result<NodeId, String> {",
+          "+fn next_offset(offset: usize, count: usize, total: usize) -> Option<usize> {",
+          "+fn validate_workspace(graph: &Graph) -> Result<(), String> {",
+          "+struct Workspace {",
+          "+    fn new(graph: Graph, permissions: Permissions) -> Result<Self, String> {"
+        ]
+      },
+      {
+        "path": "tests/agent_mcp_protocol.rs",
+        "chars": 24764,
+        "hunks": 1,
+        "added_symbols": [
+          "+struct Server {",
+          "+    fn start(edit: bool) -> Self {",
+          "+    fn start_with_stderr(edit: bool, stderr: Stdio) -> Self {",
+          "+    fn send(&mut self, message: Value) {",
+          "+    fn receive(&self) -> Value {",
+          "+    fn request(&mut self, method: &str, mut params: Value) -> Value {",
+          "+    fn tool(&mut self, name: &str, arguments: Value) -> Value {",
+          "+    fn drop(&mut self) {",
+          "+fn stdio_discovery_and_notification_framing() {",
+          "+fn stdio_transaction_parameters_wires_and_evaluation() {",
+          "+fn legacy_initialization_and_structured_results() {",
+          "+fn older_legacy_client_receives_text_only() {",
+          "+fn independent_workspaces_and_preview_rollback() {",
+          "+fn malformed_and_unknown_requests_do_not_break_framing() {",
+          "+fn oversized_frame_terminates_without_stdout_garbage() {",
+          "+fn cancellation_is_silent_and_transaction_commit_is_atomic() {",
+          "+fn stdin_eof_shuts_down_idle_process() {",
+          "+fn modern_direct_request_and_version_errors() {",
+          "+fn malformed_metadata_does_not_select_protocol_era() {",
+          "+fn malformed_initialized_notification_does_not_unlock_legacy_tools() {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "c12b0870a0fc44aba4688480aaae732b97696008",
+      "status": "diverged",
+      "ahead_by": 3,
+      "behind_by": 3,
+      "total_commits": 3,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+        "html_url": "https://github.com/07egta/NODES/commit/1daf5712ac431d53aad5bdc8fa8db1e64cde10f5"
+      },
+      "files": [
+        {
+          "filename": "docs/AI_MCP_UNIFIED.md",
+          "status": "added",
+          "additions": 63,
+          "deletions": 0,
+          "changes": 63,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/bin/nodes-agent.rs",
+          "status": "added",
+          "additions": 1483,
+          "deletions": 0,
+          "changes": 1483,
+          "previous_filename": null
+        },
+        {
+          "filename": "tests/agent_mcp_protocol.rs",
+          "status": "added",
+          "additions": 620,
+          "deletions": 0,
+          "changes": 620,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected; verify identity before using it. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1116,
+    "head_sha": "c38193056afe8ce1bcd4fe751fc63b262df06df2",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": ".github/workflows/macos-distribution.yml",
+        "chars": 3869,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": ".github/workflows/windows-distribution.yml",
+        "chars": 6019,
+        "hunks": 6,
+        "added_symbols": []
+      },
+      {
+        "path": ".github/workflows/windows.yml",
+        "chars": 4769,
+        "hunks": 4,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/DISTRIBUTION_CHANNELS_1039_1057_1058.md",
+        "chars": 7079,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "packaging/windows/NODES.nsi",
+        "chars": 939,
+        "hunks": 3,
+        "added_symbols": []
+      },
+      {
+        "path": "scripts/packaged_smoke.py",
+        "chars": 12610,
+        "hunks": 1,
+        "added_symbols": [
+          "+def executable(name):",
+          "+def agent_target(metadata):",
+          "+def stage_agent(metadata, binaries, package):",
+          "+def smoke_environment():",
+          "+def run(binary, args, cwd, input_bytes=None, env=None):",
+          "+def legacy_agent_smoke(command, cwd, env=None):",
+          "+            def read_frames():",
+          "+            def send(message):",
+          "+            def next_frame(timeout):",
+          "+            def receive(expected_id):",
+          "+def self_test():",
+          "+def smoke(package, expected):",
+          "+def smoke_from_directory(package, expected, cwd, env):",
+          "+def main():"
+        ]
+      },
+      {
+        "path": "scripts/test-windows-installer.ps1",
+        "chars": 768,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "scripts/test-windows-portable-update.ps1",
+        "chars": 18345,
+        "hunks": 1,
+        "added_symbols": [
+          "+    @{ name='empty'; source='fn main() {}'; error='Invalid GUI catalog response' },",
+          "+    @{ name='malformed'; source='fn main() { println!(\"not JSON\"); }'; error='Invalid GUI catalog response' },",
+          "+    @{ name='mismatch'; source='fn main() { println!(\"{}\", r#\"{\"wrong\":true}\"#); }'; error='GUI/CLI catalog mismatch' }",
+          "+fn main() {"
+        ]
+      },
+      {
+        "path": "scripts/windows-portable-update.ps1",
+        "chars": 27620,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "scripts/windows_distribution.py",
+        "chars": 10583,
+        "hunks": 8,
+        "added_symbols": [
+          "+def prepare(binaries, output, build_id, source, metadata, channel=\"development\", require_agent=False):",
+          "+            def write_metadata():"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "c38193056afe8ce1bcd4fe751fc63b262df06df2",
+      "status": "ahead",
+      "ahead_by": 16,
+      "behind_by": 0,
+      "total_commits": 16,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "files": [
+        {
+          "filename": ".github/workflows/macos-distribution.yml",
+          "status": "added",
+          "additions": 78,
+          "deletions": 0,
+          "changes": 78,
+          "previous_filename": null
+        },
+        {
+          "filename": ".github/workflows/windows-distribution.yml",
+          "status": "modified",
+          "additions": 38,
+          "deletions": 4,
+          "changes": 42,
+          "previous_filename": null
+        },
+        {
+          "filename": ".github/workflows/windows.yml",
+          "status": "modified",
+          "additions": 27,
+          "deletions": 5,
+          "changes": 32,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/DISTRIBUTION_CHANNELS_1039_1057_1058.md",
+          "status": "added",
+          "additions": 75,
+          "deletions": 0,
+          "changes": 75,
+          "previous_filename": null
+        },
+        {
+          "filename": "packaging/windows/NODES.nsi",
+          "status": "modified",
+          "additions": 9,
+          "deletions": 0,
+          "changes": 9,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/packaged_smoke.py",
+          "status": "added",
+          "additions": 268,
+          "deletions": 0,
+          "changes": 268,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/test-windows-installer.ps1",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 0,
+          "changes": 2,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/test-windows-portable-update.ps1",
+          "status": "added",
+          "additions": 245,
+          "deletions": 0,
+          "changes": 245,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/windows-portable-update.ps1",
+          "status": "added",
+          "additions": 400,
+          "deletions": 0,
+          "changes": 400,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/windows_distribution.py",
+          "status": "modified",
+          "additions": 85,
+          "deletions": 11,
+          "changes": 96,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected; verify identity before using it. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1128,
+    "head_sha": "50d699bd93458db5ba3a139f1dc3dcf7feff859d",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "docs/development/CAD_WORKSPACE_1061.md",
+        "chars": 7750,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/app.rs",
+        "chars": 23378,
+        "hunks": 36,
+        "added_symbols": [
+          "+mod cad_workspace;",
+          "+    fn is_cad(self) -> bool {",
+          "+    fn show_primary_preview("
+        ]
+      },
+      {
+        "path": "src/app/cad_workspace.rs",
+        "chars": 24586,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub(super) struct CadWorkspace {",
+          "+    fn default() -> Self {",
+          "+fn auxiliary_views() -> [Viewport; 3] {",
+          "+    pub(super) fn reset_views(&mut self) {",
+          "+    pub(super) fn fit(&mut self, items: &[PreviewItem]) {",
+          "+fn quad_rects(rect: egui::Rect, requested: bool) -> Option<[egui::Rect; 4]> {",
+          "+    pub(super) fn workspace_switcher(&mut self, ctx: &egui::Context) {",
+          "+    fn cad_dock_contents(&mut self, ui: &mut egui::Ui) {",
+          "+    fn cad_dock_toggles(&mut self, ui: &mut egui::Ui) {",
+          "+    pub(super) fn cad_panels(&mut self, ctx: &egui::Context) {",
+          "+    fn cad_aux_view(",
+          "+mod tests {",
+          "+    fn quad_layout_is_bounded_and_temporarily_collapses() {",
+          "+    fn cad_hidden_graph_shortcuts_and_commands_leave_the_document_intact() {",
+          "+    fn text_point(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {",
+          "+    fn has_text(shape: &egui::Shape, text: &str) -> bool {",
+          "+    fn workspace_buttons_and_compact_dock_preserve_document_state() {",
+          "+    fn workspace_round_trip_retains_session_layout_and_redo_branch() {",
+          "+    fn screen_modes_share_document_selection_and_history() {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "50d699bd93458db5ba3a139f1dc3dcf7feff859d",
+      "status": "ahead",
+      "ahead_by": 5,
+      "behind_by": 0,
+      "total_commits": 5,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "files": [
+        {
+          "filename": "docs/development/CAD_WORKSPACE_1061.md",
+          "status": "added",
+          "additions": 47,
+          "deletions": 0,
+          "changes": 47,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/app.rs",
+          "status": "modified",
+          "additions": 223,
+          "deletions": 86,
+          "changes": 309,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/app/cad_workspace.rs",
+          "status": "added",
+          "additions": 571,
+          "deletions": 0,
+          "changes": 571,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected; verify identity before using it. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1112,
+    "head_sha": "f645310315fe1827040b8fe20eef64d9f67c33a8",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": "Cargo.lock",
+        "chars": 141,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "Cargo.toml",
+        "chars": 645,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/AI_CLIENT_CONNECTION.md",
+        "chars": 9960,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/bin/nodes-ai-connect.rs",
+        "chars": 14905,
+        "hunks": 1,
+        "added_symbols": [
+          "+mod config;",
+          "+mod files;",
+          "+mod probe;",
+          "+fn home() -> Option<PathBuf> {",
+          "+fn initial_server() -> String {",
+          "+struct Setup {",
+          "+    fn default() -> Self {",
+          "+    fn detect(&mut self) {",
+          "+    fn invalidate(&mut self) {",
+          "+    fn launch(&self) -> Launch {",
+          "+    fn target(&self) -> Result<PathBuf, String> {",
+          "+    fn preview(&mut self, action: Action) {",
+          "+    fn apply(&mut self) {",
+          "+    fn start_check(&mut self, ctx: &egui::Context) {",
+          "+    fn poll_check(&mut self, ctx: &egui::Context) {",
+          "+    fn form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {",
+          "+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {",
+          "+fn main() -> eframe::Result<()> {"
+        ]
+      },
+      {
+        "path": "src/bin/nodes_ai_connect/config.rs",
+        "chars": 32352,
+        "hunks": 1,
+        "added_symbols": [
+          "+pub enum Client {",
+          "+    pub fn label(self) -> &'static str {",
+          "+    pub fn executable(self) -> &'static str {",
+          "+    fn keys(self) -> &'static [&'static str] {",
+          "+    pub fn supports_jsonc(self) -> bool {",
+          "+pub struct Launch {",
+          "+    pub fn validate(&self) -> Result<(), String> {",
+          "+    fn entry(&self, client: Client) -> Value {",
+          "+fn quoted(s: &str) -> String {",
+          "+fn nested(keys: &[&str], value: Value) -> Value {",
+          "+pub fn snippet(client: Client, launch: &Launch) -> Result<String, String> {",
+          "+pub fn powershell_add(",
+          "+fn codex_has_nodes(source: &str) -> Result<bool, String> {",
+          "+pub fn edit_codex(source: &str, launch: &Launch, action: Action) -> Result<Edit, String> {",
+          "+fn existing_opencode_path(root: &Path) -> Result<Option<PathBuf>, String> {",
+          "+pub fn config_path(",
+          "+struct Member {",
+          "+struct Node {",
+          "+struct Parser<'a> {",
+          "+    fn byte(&self) -> Option<u8> {"
+        ]
+      },
+      {
+        "path": "src/bin/nodes_ai_connect/files.rs",
+        "chars": 12556,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn redirected(metadata: &Metadata) -> bool {",
+          "+fn inspect(path: &Path) -> Result<Option<Metadata>, String> {",
+          "+fn read(path: &Path) -> Result<Option<String>, String> {",
+          "+struct Staged(PathBuf, bool);",
+          "+    fn drop(&mut self) {",
+          "+fn stage(parent: &Path, bytes: &[u8], backup: bool) -> Result<Staged, String> {",
+          "+pub struct Plan {",
+          "+pub struct Applied {",
+          "+    pub fn path(&self) -> &Path {",
+          "+    pub fn summary(&self) -> &str {",
+          "+    pub fn changed(&self) -> bool {",
+          "+    pub fn apply(self) -> Result<Applied, String> {",
+          "+pub fn prepare(",
+          "+mod tests {",
+          "+    struct TestDir(PathBuf);",
+          "+        fn new() -> Self {",
+          "+        fn launch(&self) -> Launch {",
+          "+        fn drop(&mut self) {",
+          "+    fn opencode_project_path_does_not_create_shadow_config() {",
+          "+    fn preview_is_read_only_and_backup_is_exact() {"
+        ]
+      },
+      {
+        "path": "src/bin/nodes_ai_connect/fixtures/codex-existing.toml",
+        "chars": 245,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/bin/nodes_ai_connect/fixtures/opencode-existing.jsonc",
+        "chars": 440,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "src/bin/nodes_ai_connect/probe.rs",
+        "chars": 9455,
+        "hunks": 1,
+        "added_symbols": [
+          "+fn runnable(path: &Path) -> bool {",
+          "+pub fn detect(client: Client, home: Option<&Path>) -> Vec<PathBuf> {",
+          "+pub fn can_run(path: &Path) -> bool {",
+          "+fn run(",
+          "+fn version_token(output: &str) -> Option<&str> {",
+          "+fn strip_csi(input: &str) -> String {",
+          "+fn opencode_connected(output: &str) -> bool {",
+          "+pub fn check(client: Client, executable: &Path, project: &Path) -> Result<String, String> {",
+          "+mod tests {",
+          "+    fn only_exact_connected_status_counts() {",
+          "+    fn version_is_not_arbitrary_output() {"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "f645310315fe1827040b8fe20eef64d9f67c33a8",
+      "status": "diverged",
+      "ahead_by": 14,
+      "behind_by": 49,
+      "total_commits": 14,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "html_url": "https://github.com/07egta/NODES/commit/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd"
+      },
+      "files": [
+        {
+          "filename": "Cargo.lock",
+          "status": "modified",
+          "additions": 1,
+          "deletions": 0,
+          "changes": 1,
+          "previous_filename": null
+        },
+        {
+          "filename": "Cargo.toml",
+          "status": "modified",
+          "additions": 2,
+          "deletions": 0,
+          "changes": 2,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/AI_CLIENT_CONNECTION.md",
+          "status": "added",
+          "additions": 159,
+          "deletions": 0,
+          "changes": 159,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/bin/nodes-ai-connect.rs",
+          "status": "added",
+          "additions": 438,
+          "deletions": 0,
+          "changes": 438,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/bin/nodes_ai_connect/config.rs",
+          "status": "added",
+          "additions": 959,
+          "deletions": 0,
+          "changes": 959,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/bin/nodes_ai_connect/files.rs",
+          "status": "added",
+          "additions": 368,
+          "deletions": 0,
+          "changes": 368,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/bin/nodes_ai_connect/fixtures/codex-existing.toml",
+          "status": "added",
+          "additions": 9,
+          "deletions": 0,
+          "changes": 9,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/bin/nodes_ai_connect/fixtures/opencode-existing.jsonc",
+          "status": "added",
+          "additions": 18,
+          "deletions": 0,
+          "changes": 18,
+          "previous_filename": null
+        },
+        {
+          "filename": "src/bin/nodes_ai_connect/probe.rs",
+          "status": "added",
+          "additions": 268,
+          "deletions": 0,
+          "changes": 268,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected; verify identity before using it. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  },
+  {
+    "number": 1113,
+    "head_sha": "719e9d694a716d6d84f3dc2b69f4731e6ff3c50e",
+    "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+    "patch": [
+      {
+        "path": ".github/workflows/ai-e2e-benchmark.yml",
+        "chars": 3694,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "docs/development/AI_E2E_BENCHMARK.md",
+        "chars": 8948,
+        "hunks": 1,
+        "added_symbols": []
+      },
+      {
+        "path": "scripts/ai_e2e_benchmark.py",
+        "chars": 43185,
+        "hunks": 1,
+        "added_symbols": [
+          "+def require(condition, message):",
+          "+def read_bytes(path):",
+          "+def unique_object(pairs):",
+          "+def read_json(path):",
+          "+def fail(value):",
+          "+def write_json(path, value):",
+          "+def digest(path):",
+          "+def new_directory(path):",
+          "+def request(edits):",
+          "+def build_request(case):",
+          "+def prompt(case):",
+          "+def inspect_triangles(triangles):",
+          "+def inspect_stl(path):",
+          "+    def triangles():",
+          "+def inspect_3mf(path):",
+          "+    def triangles():",
+          "+def close(a, b, tolerance=1e-4):",
+          "+def check_shape(case, phase, result, points):",
+          "+def check_pair(case, directory, require_3mf=False):",
+          "+def execute(command, directory, label, timeout):"
+        ]
+      },
+      {
+        "path": "scripts/test_ai_e2e_benchmark.py",
+        "chars": 18069,
+        "hunks": 1,
+        "added_symbols": [
+          "+def vertices(width):",
+          "+def stl(path, width):",
+          "+def model(path, width, transform=\"\"):",
+          "+def project(path, width, denominator):",
+          "+class BenchmarkTests(unittest.TestCase):",
+          "+    def setUp(self):",
+          "+    def test_box_oracle_and_3mf_pair(self):",
+          "+    def test_malformed_stl_and_nonfinite(self):",
+          "+    def test_wrong_dimensions_and_transformed_3mf(self):",
+          "+    def test_fixed_graph_parameters_and_output(self):",
+          "+    def test_mock_jsonl_counts_and_unknown_usage(self):",
+          "+    def test_duplicate_json_and_no_overwrite(self):",
+          "+    def test_mock_review_needs_all_evidence_and_windows(self):",
+          "+    def test_summary_disjoint_modes_and_duplicate_run(self):",
+          "+    def test_summary_reports_measured_zeros_and_missing_metrics(self):",
+          "+    def test_summary_rejects_synthetic_mode_and_mismatched_status(self):",
+          "+    def test_evidence_manifest_detects_modified_and_missing_files(self):",
+          "+    def test_candidate_rejects_unbound_or_missing_evidence(self):",
+          "+    def test_planned_suite_counts_missing_failed_and_wrong_sha(self):",
+          "+    def test_full_synthetic_evidence_and_review_tamper(self):"
+        ]
+      }
+    ],
+    "compare": {
+      "repository_full_name": "07egta/NODES",
+      "base": "29305e2b9b9015ac1143966cab004438eed03623",
+      "head": "719e9d694a716d6d84f3dc2b69f4731e6ff3c50e",
+      "status": "diverged",
+      "ahead_by": 10,
+      "behind_by": 49,
+      "total_commits": 10,
+      "too_large": null,
+      "base_commit": {
+        "sha": "29305e2b9b9015ac1143966cab004438eed03623",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/29305e2b9b9015ac1143966cab004438eed03623",
+        "html_url": "https://github.com/07egta/NODES/commit/29305e2b9b9015ac1143966cab004438eed03623"
+      },
+      "merge_base_commit": {
+        "sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "url": "https://api.github.com/repos/07egta/NODES/commits/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "html_url": "https://github.com/07egta/NODES/commit/db4e2d07ffa13e790e50d19e52a29ba082d2fdcd"
+      },
+      "files": [
+        {
+          "filename": ".github/workflows/ai-e2e-benchmark.yml",
+          "status": "added",
+          "additions": 90,
+          "deletions": 0,
+          "changes": 90,
+          "previous_filename": null
+        },
+        {
+          "filename": "docs/development/AI_E2E_BENCHMARK.md",
+          "status": "added",
+          "additions": 135,
+          "deletions": 0,
+          "changes": 135,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/ai_e2e_benchmark.py",
+          "status": "added",
+          "additions": 822,
+          "deletions": 0,
+          "changes": 822,
+          "previous_filename": null
+        },
+        {
+          "filename": "scripts/test_ai_e2e_benchmark.py",
+          "status": "added",
+          "additions": 333,
+          "deletions": 0,
+          "changes": 333,
+          "previous_filename": null
+        }
+      ]
+    },
+    "note": "Compare pinned SHA. Moving PR patch separately collected; verify identity before using it. Three-dot compare is not a merge test.",
+    "decision": "HOLD"
+  }
+]

@@ -342,13 +342,39 @@ fn planar_sheet_brep_round_trips_as_an_open_sheet() {
 }
 
 #[test]
-fn a_second_planar_brep_is_skipped_with_a_warning() {
-    let (_, summary) =
-        encode_scene(&[], &[box_brep(), box_brep()]).expect("one B-rep still encodes");
-    assert_eq!(summary.breps_written, 1);
-    assert_eq!(summary.breps_skipped, 1);
-    assert_eq!(summary.warnings.len(), 1);
-    assert!(summary.warnings[0].contains("複数"));
+fn several_planar_breps_are_written_to_one_archive() {
+    let (bytes, summary) = encode_scene(&[], &[box_brep(), sheet_brep()])
+        .expect("two planar B-reps write to one archive");
+    assert_eq!(summary.breps_written, 2);
+    assert_eq!(summary.breps_skipped, 0);
+    assert!(summary.warnings.is_empty());
+
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("archive decodes");
+    let model = &decoded.ir().model;
+    assert_eq!(model.bodies.len(), 2, "both bodies are in one archive");
+    assert_eq!(
+        model
+            .bodies
+            .iter()
+            .filter(|body| body.kind == BodyKind::Solid)
+            .count(),
+        1
+    );
+    assert_eq!(
+        model
+            .bodies
+            .iter()
+            .filter(|body| body.kind == BodyKind::Sheet)
+            .count(),
+        1
+    );
+
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("both planar B-reps import");
+    assert_eq!(imported.len(), 2);
+    assert_eq!(imported.iter().filter(|brep| brep.is_closed()).count(), 1);
+    assert_eq!(imported.iter().filter(|brep| !brep.is_closed()).count(), 1);
 }
 
 #[test]
@@ -446,7 +472,7 @@ fn a_legacy_plane_surface_archive_still_imports() {
 }
 
 #[test]
-fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
+fn a_perturbed_nurbs_box_imports_as_a_closed_body_without_meshing() {
     let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
     let decoded = RhinoCodec
         .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
@@ -513,9 +539,21 @@ fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
     let mut encoded = Vec::new();
     plan.write_to(&mut encoded).expect("bowed B-rep encodes");
 
-    let error = parse_3dm_breps(&encoded, &|| false).expect_err("a bowed face is refused");
-    assert!(error.contains("平面でない面"), "{error}");
-    assert!(error.contains("メッシュには変換しません"), "{error}");
+    let breps = parse_3dm_breps(&encoded, &|| false)
+        .expect("the bowed NURBS face is now read as an exact curved B-rep");
+    assert_eq!(breps.len(), 1);
+    let brep = &breps[0];
+    assert_eq!(brep.face_count(), 6);
+    assert!(brep.is_closed(), "the bowed box stays a closed solid");
+    assert!(brep.native_is_closed(), "the native shell is closed");
+    assert!(
+        !brep.body().is_mesh(),
+        "the curved body is never replaced by a mesh"
+    );
+    assert!(
+        !brep.preview().triangles.is_empty(),
+        "the curved face is tessellated for display"
+    );
 }
 
 #[test]

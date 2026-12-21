@@ -105,6 +105,55 @@ fn step_suppresses_linked_aliases_without_suppressing_mapped_occurrences() {
     assert_same_mapped_geometry(&mapped.replace(TAIL, &format!("{ALIASES}\n{TAIL}")));
 }
 
+/// Regression tests moved from step_optional_metadata.rs.
+mod step_optional_metadata {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{box_solid, measure, step_export, step_import};
+
+    fn control() -> (String, String) {
+        let body = box_solid(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)).unwrap();
+        let doc = step_export(&[&body], "box")
+            .unwrap()
+            .replacen("'2;1'", "'4;1'", 1);
+        let (handle, _) = doc
+            .lines()
+            .find_map(|l| l.split_once("=MANIFOLD_SOLID_BREP"))
+            .unwrap();
+        (doc.clone(), handle.into())
+    }
+
+    #[test]
+    fn optional_metadata_comments_and_literals_do_not_end_the_section() {
+        let (doc, handle) = control();
+        for (keyword, entries) in [
+        ("ANCHOR", format!("<body>={handle};\n")),
+        ("ANCHOR", format!("/* This section's final ENDSEC; closes the anchor table. */\n<body>={handle};\n")),
+        ("ANCHOR", format!("<body>={handle};\n<note>='An editor''s normal ENDSEC; annotation.';\n")),
+        ("ANCHOR", format!("\\N\\<body>={handle};\\F\\")),
+        ("REFERENCE", "/* Section documentation: ENDSEC; follows the references. */\n#99999=<notes.stp#note>;\n".into()),
+    ] {
+        let step = doc.replacen("\nDATA;\n", &format!("\n{keyword};\n{entries}ENDSEC;\nDATA;\n"), 1);
+        assert_ne!(step, doc);
+        let i = step_import(&step).unwrap_or_else(|e| panic!("{keyword}: {e}"));
+        assert!(i.warnings.is_empty(), "{:?}", i.warnings);
+        let [body] = i.bodies.as_slice() else { panic!("one geometry body expected") };
+        assert!(body.closed && body.file_faces == 6);
+        assert!((measure(&body.body).unwrap().volume - 6000.0).abs() < 1e-7);
+    }
+    }
+
+    #[test]
+    fn a_missing_optional_separator_does_not_hide_data() {
+        let (doc, handle) = control();
+        let step = doc.replacen(
+            "\nDATA;\n",
+            &format!("\nANCHOR;\n<body>={handle};\nDATA;\n"),
+            1,
+        );
+        assert!(step_import(&step).is_err());
+    }
+}
+
 fn two_cylinders_for_preview() -> String {
     let cylinder = solidcraft_kernel::cylinder(
         solidcraft_geom::Vec3::ZERO,
@@ -316,5 +365,117 @@ mod step_occurrence_designators {
         let i = load_pair(["User-marked", ""], ["'Mount-East'", "$"]);
         assert_eq!(i.bodies[0].instance.as_deref(), Some("User-marked"));
         assert_eq!(i.bodies[1].instance.as_deref(), Some("slot-002"));
+    }
+}
+
+// STEP faceted polygon loop regressions (PR 459)
+mod step_faceted_loops_regressions {
+    use nodes::kernel_bridge::step_import_document;
+    use solidcraft_kernel::measure;
+
+    const BOX: &str = include_str!("fixtures/step/faceted-polygon-box.step");
+
+    #[test]
+    fn planar_polygon_faces_stay_closed_with_either_bound_orientation() {
+        let reversed = BOX
+            .replace(
+                "#23=POLY_LOOP('',(#14,#15,#16,#17));",
+                "#23=POLY_LOOP('',(#17,#16,#15,#14));",
+            )
+            .replace(
+                "#24=FACE_OUTER_BOUND('',#23,.T.);",
+                "#24=FACE_OUTER_BOUND('',#23,.F.);",
+            );
+        assert_ne!(BOX, reversed);
+        for text in [BOX, &reversed] {
+            let imported = step_import_document(text, &|| false).unwrap();
+            assert!(imported.warnings.is_empty());
+            let [body] = imported.bodies.as_slice() else {
+                panic!("expected one body");
+            };
+            assert!(body.closed);
+            assert_eq!(body.file_faces, 6);
+            assert_eq!(body.body.shell_count(), 1);
+            let volume = measure(&body.body).unwrap().volume;
+            assert!((volume - 30.).abs() < 1e-6, "got {volume} mm³");
+        }
+    }
+
+    #[test]
+    fn real_winding_error_is_not_healed_by_edge_reuse() {
+        let invalid = BOX.replace(
+            "#23=POLY_LOOP('',(#14,#15,#16,#17));",
+            "#23=POLY_LOOP('',(#17,#16,#15,#14));",
+        );
+        assert_ne!(BOX, invalid);
+        assert!(step_import_document(&invalid, &|| false).is_err());
+    }
+}
+
+// Regression: STEP export writes supplementary Unicode names as code-point escapes.
+mod step_unicode_labels {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{
+        ExportBody, ExportProduct, StepHeader, box_solid, measure, step_export_products,
+        step_import,
+    };
+
+    #[test]
+    fn supplementary_step_names_use_standard_scalar_escapes_and_round_trip() {
+        let b = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
+        let name = "円'𠮷\\治具🧩";
+        let parent = "組立𠮷";
+        let part = "部品🧩";
+        let instance = "配置𠮷🧩";
+        let translation = [
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [10., 20., 30., 1.],
+        ];
+        let products = [
+            ExportProduct {
+                name: parent.into(),
+                bodies: vec![],
+                children: vec![(1, translation, instance.into())],
+            },
+            ExportProduct {
+                name: part.into(),
+                bodies: vec![ExportBody {
+                    name: name.into(),
+                    body: &b,
+                    color: None,
+                }],
+                children: vec![],
+            },
+        ];
+        let head = StepHeader {
+            file_name: "模型𠮷.step".into(),
+            description: "fixture 🧩".into(),
+            ..StepHeader::default()
+        };
+        let text = step_export_products(&products, 0, &head).unwrap();
+        assert!(text.is_ascii(), "ASCII-safe compatibility encoding");
+        assert!(text.contains(r"\X4\00020BB7\X0\"), "U+20BB7 must use X4");
+        assert!(text.contains(r"\X4\0001F9E9\X0\"), "U+1F9E9 must use X4");
+        assert!(
+            text.contains(r"\X2\5186\X0\"),
+            "BMP code point keeps its X2 spelling"
+        );
+        assert!(!text.contains(r"\X2\D842DFB7\X0\"));
+        assert!(!text.contains(r"\X2\D83EDDE9\X0\"));
+        let parsed = step_import(&text).unwrap();
+        assert_eq!(parsed.bodies.len(), 1);
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let imported = &parsed.bodies[0];
+        assert_eq!(imported.name, name);
+        assert_eq!(imported.path, [parent, part]);
+        assert_eq!(imported.instance.as_deref(), Some(instance));
+        let m = measure(&imported.body).unwrap();
+        assert!(imported.closed);
+        assert_eq!(imported.file_faces, 6);
+        assert!((m.volume - 30.).abs() < 1e-9);
+        assert!(m.bbox.min.dist(Vec3::new(10., 20., 30.)) < 1e-9);
+        assert!(m.bbox.max.dist(Vec3::new(12., 23., 35.)) < 1e-9);
     }
 }

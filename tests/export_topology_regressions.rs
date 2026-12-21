@@ -2,7 +2,7 @@
 use nodes::mesh_fabrication::{audit, signed_volume};
 use nodes::model::{Graph, MAX_VERTICES, Mesh, NodeKind, Tree, Value};
 use nodes::persistence::{self, Project};
-use nodes::stl_export::{Level, check_bodies};
+use nodes::stl_export::{Check, ExportOptions, Level, check_bodies, prepare_bodies};
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
@@ -187,4 +187,91 @@ fn cli_reports_a_vertex_contact_without_claiming_printability() {
     assert_eq!(result["duplicate_faces"], 0);
     assert_eq!(result["topologically_closed"], false);
     assert_eq!(result["printability_verified"], false);
+}
+
+/// Closed axis-aligned box with its own vertex indices (outward faces).
+fn cube(lo: f64, hi: f64) -> Mesh {
+    let corner = |k: usize| {
+        [
+            if k & 1 == 0 { lo } else { hi },
+            if k & 2 == 0 { lo } else { hi },
+            if k & 4 == 0 { lo } else { hi },
+        ]
+    };
+    Mesh {
+        vertices: (0..8).map(corner).collect(),
+        triangles: vec![
+            [0, 2, 3],
+            [0, 3, 1],
+            [4, 5, 7],
+            [4, 7, 6],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 6, 7],
+            [2, 7, 3],
+            [1, 3, 7],
+            [1, 7, 5],
+            [0, 4, 6],
+            [0, 6, 2],
+        ],
+    }
+}
+
+fn row<'a>(checks: &'a [Check], title_part: &str) -> &'a Check {
+    checks
+        .iter()
+        .find(|c| c.title.contains(title_part))
+        .expect("contact row present")
+}
+
+#[test]
+fn overlapping_bodies_warn_with_a_place_and_separate_bodies_do_not() {
+    let overlapping = [cube(0., 10.), cube(5., 15.)];
+    let (checks, _) = check_bodies(&overlapping, 256.).unwrap();
+    let pairs = row(&checks, "重ならない");
+    assert_eq!(pairs.level, Level::Warn);
+    assert!(pairs.detail.contains("部品 1 と 2"), "{}", pairs.detail);
+    assert!(pairs.detail.contains("mm 付近"));
+
+    let apart = [cube(0., 10.), cube(20., 30.)];
+    let (checks, _) = check_bodies(&apart, 256.).unwrap();
+    assert_eq!(row(&checks, "重ならない").level, Level::Ok);
+    assert_eq!(row(&checks, "面が接触しない").level, Level::Ok);
+}
+
+#[test]
+fn face_contact_between_bodies_is_counted_and_warned() {
+    // Two boxes sharing the plane x = 10: a face contact is treated as contact.
+    let touching = [cube(0., 10.), cube(10., 20.)];
+    let (checks, _) = check_bodies(&touching, 256.).unwrap();
+    assert_eq!(row(&checks, "重ならない").level, Level::Warn);
+}
+
+#[test]
+fn one_body_touching_itself_without_shared_vertices_warns() {
+    let a = cube(0., 10.);
+    let b = cube(10., 20.);
+    let offset = a.vertices.len() as u32;
+    let mut body = a;
+    body.vertices.extend(b.vertices.iter().copied());
+    body.triangles
+        .extend(b.triangles.iter().map(|t| t.map(|v| v + offset)));
+    let (checks, _) = check_bodies(&[body], 256.).unwrap();
+    let own = row(&checks, "面が接触しない");
+    assert_eq!(own.level, Level::Warn);
+    assert!(own.detail.contains("接触が"), "{}", own.detail);
+}
+
+#[test]
+fn refuse_contacts_option_stops_preparation_only_when_enabled() {
+    let overlapping = [cube(0., 10.), cube(5., 15.)];
+    assert!(prepare_bodies(&overlapping, &ExportOptions::default()).is_ok());
+    let strict = ExportOptions {
+        refuse_contacts: true,
+        ..ExportOptions::default()
+    };
+    let err = prepare_bodies(&overlapping, &strict).unwrap_err();
+    assert!(err.contains("書き出しを止めました"));
+    let apart = [cube(0., 10.), cube(20., 30.)];
+    assert!(prepare_bodies(&apart, &strict).is_ok());
 }

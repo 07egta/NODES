@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "name": "cylindrical-skin",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "circle",
+        "name": "circle",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "radius": 20,
+          "segments": 32
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "surface_extrude",
+        "name": "surface_extrude",
+        "position": [
+          260,
+          0
+        ],
+        "params": {
+          "height": 50
+        },
+        "inputs": {
+          "curve": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "surface_mesh",
+        "name": "surface_mesh",
+        "position": [
+          520,
+          0
+        ],
+        "params": {
+          "u_steps": 96,
+          "v_steps": 64
+        },
+        "inputs": {
+          "surface": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "curve_length",
+        "name": "curve_length",
+        "position": [
+          780,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "curve": 0
+        },
+        "preview": false
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

@@ -1,0 +1,408 @@
+{
+  "schema_version": 1,
+  "base_sha": "ce63f51c848f4d91eea199396165a292f2e11f2d",
+  "project": {
+    "path": "examples/03.morph",
+    "blob_sha": "4009faf2c45de2d840c5c0ab4b7e6776471f6a8d",
+    "name": "星のトーテム",
+    "expected_node_ids": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "expected_connections": [
+      {
+        "from": 0,
+        "to": 1,
+        "input": "curve"
+      },
+      {
+        "from": 1,
+        "to": 2,
+        "input": "geometry"
+      },
+      {
+        "from": 2,
+        "to": 3,
+        "input": "geometry"
+      }
+    ],
+    "preview_node": 3
+  },
+  "environment": {
+    "os": "Windows 10 or 11 physical laptop",
+    "device": "Windows Precision Touchpad or vendor equivalent plus wheel mouse",
+    "display_scale_percent": [
+      100,
+      125
+    ],
+    "runs_per_trial": 3,
+    "run_statuses": [
+      "not_run",
+      "pass",
+      "fail",
+      "blocked",
+      "unsupported"
+    ],
+    "source_statuses": [
+      "route-present",
+      "suspected-gap",
+      "negative-control",
+      "boundary-check"
+    ]
+  },
+  "cases": [
+    {
+      "id": "C01",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "single-finger tap; then tap blank",
+      "expected": "select node 0; blank tap clears selection",
+      "source_status": "route-present",
+      "source_note": "Primary click is shared with mouse; OS tap mapping unverified.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C02",
+      "surface": "canvas",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "left click node 0; then click blank",
+      "expected": "same selection changes as C01",
+      "source_status": "route-present",
+      "source_note": "Primary click is shared with trackpad.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C03",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "press/drag node 0 header 60 points, release",
+      "expected": "only node position changes; no connection change",
+      "source_status": "route-present",
+      "source_note": "Use physical click-and-drag; tap-and-drag is a separate driver-dependent trial.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C04",
+      "surface": "canvas",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "left-drag node 0 header 60 points, release",
+      "expected": "same result as C03",
+      "source_status": "route-present",
+      "source_note": "Do not start on a slider or port.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C05",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "two-finger vertical scroll over blank canvas",
+      "expected": "canvas pans vertically; zoom unchanged",
+      "source_status": "route-present",
+      "source_note": "Plain smooth scroll is pan; driver must deliver scroll.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C06",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "two-finger horizontal-only scroll over blank canvas",
+      "expected": "canvas pans horizontally; zoom unchanged",
+      "source_status": "route-present",
+      "source_note": "Canvas accepts both scroll axes.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C07",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "pinch out then in over blank canvas",
+      "expected": "zoom changes in both directions without moving nodes",
+      "source_status": "route-present",
+      "source_note": "Only when egui delivers a positive finite zoom_delta; command must not be held.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C08",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "hold Ctrl and scroll vertically, then release Ctrl",
+      "expected": "zoom changes; no pan during modified wheel",
+      "source_status": "suspected-gap",
+      "source_note": "Table advertises zoom; current canvas reads smooth_scroll_delta and skips zoom_delta while command is held. See #1631/#1634. Do not infer physical failure.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C09",
+      "surface": "canvas",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "wheel up/down over blank canvas",
+      "expected": "zoom changes in opposite directions; graph unchanged",
+      "source_status": "route-present",
+      "source_note": "Ordinary vertical scroll routes to zoom.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C10",
+      "surface": "canvas",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "hold middle button and drag blank canvas",
+      "expected": "canvas pans; zoom unchanged",
+      "source_status": "route-present",
+      "source_note": "Middle pointer capture path.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C11",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "two-finger tap (then bottom-right click in separate trial) over blank",
+      "expected": "canvas context menu appears; dismiss without editing",
+      "source_status": "route-present",
+      "source_note": "Requires OS secondary click. Each alternative recorded separately; unsupported hardware option is not pass.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C12",
+      "surface": "canvas",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "stationary right-click over blank",
+      "expected": "same menu as C11; dismiss without editing",
+      "source_status": "route-present",
+      "source_note": "Expected label: ここにノードを追加.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C13",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "two-finger tap (then bottom-right click separately) on node 0 header",
+      "expected": "node context menu appears; choose このノードを選択; no edit",
+      "source_status": "route-present",
+      "source_note": "Requires OS secondary click; never choose delete/duplicate.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C14",
+      "surface": "canvas",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "stationary right-click node 0 header; choose このノードを選択",
+      "expected": "same node menu and selection as C13; no edit",
+      "source_status": "route-present",
+      "source_note": "Right-click distinct from drag.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V01",
+      "surface": "viewport",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "left press/drag over empty viewport away from shape",
+      "expected": "view orbits; graph unchanged",
+      "source_status": "route-present",
+      "source_note": "No Alt or Ctrl; disable auto-rotate.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V02",
+      "surface": "viewport",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "middle drag over empty viewport",
+      "expected": "view orbits; graph unchanged",
+      "source_status": "route-present",
+      "source_note": "Mouse preset routes middle to orbit.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V03",
+      "surface": "viewport",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "Shift+left drag over empty viewport",
+      "expected": "view pans without orbit",
+      "source_status": "route-present",
+      "source_note": "Existing chord is exercised, not changed.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V04",
+      "surface": "viewport",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "Shift+middle drag, then right drag in separate trial",
+      "expected": "view pans without orbit for each",
+      "source_status": "route-present",
+      "source_note": "Mouse preset explicitly maps both.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V05",
+      "surface": "viewport",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "two-finger vertical scroll over viewport",
+      "expected": "view pans; no zoom",
+      "source_status": "route-present",
+      "source_note": "wheel_zoom requires nontrivial vertical component before plain scroll is forwarded.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V06",
+      "surface": "viewport",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "horizontal-only two-finger scroll; repeat with slight vertical component",
+      "expected": "intended: horizontal pan; compare diagonal/vertical positive control",
+      "source_status": "suspected-gap",
+      "source_note": "wheel_zoom only tests vertical smooth scroll for unmodified input; pure horizontal may not reach pan. #1161 owns fix; mixed-axis hardware cannot prove pure-axis behavior.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V07",
+      "surface": "viewport",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "pinch out/in with cursor over viewport",
+      "expected": "view zooms in/out; graph unchanged",
+      "source_status": "route-present",
+      "source_note": "Requires egui zoom event and no modified wheel in frame.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V08",
+      "surface": "viewport",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "Ctrl+vertical scroll over viewport",
+      "expected": "zoom about view center; graph unchanged",
+      "source_status": "route-present",
+      "source_note": "Modified raw vertical wheel is distinct from pinch; OS event delivery still untested.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V09",
+      "surface": "viewport",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "vertical wheel up/down over viewport",
+      "expected": "view zooms in/out; graph unchanged",
+      "source_status": "route-present",
+      "source_note": "Plain wheel uses pointer anchor.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V10",
+      "surface": "viewport",
+      "preset": "mouse",
+      "device": "mouse",
+      "action": "stationary right click empty area; then right drag separately",
+      "expected": "no required object context menu on current main; right drag pans",
+      "source_status": "negative-control",
+      "source_note": "Do not treat absence of a viewport object menu as regression; #1883 is unmerged.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X01",
+      "surface": "canvas",
+      "preset": "standard",
+      "device": "trackpad",
+      "action": "two-finger vertical scroll",
+      "expected": "wheel-like zoom rather than Trackpad pan",
+      "source_status": "route-present",
+      "source_note": "Only if OS provides ordinary vertical scroll.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X02",
+      "surface": "canvas",
+      "preset": "standard",
+      "device": "mouse",
+      "action": "vertical wheel",
+      "expected": "zoom as in X01",
+      "source_status": "route-present",
+      "source_note": "Standard is fallback preset.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X03",
+      "surface": "viewport",
+      "preset": "standard",
+      "device": "trackpad",
+      "action": "pinch without modifier; compare normal vertical scroll",
+      "expected": "explicit pinch not handled in Standard; ordinary vertical scroll zooms",
+      "source_status": "negative-control",
+      "source_note": "Do not claim Standard supports native pinch.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X04",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "trackpad",
+      "action": "scroll over sidebar rather than canvas, then scroll blank canvas",
+      "expected": "first action must not pan canvas; second pans",
+      "source_status": "boundary-check",
+      "source_note": "Canvas route gates on response.hovered and keyboard focus; verify ownership in real GUI.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X05",
+      "surface": "canvas",
+      "preset": "mouse",
+      "device": "trackpad",
+      "action": "with mouse preset unchanged, two-finger vertical scroll",
+      "expected": "wheel-like zoom rather than Trackpad pan",
+      "source_status": "route-present",
+      "source_note": "Preset is global, not automatically switched by physical device.",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X06",
+      "surface": "canvas",
+      "preset": "trackpad",
+      "device": "mouse",
+      "action": "with trackpad preset unchanged, vertical mouse wheel",
+      "expected": "canvas pans rather than zoom",
+      "source_status": "route-present",
+      "source_note": "Same scroll route; explicit preset controls behavior.",
+      "physical_status": "not_run"
+    }
+  ],
+  "receipt_template": {
+    "case_id": null,
+    "trial_variant": null,
+    "run_number": null,
+    "tested_sha": null,
+    "os_build": null,
+    "app_version": null,
+    "device_type": null,
+    "device_model": null,
+    "driver_version": null,
+    "windows_scroll_direction": null,
+    "windows_gesture_options": null,
+    "preset": null,
+    "display_scale_percent": null,
+    "client_size": null,
+    "expected": null,
+    "observed": null,
+    "status": "not_run",
+    "evidence_local_path": null,
+    "notes": null
+  }
+}

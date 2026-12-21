@@ -1,0 +1,351 @@
+[
+  {
+    "number": 1295,
+    "title": "test(surface): analytic UV curve round-trip and pushup chord-error fixtures",
+    "url": "https://github.com/07egta/NODES/pull/1295",
+    "head_sha": "31276f58a38452015fdeb0c32925c9606fd3d912",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "audit/curve-surface-uv-roundtrip-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 183,
+    "deletions": 0,
+    "diff_chars": 6745,
+    "hunks": 1,
+    "added_lines_observed": 183,
+    "added_symbols": [
+      "+fn pull_sample(surface: &Value, point: [f64; 3]) -> [f64; 2] {",
+      "+fn roundtrip_distance(a: [f64; 3], b: [f64; 3]) -> f64 {",
+      "+fn check_uv_path(",
+      "+    oracle: impl Fn(f64, f64) -> [f64; 3],",
+      "+fn uv_curve_roundtrip_skew_plane_and_native_nurbs() {",
+      "+fn uv_curve_roundtrip_cylinder_and_sphere() {",
+      "+fn uv_curve_roundtrip_distinguishes_projection_from_invalid_pushup_domain() {",
+      "+fn uv_curve_pushup_chord_error_is_not_zero_even_with_exact_vertices() {"
+    ],
+    "diff_excerpt": "@@ -295,3 +295,186 @@ fn surface_tessellation_preserves_nonuniform_polyline_corners() {\n         .sum();\n     near(area, 18., 1e-11);\n }\n+\n+// Test-only composition of the existing point adapters. This is not a\n+// production Pullback/Pushup implementation or a continuous error bound.\n+fn pull_sample(surface: &Value, point: [f64; 3]) -> [f64; 2] {\n+    let point = Value::Point(point);\n+    let output =\n+        nodes::gh_curve_surface::run_item(K::SurfaceClosestUv, &[surface, &point], &|| false)\n+            .unwrap();\n+    assert_eq!(output.le",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "31276f58a38452015fdeb0c32925c9606fd3d912",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944026639,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944026639"
+        },
+        {
+          "id": 47944026652,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944026652"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1296,
+    "title": "fix(sweep1): refine rail samples for rotation-minimising section frames",
+    "url": "https://github.com/07egta/NODES/pull/1296",
+    "head_sha": "3f72c44e86a11ceb3d0a267c2191da65e75a8599",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "fix/sweep1-rail-frame-sampling-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 2,
+    "additions": 198,
+    "deletions": 1,
+    "diff_chars": 7382,
+    "hunks": 2,
+    "added_lines_observed": 198,
+    "added_symbols": [
+      "+fn sample_sweep1_rail(rail: &Curve, stop: Stop) -> R<Vec<P3>> {",
+      "+fn go() -> bool {",
+      "+fn add(a: P, b: P) -> P {",
+      "+fn mul(a: P, k: f64) -> P {",
+      "+fn distance(a: P, b: P) -> f64 {",
+      "+fn corners(at: P, u: P, v: P) -> Vec<P> {",
+      "+fn polyline(points: Vec<P>, closed: bool) -> Curve {",
+      "+fn assert_sections(body: &BrepValue, expected: &[P], tolerance: f64) {",
+      "+fn straight_rail_preserves_asymmetric_offset_section() {",
+      "+fn quarter_circle_transports_section_without_spurious_tilt() {",
+      "+fn almost_straight_inflection_does_not_flip_the_section() {",
+      "+fn helical_rail_matches_bishop_frame_at_end() {"
+    ],
+    "diff_excerpt": "@@ -1157,9 +1157,57 @@ pub fn loft_sheet(curves: &[&Curve], stop: Stop) -> R<BrepValue> {\n     brep(body, stop)\n }\n \n+/// Sample only the Sweep1 rail more densely when the existing smooth sweep can use the\n+/// extra stations. Its rotation-minimising frame uses chord tangents, so coarse conic\n+/// chords bias both end frames and section positions. Keep degree-one pieces and the\n+/// legacy minimum density; do not change the sampler used by Sweep2 or other operations.\n+fn sample_sweep1_rail(rail: &Curve, stop: Stop) -> R<Vec<P3>> {\n+    stopped(",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "3f72c44e86a11ceb3d0a267c2191da65e75a8599",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944162922,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944162922"
+        },
+        {
+          "id": 47944162955,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944162955"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1297,
+    "title": "test(surface): analytic principal-line and off-center saddle curvature fixtures",
+    "url": "https://github.com/07egta/NODES/pull/1297",
+    "head_sha": "b615832e34b79dd987a022162b21d5f2c6208174",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "test/surface-curvature-analytic-fixture-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 151,
+    "deletions": 0,
+    "diff_chars": 6185,
+    "hunks": 1,
+    "added_lines_observed": 151,
+    "added_symbols": [
+      "+fn near(actual: f64, expected: f64) {",
+      "+fn dot(a: P, b: P) -> f64 {",
+      "+fn value(surface: Surface) -> Value {",
+      "+fn call(k: K, surface: &Value, params: &[f64]) -> Result<Vec<Value>, String> {",
+      "+fn curvatures(surface: &Value, u: f64, v: f64, scale: f64, k: [f64; 2]) {",
+      "+fn line_axes(surface: &Value, u: f64, v: f64, center: P, half: f64) -> [P; 2] {",
+      "+fn umbilic_nodes_return_scalars_but_do_not_invent_principal_lines() {",
+      "+fn cylinder_lines_follow_circumferential_and_axial_directions() {",
+      "+fn off_center_saddle_curvature_and_lines_match_closed_form_in_both_orientations() {",
+      "+                    // test and normal curvature of any world-space unit tangent:"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,151 @@\n+//! Independent analytic fixture for the existing scalar and principal-line nodes.\n+//! No new ports, periodic-surface behavior, or derivative APIs are required.\n+use nodes::{\n+    model::{NodeKind as K, Value},\n+    surface_kernel::{NurbsSurface, Surface, SurfaceValue},\n+    surface_nodes,\n+};\n+use std::{f64::consts::TAU, sync::Arc};\n+\n+type P = [f64; 3];\n+\n+fn near(actual: f64, expected: f64) {\n+    assert!((actual - expected).abs() <= 2e-9, \"{actual} != {expected}\");\n+}\n+\n+fn dot(a: P, b: P) -> f64 {\n+    a.into_iter().zip",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "b615832e34b79dd987a022162b21d5f2c6208174",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944163375,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "success",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944163375"
+        },
+        {
+          "id": 47944163340,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944163340"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1298,
+    "title": "test(surface): independent Patch and planar Boundary Surface residual contracts",
+    "url": "https://github.com/07egta/NODES/pull/1298",
+    "head_sha": "d5e44c90f916f2eb8c0f402754f0287f8a5885b7",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "develop/patch-boundary-independent-contract-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 262,
+    "deletions": 0,
+    "diff_chars": 9044,
+    "hunks": 1,
+    "added_lines_observed": 262,
+    "added_symbols": [
+      "+fn curve(points: Vec<[f64; 3]>, closed: bool) -> Value {",
+      "+fn segment_gap(p: Vec3, a: Vec3, b: Vec3) -> f64 {",
+      "+fn vec3(p: [f64; 3]) -> Vec3 {",
+      "+fn tilted_boundary_sheet_preserves_area_and_rim_in_both_directions() {",
+      "+fn planar_node_refuses_open_and_nonplanar_boundaries() {",
+      "+fn rim(side: usize, t: f64) -> Vec3 {",
+      "+fn stations(side: usize, ts: &[f64]) -> Result<Vec<Station>, String> {",
+      "+fn spec(points: &[Vec3]) -> FillSpec<'_> {",
+      "+fn sampled_gap(s: &NurbsSurface, target: Vec3) -> f64 {",
+      "+fn general_fill_rereads_boundary_and_interior_samples_from_final_surface() {",
+      "+fn over_budget_constraints_are_refused_before_boundary_sampling() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,262 @@\n+//! Independent Patch / planar Boundary Surface contracts on the public main APIs.\n+//! No dependency on the unmerged BoundarySurfaces node or B-rep multi-sided adapter.\n+//! Run with --nocapture to record sampled residuals, not a global error certificate.\n+\n+use nodes::model::{Curve, NodeKind, Value};\n+use nodes::nurbs_nodes;\n+use solidcraft_geom::Vec3;\n+use solidcraft_geom::bspline::NurbsSurface;\n+use solidcraft_geom::fill_general::{FillSpec, MAX_FILL_POINTS, Station, fill_general};\n+use std::sync::Arc;\n+\n+const TOL: f64 = ",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "d5e44c90f916f2eb8c0f402754f0287f8a5885b7",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944178978,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944178978"
+        },
+        {
+          "id": 47944179044,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944179044"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1299,
+    "title": "fix(sweep2): match open section endpoints and rail directions",
+    "url": "https://github.com/07egta/NODES/pull/1299",
+    "head_sha": "5ce450243395674722b1976580415ab7d5d65555",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "fix/sweep2-endpoint-rail-correspondence-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 2,
+    "additions": 239,
+    "deletions": 17,
+    "diff_chars": 9936,
+    "hunks": 2,
+    "added_lines_observed": 239,
+    "added_symbols": [
+      "+fn sweep2_direction(points: &[P3], endpoint: P3) -> Option<bool> {",
+      "+fn sweep2_orient_to_plane(points: &mut [P3], plane: &Plane) {",
+      "+fn go() -> bool {",
+      "+fn poly(points: &[[f64; 3]], closed: bool) -> Curve {",
+      "+fn rail_error(body: &BrepValue, start: Vec3, end: Vec3) -> f64 {",
+      "+fn check_trapezoid(body: &BrepValue) {",
+      "+fn open_section_matches_both_rails_in_either_direction() {",
+      "+fn open_section_with_unequal_nonuniform_rail_parameters() {",
+      "+fn open_section_rejects_unmatched_endpoint_or_end_station() {",
+      "+fn legacy_closed_profile_with_reversed_rails_stays_solid() {"
+    ],
+    "diff_excerpt": "@@ -1187,27 +1187,106 @@ pub fn sweep1(profile_curve: &Curve, rail: &Curve, stop: Stop) -> R<BrepValue> {\n     brep(body, stop)\n }\n \n-/// Sweep a closed planar profile along a rail, shaped by a second rail (Sweep2).\n+/// A rail has exactly one end at the supplied section endpoint.\n+fn sweep2_direction(points: &[P3], endpoint: P3) -> Option<bool> {\n+    let first = dist(*points.first()?, endpoint) <= tol::ABS;\n+    let last = dist(*points.last()?, endpoint) <= tol::ABS;\n+    match (first, last) {\n+        (true, false) => Some(false),\n+        (",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "5ce450243395674722b1976580415ab7d5d65555",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944217134,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944217134"
+        },
+        {
+          "id": 47944217161,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944217161"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1300,
+    "title": "test(loft): independent direction, seam and native section residual fixtures",
+    "url": "https://github.com/07egta/NODES/pull/1300",
+    "head_sha": "ddcc0a9773806ab9abf06eb6a4da324cda271441",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "test/loft-section-oracle-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 285,
+    "deletions": 0,
+    "diff_chars": 10466,
+    "hunks": 1,
+    "added_lines_observed": 285,
+    "added_symbols": [
+      "+//! Run with cargo test --locked --test loft_section_oracle -- --nocapture.",
+      "+fn go() -> bool {",
+      "+fn polyline(points: Vec<[f64; 3]>, closed: bool) -> Curve {",
+      "+fn quadratic_line(z: f64) -> Curve {",
+      "+fn rectangle(z: f64, shift: usize, reverse: bool) -> Curve {",
+      "+fn circle(z: f64, seam: f64, sweep: f64) -> Curve {",
+      "+fn loft_sheet(curves: [Curve; 3]) -> Brep {",
+      "+fn basis(knots: &[f64], count: usize, fraction: f64) -> Vec<f64> {",
+      "+fn sample(surface: &Surface, u: f64, v: f64) -> [f64; 3] {",
+      "+fn xy_error(a: [f64; 3], b: [f64; 3]) -> f64 {",
+      "+fn surfaces(brep: &Brep) -> Vec<&Surface> {",
+      "+fn record(name: &str, section: &[f64; 3], pairing: f64, limit: f64) {",
+      "+fn open_sections_reverse_and_different_nurbs_control_counts() {",
+      "+fn closed_sections_align_seams_and_winding() {",
+      "+fn circular_sections_report_native_curve_fitting_error() {",
+      "+fn solid_loft_of_shifted_rectangles_preserves_prism_volume() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,285 @@\n+//! Loft audit: analytic input sections, independently evaluated native surface splines.\n+//! Run with cargo test --locked --test loft_section_oracle -- --nocapture.\n+use nodes::curve_geometry::{CurveGeometry, NurbsCurve};\n+use nodes::kernel_bridge as kb;\n+use nodes::model::{Curve, NodeKind, Value};\n+use nodes::nurbs_nodes;\n+use solidcraft_geom::brep::{Brep, Surface};\n+use std::f64::consts::{FRAC_PI_2, TAU};\n+use std::sync::Arc;\n+\n+const EXACT: f64 = 1e-7;\n+// Native curved sections are currently fitted with polynomial cubics",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "ddcc0a9773806ab9abf06eb6a4da324cda271441",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944247187,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944247187"
+        },
+        {
+          "id": 47944247103,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944247103"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  }
+]

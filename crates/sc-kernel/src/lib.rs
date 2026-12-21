@@ -38,6 +38,7 @@ mod continuity;
 mod coplanar;
 mod corner_g2;
 mod curveblend;
+mod cylindrical_area;
 mod delete_face;
 mod distance;
 #[cfg(test)]
@@ -53,6 +54,7 @@ pub mod fuzz;
 mod heal;
 mod helix;
 pub mod history;
+pub mod ifc;
 mod iges_in;
 mod iges_out;
 #[cfg(test)]
@@ -96,6 +98,7 @@ mod meshbody;
 #[cfg(test)]
 mod modify_history_tests;
 mod native;
+mod nearest_search;
 mod numbered;
 mod offset;
 mod ops;
@@ -103,8 +106,10 @@ mod outline;
 #[cfg(test)]
 mod outline_tests;
 mod par;
+mod tensor_match;
 pub use par::{for_each_on_threads, map_on_threads, map_with_local_pools};
 pub mod nodes_topology;
+pub mod persistent_topology;
 #[cfg(test)]
 mod pinch_tests;
 mod planar_body;
@@ -130,6 +135,7 @@ mod spline_conv;
 mod splitface;
 mod step;
 mod step_in;
+mod step_metadata;
 mod step_out;
 mod surface_extend;
 mod surface_kind;
@@ -174,7 +180,8 @@ pub use build::{
 pub use clearance::{Clearance, Occupancy};
 pub use coaxial_overlap::{CoaxialOverlap, coaxial_candidate, coaxial_overlap};
 pub use continuity::{
-    ContinuityReport, ContinuityTolerances, EdgePick, MAX_SAMPLES, MIN_SAMPLES, SeamReport, SeamVerdict, SeamWorst, pick_edges, seam_diagnostics,
+    ContinuityReport, ContinuityTolerances, EdgePick, MAX_SAMPLES, MIN_SAMPLES, SeamReport, SeamVerdict, SeamWorst, adaptive_seams, pick_edges,
+    seam_diagnostics,
 };
 pub use corner_g2::{corner_g2_patch, seam_error};
 pub use delete_face::delete_faces;
@@ -194,7 +201,10 @@ pub use matchsurf::{match_surface, seam_continuity};
 pub use measure::{BodyMeasure, MassMeasure, measure, measure_mass, measure_volume};
 pub use mesh_convert::convert_prismatic_mesh;
 pub use meshbody::{MAX_TRIANGLES, mesh_body};
-pub use native::{decode_native_body, encode_native_body, native_preview_mesh};
+pub use native::from_portable_brep;
+pub use native::{
+    AdaptivePreview, decode_native_body, encode_native_body, native_adaptive_preview_mesh, native_preview_mesh, native_preview_mesh_cancellable,
+};
 pub use offset::{offset_solid_faces, with_same_surface};
 pub use ops::{
     BoolOp, boolean, can_join_all_touching_faces, can_join_touching_faces, compound_disjoint_extrusions, half_space, is_planar, join_apart,
@@ -204,6 +214,8 @@ pub use planar_body::{
     MAX_PLANAR_EDGES, MAX_PLANAR_FACES, MAX_PLANAR_LOOP, MAX_PLANAR_LOOPS, MAX_PLANAR_VERTICES, PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace,
     PlanarBodyInput, planar_body,
 };
+#[cfg(test)]
+mod portable_brep_tests;
 pub use polybool::{faceted_boolean, planar_boolean};
 pub use polyhedron::{HalfSpace, convex_polyhedron, draft, offset_faces, shell, shell_convex_by_face_indices};
 pub use prism::{PLANAR_FIT_TOL, extrude_planar_regions, planar_regions_boolean};
@@ -214,9 +226,13 @@ pub use step::step_export;
 pub use step_in::{
     ImportedBody, StepImport, StepNode, StepReading, step_cache_alive, step_import, step_import_shared, step_orientation_errors, step_validate,
 };
+pub use step_metadata::{
+    StepAssemblyMetadata, StepExportProductMetadata, StepOccurrenceFields, StepOccurrenceRecord, StepProductFields, StepProductRecord,
+    step_read_product_metadata,
+};
 pub use step_out::{
     ExportBody, ExportProduct, PlanarCoedge, PlanarEdge, PlanarFace, PlanarLine, PlanarLoop, PlanarPlane, PlanarShellExport, PlanarVertex,
-    StepHeader, step_export_bodies, step_export_products,
+    StepHeader, step_export_bodies, step_export_products, step_export_products_with_metadata,
 };
 pub use surface_extend::{ExtendLimit, ExtendMode, ExtendOptions, extend_surface};
 pub use surface_kind::{EdgeCircle, FaceSurface, edge_circle, face_surface};
@@ -229,6 +245,7 @@ pub use surfaces::{
     stitch, sweep_sheet, sweep_sheet_points, sweep_sheet_points_with, sweep_sheet_with, thicken, unstitch,
 };
 pub use sweep_path::{RailFit, SweepControl, SweepOrientation, sweep_path, sweep_path_with};
+pub use tensor_match::{TensorMatchOptions, TensorMatchReport, TensorMatchSide, match_tensor_surface};
 pub use topo::{CylinderFace, cylinder_end_at, cylinder_face, cylinder_face_at};
 pub use topo::{TopoCounts, merged_topology, seam_flags};
 pub use tspline::tspline_sheet;
@@ -262,7 +279,13 @@ pub fn guarded() -> bool {
 }
 
 /// Run third-party kernel code, converting a panic into an error.
+///
+/// Once the work is cancelled ([`watch::cancellable`]) a guarded step does not start: it fails
+/// at once, so the steps after a cancellation cost nothing (their results are thrown away).
 pub fn guard<T>(what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if watch::is_cancelled() {
+        return Err(watch::cancelled_error(what));
+    }
     struct Depth;
     impl Drop for Depth {
         fn drop(&mut self) {

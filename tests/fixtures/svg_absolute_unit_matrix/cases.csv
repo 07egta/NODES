@@ -1,0 +1,9 @@
+unit,width,height,x2,y2
+unitless,192,96,48,24
+px,192px,96px,48px,24px
+mm,50.8mm,25.4mm,12.7mm,6.35mm
+cm,5.08cm,2.54cm,1.27cm,0.635cm
+in,2in,1in,0.5in,0.25in
+pt,144pt,72pt,36pt,18pt
+pc,12pc,6pc,3pc,1.5pc
+Q,203.2Q,101.6Q,50.8Q,25.4Q

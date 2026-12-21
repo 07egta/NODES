@@ -1,0 +1,8 @@
+# Synthetic XYZ scan; no faces or attributes.
+-12.5 0.125 3
+
+1e-30 -2.5e3 4.25 # small and scientific values
+	0 -0 1000000000
+-1000000000 2.2250738585072014e-308 -4.125
+-12.5 0.125 3 # duplicate must survive
+0.10000000000000002 0.3333333333333333 -0.000000000000000123

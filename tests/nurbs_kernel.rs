@@ -431,12 +431,12 @@ fn match_and_blend_curves_reach_g2() {
     let b = pts(&[[45., 3., 0.], [55., 10., 2.], [65., 0., 4.], [75., 6., 0.]]);
     let matched = nodes::kernel_ops::match_curve(&a, &b, 2, &go).unwrap();
     let c = nodes::kernel_ops::continuity(&matched, &b).unwrap();
-    assert_eq!(c[0], 2., "match: {c:?}");
+    assert!(c[0] >= 2., "match: {c:?}");
     let blend = nodes::kernel_ops::blend_curve(&a, &b, true, 1., &go).unwrap();
     let start = nodes::kernel_ops::continuity(&a, &blend).unwrap();
     let end = nodes::kernel_ops::continuity(&blend, &b).unwrap();
-    assert_eq!(start[0], 2., "blend start: {start:?}");
-    assert_eq!(end[0], 2., "blend end: {end:?}");
+    assert!(start[0] >= 2., "blend start: {start:?}");
+    assert!(end[0] >= 2., "blend end: {end:?}");
 }
 
 #[test]
@@ -448,7 +448,7 @@ fn continuity_join_does_not_depend_on_world_origin() {
     };
     for x in [0., 99_990.] {
         let a = line(x - 1., x);
-        for (gap, grade) in [(0., 2.), (5e-7, 2.), (3e-5, -1.)] {
+        for (gap, grade) in [(0., 4.), (5e-7, 4.), (3e-5, -1.)] {
             let b = line(x + gap, x + gap + 1.);
             let result = nodes::kernel_ops::continuity(&a, &b).unwrap();
             assert_eq!(result[0], grade, "x={x}, gap={gap}: {result:?}");
@@ -929,5 +929,366 @@ fn transposed_surfaces_swap_uv_exactly() {
         .point;
     for (c, want) in [1.4, 4.1, 3.7].into_iter().enumerate() {
         assert!((p[c] - want).abs() < 1e-12, "{p:?}");
+    }
+}
+
+mod surface_uv_edit_tests {
+    use super::go;
+    use nodes::model::{NodeKind, Value};
+    use nodes::surface_kernel::{ExactSurface, NurbsSurface, Surface, SurfaceValue};
+    use std::sync::Arc;
+
+    fn value(surface: Surface) -> Arc<SurfaceValue> {
+        Arc::new(SurfaceValue::new(surface, &go).unwrap())
+    }
+
+    fn edit(
+        kind: NodeKind,
+        source: &Arc<SurfaceValue>,
+        flags: &[f64],
+    ) -> Result<Arc<SurfaceValue>, String> {
+        let mut inputs = vec![Value::Surface(source.clone())];
+        inputs.extend(flags.iter().copied().map(Value::Number));
+        let args: Vec<_> = inputs.iter().collect();
+        match nodes::surface_nodes::run(kind, &args, &go)?.as_slice() {
+            [Value::Surface(s)] => Ok(s.clone()),
+            _ => Err("expected one mathematical surface".into()),
+        }
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3]) {
+        for (a, b) in a.into_iter().zip(b) {
+            assert!(
+                (a - b).abs() <= 1e-9 * (1. + a.abs().max(b.abs())),
+                "{a} != {b}"
+            );
+        }
+    }
+
+    fn rational_surface() -> Surface {
+        // Unequal dimensions, repeated end knots and a nonuniform internal
+        // U knot. Rational weights ensure a mistaken control-only flip fails.
+        let points = (0..4)
+            .flat_map(|i| (0..3).map(move |j| [i as f64 * 3., j as f64 * 2., (i * j) as f64 * 0.2]))
+            .collect();
+        let weights = (0..12).map(|i| 1. + (i % 5) as f64 * 0.15).collect();
+        Surface::nurbs(
+            NurbsSurface::new(
+                4,
+                3,
+                2,
+                2,
+                vec![-3., -3., -3., -1., 5., 5., 5.],
+                vec![10., 10., 10., 18., 18., 18.],
+                points,
+                weights,
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn surface_reverse_uv_preserves_points_tangents_and_orientation() {
+        for original in [
+            value(Surface::plane(20., 12.).unwrap()),
+            value(rational_surface()),
+        ] {
+            let s = original.geometry();
+            for (ru, rv) in [(false, false), (true, false), (false, true), (true, true)] {
+                let edited = edit(
+                    NodeKind::SurfaceReverseUv,
+                    &original,
+                    &[if ru { 1. } else { 0. }, if rv { 1. } else { 0. }],
+                )
+                .unwrap();
+                let t = edited.geometry();
+                for u in [0., 0.125, 0.25, 0.7, 1.] {
+                    for v in [0., 0.4, 0.9, 1.] {
+                        let su = if ru { 1. - u } else { u };
+                        let sv = if rv { 1. - v } else { v };
+                        let a = s.evaluate(su, sv).unwrap();
+                        let b = t.evaluate(u, v).unwrap();
+                        close(b.point, a.point);
+                        close(b.du, a.du.map(|x| if ru { -x } else { x }));
+                        close(b.dv, a.dv.map(|x| if rv { -x } else { x }));
+                        close(
+                            t.normal(u, v).unwrap(),
+                            s.normal(su, sv)
+                                .unwrap()
+                                .map(|x| if ru != rv { -x } else { x }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reparameterize_keeps_rational_grid_and_normalized_geometry() {
+        let original = value(rational_surface());
+        let edited = edit(NodeKind::SurfaceReparameterize, &original, &[]).unwrap();
+        let ExactSurface::Nurbs {
+            points: before_points,
+            weights: before_weights,
+            ..
+        } = original.geometry().exact_form().unwrap()
+        else {
+            panic!("expected original NURBS");
+        };
+        let ExactSurface::Nurbs {
+            ku,
+            kv,
+            points,
+            weights,
+            ..
+        } = edited.geometry().exact_form().unwrap()
+        else {
+            panic!("expected reparameterized NURBS");
+        };
+        assert_eq!(ku, vec![0., 0., 0., 0.25, 1., 1., 1.]);
+        assert_eq!(kv, vec![0., 0., 0., 1., 1., 1.]);
+        assert_eq!(points, before_points);
+        assert_eq!(weights, before_weights);
+        for u in [0., 0.125, 0.25, 0.65, 1.] {
+            for v in [0., 0.4, 0.9, 1.] {
+                let a = original.geometry().evaluate(u, v).unwrap();
+                let b = edited.geometry().evaluate(u, v).unwrap();
+                close(b.point, a.point);
+                close(b.du, a.du);
+                close(b.dv, a.dv);
+            }
+        }
+        let twice = edit(NodeKind::SurfaceReparameterize, &edited, &[]).unwrap();
+        assert_eq!(twice.geometry(), edited.geometry());
+    }
+
+    #[test]
+    fn periodic_surfaces_are_preserved_or_rejected_without_approximation() {
+        for surface in [
+            Surface::frustum(5., 7., 12.).unwrap(),
+            Surface::sphere(5.).unwrap(),
+            Surface::torus(10., 2.).unwrap(),
+        ] {
+            let original = value(surface);
+            assert!(edit(NodeKind::SurfaceReverseUv, &original, &[1., 0.]).is_err());
+            assert!(edit(NodeKind::SurfaceReverseUv, &original, &[0., 1.]).is_err());
+            assert!(edit(NodeKind::SurfaceTranspose, &original, &[]).is_err());
+            let edited = edit(NodeKind::SurfaceReparameterize, &original, &[]).unwrap();
+            assert_eq!(edited.geometry(), original.geometry());
+            for v in [0., 0.25, 0.5, 0.9, 1.] {
+                close(
+                    edited.geometry().evaluate(0., v).unwrap().point,
+                    edited.geometry().evaluate(1., v).unwrap().point,
+                );
+            }
+            let unchanged = edit(NodeKind::SurfaceReverseUv, &original, &[0., 0.]).unwrap();
+            assert_eq!(unchanged.geometry(), original.geometry());
+        }
+        let vase = value(Surface::nurbs(NurbsSurface::vase(5., 7., 4., 15.).unwrap()));
+        assert!(edit(NodeKind::SurfaceReverseUv, &vase, &[1., 0.]).is_err());
+        assert!(edit(NodeKind::SurfaceReparameterize, &vase, &[]).is_err());
+    }
+
+    #[test]
+    fn surface_edit_flags_types_and_cancellation_are_checked() {
+        let original = value(rational_surface());
+        for bad in [-1., 0.5, 2., f64::NAN, f64::INFINITY] {
+            assert!(edit(NodeKind::SurfaceReverseUv, &original, &[bad, 0.]).is_err());
+            assert!(edit(NodeKind::SurfaceReverseUv, &original, &[0., bad]).is_err());
+        }
+        assert!(edit(NodeKind::SurfaceReverseUv, &original, &[1.]).is_err());
+        let wrong = Value::Number(3.);
+        assert!(
+            nodes::surface_nodes::run(NodeKind::SurfaceReparameterize, &[&wrong], &go).is_err()
+        );
+        let surface = Value::Surface(original);
+        assert!(
+            nodes::surface_nodes::run(NodeKind::SurfaceReparameterize, &[&surface], &|| true)
+                .is_err()
+        );
+        assert!(NodeKind::all().contains(&NodeKind::SurfaceReverseUv));
+        assert!(NodeKind::all().contains(&NodeKind::SurfaceReparameterize));
+        assert_eq!(
+            serde_json::to_string(&NodeKind::SurfaceReverseUv).unwrap(),
+            "\"surface_reverse_uv\""
+        );
+        assert_eq!(
+            serde_json::to_string(&NodeKind::SurfaceReparameterize).unwrap(),
+            "\"surface_reparameterize\""
+        );
+    }
+}
+
+#[test]
+fn multi_sided_patch_api_preserves_legacy_planar_sheet_and_rejects_bad_requests() {
+    use nodes::kernel_ops::multi_sided_patch;
+    use solidcraft_kernel::PatchSpec;
+
+    let stock = kb::box_solid(20.0, 20.0, 10.0, &go).unwrap();
+    let picks = [
+        [0.0, -10.0, 10.0],
+        [10.0, 0.0, 10.0],
+        [0.0, 10.0, 10.0],
+        [-10.0, 0.0, 10.0],
+    ];
+    let spec = PatchSpec::default();
+    let (sheet, report) = multi_sided_patch(&stock, &picks, &spec, None, &go).unwrap();
+    assert_eq!(sheet.face_count(), 1);
+    assert_eq!(sheet.edge_count(), 4);
+    assert!(!sheet.is_closed());
+    assert!(!report.general);
+    assert_eq!(report.curvature_samples, 0);
+    assert!(
+        sheet
+            .preview()
+            .vertices
+            .iter()
+            .all(|p| (p[2] - 10.0).abs() < 1e-6)
+    );
+    assert_eq!(stock.face_count(), 6);
+    assert!(stock.is_closed());
+
+    assert!(multi_sided_patch(&stock, &picks[..3], &spec, None, &go).is_err());
+    assert!(multi_sided_patch(&stock, &[[f64::NAN, 0.0, 0.0]], &spec, None, &go).is_err());
+    assert!(multi_sided_patch(&stock, &picks, &spec, Some(f64::NAN), &go).is_err());
+    assert!(multi_sided_patch(&stock, &picks, &spec, Some(0.1), &go).is_err());
+    assert!(multi_sided_patch(&stock, &picks, &spec, None, &|| true).is_err());
+}
+
+// Regression: sew must not alias distinct Bezier boundaries that share endpoints and a mean control point.
+mod sew_distinct_edge_shapes {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{EdgeSpec, FaceSpec, SurfSpec, measure, sew, sew_touching};
+
+    fn lens() -> Vec<FaceSpec> {
+        let chain = |a: &[(f64, f64)], z: f64| EdgeSpec::Chain {
+            degree: 4,
+            ctrl: a.iter().map(|&(x, y)| Vec3::new(x, y, z)).collect(),
+        };
+        let a = [(0., 0.), (2.5, 2.), (5., 8. / 3.), (7.5, 2.), (10., 0.)];
+        let b = [
+            (0., 0.),
+            (4.5, 2.5),
+            (5., 8. / 3. - 1.),
+            (5.5, 2.5),
+            (10., 0.),
+        ];
+        let (a0, a1, b0, b1) = (chain(&a, 0.), chain(&a, 3.), chain(&b, 0.), chain(&b, 3.));
+        let flat = |edges| FaceSpec {
+            loops: vec![edges],
+            surface: SurfSpec::Plane,
+            probe: None,
+        };
+        let wall = |bot: EdgeSpec, top: EdgeSpec, w_y, normal: Vec3| {
+            let ends = |e: &EdgeSpec| {
+                if let EdgeSpec::Chain { ctrl, .. } = e {
+                    (ctrl[0], ctrl[ctrl.len() - 1])
+                } else {
+                    unreachable!()
+                }
+            };
+            let (p0, p1) = ends(&bot);
+            let (q0, q1) = ends(&top);
+            let l1 = EdgeSpec::Line { a: p1, b: q1 };
+            let l2 = EdgeSpec::Line { a: q0, b: p0 };
+            FaceSpec {
+                loops: vec![vec![bot.clone(), l1, top.reversed(), l2]],
+                surface: SurfSpec::Ruled { a: bot, b: top },
+                probe: Some((Vec3::new(5., w_y, 1.5), normal)),
+            }
+        };
+        vec![
+            flat(vec![a0.clone(), b0.reversed()]),
+            flat(vec![b1.clone(), a1.reversed()]),
+            wall(a0.reversed(), a1.reversed(), 2., Vec3::Y),
+            wall(b0, b1, 1.875, -Vec3::Y),
+        ]
+    }
+    #[test]
+    fn sewing_does_not_alias_distinct_quartics_that_share_endpoints_and_mean() {
+        // The nonintersecting arcs meet only at the ends. With p=t(1-t),
+        // y_upper(x_lower(t)) - y_lower(t) = p*(4.4 - 20.72*p + 20.48*p*p) > 0.
+        // Integrating against x_lower'(t)=18-48*p gives a section of 40/21 mm².
+        for build in [sew, sew_touching] {
+            let solid = build(&lens()).unwrap();
+            assert_eq!(solid.face_count(), 4);
+            assert!(solid.validity().is_empty(), "{:?}", solid.validity());
+            let volume = measure(&solid).unwrap().volume;
+            assert!((volume - 40.0 / 7.0).abs() < 0.01, "{volume}");
+        }
+    }
+}
+
+/// Regression tests moved from sweep_clockwise_tangent.rs.
+mod sweep_clockwise_tangent {
+    // Physically identical clockwise arc encodings must select the same exact CAD sweep.
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{PathSeg, measure, sweep, sweep_sheet};
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    fn run(axis: Vec3, angle: f64) -> [PathSeg; 3] {
+        let from = Vec3::new(0.0, 10.0, 0.0);
+        let to = Vec3::new(20.0, 30.0, 0.0);
+        [
+            PathSeg::Line {
+                a: Vec3::ZERO,
+                b: from,
+            },
+            PathSeg::Arc {
+                a: from,
+                center: Vec3::new(20.0, 10.0, 0.0),
+                axis,
+                angle,
+            },
+            PathSeg::Line {
+                a: to,
+                b: Vec3::new(30.0, 30.0, 0.0),
+            },
+        ]
+    }
+
+    #[test]
+    fn line_arc_line_sweeps_do_not_depend_on_arc_sign_encoding() {
+        let outer = Loop2::circle(Vec2::ZERO, 1.0);
+        let region = Region2 {
+            outer,
+            holes: vec![],
+        };
+        let signed = run(Vec3::Z, -FRAC_PI_2);
+        let reversed_axis = run(-Vec3::Z, FRAC_PI_2);
+        let exact = sweep(&Plane::XZ, &region, &reversed_axis).unwrap();
+        let same = sweep(&Plane::XZ, &region, &signed).unwrap();
+        assert_eq!(
+            same.face_count(),
+            exact.face_count(),
+            "clockwise sweep should use the same exact segment construction"
+        );
+        let bounds = same.outline_bounds();
+        let reference = exact.outline_bounds();
+        assert!(bounds.min.dist(reference.min) < 1e-9 && bounds.max.dist(reference.max) < 1e-9);
+        assert!((bounds.min.x + 1.0).abs() < 1e-9 && (bounds.max.y - 31.0).abs() < 1e-9);
+        let volume = measure(&same).unwrap().volume;
+        let expected = PI * (20.0 + 20.0 * FRAC_PI_2);
+        assert!(
+            (volume - expected).abs() < expected * 1e-3,
+            "{volume} vs {expected}"
+        );
+        let reference_volume = measure(&exact).unwrap().volume;
+        assert!(
+            (volume - reference_volume).abs() < 1e-5,
+            "arc sign must not affect volume"
+        );
+    }
+
+    #[test]
+    fn clockwise_arc_does_not_replace_sheet_segments_with_a_fitted_wall() {
+        let c = [Loop2::circle(Vec2::ZERO, 1.0).segs];
+        let positive = sweep_sheet(&Plane::XZ, &c, &run(-Vec3::Z, FRAC_PI_2)).unwrap();
+        let negative = sweep_sheet(&Plane::XZ, &c, &run(Vec3::Z, -FRAC_PI_2)).unwrap();
+        assert!(positive.is_surface() && negative.is_surface());
+        assert_eq!(negative.face_count(), positive.face_count());
+        let a = positive.outline_bounds();
+        let b = negative.outline_bounds();
+        assert!(a.min.dist(b.min) < 1e-9 && a.max.dist(b.max) < 1e-9);
     }
 }

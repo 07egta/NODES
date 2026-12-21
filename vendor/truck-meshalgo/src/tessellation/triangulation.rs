@@ -212,22 +212,45 @@ where
     C: PolylineableCurve + 'a,
     S: PreMeshableSurface + 'a,
 {
+    // SolidCraft: on the workers of this job alone (see `crate::cancel::isolated`).
+    cancel::isolated(|| shell_tessellation_on_pool(shell, tol, sp))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shell_tessellation_on_pool<'a, C, S>(
+    shell: &Shell<Point3, C, S>,
+    tol: Deflection,
+    sp: impl SP<S>,
+) -> MeshedShell
+where
+    C: PolylineableCurve + 'a,
+    S: PreMeshableSurface + 'a,
+{
     let cap = face_cap(shell.len());
     let vmap: HashMap<_, _> = shell
         .vertex_par_iter()
         .map(|v| (v.id(), v.mapped(Point3::clone)))
         .collect();
     let eset: HashMap<_, _> = shell.edge_par_iter().map(move |e| (e.id(), e)).collect();
+    // SolidCraft: the caller's cancel check, held here for the edges and faces meshed on other
+    // threads. A cancelled shell's edges are their two ends and its faces have no mesh.
+    let check = cancel::current();
     // SolidCraft: the polylines first, so that the edges of a face crowded by the angle bound
     // can be divided again before any face is meshed.
     let mut polys: HashMap<_, _> = eset
         .par_iter()
         .map(|(id, edge)| {
             let curve = edge.curve();
-            (*id, (bounded_polyline(&curve, curve.range_tuple(), tol), 0))
+            let (t0, t1) = curve.range_tuple();
+            if cancel::says_stop(&check) {
+                return (*id, (PolylineCurve(vec![curve.subs(t0), curve.subs(t1)]), 0));
+            }
+            (*id, (cancel::with(check.clone(), || bounded_polyline(&curve, (t0, t1), tol)), 0))
         })
         .collect();
-    relax_crowded_faces(shell, &mut polys, tol);
+    if !cancel::says_stop(&check) {
+        relax_crowded_faces(shell, &mut polys, tol);
+    }
     let edge_map: HashMap<_, _> = eset
         .into_par_iter()
         .map(move |(id, edge)| {
@@ -270,7 +293,11 @@ where
             cap,
         )
     };
-    shell.face_par_iter().map(create_face).collect()
+    // SolidCraft: each face carries the caller's cancel check to the thread that meshes it.
+    shell
+        .face_par_iter()
+        .map(|face| cancel::with(check.clone(), || create_face(face)))
+        .collect()
 }
 
 /// SolidCraft: bounded work for the angle bound. A face bounded by more than
@@ -409,6 +436,22 @@ where
     C: PolylineableCurve + 'a,
     S: PreMeshableSurface + 'a,
 {
+    // SolidCraft: on the workers of this job alone (see `crate::cancel::isolated`).
+    #[cfg(not(target_arch = "wasm32"))]
+    return cancel::isolated(|| cshell_tessellation_on_pool(shell, tol, sp));
+    #[cfg(target_arch = "wasm32")]
+    cshell_tessellation_on_pool(shell, tol, sp)
+}
+
+fn cshell_tessellation_on_pool<'a, C, S>(
+    shell: &CompressedShell<Point3, C, S>,
+    tol: f64,
+    sp: impl SP<S>,
+) -> MeshedCShell
+where
+    C: PolylineableCurve + 'a,
+    S: PreMeshableSurface + 'a,
+{
     let vertices = shell.vertices.clone();
     let cap = face_cap(shell.faces.len());
     let tol = Deflection::chord(tol);
@@ -440,7 +483,11 @@ where
         };
         let preboundary: Option<Vec<_>> = boundaries.iter().map(create_boundary).collect();
         let polygon: Option<PolygonMesh> = (|| {
-            let boundary = PolyBoundary::new(preboundary?, &surface, tol);
+            // SolidCraft: no mesh once cancelled (see `crate::cancel`).
+            if cancel::cancelled() {
+                return None;
+            }
+            let boundary = PolyBoundary::new(preboundary?, &surface, tol)?;
             Some(trimming_tessellation(&surface, &boundary, tol, cap))
         })();
         CompressedFace {
@@ -449,8 +496,15 @@ where
             surface: polygon,
         }
     };
+    // SolidCraft: each face carries the caller's cancel check to the thread that meshes it.
     #[cfg(not(target_arch = "wasm32"))]
-    let faces = shell.faces.par_iter().map(tessellate_face).collect();
+    let check = cancel::current();
+    #[cfg(not(target_arch = "wasm32"))]
+    let faces = shell
+        .faces
+        .par_iter()
+        .map(|face| cancel::with(check.clone(), || tessellate_face(face)))
+        .collect();
     #[cfg(target_arch = "wasm32")]
     let faces = shell.faces.iter().map(tessellate_face).collect();
     MeshedCShell {
@@ -468,6 +522,14 @@ fn shell_create_polygon<S: PreMeshableSurface>(
     sp: impl SP<S>,
     cap: usize,
 ) -> Face<Point3, PolylineCurve, Option<PolygonMesh>> {
+    // SolidCraft: no mesh once cancelled (see `crate::cancel`).
+    if cancel::cancelled() {
+        let mut face = Face::new_unchecked(wires, None);
+        if !orientation {
+            face.invert();
+        }
+        return face;
+    }
     let wrapped = closed::Closed::new(surface);
     let search = |s: &closed::Closed<'_, S>, point, hint: Option<(f64, f64)>, accept| {
         sp(s.base, point, hint.map(|p| s.wrap(p)), accept)
@@ -481,7 +543,11 @@ fn shell_create_polygon<S: PreMeshableSurface>(
         })
         .collect::<Option<Vec<_>>>();
     let polygon: Option<PolygonMesh> = (|| {
-        let boundary = PolyBoundary::new(preboundary?, &surface, tol);
+        // SolidCraft: no mesh once cancelled (see `crate::cancel`).
+        if cancel::cancelled() {
+            return None;
+        }
+        let boundary = PolyBoundary::new(preboundary?, &surface, tol)?;
         let mut mesh = trimming_tessellation(surface, &boundary, tol, cap);
         // Display and export meshes only, as the ruling grid lines: the meshes Boolean
         // operations intersect keep truck's points.
@@ -560,6 +626,10 @@ impl PolyBoundaryPiece {
             bdry3d
                 .into_iter()
                 .flat_map(|pt| {
+                    // SolidCraft: a cancelled face projects no more points (see `crate::cancel`).
+                    if cancel::cancelled() {
+                        return vec![None];
+                    }
                     let (mut u, mut v) = match sp(surface, pt, previous, accept) {
                         // SolidCraft: validate exact and nearest results alike, once per
                         // boundary point, including the bounded provisional preview.
@@ -713,14 +783,14 @@ fn loop_orientation(curve: &[Point2]) -> bool {
 }
 
 impl PolyBoundary {
-    fn new(pieces: Vec<PolyBoundaryPiece>, surface: &impl PreMeshableSurface, tol: Deflection) -> Self {
+    fn new(pieces: Vec<PolyBoundaryPiece>, surface: &impl PreMeshableSurface, tol: Deflection) -> Option<Self> {
         Self::with_steps(pieces, surface, tol, None)
     }
     // SolidCraft: only the disposable preview supplies fixed seam subdivisions.
-    fn with_steps<S: PreMeshableSurface>(pieces: Vec<PolyBoundaryPiece>, surface: &S, tol: Deflection, steps: Option<usize>) -> Self {
+    fn with_steps<S: PreMeshableSurface>(pieces: Vec<PolyBoundaryPiece>, surface: &S, tol: Deflection, steps: Option<usize>) -> Option<Self> {
         let polyline_on_surface = |surface: &S, p: Point2, q: Point2, tol| {
             if let Some(n) = steps {
-                (0..=n).map(|i| p + (q - p) * (i as f64 / n as f64)).collect()
+                Some((0..=n).map(|i| p + (q - p) * (i as f64 / n as f64)).collect())
             } else {
                 polyline_on_surface(surface, p, q, tol)
             }
@@ -754,9 +824,9 @@ impl PolyBoundary {
                         let q = curve[curve.len() - 1];
                         let x = Point2::new(u0, v1);
                         let y = Point2::new(u1, v1);
-                        let vec0 = polyline_on_surface(surface, q, y, tol);
-                        let vec1 = polyline_on_surface(surface, y, x, tol);
-                        let vec2 = polyline_on_surface(surface, x, p, tol);
+                        let vec0 = polyline_on_surface(surface, q, y, tol)?;
+                        let vec1 = polyline_on_surface(surface, y, x, tol)?;
+                        let vec2 = polyline_on_surface(surface, x, p, tol)?;
                         closed.push(connect_edges([vec0, vec1, vec2, curve]));
                     } else if q.x < p.x - TOLERANCE {
                         normalize_range(&mut curve, 0, (u0, u1));
@@ -764,9 +834,9 @@ impl PolyBoundary {
                         let q = curve[curve.len() - 1];
                         let x = Point2::new(u1, v0);
                         let y = Point2::new(u0, v0);
-                        let vec0 = polyline_on_surface(surface, q, y, tol);
-                        let vec1 = polyline_on_surface(surface, y, x, tol);
-                        let vec2 = polyline_on_surface(surface, x, p, tol);
+                        let vec0 = polyline_on_surface(surface, q, y, tol)?;
+                        let vec1 = polyline_on_surface(surface, y, x, tol)?;
+                        let vec2 = polyline_on_surface(surface, x, p, tol)?;
                         closed.push(connect_edges([vec0, vec1, vec2, curve]));
                     } else if p.y < q.y - TOLERANCE {
                         normalize_range(&mut curve, 1, (v0, v1));
@@ -774,9 +844,9 @@ impl PolyBoundary {
                         let q = curve[curve.len() - 1];
                         let x = Point2::new(u0, v0);
                         let y = Point2::new(u0, v1);
-                        let vec0 = polyline_on_surface(surface, q, y, tol);
-                        let vec1 = polyline_on_surface(surface, y, x, tol);
-                        let vec2 = polyline_on_surface(surface, x, p, tol);
+                        let vec0 = polyline_on_surface(surface, q, y, tol)?;
+                        let vec1 = polyline_on_surface(surface, y, x, tol)?;
+                        let vec2 = polyline_on_surface(surface, x, p, tol)?;
                         closed.push(connect_edges([vec0, vec1, vec2, curve]));
                     } else if q.y < p.y - TOLERANCE {
                         normalize_range(&mut curve, 1, (v0, v1));
@@ -784,9 +854,9 @@ impl PolyBoundary {
                         let q = curve[curve.len() - 1];
                         let x = Point2::new(u1, v1);
                         let y = Point2::new(u1, v0);
-                        let vec0 = polyline_on_surface(surface, q, y, tol);
-                        let vec1 = polyline_on_surface(surface, y, x, tol);
-                        let vec2 = polyline_on_surface(surface, x, p, tol);
+                        let vec0 = polyline_on_surface(surface, q, y, tol)?;
+                        let vec1 = polyline_on_surface(surface, y, x, tol)?;
+                        let vec2 = polyline_on_surface(surface, x, p, tol)?;
                         closed.push(connect_edges([vec0, vec1, vec2, curve]));
                     }
                 }
@@ -808,8 +878,8 @@ impl PolyBoundary {
                     }
                 }
                 let ((p0, p1), (q0, q1)) = (end_pts(&curve0), end_pts(&curve1));
-                let vec0 = polyline_on_surface(surface, p1, q0, tol);
-                let vec1 = polyline_on_surface(surface, q1, p0, tol);
+                let vec0 = polyline_on_surface(surface, p1, q0, tol)?;
+                let vec1 = polyline_on_surface(surface, q1, p0, tol)?;
                 closed.push(connect_edges([curve0, vec0, curve1, vec1]));
             }
             _ => {}
@@ -822,16 +892,16 @@ impl PolyBoundary {
                     Point2::new(u1, v1),
                     Point2::new(u0, v1),
                 ];
-                let vec0 = polyline_on_surface(surface, p[0], p[1], tol);
-                let vec1 = polyline_on_surface(surface, p[1], p[2], tol);
-                let vec2 = polyline_on_surface(surface, p[2], p[3], tol);
-                let vec3 = polyline_on_surface(surface, p[3], p[0], tol);
+                let vec0 = polyline_on_surface(surface, p[0], p[1], tol)?;
+                let vec1 = polyline_on_surface(surface, p[1], p[2], tol)?;
+                let vec2 = polyline_on_surface(surface, p[2], p[3], tol)?;
+                let vec3 = polyline_on_surface(surface, p[3], p[0], tol)?;
                 closed.push(connect_edges([vec0, vec1, vec2, vec3]));
             }
         }
         let boxes = closed.iter().map(|curve| curve.iter().collect()).collect();
         let runs = closed.iter().map(|curve| run_boxes(curve)).collect();
-        Self(closed, boxes, runs)
+        Some(Self(closed, boxes, runs))
     }
 
     /// whether `c` is included in the domain with boundary = `self`.
@@ -1057,7 +1127,7 @@ pub(super) fn preview_face<S: RobustMeshableSurface>(surface: &S, loops: &[Vec<P
     let pieces = loops.iter().map(|w| {
         PolyBoundaryPiece::try_new(surface, std::iter::once(PolylineCurve(w.clone())), search, 1e-3)
     }).collect::<Option<Vec<_>>>()?;
-    let boundary = PolyBoundary::with_steps(pieces, surface, Deflection::chord(1e-3), Some(steps));
+    let boundary = PolyBoundary::with_steps(pieces, surface, Deflection::chord(1e-3), Some(steps))?;
     // Projection can duplicate points at singularities; periodic seams add at most
     // eight fixed polylines. Reject non-finite parameters before spade sees them.
     if boundary.0.iter().map(Vec::len).sum::<usize>() > 8192 + 8 * (steps + 1)
@@ -1073,15 +1143,26 @@ fn trimming_with_steps<S: PreMeshableSurface>(surface: &S, polyboundary: &PolyBo
     // Display meshes only (see `Deflection::display`).
     let scale = if tol.display { UvScale::of(surface, polyboundary) } else { UvScale::IDENTITY };
     let poly2tri = polyboundary.insert_points(&mut triangulation, scale);
+    // SolidCraft: a cancelled face stops between the steps with an empty mesh (see `crate::cancel`).
+    let cancelled = cancel::cancelled;
     if tol.display {
         // Every point before any constraint, so no grid point lands on a split's inexact crossing.
         let grid = insert_surface(&mut triangulation, surface, polyboundary, tol, cap, steps, scale);
+        if cancelled() {
+            return PolygonMesh::default();
+        }
         polyboundary.add_constraints(&mut triangulation, &poly2tri);
         add_grid_constraints(&mut triangulation, &grid);
     } else {
         polyboundary.add_constraints(&mut triangulation, &poly2tri);
         let grid = insert_surface(&mut triangulation, surface, polyboundary, tol, cap, steps, scale);
+        if cancelled() {
+            return PolygonMesh::default();
+        }
         add_grid_constraints(&mut triangulation, &grid);
+    }
+    if cancelled() {
+        return PolygonMesh::default();
     }
     let mut mesh = triangulation_into_polymesh(
         triangulation.vertices(),
@@ -1244,6 +1325,8 @@ fn insert_surface(
         (u, v)
     };
     udiv.into_iter()
+        // SolidCraft: a cancelled face inserts no more rows (see `crate::cancel`).
+        .take_while(|_| !cancel::cancelled())
         .map(|u| {
             vdiv.iter()
                 .map(|v| match polyline.include(Point2::new(u, *v)) {
@@ -1258,7 +1341,8 @@ fn insert_surface(
 /// SolidCraft: joins neighbouring grid points [`insert_surface`] inserted, where no constraint
 /// is in the way (truck did this at the end of `insert_surface`).
 fn add_grid_constraints(triangulation: &mut Cdt, insert_res: &[Vec<Option<VertexId>>]) {
-    insert_res.windows(2).for_each(|vec| {
+    // SolidCraft: a cancelled face joins no more rows (see `crate::cancel`).
+    insert_res.windows(2).take_while(|_| !cancel::cancelled()).for_each(|vec| {
         vec[0].windows(2).zip(&vec[1]).for_each(|(a, z)| {
             if let Some(x) = a[0] {
                 if let Some(y) = a[1] {
@@ -1299,6 +1383,14 @@ pub(super) fn face_cap(faces: usize) -> usize {
 /// version recursed on it 100 levels deep, which never finishes). A piece within the chord
 /// tolerance is still halved while it turns more than the deflection's angle.
 pub(super) fn bounded_polyline<C: PolylineableCurve>(curve: &C, range: (f64, f64), d: Deflection) -> PolylineCurve {
+    // A nonuniform parameter clock can make even a straight curve fail the
+    // parameter-matched sag probes below. Only a control-hull certificate
+    // may bypass them; keep all angular, trimmed and unsupported paths.
+    if !d.angular() {
+        if let Some(ends) = curve.chord_hull_polyline(range, d.chord) {
+            return PolylineCurve(Vec::from(ends));
+        }
+    }
     let (tol, turn2) = (d.chord, d.turn2());
     // A sample that does not evaluate (an intersection curve whose projection fails): an interval
     // end falls back to the curve's approximation so the polyline stays finite; an interior probe
@@ -1310,7 +1402,18 @@ pub(super) fn bounded_polyline<C: PolylineableCurve>(curve: &C, range: (f64, f64
     let (p0, p1) = (end(range.0), end(range.1));
     let mut out = vec![p0];
     let mut stack: Vec<(f64, f64, Point3, Point3, usize)> = vec![(range.0, range.1, p0, p1, 0)];
+    let (mut probes, mut stopped) = (0usize, false);
     while let Some((a, b, pa, pb, depth)) = stack.pop() {
+        // SolidCraft: a cancelled curve probes no more (see `crate::cancel`): each probe of an
+        // intersection curve can take milliseconds.
+        probes += 1;
+        stopped = stopped || (probes % 4 == 0 && cancel::cancelled());
+        // Once forced to accept a segment, its interior probes cannot change
+        // the result. Intersection-curve probes may each perform grid searches.
+        if stopped || depth >= 24 || out.len() + stack.len() >= MAX_EDGE_POINTS {
+            out.push(pb);
+            continue;
+        }
         let t = a + (b - a) * 0.4729;
         let chord = pa + (pb - pa) * 0.4729;
         let d2 = curve.try_subs(t).unwrap_or(nan).distance2(chord);
@@ -1319,7 +1422,7 @@ pub(super) fn bounded_polyline<C: PolylineableCurve>(curve: &C, range: (f64, f64
         let dm = sm.unwrap_or(nan).distance2(pa.midpoint(pb));
         let flat = !(d2 >= tol * tol || dm >= tol * tol);
         let flat = flat && !d.turns(turn2, d2.max(dm), pa.distance2(pb));
-        if flat || depth >= 24 || out.len() + stack.len() >= MAX_EDGE_POINTS {
+        if flat {
             out.push(pb);
         } else {
             let pm = sm.unwrap_or_else(|| curve.approx_subs(tm));
@@ -1339,11 +1442,26 @@ pub(super) fn bounded_surface_division<S: PreMeshableSurface>(surface: &S, (ur, 
     let (tol, turn2) = (d.chord, d.turn2());
     let (mut udiv, mut vdiv) = (vec![ur.0, ur.1], vec![vr.0, vr.1]);
     for _ in 0..24 {
+        // SolidCraft: a cancelled face divides no further (see `crate::cancel`).
+        if cancel::cancelled() {
+            break;
+        }
         let mut fu = vec![false; udiv.len() - 1];
         let mut fv = vec![false; vdiv.len() - 1];
         // What the angle alone asks for.
         let (mut au, mut av) = (fu.clone(), fv.clone());
+        // Each grid corner is shared by up to four adjacent cells. Cache it
+        // lazily for this refinement round, without changing probe parameters
+        // or arithmetic, and do not evaluate corners of skipped cells.
+        let stride = vdiv.len();
+        let mut corners = vec![None; udiv.len() * stride];
+        let mut corner = |i: usize, j: usize| {
+            *corners[i * stride + j].get_or_insert_with(|| surface.subs(udiv[i], vdiv[j]))
+        };
         for (i, u) in udiv.windows(2).enumerate() {
+            if cancel::cancelled() {
+                break;
+            }
             for (j, v) in vdiv.windows(2).enumerate() {
                 if fu[i] && fv[j] {
                     continue;
@@ -1351,10 +1469,10 @@ pub(super) fn bounded_surface_division<S: PreMeshableSurface>(surface: &S, (ur, 
                 let (p, q) = (0.4729, 0.5271);
                 let (u0, v0) = (u[0] * (1.0 - p) + u[1] * p, v[0] * (1.0 - q) + v[1] * q);
                 let p0 = surface.subs(u0, v0);
-                let pt00 = surface.subs(u[0], v[0]).to_vec();
-                let pt01 = surface.subs(u[0], v[1]).to_vec();
-                let pt10 = surface.subs(u[1], v[0]).to_vec();
-                let pt11 = surface.subs(u[1], v[1]).to_vec();
+                let pt00 = corner(i, j).to_vec();
+                let pt01 = corner(i, j + 1).to_vec();
+                let pt10 = corner(i + 1, j).to_vec();
+                let pt11 = corner(i + 1, j + 1).to_vec();
                 let pt = Point3::from_vec(pt00 * (1.0 - p) * (1.0 - q) + pt01 * (1.0 - p) * q + pt10 * p * (1.0 - q) + pt11 * p * q);
                 // SolidCraft (#1666): a cell is drawn as two triangles, not as the bilinear blend
                 // of its corners. A twisted cell (a bilinear patch is the blend exactly, so `pt`
@@ -1576,8 +1694,16 @@ fn triangulation_into_polymesh<'a>(
     let mut positions = Vec::<Point3>::new();
     let mut uv_coords = Vec::<Vector2>::new();
     let mut normals = Vec::<Vector3>::new();
+    // SolidCraft: a cancelled face stops evaluating its vertices and triangles (every 1024)
+    // and has an empty mesh (see `crate::cancel`).
+    let mut cut = false;
+    let mut going_on = |k: usize| {
+        cut = cut || (k % 1024 == 1023 && cancel::cancelled());
+        !cut
+    };
     let vmap: HashMap<_, _> = vertices
         .enumerate()
+        .take_while(|(k, _)| going_on(*k))
         .map(|(i, v)| {
             let p = scale.from_cdt(*v.as_ref());
             let uv = Vector2::new(p.x, p.y);
@@ -1588,7 +1714,9 @@ fn triangulation_into_polymesh<'a>(
         })
         .collect();
     let tri_faces: Vec<[StandardVertex; 3]> = triangles
-        .map(|tri| tri.vertices())
+        .enumerate()
+        .take_while(|(k, _)| going_on(*k))
+        .map(|(_, tri)| tri.vertices())
         .filter(|tri| {
             let tri = array![i => scale.from_cdt(*tri[i].as_ref()); 3];
             let (a, b) = (tri[1] - tri[0], tri[2] - tri[0]);
@@ -1601,6 +1729,9 @@ fn triangulation_into_polymesh<'a>(
             array![i => [idcs[i], idcs[i], idcs[i]].into(); 3]
         })
         .collect();
+    if cut {
+        return PolygonMesh::default();
+    }
     PolygonMesh::debug_new(
         StandardAttributes {
             positions,
@@ -1616,39 +1747,99 @@ fn polyline_on_surface(
     p: Point2,
     q: Point2,
     tol: Deflection,
-) -> Vec<Point2> {
-    use truck_geometry::prelude::*;
-    let line = Line(p, q);
-    let pcurve = PCurve::new(line, surface);
-    let (vec, _) = pcurve.parameter_division(pcurve.range_tuple(), tol.chord);
-    let vec = halved_while_turning(|t| pcurve.subs(t), vec, tol);
-    vec.into_iter().map(|t| line.subs(t)).collect()
+) -> Option<Vec<Point2>> {
+    let uv = |t: f64| p + (q - p) * t;
+    let evaluate = |t: f64| {
+        let x = uv(t);
+        surface.subs(x.x, x.y)
+    };
+    let parameters = bounded_seam_parameters(evaluate, tol, MAX_EDGE_POINTS)?;
+    Some(parameters.into_iter().map(uv).collect())
 }
 
-/// SolidCraft: `params` with every interval halved while the curve turns more over it than the
-/// deflection's angle (at most 12 times each, and `MAX_EDGE_POINTS` in all). Unchanged without
-/// an angle.
-fn halved_while_turning(curve: impl Fn(f64) -> Point3, params: Vec<f64>, d: Deflection) -> Vec<f64> {
-    let turn2 = d.turn2();
-    if !turn2.is_finite() || params.len() < 2 {
-        return params;
+/// Divide the synthetic UV seam without invoking PCurve's unbounded subdivision.
+/// Unlike a disposable preview, a modelling mesh must not silently accept a
+/// seam segment which failed the sampled deflection check at the work limit.
+fn bounded_seam_parameters(
+    curve: impl Fn(f64) -> Point3,
+    d: Deflection,
+    cap: usize,
+) -> Option<Vec<f64>> {
+    const MAX_DEPTH: usize = 24;
+    if cap < 2 || !d.chord.is_finite() || d.chord <= 0.0 {
+        return None;
     }
-    let mut out = vec![params[0]];
-    for w in params.windows(2) {
-        let mut stack: Vec<(f64, f64, usize)> = vec![(w[0], w[1], 0)];
-        while let Some((a, b, depth)) = stack.pop() {
-            let (pa, pb, tm) = (curve(a), curve(b), 0.5 * (a + b));
-            let sag2 = curve(tm).distance2(pa.midpoint(pb));
-            let split = d.turns(turn2, sag2, pa.distance2(pb));
-            if split && depth < 12 && out.len() + stack.len() < MAX_EDGE_POINTS {
-                stack.push((tm, b, depth + 1));
-                stack.push((a, tm, depth + 1));
-            } else {
-                out.push(b);
+    let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+    let (p0, p1) = (curve(0.0), curve(1.0));
+    if !finite(p0) || !finite(p1) {
+        return None;
+    }
+    let mut out = vec![0.0];
+    let mut stack = vec![(0.0, 1.0, p0, p1, 0usize)];
+    let chord2 = d.chord * d.chord;
+    let turn2 = d.turn2();
+    while let Some((a, b, pa, pb, depth)) = stack.pop() {
+        let t = a + (b - a) * 0.4729;
+        let mid = a + (b - a) * 0.5;
+        let (probe, pm) = (curve(t), curve(mid));
+        if !finite(probe) || !finite(pm) {
+            return None;
+        }
+        let sag2 = probe.distance2(pa + (pb - pa) * 0.4729)
+            .max(pm.distance2(pa.midpoint(pb)));
+        let len2 = pa.distance2(pb);
+        if !sag2.is_finite() || !len2.is_finite() {
+            return None;
+        }
+        if sag2 <= chord2 && !d.turns(turn2, sag2, len2) {
+            out.push(b);
+        } else {
+            // Every pending interval needs one endpoint; splitting needs two.
+            // Check before allocation, keeping both work and output bounded.
+            if depth >= MAX_DEPTH || out.len() + stack.len() + 2 > cap {
+                return None;
             }
+            stack.push((mid, b, pm, pb, depth + 1));
+            stack.push((a, mid, pa, pm, depth + 1));
         }
     }
-    out
+    Some(out)
+}
+
+#[cfg(test)]
+mod bounded_seam_tests {
+    use super::*;
+
+    #[test]
+    fn straight_and_parabolic_seams_have_independent_expected_error() {
+        let line = |t| Point3::new(t, 0.0, 0.0);
+        assert_eq!(bounded_seam_parameters(line, Deflection::chord(1e-6), 2), Some(vec![0.0, 1.0]));
+        let parabola = |t| Point3::new(t, t * t, 0.0);
+        let tol = 0.005;
+        let params = bounded_seam_parameters(parabola, Deflection::chord(tol), 64).unwrap();
+        assert_eq!(params.first(), Some(&0.0));
+        assert_eq!(params.last(), Some(&1.0));
+        for pair in params.windows(2) {
+            let h = pair[1] - pair[0];
+            assert!(h > 0.0);
+            // For y=t² the maximum vertical distance from the secant is h²/4.
+            assert!(h * h / 4.0 <= tol);
+        }
+    }
+
+    #[test]
+    fn exhausted_or_nonfinite_seam_is_refused_not_coarsened() {
+        use std::cell::Cell;
+        let calls = Cell::new(0usize);
+        let curve = |t| {
+            calls.set(calls.get() + 1);
+            Point3::new(t, t * t, 0.0)
+        };
+        assert!(bounded_seam_parameters(curve, Deflection::chord(1e-12), 8).is_none());
+        assert!(calls.get() <= 2 + 2 * (2 * 8 - 3));
+        let broken = |t| Point3::new(t, if t == 0.0 || t == 1.0 { 0.0 } else { f64::NAN }, 0.0);
+        assert!(bounded_seam_parameters(broken, Deflection::chord(0.01), 64).is_none());
+    }
 }
 
 #[test]

@@ -107,7 +107,9 @@ impl SharedDisplay {
 
     fn mesh_at(&self, tol: f64, angle: f64) -> Option<&Mesh> {
         let key = (tol.to_bits(), angle.to_bits());
-        let (cached, mesh) = self.mesh.get_or_init(|| (key, self.original.reference_display_mesh_angular(tol, angle).ok()));
+        // Kept for every copy: made to the end whatever the caller's cancellation says.
+        let (cached, mesh) =
+            self.mesh.get_or_init(|| (key, crate::watch::uncancellable(|| self.original.reference_display_mesh_angular(tol, angle).ok())));
         // Keep one bounded shared entry. Other settings must tessellate the
         // requesting body rather than silently use the first resolution.
         if *cached == key { mesh.as_ref() } else { None }
@@ -414,7 +416,11 @@ fn refined_with_cache(pm: &PolygonMesh, surf: &mt::Surface, tol: f64, memoize: b
         };
         let mut next = Vec::with_capacity(tris.len());
         let mut any = false;
-        for t in &tris {
+        for (k, t) in tris.iter().enumerate() {
+            // None once cancelled: the mesh is then thrown away (see `Body::tessellate_at`).
+            if k % 1024 == 0 && crate::watch::is_cancelled() {
+                return None;
+            }
             let [a, b, c] = t;
             let m = [at(a, b), at(b, c), at(c, a)];
             any |= m.iter().any(Option::is_some);
@@ -575,7 +581,7 @@ thread_local! {
 pub(crate) fn shell_volume(shell: &mt::Shell) -> Option<f64> {
     let bounds: Aabb3 = shell.vertex_iter().map(|v| from_p3(v.point())).collect();
     let span = if bounds.is_empty() { 1.0 } else { bounds.diagonal() };
-    let deflection = Deflection { display: true, ..Deflection::chord(orientation_tolerance(span)) };
+    let deflection = Deflection { display: true, ..Deflection::chord(orientation_tolerance(span, span)) };
     let v = guard("shell volume", || Ok(shell.robust_triangulation_within(deflection).to_polygon().volume())).ok()?;
     v.is_finite().then_some(v)
 }
@@ -607,14 +613,40 @@ fn signed_volume(solid: &Solid, tol: f64) -> Result<(f64, usize)> {
 /// Unlike [`shell_volume`], a negative coarse volume is checked again on a finer mesh.
 pub(crate) fn faces_inward(shell: &mt::Shell) -> Result<bool> {
     let solid = guard("shell", || Solid::try_new(vec![shell.clone()]).map_err(|e| KernelError::Failed(format!("shell: {e}"))))?;
-    Ok(signed_volume(&solid, orientation_tolerance(span_of(&solid)))?.0 < 0.0)
+    let span = span_of(&solid);
+    Ok(signed_volume(&solid, orientation_tolerance(span, span))?.0 < 0.0)
 }
 
 /// Deflection the orientation mesh uses: coarse enough for a large solid, fine enough that a
 /// small one still tessellates. `unmeshed_faces` counts at the same value, so the count the
 /// orientation mesh produced is reused instead of meshing the body again.
-fn orientation_tolerance(span: f64) -> f64 {
-    (span * 0.01).clamp(1e-3, 1.0)
+///
+/// Past 1 mm it grows again with `piece`, the span of the solid's largest shell
+/// ([`piece_span`]), at 1e-4 of it: at 1 mm alone the mesh grew with the solid (a torus 300 m
+/// across took seconds to orient), while a sign needs no more than 10 000 chords across. Up to
+/// a 10 m piece nothing changes, and pieces far apart do not coarsen each other.
+fn orientation_tolerance(span: f64, piece: f64) -> f64 {
+    let piece = if piece.is_finite() && piece > 0.0 { piece.min(span) } else { span };
+    let grown = if piece.is_finite() { piece * 1e-4 } else { 0.0 };
+    (span * 0.01).clamp(1e-3, 1.0).max(grown)
+}
+
+/// The span ([`span_of`]) of the largest of `solid`'s shells, each on its own vertices; `span`
+/// (the whole solid's) when it has one shell or its shells give none of their own.
+fn piece_span(solid: &Solid, span: f64) -> f64 {
+    let shells = solid.boundaries();
+    if shells.len() < 2 {
+        return span;
+    }
+    let mut largest: f64 = 0.0;
+    for shell in shells {
+        let bounds: Aabb3 = shell.vertex_iter().map(|v| from_p3(v.point())).collect();
+        let d = if bounds.is_empty() { 0.0 } else { bounds.diagonal() };
+        if d.is_finite() {
+            largest = largest.max(d);
+        }
+    }
+    if largest > 0.0 { largest.min(span) } else { span }
 }
 
 /// Bounding-box diagonal of a solid's vertices (1 when it has no finite extent).
@@ -775,7 +807,13 @@ fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usiz
 /// with disjoint, correctly wound holes. Distances at or below `2 * tol` count as touching,
 /// so an uncertain or self-intersecting outline keeps the caller's measured area. `work` and
 /// `PLANAR_AREA_MAX_POINTS` bound the validity walk; `stop` cancels it at each stage.
-fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64, work: &mut usize, stop: &dyn Fn() -> bool) -> Option<f64> {
+pub(crate) fn certified_loop_area(
+    loops: &[solidcraft_geom::Loop2],
+    areas: &[f64],
+    tol: f64,
+    work: &mut usize,
+    stop: &dyn Fn() -> bool,
+) -> Option<f64> {
     if loops.is_empty() || loops.len() != areas.len() || !tol.is_finite() || tol <= 0.0 || stop() {
         return None;
     }
@@ -1049,7 +1087,7 @@ impl Body {
         // Orient outward: a closed solid must have positive volume (meshed finely enough that
         // every face comes out: a face missing from a coarse mesh can flip the sign).
         let span = span_of(&solid);
-        let tol = orientation_tolerance(span);
+        let tol = orientation_tolerance(span, piece_span(&solid, span));
         #[cfg(test)]
         ORIENTED.with(|n| n.set(n.get() + 1));
         // The faces missing from the coarse mesh are the same whichever way the solid turns out
@@ -1528,6 +1566,16 @@ impl Body {
         if d.is_finite() && d > 0.0 { d } else { 1.0 }
     }
 
+    /// The size ([`Body::size`]) of the largest of this body's shells, each measured on its own
+    /// vertices: no more than [`Body::size`], and less when the body is in pieces far apart
+    /// (two small cylinders 100 m from each other), where the gap between them is not the size
+    /// of any feature. A body with one shell, a mesh body, or one whose shells give no span of
+    /// their own answers [`Body::size`].
+    pub fn piece_size(&self) -> f64 {
+        let size = self.size();
+        if self.mesh.is_some() { size } else { piece_span(&self.solid, size) }
+    }
+
     /// A box around the body worked out without meshing it: its vertices and its edges' control
     /// points (a spline lies in the hull of its controls; a face's surface does not count, as an
     /// imported face is often trimmed from a far larger one). A face curving out beyond all of
@@ -1647,7 +1695,14 @@ impl Body {
     fn tessellate_at(&self, tol: f64, angle: f64, refine: bool, size: f64) -> Result<Mesh> {
         let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
         let tol = tol.max(size * 1e-6);
-        let mesh = || crate::profile::timed(crate::profile::Kind::Tessellate, || self.tessellate_within_untimed(tol, angle, refine));
+        // A cancelled tessellation (see `crate::watch::cancellable`) is an error, never kept.
+        let mesh = || {
+            if crate::watch::is_cancelled() {
+                return Err(crate::watch::cancelled_error("tessellation"));
+            }
+            let made = crate::profile::timed(crate::profile::Kind::Tessellate, || self.tessellate_within_untimed(tol, angle, refine));
+            if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error("tessellation")) } else { made }
+        };
         let memo = self.meshes.as_ref().filter(|m| std::sync::Arc::ptr_eq(&m.solid, &self.solid));
         // Held while meshing: threads asking for the same mesh wait for it rather than make it too.
         let Some(Ok(mut made)) = memo.map(|m| m.made.lock()) else { return mesh() };
@@ -1681,6 +1736,10 @@ impl Body {
             return Some(m.clone());
         }
         let made = std::sync::Arc::new(guard("boolean meshes", || Ok(truck_shapeops::meshes(&*self.solid, tol))).ok()?);
+        // Cancelled meshing leaves faces unmeshed: never keep it.
+        if crate::watch::is_cancelled() {
+            return None;
+        }
         if shells.len() >= MEMO_MESHES {
             shells.remove(0);
         }
@@ -1721,7 +1780,8 @@ impl Body {
                 let flip = !face.orientation();
                 let base = u32::try_from(out.positions.len()).unwrap_or(u32::MAX);
                 // Curved faces: split triangles that cut through the surface.
-                let refinement = if refine {
+                // None once cancelled: the mesh is then thrown away (see `tessellate_at`).
+                let refinement = if refine && !crate::watch::is_cancelled() {
                     solid_faces.get(fi).and_then(|sf| {
                         let surface = sf.surface();
                         if matches!(surface, mt::Surface::Plane(_)) { None } else { refined(&pm, &surface, tol) }
@@ -1932,7 +1992,7 @@ impl Body {
         if self.is_mesh() {
             return 0;
         }
-        let tol = orientation_tolerance(self.size());
+        let tol = orientation_tolerance(self.size(), self.piece_size());
         // The count [`Body::new`] already took at this tolerance, else the same count made now.
         let missing = match self.coarse_missing {
             Some((cached_tol, missing)) if cached_tol == tol => missing,

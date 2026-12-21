@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "source_main_sha": "54b8034b38e25038460ccc14e0ae30952ddf6565",
+  "status": "no-reviewed-png-baselines",
+  "cases": [
+    {
+      "name": "canvas-light-compact",
+      "width": 960,
+      "height": 640,
+      "dpi": 100,
+      "theme": "light",
+      "max_different_pixels": 0
+    },
+    {
+      "name": "canvas-dark-wide",
+      "width": 1440,
+      "height": 900,
+      "dpi": 100,
+      "theme": "dark",
+      "max_different_pixels": 0
+    },
+    {
+      "name": "multi-output-light-125",
+      "width": 1280,
+      "height": 800,
+      "dpi": 125,
+      "theme": "light",
+      "max_different_pixels": 0
+    },
+    {
+      "name": "multi-output-dark-200",
+      "width": 1440,
+      "height": 900,
+      "dpi": 200,
+      "theme": "dark",
+      "max_different_pixels": 0
+    },
+    {
+      "name": "panels-light-150",
+      "width": 1280,
+      "height": 800,
+      "dpi": 150,
+      "theme": "light",
+      "max_different_pixels": 0
+    },
+    {
+      "name": "panels-dark-100",
+      "width": 1280,
+      "height": 800,
+      "dpi": 100,
+      "theme": "dark",
+      "max_different_pixels": 0
+    },
+    {
+      "name": "menu-light-100",
+      "width": 1280,
+      "height": 800,
+      "dpi": 100,
+      "theme": "light",
+      "max_different_pixels": 0
+    },
+    {
+      "name": "menu-dark-150",
+      "width": 1280,
+      "height": 800,
+      "dpi": 150,
+      "theme": "dark",
+      "max_different_pixels": 0
+    }
+  ]
+}

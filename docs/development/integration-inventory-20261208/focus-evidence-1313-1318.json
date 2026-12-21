@@ -1,0 +1,382 @@
+[
+  {
+    "number": 1313,
+    "title": "test(subd): mixed crease lineage, semi-sharp corner release and boundary retention",
+    "url": "https://github.com/07egta/NODES/pull/1313",
+    "head_sha": "d56a66385e263973c242647ebe48c2a09e521959",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "test/subd-mixed-crease-lineage-fixture-20261208",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 169,
+    "deletions": 0,
+    "diff_chars": 6225,
+    "hunks": 1,
+    "added_lines_observed": 169,
+    "added_symbols": [
+      "+fn go() -> bool {",
+      "+fn folded_strip(hard: BTreeSet<Edge>, finite: BTreeMap<Edge, f64>) -> Cage {",
+      "+fn incidence(cage: &Cage) -> BTreeMap<Edge, usize> {",
+      "+fn boundary(counts: &BTreeMap<Edge, usize>) -> BTreeSet<Edge> {",
+      "+fn children(edge: Edge, old_count: usize, new_edges: &BTreeSet<Edge>) -> [Edge; 2] {",
+      "+fn split_all(",
+      "+fn verify_step(old: &Cage, expected_counts: (usize, usize, usize)) -> Cage {",
+      "+fn near(actual: [f64; 3], expected: [f64; 3]) {",
+      "+fn mixed_finite_seam_expires_without_losing_hard_or_implicit_boundary() {",
+      "+fn permanent_seam_corners_survive_three_levels_with_finite_boundary_tag() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,169 @@\n+//! Mixed crease lineage on an open, folded two-quad cage.\n+//! These checks use control topology, not the triangulated preview or private refinement code.\n+use nodes::subd::Cage;\n+use std::collections::{BTreeMap, BTreeSet};\n+\n+type Edge = (u32, u32);\n+\n+fn go() -> bool {\n+    false\n+}\n+\n+fn folded_strip(hard: BTreeSet<Edge>, finite: BTreeMap<Edge, f64>) -> Cage {\n+    Cage::from_stored(\n+        vec![\n+            [0., 0., 0.],\n+            [2., 0., 0.],\n+            [4., 0., 4.],\n+            [0., 2., 0.],\n+            [2.,",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "d56a66385e263973c242647ebe48c2a09e521959",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944705335,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944705335"
+        },
+        {
+          "id": 47944705329,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944705329"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1314,
+    "title": "test(implicit): analytic SDF mesh topology, clipping and resolution audit",
+    "url": "https://github.com/07egta/NODES/pull/1314",
+    "head_sha": "83982ea673befa96611786e585418fd2938fb9ae",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "test/sdf-meshing-analytic-topology-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 253,
+    "deletions": 0,
+    "diff_chars": 9341,
+    "hunks": 1,
+    "added_lines_observed": 253,
+    "added_symbols": [
+      "+fn sub(a: Point, b: Point) -> Point {",
+      "+fn dot(a: Point, b: Point) -> f64 {",
+      "+fn cross(a: Point, b: Point) -> Point {",
+      "+fn norm(a: Point) -> f64 {",
+      "+fn centroid(a: Point, b: Point, c: Point) -> Point {",
+      "+fn topology(mesh: &Mesh, expected_euler: isize) {",
+      "+fn sphere(p: Point) -> f64 {",
+      "+fn sphere_gradient(p: Point) -> Point {",
+      "+fn torus(p: Point) -> f64 {",
+      "+fn torus_gradient(p: Point) -> Point {",
+      "+fn check_resolution(",
+      "+        // all-target test log even when libtest captures println! output.",
+      "+fn shifted_sphere_iso_offset_accuracy_and_outward_normals() {",
+      "+fn torus_preserves_the_handle_and_inner_outward_normals() {",
+      "+fn clipped_plane_has_closed_caps_and_outward_planar_normals() {",
+      "+fn subgrid_sphere_documents_sampling_limit() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,253 @@\n+//! Independent analytic fixtures for the public CPU SDF extractor.\n+//! No production SDF, meshing, voxel, or preview implementation is changed.\n+use nodes::{implicit::mesh_field, model::Mesh};\n+use std::collections::{BTreeMap, BTreeSet};\n+use std::f64::consts::PI;\n+use std::io::Write;\n+use std::time::Instant;\n+\n+type Point = [f64; 3];\n+\n+fn sub(a: Point, b: Point) -> Point {\n+    std::array::from_fn(|i| a[i] - b[i])\n+}\n+\n+fn dot(a: Point, b: Point) -> f64 {\n+    a.into_iter().zip(b).map(|(x, y)| x * y).sum()\n+}\n+\n+fn cross(",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "83982ea673befa96611786e585418fd2938fb9ae",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944701810,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944701810"
+        },
+        {
+          "id": 47944701726,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944701726"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1315,
+    "title": "feat(voxel): sparse binary dilation, erosion, opening and closing",
+    "url": "https://github.com/07egta/NODES/pull/1315",
+    "head_sha": "5f73b6a323509102c0d339d59deefc7ae4bc6981",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "feat/voxel-morphology-occupancy",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 3,
+    "additions": 362,
+    "deletions": 0,
+    "diff_chars": 12346,
+    "hunks": 3,
+    "added_lines_observed": 362,
+    "added_symbols": [
+      "+pub mod voxel_morphology;",
+      "+pub enum Connectivity {",
+      "+pub enum Operation {",
+      "+fn valid(cell: Cell) -> bool {",
+      "+fn poll(stop: &dyn Fn() -> bool) -> Result<(), String> {",
+      "+fn offsets(connectivity: Connectivity) -> Vec<Cell> {",
+      "+fn neighbor(cell: Cell, offset: Cell) -> Cell {",
+      "+fn step(",
+      "+pub fn apply(",
+      "+fn cube(lo: i64, hi: i64) -> BTreeSet<Cell> {",
+      "+fn run(",
+      "+fn oracle(",
+      "+fn single_cell_has_analytic_balls() {",
+      "+fn opening_removes_spur_and_closing_fills_cavity() {",
+      "+fn all_operations_match_independent_dense_oracle() {",
+      "+fn empty_identity_negative_coordinates_and_limits() {",
+      "+fn large_dense_and_sparse_performance_fixture() {"
+    ],
+    "diff_excerpt": "@@ -82,6 +82,7 @@ pub mod templates;\n mod threemf_import;\n pub mod time_view_nodes;\n pub mod visual_color;\n+pub mod voxel_morphology;\n mod weave;\n \n pub mod curve_geometry;\n@@ -0,0 +1,153 @@\n+//! Binary morphology of sparse occupied voxel cells on an exterior-empty lattice.\n+//! SPDX-License-Identifier: MIT OR Apache-2.0\n+//! No mesh, world-coordinate conversion, attributes or point provenance are inferred.\n+use std::collections::BTreeSet;\n+\n+pub type Cell = [i64; 3];\n+\n+/// Match the proposed sparse voxel backend's integer index envelope (#806",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "5f73b6a323509102c0d339d59deefc7ae4bc6981",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944738656,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944738656"
+        },
+        {
+          "id": 47944738635,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944738635"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1316,
+    "title": "feat(point-cloud): deterministic voxel representatives and exact-count sampling",
+    "url": "https://github.com/07egta/NODES/pull/1316",
+    "head_sha": "2d81112e44fe97f5f42e5e7243726e53bd8e11ed",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "feat/point-cloud-downsample-provenance-20261208",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 4,
+    "additions": 504,
+    "deletions": 21,
+    "diff_chars": 20939,
+    "hunks": 5,
+    "added_lines_observed": 504,
+    "added_symbols": [
+      "+cargo test --locked --test point_cloud_downsample",
+      "+cargo test --release --locked --test point_cloud_downsample million_point_downsample_measurement -- --ignored --nocapture --test-threads=1",
+      "+pub mod downsample;",
+      "+pub struct VoxelSample {",
+      "+struct Cell {",
+      "+impl Cell {",
+      "+    fn new(point: Point, index: usize) -> Self {",
+      "+    fn add(&mut self, point: Point) {",
+      "+    fn centroid(&self) -> Point {",
+      "+fn cell_key(point: Point, size: f64) -> Result<Key, String> {",
+      "+fn cells(",
+      "+pub(super) fn centroid_points(",
+      "+fn point_cmp(a: Point, b: Point) -> Ordering {",
+      "+pub fn voxel_representatives(",
+      "+fn spread_bits(mut x: u64) -> u64 {",
+      "+fn morton(point: Point, lo: Point, hi: Point) -> u64 {",
+      "+pub fn sample_count(",
+      "+fn grid(side: usize) -> Vec<Point> {",
+      "+fn voxel_boundaries_ties_and_attributes() {",
+      "+fn translated_centroid_and_planar_grid() {",
+      "+fn exact_count_and_input_order_contract() {",
+      "+fn invalid_and_cancelled_inputs() {",
+      "+fn spherical_representatives_remain_on_surface() {",
+      "+fn measure(name: &str, points: &[Point], sample: impl Fn() -> Vec<Point>) {",
+      "+fn million_point_downsample_measurement() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,57 @@\n+# Point-cloud downsampling\n+\n+Scope: existing world-origin voxel centroid node and CPU library downsampling only.\n+The graph's existing Point list contract and MAX_ITEMS remain unchanged.\n+The library supports up to MAX_POINTS (1,000,000). No renderer, KD tree,\n+normal estimation, registration, codecs, dependency or persistence changes.\n+\n+## API\n+\n+- `point_cloud::voxel_centroids`: existing API; compensated local sums.\n+- `point_cloud::downsample::voxel_representatives`: ordered occupied cells,\n+  centroid, count, and origina",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "2d81112e44fe97f5f42e5e7243726e53bd8e11ed",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944755202,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944755202"
+        },
+        {
+          "id": 47944755075,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944755075"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1317,
+    "title": "test(sketch): analytic driving-dimension edit fixtures (#1053)",
+    "url": "https://github.com/07egta/NODES/pull/1317",
+    "head_sha": "498a5e45a9cce4526065946ec364f13744504644",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "test/1053-dimensional-analytic-fixtures-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 219,
+    "deletions": 0,
+    "diff_chars": 7982,
+    "hunks": 1,
+    "added_lines_observed": 219,
+    "added_symbols": [
+      "+//! Run with `cargo test --locked --test sketch_1053_dimensions -- --nocapture`.",
+      "+fn near(actual: f64, expected: f64) {",
+      "+fn point(session: &SketchSession, id: &str) -> Vec2 {",
+      "+fn dimension_at(session: &SketchSession, line: usize) -> String {",
+      "+fn check_solve(session: &SketchSession, attempt: &SolveAttempt, dof: usize, label: &str) {",
+      "+    // existing cargo test CI logs even when the Rust harness captures println!.",
+      "+fn check_point(session: &SketchSession, id: &str, x: f64, y: f64) {",
+      "+fn check_ray(session: &SketchSession, length: f64, degrees: f64) {",
+      "+fn length_and_relative_angle_batch_edit_round_trip() {",
+      "+fn two_distances_keep_the_positive_intersection_branch() {",
+      "+fn coordinate_distances_and_radius_batch_edit_preserve_quadrant() {",
+      "+fn signed_line_angle_edits_use_radians_not_degrees() {",
+      "+fn distance_only_has_one_remaining_degree_of_freedom() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,219 @@\n+//! Independent analytic dimension fixtures for #1053; no solver or GUI changes.\n+//! Run with `cargo test --locked --test sketch_1053_dimensions -- --nocapture`.\n+//! The geometry oracle uses coordinates, Euclidean norms and trigonometry,\n+//! not the solver's own dimension measurement or residual implementation.\n+\n+use nodes::sketch_nodes::session::{SketchSession, SolveAttempt};\n+use solidcraft_geom::Vec2;\n+use std::io::{self, Write};\n+\n+const TOL: f64 = 1e-6;\n+\n+const POLAR: &str = \"point axis_tip 12 0\n+fix axis_tip\n+line ",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "498a5e45a9cce4526065946ec364f13744504644",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944806561,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944806561"
+        },
+        {
+          "id": 47944806913,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944806913"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  },
+  {
+    "number": 1318,
+    "title": "test(sketch): independent geometric constraint, residual and DOF contracts (#1053)",
+    "url": "https://github.com/07egta/NODES/pull/1318",
+    "head_sha": "08df11cca4e14dc00b2a58f3d98346f716fad539",
+    "base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+    "base": "main",
+    "head": "test/1053-geometric-constraint-fixtures-dec08",
+    "merged": false,
+    "draft": true,
+    "mergeable": true,
+    "state": "open",
+    "changed_files": 1,
+    "additions": 285,
+    "deletions": 0,
+    "diff_chars": 10991,
+    "hunks": 1,
+    "added_lines_observed": 285,
+    "added_symbols": [
+      "+fn point(sk: &mut Sketch, x: f64, y: f64, fixed: bool) -> usize {",
+      "+fn line(sk: &mut Sketch, a: usize, b: usize) -> usize {",
+      "+fn constrain(sk: &mut Sketch, kind: ConstraintKind) -> String {",
+      "+fn position(sk: &Sketch, p: usize) -> Vec2 {",
+      "+fn near(value: f64, expected: f64) {",
+      "+fn solved(sk: &mut Sketch, dof: usize) -> SolveReport {",
+      "+fn unit_direction(sk: &Sketch, a: usize, b: usize) -> Vec2 {",
+      "+fn parallel_and_perpendicular_of_oblique_reference_with_reversed_endpoints() {",
+      "+fn horizontal_and_vertical_line_and_point_forms() {",
+      "+fn coincidence_preserves_floating_translation_then_removes_it_at_origin() {",
+      "+fn concentric_circles_keep_independent_radii() {",
+      "+fn line_circle_tangency_is_distance_to_supporting_line() {",
+      "+fn circle_circle_tangency_external_and_internal_branches() {",
+      "+fn duplicate_horizontal_is_redundant_not_a_conflict() {",
+      "+fn fixed_nondegenerate_lines_cannot_be_parallel_and_perpendicular() {",
+      "+fn conflicting_coincidences_cannot_commit_a_compromise() {",
+      "+fn invalid_geometric_references_are_rejected_without_mutation() {"
+    ],
+    "diff_excerpt": "@@ -0,0 +1,285 @@\n+//! Independent geometric-only solver contracts for #1053 (no dimensions or UI).\n+//!\n+//! Expected local DOF = number of free coordinates/radii minus the analytic\n+//! constraint rank at a nondegenerate solution. The geometric checks below\n+//! read the returned geometry, not the solver's residual/Jacobian helpers.\n+//! Distances use sketch units; normalized dot/cross products are dimensionless.\n+//! A failed solve's DOF is a local rank diagnostic, not a feasible solution.\n+\n+use solidcraft_geom::Vec2;\n+use solidcraft_sketch",
+    "diff_observation": "patch text retrieved; completeness and semantic acceptance unverified",
+    "ci": {
+      "requested_head_sha": "08df11cca4e14dc00b2a58f3d98346f716fad539",
+      "event": "pull_request",
+      "runs": [
+        {
+          "id": 47944846690,
+          "name": "Check",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944846690"
+        },
+        {
+          "id": 47944846660,
+          "name": "Engine performance comparison",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944846660"
+        }
+      ],
+      "verification": "run list filtered by requested head; wrapper omits head, job/candidate proof unverified"
+    },
+    "decision": "HOLD"
+  }
+]

@@ -137,6 +137,7 @@ fn normalise(src: &str) -> Result<Vec<char>, String> {
             '\u{3000}' => ' ',
             '×' | '＊' => '*',
             '÷' => '/',
+            '−' => '-',
             '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
             other => other,
         };
@@ -221,7 +222,7 @@ fn tokenize(chars: &[char]) -> Result<Vec<Tok>, String> {
     Ok(toks)
 }
 
-type LiteralUnit = fn(&str) -> Option<(usize, f64)>;
+type LiteralUnit = fn(&str) -> Option<([i16; 4], f64)>;
 
 struct Parser {
     literal_units: Option<LiteralUnit>,
@@ -316,16 +317,28 @@ impl Parser {
                 // Only the precision editor enables unit suffixes. Their canonical
                 // values share the existing AST and dimensional checker.
                 if let (Some(unit), Some(Tok::Ident(name))) = (self.literal_units, self.peek())
-                    && let Some((index, scale)) = unit(name)
+                    && let Some((powers, scale)) = unit(name)
                 {
                     self.pos += 1;
                     let canonical = v * scale;
                     if !canonical.is_finite() || (v != 0.0 && canonical == 0.0) {
                         return Err("単位変換で数値の表現範囲を超えました。".into());
                     }
-                    let value = self.make(Expr::Num(canonical))?;
-                    let dimension = self.make(Expr::Var(index))?;
-                    return self.bin(Op::Mul, value, dimension);
+                    let mut value = self.make(Expr::Num(canonical))?;
+                    // The four slots represent base dimensions and evaluate to
+                    // 1. A derived literal carries all its dimension powers.
+                    for (index, power) in powers.into_iter().enumerate() {
+                        if power == 0 {
+                            continue;
+                        }
+                        let mut dimension = self.make(Expr::Var(index))?;
+                        if power != 1 {
+                            let exponent = self.make(Expr::Num(f64::from(power)))?;
+                            dimension = self.bin(Op::Pow, dimension, exponent)?;
+                        }
+                        value = self.bin(Op::Mul, value, dimension)?;
+                    }
+                    return Ok(value);
                 }
                 self.make(Expr::Num(v))
             }
@@ -341,8 +354,20 @@ impl Parser {
                     self.pos += 1;
                     let mut args = Vec::new();
                     loop {
+                        // Diagnose missing arguments before recursing into an expression.
+                        if matches!(self.peek(), Some(Tok::RParen)) && args.is_empty() {
+                            break;
+                        }
+                        if matches!(self.peek(), Some(Tok::Comma | Tok::RParen)) {
+                            return Err(format!("関数「{name}」に空の引数があります。"));
+                        }
                         args.push(self.additive(depth + 1)?);
                         if !matches!(self.peek(), Some(Tok::Comma)) {
+                            if matches!(self.peek(), Some(tok) if *tok != Tok::RParen) {
+                                return Err(format!(
+                                    "関数「{name}」の引数はコンマで区切ってください。"
+                                ));
+                            }
                             break;
                         }
                         if args.len() == func.arity() {
@@ -370,10 +395,10 @@ impl Parser {
                     "y" => self.make(Expr::Var(1)),
                     "z" => self.make(Expr::Var(2)),
                     "w" => self.make(Expr::Var(3)),
-                    "pi" => self.make(Expr::Num(std::f64::consts::PI)),
+                    "pi" | "π" => self.make(Expr::Num(std::f64::consts::PI)),
                     "e" => self.make(Expr::Num(std::f64::consts::E)),
                     _ => Err(format!(
-                        "「{name}」は使えません。使える文字: x, y, z, w, pi, e"
+                        "「{name}」は使えません。使える文字: x, y, z, w, pi, π, e"
                     )),
                 }
             }

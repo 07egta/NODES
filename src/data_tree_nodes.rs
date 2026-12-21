@@ -1,13 +1,38 @@
 //! Single-output graph adapters for the data-tree API.
 //! Multiple-output operations remain in the public API until graph wiring has port IDs.
+mod tree_extract;
 use crate::data_tree as dt;
 use crate::engine::cancelled;
+use crate::gh_nodes::list_ops;
 use crate::model::*;
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
+
+/// Numeric input inversion is persisted using the existing reserved parameter map.
+pub const INVERT_PREFIX: &str = "__input_invert:";
+
+pub fn supports_invert(kind: NodeKind, key: &str) -> bool {
+    supports_transform(kind)
+        && kind
+            .spec()
+            .inputs
+            .iter()
+            .any(|spec| spec.key == key && spec.kind == DataType::Number)
+}
 
 /// Validate the reserved, non-executable tree settings shared by native graphs
 /// and the structured API. `false` means that this is an ordinary parameter.
 pub fn validate_parameter(kind: NodeKind, key: &str, value: f64) -> Result<bool, String> {
+    // The repetition count of a loop node is not a spec input; it is checked here.
+    if kind == NodeKind::ClusterLoop && key == crate::cluster::LOOP_COUNT_KEY {
+        crate::cluster::check_loop_count(value)?;
+        return Ok(true);
+    }
+    if let Some(port) = key.strip_prefix(INVERT_PREFIX) {
+        if !supports_invert(kind, port) || !matches!(value, 0. | 1.) {
+            return Err("入力反転の設定が無効です。".into());
+        }
+        return Ok(true);
+    }
     if key == dt::MATCH_PARAM {
         if !supports_matching(kind) {
             return Err("このノードはデータ照合を変更できません。".into());
@@ -71,7 +96,7 @@ node!(
 node!(
     PRUNE,
     "枝の件数で選別",
-    "指定件数未満または最大件数を超える枝を取り除きます。最大件数が 0 の場合は上限なしです。",
+    "枝ごとの要素数が最小〜最大（両端を含む）に入る枝だけを残します。最大件数 0 は上限なし、最小件数 0 は明示的な空枝も残します。存在しないパスは作らず、残す枝のパスと要素順を保ちます。",
     "prune tree empty 空枝 短い枝 長い枝 件数 フィルター",
     &[
         TREE,
@@ -115,15 +140,15 @@ node!(
 node!(
     PATH_MAP,
     "パスマッパー",
-    "文字 A〜Z と整数だけでパスを置換します。複数の規則は | で区切り、最初に一致した規則を使います。任意コードは実行しません。",
-    "path mapper replace paths パス 置換",
+    "A〜Z のパス変数、(i) の要素index、item_count/path_count/path_index と安全な算術・条件式でパスを再配置します。複数規則は | で区切ります。任意コードは実行しません。",
+    "path mapper replace paths item_count path_count path_index index 式 パス 置換",
     &[TREE],
     DataType::Any
 );
 node!(
     PARTITION,
     "リスト分割",
-    "各枝のリストを指定サイズに分割して子枝に入れます。",
+    "各枝のリストを指定サイズで分割します。サイズ列は循環し、余りは最後の子枝に入ります。",
     "partition list chunks 分割",
     &[TREE, i("size", "サイズ", 2., 1., LIMIT)],
     DataType::Any
@@ -131,20 +156,21 @@ node!(
 node!(
     BRANCH,
     "指定した枝",
-    "パスの整数リストで指定した枝を取得します。",
-    "tree branch path 枝 取得",
+    "パス入力の各枝を1つのパスとして扱い、指定された枝を抽出します。元のパスを保持します。",
+    "tree branch path multiple sparse 枝 取得",
     &[TREE, g("path", "パスの整数リスト", DataType::Number)],
     DataType::Any
 );
 node!(
     ITEM,
     "ツリー項目",
-    "パスと番号で要素を取得します。",
-    "tree item path index 要素",
+    "複数のパスと番号から要素を取得します。折り返しを有効にすると、範囲外の番号を枝の長さで循環させます。",
+    "tree item path index wrap multiple 要素",
     &[
         TREE,
         g("path", "パスの整数リスト", DataType::Number),
-        i("index", "番号", 0., 0., LIMIT)
+        i("index", "番号", 0., -LIMIT, LIMIT),
+        i("wrap", "折り返す", 0., 0., 1.)
     ],
     DataType::Any
 );
@@ -195,8 +221,8 @@ node!(
 node!(
     SUM,
     "合計",
-    "各枝の数値を足し合わせます。",
-    "mass addition sum 合計",
+    "各枝に総和を1個返します。空枝は0。GrasshopperのResult (R) に相当し、途中経過は「累積和」を使用します。",
+    "mass addition result sum total 合計 総和",
     &[NUMBERS],
     DataType::Number
 );
@@ -224,19 +250,20 @@ node!(
 node!(
     INSERT,
     "要素を挿入",
-    "元リストの位置にデータを挿入します。同じ位置は入力順です。",
+    "元リストの位置にデータを挿入します。同じ位置は入力順です。折り返す場合は末尾の挿入位置も含めて循環します。",
     "insert items list 挿入",
     &[
         LIST,
-        i("index", "番号", 0., 0., LIMIT),
-        g("value", "挿入するデータ", DataType::Any)
+        i("index", "番号", 0., -LIMIT, LIMIT),
+        g("value", "挿入するデータ", DataType::Any),
+        i("wrap", "折り返す", 0., 0., 1.)
     ],
     DataType::Any
 );
 node!(
     MEMBER,
     "要素の出現位置",
-    "完全一致する全番号を返します。",
+    "値が完全一致する全番号を検索します。見つからない場合は番号を返しません。Grasshopper の Item Index のような参照同一性の検索ではなく、出現数の出力もありません。",
     "member index item index 検索",
     &[LIST, g("member", "探すデータ", DataType::Any)],
     DataType::Number
@@ -266,6 +293,58 @@ node!(
     DataType::Any
 );
 
+node!(
+    NULL_VALUE,
+    "Null",
+    "Null（値がないこと）を 1 つ出します。データのない空の枝とは別物です。",
+    "null empty nothing 空 ヌル 値なし",
+    &[],
+    DataType::Null
+);
+node!(
+    CONSTRUCT_PATH,
+    "パスを作る",
+    "各枝の整数（0 以上）を順に並べ、1 つのパスにします。番号は 1 から 32 個までです。空の枝は空のままです。",
+    "construct path make パス 作る 番号",
+    &[TREE],
+    DataType::Path
+);
+node!(
+    PATH_COMPARE,
+    "パスを比べる",
+    "2 つのパスを同じ位置どうしで比べ、同じなら 1、違えば 0 を出します。枝の対応はデータ照合の規則に従います。",
+    "path compare equal パス 比較 同じ",
+    &[
+        g("a", "パス A", DataType::Path),
+        g("b", "パス B", DataType::Path)
+    ],
+    DataType::Number
+);
+node!(
+    IS_NULL,
+    "Null を判定",
+    "各データが Null なら 1、そうでなければ 0 を出します。枝の形はそのまま残ります。",
+    "is null empty 判定 Null 空",
+    &[TREE],
+    DataType::Number
+);
+node!(
+    REPLACE_NULL,
+    "Null を置換",
+    "Null のデータを、置換用ツリーの同じ枝・同じ位置のデータに置き換えます。置換用の枝が足りない場合は最後の枝を使います。",
+    "replace null empty 置換 Null",
+    &[TREE, g("replacement", "置換するデータ", DataType::Any)],
+    DataType::Any
+);
+node!(
+    REPLACE_PATHS,
+    "パスを置き換える",
+    "各枝のパスを、置換用パスの同じ順番の枝の最初のパスに変えます。同じパスになった枝は順番どおりに連結します。",
+    "replace paths path 置換 パス",
+    &[TREE, g("paths", "置き換えるパス", DataType::Path)],
+    DataType::Any
+);
+
 pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
     use NodeKind::*;
     Some(match kind {
@@ -292,6 +371,12 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         MemberIndex => &MEMBER,
         RandomReduce => &REDUCE,
         Jitter => &JITTER,
+        NullValue => &NULL_VALUE,
+        ConstructPath => &CONSTRUCT_PATH,
+        PathCompare => &PATH_COMPARE,
+        IsNull => &IS_NULL,
+        ReplaceNull => &REPLACE_NULL,
+        ReplacePaths => &REPLACE_PATHS,
         _ => return None,
     })
 }
@@ -312,6 +397,12 @@ pub fn is_tree_kind(kind: NodeKind) -> bool {
             | TreeBranch
             | TreeItem
             | TreeStatistics
+            | NullValue
+            | ConstructPath
+            | PathCompare
+            | IsNull
+            | ReplaceNull
+            | ReplacePaths
     )
 }
 pub fn is_list_kind(kind: NodeKind) -> bool {
@@ -321,7 +412,9 @@ pub fn is_list_kind(kind: NodeKind) -> bool {
 /// The legacy Script/Cluster evaluator is separate. Tree and list nodes have
 /// their own access rules; only ordinary item nodes expose item matching modes.
 pub fn supports_transform(kind: NodeKind) -> bool {
-    !matches!(kind, NodeKind::Script | NodeKind::Cluster)
+    kind != NodeKind::Script
+        && kind != NodeKind::DataDam
+        && !crate::cluster::is_definition_node(kind)
 }
 pub fn supports_matching(kind: NodeKind) -> bool {
     crate::node_access::supports_item_matching(kind)
@@ -379,16 +472,16 @@ fn checked_list(
     Ok(values.into_owned())
 }
 
-fn first(inputs: &[Tree], index: usize) -> Result<f64, String> {
+fn first<T: Borrow<Tree>>(inputs: &[T], index: usize) -> Result<f64, String> {
     inputs
         .get(index)
-        .and_then(|t| t.branches.values().flatten().next())
+        .and_then(|t| t.borrow().branches.values().flatten().next())
         .ok_or("設定の値がありません。")?
         .number()
 }
-fn input_path(inputs: &[Tree]) -> Result<dt::Path, String> {
+fn input_path<T: Borrow<Tree>>(inputs: &[T]) -> Result<dt::Path, String> {
     let mut path = Vec::new();
-    for value in inputs[1].branches.values().flatten() {
+    for value in inputs[1].borrow().branches.values().flatten() {
         let n = value.number()?;
         if n.fract() != 0. || n < 0. || n > i32::MAX as f64 {
             return Err("パスの各番号は非負整数です。".into());
@@ -402,7 +495,108 @@ fn input_path(inputs: &[Tree]) -> Result<dt::Path, String> {
     Ok(path)
 }
 
+// Partition List uses a cyclic list of positive sizes, not a scalar setting.
+// Keep the existing constant-size path (including its empty-child reservations).
+fn partition_list(data: &Tree, sizes: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let first_pattern = sizes
+        .branches
+        .values()
+        .next()
+        .ok_or("分割サイズがありません。")?;
+    if sizes.branches.values().any(Vec::is_empty) {
+        return Err("分割サイズの枝が空です。".into());
+    }
+    if sizes.branches.len() == 1 && first_pattern.len() == 1 {
+        return dt::partition(data, first_pattern[0].number()? as usize);
+    }
+    if data.branches.is_empty() {
+        return Ok(Tree::default());
+    }
+
+    // A single size branch broadcasts without changing the source paths.
+    // Multiple size branches use the existing ordinal matching policy.
+    let matched: Vec<_> = if sizes.branches.len() == 1 {
+        data.branches
+            .iter()
+            .map(|(path, values)| dt::BranchMatch {
+                path: path.clone(),
+                lists: vec![values.as_slice(), first_pattern.as_slice()],
+            })
+            .collect()
+    } else {
+        dt::branch_matches(&[data, sizes])?.collect()
+    };
+
+    // Reserve explicit empty paths before planning chunks. Distinct nonempty
+    // parent paths produce distinct child paths, so the only collisions here
+    // are with those reservations. Preflight all output before cloning values.
+    let mut plan = std::collections::BTreeMap::new();
+    let mut count = 0usize;
+    let mut weight = 0usize;
+    for branch in &matched {
+        cancelled(cancel)?;
+        if branch.lists[0].is_empty() {
+            weight += branch.path.len() + 1;
+            plan.insert(branch.path.clone(), branch.lists[0]);
+        }
+    }
+    for branch in matched {
+        cancelled(cancel)?;
+        let values = branch.lists[0];
+        if values.is_empty() {
+            continue;
+        }
+        let mut path = branch.path;
+        let last = path.len();
+        path.push(0);
+        dt::validate_path(&path)?;
+        let mut start = 0;
+        // All sizes were validated by run_tree before this function is called.
+        for size in branch.lists[1].iter().cycle() {
+            if start == values.len() {
+                break;
+            }
+            cancelled(cancel)?;
+            while plan.contains_key(&path) {
+                path[last] += 1;
+            }
+            let end = (start + size.number()? as usize).min(values.len());
+            let chunk = &values[start..end];
+            count += chunk.len();
+            weight = weight.saturating_add(path.len() + 1);
+            for value in chunk {
+                weight = weight.saturating_add(value.weight());
+            }
+            if plan.len() >= MAX_ITEMS || count > MAX_ITEMS || weight > MAX_TOTAL_WEIGHT / 2 {
+                return Err("データツリーが容量の上限を超えました。".into());
+            }
+            plan.insert(path.clone(), chunk);
+            path[last] += 1;
+            start = end;
+        }
+    }
+    let mut out = Tree::default();
+    for (path, chunk) in plan {
+        cancelled(cancel)?;
+        out.branches.insert(path, chunk.to_vec());
+    }
+    Ok(out)
+}
+
 pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    run_tree_borrowed(node, inputs, cancel)
+}
+
+/// Read connected Cow trees in place; only the result owns its branch storage.
+/// The public owned-slice adapter and the evaluator share all validation.
+pub(crate) fn run_tree_borrowed<T: Borrow<Tree>>(
+    node: &Node,
+    inputs: &[T],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Tree, String> {
+    if matches!(node.kind, NodeKind::TreeBranch | NodeKind::TreeItem) {
+        return tree_extract::run(node, inputs, cancel);
+    }
     use NodeKind::*;
     cancelled(cancel)?;
     // Keep the former two-input public adapter contract for PruneTree.
@@ -412,12 +606,16 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
         return Err("入力数が一致しません。".into());
     }
     for (spec, input) in node.kind.spec().inputs.iter().zip(inputs) {
+        let input = input.borrow();
         dt::validate_topology(input)?;
         for values in input.branches.values() {
             validate_port(spec, values)?;
         }
     }
-    let t = inputs.first().ok_or("ツリーがありません。")?;
+    if node.kind == NullValue {
+        return Ok(Tree::single(Value::Null));
+    }
+    let t = inputs.first().ok_or("ツリーがありません。")?.borrow();
     let result = match node.kind {
         SimplifyTree => dt::simplify(t),
         TrimTree => dt::trim(t, first(inputs, 1)? as usize),
@@ -440,12 +638,12 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
             }
             Ok(out)
         }
-        MergeTree => dt::merge(inputs),
-        EntwineTree => dt::entwine(inputs),
+        MergeTree => dt::merge_iter(inputs.iter().map(Borrow::borrow)),
+        EntwineTree => dt::entwine_iter(inputs.iter().map(Borrow::borrow)),
         FlipMatrix => dt::flip_matrix(t),
-        UnflattenTree => dt::unflatten(t, &inputs[1]),
+        UnflattenTree => dt::unflatten(t, inputs[1].borrow()),
         PathMapper => dt::path_mapper(t, &node.script),
-        PartitionList => dt::partition(t, first(inputs, 1)? as usize),
+        PartitionList => partition_list(t, inputs[1].borrow(), cancel),
         TreeBranch | TreeItem => {
             let p = input_path(inputs)?;
             let v = dt::branch(t, &p).ok_or("指定した枝がありません。")?;
@@ -463,16 +661,156 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
             })
         }
         TreeStatistics => Ok(Tree {
-            branches: dt::statistics(t)
-                .into_iter()
-                .map(|(p, n)| (p, vec![Value::Number(n as f64)]))
+            branches: t
+                .branches
+                .iter()
+                .map(|(p, values)| (p.clone(), vec![Value::Number(values.len() as f64)]))
                 .collect(),
         }),
+        ConstructPath => construct_paths(t, cancel),
+        IsNull => null_flags(t, cancel),
+        PathCompare => compare_paths(inputs, cancel),
+        ReplaceNull => replace_nulls(inputs, cancel),
+        ReplacePaths => replace_paths(
+            t,
+            inputs
+                .get(1)
+                .ok_or("置き換えるパスがありません。")?
+                .borrow(),
+            cancel,
+        ),
         _ => Err("ツリーノードではありません。".into()),
     }?;
     cancelled(cancel)?;
     dt::validate_topology(&result)?;
     Ok(result)
+}
+
+/// One item as a path index: a whole number from 0 to `i32::MAX`.
+fn path_index(value: &Value) -> Result<u32, String> {
+    match value {
+        Value::Number(v) if v.fract() == 0. && (0. ..=i32::MAX as f64).contains(v) => Ok(*v as u32),
+        _ => Err("パスの番号は 0 以上の整数にしてください。".into()),
+    }
+}
+
+fn path_of(value: &Value) -> Result<&[u32], String> {
+    match value {
+        Value::Path(p) => Ok(p.as_slice()),
+        _ => Err("パスではないデータがあります。".into()),
+    }
+}
+
+fn construct_paths(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut out = Tree::default();
+    for (path, values) in &tree.branches {
+        cancelled(cancel)?;
+        if values.is_empty() {
+            out.branches.insert(path.clone(), Vec::new());
+            continue;
+        }
+        let indices = values
+            .iter()
+            .map(path_index)
+            .collect::<Result<Vec<u32>, String>>()?;
+        dt::validate_path(&indices)?;
+        out.branches
+            .insert(path.clone(), vec![Value::Path(indices)]);
+    }
+    Ok(out)
+}
+
+fn null_flags(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut out = Tree::default();
+    for (path, values) in &tree.branches {
+        cancelled(cancel)?;
+        let flags: Vec<Value> = values
+            .iter()
+            .map(|v| Value::Number(if matches!(v, Value::Null) { 1. } else { 0. }))
+            .collect();
+        out.branches.insert(path.clone(), flags);
+    }
+    Ok(out)
+}
+
+/// Branch matching over borrowed (Cow or owned) input trees.
+fn borrowed_matches<T: Borrow<Tree>>(inputs: &[T]) -> Result<Vec<dt::BranchMatch<'_>>, String> {
+    if inputs.len() > 64 {
+        return Err("入力数の上限を超えました。".into());
+    }
+    let refs: Vec<&Tree> = inputs.iter().map(Borrow::borrow).collect();
+    Ok(dt::branch_matches(&refs)?.collect())
+}
+
+fn compare_paths<T: Borrow<Tree>>(inputs: &[T], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut out = Tree::default();
+    for m in borrowed_matches(inputs)? {
+        cancelled(cancel)?;
+        let pairs = dt::ItemMatches::new(&m.lists, dt::MatchMode::Longest, MAX_ITEMS)?;
+        let mut flags = Vec::new();
+        for pair in pairs {
+            cancelled(cancel)?;
+            let (Some(a), Some(b)) = (pair.first().copied(), pair.get(1).copied()) else {
+                return Err("比べるデータが揃っていません。".into());
+            };
+            let same = path_of(a)? == path_of(b)?;
+            flags.push(Value::Number(if same { 1. } else { 0. }));
+        }
+        out.branches.insert(m.path, flags);
+    }
+    Ok(out)
+}
+
+fn replace_nulls<T: Borrow<Tree>>(inputs: &[T], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut out = Tree::default();
+    for m in borrowed_matches(inputs)? {
+        cancelled(cancel)?;
+        let own = m.lists.first().copied().unwrap_or_default();
+        let other = m.lists.get(1).copied().unwrap_or_default();
+        let mut items = Vec::with_capacity(own.len());
+        for (j, value) in own.iter().enumerate() {
+            cancelled(cancel)?;
+            if !matches!(value, Value::Null) {
+                items.push(value.clone());
+                continue;
+            }
+            let partner = other
+                .get(j)
+                .or_else(|| other.last())
+                .ok_or("置き換えるデータがありません。")?;
+            if matches!(partner, Value::Null) {
+                return Err("置き換えるデータも Null です。".into());
+            }
+            items.push(partner.clone());
+        }
+        out.branches.insert(m.path, items);
+    }
+    Ok(out)
+}
+
+fn replace_paths(tree: &Tree, paths: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let partners: Vec<&[Value]> = paths.branches.values().map(Vec::as_slice).collect();
+    let last = partners.last().copied();
+    let mut out = Tree::default();
+    for (i, (_, values)) in tree.branches.iter().enumerate() {
+        cancelled(cancel)?;
+        let partner = partners
+            .get(i)
+            .copied()
+            .or(last)
+            .ok_or("置き換えるパスがありません。")?;
+        let new_path = match partner.first() {
+            Some(Value::Path(p)) => p.clone(),
+            Some(_) => return Err("置き換えるデータはパスにしてください。".into()),
+            None => return Err("置き換えるパスがありません。".into()),
+        };
+        dt::validate_path(&new_path)?;
+        out.branches
+            .entry(new_path)
+            .or_default()
+            .extend(values.iter().cloned());
+    }
+    Ok(out)
 }
 
 fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
@@ -482,6 +820,7 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
         .ok_or("設定がありません。")?
         .number()
 }
+/// Item index used by the node-local tree selectors; `wrap` cycles it.
 fn index_of(n: f64, len: usize, wrap: bool) -> Result<usize, String> {
     if len == 0 {
         return Err("空のリストに番号はありません。".into());
@@ -541,9 +880,10 @@ pub fn run_list(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     use NodeKind::*;
-    use std::collections::{BTreeMap, BTreeSet};
     cancelled(cancel)?;
-    if lists.len() != kind.spec().inputs.len() {
+    // The original public adapter accepted three inputs for Insert Items.
+    let legacy_insert = kind == InsertItems && lists.len() == 3;
+    if lists.len() != kind.spec().inputs.len() && !legacy_insert {
         return Err("入力数が一致しません。".into());
     }
     for (spec, values) in kind.spec().inputs.iter().zip(lists) {
@@ -585,16 +925,10 @@ pub fn run_list(
         }
         CullIndex => {
             let wrap = setting(lists, 2)? != 0.;
-            let indices: BTreeSet<_> = lists[1]
-                .iter()
-                .map(|v| index_of(v.number()?, len, wrap))
-                .collect::<Result<_, String>>()?;
-            Ok(list
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !indices.contains(i))
-                .map(|(_, v)| v.clone())
-                .collect())
+            if lists[1].is_empty() {
+                return checked_list(Cow::Borrowed(list), remaining, weight, cancel);
+            }
+            list_ops::cull_indices(list, lists[1], wrap, cancel)
         }
         DuplicateData => repeat(
             list,
@@ -606,27 +940,16 @@ pub fn run_list(
         RepeatData => repeat(list, setting(lists, 1)? as usize, remaining, weight),
         ReplaceItems => {
             let wrap = setting(lists, 3)? != 0.;
-            // An empty index branch requests no edits and needs no payload.
             if lists[1].is_empty() {
                 return checked_list(Cow::Borrowed(list), remaining, weight, cancel);
             }
-            let mut out = list.to_vec();
-            let vals = lists[2];
-            if vals.is_empty() {
-                return Err("置換データがありません。".into());
-            }
-            for (i, v) in lists[1].iter().enumerate() {
-                let index = index_of(v.number()?, len, wrap)?;
-                out[index] = vals[i.min(vals.len() - 1)].clone();
-            }
-            Ok(out)
+            list_ops::replace_items(list, lists[1], lists[2], wrap, cancel)
         }
         InsertItems => {
             if lists[1].is_empty() {
                 return checked_list(Cow::Borrowed(list), remaining, weight, cancel);
             }
-            let vals = lists[2];
-            if vals.is_empty() {
+            if lists[2].is_empty() {
                 return Err("挿入データがありません。".into());
             }
             let count = len
@@ -636,55 +959,11 @@ pub fn run_list(
             if count > remaining {
                 return Err("挿入件数が上限を超えました。".into());
             }
-            let mut insert: BTreeMap<usize, Vec<&Value>> = BTreeMap::new();
-            for (i, v) in lists[1].iter().enumerate() {
-                let idx = v.number()? as usize;
-                if idx > len {
-                    return Err("挿入番号が範囲外です。".into());
-                }
-                insert
-                    .entry(idx)
-                    .or_default()
-                    .push(&vals[i.min(vals.len() - 1)]);
-            }
-            let mut out = Vec::with_capacity(count);
-            for i in 0..=len {
-                if let Some(v) = insert.get(&i) {
-                    out.extend(v.iter().map(|&v| v.clone()));
-                }
-                if let Some(v) = list.get(i) {
-                    out.push(v.clone());
-                }
-            }
-            Ok(out)
+            let wrap = !legacy_insert && setting(lists, 3)? != 0.;
+            list_ops::insert_items(list, lists[1], lists[2], wrap, cancel)
         }
         MemberIndex => {
-            // Structural equality of distinct curves/meshes can traverse their
-            // payloads. Count that worst-case work, not just the number of pairs.
-            let weighted = |values: &[Value]| {
-                values.iter().fold(0usize, |used, value| {
-                    used.saturating_add(value.weight().max(1))
-                })
-            };
-            let comparisons = weighted(list)
-                .saturating_mul(lists[1].len())
-                .max(weighted(lists[1]).saturating_mul(len));
-            if comparisons > 1_000_000 {
-                return Err("検索比較の計算量が上限を超えました。".into());
-            }
-            let mut out = Vec::new();
-            for member in lists[1] {
-                for (i, v) in list.iter().enumerate() {
-                    cancelled(cancel)?;
-                    if v == member {
-                        if out.len() >= remaining.min(MAX_ITEMS) {
-                            return Err("検索結果が多すぎます。".into());
-                        }
-                        out.push(Value::Number(i as f64));
-                    }
-                }
-            }
-            Ok(out)
+            crate::set_ops::member_indices(list, lists[1], remaining.min(MAX_ITEMS), cancel)
         }
         RandomReduce | Jitter => {
             let mut rng = crate::gh_nodes::Rng::new(setting(lists, 2)? as u64);

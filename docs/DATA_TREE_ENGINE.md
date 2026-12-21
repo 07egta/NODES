@@ -31,7 +31,18 @@ BTreeMap gives deterministic lexicographic branch order and Vec preserves
 item order, including explicit empty branches. Paths are bounded to depth 32
 and nonnegative i32 range in the new API. Geometry values still share Arc
 payloads; Number, Point, Curve, Mesh stay distinct. Slot<T> sketches the
-future Missing/Null/Item interface; **it does not add runtime Null**.
+future Missing/Null/Item interface.
+
+### Path and Null items (#401)
+
+`Value::Path(Vec<u32>)` is one item holding a branch path (1 to 32 indices, each a
+nonnegative i32). `Value::Null` is an explicit null item; an empty branch is still
+a different thing. Both are stored in `.morph` through the fixed-value codec
+(`baked.rs`), and older files are unaffected. New nodes: Null, Construct Path,
+Path Compare, Is Null, Replace Null, Replace Paths. Two-input nodes pair branches
+by `match_branches` (ordinal, last branch repeated) and items by Longest, like the
+other tree nodes. Null is rejected by typed ports (for example a Number input).
+Explode Tree with all outputs still needs multi-output ports.
 
 Public entry points:
 - data_tree::{flatten, graft, simplify, trim, merge, entwine, branch, item,
@@ -123,7 +134,7 @@ manual/automated comparison against a licensed GH1 installation.
 | Cross Reference | multiple lists -> multiple streams | API + item-mode cross; no dedicated graph multi-output |
 | Flatten Tree | tree, target path -> tree | existing; target {0} fixed |
 | Graft Tree | tree -> tree | existing; child index, keep empty branches |
-| Simplify Tree | tree, front-only flag -> tree | new; all invariant columns at equal depth; common prefix for mixed depth; one branch becomes its final index (DataTree API policy, different from GH1 UI Simplify) |
+| Simplify Tree | tree, front-only flag -> tree | new; all invariant columns present in every path (up to the shortest depth), retain at least one index; one branch becomes its final index (DataTree API policy, different from GH1 UI Simplify) |
 | Entwine | multiple streams -> flattened tree | new two-port prefixing; manually flatten inputs to flatten, differs from GH default |
 | Merge | multiple streams -> result | new MergeTree, two ports; equal path append; old Merge remains mesh join |
 | Tree Branch | tree, Path -> branch | new; numeric list path, keep path |
@@ -182,3 +193,32 @@ matching and Cross Reference. `dispatch` checks the input logical payload
 weight before cloning Arc-backed values. Flip Matrix retains the parent path
 but numbers output columns from zero; its double-transpose law preserves data
 order, not arbitrary sparse original sibling labels.
+
+### Mixed-depth Simplify audit (2026-12-08)
+
+GH1's [DataTree SDK](https://developer.rhino3d.com/api/gh1/type/grasshopper.datatree-1/)
+describes checking overlap up to the shortest path depth. The
+[GH1 simplification mode](https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.data.gh-simplificationmode/)
+also distinguishes leading-only and all-position overlap. Previously NODES
+silently switched to leading-only on mixed-depth input, even if a common
+column existed after a varying one. For example, {4;7;3} and {6;7;3;0}
+now become {4} and {6;0}, respectively. Only columns present in every
+path are considered; when all shortest-path indices are shared, keep
+its last index to avoid an invalid empty path. Explicit empty branches
+participate in overlap detection, and items and numeric path order are
+retained. This is a documented NODES policy derived from the SDK, not
+a native GH1 oracle result.
+
+The new regression cases in tests/data_tree_contracts.rs include a
+mixed-depth interior overlap, shortest-prefix empty branch, numeric
+sparse paths, explicit missing vs empty branch selection, Flatten and
+Graft, mapper collisions and Flip Matrix rejection. Preserve existing
+NODES singleton Simplify, empty Graft/Flatten and unmatched mapper
+policies; they are not claims of identical GH1 behavior. GH1's
+[advanced data structures guide](https://developer.rhino3d.com/guides/grasshopper/gh-algorithms-and-data-structures/advanced-data-structures/)
+describes null padding for unequal row lengths in Flip Matrix, which
+remains unsupported until the native Null contract is integrated
+(#401/#687). The front-only Simplify input and full item-expression
+Path Mapper also remain outside this change. Custom Flatten targets
+are handled separately by #829. No evaluator, public type, storage,
+performance or multi-output changes.

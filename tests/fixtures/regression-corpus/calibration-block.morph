@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "name": "calibration-block",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "box",
+        "name": "box",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "width": 20,
+          "depth": 10,
+          "height": 12
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "mesh_volume",
+        "name": "mesh_volume",
+        "position": [
+          260,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "mesh": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "output",
+        "name": "output",
+        "position": [
+          520,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

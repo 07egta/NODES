@@ -1,0 +1,820 @@
+{
+  "version": 1,
+  "baseline": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+  "units": "mm",
+  "gates": [
+    {
+      "id": "startup",
+      "phase": "direct",
+      "instructions": "通常起動。新規mm作品、CADワークスペースを選択。ノードエディターを一度も開かず空のドキュメントから開始。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "cad_mode": {
+          "equals": true
+        },
+        "normal_launch": {
+          "equals": true
+        },
+        "unit": {
+          "equals": "mm"
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot"
+      ],
+      "dependency": [
+        1061
+      ]
+    },
+    {
+      "id": "box_create",
+      "phase": "direct",
+      "instructions": "原点(0,0,0)から(40,30,20)の箱を数値入力で作成。生成ノードを作らず、独立した正確な閉じた立体を選択し計測。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "width_mm": {
+          "value": 40,
+          "abs_tol": 0.001
+        },
+        "depth_mm": {
+          "value": 30,
+          "abs_tol": 0.001
+        },
+        "height_mm": {
+          "value": 20,
+          "abs_tol": 0.001
+        },
+        "volume_mm3": {
+          "value": 24000,
+          "abs_tol": 0.1
+        },
+        "closed": {
+          "equals": true
+        },
+        "precise": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement"
+      ],
+      "dependency": [
+        1062,
+        1063,
+        1064,
+        1066
+      ]
+    },
+    {
+      "id": "box_edit",
+      "phase": "direct",
+      "instructions": "同じ箱の原点側を固定し、X寸法40→50。プロパティまたは数値コマンドから変更。オブジェクトIDとY/Zを維持。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "width_mm": {
+          "value": 50,
+          "abs_tol": 0.001
+        },
+        "depth_mm": {
+          "value": 30,
+          "abs_tol": 0.001
+        },
+        "height_mm": {
+          "value": 20,
+          "abs_tol": 0.001
+        },
+        "volume_mm3": {
+          "value": 30000,
+          "abs_tol": 0.1
+        },
+        "same_object_id": {
+          "equals": true
+        },
+        "origin_fixed": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement"
+      ],
+      "dependency": [
+        1065,
+        1052
+      ]
+    },
+    {
+      "id": "surface_create",
+      "phase": "direct",
+      "instructions": "X=100..140の領域に3本の非有理二次Bezier（NURBS）断面を作成。y=0,20,40; 制御点(100,y,0),(120,y,h),(140,y,0); h=20,30,10。曲線の向きをそろえ断面通過型ロフト。端点とt=.5点を断面に沿って実測。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "profile_count": {
+          "equals": 3
+        },
+        "start_mid_distance_mm": {
+          "value": 0,
+          "abs_tol": 0.001
+        },
+        "middle_mid_distance_mm": {
+          "value": 0,
+          "abs_tol": 0.001
+        },
+        "end_mid_distance_mm": {
+          "value": 0,
+          "abs_tol": 0.001
+        },
+        "all_profile_endpoints_on_surface": {
+          "equals": true
+        },
+        "precise_surface": {
+          "equals": true
+        },
+        "open_surface": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement"
+      ],
+      "dependency": [
+        1064,
+        1066
+      ]
+    },
+    {
+      "id": "surface_edit",
+      "phase": "direct",
+      "instructions": "中央断面の中央制御点zを30→40。明示的な編集/更新でロフトを変え、中央断面の(120,20,20)を通り他2断面を維持する。メッシュ化で代替しない。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "new_middle_distance_mm": {
+          "value": 0,
+          "abs_tol": 0.001
+        },
+        "unchanged_outer_profiles": {
+          "equals": true
+        },
+        "precise_surface": {
+          "equals": true
+        },
+        "changed_geometry": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement"
+      ],
+      "dependency": [
+        1065,
+        1052
+      ]
+    },
+    {
+      "id": "part_hole",
+      "phase": "direct",
+      "instructions": "別領域: (200,0,0)〜(260,40,12)の箱から中心(230,20)半径5、z=-2..14の円柱を差し引く。上下面を貫通し、元の外形寸法と閉じた立体を保つ。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "width_mm": {
+          "value": 60,
+          "abs_tol": 0.001
+        },
+        "depth_mm": {
+          "value": 40,
+          "abs_tol": 0.001
+        },
+        "height_mm": {
+          "value": 12,
+          "abs_tol": 0.001
+        },
+        "hole_radius_mm": {
+          "value": 5,
+          "abs_tol": 0.001
+        },
+        "volume_mm3": {
+          "value": 27857.52220392306,
+          "abs_tol": 0.5
+        },
+        "through_hole": {
+          "equals": true
+        },
+        "closed": {
+          "equals": true
+        },
+        "precise": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement"
+      ],
+      "dependency": [
+        1064,
+        1065
+      ]
+    },
+    {
+      "id": "part_fillet",
+      "phase": "direct",
+      "instructions": "穴から離れた(200,0,z)の垂直外側1辺のみを半径2でフィレット。穴を維持。接線連続、閉立体、外接寸法を確認。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "fillet_radius_mm": {
+          "value": 2,
+          "abs_tol": 0.001
+        },
+        "hole_radius_mm": {
+          "value": 5,
+          "abs_tol": 0.001
+        },
+        "width_mm": {
+          "value": 60,
+          "abs_tol": 0.001
+        },
+        "depth_mm": {
+          "value": 40,
+          "abs_tol": 0.001
+        },
+        "height_mm": {
+          "value": 12,
+          "abs_tol": 0.001
+        },
+        "volume_mm3": {
+          "value": 27847.22131576614,
+          "abs_tol": 0.5
+        },
+        "through_hole": {
+          "equals": true
+        },
+        "closed": {
+          "equals": true
+        },
+        "precise": {
+          "equals": true
+        },
+        "tangent_join": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement"
+      ],
+      "dependency": [
+        1065,
+        1052
+      ]
+    },
+    {
+      "id": "selection_layers",
+      "phase": "direct",
+      "instructions": "3対象を別レイヤーに割当。単独/追加/解除選択、面・辺の選択、親非表示、子ロック、色、復帰、作業平面と端点スナップを試す。ロック中の編集拒否、対象ID不変を確認。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "selection_correct": {
+          "equals": true
+        },
+        "hidden_unpickable": {
+          "equals": true
+        },
+        "locked_edit_rejected": {
+          "equals": true
+        },
+        "layer_state_restored": {
+          "equals": true
+        },
+        "color_changed": {
+          "equals": true
+        },
+        "snap_distance_mm": {
+          "value": 0,
+          "abs_tol": 0.001
+        },
+        "object_ids_preserved": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot"
+      ],
+      "dependency": [
+        1066,
+        1067,
+        1052
+      ]
+    },
+    {
+      "id": "history",
+      "phase": "direct",
+      "instructions": "箱のX寸法を50→55、Undoで50、Redoで55、再度Undoで50。失敗するフィレット(過大半径)とEsc取消で既存形状・履歴・dirty状態を壊さないこと。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "after_edit_mm": {
+          "value": 55,
+          "abs_tol": 0.001
+        },
+        "undo_mm": {
+          "value": 50,
+          "abs_tol": 0.001
+        },
+        "redo_mm": {
+          "value": 55,
+          "abs_tol": 0.001
+        },
+        "restored_mm": {
+          "value": 50,
+          "abs_tol": 0.001
+        },
+        "failed_operation_atomic": {
+          "equals": true
+        },
+        "cancel_atomic": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement"
+      ],
+      "dependency": [
+        1063,
+        1065,
+        677
+      ]
+    },
+    {
+      "id": "save_reload",
+      "phase": "direct",
+      "instructions": "3形状を同一作品に保存。アプリを終了し通常起動から開く。寸法、ID、型、レイヤー、単位、ノード0を比較。別名保存で元ファイルを保護。",
+      "expected": {
+        "node_count": {
+          "equals": 0
+        },
+        "solid_count": {
+          "equals": 2
+        },
+        "surface_count": {
+          "equals": 1
+        },
+        "box_volume_mm3": {
+          "value": 30000,
+          "abs_tol": 0.1
+        },
+        "part_volume_mm3": {
+          "value": 27847.22131576614,
+          "abs_tol": 0.5
+        },
+        "ids_preserved": {
+          "equals": true
+        },
+        "layers_preserved": {
+          "equals": true
+        },
+        "precise_types_preserved": {
+          "equals": true
+        },
+        "original_unchanged": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement",
+        "project"
+      ],
+      "dependency": [
+        1062,
+        1067,
+        1055
+      ]
+    },
+    {
+      "id": "export",
+      "phase": "direct",
+      "instructions": "箱・部品を個別STEP/STL、自由曲面をSTEPへ出力。別の検査セッション/独立ツールでSTEP再読込、STLは#1041のinspect_stlを再利用。単位、外形、穴、曲面、閉性を検証。STLの曲面近似とSTEPの精密性を混同しない。",
+      "expected": {
+        "box_step_volume_mm3": {
+          "value": 30000,
+          "abs_tol": 0.1
+        },
+        "part_step_volume_mm3": {
+          "value": 27847.22131576614,
+          "abs_tol": 0.5
+        },
+        "surface_step_profile_error_mm": {
+          "value": 0,
+          "abs_tol": 0.001
+        },
+        "step_precise_types": {
+          "equals": true
+        },
+        "part_step_through_hole": {
+          "equals": true
+        },
+        "stl_box_closed": {
+          "equals": true
+        },
+        "stl_part_closed": {
+          "equals": true
+        },
+        "stl_box_volume_mm3": {
+          "value": 30000,
+          "abs_tol": 30
+        },
+        "stl_part_volume_mm3": {
+          "value": 27847.22131576614,
+          "abs_tol": 100
+        },
+        "stl_part_through_hole": {
+          "equals": true
+        },
+        "selected_only": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement",
+        "box_step",
+        "box_stl",
+        "part_step",
+        "part_stl",
+        "surface_step",
+        "stl_oracle"
+      ],
+      "dependency": [
+        1067,
+        261,
+        1041
+      ]
+    },
+    {
+      "id": "node_reference",
+      "phase": "mixed",
+      "instructions": "ここで初めて同じ作品のノード/混合画面へ切替。箱の永続IDを参照し寸法/形状を評価。箱を直接編集してX=52、参照を明示更新。上流グラフや別オブジェクトを勝手に変更しない。",
+      "expected": {
+        "same_document": {
+          "equals": true
+        },
+        "same_object_id": {
+          "equals": true
+        },
+        "reference_width_mm": {
+          "value": 52,
+          "abs_tol": 0.001
+        },
+        "upstream_unchanged": {
+          "equals": true
+        },
+        "other_objects_unchanged": {
+          "equals": true
+        },
+        "mode_switch_preserved": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement"
+      ],
+      "dependency": [
+        1061,
+        1062,
+        403,
+        1052
+      ]
+    },
+    {
+      "id": "bake",
+      "phase": "mixed",
+      "instructions": "参照した箱からノード側で明示Bake。元箱と異なる永続ID、精密型、レイヤーを確認。Bake品をX=54に直接変更し、元箱52と上流グラフを維持。リンク解除/更新は明示操作のみ。",
+      "expected": {
+        "original_width_mm": {
+          "value": 52,
+          "abs_tol": 0.001
+        },
+        "baked_width_mm": {
+          "value": 54,
+          "abs_tol": 0.001
+        },
+        "different_id": {
+          "equals": true
+        },
+        "precise_type": {
+          "equals": true
+        },
+        "upstream_unchanged": {
+          "equals": true
+        },
+        "explicit_link_control": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement"
+      ],
+      "dependency": [
+        1062,
+        403
+      ]
+    },
+    {
+      "id": "ai_same_session",
+      "phase": "mixed",
+      "instructions": "#1041の実OpenCode計測を利用し、選択した同じGUIセッション/revisionで元箱X=52→56のみ変更。読取権限/古いrevisionの編集拒否と失敗時原子性を監査。GUIとノード参照の更新、保存・再起動後のIDと寸法を確認。シェル/直接.morph編集で代替しない。",
+      "expected": {
+        "original_width_mm": {
+          "value": 56,
+          "abs_tol": 0.001
+        },
+        "baked_width_mm": {
+          "value": 54,
+          "abs_tol": 0.001
+        },
+        "reference_width_mm": {
+          "value": 56,
+          "abs_tol": 0.001
+        },
+        "same_document": {
+          "equals": true
+        },
+        "same_object_id": {
+          "equals": true
+        },
+        "actual_mcp": {
+          "equals": true
+        },
+        "shared_command_api": {
+          "equals": true
+        },
+        "stale_rejected": {
+          "equals": true
+        },
+        "read_only_rejected": {
+          "equals": true
+        },
+        "failed_edit_atomic": {
+          "equals": true
+        },
+        "reopened": {
+          "equals": true
+        },
+        "upstream_unchanged": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot",
+        "measurement",
+        "mcp_log",
+        "project"
+      ],
+      "dependency": [
+        1032,
+        1033,
+        1036,
+        1041,
+        1063
+      ]
+    },
+    {
+      "id": "ui_tutorial",
+      "phase": "legacy_ui",
+      "instructions": "チュートリアルを開き、位置・対象表示・進行/閉じる操作を確認。",
+      "expected": {
+        "visible": {
+          "equals": true
+        },
+        "usable": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot"
+      ],
+      "dependency": [
+        208
+      ]
+    },
+    {
+      "id": "ui_reroute",
+      "phase": "legacy_ui",
+      "instructions": "配線のリルート点を追加・移動・削除し、下流値が不変であることを確認。",
+      "expected": {
+        "usable": {
+          "equals": true
+        },
+        "evaluation_unchanged": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot"
+      ],
+      "dependency": [
+        208
+      ]
+    },
+    {
+      "id": "ui_context",
+      "phase": "legacy_ui",
+      "instructions": "ノード/入力丸/キャンバスの右クリックメニューを実行し、誤操作やクリップを確認。",
+      "expected": {
+        "usable": {
+          "equals": true
+        },
+        "not_clipped": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot"
+      ],
+      "dependency": [
+        208
+      ]
+    },
+    {
+      "id": "ui_wire",
+      "phase": "legacy_ui",
+      "instructions": "通常/薄い/非表示の各ワイヤ表示に切替。値を変えない。",
+      "expected": {
+        "all_modes_visible": {
+          "equals": true
+        },
+        "evaluation_unchanged": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot"
+      ],
+      "dependency": [
+        208
+      ]
+    },
+    {
+      "id": "ui_gallery",
+      "phase": "legacy_ui",
+      "instructions": "作例ギャラリーを開き、既存作例を別の使い捨て作品で読み込む。",
+      "expected": {
+        "usable": {
+          "equals": true
+        },
+        "example_opened": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot"
+      ],
+      "dependency": [
+        208
+      ]
+    },
+    {
+      "id": "ui_align",
+      "phase": "legacy_ui",
+      "instructions": "複数ノードを選択し整列メニューで整列。実行前後の値・配線が不変。",
+      "expected": {
+        "usable": {
+          "equals": true
+        },
+        "aligned": {
+          "equals": true
+        },
+        "evaluation_unchanged": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "video",
+        "screenshot"
+      ],
+      "dependency": [
+        208
+      ]
+    },
+    {
+      "id": "shared_1049",
+      "phase": "shared",
+      "instructions": "PR #1159のE2Eと同じ対象SHAの実測・合否レポートを参照。計測を繰り返し実装しない。別の対象SHA/試験adapter/未実施は未検証。",
+      "expected": {
+        "native_windows_reviewed": {
+          "equals": true
+        },
+        "same_revision": {
+          "equals": true
+        },
+        "all_required_gates_passed": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "upstream_report"
+      ],
+      "dependency": [
+        1049
+      ]
+    },
+    {
+      "id": "shared_1041",
+      "phase": "shared",
+      "instructions": "PR #1113の実クライアント計測・人手レビュー済レポートを参照。同一SHA・run ID・ai_same_sessionの動画/監査ログ/保存作品のSHA256をsession_linkに記録し、同一セッションを人手確認する。合成/CLIのみは不可。",
+      "expected": {
+        "real_opencode_reviewed": {
+          "equals": true
+        },
+        "same_revision": {
+          "equals": true
+        },
+        "same_session": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "upstream_report",
+        "session_link"
+      ],
+      "dependency": [
+        1041
+      ]
+    },
+    {
+      "id": "quality_ci",
+      "phase": "shared",
+      "instructions": "対象の正確なSHAでfmt/check/strict Clippy/testを実行、LinuxとWindowsのCheckを確認。PR merge SHAとhead SHAを混同しない。",
+      "expected": {
+        "fmt": {
+          "equals": true
+        },
+        "check": {
+          "equals": true
+        },
+        "strict_clippy": {
+          "equals": true
+        },
+        "test": {
+          "equals": true
+        },
+        "linux_ci": {
+          "equals": true
+        },
+        "windows_ci": {
+          "equals": true
+        },
+        "same_revision": {
+          "equals": true
+        }
+      },
+      "roles": [
+        "quality_log",
+        "ci_reference"
+      ],
+      "dependency": []
+    }
+  ]
+}

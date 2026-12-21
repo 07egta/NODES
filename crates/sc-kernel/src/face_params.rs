@@ -39,9 +39,22 @@ impl LoopSamples {
         self.polygon().signed_area()
     }
 
-    /// How far `p` is from the loop (from its samples).
+    /// How far `p` is from the loop: exact for straight edges, sampled on curves.
     pub(crate) fn dist(&self, p: Vec3) -> f64 {
-        self.edges.iter().flat_map(|(_, s)| s.iter().map(|x| x.1.dist(p))).fold(f64::INFINITY, f64::min)
+        self.edges
+            .iter()
+            .map(|(curve, samples)| {
+                if let mt::Curve::Line(line) = curve {
+                    let a = from_p3(line.0);
+                    let d = from_p3(line.1) - a;
+                    let len2 = d.dot(d);
+                    if len2 > 0.0 && len2.is_finite() {
+                        return ((p - a) - d * ((p - a).dot(d) / len2).clamp(0.0, 1.0)).len();
+                    }
+                }
+                samples.iter().map(|x| x.1.dist(p)).fold(f64::INFINITY, f64::min)
+            })
+            .fold(f64::INFINITY, f64::min)
     }
 }
 

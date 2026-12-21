@@ -1,0 +1,10 @@
+# Line | Plane output contract (PLX)
+
+Sources: [Grasshopper component documentation](https://grasshopperdocs.com/components/grasshopperintersect/linePlane.html) and [RhinoCommon intersection API](https://developer.rhino3d.com/api/rhinocommon/type/rhino.geometry.intersect.intersection/).
+The GH1 component has P (Point), t (Number on the infinite line), uv (Point in the plane coordinate system). The endpoint equation is A+t(B-A). An exterior hit is not an error; an overlapping line has no unique point.
+
+This increment implements a typed event and adapter from the existing Curve representation, using explicit orthonormal plane axes. The old CurveLinePlane node is a finite-segment point-only node, and has only origin and normal inputs; these do not determine the plane's roll. Inferring a plane frame would produce incorrect UV for arbitrarily rotated planes. Existing serialized node keys and XYZ projections remain unchanged. The event adapter is callable from Rust, but the native graph/UI port wiring and oriented Plane input are not implemented in this PR; they require coordination with the owners of the port and plane contracts. #841 owns the existing finite intersection helper; this PR does not replace it or change Curve Plane or Line Line.
+
+Parallel disjoint returns None; coincident within the explicit distance tolerance, zero-length, invalid frames, nonfinite or unrepresentable results are errors. This is a NODES adapter contract, not a measured claim about GH warning/empty-tree behavior. No fixed angular cutoff or endpoint clamp is used. Finite precision cancellation and extreme coordinate differences are not covered by exact/adaptive predicates.
+
+Run `cargo test --locked --test line_plane_output_contract`. Fixtures are hand-derived, not GH captures: perpendicular, reversed, endpoint, both exterior directions, tilted/rolled translated plane, shallow crossing, parallel, coplanar, zero-length and invalid inputs. Real CurveLine creation and the existing finite CurveLinePlane entry point are exercised as a compatibility guard.

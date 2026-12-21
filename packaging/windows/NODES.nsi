@@ -9,6 +9,9 @@ SetCompressor zlib
 !ifndef PAYLOAD
   !error "Define PAYLOAD as the staged distribution directory"
 !endif
+!if /FileExists "${PAYLOAD}\nodes-agent.exe"
+  !define NODES_INCLUDE_AGENT
+!endif
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NODES"
 !define CLASS "Software\Classes\NODES.Project"
 !insertmacro MUI_PAGE_WELCOME
@@ -33,6 +36,9 @@ Section
   ClearErrors
   File "${PAYLOAD}\NODES.exe"
   File "${PAYLOAD}\nodes-cli.exe"
+  !ifdef NODES_INCLUDE_AGENT
+    File "${PAYLOAD}\nodes-agent.exe"
+  !endif
   File "${PAYLOAD}\LICENSE-MIT"
   File "${PAYLOAD}\LICENSE-APACHE"
   File "${PAYLOAD}\BUILD-INFO.txt"
@@ -41,7 +47,10 @@ Section
   SetOutPath "$INSTDIR\distribution"
   File /r "${PAYLOAD}\licenses"
   File /r "${PAYLOAD}\docs"
+  ; An installed example can become a user project. Never overwrite it.
+  SetOverwrite off
   File /r "${PAYLOAD}\examples"
+  SetOverwrite on
   IfErrors failed
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -76,6 +85,9 @@ Section "Uninstall"
   ClearErrors
   Delete "$INSTDIR\NODES.exe"
   Delete "$INSTDIR\nodes-cli.exe"
+  !ifdef NODES_INCLUDE_AGENT
+    Delete "$INSTDIR\nodes-agent.exe"
+  !endif
   IfErrors failed
   Delete "$INSTDIR\LICENSE-MIT"
   Delete "$INSTDIR\LICENSE-APACHE"

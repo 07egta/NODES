@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "name": "比率で変形するミニ展示台",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "number",
+        "name": "数値：基準幅",
+        "position": [
+          20,
+          35
+        ],
+        "params": {
+          "value": 40
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "multiply",
+        "name": "掛け算：奥行の比率",
+        "position": [
+          255,
+          185
+        ],
+        "params": {
+          "a": 40,
+          "b": 0.5
+        },
+        "inputs": {
+          "a": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "box",
+        "name": "箱：展示台",
+        "position": [
+          490,
+          35
+        ],
+        "params": {
+          "width": 40,
+          "depth": 20,
+          "height": 12
+        },
+        "inputs": {
+          "width": 0,
+          "depth": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "output",
+        "name": "出力：完成形",
+        "position": [
+          725,
+          35
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 2
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

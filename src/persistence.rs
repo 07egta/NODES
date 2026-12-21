@@ -3,9 +3,10 @@
 //! Writes are prepared next to the destination, flushed to disk, and renamed in one
 //! operation. A failed write or rename leaves the old destination untouched.
 
+pub mod streaming;
+
 use crate::model::{Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
@@ -13,8 +14,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod ports;
+pub(crate) mod unique_json;
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum UTF-8 byte length of a project name, as enforced by `validate`.
+pub const MAX_PROJECT_NAME_BYTES: usize = 1024;
+/// Lowest positive overview zoom needed for the supported node coordinate range.
+pub const MIN_CANVAS_ZOOM: f32 = 0.000_001;
 pub const MAX_CONTROLS: usize = 1024;
 pub const HISTORY_LIMIT: usize = 64;
 const MAX_EXPORT_VERTICES: usize = 2_000_000;
@@ -116,12 +124,12 @@ impl Project {
 
     pub(crate) fn validate_with_cancel(&self, cancel: &dyn Fn() -> bool) -> Result<(), String> {
         check_schema_version(self.schema_version)?;
-        if self.name.len() > 1024 || self.name.chars().any(|c| c == '\0') {
+        if !valid_project_name(&self.name) {
             return Err("作品名が長すぎるか、使えない文字が含まれています。".into());
         }
         if self.pan.iter().any(|v| !v.is_finite() || v.abs() > 1.0e7)
             || !self.zoom.is_finite()
-            || !(0.1..=8.0).contains(&self.zoom)
+            || !(MIN_CANVAS_ZOOM..=8.0).contains(&self.zoom)
         {
             return Err("キャンバスの位置または拡大率が正しくありません。".into());
         }
@@ -129,8 +137,23 @@ impl Project {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
         self.graph.validate_with_cancel(cancel)?;
+        // Cluster validation checks its topology and exposed ports but does not
+        // validate embedded fixed values or annotations. Do not call full
+        // Graph::validate on a definition: its nested cluster references are
+        // resolved in the outer project, not in the definition's empty table.
+        for definition in &self.graph.clusters {
+            crate::annotations::validate(&definition.graph)
+                .and_then(|()| crate::baked::validate_payloads(&definition.graph, cancel))
+                .map_err(|error| format!("部品「{}」: {error}", definition.name))?;
+        }
         self.cad_scene.validate(&self.graph, cancel)
     }
+}
+
+/// The same limits `Project::validate` applies. Editors use this predicate so
+/// they cannot accept a name that a later save would reject.
+pub fn valid_project_name(name: &str) -> bool {
+    name.len() <= MAX_PROJECT_NAME_BYTES && !name.chars().any(|c| c == '\0')
 }
 
 fn check_schema_version(version: u32) -> Result<(), String> {
@@ -178,6 +201,13 @@ pub(crate) fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
 /// Read into a separate value. The caller only replaces its open project on success.
 pub fn load(path: &Path) -> Result<Project, String> {
     decode_project(&read_project_bytes(path)?)
+}
+
+/// Open and retain the exact bounded bytes that produced this document.
+pub fn load_with_bytes(path: &Path) -> Result<(Project, Vec<u8>), String> {
+    let bytes = read_project_bytes(path)?;
+    let project = decode_project(&bytes)?;
+    Ok((project, bytes))
 }
 
 /// Decode a bounded v1 project without silently discarding unknown fields.
@@ -283,6 +313,15 @@ fn save_after_staging(
     )
 }
 
+/// Publish a restored document at a NEW path. The ordinary v1 codec is reused;
+/// the final hard link is an atomic no-replace operation, even if a competing
+/// process creates the destination after staging. Filesystems without hard
+/// links fail closed rather than exposing a partial or overwritten document.
+pub fn save_recovered_copy(path: &Path, project: &Project) -> Result<(), String> {
+    let bytes = encode_normal_copy(project)?;
+    publish_after_staging(path, |file| file.write_all(&bytes), || Ok(()), false)
+}
+
 /// Atomically replace a small auxiliary file (such as desktop settings).
 /// The parent directory must exist. Failed writes keep the previous file intact.
 pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -294,32 +333,133 @@ pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// unsupported, or read-only destination is never replaced by this operation.
 /// An unsuccessful staging write never rotates the backup. If the backup
 /// cannot be written, the manual save still fails before replacement.
+/// A target observed absent at entry is published without replacing any
+/// competing file; filesystems without hard-link support fail safely.
 pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
+    save_with_backup_before_publish(path, project, || Ok(()))
+}
+
+// Keep the real publication in the fault-injection path. The callback runs
+// after staging, and after backup publication when replacing an existing file.
+fn save_with_backup_before_publish(
+    path: &Path,
+    project: &Project,
+    before_publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if !writable_target(path)? {
+        // Reuse the durable no-replace publication already used for project
+        // copies. A competing destination must not be backed up or replaced.
+        let bytes = encode_normal_copy(project)?;
+        return ports::publish_new_after_staging(path, &bytes, before_publish);
+    }
     save_after_staging(path, project, || {
         if writable_target(path)? {
             let previous = read_project_bytes(path)?;
-            decode_project(&previous).map_err(|e| {
-                format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
-            })?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            let backup_root = parent.join(".nodes-backups");
-            ensure_backup_directory(&backup_root)?;
-            let directory = backup_root.join(name);
-            ensure_backup_directory(&directory)?;
-            let backup = directory.join("previous.morph");
-            atomic_write(&backup, |file| file.write_all(&previous))
-                .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
+            backup_previous(path, &previous)?;
         }
-        Ok(())
+        before_publish()
     })
 }
 
+fn backup_directory(path: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let root = parent.join(".nodes-backups");
+    ensure_backup_directory(&root)?;
+    let directory = root.join(name);
+    ensure_backup_directory(&directory)?;
+    Ok(directory)
+}
+
+fn backup_previous(path: &Path, previous: &[u8]) -> Result<(), String> {
+    decode_project(previous).map_err(|e| {
+        format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
+    })?;
+    backup_project_bytes(path, previous)
+}
+
+/// Retain already-validated source bytes, without re-encoding or normalizing.
+fn backup_project_bytes(path: &Path, previous: &[u8]) -> Result<(), String> {
+    let backup = backup_directory(path)?.join("previous.morph");
+    atomic_write(&backup, |file| file.write_all(previous))
+        .map_err(|e| format!("バックアップに失敗しました: {e}"))
+}
+
+/// One cooperating GUI writer per destination. Never remove another writer's
+/// lease, including a stale lease left after an unclean process exit.
+struct SaveLease(PathBuf);
+
+impl SaveLease {
+    fn acquire(path: &Path) -> Result<Self, String> {
+        let lock = backup_directory(path)?.join("save.lock");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+            .map_err(|e| format!("保存ロックを取得できません。別名で保存してください: {e}"))?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for SaveLease {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn require_source(path: &Path, expected: Option<&[u8]>) -> Result<(), String> {
+    let matches = match (writable_target(path)?, expected) {
+        (false, None) => true,
+        (true, Some(bytes)) => read_project_bytes(path)?.as_slice() == bytes,
+        _ => false,
+    };
+    if matches {
+        Ok(())
+    } else {
+        Err(
+            "保存競合: 作品が別のプロセスで変更されました。再読込または別名保存してください。"
+                .into(),
+        )
+    }
+}
+
+/// Manual GUI save with exact source comparison and a cooperating writer lease.
+/// None means the destination must not exist. Returns the actual written bytes.
+/// Uncooperative writers can still race the final OS rename; this is not a
+/// filesystem-wide compare-and-swap and makes no such guarantee.
+pub fn save_with_backup_checked(
+    path: &Path,
+    project: &Project,
+    expected: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    require_source(path, expected)?;
+    let _lease = SaveLease::acquire(path)?;
+    require_source(path, expected)?;
+    let bytes = encode_normal_copy(project)?;
+    if expected.is_none() {
+        // An absent destination uses main's durable no-replace publication,
+        // so a file created meanwhile is never backed up or replaced.
+        ports::publish_new_after_staging(path, &bytes, || require_source(path, None))?;
+        return Ok(bytes);
+    }
+    atomic_write_after_staging(
+        path,
+        |file| file.write_all(&bytes),
+        || {
+            require_source(path, expected)?;
+            if let Some(previous) = expected {
+                backup_previous(path, previous)?;
+            }
+            require_source(path, expected)
+        },
+    )?;
+    Ok(bytes)
+}
 /// Do not follow a symlink into an unrelated backup directory.
 fn ensure_backup_directory(path: &Path) -> Result<(), String> {
     match fs::create_dir(path) {
@@ -365,9 +505,27 @@ fn atomic_write_after_staging(
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
     after_staging: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    publish_after_staging(path, write, after_staging, true)
+}
+
+fn publish_after_staging(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+    after_staging: impl FnOnce() -> Result<(), String>,
+    replace: bool,
+) -> Result<(), String> {
     path.file_name()
         .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-    writable_target(path)?;
+    let check_target = || -> Result<(), String> {
+        if writable_target(path)? && !replace {
+            return Err(
+                "復元した作品は既存ファイルに上書きできません。新しい名前を指定してください。"
+                    .into(),
+            );
+        }
+        Ok(())
+    };
+    check_target()?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -414,20 +572,37 @@ fn atomic_write_after_staging(
     // Rotate backups only once the replacement bytes are durable and a
     // current target check succeeds. Neither the check nor the second one
     // after the callback makes the two file renames an atomic transaction.
-    let before_rename = writable_target(path)
-        .and_then(|_| after_staging())
-        .and_then(|()| writable_target(path));
+    let before_rename = check_target()
+        .and_then(|()| after_staging())
+        .and_then(|()| check_target());
     if let Err(e) = before_rename {
         let _ = fs::remove_file(&temporary_path);
         return Err(e);
     }
-    // std::fs::rename replaces a file on both Windows and Unix. Do not remove
-    // the old destination first: an occupied/locked Windows file must stay intact.
-    if let Err(e) = fs::rename(&temporary_path, path) {
+    // A normal save uses rename without removing the old destination first.
+    // A recovery copy uses a no-replace hard link at the publication boundary;
+    // the earlier existence checks alone would leave a race between processes.
+    let published = if replace {
+        fs::rename(&temporary_path, path)
+    } else {
+        fs::hard_link(&temporary_path, path)
+    };
+    if let Err(e) = published {
         let _ = fs::remove_file(&temporary_path);
-        return Err(format!(
-            "保存先を更新できませんでした。別のアプリで開いていないか確認してください。元のファイルは保持されています: {e}"
-        ));
+        return Err(if replace {
+            format!(
+                "保存先を更新できませんでした。別のアプリで開いていないか確認してください。元のファイルは保持されています: {e}"
+            )
+        } else {
+            format!(
+                "復元先を作成できませんでした。新しい名前・対応するファイルシステムを選んでください。元のファイルは保持されています: {e}"
+            )
+        });
+    }
+    if !replace {
+        // Publication already succeeded. If cleanup fails, the hidden staging
+        // alias remains but the destination is a complete, synced file.
+        let _ = fs::remove_file(&temporary_path);
     }
     // Persist the directory entry on platforms that permit opening directories.
     // Windows does not; the already-flushed file remains a successful save.
@@ -443,11 +618,35 @@ fn atomic_write_after_staging(
 /// slot. Another NODES process can write to a different slot independently.
 pub struct RecoverySlot {
     path: PathBuf,
+    /// Directory that contains the per-session `recovery-*` folders.
+    root: PathBuf,
+    /// This session's earlier snapshots that could not be replaced and were
+    /// left on disk instead of being overwritten.
+    abandoned: Vec<PathBuf>,
+}
+
+/// Why one autosave attempt did not publish a new snapshot.
+enum SlotSaveError {
+    /// The current snapshot cannot be read or replaced. It stays on disk.
+    Unusable(String),
+    /// New bytes could not be prepared (size limit, full disk, ...).
+    Write(String),
+}
+
+impl SlotSaveError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Unusable(message) | Self::Write(message) => message,
+        }
+    }
 }
 
 impl RecoverySlot {
     pub fn new(legacy_path: &Path) -> Result<Self, String> {
-        let root = recovery_root(legacy_path);
+        Self::create_in(recovery_root(legacy_path))
+    }
+
+    fn create_in(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(|e| format!("自動保存先を作成できませんでした: {e}"))?;
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -456,7 +655,7 @@ impl RecoverySlot {
         for _ in 0..32 {
             let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let directory = root.join(format!(
-                "recovery-{timestamp}-{}-{sequence}",
+                "recovery-checksum-v1-{timestamp}-{}-{sequence}",
                 std::process::id()
             ));
             // Reserve a unique directory atomically; never claim another slot.
@@ -464,6 +663,8 @@ impl RecoverySlot {
                 Ok(()) => {
                     return Ok(Self {
                         path: directory.join("recovery.morph"),
+                        root: root.to_path_buf(),
+                        abandoned: Vec::new(),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -477,50 +678,166 @@ impl RecoverySlot {
         &self.path
     }
 
+    /// Move to a fresh slot, leaving the unusable snapshot and its fallback
+    /// untouched. The caller only reaches this after a read or replacement
+    /// failure on the current snapshot.
+    fn rotate_to_new_slot(&mut self) -> Result<(), String> {
+        let next = Self::create_in(&self.root)?;
+        self.abandoned
+            .push(std::mem::replace(&mut self.path, next.path));
+        Ok(())
+    }
+
     /// Retain one previous validated autosave in the same session. A corrupt
     /// latest snapshot is not copied over the known-good fallback. Unchanged
     /// snapshots need no rewrite, which also avoids rotating the fallback.
+    /// Keep this slot's identity stable for callers that hold a shared reference.
     pub fn save(&self, project: &Project) -> Result<(), String> {
+        self.save_with_fault_boundaries(project, |file, bytes| file.write_all(bytes), || Ok(()))
+    }
+
+    fn save_with_fault_boundaries(
+        &self,
+        project: &Project,
+        write_payload: impl FnOnce(&mut BufWriter<File>, &[u8]) -> std::io::Result<()>,
+        before_publish: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         project.validate()?;
-        if writable_target(&self.path)? {
-            let bytes = read_project_bytes(&self.path)?;
-            let previous = decode_project(&bytes)
-                .map_err(|e| format!("既存の復旧ファイルを保持しました: {e}"))?;
-            if previous == *project
-                && same_parameter_bits(&previous.graph, &project.graph)
-                && previous.pan.map(f32::to_bits) == project.pan.map(f32::to_bits)
-                && previous.zoom.to_bits() == project.zoom.to_bits()
-            {
-                return Ok(());
+        self.save_current(project, write_payload, before_publish)
+            .map_err(SlotSaveError::into_message)
+    }
+
+    /// If the current snapshot cannot be read or replaced (corrupt, failing its
+    /// checksum, unreadable, read-only, replaced by a directory, or with a
+    /// damaged fallback), an autosave must not fail forever: reserve a new
+    /// slot, keep the old snapshot and fallback in place, and write the new
+    /// snapshot there. Ordinary storage errors do not rotate slots. Returns
+    /// whether the session moved to a new slot.
+    pub fn save_rotating(&mut self, project: &Project) -> Result<bool, String> {
+        project.validate()?;
+        let write = |file: &mut BufWriter<File>, bytes: &[u8]| file.write_all(bytes);
+        match self.save_current(project, write, || Ok(())) {
+            Ok(()) => Ok(false),
+            Err(SlotSaveError::Write(error)) => Err(error),
+            Err(SlotSaveError::Unusable(reason)) => {
+                self.rotate_to_new_slot().map_err(|error| {
+                    format!("{reason} 新しい自動保存先を作成できませんでした: {error}")
+                })?;
+                self.save_current(project, write, || Ok(()))
+                    .map_err(SlotSaveError::into_message)?;
+                Ok(true)
             }
-            return save_after_staging(&self.path, project, || {
-                atomic_write(&self.path.with_file_name("previous.morph"), |file| {
-                    file.write_all(&bytes)
-                })
-            });
         }
-        save(&self.path, project)
+    }
+
+    fn save_current(
+        &self,
+        project: &Project,
+        write_payload: impl FnOnce(&mut BufWriter<File>, &[u8]) -> std::io::Result<()>,
+        before_publish: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), SlotSaveError> {
+        let fallback = self.path.with_file_name("previous.morph");
+        let previous = match writable_target(&self.path) {
+            Err(error) => return Err(SlotSaveError::Unusable(error)),
+            Ok(true) => {
+                let bytes =
+                    read_verified_recovery_bytes(&self.path).map_err(SlotSaveError::Unusable)?;
+                let previous = decode_project(&bytes).map_err(|e| {
+                    SlotSaveError::Unusable(format!("既存の復旧ファイルを保持しました: {e}"))
+                })?;
+                if previous == *project
+                    && same_parameter_bits(&previous.graph, &project.graph)
+                    && previous.pan.map(f32::to_bits) == project.pan.map(f32::to_bits)
+                    && previous.zoom.to_bits() == project.zoom.to_bits()
+                {
+                    // An unchanged latest snapshot must not conceal a damaged
+                    // fallback. Rotate without modifying either generation.
+                    if damaged_recovery_checkpoint(&fallback) {
+                        return Err(SlotSaveError::Unusable(
+                            "前の復旧ファイルが破損しています。候補を保持しました。".into(),
+                        ));
+                    }
+                    return Ok(());
+                }
+                Some(bytes)
+            }
+            Ok(false) => None,
+        };
+        let next = encode_normal_copy(project).map_err(SlotSaveError::Write)?;
+        // Stage and sync the new payload before changing either generation.
+        // The sidecar accepts the old and pending digests so an interrupted
+        // metadata/payload publication still recognizes the old checkpoint.
+        atomic_write_after_staging(
+            &self.path,
+            |file| write_payload(file, &next),
+            || {
+                let older = if previous.is_some() && writable_target(&fallback)? {
+                    let bytes = read_verified_recovery_bytes(&fallback)?;
+                    decode_project(&bytes)?;
+                    Some(bytes)
+                } else {
+                    None
+                };
+                write_recovery_checksum(&self.path, previous.as_deref(), &next)?;
+                if let Some(bytes) = previous.as_deref() {
+                    atomic_write_after_staging(
+                        &fallback,
+                        |file| file.write_all(bytes),
+                        || write_recovery_checksum(&fallback, older.as_deref(), bytes),
+                    )?;
+                }
+                before_publish()
+            },
+        )
+        .map_err(|error| {
+            // A damaged fallback is never overwritten; continue elsewhere.
+            if damaged_recovery_checkpoint(&fallback) {
+                SlotSaveError::Unusable(error)
+            } else {
+                SlotSaveError::Write(error)
+            }
+        })
     }
 
     /// Called only after the corresponding manual save succeeded.
-    /// Never remove another session's or the old v1 recovery file.
+    /// Never remove another session's or the old v1 recovery file. Snapshots
+    /// abandoned because they could not be replaced are this session's own
+    /// and are removed only here, after the saved document is safely on disk.
     pub fn clear(self) -> Result<(), String> {
-        for path in [
-            self.path.clone(),
-            self.path.with_file_name("previous.morph"),
-        ] {
+        let mut files = Vec::new();
+        for snapshot in std::iter::once(&self.path).chain(&self.abandoned) {
+            let fallback = snapshot.with_file_name("previous.morph");
+            files.push(recovery_checksum_path(snapshot));
+            files.push(recovery_checksum_path(&fallback));
+            files.push(snapshot.clone());
+            files.push(fallback);
+        }
+        let mut directories = BTreeSet::new();
+        for path in &files {
+            if let Some(directory) = path.parent() {
+                directories.insert(directory.to_path_buf());
+            }
+        }
+        let mut first_error = None;
+        for path in files {
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("復旧ファイルを削除できませんでした: {e}")),
+                Err(e) => {
+                    first_error
+                        .get_or_insert_with(|| format!("復旧ファイルを削除できませんでした: {e}"));
+                }
             }
         }
-        if let Some(directory) = self.path.parent() {
+        for directory in directories {
             // No recursive deletion: other files (e.g. interrupted staging
             // writes) must not be removed by this cleanup.
             let _ = fs::remove_dir(directory);
         }
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -570,6 +887,257 @@ pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(candidates.into_iter().map(|(_, path)| path).collect())
 }
 
+// Only recovery checkpoints use these sidecars; the ordinary .morph bytes and
+// decoder are unchanged. FNV-1a is a stable accidental-corruption checksum,
+// not a cryptographic authentication mechanism.
+const RECOVERY_CHECKSUM_HEADER: &str = "NODES-recovery-fnv1a64-v1";
+const MAX_RECOVERY_CHECKSUM_BYTES: u64 = 128;
+
+fn recovery_checksum_path(path: &Path) -> PathBuf {
+    path.with_extension("morph.checksum")
+}
+
+fn requires_recovery_checksum(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name.to_string_lossy().starts_with("recovery-checksum-v1-"))
+}
+
+fn recovery_checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn recovery_checksum_matches(path: &Path, bytes: &[u8]) -> Result<bool, String> {
+    let checksum_path = recovery_checksum_path(path);
+    match fs::symlink_metadata(&checksum_path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(!requires_recovery_checksum(path));
+        }
+        Err(error) => return Err(format!("復旧チェックサムを確認できませんでした: {error}")),
+    }
+    let mut record = Vec::new();
+    File::open(&checksum_path)
+        .and_then(|file| {
+            file.take(MAX_RECOVERY_CHECKSUM_BYTES + 1)
+                .read_to_end(&mut record)
+        })
+        .map_err(|error| format!("復旧チェックサムを読み込めませんでした: {error}"))?;
+    if record.len() as u64 > MAX_RECOVERY_CHECKSUM_BYTES {
+        return Ok(false);
+    }
+    let Ok(record) = std::str::from_utf8(&record) else {
+        return Ok(false);
+    };
+    let mut lines = record.lines();
+    if lines.next() != Some(RECOVERY_CHECKSUM_HEADER) {
+        return Ok(false);
+    }
+    let mut count = 0;
+    let mut matched = false;
+    let expected = recovery_checksum(bytes);
+    for line in lines {
+        count += 1;
+        if count > 2 || line.len() != 16 {
+            return Ok(false);
+        }
+        let Ok(value) = u64::from_str_radix(line, 16) else {
+            return Ok(false);
+        };
+        matched |= value == expected;
+    }
+    Ok(count > 0 && matched)
+}
+
+fn write_recovery_checksum(
+    path: &Path,
+    previous: Option<&[u8]>,
+    pending: &[u8],
+) -> Result<(), String> {
+    let next = recovery_checksum(pending);
+    let record = match previous {
+        Some(bytes) => {
+            let old = recovery_checksum(bytes);
+            format!("{RECOVERY_CHECKSUM_HEADER}\n{old:016x}\n{next:016x}\n")
+        }
+        None => format!("{RECOVERY_CHECKSUM_HEADER}\n{next:016x}\n"),
+    };
+    save_bytes_atomic(&recovery_checksum_path(path), record.as_bytes())
+}
+
+fn damaged_recovery_checkpoint(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| {
+        metadata.file_type().is_file()
+            && (metadata.len() > MAX_PROJECT_BYTES as u64
+                || read_project_bytes(path).is_ok_and(|bytes| {
+                    recovery_checksum_matches(path, &bytes).is_ok_and(|matches| !matches)
+                        || decode_project(&bytes).is_err()
+                }))
+    })
+}
+
+fn read_verified_recovery_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|e| format!("復旧ファイルを確認できませんでした: {e}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("復旧ファイルが通常のファイルではありません。".into());
+    }
+    let bytes = read_project_bytes(path)?;
+    if !recovery_checksum_matches(path, &bytes)? {
+        return Err("復旧チェックサムが一致しません。候補を保持しました。".into());
+    }
+    Ok(bytes)
+}
+
+/// Open only a published regular recovery file. Verify new checkpoint bytes
+/// before decoding; old unchecksummed recovery files remain readable.
+pub fn load_recovery(path: &Path) -> Result<Project, String> {
+    decode_project(&read_verified_recovery_bytes(path)?)
+}
+
+/// Inspect a candidate only on request. Comparison is with another checkpoint
+/// of the same session, never a guessed original document.
+pub fn recovery_comparison_label(path: &Path) -> Result<String, String> {
+    let bytes = read_verified_recovery_bytes(path)?;
+    let project = decode_project(&bytes)?;
+    let integrity = if requires_recovery_checksum(path) {
+        "チェックサム確認済み"
+    } else {
+        "旧形式（チェックサム保証なし）"
+    };
+    let summary = format!(
+        "{} · {} · ノード {} 件",
+        project.name,
+        integrity,
+        project.graph.nodes.len()
+    );
+    let Some(parent) = path.parent() else {
+        return Ok(format!("{summary} · 比較対象なし"));
+    };
+    if !parent
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("recovery-"))
+    {
+        return Ok(format!("{summary} · 比較対象なし"));
+    }
+    let sibling = if path
+        .file_name()
+        .is_some_and(|name| name == "previous.morph")
+    {
+        parent.join("recovery.morph")
+    } else {
+        parent.join("previous.morph")
+    };
+    let other = read_verified_recovery_bytes(&sibling).and_then(|raw| {
+        let baseline = decode_project(&raw)?;
+        Ok((raw, baseline))
+    });
+    let (baseline_bytes, baseline) = match other {
+        Ok(other) => other,
+        Err(error) => return Ok(format!("{summary} · 別世代との比較不可: {error}")),
+    };
+    let old_nodes = &baseline.graph.nodes;
+    let old: HashMap<_, _> = old_nodes.iter().map(|node| (node.id, node)).collect();
+    let mut added = 0;
+    let mut changed = 0;
+    for node in &project.graph.nodes {
+        let Some(previous) = old.get(&node.id) else {
+            added += 1;
+            continue;
+        };
+        let parameters_changed = previous
+            .params
+            .iter()
+            .zip(&node.params)
+            .any(|((ak, av), (bk, bv))| ak != bk || av.to_bits() != bv.to_bits());
+        if *previous != node
+            || previous.position.map(f32::to_bits) != node.position.map(f32::to_bits)
+            || parameters_changed
+        {
+            changed += 1;
+        }
+    }
+    let removed = old_nodes.len() - (project.graph.nodes.len() - added);
+    let status = if baseline_bytes == bytes {
+        "一致"
+    } else {
+        "差あり"
+    };
+    Ok(format!(
+        "{summary}\n同一セッションの別世代比: 追加 {added} / 削除 {removed} / 変更 {changed}（トップレベルノード） · ファイル全体 {status}。元作品との比較ではありません。"
+    ))
+}
+
+/// Modification time in UTC, with an explicit stale marker. Never delete an
+/// old snapshot on the basis of its timestamp; the user chooses what to open.
+pub fn recovery_time_label(path: &Path, now: SystemTime) -> String {
+    let Ok(modified) = fs::symlink_metadata(path).and_then(|metadata| {
+        if !metadata.file_type().is_file() {
+            return Err(std::io::Error::other("not a regular file"));
+        }
+        metadata.modified()
+    }) else {
+        return "更新時刻不明（候補を再確認してください）".into();
+    };
+    let Ok(since_epoch) = modified.duration_since(UNIX_EPOCH) else {
+        return "更新時刻不明（古い時刻）".into();
+    };
+    let seconds = since_epoch.as_secs();
+    // Convert UTC day count to a Gregorian calendar date. Bound the displayed
+    // range so an out-of-range filesystem timestamp cannot overflow or loop.
+    let mut days = seconds / 86_400;
+    if days >= 365 * 10_000 {
+        return "更新時刻が表示範囲外です".into();
+    }
+    let mut year = 1970_u64;
+    let leap = |year: u64| {
+        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+    };
+    loop {
+        let length = if leap(year) { 366 } else { 365 };
+        if days < length {
+            break;
+        }
+        days -= length;
+        year += 1;
+    }
+    let lengths = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 1;
+    for length in lengths {
+        if days < length {
+            break;
+        }
+        days -= length;
+        month += 1;
+    }
+    let day = days + 1;
+    let hour = seconds / 3600 % 24;
+    let minute = seconds / 60 % 60;
+    let second = seconds % 60;
+    let status = match now.duration_since(modified) {
+        Ok(age) if age.as_secs() >= 7 * 86_400 => " · 7日以上前",
+        Ok(_) => "",
+        Err(_) => " · 未来の時刻（時計を確認）",
+    };
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC{status}")
+}
+
 /// Compare parameter representations as well as their numeric values.
 ///
 /// Graph/Project retain ordinary structural PartialEq. Editor and history checks
@@ -593,72 +1161,8 @@ pub fn same_parameter_bits(a: &Graph, b: &Graph) -> bool {
             .all(|(a, b)| same_parameter_bits(&a.graph, &b.graph))
 }
 
-/// Call checkpoint immediately before an actual document edit.
-#[derive(Default)]
-pub struct History {
-    undo: Vec<Project>,
-    redo: Vec<Project>,
-}
-
-impl History {
-    pub fn checkpoint(&mut self, project: &Project) {
-        self.store_checkpoint(Cow::Borrowed(project));
-    }
-
-    /// Accept a pre-edit snapshot that the editor no longer needs to retain.
-    pub fn checkpoint_owned(&mut self, project: Project) {
-        self.store_checkpoint(Cow::Owned(project));
-    }
-
-    fn store_checkpoint(&mut self, project: Cow<'_, Project>) {
-        if self.undo.last().is_none_or(|previous| {
-            previous != project.as_ref() || !same_parameter_bits(&previous.graph, &project.graph)
-        }) {
-            self.undo.push(project.into_owned());
-            if self.undo.len() > HISTORY_LIMIT {
-                self.undo.remove(0);
-            }
-        }
-        self.redo.clear();
-    }
-
-    pub fn undo(&mut self, project: &mut Project) -> bool {
-        self.undo_replacing(project).is_some()
-    }
-
-    /// Returns the replaced project from the redo stack without cloning it.
-    pub fn undo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let mut previous = self.undo.pop()?;
-        previous
-            .cad_scene
-            .preserve_id_high_water(&project.cad_scene);
-        self.redo.push(std::mem::replace(project, previous));
-        self.redo.last()
-    }
-
-    pub fn redo(&mut self, project: &mut Project) -> bool {
-        self.redo_replacing(project).is_some()
-    }
-
-    /// Returns the replaced project from the undo stack without cloning it.
-    pub fn redo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let mut next = self.redo.pop()?;
-        next.cad_scene.preserve_id_high_water(&project.cad_scene);
-        self.undo.push(std::mem::replace(project, next));
-        self.undo.last()
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-    pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-    }
-}
+mod history;
+pub use history::{History, same_history_document};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportReport {
@@ -675,7 +1179,9 @@ pub struct ExportReport {
     pub duplicate_faces: usize,
     pub degenerate_triangles: usize,
     pub mesh_count: usize,
+    /// Algebraic volume of the source mesh; not a measurement of encoded STL.
     pub signed_volume_mm3: f64,
+    /// Binary STL bounds use emitted f32 vertices; other reports use model vertices.
     pub bounds: Option<[[f64; 3]; 2]>,
     pub skipped_values: usize,
 }
@@ -736,6 +1242,19 @@ fn meshes_of<'a>(trees: impl Iterator<Item = &'a Tree>) -> Result<(Vec<&'a Mesh>
 pub fn mesh_stats(trees: &[Tree]) -> Result<ExportReport, String> {
     let (meshes, skipped) = meshes(trees)?;
     mesh_stats_of(&meshes, skipped, TopologyCoordinates::Model)
+}
+
+/// `mesh_stats` for bodies the export dialog already owns, without copying
+/// them into temporary trees first.
+pub(crate) fn mesh_stats_bodies(bodies: &[Mesh]) -> Result<ExportReport, String> {
+    mesh_stats_of(&body_refs(bodies)?, 0, TopologyCoordinates::Model)
+}
+
+/// Refuses faces that are valid in binary64 but collapse at float32, the
+/// precision binary STL stores and 3MF slicers (lib3mf, PrusaSlicer, Bambu
+/// Studio) parse coordinates into. ASCII STL deliberately keeps binary64 text.
+pub(crate) fn ensure_float32_precision(bodies: &[Mesh]) -> Result<(), String> {
+    mesh_stats_of(&body_refs(bodies)?, 0, TopologyCoordinates::BinaryStl).map(|_| ())
 }
 
 /// `mesh_stats` for trees that are only borrowed, e.g. the viewport's preview items.
@@ -809,6 +1328,27 @@ fn mesh_stats_of(
     skipped: usize,
     coordinates: TopologyCoordinates,
 ) -> Result<ExportReport, String> {
+    mesh_stats_with::<crate::mesh_fabrication::TopologyKeys>(
+        all_meshes,
+        skipped,
+        coordinates,
+        crate::mesh_fabrication::audit_topology,
+    )
+}
+
+/// The welded-vertex audit used by the topology checks.
+type TopologyAudit =
+    fn(usize, &[[u32; 3]], &dyn Fn() -> bool) -> Result<crate::mesh_fabrication::Audit, String>;
+
+/// `mesh_stats_of` with a chosen weld-map hasher and topology audit. The
+/// report never depends on map iteration order; tests compare it with std's
+/// randomly seeded SipHash and the previous hash-map audit.
+fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
+    all_meshes: &[&Mesh],
+    skipped: usize,
+    coordinates: TopologyCoordinates,
+    audit: TopologyAudit,
+) -> Result<ExportReport, String> {
     let binary_stl = matches!(coordinates, TopologyCoordinates::BinaryStl);
     let mut invalid_model_faces = 0;
     let mut collapsed_stl_face = false;
@@ -816,7 +1356,7 @@ fn mesh_stats_of(
         skipped_values: skipped,
         ..ExportReport::default()
     };
-    let mut welded: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut welded: HashMap<[i64; 3], usize, S> = HashMap::default();
     let mut faces = Vec::with_capacity(all_meshes.iter().map(|mesh| mesh.triangles.len()).sum());
     let mut minimum = [f64::INFINITY; 3];
     let mut maximum = [f64::NEG_INFINITY; 3];
@@ -833,9 +1373,8 @@ fn mesh_stats_of(
             {
                 return Err("形状に無限大、非数、または大きすぎる座標が含まれています。".into());
             }
-            for axis in 0..3 {
-                minimum[axis] = minimum[axis].min(point[axis]);
-                maximum[axis] = maximum[axis].max(point[axis]);
+            if !binary_stl {
+                expand_bounds(point, &mut minimum, &mut maximum);
             }
             let key = weld_key(if binary_stl {
                 binary_stl_point(point)
@@ -876,6 +1415,11 @@ fn mesh_stats_of(
                     collapsed_stl_face = true;
                     continue;
                 }
+                // These f32 vertices are what the writer actually emits;
+                // unreferenced source vertices do not exist in the STL.
+                for point in [a, b, c] {
+                    expand_bounds(point, &mut minimum, &mut maximum);
+                }
             }
             if (!binary_stl && area_squared <= 1.0e-24) || collapsed_weld {
                 report.degenerate_triangles += 1;
@@ -900,7 +1444,7 @@ fn mesh_stats_of(
                 .into(),
         );
     }
-    let topology = crate::mesh_fabrication::audit_topology(welded.len(), &faces, &|| false)?;
+    let topology = audit(welded.len(), &faces, &|| false)?;
     report.open_edges = topology.boundary_edges;
     report.non_manifold_edges = topology.non_manifold_edges;
     report.non_manifold_vertices = topology.non_manifold_vertices;
@@ -910,6 +1454,13 @@ fn mesh_stats_of(
         report.bounds = Some([minimum, maximum]);
     }
     Ok(report)
+}
+
+fn expand_bounds(point: [f64; 3], minimum: &mut [f64; 3], maximum: &mut [f64; 3]) {
+    for axis in 0..3 {
+        minimum[axis] = minimum[axis].min(point[axis]);
+        maximum[axis] = maximum[axis].max(point[axis]);
+    }
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -930,42 +1481,68 @@ fn degenerate_model_message(faces: usize) -> String {
     format!("面積が 0 の面が {faces} 枚あります。形状の設定を見直してください。")
 }
 
-fn export_check(trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = mesh_stats(trees)?;
-    if report.degenerate_triangles > 0 {
-        return Err(degenerate_model_message(report.degenerate_triangles));
+// The print-export dialog already owns its prepared meshes. Borrow them rather
+// than cloning their vertex and triangle arrays into temporary graph values.
+fn body_refs(bodies: &[Mesh]) -> Result<Vec<&Mesh>, String> {
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
+    for body in bodies {
+        vertices = vertices.saturating_add(body.vertices.len());
+        triangles = triangles.saturating_add(body.triangles.len());
+        if vertices > MAX_EXPORT_VERTICES || triangles > MAX_EXPORT_TRIANGLES {
+            return Err("形状が大きすぎます。分割数または複製数を減らしてください。".into());
+        }
     }
-    Ok(report)
+    if triangles == 0 {
+        return Err(
+            "書き出せる立体がありません。曲線には「押し出し」などをつないでください。".into(),
+        );
+    }
+    Ok(bodies.iter().collect())
 }
 
 pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
     let (all_meshes, skipped) = meshes(trees)?;
+    export_stl_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_stl_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_stl_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_stl_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
     // Use one topology audit at the same coordinate precision as the bytes.
     // Only actual malformed/collapsed source or f32 faces prevent the write:
     // open or non-manifold shells still export with an accurate report.
-    let report = mesh_stats_of(&all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
     atomic_write(path, |file| {
         let mut header = [0u8; 80];
         let label = b"NODES binary STL | units: millimeters | mesh geometry";
         header[..label.len()].copy_from_slice(label);
         file.write_all(&header)?;
         file.write_all(&(report.triangles as u32).to_le_bytes())?;
-        for mesh in &all_meshes {
+        for mesh in all_meshes {
             for triangle in &mesh.triangles {
                 // Compute the stored normal from the exact f32 coordinates that
                 // the receiving application will see, not the higher precision source.
                 let [a, b, c] = triangle.map(|i| binary_stl_point(mesh.vertices[i as usize]));
                 let n = cross(sub(b, a), sub(c, a));
                 let length = dot(n, n).sqrt();
-                for value in n.map(|v| (v / length) as f32) {
-                    file.write_all(&value.to_le_bytes())?;
+                // One complete 50-byte facet per buffered write, including the
+                // zero attribute count. No allocation or per-float writes.
+                let mut record = [0u8; 50];
+                let values = n
+                    .map(|v| (v / length) as f32)
+                    .into_iter()
+                    .chain([a, b, c].into_iter().flatten().map(|v| v as f32));
+                for (chunk, value) in record[..48].as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                    chunk.copy_from_slice(&value.to_le_bytes());
                 }
-                for point in [a, b, c] {
-                    for value in point {
-                        file.write_all(&(value as f32).to_le_bytes())?;
-                    }
-                }
-                file.write_all(&0u16.to_le_bytes())?;
+                file.write_all(&record)?;
             }
         }
         Ok(())
@@ -974,40 +1551,578 @@ pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
 }
 
 pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = export_check(trees)?;
-    let (all_meshes, _) = meshes(trees)?;
+    let (all_meshes, skipped) = meshes(trees)?;
+    export_obj_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_obj_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_obj_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_obj_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::Model)?;
+    if report.degenerate_triangles > 0 {
+        return Err(degenerate_model_message(report.degenerate_triangles));
+    }
     atomic_write(path, |file| {
         writeln!(
             file,
             "# NODES OBJ\n# Units: millimeters\n# Triangulated mesh geometry"
         )?;
+        use std::fmt::Write as _;
+
+        // Format into one reusable text chunk instead of forwarding each
+        // formatted fragment to the I/O writer. Keep the same f64 Display
+        // representation, record order, offsets and atomic staging.
+        let mut chunk = String::with_capacity(OBJ_TEXT_CHUNK_BYTES + 1024);
         let mut offset = 1usize;
         for (object, mesh) in all_meshes.iter().enumerate() {
-            writeln!(file, "o NODES_{}", object + 1)?;
+            writeln!(chunk, "o NODES_{}", object + 1).map_err(std::io::Error::other)?;
+            flush_obj_text_chunk(file, &mut chunk)?;
             for point in &mesh.vertices {
                 // Preserve the validated binary64 coordinates on text round-trip.
                 // Fixed decimals can flatten valid thin triangles after checking.
-                writeln!(file, "v {} {} {}", point[0], point[1], point[2])?;
+                writeln!(chunk, "v {} {} {}", point[0], point[1], point[2])
+                    .map_err(std::io::Error::other)?;
+                flush_obj_text_chunk(file, &mut chunk)?;
             }
             for t in &mesh.triangles {
                 writeln!(
-                    file,
+                    chunk,
                     "f {} {} {}",
                     t[0] as usize + offset,
                     t[1] as usize + offset,
                     t[2] as usize + offset
-                )?;
+                )
+                .map_err(std::io::Error::other)?;
+                flush_obj_text_chunk(file, &mut chunk)?;
             }
             offset += mesh.vertices.len();
         }
-        Ok(())
+        file.write_all(chunk.as_bytes())
     })?;
     Ok(report)
+}
+
+const OBJ_TEXT_CHUNK_BYTES: usize = 64 * 1024;
+
+fn flush_obj_text_chunk(file: &mut impl Write, chunk: &mut String) -> std::io::Result<()> {
+    if chunk.len() >= OBJ_TEXT_CHUNK_BYTES {
+        file.write_all(chunk.as_bytes())?;
+        chunk.clear();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod mesh_stats_reference {
+    use super::*;
+    use crate::mesh_fabrication::audit_topology_hashed;
+    use std::collections::hash_map::RandomState;
+
+    /// The pre-CSR report path: std SipHash maps for welding and topology.
+    fn reference(meshes: &[&Mesh], coordinates: TopologyCoordinates) -> ExportReport {
+        mesh_stats_with::<RandomState>(meshes, 0, coordinates, audit_topology_hashed::<RandomState>)
+            .unwrap()
+    }
+
+    fn assert_same(meshes: &[&Mesh]) {
+        for coordinates in [TopologyCoordinates::Model, TopologyCoordinates::BinaryStl] {
+            let report = mesh_stats_of(meshes, 0, coordinates).unwrap();
+            let expected = reference(meshes, coordinates);
+            assert_eq!(report, expected);
+            // Same floating-point summation order, so the volume is bit-identical.
+            assert_eq!(
+                report.signed_volume_mm3.to_bits(),
+                expected.signed_volume_mm3.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn stock_example_reports_match_the_hash_map_reference() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        for name in ["01.morph", "02.morph", "05.morph"] {
+            let project = load(&root.join(name)).unwrap();
+            let evaluation =
+                crate::engine::Evaluator::default().evaluate(&project.graph, &|| false);
+            let trees: Vec<Tree> = evaluation
+                .outputs
+                .into_values()
+                .filter_map(Result::ok)
+                .collect();
+            let (meshes, _) = meshes(&trees).unwrap();
+            let triangles: usize = meshes.iter().map(|mesh| mesh.triangles.len()).sum();
+            assert!(triangles >= 96, "{name}");
+            assert_same(&meshes);
+            for mesh in &meshes {
+                assert_same(&[*mesh]);
+            }
+        }
+    }
+
+    #[test]
+    fn binary_stl_report_bounds_match_emitted_vertices() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-stl-bounds-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let file = directory.join("bounds.stl");
+        let x = 65536. + 1. / 256.;
+        let body = Mesh {
+            vertices: vec![
+                [x, 0., 0.],
+                [x + 2., 0., 0.],
+                [x, 3., 0.],
+                [x, 0., 4.],
+                [x - 100., 30., 40.],
+            ],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        let tree = Tree::single(Value::Mesh(std::sync::Arc::new(body)));
+        let model = mesh_stats(std::slice::from_ref(&tree)).unwrap();
+        assert_eq!(model.bounds.unwrap()[0][0], x - 100.);
+        let report = export_stl(&file, &[tree]).unwrap();
+        let raw = fs::read(&file).unwrap();
+        assert_eq!(raw.len(), 84 + 4 * 50);
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for facet in raw[84..].as_chunks::<50>().0 {
+            for vertex in facet[12..48].as_chunks::<12>().0 {
+                for (axis, bytes) in vertex.as_slice().as_chunks::<4>().0.iter().enumerate() {
+                    let value = f64::from(f32::from_le_bytes(*bytes));
+                    min[axis] = min[axis].min(value);
+                    max[axis] = max[axis].max(value);
+                }
+            }
+        }
+        assert_eq!(report.bounds, Some([min, max]));
+        assert_eq!(min[0], 65536.);
+        assert_eq!(max[2], 4.);
+        assert_ne!(report.bounds, model.bounds);
+        assert_eq!(report.signed_volume_mm3, model.signed_volume_mm3);
+        assert!(report.is_closed());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn welded_touching_and_open_meshes_match_the_hash_map_reference() {
+        let square = |x: f64| Mesh {
+            vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x + 1., 1., 0.], [x, 1., 0.]],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        // Two separately indexed squares weld along x = 1, and a reversed copy
+        // of the first square overlaps it.
+        let mut reversed = square(0.);
+        reversed.triangles = vec![[0, 2, 1], [0, 3, 2]];
+        let (a, b) = (square(0.), square(1.));
+        assert_same(&[&a, &b, &reversed]);
+        let report = mesh_stats_of(&[&a, &b], 0, TopologyCoordinates::Model).unwrap();
+        assert_eq!((report.open_edges, report.non_manifold_edges), (6, 0));
+    }
+}
+
+#[cfg(test)]
+mod manual_save_interruption_regression {
+    use super::*;
+
+    const CHILD_PATH: &str = "NODES_TEST_MANUAL_SAVE_AFTER_BACKUP_PATH";
+    const CHILD_EXIT: i32 = 74;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "nodes-manual-save-{}-{sequence}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project(name: &str) -> Project {
+        let mut project = crate::templates::create(0);
+        project.name = name.to_owned();
+        project
+    }
+
+    fn staging_files(parent: &Path) -> Vec<PathBuf> {
+        fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with(".morphlet-") && name.ends_with(".tmp")
+            })
+            .collect()
+    }
+
+    fn assert_saved(path: &Path, bytes: &[u8], expected: &Project) {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert_eq!(&load(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn first_manual_save_does_not_replace_a_competing_destination() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("新規作品.morph");
+        let alternative = scratch.0.join("別名.morph");
+        let edited = project("edited");
+        let competing = project("competing");
+        let competing_bytes = encode_normal_copy(&competing).unwrap();
+
+        let result = save_with_backup_before_publish(&path, &edited, || {
+            assert!(!path.exists());
+            fs::write(&path, &competing_bytes).map_err(|e| e.to_string())
+        });
+        assert!(result.is_err());
+        assert_saved(&path, &competing_bytes, &competing);
+        assert!(!scratch.0.join(".nodes-backups").exists());
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+
+        save_with_backup(&alternative, &edited).unwrap();
+        assert_eq!(load(&alternative).unwrap(), edited);
+        assert_saved(&path, &competing_bytes, &competing);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn failure_after_backup_publication_preserves_current_and_allows_retry() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("作品.morph");
+        let backup = scratch.0.join(".nodes-backups/作品.morph/previous.morph");
+        let first = project("first");
+        let current = project("current");
+        let next = project("next");
+        save_with_backup(&path, &first).unwrap();
+        let first_bytes = fs::read(&path).unwrap();
+        save_with_backup(&path, &current).unwrap();
+        let current_bytes = fs::read(&path).unwrap();
+        assert_saved(&backup, &first_bytes, &first);
+
+        let result = save_with_backup_before_publish(&path, &next, || {
+            assert_saved(&path, &current_bytes, &current);
+            assert_saved(&backup, &current_bytes, &current);
+            Err("injected failure after backup publication".into())
+        });
+        assert_eq!(
+            result.unwrap_err(),
+            "injected failure after backup publication"
+        );
+        assert_saved(&path, &current_bytes, &current);
+        // Backup publication is a separate rename; it is not rolled back.
+        assert_saved(&backup, &current_bytes, &current);
+        assert!(staging_files(&scratch.0).is_empty());
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+
+        save_with_backup(&path, &next).unwrap();
+        assert_eq!(load(&path).unwrap(), next);
+        assert_saved(&backup, &current_bytes, &current);
+        assert!(staging_files(&scratch.0).is_empty());
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+    }
+
+    // Runs normally as a no-op. The parent invokes exactly this test in a
+    // child process and checks the dedicated exit code to prove the boundary.
+    #[test]
+    fn manual_save_exit_child() {
+        let Some(path) = std::env::var_os(CHILD_PATH) else {
+            return;
+        };
+        let abandoned = project("abandoned");
+        let result = save_with_backup_before_publish(Path::new(&path), &abandoned, || {
+            std::process::exit(CHILD_EXIT)
+        });
+        panic!("child did not reach post-backup boundary: {result:?}");
+    }
+
+    #[test]
+    fn exit_after_backup_publication_preserves_current_and_orphan_is_not_reused() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("作品.morph");
+        let backup = scratch.0.join(".nodes-backups/作品.morph/previous.morph");
+        let first = project("first");
+        let current = project("current");
+        let retry = project("retry");
+        save_with_backup(&path, &first).unwrap();
+        let first_bytes = fs::read(&path).unwrap();
+        save_with_backup(&path, &current).unwrap();
+        let current_bytes = fs::read(&path).unwrap();
+        assert_saved(&backup, &first_bytes, &first);
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persistence::manual_save_interruption_regression::manual_save_exit_child",
+            ])
+            .env(CHILD_PATH, &path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(CHILD_EXIT));
+        assert_saved(&path, &current_bytes, &current);
+        assert_saved(&backup, &current_bytes, &current);
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+
+        let staging = staging_files(&scratch.0);
+        assert_eq!(staging.len(), 1);
+        let abandoned = &staging[0];
+        let abandoned_bytes = fs::read(abandoned).unwrap();
+        assert_saved(abandoned, &abandoned_bytes, &project("abandoned"));
+
+        save_with_backup(&path, &retry).unwrap();
+        assert_eq!(load(&path).unwrap(), retry);
+        assert_saved(&backup, &current_bytes, &current);
+        assert_saved(abandoned, &abandoned_bytes, &project("abandoned"));
+        assert_eq!(staging_files(&scratch.0), staging);
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+    }
 }
 
 #[cfg(test)]
 mod atomic_save_regression {
     use super::*;
+
+    #[test]
+    fn recovered_copy_write_failure_and_late_collision_preserve_files() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-recovery-injection-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("recovered.morph");
+        let original = directory.join("original.morph");
+        let snapshot = directory.join("recovery.morph");
+        let project = Project::new("recover", Graph::default());
+        save(&original, &Project::new("original", Graph::default())).unwrap();
+        save(&snapshot, &project).unwrap();
+        let original_bytes = fs::read(&original).unwrap();
+        let recovery_bytes = fs::read(&snapshot).unwrap();
+
+        let disk_full = publish_after_staging(
+            &destination,
+            |file| {
+                file.write_all(b"partial")?;
+                file.flush()?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "injected disk full",
+                ))
+            },
+            || Ok(()),
+            false,
+        );
+        assert!(disk_full.is_err());
+        assert!(!destination.exists());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+
+        let collision = publish_after_staging(
+            &destination,
+            |file| file.write_all(&recovery_bytes),
+            || {
+                fs::write(&destination, b"other process").unwrap();
+                Ok(())
+            },
+            false,
+        );
+        assert!(collision.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"other process");
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(fs::read(&snapshot).unwrap(), recovery_bytes);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 3);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn interrupted_recovery_copy_child() {
+        let Some(path) = std::env::var_os("NODES_TEST_INTERRUPTED_RECOVERY_COPY") else {
+            return;
+        };
+        let result = publish_after_staging(
+            Path::new(&path),
+            |file| file.write_all(b"unpublished recovery"),
+            || std::process::exit(73),
+            false,
+        );
+        panic!("child did not reach crash boundary: {result:?}");
+    }
+
+    #[test]
+    fn process_exit_before_recovery_publication_keeps_sources_and_hides_partial_copy() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-recovery-copy-exit-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let original = directory.join("original.morph");
+        let snapshot = directory.join("recovery.morph");
+        let destination = directory.join("restored.morph");
+        save(&original, &Project::new("original", Graph::default())).unwrap();
+        save(&snapshot, &Project::new("snapshot", Graph::default())).unwrap();
+        let original_bytes = fs::read(&original).unwrap();
+        let recovery_bytes = fs::read(&snapshot).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persistence::atomic_save_regression::interrupted_recovery_copy_child",
+            ])
+            .env("NODES_TEST_INTERRUPTED_RECOVERY_COPY", &destination)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(fs::read(&snapshot).unwrap(), recovery_bytes);
+        assert_eq!(list_recovery_paths(&snapshot).unwrap(), vec![snapshot]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn recovery_checksum_matches_independent_reference_vector() {
+        assert_eq!(recovery_checksum(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(recovery_checksum(b"hello"), 0xa430_d846_80aa_bd0b);
+    }
+
+    #[test]
+    fn disk_full_during_autosave_preserves_both_payloads_and_checksums() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-autosave-full-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let slot = RecoverySlot::new(&directory.join("recovery.morph")).unwrap();
+        let first = Project::new("First", Graph::default());
+        let second = Project::new("Second", Graph::default());
+        let third = Project::new("Third", Graph::default());
+        slot.save(&first).unwrap();
+        slot.save(&second).unwrap();
+        let fallback = slot.path.with_file_name("previous.morph");
+        let paths = [
+            slot.path.clone(),
+            fallback.clone(),
+            recovery_checksum_path(&slot.path),
+            recovery_checksum_path(&fallback),
+        ];
+        let old_bytes = paths.each_ref().map(|path| fs::read(path).unwrap());
+        let result = slot.save_with_fault_boundaries(
+            &third,
+            |file, bytes| {
+                file.write_all(&bytes[..bytes.len() / 2])?;
+                file.flush()?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "injected autosave disk full",
+                ))
+            },
+            || panic!("failed staging must not publish metadata"),
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            paths.each_ref().map(|path| fs::read(path).unwrap()),
+            old_bytes
+        );
+        assert_eq!(load_recovery(&slot.path).unwrap(), second);
+        assert_eq!(load_recovery(&fallback).unwrap(), first);
+        assert_eq!(
+            fs::read_dir(slot.path.parent().unwrap()).unwrap().count(),
+            4
+        );
+        slot.save(&third).unwrap();
+        assert_eq!(load_recovery(&slot.path).unwrap(), third);
+        assert_eq!(load_recovery(&fallback).unwrap(), second);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn interrupted_autosave_after_checksum_child() {
+        let Some(path) = std::env::var_os("NODES_TEST_AUTOSAVE_CHECKSUM_EXIT") else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        let slot = RecoverySlot {
+            root: path
+                .parent()
+                .and_then(Path::parent)
+                .unwrap_or(Path::new("."))
+                .to_path_buf(),
+            path,
+            abandoned: Vec::new(),
+        };
+        let third = Project::new("Third", Graph::default());
+        let result = slot.save_with_fault_boundaries(
+            &third,
+            |file, bytes| file.write_all(bytes),
+            || std::process::exit(73),
+        );
+        panic!("child did not reach autosave publication boundary: {result:?}");
+    }
+
+    #[test]
+    fn process_exit_after_checksum_publication_keeps_last_good_autosave() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-autosave-checksum-exit-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let original = directory.join("original.morph");
+        let legacy = directory.join("recovery.morph");
+        let slot = RecoverySlot::new(&legacy).unwrap();
+        let first = Project::new("First", Graph::default());
+        let second = Project::new("Second", Graph::default());
+        let third = Project::new("Third", Graph::default());
+        save(&original, &first).unwrap();
+        let original_bytes = fs::read(&original).unwrap();
+        slot.save(&first).unwrap();
+        slot.save(&second).unwrap();
+        let latest_bytes = fs::read(&slot.path).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persistence::atomic_save_regression::interrupted_autosave_after_checksum_child",
+            ])
+            .env("NODES_TEST_AUTOSAVE_CHECKSUM_EXIT", &slot.path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(fs::read(&slot.path).unwrap(), latest_bytes);
+        assert_eq!(load_recovery(&slot.path).unwrap(), second);
+        let fallback = slot.path.with_file_name("previous.morph");
+        // The earlier backup rotation may already have succeeded. The last
+        // good autosave is still intact, even if both generations now match.
+        assert_eq!(load_recovery(&fallback).unwrap(), second);
+        let candidates = list_recovery_paths(&legacy).unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.contains(&slot.path));
+        assert!(candidates.contains(&fallback));
+        slot.save(&third).unwrap();
+        assert_eq!(load_recovery(&slot.path).unwrap(), third);
+        assert_eq!(load_recovery(&fallback).unwrap(), second);
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn partial_staging_write_failure_preserves_destination() {
@@ -1075,5 +2190,122 @@ mod atomic_save_regression {
         // The abandoned temporary file remains unpublished.
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn storage_full_after_partial_staging_write_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-storage-full-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write(&destination, |file| {
+            file.write_all(b"partial replacement bytes")?;
+            file.flush()?;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "injected ENOSPC",
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn pre_publish_failure_removes_staging_and_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-pre-publish-failure-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write_after_staging(
+            &destination,
+            |file| file.write_all(b"fully staged replacement"),
+            || Err("injected publication permission failure".into()),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod checked_save_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nodes-save-conflict-{}-{}",
+                std::process::id(),
+                TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stale_external_save_preserves_file_and_previous_backup() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("日本語 作品.morph");
+        let project = Project::new("first", Graph::default());
+        let first = save_with_backup_checked(&path, &project, None).unwrap();
+        let (mut left, source) = load_with_bytes(&path).unwrap();
+        let (mut right, same_source) = load_with_bytes(&path).unwrap();
+        assert_eq!(source, first);
+        assert_eq!(same_source, first);
+        left.name = "left".into();
+        let saved = save_with_backup_checked(&path, &left, Some(&source)).unwrap();
+        let backup = backup_directory(&path).unwrap().join("previous.morph");
+        assert_eq!(fs::read(&backup).unwrap(), first);
+        right.name = "right".into();
+        assert!(
+            save_with_backup_checked(&path, &right, Some(&same_source))
+                .unwrap_err()
+                .contains("保存競合")
+        );
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(fs::read(&backup).unwrap(), first);
+        let (reopened, source) = load_with_bytes(&path).unwrap();
+        assert_eq!(reopened.name, "left");
+        assert_eq!(source, saved);
+        assert!(save_with_backup_checked(&path, &right, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn cooperating_writer_lease_cannot_be_stolen() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("shared.morph");
+        let project = Project::new("first", Graph::default());
+        let source = save_with_backup_checked(&path, &project, None).unwrap();
+        let lease = SaveLease::acquire(&path).unwrap();
+        let lock = lease.0.clone();
+        assert!(save_with_backup_checked(&path, &project, Some(&source)).is_err());
+        assert!(lock.is_file());
+        assert_eq!(fs::read(&path).unwrap(), source);
+        drop(lease);
+        assert!(!lock.exists());
+        assert!(save_with_backup_checked(&path, &project, Some(&source)).is_ok());
     }
 }

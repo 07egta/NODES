@@ -1,0 +1,7 @@
+# Synthetic unorganized point cloud; units are deliberately unspecified.
+-0.0 1.0000000000000002 -12.5 # signed zero and adjacent f64
+	-7.25 8.125 0
+
+-7.25	8.125	0 # repeated sample, not a mesh vertex to weld
+-7.250000000000001 8.125 0
+1e9 -1e9 5e-324

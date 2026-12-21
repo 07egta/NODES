@@ -9,21 +9,21 @@
 
 use std::collections::HashMap;
 
-use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
+use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D};
 use solidcraft_geom::{Grid, Vec3};
 use truck_modeling as mt;
 
 use crate::body::{Body, from_p3, p3};
 use crate::build::interpolate_net;
 use crate::history::FaceOrigin;
+use crate::nearest_search::NearestSearch;
 use crate::surfaces::{Offset, map_curve, map_surface, surface_body};
 use crate::{KernelError, Result, guard};
 
 /// Grid samples a side of a fitted offset starts with, and the most it is refined to.
 const START_GRID: usize = 12;
 const MAX_GRID: usize = 96;
-/// Samples along an edge of a fitted offset.
-const EDGE_SAMPLES: usize = 33;
+mod edge_fit;
 
 /// How one face moves along its normals: exactly (a plane, a circular cylinder) or onto
 /// surfaces fitted for the distances it was made for. Shared by Offset Surface and Thicken.
@@ -39,8 +39,15 @@ enum How {
     Fitted {
         surfaces: Vec<(u64, mt::BSplineSurface<mt::Point3>)>,
         sign: f64,
+        tolerance: f64,
+        /// The face's own surface, with its nearest-point search ready for the many samples of
+        /// every moved edge (boxed: a surface is large beside the exact movers).
+        search: Box<NearestSearch>,
     },
 }
+
+/// Newton trials of every nearest-point search here.
+const SEARCH_TRIALS: usize = 100;
 
 impl FaceMover {
     /// A mover for `face` at each of `distances` (along its outward normal), refused where a
@@ -56,13 +63,14 @@ impl FaceMover {
                 How::Exact(off)
             }
             None => {
+                let search = NearestSearch::new(face.surface());
                 let mut surfaces = Vec::new();
                 for d in distances.iter().filter(|d| **d != 0.0) {
                     if !surfaces.iter().any(|(b, _)| *b == d.to_bits()) {
-                        surfaces.push((d.to_bits(), fit(face, *d, tolerance)?));
+                        surfaces.push((d.to_bits(), fit(face, &search, *d, tolerance)?));
                     }
                 }
-                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 } }
+                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 }, tolerance, search: Box::new(search) }
             }
         };
         Ok(FaceMover { face: face.clone(), how })
@@ -73,21 +81,23 @@ impl FaceMover {
         match &self.how {
             How::Exact(off) => Ok(off.map(p, d)),
             How::Fitted { .. } if d == 0.0 => Ok(p),
-            How::Fitted { sign, .. } => offset_point(&self.face.surface(), p, sign * d),
+            How::Fitted { sign, search, .. } => offset_point(search, p, sign * d),
         }
     }
 
-    /// An edge curve of the face moved by `d` (exact, or a cubic through moved samples).
+    /// An edge curve moved by `d` (exact, or a cubic checked at independent offset samples).
     pub(crate) fn curve(&self, c: &mt::Curve, d: f64) -> Result<mt::Curve> {
         match &self.how {
             How::Exact(off) => map_curve(off, c, d),
             How::Fitted { .. } if d == 0.0 => Ok(c.clone()),
-            How::Fitted { .. } => {
+            How::Fitted { tolerance, .. } => {
                 let (t0, t1) = c.range_tuple();
-                let pts: Vec<Vec3> = (0..EDGE_SAMPLES)
-                    .map(|k| self.point(from_p3(c.subs(t0 + (t1 - t0) * k as f64 / (EDGE_SAMPLES - 1) as f64)), d))
-                    .collect::<Result<_>>()?;
-                Ok(mt::Curve::BSplineCurve(crate::build::interpolate_cubic(&pts).ok_or_else(|| KernelError::Failed("offset edge".into()))?))
+                let span = t1 - t0;
+                if !(t0.is_finite() && span.is_finite() && span > 0.0) {
+                    return Err(KernelError::Invalid("offset edge: invalid source parameter range".into()));
+                }
+                let curve = edge_fit::fit(|t| self.point(from_p3(c.subs(t0 + span * t)), d), *tolerance)?;
+                Ok(mt::Curve::BSplineCurve(curve))
             }
         }
     }
@@ -211,17 +221,81 @@ pub fn offset_surface(body: &Body, faces: &[usize], distance: f64, tolerance: f6
 }
 
 /// The point `p` on `s` (absolute) moved by `d` along the surface's own normal there.
-fn offset_point(s: &mt::Surface, p: Vec3, d: f64) -> Result<Vec3> {
-    let (u, v) = s.search_nearest_parameter(p3(p), None, 100).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
+fn offset_point(search: &NearestSearch, p: Vec3, d: f64) -> Result<Vec3> {
+    let s = search.surface();
+    let hint = search.nearest(p3(p), SEARCH_TRIALS).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
+    // Truck stops its search on an absolute determinant test. On a surface whose parameter
+    // spans make a derivative tiny (a U span of 1e10 is enough) that test fires at once and
+    // the coarse pre-search grid cell is returned, so every sample of a moved edge would jump
+    // by a cell. Refining in the normalised parameter square keeps the solve well scaled.
+    let (u, v) = refine_parameter(s, p, hint).unwrap_or(hint);
     let n = from_p3(mt::Point3::new(0.0, 0.0, 0.0) + s.normal(u, v));
     let n =
         n.normalized().ok_or_else(|| KernelError::Invalid("the face has a point with no normal (a pole or a crease): not supported yet".into()))?;
     Ok(from_p3(s.subs(u, v)) + n * d)
 }
 
+/// The nearest parameter of `p` on `s`, refined in the normalised parameter square.
+///
+/// `None` when the refinement cannot improve on `hint`, so the caller keeps the coarse result.
+fn refine_parameter(s: &mt::Surface, p: Vec3, hint: (f64, f64)) -> Option<(f64, f64)> {
+    // A plane (or any unbounded surface) has no finite range: keep the coarse result.
+    let (Some((u0, u1)), Some((v0, v1))) = s.try_range_tuple() else {
+        return None;
+    };
+    let (ru, rv) = (u1 - u0, v1 - v0);
+    if !(u0.is_finite() && v0.is_finite() && ru.is_finite() && rv.is_finite() && ru > 0.0 && rv > 0.0) {
+        return None;
+    }
+    let vector = |w: mt::Vector3| from_p3(mt::Point3::new(0.0, 0.0, 0.0) + w);
+    let mut best = hint;
+    let hint_distance = from_p3(s.subs(hint.0, hint.1)).dist(p);
+    let mut best_distance = hint_distance;
+    for _ in 0..32 {
+        let (u, v) = best;
+        let d = from_p3(s.subs(u, v)) - p;
+        // The differentials are scaled to the unit square, where their magnitudes are O(size).
+        let du = vector(s.uder(u, v)) * ru;
+        let dv = vector(s.vder(u, v)) * rv;
+        let a = vector(s.uuder(u, v)).dot(d) * ru * ru + du.dot(du);
+        let b = vector(s.vvder(u, v)).dot(d) * rv * rv + dv.dot(dv);
+        let c = vector(s.uvder(u, v)).dot(d) * ru * rv + du.dot(dv);
+        let det = a * b - c * c;
+        if !det.is_finite() || det.abs() < 1e-30 {
+            break;
+        }
+        let (fu, fv) = (du.dot(d), dv.dot(d));
+        let step_u = (b * fu - c * fv) / det;
+        let step_v = (a * fv - c * fu) / det;
+        if !(step_u.is_finite() && step_v.is_finite()) {
+            break;
+        }
+        let next = ((u - step_u * ru).clamp(u0, u1), (v - step_v * rv).clamp(v0, v1));
+        let distance = from_p3(s.subs(next.0, next.1)).dist(p);
+        if distance >= best_distance {
+            // Half a step while it still helps: the full step can overshoot a boundary or a fold.
+            let half = ((u - 0.5 * step_u * ru).clamp(u0, u1), (v - 0.5 * step_v * rv).clamp(v0, v1));
+            let half_distance = from_p3(s.subs(half.0, half.1)).dist(p);
+            if half_distance < best_distance {
+                best = half;
+                best_distance = half_distance;
+                continue;
+            }
+            break;
+        }
+        let step = step_u.abs().max(step_v.abs());
+        best = next;
+        best_distance = distance;
+        if step < 1e-14 {
+            break;
+        }
+    }
+    (best_distance < hint_distance).then_some(best)
+}
+
 /// The fitted offset of a face that is not a plane or a circular cylinder.
-fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface<mt::Point3>> {
-    let s = f.surface();
+fn fit(f: &mt::Face, search: &NearestSearch, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface<mt::Point3>> {
+    let s = search.surface();
     let sign = if f.orientation() { 1.0 } else { -1.0 };
     let d = sign * distance;
     // The face's span in its surface's parameters: its boundary, found on the surface.
@@ -231,7 +305,7 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
         let (t0, t1) = c.range_tuple();
         for k in 0..=16 {
             let q = c.subs(t0 + (t1 - t0) * k as f64 / 16.0);
-            if let Some((u, v)) = s.search_nearest_parameter(q, None, 100) {
+            if let Some((u, v)) = search.nearest(q, SEARCH_TRIALS) {
                 (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
             }
         }
@@ -255,7 +329,7 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
     for i in 0..=START_GRID {
         for j in 0..=START_GRID {
             let (u, v) = (u0 + (u1 - u0) * i as f64 / START_GRID as f64, v0 + (v1 - v0) * j as f64 / START_GRID as f64);
-            let Some((k1, k2)) = principal_curvatures(&s, u, v) else { continue };
+            let Some((k1, k2)) = principal_curvatures(s, u, v) else { continue };
             for k in [k1, k2] {
                 if d * k > 0.0 && 1.0 - d * k <= 0.05 {
                     let r = 1.0 / k.abs();
@@ -275,14 +349,9 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
             .ok_or_else(|| KernelError::TooLarge("offset: the sample grid".into()))?
             .try_map(|p| p)?;
         let surface = interpolate_net(&grid).map(|fit| fit.surface).ok_or_else(|| KernelError::Failed("offset: fitting the surface".into()))?;
-        // Checked between the samples, where a fit strays most.
-        let mut worst = 0.0f64;
-        for i in 0..n {
-            for j in 0..n {
-                let (a, b) = ((i as f64 + 0.5) / n as f64, (j as f64 + 0.5) / n as f64);
-                worst = worst.max(from_p3(surface.subs(a, b)).dist(at(a, b)?));
-            }
-        }
+        // The midpoint alone can miss oscillation within a cell or along
+        // the boundary. Check additional independent positions before accepting.
+        let worst = sampled_fit_error(n, |a, b| Ok(from_p3(surface.subs(a, b)).dist(at(a, b)?)))?;
         if worst <= tolerance {
             // Re-parameterised to the face's own surface span, so boundary points found on the
             // old surface map onto it.
@@ -297,6 +366,37 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
     }
 }
 
+/// Sample the candidate's residual at cell centres, four quarter-cell points,
+/// and boundary midpoints. This is a bounded diagnostic, not a proof of an
+/// error bound between samples. Never treat a non-finite residual as zero.
+fn sampled_fit_error(n: usize, mut error: impl FnMut(f64, f64) -> Result<f64>) -> Result<f64> {
+    let mut worst = 0.0f64;
+    let mut probe = |u, v| -> Result<()> {
+        let residual = error(u, v)?;
+        if !residual.is_finite() || residual < 0.0 {
+            return Err(KernelError::Invalid("offset: non-finite or invalid fit residual".into()));
+        }
+        worst = worst.max(residual);
+        Ok(())
+    };
+    let scale = n as f64;
+    for i in 0..n {
+        for j in 0..n {
+            for (a, b) in [(0.5, 0.5), (0.25, 0.25), (0.25, 0.75), (0.75, 0.25), (0.75, 0.75)] {
+                probe((i as f64 + a) / scale, (j as f64 + b) / scale)?;
+            }
+        }
+    }
+    for i in 0..n {
+        let t = (i as f64 + 0.5) / scale;
+        probe(0.0, t)?;
+        probe(1.0, t)?;
+        probe(t, 0.0)?;
+        probe(t, 1.0)?;
+    }
+    Ok(worst)
+}
+
 /// The principal curvatures of `s` at (u, v), signed: positive where the surface bends toward
 /// its normal there. `None` where it has no normal.
 fn principal_curvatures(s: &mt::Surface, u: f64, v: f64) -> Option<(f64, f64)> {
@@ -305,16 +405,28 @@ fn principal_curvatures(s: &mt::Surface, u: f64, v: f64) -> Option<(f64, f64)> {
     if !(n.magnitude2() > 0.5) {
         return None;
     }
-    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
-    let (l, m, nn) = (s.uuder(u, v).dot(n), s.uvder(u, v).dot(n), s.vvder(u, v).dot(n));
-    let det = e * g - f * f;
-    if det.abs() < 1e-18 {
+    let (lu, lv) = (su.magnitude(), sv.magnitude());
+    if !(lu.is_finite() && lv.is_finite() && lu > 0.0 && lv > 0.0) {
         return None;
     }
-    let k = (l * nn - m * m) / det;
-    let h = (e * nn - 2.0 * f * m + g * l) / (2.0 * det);
-    let disc = (h * h - k).max(0.0).sqrt();
-    Some((h + disc, h - disc))
+    // First remove the parameter units, then express the second fundamental form
+    // in an orthonormal tangent basis. A slow but regular chart is not singular.
+    let (tu, tv) = (su / lu, sv / lv);
+    let sin = tu.cross(tv).magnitude();
+    if !(sin > 1e-9) {
+        return None;
+    }
+    let cos = tu.dot(tv).clamp(-1.0, 1.0);
+    let a = s.uuder(u, v).dot(n) / lu / lu;
+    let m = s.uvder(u, v).dot(n) / lu / lv;
+    let q = s.vvder(u, v).dot(n) / lv / lv;
+    // Start with tu, then take the component of tv perpendicular to tu.
+    let b = (m - cos * a) / sin;
+    let c = (q - cos * (m + (m - cos * a))) / (sin * sin);
+    let mean = 0.5 * a + 0.5 * c;
+    let spread = (0.5 * a - 0.5 * c).hypot(b);
+    let (hi, lo) = (mean + spread, mean - spread);
+    (hi.is_finite() && lo.is_finite()).then_some((hi, lo))
 }
 
 /// `s` (on [0, 1]²) with its knots stretched onto `u` × `v`.
@@ -328,6 +440,7 @@ fn reparameterised(s: mt::BSplineSurface<mt::Point3>, u: (f64, f64), v: (f64, f6
 mod tests {
     use super::*;
     use crate::{box_solid, cylinder, measure, sphere};
+    use mt::SearchNearestParameter;
 
     fn rel(a: f64, b: f64) -> f64 {
         (a - b).abs() / b.abs().max(1e-9)
@@ -337,6 +450,32 @@ mod tests {
     }
     fn edges(b: &Body) -> usize {
         b.solid.edge_iter().map(|e| e.id()).collect::<std::collections::HashSet<_>>().len()
+    }
+
+    #[test]
+    fn principal_curvatures_of_a_sheared_saddle_are_signed_and_unit_independent() {
+        let surface = |u: f64, y_scale: f64| {
+            let ku = mt::KnotVec::from(vec![0.0, 0.0, 0.0, u, u, u]);
+            let kv = mt::KnotVec::bezier_knot(2);
+            // x = 2s+t, y = t, z = x²-y² = 4s²+4st, where s and t are the unit-box parameters.
+            let rows = (0..3)
+                .map(|i| {
+                    (0..3)
+                        .map(|j| {
+                            let t = j as f64 / 2.0;
+                            mt::Point3::new(i as f64 + t, y_scale * t, 4.0 * f64::from(i == 2) + 2.0 * i as f64 * t)
+                        })
+                        .collect()
+                })
+                .collect();
+            mt::Surface::BSplineSurface(mt::BSplineSurface::new((ku, kv), rows))
+        };
+        for u_span in [1.0, 1e10] {
+            let (hi, lo) = principal_curvatures(&surface(u_span, 1.0), 0.0, 0.0).unwrap();
+            assert!((hi - 2.0).abs() < 1e-12 && (lo + 2.0).abs() < 1e-12, "{hi} {lo}");
+        }
+        // Both tangents in the same direction: no regular normal and no curvature claimed.
+        assert!(principal_curvatures(&surface(1.0, 0.0), 0.0, 0.0).is_none());
     }
 
     /// Planes move exactly: a box's top 5 up is a 10 × 10 square at z = 15. Two faces across a
@@ -407,5 +546,45 @@ mod tests {
             let dist = from_p3(s.subs(u, v)).dist(*p);
             assert!((dist - 1.5).abs() < 0.03, "{dist} at {p:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod offset_fit_residual_tests {
+    use super::*;
+
+    #[test]
+    fn quarter_cell_probes_detect_midpoint_aliasing() {
+        let n = 12;
+        let error = |u: f64, v: f64| {
+            let a = std::f64::consts::TAU * n as f64;
+            Ok((a * u).sin().abs() * (a * v).sin().abs() * 0.02)
+        };
+        // The old midpoint-only grid reports approximately zero.
+        let old = error(0.5 / n as f64, 0.5 / n as f64).unwrap();
+        assert!(old < 1e-12);
+        let worst = sampled_fit_error(n, error).unwrap();
+        assert!((worst - 0.02).abs() < 1e-12);
+    }
+
+    #[test]
+    fn boundary_probes_and_invalid_residuals() {
+        assert_eq!(sampled_fit_error(12, |_, _| Ok(0.0)).unwrap(), 0.0);
+        assert_eq!(sampled_fit_error(12, |u, _| Ok(if u == 0.0 { 0.03 } else { 0.0 })).unwrap(), 0.03);
+        assert!(sampled_fit_error(12, |_, _| Ok(f64::NAN)).is_err());
+        assert!(sampled_fit_error(12, |_, _| Ok(f64::INFINITY)).is_err());
+        assert!(sampled_fit_error(12, |_, _| Ok(-1.0)).is_err());
+    }
+
+    #[test]
+    fn inward_spherical_offset_keeps_signed_radius_and_volume() {
+        let body = crate::sphere(Vec3::ZERO, 10.0).unwrap();
+        let faces: Vec<usize> = (0..body.face_count()).collect();
+        let result = offset_surface(&body, &faces, -2.0, 0.01).unwrap();
+        assert!(!result.is_surface());
+        let expected = 4.0 / 3.0 * std::f64::consts::PI * 8.0f64.powi(3);
+        let measured = crate::measure(&result).unwrap().volume;
+        assert!((measured - expected).abs() / expected < 2e-3);
+        assert!(offset_surface(&body, &faces, -10.0, 0.01).is_err());
     }
 }

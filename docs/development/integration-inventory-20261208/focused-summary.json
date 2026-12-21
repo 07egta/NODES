@@ -1,0 +1,3189 @@
+{
+  "schema": 1,
+  "main_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+  "checks": {
+    "expected": 47,
+    "distinct": 47,
+    "missing_evidence": [],
+    "changed_identity": [],
+    "path_count_mismatch": [],
+    "ci_check_counts": {
+      "failure": 34,
+      "success": 12,
+      "cancelled": 1
+    },
+    "raw_returned_exact_head": 47,
+    "raw_returned_pr_match": 47,
+    "raw_returned_base_ref_match": 47,
+    "shared_paths": 6,
+    "all_hold": true
+  },
+  "overlaps": [
+    {
+      "path": "src/app.rs",
+      "prs": [
+        1134,
+        1325
+      ],
+      "kind": "shared path, not confirmed merge conflict"
+    },
+    {
+      "path": "src/lib.rs",
+      "prs": [
+        1134,
+        1144,
+        1291,
+        1302,
+        1315,
+        1322
+      ],
+      "kind": "shared path, not confirmed merge conflict"
+    },
+    {
+      "path": "src/curve_nodes.rs",
+      "prs": [
+        1283,
+        1287
+      ],
+      "kind": "shared path, not confirmed merge conflict"
+    },
+    {
+      "path": "src/gh_curve_surface.rs",
+      "prs": [
+        1286,
+        1293
+      ],
+      "kind": "shared path, not confirmed merge conflict"
+    },
+    {
+      "path": "src/kernel_bridge.rs",
+      "prs": [
+        1296,
+        1299
+      ],
+      "kind": "shared path, not confirmed merge conflict"
+    },
+    {
+      "path": "src/point_cloud.rs",
+      "prs": [
+        1310,
+        1316
+      ],
+      "kind": "shared path, not confirmed merge conflict"
+    }
+  ],
+  "rows": [
+    {
+      "number": 1134,
+      "title": "feat(cad): independent document objects and explicit exact Bake/reference (#1062 #403)",
+      "head_sha": "99aa98472eab0354d94b3a14da100149f8d5b67a",
+      "observed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "observed_base_ref": "main",
+      "latest_head_sha": "99aa98472eab0354d94b3a14da100149f8d5b67a",
+      "latest_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 53289,
+      "diff_hunks": 13,
+      "added_symbols": [
+        "+`cargo test --locked --test cad_scene`, then repository fmt/check/strict Clippy/test and Windows UI. Tests cover graph-free round trip, old v1, exact shape Bake from graph outputs and round-trip kind",
+        "+pub(crate) fn encode_data(tree: &Tree) -> Result<(serde_json::Value, usize), String> {",
+        "+pub struct ObjectId(pub u64);",
+        "+pub struct CadMetadata {",
+        "+impl Default for CadMetadata {",
+        "+    fn default() -> Self {",
+        "+impl CadMetadata {",
+        "+    fn validate(&self) -> Result<(), String> {",
+        "+pub struct SourceSlot {",
+        "+impl SourceSlot {",
+        "+    fn validate(&self) -> Result<(), String> {",
+        "+pub struct CadObject {",
+        "+impl CadObject {",
+        "+    pub fn id(&self) -> ObjectId {",
+        "+    pub fn metadata(&self) -> &CadMetadata {",
+        "+    pub fn transform(&self) -> Transform {",
+        "+    pub fn source(&self) -> Option<&SourceSlot> {",
+        "+    pub fn revision(&self) -> u64 {",
+        "+    pub fn local_value(&self, cancel: &dyn Fn() -> bool) -> Result<Value, String> {",
+        "+    pub fn world_value(&self, cancel: &dyn Fn() -> bool) -> Result<Value, String> {",
+        "+    fn advance_revision(&mut self) -> Result<(), String> {",
+        "+pub struct CadReference {",
+        "+pub enum CadDiagnostic {",
+        "+pub struct CadScene {",
+        "+impl CadScene {",
+        "+    pub fn is_pristine(&self) -> bool {",
+        "+    pub(crate) fn preserve_id_high_water(&mut self, other: &Self) {",
+        "+    pub fn objects(&self) -> &[CadObject] {",
+        "+    pub fn references(&self) -> &[CadReference] {",
+        "+    pub fn get(&self, id: ObjectId) -> Option<&CadObject> {",
+        "+    fn get_mut(&mut self, id: ObjectId) -> Result<&mut CadObject, String> {",
+        "+    pub fn diagnostics(&self, graph: &Graph) -> Vec<CadDiagnostic> {",
+        "+    pub(crate) fn validate(&self, graph: &Graph, cancel: &dyn Fn() -> bool) -> Result<(), String> {",
+        "+    pub fn validate_cycles(&self, graph: &Graph) -> Result<(), String> {",
+        "+fn is_reference_node(graph: &Graph, id: NodeId) -> bool {",
+        "+fn reference_fingerprint(graph: &Graph, id: NodeId) -> Option<u64> {",
+        "+fn reference_matches(graph: &Graph, reference: &CadReference) -> bool {",
+        "+fn geometry_kind(value: &Value) -> Result<(), String> {",
+        "+fn compatible_geometry(old: &Value, new: &Value) -> Result<(), String> {",
+        "+fn decode_geometry(data: &serde_json::Value, cancel: &dyn Fn() -> bool) -> Result<Value, String> {"
+      ],
+      "changed_files_reported": 7,
+      "actual_paths": [
+        "docs/development/INDEPENDENT_CAD_SCENE.md",
+        "src/app.rs",
+        "src/baked.rs",
+        "src/cad_scene.rs",
+        "src/lib.rs",
+        "src/persistence.rs",
+        "tests/cad_scene.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-core-paths-and-jobs.json",
+      "ci": [
+        {
+          "run_id": 47842729121,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "99aa98472eab0354d94b3a14da100149f8d5b67a",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47842729121"
+        }
+      ],
+      "ci_jobs": [
+        {
+          "id": 146710356397,
+          "name": "linux",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify checked-out source",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Rust and quality tools",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install desktop build libraries",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Restore Rust cache",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Record compiler",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Check formatting",
+              "status": "completed",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Test inventory and checkpoint scripts",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Audit exact dependency declarations",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Check all targets",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Check Clippy warnings",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Test all targets",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Print evaluator timings (informational, dev profile)",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Build Linux desktop and console applications",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Prepare Linux development artifact",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Run packaged CLI (Linux)",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Upload Linux development artifact",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Restore Rust cache",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146756809312,
+          "name": "windows",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "steps": null
+        }
+      ],
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1142,
+      "title": "feat(sketch): shared typed constraint sessions and conflict diagnostics (#1053)",
+      "head_sha": "ba34aad44e7ba71741133743e8eb319e8de7c4e4",
+      "observed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "observed_base_ref": "main",
+      "latest_head_sha": "ba34aad44e7ba71741133743e8eb319e8de7c4e4",
+      "latest_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 32952,
+      "diff_hunks": 20,
+      "added_symbols": [
+        "+pub struct DimensionConflict {",
+        "+enum Target {",
+        "+struct Extremes<'a> {",
+        "+pub fn conflicting_dimensions(sk: &Sketch) -> Vec<DimensionConflict> {",
+        "+mod dimension_conflicts;",
+        "+cargo test --locked --test sketch_1053",
+        "+The three fixtures test an anchored rectangle, concentric hole plate and",
+        "+//! Measures full solving separately from parsing. No arbitrary wall-clock test threshold.",
+        "+fn main() -> Result<(), Box<dyn std::error::Error>> {",
+        "+fn benchmark_drag() -> Result<(), Box<dyn std::error::Error>> {",
+        "+pub enum SketchSolveState {",
+        "+    pub fn state(&self) -> SketchSolveState {",
+        "+    pub fn from_sketch(sketch: Sketch) -> Self {",
+        "+    pub fn into_sketch(self) -> Sketch {",
+        "+    fn preview_reports_redundancy_and_rejects_conflicting_dimensions() {",
+        "+fn near(actual: f64, expected: f64) {",
+        "+fn point(sk: &Sketch, id: &str) -> Vec2 {",
+        "+fn radius(sk: &Sketch, id: &str) -> f64 {",
+        "+fn check_plate(sk: &Sketch, r: f64) {",
+        "+fn typed_cad_and_text_node_share_the_solver() {",
+        "+fn plate_radius_edit_preserves_center_and_concentricity() {",
+        "+fn mechanical_capsule_has_closed_tangent_ends_and_equal_radii() {",
+        "+fn typed_geometry_orthogonality_angle_and_equal_length() {",
+        "+fn underconstraint_redundancy_and_conflict_are_not_the_same() {",
+        "+fn reversed_point_pairs_and_reference_dimensions() {",
+        "+fn existing_project_codec_and_history_preserve_sketch_source_and_geometry() {",
+        "+fn drag_preserves_distance_and_rejects_invalid_or_fixed_motion() {",
+        "+fn invalid_dimension_batches_leave_the_accepted_model_intact() {"
+      ],
+      "changed_files_reported": 10,
+      "actual_paths": [
+        "crates/sc-sketch/src/dimension_conflicts.rs",
+        "crates/sc-sketch/src/lib.rs",
+        "docs/development/SKETCH_1053.md",
+        "examples/sketch_1053_benchmark.rs",
+        "src/sketch_nodes/session.rs",
+        "src/sketch_ui.rs",
+        "tests/fixtures/sketch_1053/capsule.txt",
+        "tests/fixtures/sketch_1053/plate.txt",
+        "tests/fixtures/sketch_1053/rectangle.txt",
+        "tests/sketch_1053.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-core-paths-and-jobs.json",
+      "ci": [
+        {
+          "run_id": 47843472260,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "ba34aad44e7ba71741133743e8eb319e8de7c4e4",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47843472260"
+        }
+      ],
+      "ci_jobs": [
+        {
+          "id": 146712959007,
+          "name": "linux",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify checked-out source",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Rust and quality tools",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install desktop build libraries",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Restore Rust cache",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Record compiler",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Check formatting",
+              "status": "completed",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Test inventory and checkpoint scripts",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Audit exact dependency declarations",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Check all targets",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Check Clippy warnings",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Test all targets",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Print evaluator timings (informational, dev profile)",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Build Linux desktop and console applications",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Prepare Linux development artifact",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Run packaged CLI (Linux)",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Upload Linux development artifact",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Restore Rust cache",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146745862950,
+          "name": "windows",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "steps": null
+        }
+      ],
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1144,
+      "title": "feat(geometry): hybrid shape references, explicit conversion fidelity and diagnostics (#1054)",
+      "head_sha": "ea326f923c1f27fca5160eb8a3f182276dbea022",
+      "observed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "observed_base_ref": "main",
+      "latest_head_sha": "ea326f923c1f27fca5160eb8a3f182276dbea022",
+      "latest_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 62053,
+      "diff_hunks": 5,
+      "added_symbols": [
+        "+Payload size counts coordinate/triangle bytes, not capacity, allocator, native body, or peak process memory. `triangular_control_mesh` explicitly reconstructs a triangle control cage, not a smoothed ",
+        "+cargo test --locked -p nodes --test hybrid_shape",
+        "+pub struct ShapeRef {",
+        "+pub enum DisplayUnit {",
+        "+impl DisplayUnit {",
+        "+    pub fn millimetres_per_unit(self) -> f64 {",
+        "+pub struct Attributes {",
+        "+pub struct Tolerance {",
+        "+impl Default for Tolerance {",
+        "+    fn default() -> Self {",
+        "+pub struct Metadata {",
+        "+pub enum Kind {",
+        "+pub struct Field {",
+        "+impl Field {",
+        "+    pub fn new(",
+        "+        evaluate: impl Fn([f64; 3]) -> R<f64> + Send + Sync + 'static,",
+        "+    pub fn extent_mm(&self) -> f64 {",
+        "+    pub fn sample(&self, point_mm: [f64; 3]) -> R<f64> {",
+        "+pub struct PointCloud {",
+        "+impl PointCloud {",
+        "+    pub fn new(points: Arc<[Point]>, stop: Stop) -> R<Self> {",
+        "+    pub fn points(&self) -> &[Point] {",
+        "+    fn report(&self) -> PointReport {",
+        "+    fn pitch_mm(&self) -> f64;",
+        "+    fn occupied_cell_count(&self) -> usize;",
+        "+    fn boundary_mesh(&self, stop: Stop<'_>) -> R<Mesh>;",
+        "+pub struct Voxel {",
+        "+impl Voxel {",
+        "+    pub fn new(backend: Arc<dyn VoxelBackend>) -> R<Self> {",
+        "+    pub fn backend(&self) -> &Arc<dyn VoxelBackend> {",
+        "+    pub fn report(&self) -> VoxelReport {",
+        "+pub enum Geometry {",
+        "+impl Geometry {",
+        "+    pub fn kind(&self) -> Kind {",
+        "+    fn point_report(&self) -> Option<PointReport> {",
+        "+    fn voxel_report(&self) -> Option<VoxelReport> {",
+        "+    fn preview(&self) -> Option<&Arc<Mesh>> {",
+        "+pub enum Fidelity {",
+        "+pub enum Origin {",
+        "+pub struct Shape {"
+      ],
+      "changed_files_reported": 5,
+      "actual_paths": [
+        "docs/SOLIDCRAFT_CHANGES.md",
+        "docs/development/HYBRID_SHAPE_1054.md",
+        "src/hybrid_shape.rs",
+        "src/lib.rs",
+        "tests/hybrid_shape.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-core-paths-and-jobs.json",
+      "ci": [
+        {
+          "run_id": 47844051928,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "ea326f923c1f27fca5160eb8a3f182276dbea022",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47844051928"
+        }
+      ],
+      "ci_jobs": [
+        {
+          "id": 146714986087,
+          "name": "linux",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify checked-out source",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Rust and quality tools",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install desktop build libraries",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Restore Rust cache",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Record compiler",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Check formatting",
+              "status": "completed",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Test inventory and checkpoint scripts",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Audit exact dependency declarations",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Check all targets",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Check Clippy warnings",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Test all targets",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Print evaluator timings (informational, dev profile)",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Build Linux desktop and console applications",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Prepare Linux development artifact",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Run packaged CLI (Linux)",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Upload Linux development artifact",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Restore Rust cache",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146760823026,
+          "name": "windows",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "steps": null
+        }
+      ],
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1155,
+      "title": "feat(kernel): persistent topology names with exact lineage and fail-closed resolution (#1052)",
+      "head_sha": "5f6d20fe49d42e25f9634c5a974f1b0aada6fae2",
+      "observed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "observed_base_ref": "main",
+      "latest_head_sha": "5f6d20fe49d42e25f9634c5a974f1b0aada6fae2",
+      "latest_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 51976,
+      "diff_hunks": 5,
+      "added_symbols": [
+        "+pub mod persistent_topology;",
+        "+fn invalid(message: &str) -> KernelError {",
+        "+fn budget(message: &str) -> KernelError {",
+        "+pub struct SnapshotId {",
+        "+impl SnapshotId {",
+        "+    fn validate(self) -> Result<()> {",
+        "+pub enum Entity {",
+        "+impl Entity {",
+        "+    fn same_kind(self, other: Self) -> bool {",
+        "+    fn within_budget(self) -> bool {",
+        "+pub struct Reference {",
+        "+pub enum Resolution {",
+        "+impl Resolution {",
+        "+    pub fn require_unique(&self) -> Result<Entity> {",
+        "+struct Layout {",
+        "+impl Layout {",
+        "+    fn contains(&self, entity: Entity) -> bool {",
+        "+struct NativeTopology {",
+        "+fn native_topology(body: &Body) -> Result<NativeTopology> {",
+        "+struct Successors {",
+        "+impl Successors {",
+        "+    fn add(&mut self, from: Entity, to: Entity) -> Result<()> {",
+        "+    fn canonicalize(&mut self) {",
+        "+    fn resolve(&self, from: Entity) -> Resolution {",
+        "+    fn carry(&self, previous: &Resolution) -> Resolution {",
+        "+fn history_links(history: &History) -> Result<Successors> {",
+        "+fn identity_links(layout: &Layout) -> Result<Successors> {",
+        "+fn box_roles(body: &Body, layout: &Layout) -> Result<(u64, BTreeMap<(u8, u8), Entity>)> {",
+        "+fn box_links(before: &Body, old: &Layout, after: &Body, new: &Layout) -> Result<Successors> {",
+        "+struct Record {",
+        "+struct Saved {",
+        "+pub struct TrackedBody {",
+        "+impl TrackedBody {",
+        "+    pub fn new(snapshot: SnapshotId, body: Body) -> Result<Self> {",
+        "+    pub fn snapshot(&self) -> SnapshotId {",
+        "+    pub fn body(&self) -> &Body {",
+        "+    pub fn capture(&mut self, displayed: SnapshotId, entity: Entity) -> Result<Reference> {",
+        "+    pub fn migrate_legacy(&mut self, displayed: SnapshotId, original: &Body, entity: Entity) -> Result<Reference> {",
+        "+    pub fn resolve(&self, name: Reference) -> Resolution {",
+        "+    pub fn resolve_for_edit(&self, displayed: SnapshotId, name: Reference) -> Result<Entity> {"
+      ],
+      "changed_files_reported": 5,
+      "actual_paths": [
+        "crates/sc-kernel/src/lib.rs",
+        "crates/sc-kernel/src/persistent_topology.rs",
+        "crates/sc-kernel/src/persistent_topology_tests.rs",
+        "docs/development/PERSISTENT_TOPOLOGY.md",
+        "tests/persistent_topology_contract.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-core-paths-and-jobs.json",
+      "ci": [
+        {
+          "run_id": 47843339709,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "5f6d20fe49d42e25f9634c5a974f1b0aada6fae2",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47843339709"
+        }
+      ],
+      "ci_jobs": [
+        {
+          "id": 146712494526,
+          "name": "linux",
+          "status": "completed",
+          "conclusion": "failure",
+          "head_sha": null,
+          "steps": [
+            {
+              "name": "Set up job",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Verify checked-out source",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install Rust and quality tools",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Install desktop build libraries",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Restore Rust cache",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Record compiler",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Check formatting",
+              "status": "completed",
+              "conclusion": "failure"
+            },
+            {
+              "name": "Test inventory and checkpoint scripts",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Audit exact dependency declarations",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Check all targets",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Check Clippy warnings",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Test all targets",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Print evaluator timings (informational, dev profile)",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Build Linux desktop and console applications",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Prepare Linux development artifact",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Run packaged CLI (Linux)",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Upload Linux development artifact",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Restore Rust cache",
+              "status": "completed",
+              "conclusion": "skipped"
+            },
+            {
+              "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+              "status": "completed",
+              "conclusion": "success"
+            },
+            {
+              "name": "Complete job",
+              "status": "completed",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "id": 146757796329,
+          "name": "windows",
+          "status": "completed",
+          "conclusion": "skipped",
+          "head_sha": null,
+          "steps": null
+        }
+      ],
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1283,
+      "title": "fix(curve): preserve positive short-curve division endpoints and add analytic oracles",
+      "head_sha": "04a58a44338a23beb0e85f0fb2e3b81b5e7ece4a",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "04a58a44338a23beb0e85f0fb2e3b81b5e7ece4a",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 7183,
+      "diff_hunks": 2,
+      "added_symbols": [
+        "+fn geometry_value(g: CurveGeometry) -> Value {",
+        "+fn line(length: f64) -> Value {",
+        "+fn marks(k: K, c: &Value, input: f64) -> Vec<[f64; 3]> {",
+        "+fn expect(actual: &[[f64; 3]], expected: &[[f64; 3]]) {",
+        "+fn open_line_endpoints_remainder_and_direction() {",
+        "+fn nonuniform_rational_polyline_divides_by_length_not_parameter() {",
+        "+fn circular_arc_and_closed_circle_follow_analytic_angles() {",
+        "+fn closed_square_fixed_length_omits_only_terminal_seam() {",
+        "+fn positive_short_curve_keeps_both_endpoints_even_when_ratio_underflows() {",
+        "+fn native_division_budget_invalid_inputs_and_cancellation() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "src/curve_nodes.rs",
+        "tests/curve_division_contracts.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943607744,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "04a58a44338a23beb0e85f0fb2e3b81b5e7ece4a",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943607744"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1284,
+      "title": "test(curve): independent planar offset sign, corner and collapse contracts",
+      "head_sha": "4aa53a8649dbcb31e13f036d6356fcd447278dd1",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "4aa53a8649dbcb31e13f036d6356fcd447278dd1",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 7232,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+//! cargo test --locked --test planar_curve_offset_contract -- --include-ignored",
+        "+fn near(actual: [f64; 3], expected: [f64; 3], tolerance: f64) {",
+        "+fn preview(points: &[[f64; 3]], closed: bool, distance: f64) -> Result<Arc<Curve>, String> {",
+        "+fn check_preview(curve: &Curve, expected: &[[f64; 3]], closed: bool) {",
+        "+fn preview_oblique_line_signed_distance_and_reversal() {",
+        "+fn preview_open_right_angle_uses_intersection_of_shifted_lines() {",
+        "+fn preview_rectangle_preserves_closed_seam_and_winding() {",
+        "+fn preview_rejects_non_xy_and_undefined_reversal_corner() {",
+        "+fn preview_rejects_collapsed_and_over_eroded_rectangle() {",
+        "+fn exact_oblique_line_has_analytic_right_normal() {",
+        "+fn tilted_circle() -> CurveGeometry {",
+        "+fn exact_tilted_circle_signed_radius_plane_and_seam() {",
+        "+fn exact_tilted_circle_rejects_collapse_and_past_collapse() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/planar_curve_offset_contract.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943673800,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "4aa53a8649dbcb31e13f036d6356fcd447278dd1",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943673800"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1285,
+      "title": "test(curve): audit global closest-point candidates and distance ordering",
+      "head_sha": "248b0b5f47243aae60eccfa39dd510c66cb0909e",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "248b0b5f47243aae60eccfa39dd510c66cb0909e",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 8580,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn exact(g: &CurveGeometry) -> Value {",
+        "+fn projection(g: &CurveGeometry, q: [f64; 3]) -> ([f64; 3], f64) {",
+        "+fn near(actual: f64, expected: f64, tol: f64) {",
+        "+fn near_point(actual: [f64; 3], expected: [f64; 3], tol: f64) {",
+        "+fn distance(p: [f64; 3], q: [f64; 3]) -> f64 {",
+        "+fn check(g: &CurveGeometry, q: [f64; 3], expected: [f64; 3], parameter: f64, d: f64, tol: f64) {",
+        "+fn parabola() -> CurveGeometry {",
+        "+fn circle() -> CurveGeometry {",
+        "+fn u_shape() -> CurveGeometry {",
+        "+fn smooth_unequal_local_minima_choose_the_global_one() {",
+        "+fn smooth_equal_minima_allow_either_consistent_candidate() {",
+        "+fn constrained_minimum_at_open_and_trimmed_endpoints() {",
+        "+fn closed_circle_seam_and_axis_ties() {",
+        "+fn far_circle_query_has_analytic_rational_parameter() {",
+        "+fn later_polyline_span_wins_despite_earlier_local_candidates() {",
+        "+fn very_far_circle_query_must_not_return_the_wrong_location() {",
+        "+fn very_far_polyline_query_must_compare_spans_without_rounded_ties() {",
+        "+fn narrow_interior_quadratic_span_can_hide_the_global_minimum() {",
+        "+fn unrepresentable_distance_must_not_publish_a_spurious_success() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/curve_closest_global_oracles_dec08.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943800815,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "248b0b5f47243aae60eccfa39dd510c66cb0909e",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943800815"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1286,
+      "title": "fix(curve): classify short XY edges and add analytic PointInCurve fixtures",
+      "head_sha": "0e45dee19c48fc5e7b9af31fc469c22611203ce2",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "0e45dee19c48fc5e7b9af31fc469c22611203ce2",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 5531,
+      "diff_hunks": 2,
+      "added_symbols": [
+        "+fn closed_curve(points: Vec<[f64; 3]>) -> Value {",
+        "+fn locate(curve: &Value, point: [f64; 3]) -> f64 {",
+        "+fn assert_variants(vertices: &[[f64; 3]], probes: &[([f64; 3], f64)]) {",
+        "+fn concave_l_shape_and_reflex_vertex() {",
+        "+fn retraced_bridge_hole_is_a_single_contour_not_a_region_api() {",
+        "+fn short_nonzero_edges_are_not_points() {",
+        "+fn separate_outer_and_inner_contours_have_individual_relations() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "src/gh_curve_surface.rs",
+        "tests/point_in_curve_xy_dec08.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943808591,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "0e45dee19c48fc5e7b9af31fc469c22611203ce2",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943808591"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1287,
+      "title": "feat(curve): open interpolation with uniform, chord and centripetal sites",
+      "head_sha": "138ede552fe5b3938eb1c00ff77d24192be3a769",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "138ede552fe5b3938eb1c00ff77d24192be3a769",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 10645,
+      "diff_hunks": 8,
+      "added_symbols": [
+        "+pub enum InterpolationParameterization {",
+        "+    pub fn interpolate_with_parameterization(",
+        "+fn near(actual: Point3, expected: Point3) {",
+        "+fn all_styles_hit_interpolation_sites_not_control_points() {",
+        "+fn reversed_input_hits_reversed_sites_and_equal_chords_agree() {",
+        "+fn kernel_boundaries_and_cancellation() {",
+        "+fn node_modes_use_native_geometry_and_preserve_legacy_inputs() {"
+      ],
+      "changed_files_reported": 3,
+      "actual_paths": [
+        "src/curve_geometry.rs",
+        "src/curve_nodes.rs",
+        "tests/curve_interpolation_styles.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943819708,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "138ede552fe5b3938eb1c00ff77d24192be3a769",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943819708"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1288,
+      "title": "feat(curve): diagnose G0–G4 joins with existing one-sided derivative jets",
+      "head_sha": "31ece9618be2b98e88808675b264601948876ac5",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "31ece9618be2b98e88808675b264601948876ac5",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 10698,
+      "diff_hunks": 5,
+      "added_symbols": [
+        "+fn continuity_norm(v: P3) -> f64 {",
+        "+fn continuity_arc_jet(",
+        "+fn continuity_residual(a: P3, b: P3) -> R<(f64, bool)> {",
+        "+fn exact(g: CurveGeometry) -> Curve {",
+        "+fn bezier(points: Vec<[f64; 3]>) -> Curve {",
+        "+fn incoming() -> Curve {",
+        "+fn polynomial_joins_distinguish_every_grade() {",
+        "+fn disconnected_and_opposed_tangents_are_not_smooth() {",
+        "+fn nonlinear_rational_parameterization_of_line_is_g4() {",
+        "+fn split_circle_with_unequal_intervals_and_reversal_is_g4() {",
+        "+fn trim_at_kink_uses_inward_one_sided_tangents() {",
+        "+fn zero_speed_is_not_a_fabricated_g4() {",
+        "+fn fourth_derivative_detects_out_of_plane_break() {"
+      ],
+      "changed_files_reported": 4,
+      "actual_paths": [
+        "src/kernel_ops.rs",
+        "src/nurbs_nodes.rs",
+        "tests/curve_join_continuity.rs",
+        "tests/nurbs_kernel.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943839638,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "31ece9618be2b98e88808675b264601948876ac5",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943839638"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1289,
+      "title": "test(surface): independent Iso Curve node oracles for fixed axes and native domains",
+      "head_sha": "76a6f916f0f5cc7023d8cd316069b4f6ac121dcb",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "76a6f916f0f5cc7023d8cd316069b4f6ac121dcb",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 5983,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn near(actual: [f64; 3], expected: [f64; 3]) {",
+        "+fn value(s: Surface) -> Value {",
+        "+fn extract(s: &Value, axis: f64, fixed: f64, steps: f64) -> Arc<Curve> {",
+        "+fn rational_patch() -> Surface {",
+        "+fn oracle(u: f64, v: f64) -> [f64; 3] {",
+        "+fn weighted_nonunit_multispan_node_preserves_both_axes_and_direction() {",
+        "+fn frustum_generators_and_latitudes_keep_orientation_and_locus() {",
+        "+fn normalized_fixed_input_is_not_silently_interpreted_as_native_uv() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/iso_curve_node_oracles_dec08.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943842757,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "76a6f916f0f5cc7023d8cd316069b4f6ac121dcb",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943842757"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1290,
+      "title": "fix(curve join): deterministic unique endpoint chains and branch-safe loops",
+      "head_sha": "f9e37dcb0cfdd9822f862c42b0a33187f667015e",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "f9e37dcb0cfdd9822f862c42b0a33187f667015e",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 14466,
+      "diff_hunks": 3,
+      "added_symbols": [
+        "+fn join_endpoint_links(",
+        "+fn join_end_order(pieces: &[&Arc<Curve>], a: usize, b: usize) -> Ordering {",
+        "+fn p(x: f64, y: f64) -> Point {",
+        "+fn polyline(points: &[Point], closed: bool) -> Value {",
+        "+fn join(inputs: &[Value], tolerance: f64) -> Vec<Value> {",
+        "+fn signatures(values: &[Value]) -> Vec<Signature> {",
+        "+fn permutations(count: usize) -> Vec<Vec<usize>> {",
+        "+    fn visit(order: &mut [usize], at: usize, result: &mut Vec<Vec<usize>>) {",
+        "+fn assert_all_orientations(edges: &[[Point; 2]], expected: &[Signature]) {",
+        "+fn two_disjoint_chains_are_independent_of_order_and_orientation() {",
+        "+fn square_loop_has_one_canonical_seam_and_no_repeated_closing_vertex() {",
+        "+fn t_junction_does_not_choose_an_arbitrary_continuation() {",
+        "+fn loop_with_a_tail_stops_at_the_ambiguous_junction() {",
+        "+fn tolerance_uses_direct_unique_matches_not_transitive_clustering() {",
+        "+fn untouched_curves_keep_identity_and_short_backtracks_do_not_close() {",
+        "+fn empty_wrong_type_and_cancelled_inputs_are_explicit() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "src/gh_gaps2.rs",
+        "tests/polyline_join_endpoint_contract.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943874573,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "f9e37dcb0cfdd9822f862c42b0a33187f667015e",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943874573"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1291,
+      "title": "feat(maths): stable real roots of linear, quadratic and cubic polynomials",
+      "head_sha": "58743a65868a7a0584ada83d557beca2fb62280c",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "58743a65868a7a0584ada83d557beca2fb62280c",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 23999,
+      "diff_hunks": 4,
+      "added_symbols": [
+        "+`cargo test --locked --test polynomial_real_roots`",
+        "+pub mod polynomial_roots;",
+        "+pub struct RealRoot {",
+        "+pub enum RealRoots {",
+        "+pub enum RootError {",
+        "+struct Term {",
+        "+impl Term {",
+        "+    fn product(factors: &[f64]) -> Self {",
+        "+    fn multiply(&mut self, factor: f64) {",
+        "+fn add_shifted(dst: &mut Vec<u32>, words: &[u32], shift: usize) {",
+        "+fn sum_sign(terms: &[Term]) -> Ordering {",
+        "+fn term(factors: &[f64], power: usize) -> (Term, usize) {",
+        "+fn polynomial(coefficients: &[f64]) -> Vec<(Term, usize)> {",
+        "+fn terms_at(expression: &Expression, x: f64) -> Vec<Term> {",
+        "+fn sign_at(expression: &Expression, x: f64) -> Ordering {",
+        "+fn sign_of_products(products: &[&[f64]]) -> Ordering {",
+        "+fn ordered_key(x: f64) -> u64 {",
+        "+fn from_ordered_key(key: u64) -> f64 {",
+        "+fn canonical_zero(x: f64) -> f64 {",
+        "+fn isolate(",
+        "+fn isolate_full(expression: &Expression) -> Result<f64, RootError> {",
+        "+fn interior(expression: &Expression, center: f64, required: Ordering) -> Result<f64, RootError> {",
+        "+fn distinct_quadratic(",
+        "+fn finish(mut roots: Vec<RealRoot>) -> Result<RealRoots, RootError> {",
+        "+fn root(value: f64, multiplicity: u8) -> RealRoot {",
+        "+pub fn solve_real_roots([a, b, c, d]: [f64; 4]) -> Result<RealRoots, RootError> {",
+        "+fn finite(coefficients: [f64; 4]) -> Vec<RealRoot> {",
+        "+fn residual(coefficients: [f64; 4], x: f64) -> f64 {",
+        "+fn check(coefficients: [f64; 4], expected: &[(f64, u8)]) {",
+        "+fn exact_degree_reduction_and_constants() {"
+      ],
+      "changed_files_reported": 4,
+      "actual_paths": [
+        "docs/development/POLYNOMIAL_REAL_ROOTS.md",
+        "src/lib.rs",
+        "src/polynomial_roots.rs",
+        "tests/polynomial_real_roots.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943878211,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "58743a65868a7a0584ada83d557beca2fb62280c",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943878211"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1292,
+      "title": "test(curve): independent closed-curve split, trim and seam fixtures",
+      "head_sha": "146aa42226628d19f16dc8c4251bafabaaf6b4eb",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "146aa42226628d19f16dc8c4251bafabaaf6b4eb",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 10508,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+//! cargo test --locked --test closed_curve_local_ops_fixtures -- --ignored",
+        "+fn near(a: P, b: P) {",
+        "+fn length(g: &CurveGeometry, expected: f64) {",
+        "+fn circle() -> Value {",
+        "+fn rect() -> Value {",
+        "+fn curve(v: &Value) -> &Arc<Curve> {",
+        "+fn geom(v: &Value) -> CurveGeometry {",
+        "+fn one(mut values: Vec<Value>) -> Value {",
+        "+fn reverse(v: &Value) -> Value {",
+        "+fn seam(v: &Value, t: f64) -> Value {",
+        "+fn trim_ends(v: &Value, start: f64, end: f64) -> Value {",
+        "+fn path(v: &Value, expected: &[P], closed: bool) {",
+        "+fn closed_rectangle_plane_split_rejoins_across_original_seam_in_both_directions() {",
+        "+fn rectangle_seam_moves_by_arc_length_and_keeps_oriented_boundary() {",
+        "+fn rectangle_trim_ends_preserves_orientation_and_length() {",
+        "+fn exact_circle_seam_aliases_do_not_replace_the_curve() {",
+        "+fn closed_circle_shatter_is_seam_anchored_and_keeps_tangent_continuity() {",
+        "+fn decreasing_subcurve_interval_is_reverse_not_forward_wrap() {",
+        "+fn exact_circle_seam_preserves_locus_length_and_tangent() {",
+        "+fn exact_closed_circle_trim_ends_retains_the_half_circle() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/closed_curve_local_ops_fixtures.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943935667,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "146aa42226628d19f16dc8c4251bafabaaf6b4eb",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943935667"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1293,
+      "title": "fix(curve): retain exact NURBS interior during tangent line extension",
+      "head_sha": "c692f01602ccc0af12bf30c12f6aab05db8f854b",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "c692f01602ccc0af12bf30c12f6aab05db8f854b",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 11905,
+      "diff_hunks": 4,
+      "added_symbols": [
+        "+fn extend_curve_line(c: &Curve, start: f64, end: f64, stop: &dyn Fn() -> bool) -> R<Value> {",
+        "+fn exact(geometry: CurveGeometry) -> Value {",
+        "+fn extend(input: &Value, start: f64, end: f64) -> Result<Vec<Value>, String> {",
+        "+fn result_curve(values: &[Value]) -> &Curve {",
+        "+fn near(actual: Point, expected: Point, tolerance: f64) {",
+        "+fn normalized_delta(a: Point, b: Point) -> Point {",
+        "+fn quarter() -> CurveGeometry {",
+        "+fn quarter_point(t: f64) -> Point {",
+        "+fn rational_arc_retains_its_native_interval_and_g1_joins() {",
+        "+        // Finite differences from both sides of each join independently test G1.",
+        "+fn single_ended_extension_keeps_the_other_end_and_circle_interior() {",
+        "+fn legacy_three_dimensional_polyline_keeps_every_original_vertex() {",
+        "+fn zero_extension_preserves_exact_trimmed_value_and_invalid_lengths_are_rejected() {",
+        "+fn closed_curve_cannot_be_extended() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "src/gh_curve_surface.rs",
+        "tests/curve_extend_exact_regressions.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47943938847,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "c692f01602ccc0af12bf30c12f6aab05db8f854b",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47943938847"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1294,
+      "title": "fix(surface): retain nearest knot-cell seeds for distant projection queries",
+      "head_sha": "d15621ae53f1c641771a1167828b8d773422faee",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "d15621ae53f1c641771a1167828b8d773422faee",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 9979,
+      "diff_hunks": 5,
+      "added_symbols": [
+        "+fn retain_seed(seeds: &mut Vec<Seed>, seed: Seed, target: Point3, limit: usize) {",
+        "+    fn check_projection(",
+        "+    fn distant_queries_preserve_the_correct_knot_cell() {",
+        "+    fn parabola_strip_with_two_local_minima() {",
+        "+    fn rational_quarter_cylinder_interior_and_rim() {",
+        "+    fn rational_sphere_octant_radial_projection() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "src/surface_projection.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47944007305,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "d15621ae53f1c641771a1167828b8d773422faee",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944007305"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1295,
+      "title": "test(surface): analytic UV curve round-trip and pushup chord-error fixtures",
+      "head_sha": "31276f58a38452015fdeb0c32925c9606fd3d912",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "31276f58a38452015fdeb0c32925c9606fd3d912",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 6745,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn pull_sample(surface: &Value, point: [f64; 3]) -> [f64; 2] {",
+        "+fn roundtrip_distance(a: [f64; 3], b: [f64; 3]) -> f64 {",
+        "+fn check_uv_path(",
+        "+    oracle: impl Fn(f64, f64) -> [f64; 3],",
+        "+fn uv_curve_roundtrip_skew_plane_and_native_nurbs() {",
+        "+fn uv_curve_roundtrip_cylinder_and_sphere() {",
+        "+fn uv_curve_roundtrip_distinguishes_projection_from_invalid_pushup_domain() {",
+        "+fn uv_curve_pushup_chord_error_is_not_zero_even_with_exact_vertices() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/curve_surface_integration.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47944026639,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "31276f58a38452015fdeb0c32925c9606fd3d912",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944026639"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1296,
+      "title": "fix(sweep1): refine rail samples for rotation-minimising section frames",
+      "head_sha": "3f72c44e86a11ceb3d0a267c2191da65e75a8599",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "3f72c44e86a11ceb3d0a267c2191da65e75a8599",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 7382,
+      "diff_hunks": 2,
+      "added_symbols": [
+        "+fn sample_sweep1_rail(rail: &Curve, stop: Stop) -> R<Vec<P3>> {",
+        "+fn go() -> bool {",
+        "+fn add(a: P, b: P) -> P {",
+        "+fn mul(a: P, k: f64) -> P {",
+        "+fn distance(a: P, b: P) -> f64 {",
+        "+fn corners(at: P, u: P, v: P) -> Vec<P> {",
+        "+fn polyline(points: Vec<P>, closed: bool) -> Curve {",
+        "+fn assert_sections(body: &BrepValue, expected: &[P], tolerance: f64) {",
+        "+fn straight_rail_preserves_asymmetric_offset_section() {",
+        "+fn quarter_circle_transports_section_without_spurious_tilt() {",
+        "+fn almost_straight_inflection_does_not_flip_the_section() {",
+        "+fn helical_rail_matches_bishop_frame_at_end() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "src/kernel_bridge.rs",
+        "tests/sweep1_frame_tests.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1283-1296.json",
+      "ci": [
+        {
+          "run_id": 47944162955,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "3f72c44e86a11ceb3d0a267c2191da65e75a8599",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944162955"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1297,
+      "title": "test(surface): analytic principal-line and off-center saddle curvature fixtures",
+      "head_sha": "b615832e34b79dd987a022162b21d5f2c6208174",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "b615832e34b79dd987a022162b21d5f2c6208174",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 6185,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn near(actual: f64, expected: f64) {",
+        "+fn dot(a: P, b: P) -> f64 {",
+        "+fn value(surface: Surface) -> Value {",
+        "+fn call(k: K, surface: &Value, params: &[f64]) -> Result<Vec<Value>, String> {",
+        "+fn curvatures(surface: &Value, u: f64, v: f64, scale: f64, k: [f64; 2]) {",
+        "+fn line_axes(surface: &Value, u: f64, v: f64, center: P, half: f64) -> [P; 2] {",
+        "+fn umbilic_nodes_return_scalars_but_do_not_invent_principal_lines() {",
+        "+fn cylinder_lines_follow_circumferential_and_axial_directions() {",
+        "+fn off_center_saddle_curvature_and_lines_match_closed_form_in_both_orientations() {",
+        "+                    // test and normal curvature of any world-space unit tangent:"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/surface_curvature_analytic_fixture_dec08.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944163375,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "b615832e34b79dd987a022162b21d5f2c6208174",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944163375"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1298,
+      "title": "test(surface): independent Patch and planar Boundary Surface residual contracts",
+      "head_sha": "d5e44c90f916f2eb8c0f402754f0287f8a5885b7",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "d5e44c90f916f2eb8c0f402754f0287f8a5885b7",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 9044,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn curve(points: Vec<[f64; 3]>, closed: bool) -> Value {",
+        "+fn segment_gap(p: Vec3, a: Vec3, b: Vec3) -> f64 {",
+        "+fn vec3(p: [f64; 3]) -> Vec3 {",
+        "+fn tilted_boundary_sheet_preserves_area_and_rim_in_both_directions() {",
+        "+fn planar_node_refuses_open_and_nonplanar_boundaries() {",
+        "+fn rim(side: usize, t: f64) -> Vec3 {",
+        "+fn stations(side: usize, ts: &[f64]) -> Result<Vec<Station>, String> {",
+        "+fn spec(points: &[Vec3]) -> FillSpec<'_> {",
+        "+fn sampled_gap(s: &NurbsSurface, target: Vec3) -> f64 {",
+        "+fn general_fill_rereads_boundary_and_interior_samples_from_final_surface() {",
+        "+fn over_budget_constraints_are_refused_before_boundary_sampling() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/patch_boundary_contract_dec08.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944179044,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "d5e44c90f916f2eb8c0f402754f0287f8a5885b7",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944179044"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1299,
+      "title": "fix(sweep2): match open section endpoints and rail directions",
+      "head_sha": "5ce450243395674722b1976580415ab7d5d65555",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "5ce450243395674722b1976580415ab7d5d65555",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 9936,
+      "diff_hunks": 2,
+      "added_symbols": [
+        "+fn sweep2_direction(points: &[P3], endpoint: P3) -> Option<bool> {",
+        "+fn sweep2_orient_to_plane(points: &mut [P3], plane: &Plane) {",
+        "+fn go() -> bool {",
+        "+fn poly(points: &[[f64; 3]], closed: bool) -> Curve {",
+        "+fn rail_error(body: &BrepValue, start: Vec3, end: Vec3) -> f64 {",
+        "+fn check_trapezoid(body: &BrepValue) {",
+        "+fn open_section_matches_both_rails_in_either_direction() {",
+        "+fn open_section_with_unequal_nonuniform_rail_parameters() {",
+        "+fn open_section_rejects_unmatched_endpoint_or_end_station() {",
+        "+fn legacy_closed_profile_with_reversed_rails_stays_solid() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "src/kernel_bridge.rs",
+        "tests/sweep2_rail_correspondence.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944217134,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "5ce450243395674722b1976580415ab7d5d65555",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944217134"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1300,
+      "title": "test(loft): independent direction, seam and native section residual fixtures",
+      "head_sha": "ddcc0a9773806ab9abf06eb6a4da324cda271441",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "ddcc0a9773806ab9abf06eb6a4da324cda271441",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 10466,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+//! Run with cargo test --locked --test loft_section_oracle -- --nocapture.",
+        "+fn go() -> bool {",
+        "+fn polyline(points: Vec<[f64; 3]>, closed: bool) -> Curve {",
+        "+fn quadratic_line(z: f64) -> Curve {",
+        "+fn rectangle(z: f64, shift: usize, reverse: bool) -> Curve {",
+        "+fn circle(z: f64, seam: f64, sweep: f64) -> Curve {",
+        "+fn loft_sheet(curves: [Curve; 3]) -> Brep {",
+        "+fn basis(knots: &[f64], count: usize, fraction: f64) -> Vec<f64> {",
+        "+fn sample(surface: &Surface, u: f64, v: f64) -> [f64; 3] {",
+        "+fn xy_error(a: [f64; 3], b: [f64; 3]) -> f64 {",
+        "+fn surfaces(brep: &Brep) -> Vec<&Surface> {",
+        "+fn record(name: &str, section: &[f64; 3], pairing: f64, limit: f64) {",
+        "+fn open_sections_reverse_and_different_nurbs_control_counts() {",
+        "+fn closed_sections_align_seams_and_winding() {",
+        "+fn circular_sections_report_native_curve_fitting_error() {",
+        "+fn solid_loft_of_shifted_rectangles_preserves_prism_volume() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/loft_section_oracle.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944247187,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "ddcc0a9773806ab9abf06eb6a4da324cda271441",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944247187"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1301,
+      "title": "test(surface): independent signed single open face offsets and focal limits",
+      "head_sha": "ba093afd1e2cd31e80090b19d014fa3e28f1fa71",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "ba093afd1e2cd31e80090b19d014fa3e28f1fa71",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 9633,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+mod single_open_surface_offset {",
+        "+    fn near(actual: f64, expected: f64, tol: f64) {",
+        "+    fn open_face(body: &Body) {",
+        "+    fn mapped_corners(source: &Body, result: &Body, map: impl Fn(Vec3) -> Vec3) {",
+        "+    fn planar_offset_signed_distance_and_reversed_normal() {",
+        "+    fn cylindrical_offset_radius_sign_and_local_collapse() {",
+        "+    fn saddle() -> Body {",
+        "+    fn fitted_carrier(body: &Body) -> NurbsSurface {",
+        "+    fn saddle_offset_matches_independent_signed_normal_samples() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/omega_kernel07_solid_edit.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944273581,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "ba093afd1e2cd31e80090b19d014fa3e28f1fa71",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944273581"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1302,
+      "title": "feat(mesh): independent exact-position topology vertex and edge queries",
+      "head_sha": "f6433cb5329fd05579407d3869132a8df2de7012",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "f6433cb5329fd05579407d3869132a8df2de7012",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 13426,
+      "diff_hunks": 3,
+      "added_symbols": [
+        "+pub mod mesh_topology_view;",
+        "+pub struct TopologyVertexId(pub usize);",
+        "+pub enum EdgeClass {",
+        "+pub struct MeshTopologyView {",
+        "+fn edge(a: TopologyVertexId, b: TopologyVertexId) -> TopologyEdge {",
+        "+fn face_edges([a, b, c]: [TopologyVertexId; 3]) -> [TopologyEdge; 3] {",
+        "+impl MeshTopologyView {",
+        "+    pub fn build(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<Self, String> {",
+        "+    pub fn points(&self) -> &[[f64; 3]] {",
+        "+    pub fn topology_id(&self, mesh_vertex_index: usize) -> Option<TopologyVertexId> {",
+        "+    pub fn mesh_vertex_indices(&self, id: TopologyVertexId) -> Option<&[usize]> {",
+        "+    pub fn face_vertices(&self, face_index: usize) -> Option<[TopologyVertexId; 3]> {",
+        "+    pub fn vertex_faces(&self, id: TopologyVertexId) -> Option<&[usize]> {",
+        "+    pub fn edges(&self) -> impl Iterator<Item = (TopologyEdge, &[usize])> + '_ {",
+        "+    pub fn edge_faces(&self, a: TopologyVertexId, b: TopologyVertexId) -> Option<&[usize]> {",
+        "+    pub fn edge_class(&self, a: TopologyVertexId, b: TopologyVertexId) -> Option<EdgeClass> {",
+        "+    pub fn face_neighbours(",
+        "+fn go() -> bool {",
+        "+fn seam() -> Mesh {",
+        "+fn numbers(ids: &[usize]) -> Vec<Value> {",
+        "+fn raw_query(kind: K, mesh: &Value, a: f64, b: f64) -> Vec<Value> {",
+        "+fn raw_edges(kind: K, mesh: &Value) -> Vec<[[f64; 3]; 2]> {",
+        "+fn split_seam_distinguishes_both_index_spaces_without_editing_mesh() {",
+        "+fn split_seam_has_six_raw_edges_but_five_topology_edges() {",
+        "+fn nonmanifold_edge_returns_sorted_faces_and_excludes_point_only_contact() {",
+        "+fn tetrahedron_has_no_boundary_and_all_other_faces_are_neighbours() {",
+        "+fn invalid_inputs_and_cancellation_do_not_create_repaired_meshes() {"
+      ],
+      "changed_files_reported": 3,
+      "actual_paths": [
+        "src/lib.rs",
+        "src/mesh_topology_view.rs",
+        "tests/mesh_topology_index_contract.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944317743,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "f6433cb5329fd05579407d3869132a8df2de7012",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944317743"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1303,
+      "title": "fix(mesh): validate Mesh Smooth iterations and reuse Laplacian buffers",
+      "head_sha": "0bea842f776e73b412916448ecc613283e52cf64",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "0bea842f776e73b412916448ecc613283e52cf64",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 9829,
+      "diff_hunks": 5,
+      "added_symbols": [
+        "+fn go() -> bool {",
+        "+fn near(actual: f64, expected: f64) {",
+        "+fn fan() -> Mesh {",
+        "+fn octahedron() -> Mesh {",
+        "+fn same_topology(original: &Mesh, result: &Mesh) {",
+        "+fn fixed_bits(original: &Mesh, result: &Mesh, indices: &[usize]) {",
+        "+fn volume(m: &Mesh) -> f64 {",
+        "+fn open_fan_boundary_and_isolated_vertex_are_bitwise_fixed() {",
+        "+fn closed_octahedron_has_analytic_shrinkage_not_exact_volume_preservation() {",
+        "+fn no_op_settings_preserve_all_bits_and_invalid_settings_fail() {",
+        "+fn node_rejects_non_integer_or_out_of_range_iterations() {",
+        "+fn checkerboard_grid(side: u32) -> Mesh {",
+        "+fn medium_grid_twenty_iterations_match_interior_fourier_mode() {",
+        "+fn benchmark_laplacian_grid() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "src/mesh_fabrication.rs",
+        "tests/mesh_smoothing_fixtures.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944355527,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "0bea842f776e73b412916448ecc613283e52cf64",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944355527"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1304,
+      "title": "test(brep): independent planar trimmed-face UV classification fixtures",
+      "head_sha": "844fbec35c04796f76180397c415f229b0a27cc9",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "844fbec35c04796f76180397c415f229b0a27cc9",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 12584,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+enum Location {",
+        "+struct Chart {",
+        "+impl Chart {",
+        "+    fn from_surface(surface: &Surface) -> Self {",
+        "+    fn world(self, uv: Vec2) -> Vec3 {",
+        "+    fn uv(self, world: Vec3) -> Vec2 {",
+        "+struct QueryFixture {",
+        "+impl QueryFixture {",
+        "+    fn from_snapshot(snapshot: &BrepSnapshot) -> Self {",
+        "+    fn locate(&self, uv: Vec2) -> Location {",
+        "+fn authored(reverse: bool, holes_first: bool) -> Brep {",
+        "+fn cases() -> [([f64; 2], Location); 20] {",
+        "+fn authored_uv_regions_ignore_wire_order_and_orientation() {",
+        "+fn authored_uv_boundary_band_precedes_parity_on_both_sides() {",
+        "+fn native_patch_snapshot_preserves_trimmed_regions_without_mesh() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/trimmed_face_uv_query_dec08.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944356689,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "844fbec35c04796f76180397c415f229b0a27cc9",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944356689"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1305,
+      "title": "test(mesh): independent analytic plane section and parallel contour fixtures",
+      "head_sha": "ca39a53da0795d293aeb850c62094ca7a72a7f44",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "ca39a53da0795d293aeb850c62094ca7a72a7f44",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": false,
+      "patch_retrieved": true,
+      "diff_chars": 8625,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {",
+        "+fn slice(mesh: &Mesh, z: f64, normal: [f64; 3]) -> Vec<Arc<Curve>> {",
+        "+fn prism(polygon: &[[f64; 2]], heights: &[f64]) -> Mesh {",
+        "+fn square() -> [[f64; 2]; 4] {",
+        "+fn regular_polygon(count: u32, radius: f64, center_x: f64) -> Vec<[f64; 2]> {",
+        "+fn near(actual: f64, expected: f64) {",
+        "+fn on_edge(p: [f64; 3], a: [f64; 2], b: [f64; 2]) -> bool {",
+        "+fn assert_ring(curve: &Curve, polygon: &[[f64; 2]], z: f64, perimeter: f64, area: f64) {",
+        "+fn assert_segment(curves: &[Arc<Curve>], a: [f64; 3], b: [f64; 3]) {",
+        "+fn transverse_triangle_returns_analytic_endpoints_in_both_directions() {",
+        "+fn shared_plane_edge_with_faces_on_opposite_sides_is_not_duplicated() {",
+        "+fn cube_midsection_is_one_closed_square_under_normal_and_face_reversal() {",
+        "+fn cylinder_mesh_parallel_contours_match_polygon_not_ideal_circle() {",
+        "+fn disconnected_cube_and_cylinder_produce_two_independent_closed_loops() {",
+        "+fn fully_coplanar_triangle_retains_legacy_empty_section_policy() {",
+        "+fn cylinder_slice_through_shared_middle_ring_has_no_duplicates_or_gaps() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/mesh_plane_section_analytic_fixtures.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944357980,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "ca39a53da0795d293aeb850c62094ca7a72a7f44",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944357980"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1306,
+      "title": "feat(mesh): target-count QEM decimation of real geometry",
+      "head_sha": "c2c463030d03bee8236027dd51dd85b203a34cb4",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "c2c463030d03bee8236027dd51dd85b203a34cb4",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": false,
+      "patch_retrieved": true,
+      "diff_chars": 37403,
+      "diff_hunks": 7,
+      "added_symbols": [
+        "+          cargo test --locked --test mesh_decimation_contract -- --nocapture --test-threads=1 2>&1 | tee -a mesh-decimation-evidence.txt",
+        "+cargo test --locked --test mesh_decimation_contract -- --nocapture --test-threads=1",
+        "+test and uploads a SHA-named log. The existing Check workflow is separate and",
+        "+mod decimation;",
+        "+struct Quadric([f64; 10]);",
+        "+impl Quadric {",
+        "+    fn plane(n: Vec3, p: Vec3) -> Self {",
+        "+    fn sum(self, other: Self) -> Self {",
+        "+    fn at(self, p: Vec3) -> f64 {",
+        "+    fn parameter(self, a: Vec3, b: Vec3) -> f64 {",
+        "+struct Candidate {",
+        "+impl Ord for Candidate {",
+        "+    fn cmp(&self, other: &Self) -> Ordering {",
+        "+impl PartialOrd for Candidate {",
+        "+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {",
+        "+impl PartialEq for Candidate {",
+        "+    fn eq(&self, other: &Self) -> bool {",
+        "+impl Eq for Candidate {}",
+        "+fn normal(points: [Vec3; 3]) -> Option<Vec3> {",
+        "+fn array(p: Vec3) -> [f64; 3] {",
+        "+fn sorted(mut face: [usize; 3]) -> [usize; 3] {",
+        "+struct State {",
+        "+impl State {",
+        "+    fn new(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<Self, String> {",
+        "+    fn neighbours(&self, v: usize) -> BTreeSet<usize> {",
+        "+    fn offer(&mut self, u: usize, v: usize) {",
+        "+    fn collapse(&mut self, candidate: Candidate) -> bool {",
+        "+    fn simplify(&mut self, target: usize, stop: &dyn Fn() -> bool) -> Result<(), String> {",
+        "+    fn output(self) -> Result<Mesh, String> {",
+        "+struct Surface {"
+      ],
+      "changed_files_reported": 5,
+      "actual_paths": [
+        ".github/workflows/mesh-decimation-contract.yml",
+        "docs/development/MESH_DECIMATION_QEM.md",
+        "src/gh_params_mesh.rs",
+        "src/gh_params_mesh/decimation.rs",
+        "tests/mesh_decimation_contract.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944948489,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "c2c463030d03bee8236027dd51dd85b203a34cb4",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944948489"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1307,
+      "title": "test(uv): independent planar, cylinder, sphere and seam oracles",
+      "head_sha": "711ab11f7c24c8962cd18d90796bbf687cf542a2",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "711ab11f7c24c8962cd18d90796bbf687cf542a2",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": false,
+      "patch_retrieved": true,
+      "diff_chars": 15663,
+      "diff_hunks": 2,
+      "added_symbols": [
+        "+  passing production test until exercised with the actual UV module.",
+        "+dependency head), copy the staged test to the root tests directory:",
+        "+    cargo test --locked --test mesh_uv_projection_oracles",
+        "+implementation; keep the dependency and the production test status explicit.",
+        "+fn mesh(vertices: Vec<[f64; 3]>, triangles: Vec<[u32; 3]>) -> Arc<Mesh> {",
+        "+fn near(actual: f64, expected: f64) {",
+        "+fn near_uv(actual: Uv, expected: Uv) {",
+        "+fn twice_area([a, b, c]: [Uv; 3]) -> f64 {",
+        "+fn assert_packed(layout: UvLayout, positive: bool) {",
+        "+fn planar_signed_coordinates_and_reordered_winding() {",
+        "+fn cylinder(split: bool) -> Arc<Mesh> {",
+        "+fn assert_cylinder_corners(layout: &UvLayout) {",
+        "+fn welded_cylinder_one_cut_preserves_original_vertex_correspondence() {",
+        "+fn already_split_cylinder_exports_distinct_vertex_uvs_without_welding() {",
+        "+fn sphere_both_poles_and_equatorial_corner_order() {",
+        "+fn cylinder_rejects_axis_crossing_edge() {",
+        "+fn sphere_rejects_center_crossing_edge() {",
+        "+fn near_antipodal_cylinder_does_not_cross_axis() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "docs/development/MESH_UV_ORACLES_20261208.md",
+        "tests/fixtures/mesh_uv_projection_oracles.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944499318,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "711ab11f7c24c8962cd18d90796bbf687cf542a2",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944499318"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1308,
+      "title": "feat(implicit): exact primitive cylinder, torus and capsule SDFs",
+      "head_sha": "83e090519fe4be4e444a13f5c96ce729e9706ae7",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "83e090519fe4be4e444a13f5c96ce729e9706ae7",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": false,
+      "patch_retrieved": true,
+      "diff_chars": 7423,
+      "diff_hunks": 3,
+      "added_symbols": [
+        "+pub fn cylinder_sdf(p: [f64; 3], radius: f64, half_height: f64) -> f64 {",
+        "+pub fn torus_sdf(p: [f64; 3], major_radius: f64, minor_radius: f64) -> f64 {",
+        "+pub fn capsule_sdf(p: [f64; 3], radius: f64, half_segment: f64) -> f64 {",
+        "+fn assert_distance(actual: f64, expected: f64) {",
+        "+fn existing_sphere_and_box_sign_and_distance_contracts() {",
+        "+fn capped_cylinder_side_cap_and_rim_have_euclidean_distances() {",
+        "+fn ring_torus_has_a_hole_and_a_circular_tube() {",
+        "+fn capsule_has_a_cylindrical_body_and_hemispherical_ends() {",
+        "+fn primitive_distances_scale_without_squaring_overflow_or_underflow() {",
+        "+fn new_primitives_do_not_mask_invalid_parameters_or_coordinates() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "src/implicit.rs",
+        "tests/primitive_sdf_regressions.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944517703,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "83e090519fe4be4e444a13f5c96ce729e9706ae7",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944517703"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1309,
+      "title": "test(mesh): independent QuadRemesh quality oracle and design audit (#1054)",
+      "head_sha": "227a9ee335fbd7b87d00eb663f76b179c676b808",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "227a9ee335fbd7b87d00eb663f76b179c676b808",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 20853,
+      "diff_hunks": 2,
+      "added_symbols": [
+        "+- #1078 [Check](https://github.com/07egta/NODES/actions/runs/47822245858) and #1144 [Check](https://github.com/07egta/NODES/actions/runs/47844051928): completed failure at Linux f",
+        "+1. Preserve hard features and boundary loops as first-class constraints; compare independent bidirectional distances and topology before accepting. Do not silently close holes or "
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "docs/development/QUAD_REMESH_QUALITY_AUDIT_1054.md",
+        "scripts/quad_remesh_quality_oracle.mjs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944561934,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "227a9ee335fbd7b87d00eb663f76b179c676b808",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944561934"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1310,
+      "title": "fix(point-cloud): robust density-scaled local PCA normals",
+      "head_sha": "5fea9d67124a122cba701e1535244b9892601e24",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "5fea9d67124a122cba701e1535244b9892601e24",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": false,
+      "patch_retrieved": true,
+      "diff_chars": 15876,
+      "diff_hunks": 6,
+      "added_symbols": [
+        "+cargo test --release --locked --test point_cloud_normal_regressions -- --nocapture --test-threads=1",
+        "+The integration test prints end-to-end elapsed milliseconds and mean/max unsigned",
+        "+mod local_normals;",
+        "+fn dot(a: Point, b: Point) -> f64 {",
+        "+fn sub(a: Point, b: Point) -> Point {",
+        "+fn median(values: &mut [f64]) -> f64 {",
+        "+fn weighted_plane(points: &[Point], weights: &[f64]) -> Option<(Point, Point)> {",
+        "+pub(super) fn estimate(local: &[Point], stop: &dyn Fn() -> bool) -> Result<Point, String> {",
+        "+fn unit(p: Point) -> Point {",
+        "+fn angle(a: Point, b: Point) -> f64 {",
+        "+fn grid(curved: bool, nonuniform: bool, outliers: bool) -> (Vec<Point>, Vec<Point>) {",
+        "+fn sphere(n: usize) -> Vec<Point> {",
+        "+fn baseline(points: &[Point], k: usize) -> Vec<Point> {",
+        "+fn errors(normals: &[Point], truth: &[Point]) -> (f64, f64) {",
+        "+fn compare(label: &str, points: &[Point], truth: &[Point]) -> ((f64, f64), (f64, f64)) {",
+        "+fn analytic_plane_and_density() {",
+        "+fn analytic_sphere_and_plane_contamination() {",
+        "+fn scale_translation_small_support_and_degeneracy() {"
+      ],
+      "changed_files_reported": 4,
+      "actual_paths": [
+        "docs/development/POINT_CLOUD_LOCAL_NORMALS.md",
+        "src/point_cloud.rs",
+        "src/point_cloud/local_normals.rs",
+        "tests/point_cloud_normal_regressions.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1297-1310.json",
+      "ci": [
+        {
+          "run_id": 47944566345,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "5fea9d67124a122cba701e1535244b9892601e24",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944566345"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1311,
+      "title": "fix(implicit): zero-width smooth Booleans and analytic boundary fixtures",
+      "head_sha": "1ccf95b4300397c02c499786f74631cf65589d32",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "1ccf95b4300397c02c499786f74631cf65589d32",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": false,
+      "patch_retrieved": true,
+      "diff_chars": 9220,
+      "diff_hunks": 7,
+      "added_symbols": [
+        "+fn blend_distances(da: f64, db: f64, op: u8, round_intersection: bool, blend: f64) -> f64 {",
+        "+    fn smooth_boolean_analytic_values_and_blend_width() {",
+        "+    fn smooth_boolean_symmetry_order_and_sharp_limits() {",
+        "+    fn smooth_boolean_plane_zero_set_has_continuous_first_derivatives() {",
+        "+    fn zero_width_node_matches_sharp_modes_and_rejects_invalid_widths() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "src/implicit_fields.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47944575370,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "1ccf95b4300397c02c499786f74631cf65589d32",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944575370"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1312,
+      "title": "feat(mesh): area-weighted barycentric normals with crease-aware fans",
+      "head_sha": "2412b5cac9ff07f720f0c8d6594b9334e660f29d",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "2412b5cac9ff07f720f0c8d6594b9334e660f29d",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 11635,
+      "diff_hunks": 3,
+      "added_symbols": [
+        "+pub mod normal_sampling;",
+        "+struct FaceNormal {",
+        "+fn direction(v: P) -> Option<P> {",
+        "+pub struct MeshNormalSampler<'a> {",
+        "+    pub fn new(mesh: &'a Mesh, crease_degrees: f64, stop: Stop<'_>) -> Result<Self, String> {",
+        "+    fn smooth(&self, a: usize, b: usize) -> bool {",
+        "+    fn corner_normal(&self, face: usize, vertex: u32, stop: Stop<'_>) -> Result<P, String> {",
+        "+    pub fn sample(&self, face: usize, u: f64, v: f64, stop: Stop<'_>) -> Result<P, String> {",
+        "+fn never() -> bool {",
+        "+fn check(actual: [f64; 3], expected: [f64; 3]) {",
+        "+fn fold() -> Mesh {",
+        "+fn known_triangle_and_invalid_barycentrics() {",
+        "+fn unequal_area_weights_and_interior_barycentric_normal() {",
+        "+fn crease_is_discontinuous_on_the_same_shared_edge() {",
+        "+fn regular_cylinder_radial_error_and_smooth_diagonals() {",
+        "+fn point_only_and_duplicate_coordinate_contacts_do_not_smooth() {",
+        "+fn non_manifold_edges_and_undefined_faces_are_barriers() {"
+      ],
+      "changed_files_reported": 3,
+      "actual_paths": [
+        "src/mesh_tools.rs",
+        "src/mesh_tools/normal_sampling.rs",
+        "tests/mesh_normal_sampling.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47944596118,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "2412b5cac9ff07f720f0c8d6594b9334e660f29d",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944596118"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1313,
+      "title": "test(subd): mixed crease lineage, semi-sharp corner release and boundary retention",
+      "head_sha": "d56a66385e263973c242647ebe48c2a09e521959",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "d56a66385e263973c242647ebe48c2a09e521959",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 6225,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn go() -> bool {",
+        "+fn folded_strip(hard: BTreeSet<Edge>, finite: BTreeMap<Edge, f64>) -> Cage {",
+        "+fn incidence(cage: &Cage) -> BTreeMap<Edge, usize> {",
+        "+fn boundary(counts: &BTreeMap<Edge, usize>) -> BTreeSet<Edge> {",
+        "+fn children(edge: Edge, old_count: usize, new_edges: &BTreeSet<Edge>) -> [Edge; 2] {",
+        "+fn split_all(",
+        "+fn verify_step(old: &Cage, expected_counts: (usize, usize, usize)) -> Cage {",
+        "+fn near(actual: [f64; 3], expected: [f64; 3]) {",
+        "+fn mixed_finite_seam_expires_without_losing_hard_or_implicit_boundary() {",
+        "+fn permanent_seam_corners_survive_three_levels_with_finite_boundary_tag() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/subd_mixed_crease_lineage.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47944705335,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "d56a66385e263973c242647ebe48c2a09e521959",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944705335"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1314,
+      "title": "test(implicit): analytic SDF mesh topology, clipping and resolution audit",
+      "head_sha": "83982ea673befa96611786e585418fd2938fb9ae",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "83982ea673befa96611786e585418fd2938fb9ae",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 9341,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn sub(a: Point, b: Point) -> Point {",
+        "+fn dot(a: Point, b: Point) -> f64 {",
+        "+fn cross(a: Point, b: Point) -> Point {",
+        "+fn norm(a: Point) -> f64 {",
+        "+fn centroid(a: Point, b: Point, c: Point) -> Point {",
+        "+fn topology(mesh: &Mesh, expected_euler: isize) {",
+        "+fn sphere(p: Point) -> f64 {",
+        "+fn sphere_gradient(p: Point) -> Point {",
+        "+fn torus(p: Point) -> f64 {",
+        "+fn torus_gradient(p: Point) -> Point {",
+        "+fn check_resolution(",
+        "+        // all-target test log even when libtest captures println! output.",
+        "+fn shifted_sphere_iso_offset_accuracy_and_outward_normals() {",
+        "+fn torus_preserves_the_handle_and_inner_outward_normals() {",
+        "+fn clipped_plane_has_closed_caps_and_outward_planar_normals() {",
+        "+fn subgrid_sphere_documents_sampling_limit() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/sdf_mesh_analytic_topology.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47944701726,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "83982ea673befa96611786e585418fd2938fb9ae",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944701726"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1315,
+      "title": "feat(voxel): sparse binary dilation, erosion, opening and closing",
+      "head_sha": "5f73b6a323509102c0d339d59deefc7ae4bc6981",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "5f73b6a323509102c0d339d59deefc7ae4bc6981",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 12346,
+      "diff_hunks": 3,
+      "added_symbols": [
+        "+pub mod voxel_morphology;",
+        "+pub enum Connectivity {",
+        "+pub enum Operation {",
+        "+fn valid(cell: Cell) -> bool {",
+        "+fn poll(stop: &dyn Fn() -> bool) -> Result<(), String> {",
+        "+fn offsets(connectivity: Connectivity) -> Vec<Cell> {",
+        "+fn neighbor(cell: Cell, offset: Cell) -> Cell {",
+        "+fn step(",
+        "+pub fn apply(",
+        "+fn cube(lo: i64, hi: i64) -> BTreeSet<Cell> {",
+        "+fn run(",
+        "+fn oracle(",
+        "+fn single_cell_has_analytic_balls() {",
+        "+fn opening_removes_spur_and_closing_fills_cavity() {",
+        "+fn all_operations_match_independent_dense_oracle() {",
+        "+fn empty_identity_negative_coordinates_and_limits() {",
+        "+fn large_dense_and_sparse_performance_fixture() {"
+      ],
+      "changed_files_reported": 3,
+      "actual_paths": [
+        "src/lib.rs",
+        "src/voxel_morphology.rs",
+        "tests/voxel_morphology.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47944738656,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "5f73b6a323509102c0d339d59deefc7ae4bc6981",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944738656"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1316,
+      "title": "feat(point-cloud): deterministic voxel representatives and exact-count sampling",
+      "head_sha": "2d81112e44fe97f5f42e5e7243726e53bd8e11ed",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "2d81112e44fe97f5f42e5e7243726e53bd8e11ed",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 20939,
+      "diff_hunks": 5,
+      "added_symbols": [
+        "+cargo test --locked --test point_cloud_downsample",
+        "+cargo test --release --locked --test point_cloud_downsample million_point_downsample_measurement -- --ignored --nocapture --test-threads=1",
+        "+pub mod downsample;",
+        "+pub struct VoxelSample {",
+        "+struct Cell {",
+        "+impl Cell {",
+        "+    fn new(point: Point, index: usize) -> Self {",
+        "+    fn add(&mut self, point: Point) {",
+        "+    fn centroid(&self) -> Point {",
+        "+fn cell_key(point: Point, size: f64) -> Result<Key, String> {",
+        "+fn cells(",
+        "+pub(super) fn centroid_points(",
+        "+fn point_cmp(a: Point, b: Point) -> Ordering {",
+        "+pub fn voxel_representatives(",
+        "+fn spread_bits(mut x: u64) -> u64 {",
+        "+fn morton(point: Point, lo: Point, hi: Point) -> u64 {",
+        "+pub fn sample_count(",
+        "+fn grid(side: usize) -> Vec<Point> {",
+        "+fn voxel_boundaries_ties_and_attributes() {",
+        "+fn translated_centroid_and_planar_grid() {",
+        "+fn exact_count_and_input_order_contract() {",
+        "+fn invalid_and_cancelled_inputs() {",
+        "+fn spherical_representatives_remain_on_surface() {",
+        "+fn measure(name: &str, points: &[Point], sample: impl Fn() -> Vec<Point>) {",
+        "+fn million_point_downsample_measurement() {"
+      ],
+      "changed_files_reported": 4,
+      "actual_paths": [
+        "docs/development/POINT_CLOUD_DOWNSAMPLE.md",
+        "src/point_cloud.rs",
+        "src/point_cloud/downsample.rs",
+        "tests/point_cloud_downsample.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47944755202,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "2d81112e44fe97f5f42e5e7243726e53bd8e11ed",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944755202"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1317,
+      "title": "test(sketch): analytic driving-dimension edit fixtures (#1053)",
+      "head_sha": "498a5e45a9cce4526065946ec364f13744504644",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "498a5e45a9cce4526065946ec364f13744504644",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 7982,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+//! Run with `cargo test --locked --test sketch_1053_dimensions -- --nocapture`.",
+        "+fn near(actual: f64, expected: f64) {",
+        "+fn point(session: &SketchSession, id: &str) -> Vec2 {",
+        "+fn dimension_at(session: &SketchSession, line: usize) -> String {",
+        "+fn check_solve(session: &SketchSession, attempt: &SolveAttempt, dof: usize, label: &str) {",
+        "+    // existing cargo test CI logs even when the Rust harness captures println!.",
+        "+fn check_point(session: &SketchSession, id: &str, x: f64, y: f64) {",
+        "+fn check_ray(session: &SketchSession, length: f64, degrees: f64) {",
+        "+fn length_and_relative_angle_batch_edit_round_trip() {",
+        "+fn two_distances_keep_the_positive_intersection_branch() {",
+        "+fn coordinate_distances_and_radius_batch_edit_preserve_quadrant() {",
+        "+fn signed_line_angle_edits_use_radians_not_degrees() {",
+        "+fn distance_only_has_one_remaining_degree_of_freedom() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/sketch_1053_dimensions.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47944806561,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "498a5e45a9cce4526065946ec364f13744504644",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944806561"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1318,
+      "title": "test(sketch): independent geometric constraint, residual and DOF contracts (#1053)",
+      "head_sha": "08df11cca4e14dc00b2a58f3d98346f716fad539",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "08df11cca4e14dc00b2a58f3d98346f716fad539",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 10991,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn point(sk: &mut Sketch, x: f64, y: f64, fixed: bool) -> usize {",
+        "+fn line(sk: &mut Sketch, a: usize, b: usize) -> usize {",
+        "+fn constrain(sk: &mut Sketch, kind: ConstraintKind) -> String {",
+        "+fn position(sk: &Sketch, p: usize) -> Vec2 {",
+        "+fn near(value: f64, expected: f64) {",
+        "+fn solved(sk: &mut Sketch, dof: usize) -> SolveReport {",
+        "+fn unit_direction(sk: &Sketch, a: usize, b: usize) -> Vec2 {",
+        "+fn parallel_and_perpendicular_of_oblique_reference_with_reversed_endpoints() {",
+        "+fn horizontal_and_vertical_line_and_point_forms() {",
+        "+fn coincidence_preserves_floating_translation_then_removes_it_at_origin() {",
+        "+fn concentric_circles_keep_independent_radii() {",
+        "+fn line_circle_tangency_is_distance_to_supporting_line() {",
+        "+fn circle_circle_tangency_external_and_internal_branches() {",
+        "+fn duplicate_horizontal_is_redundant_not_a_conflict() {",
+        "+fn fixed_nondegenerate_lines_cannot_be_parallel_and_perpendicular() {",
+        "+fn conflicting_coincidences_cannot_commit_a_compromise() {",
+        "+fn invalid_geometric_references_are_rejected_without_mutation() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/sketch_geometric_1053_contract.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47944846690,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "08df11cca4e14dc00b2a58f3d98346f716fad539",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47944846690"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1319,
+      "title": "test(cad): independent multi-shape Bake metadata fixtures (#1134)",
+      "head_sha": "1ecad8d78fba8bc88c2c533145da6ccf6842ed56",
+      "observed_base_sha": "99aa98472eab0354d94b3a14da100149f8d5b67a",
+      "observed_base_ref": "feat/independent-cad-scene-1062-403",
+      "latest_head_sha": "1ecad8d78fba8bc88c2c533145da6ccf6842ed56",
+      "latest_base_sha": "99aa98472eab0354d94b3a14da100149f8d5b67a",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 7822,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn metadata(label: &str, alpha: u8) -> CadMetadata {",
+        "+fn assert_metadata(project: &Project, id: ObjectId, label: &str, alpha: u8) {",
+        "+fn mesh() -> Value {",
+        "+fn shape_cases() -> [(&'static str, u8, Value); 6] {",
+        "+fn bake_attributes_are_preserved_for_six_geometry_kinds() {",
+        "+fn bake_distinct_slots_and_refresh_do_not_mix_metadata() {",
+        "+fn bake_uses_explicit_metadata_and_rejects_invalid_metadata_atomically() {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/bake_metadata_fixtures.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47945660393,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "1ecad8d78fba8bc88c2c533145da6ccf6842ed56",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47945660393"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1320,
+      "title": "test(topology): independent save/reload and re-evaluation reference oracle (#1052)",
+      "head_sha": "e17d47d9295b450961975e028ad2ea19846a22e1",
+      "observed_base_sha": "5f6d20fe49d42e25f9634c5a974f1b0aada6fae2",
+      "observed_base_ref": "feat/1052-persistent-topology-lineage",
+      "latest_head_sha": "e17d47d9295b450961975e028ad2ea19846a22e1",
+      "latest_base_sha": "5f6d20fe49d42e25f9634c5a974f1b0aada6fae2",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 10118,
+      "diff_hunks": 1,
+      "added_symbols": [
+        "+fn invalid(message: &str) -> KernelError {",
+        "+fn make_box(size: [f64; 3]) -> Result<Body> {",
+        "+fn certified(size: [f64; 3]) -> Result<Body> {",
+        "+fn point(size: [f64; 3], role: [f64; 3]) -> Vec3 {",
+        "+fn near(a: Vec3, b: Vec3) -> bool {",
+        "+fn face_at(body: &Body, p: Vec3) -> Result<Entity> {",
+        "+fn edge_at(body: &Body, p: Vec3) -> Result<Entity> {",
+        "+fn vertex_at(body: &Body, p: Vec3) -> Result<Entity> {",
+        "+fn entity_at(body: &Body, size: [f64; 3], role: [f64; 3]) -> Result<Entity> {",
+        "+fn capture_all(tracked: &mut TrackedBody) -> Result<Vec<([f64; 3], Reference)>> {",
+        "+fn reload(body: &TrackedBody) -> Result<TrackedBody> {",
+        "+fn assert_roles(",
+        "+fn all_box_roles_survive_save_then_two_dimension_regenerations() -> Result<()> {",
+        "+fn coincident_unproven_replacement_does_not_retarget_any_subentity() -> Result<()> {",
+        "+fn split_face_stays_ambiguous_across_reload_and_identity_evaluation() -> Result<()> {",
+        "+fn split_edge_stays_ambiguous_after_reload_without_nearest_fallback() -> Result<()> {",
+        "+fn removed_fillet_edge_never_becomes_a_blend_face_after_reload() -> Result<()> {"
+      ],
+      "changed_files_reported": 1,
+      "actual_paths": [
+        "tests/persistent_topology_reload_oracle.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47945728587,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "e17d47d9295b450961975e028ad2ea19846a22e1",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47945728587"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1321,
+      "title": "test(drafting): independent concave, hole and rotated hatch contracts",
+      "head_sha": "32109aad4bc6b218ffbb712309acb03ab434deb1",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "32109aad4bc6b218ffbb712309acb03ab434deb1",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": false,
+      "patch_retrieved": true,
+      "diff_chars": 12245,
+      "diff_hunks": 3,
+      "added_symbols": [
+        "+cargo test --locked --test hatch_analytic_oracles",
+        "+cargo test --locked --test hatch_drafting_contract",
+        "+it is deliberately stored outside Cargo's auto-discovered test roots.",
+        "+//! once drafting_style is present. Intentionally not a main Cargo test target.",
+        "+mod oracles;",
+        "+fn frame(model: f64) -> ViewFrame {",
+        "+fn style(c: &Case, spacing: f64, angle: f64, space: PatternSpace) -> HatchStyle {",
+        "+fn actual(c: &Case, model: f64) -> Vec<Segment> {",
+        "+fn independent_hatch_geometry_and_winding() {",
+        "+fn invalid_hatch_parameters_do_not_emit_strokes() {",
+        "+pub(crate) struct Case {",
+        "+fn p(x: f64, y: f64) -> Vec2 {",
+        "+fn polygon(points: &[Vec2]) -> Loop2 {",
+        "+fn u_case(rotated: bool, phase: f64) -> Case {",
+        "+pub(crate) fn cases() -> Vec<Case> {",
+        "+pub(crate) fn assert_segments(name: &str, actual: &[Segment], expected: &[Segment]) {",
+        "+fn fixture_area_lattice_and_paper_contract() {"
+      ],
+      "changed_files_reported": 3,
+      "actual_paths": [
+        "docs/development/HATCH_ANALYTIC_CONTRACT.md",
+        "tests/fixtures/hatch/drafting_adapter.rs",
+        "tests/hatch_analytic_oracles.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47945752885,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "32109aad4bc6b218ffbb712309acb03ab434deb1",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47945752885"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1322,
+      "title": "feat: deterministic conservative 2D laser-cut nesting",
+      "head_sha": "abf504191e203b5da4dc0377e3f9bc68c8919f76",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "abf504191e203b5da4dc0377e3f9bc68c8919f76",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": false,
+      "patch_retrieved": true,
+      "diff_chars": 24210,
+      "diff_hunks": 4,
+      "added_symbols": [
+        "+cargo test --locked --test laser_nesting_tests -- --nocapture --test-threads=1",
+        "+These numbers are analytic expectations, not observed native test results. Authoring environment: no cargo/rustc/rustfmt and direct GitHub DNS unavailable. Existing Check workflow",
+        "+pub struct NestingSettings {",
+        "+pub enum NestingError {",
+        "+pub struct Placement {",
+        "+pub struct NestingResult {",
+        "+impl NestingResult {",
+        "+    pub fn success_rate(&self) -> f64 {",
+        "+fn region_bounds(region: &Region2) -> Option<Aabb2> {",
+        "+fn transform(region: &Region2, degrees: f64, shift: Vec2) -> Option<Region2> {",
+        "+fn separated(a: Aabb2, b: Aabb2, gap: f64) -> bool {",
+        "+fn push_free(free: &mut Vec<Aabb2>, min: Vec2, max: Vec2) {",
+        "+fn split_free(free: &mut Vec<Aabb2>, slot: usize, cut: Vec2) {",
+        "+struct Oriented {",
+        "+struct Candidate {",
+        "+pub fn nest(parts: &[Region2], settings: &NestingSettings) -> Result<NestingResult, NestingError> {",
+        "+pub mod laser_nesting;",
+        "+fn rect(w: f64, h: f64) -> Region2 {",
+        "+fn settings(w: f64, h: f64, gap: f64) -> NestingSettings {",
+        "+fn verify_lines(result: &NestingResult, parts: &[Region2], s: &NestingSettings) {",
+        "+fn rotation_changes_feasibility_and_exact_cardinal_fit() {",
+        "+fn exact_spacing_and_sheet_margin() {",
+        "+fn hole_area_and_concavity_preserved() {",
+        "+fn arcs_are_preserved_and_separated() {",
+        "+fn arbitrary_rotation_and_invalid_input() {",
+        "+fn repeatable_batch_metrics() {"
+      ],
+      "changed_files_reported": 4,
+      "actual_paths": [
+        "docs/development/LASER_NESTING_2D.md",
+        "src/laser_nesting.rs",
+        "src/lib.rs",
+        "tests/laser_nesting_tests.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47945893105,
+          "conclusion": "success",
+          "status": "completed",
+          "head_sha_returned": "abf504191e203b5da4dc0377e3f9bc68c8919f76",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47945893105"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1323,
+      "title": "fix(ui): file picker keyboard focus restoration and safe overwrite focus",
+      "head_sha": "4481070ac9eef8798034ba9b307b6bf41b579706",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "4481070ac9eef8798034ba9b307b6bf41b579706",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 17976,
+      "diff_hunks": 10,
+      "added_symbols": [
+        "+  Shift+Tab test leaves backward traversal to egui. File/Edit/View/Help use",
+        "+Existing toolbar and file picker tests remain; no test is claimed passing",
+        "+No local compilation, formatting, Clippy, test execution or Windows",
+        "+    fn restore_return_focus(&self, ctx: &egui::Context, is_top_modal: bool) {",
+        "+    fn keyboard_picker_restores_launcher_after_cancel_and_accept() {",
+        "+    fn keyboard_overwrite_starts_on_back_and_returns_to_filename() {",
+        "+    fn keyboard_file_row_focus_survives_insertion_and_draws_a_ring() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "docs/development/tasks/ui-keyboard-picker-focus-dec08.md",
+        "src/file_picker.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47946112925,
+          "conclusion": "cancelled",
+          "status": "completed",
+          "head_sha_returned": "4481070ac9eef8798034ba9b307b6bf41b579706",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47946112925"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1324,
+      "title": "feat(help): Japanese-first registered input/output help and independent display tests",
+      "head_sha": "a7623a0289c8defaf207a36b89a701f1658ff7d0",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "a7623a0289c8defaf207a36b89a701f1658ff7d0",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 17257,
+      "diff_hunks": 5,
+      "added_symbols": [
+        "+fn input_unit(kind: NodeKind, input: &InputSpec) -> &'static str {",
+        "+fn input_detail(kind: NodeKind, input: &InputSpec) -> String {",
+        "+fn output_unit(kind: NodeKind, port: &OutputPort) -> &'static str {",
+        "+fn output_detail(kind: NodeKind, port: &OutputPort) -> String {",
+        "+fn worked_example(kind: NodeKind) -> Option<&'static str> {",
+        "+pub fn example(kind: NodeKind) -> String {",
+        "+mod display_tests;",
+        "+fn input_details_distinguish_length_angle_and_unknown_units() {",
+        "+fn registered_outputs_preserve_actual_order_labels_and_types() {",
+        "+fn generic_help_never_claims_a_zero_input_node_can_run_without_setup() {",
+        "+fn rendered_labels(kind: NodeKind) -> Vec<String> {",
+        "+    fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {",
+        "+fn point_page_renders_description_input_units_and_every_output() {",
+        "+fn generic_page_renders_setup_guide_and_unknown_units_without_availability_claim() {"
+      ],
+      "changed_files_reported": 2,
+      "actual_paths": [
+        "src/help.rs",
+        "src/help_display_tests.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47946124750,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "a7623a0289c8defaf207a36b89a701f1658ff7d0",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47946124750"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    },
+    {
+      "number": 1325,
+      "title": "fix(ui): isolate Windows Japanese IME preedit and search confirmation",
+      "head_sha": "c794e2b14140912805227966d3b4f1fd0a81f379",
+      "observed_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "observed_base_ref": "main",
+      "latest_head_sha": "c794e2b14140912805227966d3b4f1fd0a81f379",
+      "latest_base_sha": "1daf5712ac431d53aad5bdc8fa8db1e64cde10f5",
+      "head_and_base_unchanged": true,
+      "draft": true,
+      "mergeable_against_observed_base": true,
+      "patch_retrieved": true,
+      "diff_chars": 33002,
+      "diff_hunks": 14,
+      "added_symbols": [
+        "+`cargo test --bin NODES app::ime_input::tests` exercises raw-vs-consumed events, coalesced terminal Enter, held Enter, idle frames, cancel and real headless TextEdit value/focus/I",
+        "+mod ime_input;",
+        "+struct Composition {",
+        "+impl Composition {",
+        "+    fn scan(active: bool, focused: bool, events: &[Event]) -> Self {",
+        "+pub(super) fn search_guard(ctx: &egui::Context, active: &mut bool) -> bool {",
+        "+struct Draft {",
+        "+pub(super) fn discard(ui: &mut egui::Ui, id: egui::Id) {",
+        "+pub(super) fn singleline(",
+        "+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,",
+        "+pub(super) fn text_parameter(",
+        "+mod tests {",
+        "+    fn ime(event: ImeEvent) -> Event {",
+        "+    fn key(key: Key, repeat: bool) -> Event {",
+        "+    fn preedit_persists_and_terminal_frame_remains_guarded() {",
+        "+    fn canceled_empty_preedit_and_focus_loss_are_not_commits() {",
+        "+    fn search_guard_observes_raw_events_and_blocks_repeated_enter() {",
+        "+    struct Field {",
+        "+    impl Field {",
+        "+        fn new() -> Self {",
+        "+        fn run(&mut self, events: Vec<Event>) -> egui::FullOutput {",
+        "+    fn native_textedit_keeps_preedit_out_of_value_and_commits_once() {",
+        "+    fn native_textedit_cancellation_keeps_the_old_value_and_focus() {"
+      ],
+      "changed_files_reported": 3,
+      "actual_paths": [
+        "docs/development/WINDOWS_JAPANESE_IME.md",
+        "src/app.rs",
+        "src/app/ime_input.rs"
+      ],
+      "paths_count_match": true,
+      "path_patch_source": "focus-paths-1311-1325.json",
+      "ci": [
+        {
+          "run_id": 47946130344,
+          "conclusion": "failure",
+          "status": "completed",
+          "head_sha_returned": "c794e2b14140912805227966d3b4f1fd0a81f379",
+          "exact_head_match": true,
+          "pr_number_match": true,
+          "base_ref_match": true,
+          "url": "https://github.com/07egta/NODES/actions/runs/47946130344"
+        }
+      ],
+      "ci_jobs": null,
+      "decision": "HOLD",
+      "reason": "current-main merged candidate, semantic acceptance and mandatory CI still not proven"
+    }
+  ]
+}

@@ -478,6 +478,21 @@ fn reversed_outer(surface: &mt::Surface, wire: &mt::Wire, tol: f64) -> bool {
     area < -16.0 * f64::EPSILON * magnitude
 }
 
+/// Derive a polygonal face's support plane from its effective outer loop,
+/// in wire order. Canonical shared curve directions need not follow that loop.
+fn polygonal_surface(wires: &[mt::Wire], outer: Option<usize>) -> R<mt::Surface> {
+    let wire = wires.get(outer.unwrap_or(0)).ok_or("face without an outer boundary")?;
+    let points: Vec<_> = wire
+        .edge_iter()
+        .flat_map(|edge| {
+            let curve = edge.oriented_curve();
+            let (start, end) = curve.range_tuple();
+            (0..8).map(move |sample| curve.subs(start + (end - start) * f64::from(sample) / 8.0))
+        })
+        .collect();
+    crate::plane_fit::plane_through(&points).map(mt::Surface::Plane).ok_or_else(|| "polygonal face without a plane".into())
+}
+
 impl Builder {
     fn vertex(&mut self, cx: &Ctx, id: u64) -> R<mt::Vertex> {
         if let Some(v) = self.vertices.get(&id) {
@@ -558,6 +573,12 @@ impl Builder {
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let (Some(&a), Some(&b)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
+            // A face bound may reverse its entire loop below. Share raw edges
+            // in both directions before applying that bound orientation.
+            if let Some(e) = self.poly_edges.get(&(a, b)) {
+                out.push(e.clone());
+                continue;
+            }
             if let Some(e) = self.poly_edges.get(&(b, a)) {
                 out.push(e.inverse());
                 continue;
@@ -588,9 +609,15 @@ impl Builder {
                 if ids.is_empty() || ids.len() > MAX_LOOP {
                     return Err(format!("edge loop with {} edges", ids.len()));
                 }
-                let mut v = Vec::new();
+                let mut v: Vec<mt::Edge> = Vec::new();
                 for oe in ids {
                     v.extend(self.oriented_edge(cx, oe, 0)?);
+                }
+                // A seam is used once each way; the same edge twice in one direction bounds
+                // nothing (and a loop repeating it thousands of times stalls tessellation).
+                let mut runs = std::collections::HashSet::new();
+                if v.iter().any(|e| !runs.insert((e.id(), e.orientation()))) {
+                    return Err(format!("edge loop #{lp_id} runs along the same edge twice in the same direction"));
                 }
                 v
             }
@@ -653,6 +680,7 @@ impl Builder {
         }
         let extent: Vec<mt::Point3> = wires
             .iter()
+            .filter(|_| e.name() != "FACE")
             .flat_map(|w| w.edge_iter())
             .flat_map(|e| {
                 let c = e.curve();
@@ -677,7 +705,7 @@ impl Builder {
             })
             .collect();
         let mut surface = if e.name() == "FACE" {
-            crate::plane_fit::plane_through(&extent).map(mt::Surface::Plane).ok_or("polygonal face without a plane")?
+            polygonal_surface(&wires, outer)?
         } else {
             let sid = rid(p.get(2), "face geometry")?;
             let sense = self.source_orientation(p.get(3), "face surface")?;
@@ -765,11 +793,24 @@ impl Builder {
                 })
                 .collect(),
         };
+        // A loop that passes a vertex twice runs along a surface seam; a single open sheet on a
+        // periodic B-spline surface legitimately repeats its seam edge, so `strict_open` cannot
+        // reject it on truck's wire check alone. Cylinders and other revolved surfaces keep the
+        // authored-seam certificate below: without it, malformed cylinder seams would be accepted.
+        let periodic_seam = matches!(&surface, &mt::Surface::NurbsSurface(_) | &mt::Surface::BSplineSurface(_))
+            && wires.iter().any(|w| {
+                let mut fronts: HashMap<_, usize> = HashMap::new();
+                for e in w.edge_iter() {
+                    *fronts.entry(e.front().id()).or_default() += 1;
+                }
+                fronts.values().any(|n| *n > 1)
+            });
         match mt::Face::try_new(wires.clone(), surface.clone()) {
             Ok(f) => Ok(f),
             // Faces on periodic surfaces run along a seam edge twice: valid in STEP.
             Err(truck_topology::errors::Error::NotSimpleWire)
                 if !self.strict_open
+                    || periodic_seam
                     || (self.allow_periodic_cylinder
                         && depth == 0
                         && e.name() == "ADVANCED_FACE"
@@ -811,6 +852,12 @@ impl Builder {
         };
         if faces.len() > MAX_FACES {
             return Err(format!("shell with {} faces", faces.len()));
+        }
+        // Each face bounds a shell once; a list repeating one face thousands of times would
+        // rebuild it each time.
+        let mut listed = std::collections::HashSet::with_capacity(faces.len());
+        if let Some(f) = faces.iter().find(|f| !listed.insert(**f)) {
+            return Err(format!("shell #{id} lists face #{f} more than once"));
         }
         self.allow_periodic_cylinder = self.strict_open && !closed && faces.len() == 1;
         let mut out = Vec::with_capacity(faces.len());
@@ -935,7 +982,8 @@ pub(crate) fn read_item(cx: &Ctx, id: u64) -> R<BrepOut> {
     let mut face_origin = Vec::new();
     match e.name() {
         "MANIFOLD_SOLID_BREP" | "FACETED_BREP" | "BREP_WITH_VOIDS" => {
-            let (s, c, n, o) = b.shell(cx, rid(p.get(1), "brep outer shell")?, &mut failed, false)?;
+            let outer_id = rid(p.get(1), "brep outer shell")?;
+            let (s, c, n, o) = b.shell(cx, outer_id, &mut failed, false)?;
             closed &= c;
             file_faces += n;
             shells.push(s);
@@ -943,9 +991,27 @@ pub(crate) fn read_item(cx: &Ctx, id: u64) -> R<BrepOut> {
             if e.name() == "BREP_WITH_VOIDS" {
                 // Omitting an unreadable cavity would turn this item into a
                 // different, sometimes still closed and exportable, solid.
-                let voids = p.get(2).and_then(Param::as_list).filter(|list| !list.is_empty()).ok_or("BREP_WITH_VOIDS without a void shell list")?;
-                for entry in voids {
-                    let v = rid(Some(entry), "void shell")?;
+                let voids = checked_refs(p.get(2), "void shell list", MAX_FACES)?;
+                // A different ORIENTED_CLOSED_SHELL id can still denote the same
+                // underlying CLOSED_SHELL. Count each source shell only once,
+                // including the outer shell; otherwise material can be subtracted
+                // repeatedly even though each individual shell is closed.
+                let source = |id| -> R<u64> {
+                    let shell = entity(cx, id)?;
+                    if matches!(shell.name(), "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL") {
+                        rid(shell.params().get(2), "oriented shell source")
+                    } else {
+                        Ok(id)
+                    }
+                };
+                let mut used = std::collections::HashSet::from([source(outer_id)?]);
+                for &v in &voids {
+                    let id = source(v).map_err(|err| format!("void shell #{v}: {err}"))?;
+                    if !used.insert(id) {
+                        return Err(format!("void shell #{v}: duplicate or outer shell source #{id}"));
+                    }
+                }
+                for v in voids {
                     let (s, is_closed, n, o) = b.shell(cx, v, &mut failed, true).map_err(|err| format!("void shell #{v}: {err}"))?;
                     if !is_closed {
                         return Err(format!("void shell #{v} is not closed"));

@@ -1,0 +1,332 @@
+{
+  "version": 1,
+  "status": "blocked_pending_independent_cad_viewport_selection",
+  "coordinates": "viewport-local logical points; fixed orthographic projection; x right, y down",
+  "identity": "fixture aliases map one-to-one to real independent CAD ObjectIds; never NodeIds",
+  "scene": [
+    {
+      "id": "inside-point",
+      "kind": "point",
+      "points": [
+        [
+          150,
+          160
+        ]
+      ]
+    },
+    {
+      "id": "partial-line",
+      "kind": "segment",
+      "points": [
+        [
+          220,
+          220
+        ],
+        [
+          350,
+          220
+        ]
+      ]
+    },
+    {
+      "id": "through-line",
+      "kind": "segment",
+      "points": [
+        [
+          40,
+          250
+        ],
+        [
+          350,
+          250
+        ]
+      ]
+    },
+    {
+      "id": "outside-point",
+      "kind": "point",
+      "points": [
+        [
+          400,
+          400
+        ]
+      ]
+    },
+    {
+      "id": "inside-line",
+      "kind": "segment",
+      "points": [
+        [
+          170,
+          180
+        ],
+        [
+          190,
+          180
+        ]
+      ]
+    },
+    {
+      "id": "edge-point",
+      "kind": "point",
+      "points": [
+        [
+          300,
+          180
+        ]
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "contains-down",
+      "start": [
+        100,
+        100
+      ],
+      "end": [
+        300,
+        300
+      ],
+      "mode": "replace",
+      "before": [
+        "outside-point"
+      ],
+      "sense": "contains",
+      "hits": [
+        "inside-point",
+        "inside-line",
+        "edge-point"
+      ],
+      "after": [
+        "inside-point",
+        "inside-line",
+        "edge-point"
+      ]
+    },
+    {
+      "id": "contains-up",
+      "start": [
+        100,
+        300
+      ],
+      "end": [
+        300,
+        100
+      ],
+      "mode": "replace",
+      "before": [],
+      "sense": "contains",
+      "hits": [
+        "inside-point",
+        "inside-line",
+        "edge-point"
+      ],
+      "after": [
+        "inside-point",
+        "inside-line",
+        "edge-point"
+      ]
+    },
+    {
+      "id": "crossing-down",
+      "start": [
+        300,
+        100
+      ],
+      "end": [
+        100,
+        300
+      ],
+      "mode": "replace",
+      "before": [],
+      "sense": "intersects",
+      "hits": [
+        "inside-point",
+        "partial-line",
+        "through-line",
+        "inside-line",
+        "edge-point"
+      ],
+      "after": [
+        "inside-point",
+        "partial-line",
+        "through-line",
+        "inside-line",
+        "edge-point"
+      ]
+    },
+    {
+      "id": "crossing-up",
+      "start": [
+        300,
+        300
+      ],
+      "end": [
+        100,
+        100
+      ],
+      "mode": "replace",
+      "before": [],
+      "sense": "intersects",
+      "hits": [
+        "inside-point",
+        "partial-line",
+        "through-line",
+        "inside-line",
+        "edge-point"
+      ],
+      "after": [
+        "inside-point",
+        "partial-line",
+        "through-line",
+        "inside-line",
+        "edge-point"
+      ]
+    },
+    {
+      "id": "empty-contains-replace",
+      "start": [
+        420,
+        100
+      ],
+      "end": [
+        450,
+        140
+      ],
+      "mode": "replace",
+      "before": [
+        "outside-point"
+      ],
+      "sense": "contains",
+      "hits": [],
+      "after": []
+    },
+    {
+      "id": "empty-crossing-replace",
+      "start": [
+        450,
+        140
+      ],
+      "end": [
+        420,
+        100
+      ],
+      "mode": "replace",
+      "before": [
+        "inside-point",
+        "outside-point"
+      ],
+      "sense": "intersects",
+      "hits": [],
+      "after": []
+    },
+    {
+      "id": "empty-add",
+      "start": [
+        420,
+        100
+      ],
+      "end": [
+        450,
+        140
+      ],
+      "mode": "add",
+      "before": [
+        "outside-point"
+      ],
+      "sense": "contains",
+      "hits": [],
+      "after": [
+        "outside-point"
+      ]
+    },
+    {
+      "id": "empty-subtract",
+      "start": [
+        450,
+        140
+      ],
+      "end": [
+        420,
+        100
+      ],
+      "mode": "subtract",
+      "before": [
+        "inside-point",
+        "outside-point"
+      ],
+      "sense": "intersects",
+      "hits": [],
+      "after": [
+        "inside-point",
+        "outside-point"
+      ]
+    },
+    {
+      "id": "crossing-add-deduplicates",
+      "start": [
+        300,
+        300
+      ],
+      "end": [
+        100,
+        100
+      ],
+      "mode": "add",
+      "before": [
+        "inside-point",
+        "outside-point"
+      ],
+      "sense": "intersects",
+      "hits": [
+        "inside-point",
+        "partial-line",
+        "through-line",
+        "inside-line",
+        "edge-point"
+      ],
+      "after": [
+        "inside-point",
+        "partial-line",
+        "through-line",
+        "outside-point",
+        "inside-line",
+        "edge-point"
+      ]
+    },
+    {
+      "id": "contains-subtract",
+      "start": [
+        100,
+        100
+      ],
+      "end": [
+        300,
+        300
+      ],
+      "mode": "subtract",
+      "before": [
+        "inside-point",
+        "partial-line",
+        "outside-point"
+      ],
+      "sense": "contains",
+      "hits": [
+        "inside-point",
+        "inside-line",
+        "edge-point"
+      ],
+      "after": [
+        "partial-line",
+        "outside-point"
+      ]
+    }
+  ],
+  "invariants": [
+    "Compare hit and final selection as sets, not order.",
+    "All six objects visible, unlocked and eligible; all drag endpoints on empty background.",
+    "No geometry, graph selection, document contents or history changes.",
+    "Before each case reset selection and camera; execute real CAD drag and observe independent ObjectIds."
+  ]
+}

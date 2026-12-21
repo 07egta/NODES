@@ -3,10 +3,19 @@
 //! Everything here reads the latest evaluation the app already holds; nothing evaluates.
 use crate::theme;
 use eframe::egui::{self, RichText};
+use nodes::gcode_job::GcodeJob;
 use nodes::model::{Tree, Value};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+};
 
 #[path = "brep_inspector_ui.rs"]
 mod brep_inspector_ui;
+mod inspection;
+
+#[path = "quality_report_ui.rs"]
+mod quality_report_ui;
 
 /// At most this many value rows are listed; the rest are summarised as 「…ほか N 件」.
 pub const MAX_ROWS: usize = 500;
@@ -98,6 +107,16 @@ fn full_value_text(value: &Value) -> Option<String> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static UI_GCODE_SUMMARY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+fn build_gcode_summary(job: &GcodeJob) -> String {
+    #[cfg(test)]
+    UI_GCODE_SUMMARY_CALLS.with(|n| n.set(n.get() + 1));
+    job.summary()
+}
+
 pub fn value_text(value: &Value) -> String {
     match value {
         Value::Number(v) => compact_number(*v),
@@ -106,6 +125,12 @@ pub fn value_text(value: &Value) -> String {
             compact_number(p[0]),
             compact_number(p[1]),
             compact_number(p[2])
+        ),
+        Value::Plane(p) => format!(
+            "平面 · 原点 ({}, {}, {})",
+            compact_number(p.origin[0]),
+            compact_number(p.origin[1]),
+            compact_number(p.origin[2])
         ),
         Value::Curve(c) => format!(
             "{} · 表示 {} 点 · {}",
@@ -162,7 +187,13 @@ pub fn value_text(value: &Value) -> String {
                 ""
             }
         ),
-        Value::Gcode(j) => j.summary(),
+        Value::Gcode(j) => build_gcode_summary(j),
+        Value::Path(p) => format!(
+            "パス {{{}}}",
+            p.iter().map(u32::to_string).collect::<Vec<_>>().join(";")
+        ),
+        Value::Null => "Null（値なし）".to_string(),
+        Value::Text(t) => nodes::text_nodes::summary(t),
         Value::Solid(s) => format!(
             "閉じた B-rep · {} 面 / {} 稜線 · 体積 {}",
             s.brep().shell().faces().len(),
@@ -174,7 +205,12 @@ pub fn value_text(value: &Value) -> String {
 
 fn probe_value_text(value: &Value) -> String {
     let Value::Gcode(job) = value else {
-        return value_text(value);
+        return match value {
+            Value::Number(_) | Value::Point(_) => {
+                format!("{} · {}", value.kind().label(), value_text(value))
+            }
+            _ => value_text(value),
+        };
     };
     // Hover only needs counts. Keep multiline messages and the point/path
     // traversal in the full Values viewer.
@@ -198,7 +234,11 @@ fn probe_lines(tree: &Tree) -> Vec<String> {
         tree.item_count()
     )];
     for (path, items) in tree.branches.iter().take(BRANCH_LIMIT) {
-        lines.push(format!("{} · {} 個", path_text(path), items.len()));
+        lines.push(format!(
+            "{} · {} 個",
+            inspection::path_preview(path),
+            items.len()
+        ));
         for value in items.iter().take(ITEM_LIMIT) {
             // Keep the tooltip narrow even for a long textual geometry summary.
             let preview: String = probe_value_text(value).chars().take(96).collect();
@@ -220,8 +260,51 @@ pub fn show_probe(ui: &mut egui::Ui, tree: &Tree) {
     }
 }
 
+// One bounded cache per context, not one temp entry for every scrolled row.
+const GCODE_SUMMARY_ENTRIES: usize = 16;
+const GCODE_SUMMARY_MAX_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Default)]
+struct PinnedGcodeSummaries(VecDeque<(Weak<GcodeJob>, String)>);
+
+impl PinnedGcodeSummaries {
+    fn text(&mut self, job: &Arc<GcodeJob>) -> String {
+        // Never keep the path/preview data alive for a previously edited or
+        // closed project. Counts alone do not identify changes to warnings.
+        let key = Arc::downgrade(job);
+        if let Some(index) = self.0.iter().position(|(old, _)| key.ptr_eq(old))
+            && let Some(entry) = self.0.remove(index)
+        {
+            let text = entry.1.clone();
+            self.0.push_front(entry);
+            return text;
+        }
+        self.0.retain(|(old, _)| old.strong_count() != 0);
+        let text = build_gcode_summary(job);
+        if text.capacity() <= GCODE_SUMMARY_MAX_BYTES {
+            self.0.push_front((key, text.clone()));
+            self.0.truncate(GCODE_SUMMARY_ENTRIES);
+        }
+        text
+    }
+}
+fn cached_row_text(ui: &egui::Ui, value: &Value) -> String {
+    if let Value::Gcode(job) = value {
+        ui.data_mut(|data| {
+            data.get_temp_mut_or_default::<PinnedGcodeSummaries>(egui::Id::new(
+                "pinned-gcode-summaries",
+            ))
+            .text(job)
+        })
+    } else {
+        value_text(value)
+    }
+}
+
 fn show_value(ui: &mut egui::Ui, value: &Value) {
-    let label = RichText::new(value_text(value)).size(11.).monospace();
+    let label = RichText::new(cached_row_text(ui, value))
+        .size(11.)
+        .monospace();
     if !matches!(value, Value::Number(_) | Value::Point(_)) {
         ui.label(label);
         return;
@@ -290,6 +373,18 @@ pub fn rows(tree: &Tree, limit: usize) -> (Vec<Row>, usize) {
 const BRANCH_PAGE: usize = 32;
 const ITEM_PAGE: usize = 100;
 
+fn parse_page_number(text: &str) -> Option<f64> {
+    let page = text.trim().chars().try_fold(0_u32, |page, ch| {
+        let digit = match ch {
+            '0'..='9' => u32::from(ch) - u32::from('0'),
+            '０'..='９' => u32::from(ch) - u32::from('０'),
+            _ => return None,
+        };
+        page.checked_mul(10)?.checked_add(digit)
+    })?;
+    (page > 0).then(|| f64::from(page))
+}
+
 fn page_bounds(count: usize, requested: usize, size: usize) -> (usize, usize, usize) {
     let last = count.saturating_sub(1) / size;
     let page = requested.min(last);
@@ -309,18 +404,23 @@ fn page_control(ui: &mut egui::Ui, id: egui::Id, count: usize, size: usize) -> (
             {
                 page -= 1;
             }
-            ui.label(format!("{} / {}", page + 1, last + 1));
             if ui
                 .add_enabled(page < last, egui::Button::new("次へ"))
                 .clicked()
             {
                 page += 1;
             }
+            let mut display_page = page + 1;
             ui.add(
-                egui::DragValue::new(&mut page)
-                    .range(0..=last)
-                    .prefix("頁 (0始まり) "),
-            );
+                egui::DragValue::new(&mut display_page)
+                    .range(1..=last + 1)
+                    .custom_parser(parse_page_number)
+                    .update_while_editing(false)
+                    .prefix("ページ "),
+            )
+            .on_hover_text("ページ番号を入力して Enter");
+            ui.label(format!("/ {}", last + 1));
+            page = display_page - 1;
         });
     }
     let (page, start, end) = page_bounds(count, page, size);
@@ -337,15 +437,19 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
             .size(12.)
             .color(theme::teal()),
     );
+    let summary = inspection::Summary::from_tree(tree);
+    ui.label(theme::small(format!(
+        "{} 枝 · {} 要素",
+        summary.branches, summary.items
+    )));
+    ui.label(theme::small(summary.kind_text()));
+    if summary.empty_branches != 0 {
+        ui.label(theme::small(format!("空の枝: {}", summary.empty_branches)));
+    }
     if tree.branches.is_empty() {
         ui.label(theme::small("値はありません。"));
         return;
     }
-    ui.label(theme::small(format!(
-        "{} 枝 · {} 要素",
-        tree.branches.len(),
-        tree.item_count()
-    )));
     ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
     let inspection_id = ui.make_persistent_id((salt, "brep_inspection"));
     let mut inspection =
@@ -356,6 +460,25 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
     {
         inspection = None;
         ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
+    }
+    let quality_settings = if tree
+        .branches
+        .values()
+        .flatten()
+        .any(quality_report_ui::supports)
+    {
+        quality_report_ui::settings(ui, salt)
+    } else {
+        nodes::quality_report::Settings::default()
+    };
+    let quality_id = ui.make_persistent_id((salt, "quality_inspection"));
+    let mut quality = ui.data_mut(|d| d.get_temp::<quality_report_ui::Panel>(quality_id));
+    if let Some(item) = &quality
+        && !item.matches_tree(tree)
+    {
+        item.cancel();
+        quality = None;
+        ui.data_mut(|d| d.remove::<quality_report_ui::Panel>(quality_id));
     }
     let branch_page_id = ui.make_persistent_id((salt, "branches"));
     let previous_page = ui.data_mut(|d| d.get_temp::<usize>(branch_page_id).unwrap_or_default());
@@ -382,12 +505,9 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                             ui.label(theme::small("（空の枝）"));
                             return;
                         }
-                        let (first, last) = page_control(
-                            ui,
-                            ui.make_persistent_id((salt, path, "items")),
-                            values.len(),
-                            ITEM_PAGE,
-                        );
+                        let item_page_id = ui.make_persistent_id((salt, path, "items"));
+                        let page_top = ui.next_widget_position();
+                        let (first, last) = page_control(ui, item_page_id, values.len(), ITEM_PAGE);
                         for (i, value) in values.iter().enumerate().skip(first).take(last - first) {
                             ui.push_id((salt, path, i), |ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -414,13 +534,53 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                                         inspection = Some(next);
                                     }
                                     show_value(ui, value);
+                                    if quality_report_ui::supports(value)
+                                        && ui
+                                            .add_enabled(
+                                                !quality_report_ui::busy(),
+                                                egui::Button::new("品質診断").small(),
+                                            )
+                                            .clicked()
+                                        && let Some(next) = quality_report_ui::Panel::start(
+                                            value,
+                                            path,
+                                            i,
+                                            quality_settings,
+                                            ui.ctx(),
+                                        )
+                                    {
+                                        quality = Some(next);
+                                    }
                                 });
                                 if let Some(item) = &inspection
                                     && item.is_at(path, i)
                                 {
                                     item.show(ui);
                                 }
+                                if let Some(item) = &quality
+                                    && item.is_at(path, i)
+                                {
+                                    item.show(ui);
+                                }
                             });
+                        }
+                        if last < values.len() {
+                            let next = ui
+                                .push_id((salt, path, "item_page_footer"), |ui| {
+                                    ui.button("次の項目ページ")
+                                })
+                                .inner;
+                            if next.clicked() {
+                                ui.data_mut(|data| {
+                                    data.insert_temp(item_page_id, last / ITEM_PAGE)
+                                });
+                                next.surrender_focus();
+                                ui.scroll_to_rect_animation(
+                                    egui::Rect::from_min_size(page_top, egui::vec2(1., 1.)),
+                                    Some(egui::Align::Min),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                            }
                         }
                     });
             }
@@ -428,10 +588,231 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
     if let Some(inspection) = inspection {
         ui.data_mut(|data| data.insert_temp(inspection_id, inspection));
     }
+    if let Some(quality) = quality {
+        ui.data_mut(|d| d.insert_temp(quality_id, quality));
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pinned_gcode_cache_evicts_and_does_not_retain_unbounded_text() {
+        use nodes::gcode_job::{Issue, Preset, Printer};
+        let make = |len| {
+            let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+            job.notes.push(Issue {
+                error: false,
+                text: "x".repeat(len),
+            });
+            Arc::new(job)
+        };
+        let mut cache = PinnedGcodeSummaries::default();
+        let mut jobs = Vec::new();
+        for _ in 0..(GCODE_SUMMARY_ENTRIES + 2) {
+            let job = make(8);
+            assert_eq!(cache.text(&job), job.summary());
+            jobs.push(job);
+        }
+        assert_eq!(cache.0.len(), GCODE_SUMMARY_ENTRIES);
+        assert!(
+            !cache
+                .0
+                .iter()
+                .any(|(key, _)| key.ptr_eq(&Arc::downgrade(&jobs[0])))
+        );
+        let large = make(GCODE_SUMMARY_MAX_BYTES);
+        assert_eq!(cache.text(&large), large.summary());
+        assert_eq!(Arc::weak_count(&large), 0);
+        let last = jobs.pop().unwrap();
+        let hold = Arc::downgrade(&last);
+        assert!(cache.0.front().unwrap().0.ptr_eq(&hold));
+        drop(last);
+        assert!(hold.upgrade().is_none());
+        cache.text(&large);
+        assert!(!cache.0.iter().any(|(key, _)| key.ptr_eq(&hold)));
+    }
+
+    #[test]
+    fn pinned_view_reuses_one_summary_and_releases_replaced_jobs() {
+        use nodes::gcode_job::{GcodeJob, Issue, PathKind, PathSeg, Preset, Printer};
+        use std::sync::Arc;
+        let job = |message: &str| {
+            let mut t = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+            t.paths = (0..16_000)
+                .map(|i| PathSeg {
+                    pts: vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+                    kind: PathKind::Outer,
+                    layer: i % 64,
+                    rank: 0,
+                    closed: false,
+                })
+                .collect();
+            t.notes.push(Issue {
+                error: false,
+                text: message.into(),
+            });
+            Arc::new(t)
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let seen = |v: &Value| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560., 520.),
+                    )),
+                    ..Default::default()
+                },
+                |c| {
+                    egui::CentralPanel::default().show(c, |ui| show_value(ui, v));
+                },
+            )
+        };
+        fn includes(shape: &egui::Shape, text: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text().contains(text),
+                egui::Shape::Vec(s) => s.iter().any(|x| includes(x, text)),
+                _ => false,
+            }
+        }
+        let includes_frame =
+            |f: &egui::FullOutput, s| f.shapes.iter().any(|a| includes(&a.shape, s));
+        let old = job("前の作品だけの注意");
+        let old_weak = Arc::downgrade(&old);
+        let mut value = Value::Gcode(old);
+        let before = UI_GCODE_SUMMARY_CALLS.with(|n| n.get());
+        for _ in 0..60 {
+            let f = seen(&value);
+            assert!(includes_frame(&f, "経路 16000 本"));
+            assert!(includes_frame(&f, "前の作品だけの注意"));
+        }
+        assert_eq!(
+            UI_GCODE_SUMMARY_CALLS.with(|n| n.get()) - before,
+            1,
+            "stable painted frames should build the full summary only once"
+        );
+        value = Value::Gcode(job("次の作品だけの注意"));
+        assert!(
+            old_weak.upgrade().is_none(),
+            "editor retained the large previous job"
+        );
+        for _ in 0..5 {
+            let f = seen(&value);
+            assert!(includes_frame(&f, "次の作品だけの注意"));
+            assert!(!includes_frame(&f, "前の作品だけの注意"));
+        }
+        assert_eq!(
+            UI_GCODE_SUMMARY_CALLS.with(|n| n.get()) - before,
+            2,
+            "new payload with equal path counts cannot reuse stale warnings"
+        );
+    }
+
+    #[test]
+    fn item_page_footer_does_not_change_another_branchs_page() {
+        let ctx = egui::Context::default();
+        let tree = numbers(&[(&[3], 105), (&[9], 105)]);
+        let initial = viewer_frame(&ctx, &tree, vec![]);
+        click_label(&ctx, &tree, &initial, "{3} · 105 件");
+        let opened = viewer_frame(&ctx, &tree, vec![]);
+        let row = visible_label(&opened, "[0]").expect("first branch opens at its first item");
+        viewer_frame(&ctx, &tree, vec![egui::Event::PointerMoved(row)]);
+        let wheel = |y| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., y),
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..6 {
+            viewer_frame(&ctx, &tree, vec![wheel(-620.)]);
+        }
+        let bottom = (0..36).fold(opened, |_, _| viewer_frame(&ctx, &tree, vec![]));
+        assert!(visible_label(&bottom, "[99]").is_some());
+        assert!(visible_label(&bottom, "次の項目ページ").is_some());
+        click_label(&ctx, &tree, &bottom, "次の項目ページ");
+        let advanced = viewer_frame(&ctx, &tree, vec![]);
+        let first_next = visible_label(&advanced, "[100]").expect("the first branch advanced");
+        assert!(visible_label(&advanced, "ページ 2").is_some());
+        viewer_frame(&ctx, &tree, vec![egui::Event::PointerMoved(first_next)]);
+        viewer_frame(&ctx, &tree, vec![wheel(-180.)]);
+        let lower = (0..24).fold(advanced, |_, _| viewer_frame(&ctx, &tree, vec![]));
+        click_label(&ctx, &tree, &lower, "{9} · 105 件");
+        let open_other = viewer_frame(&ctx, &tree, vec![]);
+        viewer_frame(&ctx, &tree, vec![wheel(-85.)]);
+        let other = (0..24).fold(open_other, |_, _| viewer_frame(&ctx, &tree, vec![]));
+        assert!(
+            visible_label(&other, "[0]").is_some(),
+            "next branch kept first item"
+        );
+        assert!(
+            visible_label(&other, "ページ 1").is_some(),
+            "next branch kept first page"
+        );
+    }
+
+    #[test]
+    fn item_page_footer_advances_once_and_returns_to_that_pages_first_row() {
+        let ctx = egui::Context::default();
+        let tree = numbers(&[(&[0], 205)]);
+        let move_to_bottom = |first: &str, last: &str| {
+            let frame = viewer_frame(&ctx, &tree, vec![]);
+            let row = visible_label(&frame, first).expect("page should start at its first item");
+            viewer_frame(&ctx, &tree, vec![egui::Event::PointerMoved(row)]);
+            for _ in 0..6 {
+                viewer_frame(
+                    &ctx,
+                    &tree,
+                    vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -620.),
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            let bottom = (0..36).fold(frame, |_, _| viewer_frame(&ctx, &tree, vec![]));
+            assert!(
+                visible_label(&bottom, last).is_some(),
+                "{last} not reachable"
+            );
+            assert!(
+                visible_label(&bottom, first).is_none(),
+                "wheel did not reach the page end"
+            );
+            bottom
+        };
+        let f = move_to_bottom("[0]", "[99]");
+        assert!(visible_label(&f, "ページ 1").is_none());
+        assert!(
+            visible_label(&f, "次の項目ページ").is_some(),
+            "item-page footer must be visible at the last row"
+        );
+        let idle = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&idle, "[99]").is_some());
+        assert!(visible_label(&idle, "[100]").is_none());
+        assert!(visible_label(&idle, "次の項目ページ").is_some());
+        click_label(&ctx, &tree, &idle, "次の項目ページ");
+        let second = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&second, "ページ 2").is_some());
+        assert!(visible_label(&second, "[100]").is_some());
+        assert!(visible_label(&second, "[200]").is_none());
+        assert!(ctx.memory(|m| m.focused()).is_none());
+
+        let f = move_to_bottom("[100]", "[199]");
+        click_label(&ctx, &tree, &f, "次の項目ページ");
+        let third = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&third, "ページ 3").is_some());
+        assert!(visible_label(&third, "[200]").is_some());
+        assert!(visible_label(&third, "次の項目ページ").is_none());
+
+        let smaller = numbers(&[(&[0], 4)]);
+        let shrink = viewer_frame(&ctx, &smaller, vec![]);
+        assert!(visible_label(&shrink, "[0]").is_some());
+        assert!(visible_label(&shrink, "次の項目ページ").is_none());
+        let expanded = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&expanded, "ページ 1").is_some());
+        assert!(visible_label(&expanded, "[0]").is_some());
+        assert!(visible_label(&expanded, "[200]").is_none());
+    }
     use super::*;
     use std::collections::BTreeMap;
 
@@ -613,6 +994,149 @@ mod tests {
         frame
     }
 
+    fn type_page(ctx: &egui::Context, tree: &Tree, label: &str, target: &str) -> egui::FullOutput {
+        let initial = viewer_frame(ctx, tree, vec![]);
+        click_label(ctx, tree, &initial, label);
+        assert!(ctx.memory(|m| m.focused()).is_some());
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            pressed,
+            modifiers,
+            physical_key: None,
+            repeat: false,
+        };
+        viewer_frame(
+            ctx,
+            tree,
+            vec![
+                key(egui::Key::A, true, egui::Modifiers::COMMAND),
+                egui::Event::Text(target.into()),
+            ],
+        );
+        viewer_frame(
+            ctx,
+            tree,
+            vec![
+                key(egui::Key::A, false, egui::Modifiers::COMMAND),
+                key(egui::Key::Enter, true, egui::Modifiers::NONE),
+            ],
+        );
+        viewer_frame(
+            ctx,
+            tree,
+            vec![key(egui::Key::Enter, false, egui::Modifiers::NONE)],
+        );
+        viewer_frame(ctx, tree, vec![])
+    }
+
+    #[test]
+    fn japanese_full_width_digit_selects_the_requested_page() {
+        let ctx = egui::Context::default();
+        let t = many_branches();
+        let f = type_page(&ctx, &t, "ページ 1", "２");
+        assert!(visible_label(&f, "ページ 2").is_some());
+        assert!(visible_label(&f, "{32} · 1 件").is_some());
+    }
+
+    #[test]
+    fn japanese_ime_commit_waits_for_page_editor_confirmation() {
+        let ctx = egui::Context::default();
+        let t = many_branches();
+        let initial = viewer_frame(&ctx, &t, vec![]);
+        click_label(&ctx, &t, &initial, "ページ 1");
+        assert!(ctx.memory(|m| m.focused()).is_some());
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            pressed,
+            modifiers,
+            physical_key: None,
+            repeat: false,
+        };
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![key(egui::Key::A, true, egui::Modifiers::COMMAND)],
+        );
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![
+                key(egui::Key::A, false, egui::Modifiers::COMMAND),
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit("２".into())),
+            ],
+        );
+        let composing = viewer_frame(&ctx, &t, vec![]);
+        assert!(visible_label(&composing, "{0} · 1 件").is_some());
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("２".into()))],
+        );
+        let unsubmitted = viewer_frame(&ctx, &t, vec![]);
+        assert!(visible_label(&unsubmitted, "{0} · 1 件").is_some());
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![key(egui::Key::Enter, true, egui::Modifiers::NONE)],
+        );
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![key(egui::Key::Enter, false, egui::Modifiers::NONE)],
+        );
+        let confirmed = viewer_frame(&ctx, &t, vec![]);
+        assert!(visible_label(&confirmed, "ページ 2").is_some());
+        assert!(visible_label(&confirmed, "{32} · 1 件").is_some());
+    }
+
+    #[test]
+    fn text_page_rejects_exponents_and_zero_without_changing_the_page() {
+        let ctx = egui::Context::default();
+        let t = many_branches();
+        let f = type_page(&ctx, &t, "ページ 1", "2e1");
+        assert!(visible_label(&f, "ページ 1").is_some());
+        let f = type_page(&ctx, &t, "ページ 1", "２");
+        assert!(visible_label(&f, "ページ 2").is_some());
+        let f = type_page(&ctx, &t, "ページ 2", "０");
+        assert!(visible_label(&f, "ページ 2").is_some());
+    }
+
+    #[test]
+    fn typed_page_two_selects_the_displayed_second_branch_page_and_shrink_resets_it() {
+        let ctx = egui::Context::default();
+        let t = many_branches();
+        let f = type_page(&ctx, &t, "ページ 1", "2");
+        assert!(visible_label(&f, "ページ 2").is_some());
+        assert!(visible_label(&f, "/ 2").is_some());
+        assert!(visible_label(&f, "{32} · 1 件").is_some());
+        let shrunk = Tree {
+            branches: (0..3)
+                .map(|i| (vec![i], vec![Value::Number(f64::from(i))]))
+                .collect(),
+        };
+        viewer_frame(&ctx, &shrunk, vec![]);
+        let expanded = viewer_frame(&ctx, &t, vec![]);
+        assert!(visible_label(&expanded, "ページ 1").is_some());
+        assert!(visible_label(&expanded, "{0} · 1 件").is_some());
+    }
+
+    #[test]
+    fn typed_page_two_also_selects_the_displayed_second_value_page() {
+        let ctx = egui::Context::default();
+        let t = Tree {
+            branches: [(
+                vec![0],
+                (0..140).map(|i| Value::Number(f64::from(i))).collect(),
+            )]
+            .into(),
+        };
+        let f = type_page(&ctx, &t, "ページ 1", "2");
+        assert!(visible_label(&f, "ページ 2").is_some());
+        assert!(visible_label(&f, "[100]").is_some());
+        assert!(visible_label(&f, "[0]").is_none());
+    }
+
     #[test]
     fn next_branch_page_starts_at_its_first_row_after_wheel_scrolling() {
         let ctx = egui::Context::default();
@@ -620,7 +1144,7 @@ mod tests {
         let scrolled = scroll_page_down(&ctx, &tree, "{0} · 1 件");
         let next = click_label(&ctx, &tree, &scrolled, "次へ");
         assert!(
-            visible_label(&next, "2 / 2").is_some(),
+            visible_label(&next, "ページ 2").is_some(),
             "Next must change the selected page"
         );
         assert!(
@@ -645,7 +1169,7 @@ mod tests {
         assert!(visible_label(&idle, "{32} · 1 件").is_none());
         let previous = click_label(&ctx, &tree, &idle, "前へ");
         assert!(
-            visible_label(&previous, "1 / 2").is_some(),
+            visible_label(&previous, "ページ 1").is_some(),
             "Previous must change the selected page"
         );
         assert!(
@@ -787,6 +1311,21 @@ mod tests {
         assert_eq!(lines.last().map(String::as_str), Some("… 残り 1 枝"));
         assert!(!lines.iter().any(|line| line.starts_with("{4}")));
         assert_eq!(probe_lines(&Tree::default()), vec!["0 枝 / 0 個"]);
+    }
+
+    #[test]
+    fn probe_labels_scalar_types_and_limits_deep_paths() {
+        let mut tree = Tree::default();
+        tree.branches.insert(
+            (0..10_000).collect(),
+            vec![Value::Number(1.0), Value::Point([1.0, 2.0, 3.0])],
+        );
+        let lines = probe_lines(&tree);
+        assert_eq!(lines[0], "1 枝 / 2 個");
+        assert_eq!(lines[1], "{0;1;2;3;…} (10000 段) · 2 個");
+        assert!(lines[2].contains("数値"));
+        assert!(lines[3].contains("点"));
+        assert!(lines.iter().all(|line| line.len() < 256));
     }
 
     #[test]

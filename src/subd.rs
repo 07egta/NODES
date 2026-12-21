@@ -23,6 +23,8 @@ use solidcraft_geom::tspline::TSpline;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+mod direct_edit;
+mod limit;
 mod sculpt;
 pub use sculpt::{BrushAction, BrushEdit, Falloff};
 
@@ -204,6 +206,100 @@ impl Cage {
         };
         let faces = grid_faces(grid);
         Self::build(v, faces, BTreeSet::new(), BTreeMap::new(), Some(grid), stop)
+    }
+
+    /// A flat cage of `cols × rows` quads on Z = 0, `w` wide along X and `d` deep along Y,
+    /// centred on the XY origin.
+    pub fn plane_cage(w: f64, d: f64, cols: usize, rows: usize, stop: Stop) -> R<Self> {
+        for (v, name) in [(w, "幅"), (d, "奥行")] {
+            if !(v.is_finite() && v > kb::tol::ABS && v <= kb::limits::MAX_COORDINATE) {
+                return Err(format!("{name}は 0 より大きい値にしてください。"));
+            }
+        }
+        if !(1..=64).contains(&cols) || !(1..=64).contains(&rows) {
+            return Err("平面の横と縦の分割数は 1〜64 にしてください。".into());
+        }
+        let mut v = Vec::with_capacity((cols + 1) * (rows + 1));
+        for j in 0..=rows {
+            for i in 0..=cols {
+                v.push([
+                    -w / 2. + w * i as f64 / cols as f64,
+                    -d / 2. + d * j as f64 / rows as f64,
+                    0.,
+                ]);
+            }
+        }
+        let at = |i: usize, j: usize| (j * (cols + 1) + i) as u32;
+        let mut faces = Vec::with_capacity(cols * rows);
+        for j in 0..rows {
+            for i in 0..cols {
+                faces.push(vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+            }
+        }
+        Self::build(v, faces, BTreeSet::new(), BTreeMap::new(), None, stop)
+    }
+
+    /// A quadball: the six faces of a cube, each split into `segments × segments` quads and
+    /// projected onto a sphere of `radius`. Shared corners and edges are single points, so the
+    /// cage is closed with `6 n² + 2` points. The cube corners are the only extraordinary points.
+    pub fn quadball_cage(radius: f64, segments: usize, stop: Stop) -> R<Self> {
+        if !(radius.is_finite() && radius > kb::tol::ABS && radius <= kb::limits::MAX_COORDINATE) {
+            return Err("半径は 0 より大きい値にしてください。".into());
+        }
+        if !(2..=32).contains(&segments) {
+            return Err("球の面の分割数は 2〜32 にしてください。".into());
+        }
+        let n = segments as i64;
+        // Cube lattice points are integers in units of 1/n of the half-size, so they index exactly.
+        let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut v: Vec<P3> = Vec::new();
+        let mut lattice = |c: [i64; 3]| -> u32 {
+            *ids.entry(c).or_insert_with(|| {
+                let len = ((c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) as f64).sqrt();
+                let s = radius / len;
+                v.push([c[0] as f64 * s, c[1] as f64 * s, c[2] as f64 * s]);
+                (v.len() - 1) as u32
+            })
+        };
+        let mut faces: Vec<Vec<u32>> = Vec::with_capacity(6 * segments * segments);
+        for axis in 0..3 {
+            for sign in [-1i64, 1] {
+                let point = |a: i64, b: i64| {
+                    let mut c = [0i64; 3];
+                    c[axis] = sign * n;
+                    c[(axis + 1) % 3] = -n + 2 * a;
+                    c[(axis + 2) % 3] = -n + 2 * b;
+                    c
+                };
+                for i in 0..n {
+                    for j in 0..n {
+                        let corners = [
+                            point(i, j),
+                            point(i + 1, j),
+                            point(i + 1, j + 1),
+                            point(i, j + 1),
+                        ];
+                        let mut ring: Vec<u32> = corners.iter().map(|&c| lattice(c)).collect();
+                        // Wind every quad counter-clockwise seen from outside the cube.
+                        let e1 = [0, 1, 2].map(|k| corners[1][k] - corners[0][k]);
+                        let e2 = [0, 1, 2].map(|k| corners[3][k] - corners[0][k]);
+                        let nrm = [
+                            e1[1] * e2[2] - e1[2] * e2[1],
+                            e1[2] * e2[0] - e1[0] * e2[2],
+                            e1[0] * e2[1] - e1[1] * e2[0],
+                        ];
+                        let outward: i64 = (0..3)
+                            .map(|k| nrm[k] * corners.iter().map(|c| c[k]).sum::<i64>())
+                            .sum();
+                        if outward < 0 {
+                            ring.reverse();
+                        }
+                        faces.push(ring);
+                    }
+                }
+            }
+        }
+        Self::build(v, faces, BTreeSet::new(), BTreeMap::new(), None, stop)
     }
 
     pub fn vertices(&self) -> &[P3] {
@@ -409,6 +505,11 @@ impl Cage {
             kb_stop(stop)?;
             let p = point(v as u32);
             let es = vert_edges.get(v).map(Vec::as_slice).unwrap_or(&[]);
+            if es.is_empty() {
+                // An unused control vertex has no subdivision stencil.
+                new_vertices.push(p);
+                continue;
+            }
             // Track the three strongest incident tags; ties keep stable edge order.
             // The second tag blends smooth/dart -> crease; the third blends crease -> corner.
             let mut strongest = [(0., (0u32, 0u32)); 3];
@@ -617,6 +718,7 @@ impl Cage {
 
     /// Push a face out by `distance` along its normal, adding side faces.
     pub fn extrude_face(&self, face: usize, distance: f64, stop: Stop) -> R<Cage> {
+        kb_stop(stop)?;
         if !distance.is_finite() || distance.abs() > kb::limits::MAX_COORDINATE {
             return Err("押し出し距離が無効です。".into());
         }
@@ -630,21 +732,33 @@ impl Cage {
                 )
             })?
             .clone();
+        if self.vertices.len().saturating_add(f.len()) > MAX_CAGE_VERTICES {
+            return Err(format!(
+                "押し出し後のケージ点が多すぎます（上限 {MAX_CAGE_VERTICES}）。"
+            ));
+        }
         let pts: Vec<P3> = f
             .iter()
             .filter_map(|&i| self.vertices.get(i as usize).copied())
             .collect();
+        // Compute the oriented area in face-local coordinates. Cross products of
+        // absolute positions lose the small face area when the cage is far from
+        // the origin. The fan has the same area vector even for nonplanar faces.
+        let origin = pts
+            .first()
+            .ok_or("面の向きを決められません（面がつぶれています）。")?;
+        let relative = |p: P3| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
         let mut n = [0.; 3];
-        for k in 0..pts.len() {
-            if let (Some(&a), Some(&b)) = (pts.get(k), pts.get((k + 1) % pts.len())) {
-                n = add(n, cross(a, b));
-            }
+        for pair in pts.windows(2) {
+            kb_stop(stop)?;
+            n = add(n, cross(relative(pair[0]), relative(pair[1])));
         }
-        let l = norm(n);
-        if l <= 1e-300 {
+        let l = n[0].hypot(n[1]).hypot(n[2]);
+        if !l.is_finite() || l <= 1e-300 {
             return Err("面の向きを決められません（面がつぶれています）。".into());
         }
-        let n = scale(n, distance / l);
+        // Normalize first so distance / l cannot overflow for a tiny face.
+        let n = n.map(|component| component / l * distance);
         let mut vertices = self.vertices.clone();
         let base = vertices.len() as u32;
         let new_ids: Vec<u32> = (0..f.len() as u32).map(|k| base + k).collect();
@@ -1105,10 +1219,30 @@ impl Cage {
         best.filter(|(_, d)| *d <= eps).map(|(i, _)| i)
     }
 
+    /// Reject an indexed edit when the upstream control connectivity or tags changed.
+    fn check_direct_topology(&self, topology: u64) -> R<()> {
+        if self.brush_topology_key() != topology {
+            return Err("上流のケージ位相が変わりました。編集を戻して選び直してください。".into());
+        }
+        Ok(())
+    }
+
     /// Apply one edit.
     pub fn edit(&self, op: &EditOp, stop: Stop) -> R<Cage> {
         match op {
             EditOp::Brush { brush } => self.apply_brush(brush, stop),
+            EditOp::InsertRing { topology, seed } => {
+                self.check_direct_topology(*topology)?;
+                self.insert_edge_ring(*seed, stop)
+            }
+            EditOp::ExtrudeRegion { topology, faces, d } => {
+                self.check_direct_topology(*topology)?;
+                self.extrude_region(faces, *d, stop)
+            }
+            EditOp::MoveInterior { topology, verts, d } => {
+                self.check_direct_topology(*topology)?;
+                self.move_interior(verts, *d, stop)
+            }
             EditOp::Move { verts, d, sym } => {
                 if d.iter()
                     .any(|x| !x.is_finite() || x.abs() > kb::limits::MAX_COORDINATE)
@@ -1246,6 +1380,20 @@ pub enum EditOp {
     Uncrease,
     /// One subdivision step.
     Subdivide,
+    /// Cut a full quad edge ring at its midpoints.
+    InsertRing { topology: u64, seed: usize },
+    /// Extrude connected faces as one cap, keeping the original rim.
+    ExtrudeRegion {
+        topology: u64,
+        faces: Vec<usize>,
+        d: f64,
+    },
+    /// Move selected interior controls with open-boundary vertices pinned.
+    MoveInterior {
+        topology: u64,
+        verts: Vec<usize>,
+        d: [f64; 3],
+    },
 }
 
 impl EditOp {
@@ -1260,6 +1408,9 @@ impl EditOp {
             Self::SemiSharp { .. } => "有限折り目",
             Self::Uncrease => "折り目を消す",
             Self::Subdivide => "細分",
+            Self::InsertRing { .. } => "辺リング挿入",
+            Self::ExtrudeRegion { .. } => "面領域の押し出し",
+            Self::MoveInterior { .. } => "境界固定移動",
         }
     }
 }
@@ -1522,5 +1673,46 @@ mod symmetry_tests {
         assert_eq!(on_plane.mirror_of(0, 0), Some(0));
         assert_eq!(on_plane.mirror_of(0, 3), None);
         assert_eq!(on_plane.mirror_of(99, 0), None);
+    }
+}
+
+#[cfg(test)]
+mod extrusion_tests {
+    use super::*;
+
+    #[test]
+    fn small_face_extrusion_is_translation_invariant() {
+        let no = &|| false;
+        let w = 1. / 1024.;
+        let original = Cage::box_cage(w, w, w, no).unwrap();
+        for offset in [0., 524288., -524288.] {
+            let cage = original
+                .edit(
+                    &EditOp::Move {
+                        verts: (0..8).collect(),
+                        d: [offset, offset, 0.],
+                        sym: None,
+                    },
+                    no,
+                )
+                .unwrap();
+            for distance in [0.5, -w / 4.] {
+                let result = cage.extrude_face(1, distance, no).unwrap();
+                assert_eq!(result.vertices().len(), 12);
+                assert_eq!(result.faces().len(), 10);
+                assert_eq!(result.vertices()[..8], cage.vertices()[..]);
+                for (before, after) in cage.vertices()[4..8].iter().zip(&result.vertices()[8..12]) {
+                    assert_eq!(*after, [before[0], before[1], before[2] + distance]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn face_extrusion_respects_cancellation_and_invalid_input() {
+        let cage = Cage::box_cage(1., 1., 1., &|| false).unwrap();
+        assert_eq!(cage.extrude_face(1, 1., &|| true).unwrap_err(), kb::STOPPED);
+        assert!(cage.extrude_face(99, 1., &|| false).is_err());
+        assert!(cage.extrude_face(1, f64::NAN, &|| false).is_err());
     }
 }

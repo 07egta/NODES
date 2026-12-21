@@ -1,7 +1,7 @@
 //! Nodes for exact NURBS / B-rep / T-spline (SubD) modelling on the SolidCraft kernel
 //! (through `kernel_bridge` and `subd`). Grasshopper/Rhino names are search keywords; labels
 //! are Japanese. Inputs are few, with defaults that give a useful result straight away.
-use crate::engine::{Evaluation, as_mesh, cancelled, node_inputs, num};
+use crate::engine::{Evaluation, as_mesh, as_shared_mesh, cancelled, node_inputs, num};
 use crate::kernel_bridge::{self as kb, Bool, BrepValue};
 use crate::kernel_ops as ko;
 use crate::model::{DataType as D, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n};
@@ -25,6 +25,9 @@ pub const KINDS: &[K] = &[
     K::ExactNetworkSurface,
     K::ExactRebuildCurve,
     K::ExactCurveCurve,
+    K::ExactCurveCurveParamA,
+    K::ExactCurveCurveParamB,
+    K::ExactCurveCurveEventKind,
     K::ExactCurveBrep,
     K::ExactBrepBrep,
     K::ExactUnion,
@@ -47,6 +50,8 @@ pub const KINDS: &[K] = &[
     K::SubdToBrep,
     K::SubdToMesh,
     K::SubdCageEdit,
+    K::SubdPlaneCage,
+    K::SubdQuadballCage,
     K::ExactTrimPlane,
     K::ExactFilletVariable,
     K::ExactOffsetSurface,
@@ -72,6 +77,8 @@ pub const KINDS: &[K] = &[
     K::ExactMatchSurface,
     K::ExactTrimByPlane,
     K::ExactSeamReport,
+    K::ExactSeamEdges,
+    K::ExactSeamMarkers,
     K::ExactCurvatureMap,
     K::ExactFilletG2,
     K::ExactFilletChord,
@@ -102,6 +109,7 @@ pub const KINDS: &[K] = &[
     K::Exact3dmImport,
     K::ExactTrimRegions,
     K::ExactTrimByCurve,
+    K::ExactHealReport,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -125,6 +133,15 @@ const B2: crate::model::InputSpec = g("other", "もう一方の B-rep", D::Brep)
 const C: crate::model::InputSpec = g("curve", "曲線", D::Curve);
 const CAGE: crate::model::InputSpec = g("cage", "ケージ", D::Cage);
 
+const SEAM_EDGE: crate::model::InputSpec = i("edge", "稜線番号 (-1 で全体)", -1., -1., 100000.);
+const SEAM_ONLY: crate::model::InputSpec =
+    i("only", "指定次数だけの違反 (0=全て 1=限定)", 0., 0., 1.);
+const SEAM_LEVEL: crate::model::InputSpec = i("grade", "要求する連続性 (G0〜G2)", 1., 0., 2.);
+const SEAM_SAMPLES: crate::model::InputSpec = i("samples", "稜線の初期測定点", 17., 3., 257.);
+const SEAM_GAP: crate::model::InputSpec = n("gap", "隙間の許容 mm", 0.001, 0., 1e3, 0.001);
+const SEAM_ANGLE: crate::model::InputSpec = n("angle", "角度の許容 °", 0.5, 0., 180., 0.1);
+const SEAM_CURVATURE: crate::model::InputSpec =
+    n("curvature", "曲率の許容 1/mm", 0.01, 0., 1e3, 0.001);
 macro_rules! spec {
     ($label:literal,$description:literal,$keywords:literal,$out:ident,[$($input:expr),* $(,)?]) => {{
         static SPEC:NodeSpec=NodeSpec{label:$label,category:"精密曲面",description:$description,
@@ -237,7 +254,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactRebuildCurve => spec!(
             "曲線を再構築",
-            "曲線を、指定した制御点数と次数のなめらかな NURBS に作り直します。",
+            "指定した制御点数と次数で近似NURBSに作り直します。元の形状との最大偏差は保証されません。",
             "rebuild curve rebuild 再構築 単純化 nurbs",
             Curve,
             [
@@ -248,21 +265,42 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactCurveCurve => spec!(
             "曲線どうしの交点",
-            "曲線上で数値的に交点候補を絞り込みます。接触・重複を含む全交点の保証はありません。",
+            "既存の交差カーネルが返す交点座標候補です。同一・逆向き曲線と検出可能な重複区間（直線・同じ円上の円弧・同一 NURBS 区間）はエラーです。同じ座標への複数訪問は点専用カーネルでは区別できません。",
             "curve curve intersection ccx 交点 交差",
             Point,
             [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
         ),
+        K::ExactCurveCurveParamA => spec!(
+            "曲線交差のパラメータ A",
+            "交点候補と同じ順で曲線 A 上の正規化パラメータ (0〜1) を返します。直線区間で同一点に複数のパラメータが対応する場合は推測せずエラーにします。",
+            "curve curve intersection ccx parameter ta 交差 曲線 パラメータ",
+            Number,
+            [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
+        ),
+        K::ExactCurveCurveParamB => spec!(
+            "曲線交差のパラメータ B",
+            "交点候補と同じ順で曲線 B 上の正規化パラメータ (0〜1) を返します。直線区間で同一点に複数のパラメータが対応する場合は推測せずエラーにします。",
+            "curve curve intersection ccx parameter tb 交差 曲線 パラメータ",
+            Number,
+            [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
+        ),
+        K::ExactCurveCurveEventKind => spec!(
+            "曲線交差の接線候補判定",
+            "交点候補ごとに接線方向が非平行なら 0、平行なら 1 を返します。平行は接触候補であり、重複・厳密な接触分類ではありません。端点・角点は片側接線による判定です。",
+            "curve curve intersection ccx tangent event contact 交差 接触 接線",
+            Number,
+            [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
+        ),
         K::ExactCurveBrep => spec!(
             "曲線と面の交点",
-            "曲線が B-rep の面を通る点（表示メッシュの精度で計算する近似です）。",
+            "曲線が B-rep の面を通る点候補（表示メッシュを用いる近似です）。接線接触・重複曲線・面の UV や曲線パラメータの全取得は未対応です。",
             "curve brep surface intersection cbx csx 交点",
             Point,
             [C, B]
         ),
         K::ExactBrepBrep => spec!(
             "面どうしの交線",
-            "閉じた立体では曲面上の交線を数値近似します。開いた面や失敗時は表示メッシュで近似します。",
+            "閉じた立体では検査された近似交線を返し、計算に失敗すればエラーを返します。開いた面は表示メッシュで近似します。同一 B-rep、孤立交点、面の重複領域は未対応です。空の結果は非接触の証明ではありません。",
             "brep brep surface surface intersection bbx ssx 交線",
             Curve,
             [B, B2]
@@ -312,12 +350,12 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactShell => spec!(
             "シェル（中空化）",
-            "立体を指定の厚みの殻にします。開ける面: -1 = 一番上の面、-2 = 開けない、0 以上 = 面番号。平面で囲まれた凸形状に対応します。",
+            "立体を指定の厚みの殻にします。正は内向き、負は外向き（開口必須）。開ける面: -1 = 一番上の面、-2 = 開けない、0 以上 = 面番号。外向きの角部は既存の厚み付け接合を使用します。",
             "shell hollow thickness シェル 中空 器",
             Brep,
             [
                 B,
-                n("thickness", "厚み", 2., 0.01, 1e4, 0.2),
+                n("thickness", "厚み（正=内・負=外）", 2., -1e4, 1e4, 0.2),
                 i("open", "開ける面", -1., -2., 1e5)
             ]
         ),
@@ -330,7 +368,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepMesh => spec!(
             "B-rep → メッシュ",
-            "B-rep を水密な三角形メッシュにします（STL・メッシュ系ノード用）。",
+            "B-rep の表示用三角形メッシュを取り出します。開いた面は閉じません。水密性や印刷可否は保証しません。",
             "brep mesh meshbrep tessellate stl メッシュ化",
             Mesh,
             [B]
@@ -449,6 +487,28 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Cage,
             [CAGE]
         ),
+        K::SubdPlaneCage => spec!(
+            "平面ケージ (SubD)",
+            "四角形の格子でできた平らな制御ケージ。細分すると縁が少し内側に寄ります。",
+            "subd plane cage flat quad 平面 ケージ 格子",
+            Cage,
+            [
+                n("width", "幅", 80., 0.01, 1e5, 1.),
+                n("depth", "奥行", 80., 0.01, 1e5, 1.),
+                i("cols", "横の分割", 4., 1., 64.),
+                i("rows", "縦の分割", 4., 1., 64.)
+            ]
+        ),
+        K::SubdQuadballCage => spec!(
+            "球ケージ (Quadball, SubD)",
+            "立方体の 6 面を四角形に分割して球面に押し出したケージ。細分すると丸い球に近づきます。",
+            "subd quadball sphere cage 球 ケージ 四角",
+            Cage,
+            [
+                n("radius", "半径", 25., 0.01, 1e5, 0.5),
+                i("segments", "面の分割", 4., 2., 32.)
+            ]
+        ),
         K::ExactTrimPlane => spec!(
             "平面で切る",
             "B-rep 立体を高さ z の水平面で切り、下（または上）を残します。切り口は厳密な平面です。",
@@ -563,8 +623,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactContinuity => spec!(
             "連続性チェック",
-            "曲線 A の終点と B の始点のつながりを調べ、[レベル (-1=離れている,0=G0,1=G1,2=G2), すき間 mm, 角度°, 曲率差] を出します。",
-            "continuity gcon g0 g1 g2 連続性 解析",
+            "曲線 A の終点と B の始点のつながりを調べ、[レベル (-1=離れている, 0〜4=G0〜G4), すき間 mm, 角度°, 曲率差] を出します。高階は弧長微分で判定し、必要な微分が求まらない場合はエラーになります。",
+            "continuity gcon g0 g1 g2 g3 g4 連続性 解析",
             Number,
             [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
         ),
@@ -580,8 +640,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             ]
         ),
         K::ExactOffsetCurve => spec!(
-            "オフセット曲線（厳密）",
-            "平らな曲線を、その平面内で指定の距離だけずらしたなめらかな NURBS 曲線にします。",
+            "オフセット曲線（直線・円／一般近似）",
+            "平面内の直線・円弧は解析的に移動します。一般の滑らかな曲線は標本誤差 0.01 mm を目標とする NURBS 近似で、連続区間全体の厳密保証はありません。折り返しや確認できない形状は拒否します。直線の方向は +Z（鉛直時は +Y）を基準にします。",
             "offset curve offsetcrv オフセット",
             Curve,
             [C, n("distance", "距離", 5., -1e5, 1e5, 0.5)]
@@ -697,6 +757,39 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("gap", "隙間の許容 mm", 0.001, 0., 1e3, 0.001),
                 n("angle", "角度の許容 °", 0.5, 0., 180., 0.1),
                 n("curvature", "曲率の許容 1/mm", 0.01, 0., 1e3, 0.001)
+            ]
+        ),
+        K::ExactSeamEdges => spec!(
+            "連続性を満たさない稜線",
+            "要求した次数まで検査し、許容を超えた稜線を番号順で出力。0=稜線番号、1=最初に違反した次数、2=最大隙間 mm、3=最大法線角 °、4=最大曲率差 1/mm、5=違反位置の稜線パラメータ比。追加測定による推定値。",
+            "continuity edges seam g0 g1 g2 error 稜線番号 継ぎ目 段差 折れ 精度",
+            Number,
+            [
+                B,
+                SEAM_EDGE,
+                SEAM_LEVEL,
+                SEAM_SAMPLES,
+                SEAM_GAP,
+                SEAM_ANGLE,
+                SEAM_CURVATURE,
+                SEAM_ONLY,
+                i("field", "出力 (0〜5)", 0., 0., 5.)
+            ]
+        ),
+        K::ExactSeamMarkers => spec!(
+            "継ぎ目の違反位置",
+            "許容を超えた稜線ごとに1点を表示。隙間、法線角、法曲率差の順に調べ、最初に違反した項目が最も大きい測定位置を返します。稜線番号順。点間の最大値は保証しません。",
+            "seam marker continuity point g0 g1 g2 連続性 稜線 違反点 継ぎ目",
+            Point,
+            [
+                B,
+                SEAM_EDGE,
+                SEAM_LEVEL,
+                SEAM_SAMPLES,
+                SEAM_GAP,
+                SEAM_ANGLE,
+                SEAM_CURVATURE,
+                SEAM_ONLY
             ]
         ),
         K::ExactCurvatureMap => spec!(
@@ -901,9 +994,16 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactHeal => spec!(
             "B-rep の修復（隙間の溶接）",
-            "開いた B-rep の、許容差以内で離れている頂点と稜線を 1 つにつなぎ（溶接）、閉じる立体にします。すでに閉じた立体はそのまま返します。溶接できる隙間がないときは、その理由を返します。",
+            "既存の縫合で開いた稜線を修復します。元の面と境界を検証し、許容差を超える候補や改善のない候補は拒否します。部分修復もあり、閉殻・水密性は保証しません。修復前後の比較は「B-rep 修復レポート」を使用してください。",
             "heal weld naked edge stitch repair 修復 溶接 隙間 開いた稜線",
             Brep,
+            [B, n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)]
+        ),
+        K::ExactHealReport => spec!(
+            "B-rep 修復レポート",
+            "元の形状を変えず修復候補を比較します。数値列: [変更あり(0/1), 前の8値, 後の8値, 最大境界変位mm, 変更面数, 元の面番号…]。各8値は [位相閉殻, 表示水密, 頂点数, 稜線数, 面数, 開いた稜線数, 向き不整合数, その他の辺異常数]。番号は0始まり。拒否時は理由を表示します。",
+            "heal repair report preview brep 修復 レポート 検証",
+            Number,
             [B, n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)]
         ),
         K::ExactReverseSheet => spec!(
@@ -929,12 +1029,12 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactShellMulti => spec!(
             "複数面シェル",
-            "立体を中空にし、指定した複数の面を開けます。厚みは枝ごとに1個、開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
+            "立体を中空にし、指定した複数の面を開けます。厚みは枝ごとに1個（正は内向き、負は外向き）。平面の凸形状の内向きは厳密、自由曲面は既存の厚み付け（0.01 mm 近似）です。外向きの角部は既存の接合を使用します。",
             "shell hollow multi open faces シェル 中空 複数 面 開口",
             Brep,
             [
                 B,
-                n("thickness", "厚み", 2., 0.01, 1e4, 0.2),
+                n("thickness", "厚み（正=内・負=外）", 2., -1e4, 1e4, 0.2),
                 g("faces", "開ける面番号のリスト", D::Number)
             ]
         ),
@@ -1016,6 +1116,246 @@ fn out_cage(c: Cage) -> Result<Vec<Value>, String> {
     Ok(vec![Value::Cage(Arc::new(c))])
 }
 
+type IntersectionPoint = [f64; 3];
+
+fn vector_norm(v: IntersectionPoint) -> f64 {
+    v[0].hypot(v[1]).hypot(v[2])
+}
+
+fn intersection_direction(v: IntersectionPoint) -> Result<IntersectionPoint, String> {
+    let len = vector_norm(v);
+    if !len.is_finite() || len == 0. {
+        return Err("交差イベントの接線が無効です。".into());
+    }
+    Ok(v.map(|x| x / len))
+}
+
+/// Recognize the overlap cases which the point-only bridge cannot represent.
+/// This is not a new intersection solver: general coincident curves still
+/// require interval/provenance information from the kernel.
+fn linear_spans(
+    g: &crate::curve_geometry::CurveGeometry,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Vec<(IntersectionPoint, IntersectionPoint)>>, String> {
+    if !g.as_nurbs().is_some_and(|curve| curve.degree() == 1) {
+        return Ok(None);
+    }
+    let breaks = g.breaks();
+    let mut spans = Vec::with_capacity(breaks.len().saturating_sub(1));
+    for pair in breaks.windows(2) {
+        cancelled(stop)?;
+        let a = g.point(pair[0])?;
+        let b = g.point(pair[1])?;
+        if vector_norm(crate::engine::sub(b, a)) > 0. {
+            spans.push((a, b));
+        }
+    }
+    Ok(Some(spans))
+}
+
+fn positive_linear_overlap(
+    a0: IntersectionPoint,
+    a1: IntersectionPoint,
+    b0: IntersectionPoint,
+    b1: IntersectionPoint,
+    tolerance: f64,
+) -> Result<bool, String> {
+    use crate::engine::{cross, dot, sub};
+    let da = sub(a1, a0);
+    let db = sub(b1, b0);
+    let (la, lb) = (vector_norm(da), vector_norm(db));
+    if !la.is_finite() || !lb.is_finite() {
+        return Err("交差区間の長さが無効です。".into());
+    }
+    if la == 0. || lb == 0. {
+        return Ok(false);
+    }
+    let u = intersection_direction(da)?;
+    let v = intersection_direction(db)?;
+    if vector_norm(cross(u, v)) > kb::tol::ANGLE
+        || vector_norm(cross(sub(b0, a0), u)) > tolerance
+        || vector_norm(cross(sub(b1, a0), u)) > tolerance
+    {
+        return Ok(false);
+    }
+    let (s, t) = (dot(sub(b0, a0), u), dot(sub(b1, a0), u));
+    Ok(s.max(t).min(la) - s.min(t).max(0.) > tolerance)
+}
+
+const CURVE_OVERLAP_ERROR: &str =
+    "重複区間の交差イベントは未対応です。交点だけでは表現できません。";
+
+fn reject_known_curve_overlap(
+    a: &crate::curve_geometry::CurveGeometry,
+    b: &crate::curve_geometry::CurveGeometry,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let overlap_error = CURVE_OVERLAP_ERROR;
+    if a == b || a == &b.reversed() {
+        return Err(overlap_error.into());
+    }
+    let (Some(a_spans), Some(b_spans)) = (linear_spans(a, stop)?, linear_spans(b, stop)?) else {
+        return Ok(());
+    };
+    let tolerance = kb::tol::ABS * 10.;
+    for &(a0, a1) in &a_spans {
+        for &(b0, b1) in &b_spans {
+            cancelled(stop)?;
+            if positive_linear_overlap(a0, a1, b0, b1, tolerance)? {
+                return Err(overlap_error.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn curve_curve_points(
+    a: &crate::model::Curve,
+    b: &crate::model::Curve,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<IntersectionPoint>, String> {
+    cancelled(stop)?;
+    let ga = crate::curve_nodes::geometry(a)?;
+    let gb = crate::curve_nodes::geometry(b)?;
+    reject_known_curve_overlap(&ga, &gb, stop)?;
+    // Coincident stretches the kernel finds on any curve kind (arcs of one
+    // circle, identical NURBS spans) follow the same point-only contract.
+    let report = kb::curve_curve_report(a, b, stop)?;
+    if !report.overlaps.is_empty() {
+        return Err(CURVE_OVERLAP_ERROR.into());
+    }
+    Ok(report.points)
+}
+
+/// Recheck every degree-one knot span before publishing a recovered parameter.
+/// Shared knot endpoints are one parameter; a closed curve's 0/1 seam is one
+/// canonical parameter. Distinct preimages are ambiguous and must not be guessed.
+fn linear_parameter_candidates(
+    g: &crate::curve_geometry::CurveGeometry,
+    p: IntersectionPoint,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Vec<f64>>, String> {
+    let Some(nurbs) = g.as_nurbs().filter(|curve| curve.degree() == 1) else {
+        return Ok(None);
+    };
+    let [native_start, native_end] = g.domain();
+    let breaks = g.breaks();
+    let tolerance = kb::tol::ABS * 10.;
+    let mut parameters = Vec::new();
+    for pair in breaks.windows(2) {
+        cancelled(stop)?;
+        let lo = pair[0];
+        let hi = pair[1];
+        let span_interval = [
+            (native_end - native_start).mul_add(lo, native_start),
+            (native_end - native_start).mul_add(hi, native_start),
+        ];
+        let span =
+            crate::curve_geometry::CurveGeometry::nurbs_on_interval(nurbs.clone(), span_interval)?;
+        let start = span.point(0.)?;
+        let end = span.point(1.)?;
+        if vector_norm(crate::engine::sub(end, start)) <= tolerance {
+            if vector_norm(crate::engine::sub(start, p)) <= tolerance {
+                return Err("ゼロ長区間内で交点候補の曲線パラメータが一意ではありません。".into());
+            }
+            continue;
+        }
+        let local = span.closest_parameter(p, stop)?;
+        if vector_norm(crate::engine::sub(span.point(local)?, p)) <= tolerance {
+            parameters.push(lo + (hi - lo) * local);
+        }
+    }
+    parameters.sort_by(f64::total_cmp);
+    parameters.dedup_by(|a, b| (*a - *b).abs() <= 1e-10);
+    if g.closed()?
+        && parameters.iter().any(|t| *t <= 1e-10)
+        && parameters.iter().any(|t| *t >= 1. - 1e-10)
+    {
+        parameters.retain(|t| *t < 1. - 1e-10);
+    }
+    Ok(Some(parameters))
+}
+
+/// A closest parameter alone is not evidence of a valid correspondence.
+/// Check the residual and reject multiple linear-span preimages before publishing.
+fn checked_intersection_parameter(
+    g: &crate::curve_geometry::CurveGeometry,
+    p: IntersectionPoint,
+    stop: &dyn Fn() -> bool,
+) -> Result<f64, String> {
+    let mut t = g.closest_parameter(p, stop)?;
+    let tolerance = kb::tol::ABS * 10.;
+    let residual = vector_norm(crate::engine::sub(g.point(t)?, p));
+    if !(0. ..=1.).contains(&t) || !residual.is_finite() || residual > tolerance {
+        return Err("交点候補の曲線パラメータを許容差内で復元できません。".into());
+    }
+    if let Some(parameters) = linear_parameter_candidates(g, p, stop)? {
+        if parameters.len() > 1 {
+            return Err(
+                "同じ交差点に複数の曲線パラメータが対応します。点だけからイベントを一意に復元できません。"
+                    .into(),
+            );
+        }
+        let candidate = parameters
+            .first()
+            .copied()
+            .ok_or("交点候補の曲線パラメータを各直線区間で再確認できません。")?;
+        let closed_seam_alias = g.closed()? && candidate <= 1e-10 && t >= 1. - 1e-10;
+        if closed_seam_alias {
+            t = 0.;
+        } else if (candidate - t).abs() > 1e-7 {
+            return Err("交点候補の最近接パラメータと一意な区間パラメータが一致しません。".into());
+        } else {
+            t = candidate;
+        }
+    } else if g.closed()?
+        && vector_norm(crate::engine::sub(g.point(0.)?, p)) <= tolerance
+        && vector_norm(crate::engine::sub(g.point(1.)?, p)) <= tolerance
+    {
+        // A non-NURBS closed curve can still expose its seam alias deterministically.
+        t = 0.;
+    }
+    Ok(t)
+}
+
+fn curve_curve_companion(
+    kind: K,
+    a: &crate::model::Curve,
+    b: &crate::model::Curve,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    let hits = curve_curve_points(a, b, stop)?;
+    if hits.len() > kb::limits::MAX_PIECES {
+        return Err("交差イベントが多すぎます。入力を分割してください。".into());
+    }
+    let ga = crate::curve_nodes::geometry(a)?;
+    let gb = crate::curve_nodes::geometry(b)?;
+    hits.into_iter()
+        .map(|p| {
+            cancelled(stop)?;
+            // Recover both before publishing either companion; an unresolved
+            // correspondence must not silently shift the output list.
+            let ta = checked_intersection_parameter(&ga, p, stop)?;
+            let tb = checked_intersection_parameter(&gb, p, stop)?;
+            let value = match kind {
+                K::ExactCurveCurveParamA => ta,
+                K::ExactCurveCurveParamB => tb,
+                K::ExactCurveCurveEventKind => {
+                    let ua = intersection_direction(ga.derivatives(ta)?[1])?;
+                    let ub = intersection_direction(gb.derivatives(tb)?[1])?;
+                    if vector_norm(crate::engine::cross(ua, ub)) <= 1e-6 {
+                        1.
+                    } else {
+                        0.
+                    }
+                }
+                _ => return Err("不明な交差イベント出力です。".into()),
+            };
+            Ok(Value::Number(value))
+        })
+        .collect()
+}
+
 /// Item-wise evaluation.
 pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
@@ -1041,22 +1381,45 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::ExactSweep1 => out(kb::sweep1(curve(a, 0)?, curve(a, 1)?, stop)?),
         K::ExactSweep2 => out(kb::sweep2(curve(a, 0)?, curve(a, 1)?, curve(a, 2)?, stop)?),
         K::ExactRebuildCurve => {
-            let c =
-                kb::rebuild_curve(curve(a, 0)?, num(a, 1)? as usize, num(a, 2)? as usize, stop)?;
+            let source = curve(a, 0)?;
+            let count = num(a, 1)?;
+            let degree = num(a, 2)?;
+            if count.fract() != 0.
+                || degree.fract() != 0.
+                || !(2. ..=128.).contains(&count)
+                || !(1. ..=11.).contains(&degree)
+                || degree >= count
+            {
+                return Err(
+                    "制御点数は2〜128、次数は1〜11かつ制御点数未満の整数にしてください。".into(),
+                );
+            }
+            let c = kb::rebuild_curve(source, count as usize, degree as usize, stop)?;
             Ok(vec![Value::Curve(Arc::new(c))])
         }
-        K::ExactCurveCurve => Ok(kb::curve_curve(curve(a, 0)?, curve(a, 1)?, stop)?
+        K::ExactCurveCurve => Ok(curve_curve_points(curve(a, 0)?, curve(a, 1)?, stop)?
             .into_iter()
             .map(Value::Point)
             .collect()),
+        K::ExactCurveCurveParamA | K::ExactCurveCurveParamB | K::ExactCurveCurveEventKind => {
+            curve_curve_companion(kind, curve(a, 0)?, curve(a, 1)?, stop)
+        }
         K::ExactCurveBrep => Ok(kb::curve_brep(curve(a, 0)?, brep(a, 1)?, stop)?
             .into_iter()
             .map(Value::Point)
             .collect()),
-        K::ExactBrepBrep => Ok(kb::brep_brep(brep(a, 0)?, brep(a, 1)?, stop)?
-            .into_iter()
-            .map(|c| Value::Curve(Arc::new(c)))
-            .collect()),
+        K::ExactBrepBrep => {
+            let (a, b) = (brep(a, 0)?, brep(a, 1)?);
+            if Arc::ptr_eq(a, b) {
+                return Err(
+                    "同一 B-rep の重複面は交線・孤立点として表現できないため未対応です。".into(),
+                );
+            }
+            Ok(kb::brep_brep(a, b, stop)?
+                .into_iter()
+                .map(|c| Value::Curve(Arc::new(c)))
+                .collect())
+        }
         K::ExactUnion => out(kb::boolean(brep(a, 0)?, brep(a, 1)?, Bool::Union, stop)?),
         K::ExactDifference => out(kb::boolean(
             brep(a, 0)?,
@@ -1079,15 +1442,24 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             out(kb::chamfer(brep(a, 0)?, num(a, 1)?, &only, stop)?)
         }
         K::ExactShell => {
-            let open = match num(a, 2)? {
-                v if v <= -1.5 => None,
-                v if v < 0. => Some(usize::MAX),
-                v => Some(v as usize),
+            let b = brep(a, 0)?;
+            let opening = num(a, 2).map_err(|e| format!("開ける面番号: {e}"))?;
+            let open = match opening {
+                -2.0 => None,
+                -1.0 => Some(usize::MAX),
+                v if v.is_finite() && v >= 0. && v.fract() == 0. && v < b.face_count() as f64 => {
+                    Some(v as usize)
+                }
+                v => {
+                    return Err(format!(
+                        "開ける面番号 {v} は -2、-1、または存在する面の整数番号にしてください。"
+                    ));
+                }
             };
-            out(kb::shell(brep(a, 0)?, num(a, 1)?, open, stop)?)
+            out(kb::shell(b, num(a, 1)?, open, stop)?)
         }
         K::ExactCapHoles => out(kb::cap_holes(brep(a, 0)?, stop)?),
-        K::ExactBrepMesh => as_mesh(brep(a, 0)?.preview().as_ref().clone(), stop),
+        K::ExactBrepMesh => as_shared_mesh(brep(a, 0)?.preview(), stop),
         K::ExactMove => out(kb::translate(
             brep(a, 0)?,
             [num(a, 1)?, num(a, 2)?, num(a, 3)?],
@@ -1144,7 +1516,17 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             num(a, 2).unwrap_or(0.).max(0.) as usize,
             stop,
         )?),
-        K::SubdToMesh => as_mesh(cage(a, 0)?.preview().as_ref().clone(), stop),
+        K::SubdToMesh => as_shared_mesh(cage(a, 0)?.preview(), stop),
+        K::SubdPlaneCage => out_cage(Cage::plane_cage(
+            num(a, 0)?,
+            num(a, 1)?,
+            num(a, 2)? as usize,
+            num(a, 3)? as usize,
+            stop,
+        )?),
+        K::SubdQuadballCage => {
+            out_cage(Cage::quadball_cage(num(a, 0)?, num(a, 1)? as usize, stop)?)
+        }
         K::ExactTrimPlane => out(ko::trim_by_plane(
             brep(a, 0)?,
             num(a, 1)?,
@@ -1264,6 +1646,12 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             stop,
         )?),
         K::ExactHeal => out(ko::heal_brep(brep(a, 0)?, num(a, 1)?, stop)?),
+        K::ExactHealReport => Ok(ko::preview_brep_heal(brep(a, 0)?, num(a, 1)?, stop)?
+            .1
+            .numbers()
+            .into_iter()
+            .map(Value::Number)
+            .collect()),
         K::ExactStitch => out(ko::stitch_surfaces(
             brep(a, 0)?,
             brep(a, 1)?,
@@ -1337,6 +1725,45 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         .into_iter()
         .map(Value::Number)
         .collect()),
+        K::ExactSeamEdges | K::ExactSeamMarkers => {
+            let grade = num(a, 2)?;
+            let only = match num(a, 7)? {
+                0. => false,
+                1. => true,
+                _ => return Err("違反の限定は 0 または 1 を指定してください。".into()),
+            };
+            let field = if kind == K::ExactSeamEdges {
+                num(a, 8)?
+            } else {
+                0.
+            };
+            if !(0.0..=5.0).contains(&field) || field.fract() != 0. {
+                return Err("出力は 0〜5 の整数を指定してください。".into());
+            }
+            let failures = ko::seam_failures(
+                brep(a, 0)?,
+                num(a, 1)?,
+                num(a, 2)?,
+                num(a, 3)?,
+                [num(a, 4)?, num(a, 5)?, num(a, 6)?],
+                stop,
+            )?;
+            Ok(failures
+                .into_iter()
+                .filter(|f| !only || f.order as f64 == grade)
+                .map(|f| {
+                    if kind == K::ExactSeamMarkers {
+                        return Value::Point(f.at);
+                    }
+                    Value::Number(match field as usize {
+                        0 => f.edge as f64,
+                        1 => f.order as f64,
+                        5 => f.fraction,
+                        i => f.maxima[i - 2],
+                    })
+                })
+                .collect())
+        }
         K::ExactCurvatureMap => as_mesh(ko::curvature_map(brep(a, 0)?, num(a, 1)?, stop)?, stop),
         K::ExactBrepFaces
         | K::ExactBrepVertices
@@ -1672,9 +2099,64 @@ pub fn run_cage_edit(
 }
 
 #[cfg(test)]
+mod brep_mesh_boundary_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{box_solid, patch_region};
+
+    #[test]
+    fn brep_to_preview_mesh_does_not_close_an_open_sheet() {
+        let stop = &|| false;
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(2., 0.),
+                Vec2::new(2., 2.),
+                Vec2::new(0., 2.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = patch_region(&Plane::XY, &region).unwrap();
+        let solid = box_solid(Vec3::ZERO, Vec3::new(2., 2., 2.)).unwrap();
+        for (body, closed) in [(sheet, false), (solid, true)] {
+            let source = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+            let rendered = run(K::ExactBrepMesh, &[&source], stop).unwrap();
+            let [mesh @ Value::Mesh(_)] = rendered.as_slice() else {
+                panic!("one preview mesh expected");
+            };
+            let report = crate::persistence::mesh_stats(&[Tree::single(mesh.clone())]).unwrap();
+            assert_eq!(report.is_closed(), closed);
+            assert_eq!(report.open_edges, if closed { 0 } else { 4 });
+        }
+        assert!(
+            spec(K::ExactBrepMesh)
+                .description
+                .contains("開いた面は閉じません")
+        );
+    }
+}
+
+#[cfg(test)]
 mod shell_thickness_tests {
     use super::*;
     use solidcraft_geom::Vec3;
+
+    #[test]
+    fn single_shell_rejects_fractional_and_nonfinite_opening_indices() {
+        let stop = &|| false;
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(20., 20., 20.)).unwrap();
+        let b = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+        let thickness = Value::Number(2.);
+        for index in [0.5, -0.5, -1.5, -3., 6., f64::NAN, f64::INFINITY] {
+            let value = Value::Number(index);
+            let err = run(K::ExactShell, &[&b, &thickness, &value], stop).unwrap_err();
+            assert!(err.contains("面番号"), "{err}");
+        }
+        let outward = Value::Number(-2.);
+        let no_open = Value::Number(-2.);
+        let err = run(K::ExactShell, &[&b, &outward, &no_open], stop).unwrap_err();
+        assert!(err.contains("外向き"), "{err}");
+    }
 
     #[test]
     fn multi_face_shell_never_silently_uses_first_thickness() {

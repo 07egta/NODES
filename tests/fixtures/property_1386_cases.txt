@@ -1,0 +1,14 @@
+# suite seed followed by 16 bounded signed integer fields (not generated failure claims).
+# Zero vector and fully coincident Bezier controls.
+math 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0
+curve 0 0 0 0 0 0 0 0 0 0 512 0 0 0 0 0 0
+# Surface: tiny x, large y; sample exact endpoints.
+surface 0 0 16 1024 0 0 0 0 0 0 0 0 0 0 0 0 0
+# Far translated unit tetrahedron: catches world-origin signed-volume cancellation.
+mesh 0 -1024 -1024 -1024 8 8 8 0 0 0 0 0 0 0 0 0 0
+# Mixed-depth branches, two empty lists.
+tree 0 0 0 3 0 1 2 3 4 5 6 7 8 9 10 11 12
+# Signed zero and bad replacement wire.
+types 0 0 0 1 2 3 0 0 0 0 0 0 0 0 0 0 0
+# Change all axes including duplicate and zero values.
+ports 0 1 1 0 0 -1 1 0 0 0 0 0 0 0 0 0 0

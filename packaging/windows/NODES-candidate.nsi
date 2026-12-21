@@ -55,7 +55,7 @@ Function .onInit
   IfFileExists "$INSTDIR" existing
   Return
   existing:
-    MessageBox MB_ICONSTOP|MB_OK "このビルドは既に存在します。先にアンインストールしてください。" /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "このビルドは既に存在するか、作品などが残っています。インストール済みの場合は先にアンインストールし、残った作品は別のフォルダーに移してから再試行してください。" /SD IDOK
     SetErrorLevel 2
     Abort
 FunctionEnd
@@ -107,12 +107,63 @@ Function un.onInit
   valid:
 FunctionEnd
 
+; Compare an installed project with the exact embedded original.
+; Only delete a byte-for-byte match. Missing/unreadable/changed files are kept.
+; The caller must keep NODES closed; this is not a concurrent-edit transaction.
+Function un.RemoveUnchangedExample
+  Pop $0
+  ClearErrors
+  FileOpen $1 "$0" r
+  IfErrors preserve
+  FileOpen $2 "$PLUGINSDIR\original-example.morph" r
+  IfErrors close_installed
+  FileSeek $1 0 END $3
+  IfErrors close_both
+  FileSeek $2 0 END $4
+  IfErrors close_both
+  StrCmp $3 $4 0 close_both
+  FileSeek $1 0 SET
+  IfErrors close_both
+  FileSeek $2 0 SET
+  IfErrors close_both
+  StrCpy $5 0
+  compare:
+    IntCmp $5 $4 matched read_byte close_both
+  read_byte:
+    FileReadByte $1 $6
+    IfErrors close_both
+    FileReadByte $2 $7
+    IfErrors close_both
+    StrCmp $6 $7 0 close_both
+    IntOp $5 $5 + 1
+    Goto compare
+  matched:
+    ; Also require EOF (FileSeek positions are limited by NSIS).
+    FileReadByte $1 $6
+    IfErrors end_of_file close_both
+  end_of_file:
+    ClearErrors
+    FileClose $2
+    FileClose $1
+    Delete "$0"
+    Return
+  close_both:
+    FileClose $2
+  close_installed:
+    FileClose $1
+  preserve:
+    DetailPrint "Preserving user project: $0"
+    ClearErrors
+FunctionEnd
+
 Section "Uninstall"
   SetShellVarContext current
   SetRegView 64
-  ; Only delete our exact manifest, never recursively delete user directories.
+  ; Only delete owned files; editable examples need an exact byte comparison.
   SetOutPath "$TEMP"
   ClearErrors
+  InitPluginsDir
+  IfErrors busy
   !insertmacro RemovePayload
   IfErrors busy
   Delete "$INSTDIR\Uninstall.exe"

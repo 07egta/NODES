@@ -1,9 +1,13 @@
 //! Independent mathematical nodes. SPDX-License-Identifier: MIT OR Apache-2.0
 //! Existing single-output graph transports vectors as Point and domains as two Number values.
+pub(crate) mod batch;
+
 use crate::engine::{cancelled, num};
 use crate::model::{DataType, MAX_ITEMS, NodeKind, NodeSpec, Value, g, i, n};
-use std::collections::BTreeSet;
+use std::cmp::Ordering;
 use std::f64::consts::{E, PI, TAU};
+
+pub mod domain_deconstruct;
 
 pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
     use NodeKind::*;
@@ -52,6 +56,31 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             };
             Some(&SPEC)
         }
+        Truncate => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "ゼロ方向へ切り詰め",
+                category: "数値",
+                description: "小数部分を除去し、ゼロ方向へ切り詰める。",
+                keywords: "truncate trunc fix integer part",
+                inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        RoundToMultiple => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "指定刻みへ丸め",
+                category: "数値",
+                description: "正の有限な刻みの最も近い倍数へ丸める。中間値はゼロから遠い側。刻みが表現精度より細かい場合は入力値を保持。",
+                keywords: "round multiple quantize quantum snap",
+                inputs: &[
+                    n("x", "値", 0.0, -1e12, 1e12, 0.01),
+                    n("step", "刻み", 1.0, 0.0, 1e12, 0.01),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
         Exponential => {
             static SPEC: NodeSpec = NodeSpec {
                 label: "指数関数",
@@ -67,7 +96,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "双曲線正弦",
                 category: "数値",
-                description: "双曲線正弦。",
+                description: "双曲線正弦。全実数で定義される奇関数で、単調増加します。周期はありません。",
                 keywords: "sinh",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -78,7 +107,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "双曲線余弦",
                 category: "数値",
-                description: "双曲線余弦。",
+                description: "双曲線余弦。全実数で定義される偶関数で、x = 0 で最小値 1。周期はありません。",
                 keywords: "cosh",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -89,7 +118,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "双曲線正接",
                 category: "数値",
-                description: "双曲線正接。",
+                description: "双曲線正接。全実数で定義され、値域は (-1, 1)。±1 へ漸近します。周期はありません。",
                 keywords: "tanh",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -122,9 +151,9 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "逆正弦",
                 category: "数値",
-                description: "[-1,1] からラジアンへ。",
+                description: "[-1,1] の逆正弦の主値をラジアンで返します（[-π/2, π/2]）。",
                 keywords: "asin arcsin",
-                inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
+                inputs: &[n("x", "値", 0.0, -1.0, 1.0, 0.01)],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -133,9 +162,9 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "逆余弦",
                 category: "数値",
-                description: "[-1,1] からラジアンへ。",
+                description: "[-1,1] の逆余弦の主値をラジアンで返します（[0, π]）。",
                 keywords: "acos arccos",
-                inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
+                inputs: &[n("x", "値", 0.0, -1.0, 1.0, 0.01)],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -144,7 +173,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "逆正接",
                 category: "数値",
-                description: "ラジアンで返します。",
+                description: "有限実数の逆正接の主値をラジアンで返します（(-π/2, π/2)）。",
                 keywords: "atan arctan",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -155,7 +184,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "正弦 (rad)",
                 category: "数値",
-                description: "ラジアンの正弦。旧 Sine 波形ノードはそのまま。",
+                description: "ラジアンの正弦。周期は 2π、値域は [-1,1]。旧 Sine 波形ノードはそのまま。",
                 keywords: "sin sine radians",
                 inputs: &[n("angle", "角度 (rad)", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -166,7 +195,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "余弦 (rad)",
                 category: "数値",
-                description: "ラジアンの余弦。",
+                description: "ラジアンの余弦。周期は 2π、値域は [-1,1]。",
                 keywords: "cos cosine radians",
                 inputs: &[n("angle", "角度 (rad)", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -177,7 +206,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "正接 (rad)",
                 category: "数値",
-                description: "ラジアンの正接。極ではエラー。",
+                description: "ラジアンの正接。周期は π。極の近傍では大きな有限値になりえます。",
                 keywords: "tan tangent radians",
                 inputs: &[n("angle", "角度 (rad)", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -188,7 +217,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "二引数逆正接",
                 category: "数値",
-                description: "Y, X から符号付きラジアンを返す。原点では未定義。",
+                description: "Y, X から主値 [-π, π] の符号付きラジアンを返す。原点では未定義。",
                 keywords: "atan2 angle",
                 inputs: &[
                     n("y", "Y", 0.0, -1e12, 1e12, 0.01),
@@ -220,7 +249,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
                 keywords: "log ln logarithm",
                 inputs: &[
                     n("x", "真数", 1.0, -1e12, 1e12, 0.01),
-                    n("base", "底", E, 0.000000001, 1e12, 0.01),
+                    n("base", "底", E, 0.0, 1e12, 0.01),
                 ],
                 output: DataType::Number,
             };
@@ -241,7 +270,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "範囲に収める",
                 category: "数値",
-                description: "最小と最大の間に値を収める。逆順はエラー。",
+                description: "最小と最大の間に値を収める。端点が逆順でも正しく処理します。",
                 keywords: "clamp limit",
                 inputs: &[
                     n("x", "値", 0.0, -1e12, 1e12, 0.01),
@@ -289,31 +318,62 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "中央値",
                 category: "数値",
-                description: "枝ごとに中央値。",
+                description: "枝ごとに中央値。偶数個は中央2値の平均、空枝は空出力。",
                 keywords: "median statistics",
                 inputs: &[g("values", "数値リスト", DataType::Number)],
                 output: DataType::Number,
             };
             Some(&SPEC)
         }
+        Quartiles => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "四分位数",
+                category: "数値",
+                description: "枝ごとに最小・Q1・中央値・Q3・最大の5値 (Type 7)。空枝は空出力。",
+                keywords: "quartile quartiles quantile statistics 四分位",
+                inputs: &[g("values", "数値リスト", DataType::Number)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        Percentile => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "パーセンタイル",
+                category: "数値",
+                description: "枝ごとに0〜100の百分位数 (Type 7)。設定は枝の先頭値、空枝は空出力。",
+                keywords: "percentile quantile statistics 百分位",
+                inputs: &[
+                    g("values", "数値リスト", DataType::Number),
+                    n("percent", "百分位 (0〜100)", 50.0, 0.0, 100.0, 0.1),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
         Variance => {
             static SPEC: NodeSpec = NodeSpec {
-                label: "分散 (母集団)",
+                label: "分散 (母集団/標本)",
                 category: "数値",
-                description: "枝ごとに母分散 (N で割る)。",
-                keywords: "variance statistics",
-                inputs: &[g("values", "数値リスト", DataType::Number)],
+                description: "枝ごとに母分散 (N、既定) または不偏標本分散 (N-1、2要素以上)。",
+                keywords: "variance statistics population sample unbiased",
+                inputs: &[
+                    g("values", "数値リスト", DataType::Number),
+                    i("sample", "標本 (0/1)", 0., 0., 1.),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
         }
         StdDeviation => {
             static SPEC: NodeSpec = NodeSpec {
-                label: "標準偏差 (母集団)",
+                label: "標準偏差 (母集団/標本)",
                 category: "数値",
-                description: "枝ごとに母標準偏差。",
-                keywords: "standard deviation statistics",
-                inputs: &[g("values", "数値リスト", DataType::Number)],
+                description: "枝ごとに母標準偏差 (既定) または不偏標本分散の平方根。",
+                keywords: "standard deviation statistics population sample",
+                inputs: &[
+                    g("values", "数値リスト", DataType::Number),
+                    i("sample", "標本 (0/1)", 0., 0., 1.),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -450,11 +510,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 AND",
                 category: "数値",
-                description: "両方が 1 なら 1。",
-                keywords: "and logic",
+                description: "0 は偽、0 以外の有限数は真。A と B が両方真なら 1。",
+                keywords: "and boolean logic true false nonzero 論理 積",
                 inputs: &[
-                    i("a", "A (0/1)", 0.0, 0.0, 1.0),
-                    i("b", "B (0/1)", 1.0, 0.0, 1.0),
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
                 ],
                 output: DataType::Number,
             };
@@ -464,11 +524,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 OR",
                 category: "数値",
-                description: "一方以上が 1 なら 1。",
-                keywords: "or logic",
+                description: "0 は偽、0 以外の有限数は真。A または B が真なら 1。",
+                keywords: "or boolean logic true false nonzero 論理 和",
                 inputs: &[
-                    i("a", "A (0/1)", 0.0, 0.0, 1.0),
-                    i("b", "B (0/1)", 1.0, 0.0, 1.0),
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
                 ],
                 output: DataType::Number,
             };
@@ -478,11 +538,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 XOR",
                 category: "数値",
-                description: "片方だけが 1 なら 1。",
-                keywords: "xor logic",
+                description: "0 は偽、0 以外の有限数は真。A と B の真偽が異なる場合に 1。",
+                keywords: "xor boolean logic true false nonzero 論理 排他的論理和",
                 inputs: &[
-                    i("a", "A (0/1)", 0.0, 0.0, 1.0),
-                    i("b", "B (0/1)", 1.0, 0.0, 1.0),
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
                 ],
                 output: DataType::Number,
             };
@@ -492,9 +552,51 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 NOT",
                 category: "数値",
-                description: "0 と 1 を反転。",
-                keywords: "not logic",
-                inputs: &[i("x", "値 (0/1)", 0.0, 0.0, 1.0)],
+                description: "0 は 1、0 以外の有限数は 0 に反転。",
+                keywords: "not boolean logic true false nonzero 論理 否定",
+                inputs: &[n("x", "値 (0/非0)", 0.0, -1e12, 1e12, 1.0)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        BoolNand => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "論理 NAND",
+                category: "数値",
+                description: "AND の否定。A と B が両方真のとき 0、それ以外は 1。",
+                keywords: "nand boolean logic not and nonzero 論理 否定積",
+                inputs: &[
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        BoolNor => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "論理 NOR",
+                category: "数値",
+                description: "OR の否定。A と B が両方偽のとき 1、それ以外は 0。",
+                keywords: "nor boolean logic not or nonzero 論理 否定和",
+                inputs: &[
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        BoolXnor => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "論理 XNOR",
+                category: "数値",
+                description: "A と B の真偽が同じなら 1、異なるなら 0。",
+                keywords: "xnor equivalence boolean logic nonzero 論理 同値",
+                inputs: &[
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -542,7 +644,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合に含む",
                 category: "データ",
-                description: "枝 A に B の各値が存在するか、0/1 で返す。数値と点のみ。",
+                description: "枝 A に B の各値が存在するか、0/1 で返す。完全一致（許容誤差なし）。",
                 keywords: "inclusion contains member",
                 inputs: &[
                     g("list", "リスト", DataType::Any),
@@ -556,7 +658,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合の和",
                 category: "データ",
-                description: "重複を除いて A と B を結合。 数値と点のみ、初出順。",
+                description: "重複を除いて A と B を結合。完全一致、初出順。",
                 keywords: "set union",
                 inputs: &[
                     g("list", "リスト", DataType::Any),
@@ -570,7 +672,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合の積",
                 category: "データ",
-                description: "A と B に共通する値。 数値と点のみ、初出順。",
+                description: "A と B に共通する値。完全一致、初出順。",
                 keywords: "set intersection",
                 inputs: &[
                     g("list", "リスト", DataType::Any),
@@ -584,7 +686,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合の差",
                 category: "データ",
-                description: "A にあり B にない値。 数値と点のみ、初出順。",
+                description: "A にあり B にない値。完全一致、初出順。",
                 keywords: "set difference",
                 inputs: &[
                     g("list", "リスト", DataType::Any),
@@ -598,7 +700,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "集合を作る",
                 category: "データ",
-                description: "数値と点の重複を除いて初出順に返す。",
+                description: "完全一致する値の重複を除いて初出順に返す。",
                 keywords: "create set unique",
                 inputs: &[g("list", "リスト", DataType::Any)],
                 output: DataType::Any,
@@ -609,7 +711,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "重複を調べる",
                 category: "データ",
-                description: "数値と点の 2 回目以降の出現に 1 を返す。",
+                description: "完全一致する値の 2 回目以降の出現に 1 を返す。",
                 keywords: "duplicate detection",
                 inputs: &[g("list", "リスト", DataType::Any)],
                 output: DataType::Number,
@@ -799,11 +901,12 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "2点間ベクトル",
                 category: "数値",
-                description: "点 A から点 B への差分 B − A。",
-                keywords: "vector between points",
+                description: "点 A から点 B への差分 B − A。単位化を 1 にすると長さ 1 にします（同じ点はエラー）。0 は従来の差分です。長さが必要な場合はベクトル長ノードを使用してください。",
+                keywords: "vector between points vector 2pt unitize 2点間 単位化",
                 inputs: &[
                     g("a", "点 A", DataType::Point),
                     g("b", "点 B", DataType::Point),
+                    i("unitize", "単位化 (0/1)", 0., 0., 1.),
                 ],
                 output: DataType::Point,
             };
@@ -978,14 +1081,15 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         }
         Lerp => {
             static SPEC: NodeSpec = NodeSpec {
-                label: "線形補間",
+                label: "数値補間",
                 category: "数値",
-                description: "A から B へ t で補間。範囲外は外挿。",
-                keywords: "lerp interpolate",
+                description: "A から B へ補間。方式0は範囲外を外挿する線形補間。方式1〜3はEase In / Out / In-Outでtを0〜1に固定。",
+                keywords: "lerp interpolate easing ease-in ease-out ease-in-out",
                 inputs: &[
                     n("a", "A", 0.0, -1e12, 1e12, 0.01),
                     n("b", "B", 1.0, -1e12, 1e12, 0.01),
                     n("t", "t", 0.0, -1e12, 1e12, 0.01),
+                    i("mode", "方式 (0:線形 1:In 2:Out 3:In-Out)", 0.0, 0.0, 3.0),
                 ],
                 output: DataType::Number,
             };
@@ -995,9 +1099,16 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "滑らかな補間",
                 category: "数値",
-                description: "0〜1 で 3t² − 2t³。外側は端点に固定。",
-                keywords: "smoothstep ease",
-                inputs: &[n("t", "t", 0.0, -1e12, 1e12, 0.01)],
+                description: "x0〜x1をy0〜y1へ滑らかに補間。次数3/5/7を選択し、範囲外は対応する端点に固定。x0とx1は異なる値が必要。",
+                keywords: "smoothstep smootherstep smootheststep interpolation",
+                inputs: &[
+                    n("t", "入力 X", 0.0, -1e12, 1e12, 0.01),
+                    n("x0", "開始 X", 0.0, -1e12, 1e12, 0.01),
+                    n("x1", "終了 X", 1.0, -1e12, 1e12, 0.01),
+                    n("y0", "開始 Y", 0.0, -1e12, 1e12, 0.01),
+                    n("y1", "終了 Y", 1.0, -1e12, 1e12, 0.01),
+                    i("degree", "次数 (3/5/7)", 3.0, 3.0, 7.0),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -1006,7 +1117,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "3次ベジェ補間",
                 category: "数値",
-                description: "4つの数値制御点を de Casteljau 法で評価。",
+                description: "4つの数値制御点を de Casteljau 法で評価。tは0〜1に固定し、端点はP0/P3に一致。制御点が単調なら出力も単調。",
                 keywords: "bezier cubic interpolate",
                 inputs: &[
                     n("a", "P0", 0.0, -1e12, 1e12, 0.01),
@@ -1029,6 +1140,36 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
                     n("x", "値", 0.0, -1e12, 1e12, 0.01),
                     n("mean", "平均", 0.0, -1e12, 1e12, 0.01),
                     n("sigma", "標準偏差", 1.0, 1e-12, 1e12, 0.01),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        MatrixAdd => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "行列加算",
+                category: "数値",
+                description: "同じ行数・列数の行列 A と B を要素ごとに加算。行優先の数値列。",
+                keywords: "matrix add addition sum",
+                inputs: &[
+                    g("a", "行列 A", DataType::Number),
+                    g("b", "行列 B", DataType::Number),
+                    i("rows", "行数", 2.0, 1.0, 64.0),
+                    i("cols", "列数", 2.0, 1.0, 64.0),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        MatrixDeterminant => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "行列式",
+                category: "数値",
+                description: "行優先の正方行列の行列式。ピボット付き消去法。",
+                keywords: "matrix determinant det",
+                inputs: &[
+                    g("matrix", "行優先の数値列", DataType::Number),
+                    i("size", "次数", 2.0, 1.0, 32.0),
                 ],
                 output: DataType::Number,
             };
@@ -1214,6 +1355,8 @@ pub fn is_list_kind(kind: NodeKind) -> bool {
             | Product
             | Average
             | Median
+            | Quartiles
+            | Percentile
             | Variance
             | StdDeviation
             | DomainEndpoint
@@ -1229,6 +1372,8 @@ pub fn is_list_kind(kind: NodeKind) -> bool {
             | CreateSet
             | DuplicateDetection
             | ClosestPoint
+            | MatrixAdd
+            | MatrixDeterminant
             | MatrixTranspose
             | MatrixMultiply
             | MatrixInverse
@@ -1349,6 +1494,18 @@ fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     let w = v.map(|x| x / m);
     Ok(w.map(|x| x / norm(w)))
 }
+// Both plane intersection outputs use the same axis and angular rejection.
+// n and m have been scaled by exact powers of two by angle_direction.
+// |n x m| / |n| is the component of m along (axis x unit(n)), so
+// computing it without another nearly cancelling dot preserves shallow angles.
+fn plane_intersection_axis(n: [f64; 3], m: [f64; 3]) -> Result<([f64; 3], f64), String> {
+    let d = compensated_cross(n, m);
+    let transverse = norm(d) / norm(n);
+    if transverse / norm(m) <= 1e-12 {
+        return Err("平面が平行または一致しています。".into());
+    }
+    Ok((unit(d)?, transverse))
+}
 fn rotate(v: [f64; 3], axis: [f64; 3], radians: f64) -> Result<[f64; 3], String> {
     let u = unit(axis)?;
     let (s, c) = radians.sin_cos();
@@ -1390,10 +1547,179 @@ impl Frame {
         )
     }
 }
+/// Fast path for one-output point transforms with a shared frame per branch.
+/// Other matching modes, varying frames, small batches and invalid inputs use
+/// the existing item evaluator, preserving its error order and numeric rules.
+pub(crate) fn try_point_frame_batch(
+    kind: NodeKind,
+    lists: &[&[Value]],
+    mode: crate::data_tree::MatchMode,
+    remaining_items: usize,
+    remaining_weight: usize,
+    stop: &dyn Fn() -> bool,
+) -> Option<Result<Vec<Value>, String>> {
+    use NodeKind::*;
+    let frame_count = match kind {
+        PlaneProject | PlaneCoordinates | PlanePoint => 3,
+        ChangeBasis => 6,
+        _ => return None,
+    };
+    if mode != crate::data_tree::MatchMode::Longest || lists.len() != frame_count + 1 {
+        return None;
+    }
+    let (points, frames) = lists.split_last()?;
+    let count = points.len();
+    if count < 64
+        || count > remaining_items.min(MAX_ITEMS).min(remaining_weight)
+        || frames.iter().any(|list| list.len() != 1)
+    {
+        return None;
+    }
+    if let Err(error) = cancelled(stop) {
+        return Some(Err(error));
+    }
+
+    let mut fixed = [[0.; 3]; 6];
+    for (slot, list) in fixed.iter_mut().zip(frames) {
+        match list.first()? {
+            Value::Point(p) if crate::engine::finite_point(*p) => *slot = *p,
+            _ => return None,
+        }
+    }
+    let from = Frame::new(fixed[0], fixed[1], fixed[2]).ok()?;
+    let to = if kind == ChangeBasis {
+        Some(Frame::new(fixed[3], fixed[4], fixed[5]).ok()?)
+    } else {
+        None
+    };
+
+    let mut out = Vec::with_capacity(count);
+    for value in *points {
+        if let Err(error) = cancelled(stop) {
+            return Some(Err(error));
+        }
+        let p = match value {
+            Value::Point(p) if crate::engine::finite_point(*p) => *p,
+            _ => return None,
+        };
+        // Preserve the scalar operation order. In particular do not combine
+        // affine matrices, use a reciprocal approximation or contract FMAs.
+        let result = match kind {
+            PlaneProject => {
+                let local = from.local(p);
+                from.world([local[0], local[1], 0.0])
+            }
+            PlaneCoordinates => from.local(p),
+            PlanePoint => from.world(p),
+            ChangeBasis => to?.local(from.world(p)),
+            _ => return None,
+        };
+        if !crate::engine::finite_point(result) {
+            return None;
+        }
+        out.push(Value::Point(result));
+    }
+    Some(Ok(out))
+}
+
 /// Shared exact affine interpolation for math nodes and the sandboxed script API.
 /// The fixed-point product accumulator rounds once, including extrapolation.
 pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
     crate::number_interpolation::lerp(a, b, t)
+}
+
+/// Read an appended optional scalar input while retaining the old node contract.
+fn optional_number(a: &[&Value], index: usize, default: f64) -> Result<f64, String> {
+    match a.get(index) {
+        Some(value) => value.number(),
+        None => Ok(default),
+    }
+}
+
+/// Convert an input in a directed finite interval to [0, 1] without overflowing
+/// when the endpoints have opposite signs near f64::MAX.
+fn normalized_parameter(x: f64, x0: f64, x1: f64) -> Result<f64, String> {
+    if !x.is_finite() || !x0.is_finite() || !x1.is_finite() {
+        return Err("補間の入力と区間端点は有限値にしてください。".into());
+    }
+    if x0 == x1 {
+        return Err("開始 X と終了 X は異なる値にしてください。".into());
+    }
+    if x0 < x1 {
+        if x <= x0 {
+            return Ok(0.0);
+        }
+        if x >= x1 {
+            return Ok(1.0);
+        }
+    } else {
+        if x >= x0 {
+            return Ok(0.0);
+        }
+        if x <= x1 {
+            return Ok(1.0);
+        }
+    }
+
+    let scale = x0.abs().max(x1.abs());
+    let start = x0 / scale;
+    let end = x1 / scale;
+    let value = x / scale;
+    let t = (value - start) / (end - start);
+    if t.is_finite() {
+        Ok(t.clamp(0.0, 1.0))
+    } else {
+        Err("補間パラメータを有限値で表現できません。".into())
+    }
+}
+
+/// S3, S5 and S7 smoothstep polynomials. Mirroring the upper half avoids
+/// cancellation near one and makes both endpoints exact.
+fn smoothstep_unit(t: f64, degree: u32) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t == 0.0 {
+        return 0.0;
+    }
+    if t == 1.0 {
+        return 1.0;
+    }
+    let mirrored = t > 0.5;
+    let u = if mirrored { 1.0 - t } else { t };
+    let value = match degree {
+        3 => u * u * (3.0 - 2.0 * u),
+        5 => u * u * u * (u * (6.0 * u - 15.0) + 10.0),
+        7 => {
+            let u2 = u * u;
+            u2 * u2 * (35.0 + u * (-84.0 + u * (70.0 - 20.0 * u)))
+        }
+        _ => unreachable!("smoothstep degree is validated by the node"),
+    };
+    if mirrored { 1.0 - value } else { value }
+}
+
+/// Animation-style scalar progression. Linear mode deliberately keeps its
+/// unbounded parameter; easing modes are normalized and clamped.
+fn easing_parameter(t: f64, mode: f64) -> Result<f64, String> {
+    if !t.is_finite() {
+        return Err("補間パラメータは有限値にしてください。".into());
+    }
+    if !mode.is_finite() || mode.fract() != 0.0 {
+        return Err("補間方式は整数の0〜3を指定してください。".into());
+    }
+    match mode as i32 {
+        0 => Ok(t),
+        1 => {
+            let t = t.clamp(0.0, 1.0);
+            Ok(t * t)
+        }
+        2 => {
+            let t = t.clamp(0.0, 1.0);
+            let u = 1.0 - t;
+            Ok(1.0 - u * u)
+        }
+        3 => Ok(smoothstep_unit(t, 3)),
+        _ => Err("補間方式は0:線形、1:Ease In、2:Ease Out、3:Ease In-Outです。".into()),
+    }
 }
 
 fn cubic(t: f64, a: f64, b: f64) -> f64 {
@@ -1436,6 +1762,7 @@ pub fn mapper(x: f64, mode: usize, controls: [f64; 4]) -> Result<f64, String> {
 fn flag(x: bool) -> f64 {
     if x { 1.0 } else { 0.0 }
 }
+/// Strict boolean setting: only 0 and 1 are accepted.
 fn bool_value(x: f64) -> Result<bool, String> {
     if x == 0.0 {
         Ok(false)
@@ -1444,6 +1771,12 @@ fn bool_value(x: f64) -> Result<bool, String> {
     } else {
         Err("論理値は 0 または 1 です。".into())
     }
+}
+
+/// Match ParamBoolean: zero (including negative zero) is false; every finite
+/// nonzero number is true. The numeric accessor rejects NaN and infinities.
+fn logical_value(x: f64) -> bool {
+    x != 0.0
 }
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 enum Key {
@@ -1493,7 +1826,7 @@ fn stable_sum(a: &[f64]) -> f64 {
 
 /// A positive finite nonzero float as mantissa in [1, 2) times 2^exponent.
 /// Normalizing subnormals with an exact power of two avoids reciprocal overflow.
-fn binary_parts(value: f64) -> (f64, i64) {
+pub(crate) fn binary_parts(value: f64) -> (f64, i64) {
     let (value, correction) = if value < f64::MIN_POSITIVE {
         (value * 4_503_599_627_370_496.0, -52)
     } else {
@@ -1557,9 +1890,15 @@ fn stable_product(data: &[f64], stop: &dyn Fn() -> bool) -> Result<f64, String> 
     Ok(if negative { -magnitude } else { magnitude })
 }
 
-/// Center before scaling: scaling a large shared offset first can erase a small
-/// but representable spread. The midpoint avoids overflow for opposite extrema.
-fn population_stddev(data: &mut [f64], stop: &dyn Fn() -> bool) -> Result<f64, String> {
+/// Return (normalized variance, scale). Center before scaling so a large
+/// shared offset cannot erase a small but representable spread. The midpoint
+/// avoids overflow for opposite extrema. A binary scale avoids introducing
+/// rounding from division by an arbitrary spread.
+fn scaled_second_moment(
+    data: &mut [f64],
+    divisor: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<(f64, f64), String> {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for &value in data.iter() {
@@ -1568,7 +1907,7 @@ fn population_stddev(data: &mut [f64], stop: &dyn Fn() -> bool) -> Result<f64, S
         hi = hi.max(value);
     }
     if lo == hi {
-        return Ok(0.0);
+        return Ok((0.0, 1.0));
     }
     let center = lo * 0.5 + hi * 0.5;
     let mut spread = 0.0_f64;
@@ -1578,18 +1917,25 @@ fn population_stddev(data: &mut [f64], stop: &dyn Fn() -> bool) -> Result<f64, S
         spread = spread.max(value.abs());
     }
     if spread == 0.0 {
-        return Ok(0.0);
+        return Ok((0.0, 1.0));
     }
+    // For subnormal spreads, MIN_POSITIVE still keeps the normalized
+    // nonzero deviations large enough for their squares to be representable.
+    let scale = if spread < f64::MIN_POSITIVE {
+        f64::MIN_POSITIVE
+    } else {
+        f64::from_bits(spread.to_bits() & 0x7ff0_0000_0000_0000)
+    };
     for value in data.iter_mut() {
         cancelled(stop)?;
-        *value /= spread;
+        *value /= scale;
     }
     let mean = stable_sum(data) / data.len() as f64;
     for value in data.iter_mut() {
         cancelled(stop)?;
         *value = (*value - mean).powi(2);
     }
-    Ok((stable_sum(data) / data.len() as f64).sqrt() * spread)
+    Ok((stable_sum(data) / divisor as f64, scale))
 }
 
 // A matrix is transported as a row-major numeric list; dimensions are explicit.
@@ -1614,6 +1960,114 @@ fn matrix_shape(data: &[f64], rows: usize, cols: usize) -> Result<(), String> {
         Ok(())
     }
 }
+// Split a finite, positive nonzero magnitude into [1, 2) * 2^exponent,
+// including subnormals. Keep the determinant product in this representation
+// to avoid premature overflow/underflow when large and small pivots cancel.
+fn determinant_parts(mut magnitude: f64) -> (f64, i32) {
+    let mut shift = 0;
+    if magnitude < f64::MIN_POSITIVE {
+        magnitude *= (1_u64 << 52) as f64;
+        shift = 52;
+    }
+    let bits = magnitude.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023 - shift;
+    let fraction = f64::from_bits((bits & ((1_u64 << 52) - 1)) | (1023_u64 << 52));
+    (fraction, exponent)
+}
+
+// Only normal powers of two are needed here; subnormal results are rounded
+// once, in the final multiplication.
+fn determinant_power(exponent: i32) -> f64 {
+    debug_assert!((-1022..=1023).contains(&exponent));
+    f64::from_bits(((exponent + 1023) as u64) << 52)
+}
+
+/// Partial-pivot elimination without the inverse/solve pivot tolerance.
+/// A computed zero pivot gives zero, while a nonrepresentable nonzero
+/// determinant or an unsafe intermediate produces an explicit error.
+/// This is an approximate f64 determinant, not an exact rank oracle.
+fn matrix_determinant(
+    mut a: Vec<f64>,
+    size: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<f64, String> {
+    matrix_shape(&a, size, size)?;
+    let mut exponent = 0;
+    let mut fraction = 1.0;
+    let mut negative = false;
+    for row in a.chunks_exact_mut(size) {
+        cancelled(stop)?;
+        let largest = row.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        if largest == 0.0 {
+            return Ok(0.0);
+        }
+        // Exact power-of-two rescaling bounds ordinary rows. If it would
+        // discard a nonzero entry or its low bits, keep that row unchanged.
+        let row_exponent = determinant_parts(largest).1.max(-1022);
+        let scale = determinant_power(row_exponent);
+        if row.iter().all(|&x| (x / scale) * scale == x) {
+            for x in row {
+                *x /= scale;
+            }
+            exponent += row_exponent;
+        }
+    }
+    for k in 0..size {
+        cancelled(stop)?;
+        let mut pivot = k;
+        for row in k + 1..size {
+            if a[row * size + k].abs() > a[pivot * size + k].abs() {
+                pivot = row;
+            }
+        }
+        if a[pivot * size + k] == 0.0 {
+            return Ok(0.0);
+        }
+        if pivot != k {
+            for col in k..size {
+                a.swap(k * size + col, pivot * size + col);
+            }
+            negative = !negative;
+        }
+        let diagonal = a[k * size + k];
+        negative ^= diagonal.is_sign_negative();
+        let (part, power) = determinant_parts(diagonal.abs());
+        fraction *= part;
+        exponent += power;
+        if fraction >= 2.0 {
+            fraction *= 0.5;
+            exponent += 1;
+        }
+        for row in k + 1..size {
+            cancelled(stop)?;
+            let entry = a[row * size + k];
+            let factor = entry / diagonal;
+            if factor == 0.0 && entry != 0.0 {
+                return Err("行列式の消去係数が表現範囲外です。".into());
+            }
+            for col in k + 1..size {
+                let index = row * size + col;
+                a[index] = (-factor).mul_add(a[k * size + col], a[index]);
+                if !a[index].is_finite() {
+                    return Err("行列式の途中計算が有限ではありません。".into());
+                }
+            }
+        }
+    }
+    if !(-1075..=1023).contains(&exponent) {
+        return Err("行列式が数値の表現範囲外です。".into());
+    }
+    let result = if exponent < -1022 {
+        (fraction * f64::MIN_POSITIVE) * determinant_power(exponent + 1022)
+    } else {
+        fraction * determinant_power(exponent)
+    };
+    if !result.is_finite() || result == 0.0 {
+        return Err("非ゼロの行列式が数値の表現範囲外です。".into());
+    }
+    Ok(if negative { -result } else { result })
+}
+
 /// Scaled partial-pivot Gauss-Jordan elimination on an augmented system.
 /// Returns the right block in row-major order. Rejects numerically tiny pivots.
 /// Large rows are normalized before elimination to avoid overflowing subtraction
@@ -1708,6 +2162,58 @@ fn eliminate(
     Ok(out)
 }
 
+/// Type 7 sample quantile, on a nonempty sorted finite list and p in [0, 1].
+/// The rank is computed in binary64; the existing affine interpolator rounds
+/// the value without overflowing on finite endpoints.
+fn quantile_sorted(data: &[f64], p: f64) -> f64 {
+    let last = data.len() - 1;
+    let rank = last as f64 * p;
+    let lower = rank.floor() as usize;
+    if lower == last || rank == lower as f64 {
+        data[lower]
+    } else {
+        lerp(data[lower], data[lower + 1], rank - lower as f64)
+    }
+}
+
+fn order_statistics(
+    kind: NodeKind,
+    input: &[Value],
+    settings: &[Value],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    use NodeKind::*;
+    if input.is_empty() {
+        return Ok(vec![]);
+    }
+    let probability = if kind == Percentile {
+        let Some(value) = settings.first() else {
+            return Ok(vec![]);
+        };
+        let percent = value.number()?;
+        if !(0.0..=100.0).contains(&percent) {
+            return Err("百分位は 0〜100 の範囲で指定してください。".into());
+        }
+        percent / 100.0
+    } else {
+        0.5
+    };
+    let mut data = Vec::with_capacity(input.len());
+    for value in input {
+        cancelled(stop)?;
+        data.push(value.number()?);
+    }
+    data.sort_by(f64::total_cmp);
+    cancelled(stop)?;
+    if kind == Quartiles {
+        Ok([0.0, 0.25, 0.5, 0.75, 1.0]
+            .map(|p| Value::Number(quantile_sorted(&data, p)))
+            .to_vec())
+    } else {
+        scalar(quantile_sorted(&data, probability))
+    }
+}
+
 pub fn run_list(
     kind: NodeKind,
     lists: &[&[Value]],
@@ -1719,46 +2225,18 @@ pub fn run_list(
     let b = lists.get(1).copied().unwrap_or(&[]);
     match kind {
         SetContains | SetUnion | SetIntersection | SetDifference | CreateSet
-        | DuplicateDetection => {
-            let mut aa = BTreeSet::new();
-            let mut bb = BTreeSet::new();
-            for val in b {
-                cancelled(stop)?;
-                bb.insert(key(val)?);
-            }
-            let mut out = Vec::new();
-            for val in a {
-                cancelled(stop)?;
-                let k = key(val)?;
-                let fresh = aa.insert(k);
-                match kind {
-                    CreateSet | SetUnion if fresh => out.push(val.clone()),
-                    SetIntersection if fresh && bb.contains(&k) => out.push(val.clone()),
-                    SetDifference if fresh && !bb.contains(&k) => out.push(val.clone()),
-                    DuplicateDetection => out.push(Value::Number(flag(!fresh))),
-                    _ => {}
-                }
-            }
-            if kind == SetContains {
-                for val in b {
-                    cancelled(stop)?;
-                    out.push(Value::Number(flag(aa.contains(&key(val)?))));
-                }
-            } else if kind == SetUnion {
-                for val in b {
-                    cancelled(stop)?;
-                    if aa.insert(key(val)?) {
-                        out.push(val.clone());
-                    }
-                }
-            }
-            if out.len() > MAX_ITEMS {
-                return Err("集合の個数が上限を超えました。".into());
-            }
-            Ok(out)
-        }
+        | DuplicateDetection => crate::set_ops::run(kind, a, b, MAX_ITEMS, stop),
         DomainEndpoint | DomainLength | EvaluateDomain | DivideDomain | DomainIntersection
         | DomainUnion => {
+            if kind == DomainIntersection && (a.is_empty() || b.is_empty()) {
+                // Explicitly empty interval data has no intersection, but a
+                // nonempty operand must still describe a valid interval.
+                let other = if a.is_empty() { b } else { a };
+                if !other.is_empty() {
+                    domain(other)?;
+                }
+                return Ok(vec![]);
+            }
             if a.is_empty() {
                 return Ok(vec![]);
             }
@@ -1835,6 +2313,24 @@ pub fn run_list(
             }
             Ok(out)
         }
+        MatrixAdd => {
+            let r = dim(lists, 2, 64)?;
+            let c = dim(lists, 3, 64)?;
+            let a = numeric_list(a)?;
+            let b = numeric_list(b)?;
+            matrix_shape(&a, r, c)?;
+            matrix_shape(&b, r, c)?;
+            let mut out = Vec::with_capacity(r * c);
+            for (left, right) in a.chunks_exact(c).zip(b.chunks_exact(c)) {
+                cancelled(stop)?;
+                out.extend(left.iter().zip(right).map(|(x, y)| x + y));
+            }
+            values(out)
+        }
+        MatrixDeterminant => {
+            let size = dim(lists, 1, 32)?;
+            scalar(matrix_determinant(numeric_list(a)?, size, stop)?)
+        }
         MatrixTranspose => {
             let r = dim(lists, 1, 64)?;
             let c = dim(lists, 2, 64)?;
@@ -1904,7 +2400,8 @@ pub fn run_list(
             }
             values(out)
         }
-        Summation | Product | Average | Median | Variance | StdDeviation => {
+        Median | Quartiles | Percentile => order_statistics(kind, a, b, stop),
+        Summation | Product | Average | Variance | StdDeviation => {
             let mut data = Vec::with_capacity(a.len());
             for v in a {
                 cancelled(stop)?;
@@ -1920,18 +2417,31 @@ pub fn run_list(
                     Ok(vec![])
                 };
             }
-            if kind == Median {
-                data.sort_by(f64::total_cmp);
-                let m = data.len() / 2;
-                return scalar(if data.len() % 2 == 1 {
-                    data[m]
-                } else {
-                    lerp(data[m - 1], data[m], 0.5)
-                });
-            }
             if matches!(kind, Variance | StdDeviation) {
-                let sd = population_stddev(&mut data, stop)?;
-                return scalar(if kind == Variance { sd * sd } else { sd });
+                // Missing mode in legacy direct callers means population.
+                // An explicitly empty mode branch has no output, like other
+                // list adapters with a FirstItem setting.
+                let sample = match (lists.get(1), b.first()) {
+                    (None, _) => false,
+                    (Some(_), None) => return Ok(vec![]),
+                    (_, Some(mode)) => match mode.number()? {
+                        0.0 => false,
+                        1.0 => true,
+                        _ => return Err("標本の指定は 0 または 1 です。".into()),
+                    },
+                };
+                if sample && data.len() < 2 {
+                    return Err("不偏標本分散には 2 個以上の数値が必要です。".into());
+                }
+                let divisor = data.len() - usize::from(sample);
+                let (moment, scale) = scaled_second_moment(&mut data, divisor, stop)?;
+                // Do not square a rounded standard deviation to get variance,
+                // or square scale before applying the normalized moment.
+                return scalar(if kind == Variance {
+                    (moment * scale) * scale
+                } else {
+                    moment.sqrt() * scale
+                });
             }
             scalar(crate::number_aggregates::sum_divided(
                 &data,
@@ -1941,6 +2451,118 @@ pub fn run_list(
         }
         _ => Err("未対応の数学リストノード。".into()),
     }
+}
+
+/// Exact dyadic representation of a positive finite binary64 value:
+/// significand * 2^exponent. Subnormals use the same -1074 quantum.
+fn positive_dyadic(value: f64) -> (u64, i32) {
+    let bits = value.to_bits();
+    let exponent_bits = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    if exponent_bits == 0 {
+        (fraction, -1074)
+    } else {
+        ((1_u64 << 52) | fraction, exponent_bits - 1075)
+    }
+}
+
+/// Compare two nonnegative dyadic rationals without first rounding either one.
+/// When their top bit positions agree, the alignment shift is bounded by the
+/// difference in significand widths (at most 127), so u128 is sufficient.
+fn compare_dyadic(left: u128, left_exponent: i32, right: u128, right_exponent: i32) -> Ordering {
+    if left == 0 {
+        return if right == 0 {
+            Ordering::Equal
+        } else {
+            Ordering::Less
+        };
+    }
+    if right == 0 {
+        return Ordering::Greater;
+    }
+    let left_top = (128 - left.leading_zeros()) as i32 + left_exponent;
+    let right_top = (128 - right.leading_zeros()) as i32 + right_exponent;
+    match left_top.cmp(&right_top) {
+        Ordering::Equal if left_exponent > right_exponent => {
+            let shift = (left_exponent - right_exponent) as u32;
+            debug_assert!(shift < 128);
+            (left << shift).cmp(&right)
+        }
+        Ordering::Equal if right_exponent > left_exponent => {
+            let shift = (right_exponent - left_exponent) as u32;
+            debug_assert!(shift < 128);
+            left.cmp(&(right << shift))
+        }
+        Ordering::Equal => left.cmp(&right),
+        order => order,
+    }
+}
+
+/// Round x to the nearest integer multiple of a positive step. The quotient is
+/// only used to seed a candidate integer; exact dyadic comparisons correct its
+/// floor and decide the midpoint, so division rounding cannot move a tie.
+/// Indices above 2^53 are already finer than binary64 can distinguish at x:
+/// the nearest multiple rounds back to x. No epsilon is added to decimal inputs.
+fn round_to_multiple(x: f64, step: f64) -> Result<f64, String> {
+    if !x.is_finite() || !step.is_finite() || step <= 0.0 {
+        return Err("値は有限で、刻みは正の有限値である必要があります。".into());
+    }
+    if x == 0.0 {
+        return Ok(x);
+    }
+
+    let magnitude = x.abs();
+    let quotient = magnitude / step;
+    if !quotient.is_finite() || quotient >= 9_007_199_254_740_992.0 {
+        return Ok(x);
+    }
+
+    let (x_significand, x_exponent) = positive_dyadic(magnitude);
+    let (step_significand, step_exponent) = positive_dyadic(step);
+    let mut lower = quotient.floor() as u64;
+
+    // Correct a possible one-integer error from the rounded division.
+    let lower_product = (lower as u128) * (step_significand as u128);
+    if compare_dyadic(
+        x_significand as u128,
+        x_exponent,
+        lower_product,
+        step_exponent,
+    ) == Ordering::Less
+    {
+        lower = lower
+            .checked_sub(1)
+            .ok_or_else(|| "刻みへの丸めで整数境界を解決できません。".to_owned())?;
+    } else {
+        let upper = lower + 1;
+        let upper_product = (upper as u128) * (step_significand as u128);
+        if compare_dyadic(
+            x_significand as u128,
+            x_exponent,
+            upper_product,
+            step_exponent,
+        ) != Ordering::Less
+        {
+            lower = upper;
+        }
+    }
+
+    // Compare 2*x with (2*lower+1)*step. Equality is an exact midpoint;
+    // selecting the upper magnitude implements ties away from zero.
+    let twice_x = 2 * (x_significand as u128);
+    let midpoint_product = (2 * (lower as u128) + 1) * (step_significand as u128);
+    let rounded_index =
+        if compare_dyadic(twice_x, x_exponent, midpoint_product, step_exponent) == Ordering::Less {
+            lower
+        } else {
+            lower + 1
+        };
+
+    let rounded = (rounded_index as f64) * step;
+    if !rounded.is_finite() {
+        return Err("指定刻みへの丸め結果が有限範囲を超えています。".into());
+    }
+    Ok(rounded.copysign(x))
 }
 
 pub fn run_item(
@@ -1959,6 +2581,8 @@ pub fn run_item(
         Round => x()?.round(),
         Floor => x()?.floor(),
         Ceiling => x()?.ceil(),
+        Truncate => x()?.trunc(),
+        RoundToMultiple => round_to_multiple(x()?, y()?)?,
         Exponential => x()?.exp(),
         Sinh => x()?.sinh(),
         Cosh => x()?.cosh(),
@@ -1967,13 +2591,10 @@ pub fn run_item(
         Radians => x()?.to_radians(),
         SinRadians => x()?.sin(),
         CosRadians => x()?.cos(),
-        TanRadians => {
-            let t = x()?;
-            if t.cos().abs() <= 4.0 * f64::EPSILON {
-                return Err("正接の極では未定義です。".into());
-            }
-            t.tan()
-        }
+        // Keep the platform tangent result for every finite input. In binary64,
+        // a rounded approximation to an irrational pole (for example PI / 2)
+        // is still a finite input and can have a large, finite tangent.
+        TanRadians => x()?.tan(),
         Asin => x()?.asin(),
         Acos => x()?.acos(),
         Atan => x()?.atan(),
@@ -2013,24 +2634,30 @@ pub fn run_item(
             (1..=a as u32).fold(1.0, |p, n| p * n as f64)
         }
         Clamp => {
-            let (lo, hi) = (y()?, num(a, 2)?);
-            if lo > hi {
-                return Err("最小が最大を超えています。".into());
-            }
+            // Treat the two endpoints as numeric extremes, independent of wire order.
+            let (first, second) = (y()?, num(a, 2)?);
+            let lo = first.min(second);
+            let hi = first.max(second);
             x()?.clamp(lo, hi)
         }
         GhRange => {
             let (s, e) = (x()?, y()?);
-            let steps = num(a, 2)? as usize;
-            if !(1..=512).contains(&steps) {
-                return Err("分割数は 1〜512。".into());
+            let steps = crate::engine::generation_count(num(a, 2)?, MAX_ITEMS - 1)?;
+            if steps == 0 {
+                return Err("分割数は 1 以上です。".into());
             }
-            let mut out = Vec::with_capacity(steps + 1);
+            let mut out = crate::engine::generation_buffer(steps + 1)?;
             for j in 0..=steps {
-                cancelled(stop)?;
-                out.push(lerp(s, e, j as f64 / steps as f64));
+                if j % 256 == 0 {
+                    cancelled(stop)?;
+                }
+                let value = lerp(s, e, j as f64 / steps as f64);
+                if !value.is_finite() {
+                    return Err("生成した数値が有限でないか、個数が上限を超えています。".into());
+                }
+                out.push(Value::Number(value));
             }
-            return values(out);
+            return Ok(out);
         }
         ConstructDomain => return values(vec![x()?, y()?]),
         GraphMapper => mapper(
@@ -2038,10 +2665,13 @@ pub fn run_item(
             y()? as usize,
             [num(a, 2)?, num(a, 3)?, num(a, 4)?, num(a, 5)?],
         )?,
-        BoolAnd => flag(bool_value(x()?)? & bool_value(y()?)?),
-        BoolOr => flag(bool_value(x()?)? | bool_value(y()?)?),
-        BoolXor => flag(bool_value(x()?)? ^ bool_value(y()?)?),
-        BoolNot => flag(!bool_value(x()?)?),
+        BoolAnd => flag(logical_value(x()?) & logical_value(y()?)),
+        BoolOr => flag(logical_value(x()?) | logical_value(y()?)),
+        BoolXor => flag(logical_value(x()?) ^ logical_value(y()?)),
+        BoolNot => flag(!logical_value(x()?)),
+        BoolNand => flag(!(logical_value(x()?) & logical_value(y()?))),
+        BoolNor => flag(!(logical_value(x()?) | logical_value(y()?))),
+        BoolXnor => flag(logical_value(x()?) == logical_value(y()?)),
         Equals => flag(
             key(a.first().copied().ok_or("入力 A なし")?)?
                 == key(a.get(1).copied().ok_or("入力 B なし")?)?,
@@ -2079,7 +2709,15 @@ pub fn run_item(
         }
         VectorAddition => return point(plus(v()?, w()?)),
         VectorSubtraction => return point(sub(v()?, w()?)),
-        VectorBetweenPoints => return point(sub(w()?, v()?)),
+        VectorBetweenPoints => {
+            let direction = sub(w()?, v()?);
+            let normalize = a.get(2).map_or(Ok(false), |v| bool_value(v.number()?))?;
+            return point(if normalize {
+                unit(direction)?
+            } else {
+                direction
+            });
+        }
         VectorProjection => {
             let u = unit(w()?)?;
             return point(scale(u, dot(v()?, u)));
@@ -2116,13 +2754,36 @@ pub fn run_item(
             }
             return point(scale(unit(v()?)?, amp));
         }
-        Lerp => lerp(x()?, y()?, num(a, 2)?),
+        Lerp => {
+            let mode = optional_number(a, 3, 0.0)?;
+            let t = easing_parameter(num(a, 2)?, mode)?;
+            lerp(x()?, y()?, t)
+        }
         SmoothStep => {
-            let t = x()?.clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
+            let input = x()?;
+            let x0 = optional_number(a, 1, 0.0)?;
+            let x1 = optional_number(a, 2, 1.0)?;
+            let y0 = optional_number(a, 3, 0.0)?;
+            let y1 = optional_number(a, 4, 1.0)?;
+            let degree = optional_number(a, 5, 3.0)?;
+            let degree = if degree == 3.0 {
+                3
+            } else if degree == 5.0 {
+                5
+            } else if degree == 7.0 {
+                7
+            } else {
+                return Err("Smoothstepの次数は3、5、7から選んでください。".into());
+            };
+            let t = normalized_parameter(input, x0, x1)?;
+            lerp(y0, y1, smoothstep_unit(t, degree))
         }
         BezierValue => {
-            let t = num(a, 4)?;
+            let raw_t = num(a, 4)?;
+            if !raw_t.is_finite() {
+                return Err("ベジェ補間パラメータは有限値にしてください。".into());
+            }
+            let t = raw_t.clamp(0.0, 1.0);
             let (p, q, r) = (
                 lerp(x()?, y()?, t),
                 lerp(y()?, num(a, 2)?, t),
@@ -2148,24 +2809,21 @@ pub fn run_item(
             }
         }
         PlaneIntersectionDirection => {
-            let d = cross(unit(v()?)?, unit(w()?)?);
-            if norm(d) <= 1e-12 {
-                return Err("平面が平行または一致しています。".into());
-            }
-            return point(unit(d)?);
+            let n = angle_direction(v()?)?;
+            let m = angle_direction(w()?)?;
+            let (axis, _) = plane_intersection_axis(n, m)?;
+            return point(axis);
         }
         PlaneIntersectionPoint => {
-            let (p, n, q, m) = (v()?, unit(w()?)?, xyz(a, 2)?, unit(xyz(a, 3)?)?);
-            let d = cross(n, m);
-            let mag = norm(d);
-            if mag <= 1e-12 {
-                return Err("平面が平行または一致しています。".into());
-            }
-            // Solve around p, rather than subtracting the two large global
-            // plane offsets. A shallow crossing magnifies any lost offset.
-            let axis = unit(compensated_cross(n, m))?;
-            let lateral = compensated_cross(axis, n);
-            let distance = compensated_dot(m, sub(q, p)) / compensated_dot(m, lateral);
+            let (p, q) = (v()?, xyz(a, 2)?);
+            let n = angle_direction(w()?)?;
+            let m = angle_direction(xyz(a, 3)?)?;
+            let (axis, transverse) = plane_intersection_axis(n, m)?;
+            // Solve around p instead of subtracting large global plane offsets.
+            // Keep the power-of-two-scaled normal for the signed offset:
+            // independent unitization of the normals can erase shallow angles.
+            let lateral = compensated_cross(axis, unit(n)?);
+            let distance = compensated_dot(m, sub(q, p)) / transverse;
 
             // Keep the origin-nearest representative by removing the
             // component of p along the intersection line.
@@ -2239,6 +2897,53 @@ mod tests {
         assert!((a - b).abs() < 1e-10, "{a} != {b}");
     }
     #[test]
+    fn vector_between_points_optional_unitize() {
+        let a = Value::Point([1., 2., 3.]);
+        let b = Value::Point([4., 6., 3.]);
+        let input = [a.clone(), b.clone()];
+        assert_eq!(
+            run(VectorBetweenPoints, &input),
+            Ok(vec![Value::Point([3., 4., 0.])])
+        );
+        assert_eq!(
+            run(
+                VectorBetweenPoints,
+                &[a.clone(), b.clone(), Value::Number(0.)],
+            ),
+            Ok(vec![Value::Point([3., 4., 0.])])
+        );
+        let normalized = run(
+            VectorBetweenPoints,
+            &[a.clone(), b.clone(), Value::Number(1.)],
+        )
+        .unwrap();
+        match normalized.as_slice() {
+            [Value::Point(p)] => {
+                close(p[0], 0.6);
+                close(p[1], 0.8);
+                close(p[2], 0.);
+                close(norm(*p), 1.);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            run(VectorBetweenPoints, &[a.clone(), a.clone()]),
+            Ok(vec![Value::Point([0.; 3])])
+        );
+        assert!(
+            run(
+                VectorBetweenPoints,
+                &[a.clone(), a.clone(), Value::Number(1.)]
+            )
+            .is_err()
+        );
+        assert!(run(VectorBetweenPoints, &[a, b, Value::Number(0.5)]).is_err());
+        let input = &spec(VectorBetweenPoints).unwrap().inputs[2];
+        assert_eq!(input.key, "unitize");
+        assert_eq!(input.default, Some(0.));
+    }
+
+    #[test]
     fn scalar_domains_and_errors() {
         assert_eq!(
             run(Factorial, &[Value::Number(0.0)]).unwrap(),
@@ -2255,7 +2960,10 @@ mod tests {
         assert!(run(Logarithm, &[Value::Number(2.0), Value::Number(1.0)]).is_err());
         assert!(run(Asin, &[Value::Number(2.0)]).is_err());
         assert!(run(Exponential, &[Value::Number(1000.0)]).is_err());
-        assert!(run(TanRadians, &[Value::Number(PI / 2.0)]).is_err());
+        let rounded_pole = run(TanRadians, &[Value::Number(PI / 2.0)]).unwrap()[0]
+            .number()
+            .unwrap();
+        assert!(rounded_pole.is_finite() && rounded_pole.abs() > 1.0e15);
     }
     #[test]
     fn range_includes_both_ends_and_reverses() {
@@ -2380,5 +3088,27 @@ mod tests {
             run(RandomNormal, &a).unwrap(),
             run(RandomNormal, &a).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod generation_regressions {
+    use super::*;
+
+    #[test]
+    fn gh_range_large_reversed_and_count_boundary() {
+        let s = Value::Number(7.);
+        let e = Value::Number(-3.);
+        let n = Value::Number((MAX_ITEMS - 1) as f64);
+        let out = run_item(NodeKind::GhRange, &[&s, &e, &n], &|| false).unwrap();
+        assert_eq!(out.len(), MAX_ITEMS);
+        for (i, value) in out.iter().enumerate() {
+            assert_eq!(
+                *value,
+                Value::Number(lerp(7., -3., i as f64 / (MAX_ITEMS - 1) as f64))
+            );
+        }
+        let invalid = Value::Number(MAX_ITEMS as f64);
+        assert!(run_item(NodeKind::GhRange, &[&s, &e, &invalid], &|| false).is_err());
     }
 }

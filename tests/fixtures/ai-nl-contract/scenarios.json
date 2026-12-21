@@ -1,0 +1,722 @@
+{
+  "source": "hand_authored_mock",
+  "real_model": null,
+  "cases": [
+    {
+      "id": "circular-pattern",
+      "prompt": "XY平面で原点を中心に半径10 mm、90度間隔で4つの点を円周に並べて。半径は数値ノードで変更可能にする。",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "radius",
+            "kind": "number",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "set",
+            "node": "radius",
+            "input": "value",
+            "value": 10
+          },
+          {
+            "op": "add",
+            "alias": "seed",
+            "kind": "point",
+            "position": [
+              200,
+              0
+            ]
+          },
+          {
+            "op": "connect",
+            "from": "radius",
+            "to": "seed",
+            "input": "x"
+          },
+          {
+            "op": "add",
+            "alias": "pattern",
+            "kind": "radial_array",
+            "position": [
+              400,
+              0
+            ]
+          },
+          {
+            "op": "set",
+            "node": "pattern",
+            "input": "count",
+            "value": 4
+          },
+          {
+            "op": "set",
+            "node": "pattern",
+            "input": "angle",
+            "value": 360
+          },
+          {
+            "op": "connect",
+            "from": "seed",
+            "to": "pattern",
+            "input": "geometry"
+          }
+        ]
+      },
+      "sink": "pattern",
+      "expected": {
+        "points": [
+          [
+            10,
+            0,
+            0
+          ],
+          [
+            0,
+            10,
+            0
+          ],
+          [
+            -10,
+            0,
+            0
+          ],
+          [
+            0,
+            -10,
+            0
+          ]
+        ]
+      },
+      "revision": {
+        "control": "radius",
+        "value": 15,
+        "expected": {
+          "points": [
+            [
+              15,
+              0,
+              0
+            ],
+            [
+              0,
+              15,
+              0
+            ],
+            [
+              -15,
+              0,
+              0
+            ],
+            [
+              0,
+              -15,
+              0
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "rectangular-grid",
+      "prompt": "XY平面にX方向3列、Y方向2行の格子点を作って。X間隔は12 mm、Y間隔は8 mm。X間隔を数値ノードで変更できるように。",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "pitch",
+            "kind": "number",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "set",
+            "node": "pitch",
+            "input": "value",
+            "value": 12
+          },
+          {
+            "op": "add",
+            "alias": "grid",
+            "kind": "rect_grid",
+            "position": [
+              200,
+              0
+            ]
+          },
+          {
+            "op": "set",
+            "node": "grid",
+            "input": "nx",
+            "value": 3
+          },
+          {
+            "op": "set",
+            "node": "grid",
+            "input": "ny",
+            "value": 2
+          },
+          {
+            "op": "set",
+            "node": "grid",
+            "input": "dy",
+            "value": 8
+          },
+          {
+            "op": "connect",
+            "from": "pitch",
+            "to": "grid",
+            "input": "dx"
+          }
+        ]
+      },
+      "sink": "grid",
+      "expected": {
+        "points": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            12,
+            0,
+            0
+          ],
+          [
+            24,
+            0,
+            0
+          ],
+          [
+            0,
+            8,
+            0
+          ],
+          [
+            12,
+            8,
+            0
+          ],
+          [
+            24,
+            8,
+            0
+          ]
+        ]
+      },
+      "revision": {
+        "control": "pitch",
+        "value": 16,
+        "expected": {
+          "points": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              16,
+              0,
+              0
+            ],
+            [
+              32,
+              0,
+              0
+            ],
+            [
+              0,
+              8,
+              0
+            ],
+            [
+              16,
+              8,
+              0
+            ],
+            [
+              32,
+              8,
+              0
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "parametric-vessel",
+      "prompt": "公称半径30 mm、高さ80 mm、肉厚2 mm、波なしの開口容器。高さを数値ノードで変更可能にして、周16分割・高さ4分割でプレビューする。",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "height",
+            "kind": "number",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "set",
+            "node": "height",
+            "input": "value",
+            "value": 80
+          },
+          {
+            "op": "add",
+            "alias": "vessel",
+            "kind": "vase",
+            "position": [
+              200,
+              0
+            ]
+          },
+          {
+            "op": "set",
+            "node": "vessel",
+            "input": "radius",
+            "value": 30
+          },
+          {
+            "op": "set",
+            "node": "vessel",
+            "input": "thickness",
+            "value": 2
+          },
+          {
+            "op": "set",
+            "node": "vessel",
+            "input": "lobes",
+            "value": 0
+          },
+          {
+            "op": "set",
+            "node": "vessel",
+            "input": "amplitude",
+            "value": 0
+          },
+          {
+            "op": "set",
+            "node": "vessel",
+            "input": "segments",
+            "value": 16
+          },
+          {
+            "op": "set",
+            "node": "vessel",
+            "input": "layers",
+            "value": 4
+          },
+          {
+            "op": "connect",
+            "from": "height",
+            "to": "vessel",
+            "input": "height"
+          },
+          {
+            "op": "add",
+            "alias": "preview",
+            "kind": "output",
+            "position": [
+              400,
+              0
+            ]
+          },
+          {
+            "op": "connect",
+            "from": "vessel",
+            "to": "preview",
+            "input": "geometry"
+          }
+        ]
+      },
+      "sink": "preview",
+      "expected": {
+        "height": 80,
+        "thickness": 2,
+        "segments": 16,
+        "layers": 4,
+        "rim_outer_radius": 28.2
+      },
+      "revision": {
+        "control": "height",
+        "value": 120,
+        "expected": {
+          "height": 120,
+          "thickness": 2,
+          "segments": 16,
+          "layers": 4,
+          "rim_outer_radius": 28.2
+        }
+      }
+    }
+  ],
+  "named_port": {
+    "prompt": "点(7,2,3)のX出力を選び、5を足す。",
+    "request": {
+      "api_version": 1,
+      "edits": [
+        {
+          "op": "add",
+          "alias": "p",
+          "kind": "point",
+          "position": [
+            0,
+            0
+          ]
+        },
+        {
+          "op": "set",
+          "node": "p",
+          "input": "x",
+          "value": 7
+        },
+        {
+          "op": "set",
+          "node": "p",
+          "input": "y",
+          "value": 2
+        },
+        {
+          "op": "set",
+          "node": "p",
+          "input": "z",
+          "value": 3
+        },
+        {
+          "op": "add",
+          "alias": "sum",
+          "kind": "add",
+          "position": [
+            200,
+            0
+          ]
+        },
+        {
+          "op": "set",
+          "node": "sum",
+          "input": "b",
+          "value": 5
+        }
+      ]
+    },
+    "source": "p",
+    "port_id": 1,
+    "target": "sum",
+    "input": "a",
+    "expected": 12
+  },
+  "rejections": [
+    {
+      "id": "invented-node",
+      "stage": "parse",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "a",
+            "kind": "imaginary_cad_node",
+            "position": [
+              0,
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "v1-explicit-output-id-not-supported",
+      "stage": "parse",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "p",
+            "kind": "point",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "add",
+            "alias": "s",
+            "kind": "add",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "connect",
+            "from": "p",
+            "to": "s",
+            "input": "a",
+            "from_port": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "invented-port",
+      "stage": "build",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "a",
+            "kind": "number",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "add",
+            "alias": "b",
+            "kind": "point",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "connect",
+            "from": "a",
+            "to": "b",
+            "input": "nonexistent"
+          }
+        ]
+      }
+    },
+    {
+      "id": "wrong-type",
+      "stage": "build",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "p",
+            "kind": "point",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "add",
+            "alias": "b",
+            "kind": "add",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "connect",
+            "from": "p",
+            "to": "b",
+            "input": "a"
+          }
+        ]
+      }
+    },
+    {
+      "id": "dangling-source",
+      "stage": "build",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "b",
+            "kind": "add",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "connect",
+            "from": "missing",
+            "to": "b",
+            "input": "a"
+          }
+        ]
+      }
+    },
+    {
+      "id": "duplicate-target-port",
+      "stage": "build",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "a",
+            "kind": "number",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "add",
+            "alias": "b",
+            "kind": "number",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "add",
+            "alias": "s",
+            "kind": "add",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "connect",
+            "from": "a",
+            "to": "s",
+            "input": "a"
+          },
+          {
+            "op": "connect",
+            "from": "b",
+            "to": "s",
+            "input": "a"
+          }
+        ]
+      }
+    },
+    {
+      "id": "cyclic",
+      "stage": "build",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "a",
+            "kind": "add",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "add",
+            "alias": "b",
+            "kind": "add",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "connect",
+            "from": "a",
+            "to": "b",
+            "input": "a"
+          },
+          {
+            "op": "connect",
+            "from": "b",
+            "to": "a",
+            "input": "a"
+          }
+        ]
+      }
+    },
+    {
+      "id": "fractional-count",
+      "stage": "build",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "g",
+            "kind": "rect_grid",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "set",
+            "node": "g",
+            "input": "nx",
+            "value": 2.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "forbidden-script",
+      "stage": "build",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "s",
+            "kind": "script",
+            "position": [
+              0,
+              0
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "invalid-vessel-thickness",
+      "stage": "evaluate",
+      "request": {
+        "api_version": 1,
+        "edits": [
+          {
+            "op": "add",
+            "alias": "v",
+            "kind": "vase",
+            "position": [
+              0,
+              0
+            ]
+          },
+          {
+            "op": "set",
+            "node": "v",
+            "input": "radius",
+            "value": 10
+          },
+          {
+            "op": "set",
+            "node": "v",
+            "input": "thickness",
+            "value": 10
+          }
+        ]
+      }
+    }
+  ]
+}

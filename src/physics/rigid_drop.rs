@@ -4,7 +4,7 @@ use rapier3d_f64::parry::shape::Ball;
 use rapier3d_f64::prelude::{
     BroadPhaseBvh, CCDSolver, CoefficientCombineRule, ColliderBuilder, ColliderSet,
     ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, NarrowPhase,
-    PhysicsPipeline, RigidBodyBuilder, RigidBodySet, SharedShape, Vector,
+    PhysicsPipeline, RigidBodyBuilder, RigidBodySet, SharedShape, SoftBodySet, Vector,
 };
 
 const MILLIMETERS_PER_METER: f64 = 1000.0;
@@ -87,6 +87,7 @@ pub(crate) fn trajectory(
     let mut impulse_joints = ImpulseJointSet::new();
     let mut multibody_joints = MultibodyJointSet::new();
     let mut ccd = CCDSolver::new();
+    let mut soft_bodies = SoftBodySet::new();
 
     let mut points = Vec::with_capacity(steps + 1);
     points.push(start);
@@ -102,6 +103,7 @@ pub(crate) fn trajectory(
             &mut colliders,
             &mut impulse_joints,
             &mut multibody_joints,
+            &mut soft_bodies,
             &mut ccd,
             &(),
             &(),
