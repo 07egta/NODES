@@ -851,26 +851,44 @@ fn recovery_root(legacy_path: &Path) -> &Path {
 /// Find completed snapshots, newest first. Keep the legacy single-file
 /// recovery format readable. Incomplete staging files are never candidates.
 /// Corrupt completed snapshots remain visible and are validated on opening.
+/// Returns `Err` rather than a truncated list when an entry is inaccessible or
+/// a scan limit (candidate cap or directory entry cap) is reached.
 pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
     scan_recovery_paths(legacy_path, true).map(|(paths, _)| paths)
 }
 
-/// Discover recovery candidates at startup. An inaccessible entry does not
-/// hide unrelated snapshots; the flag reports an incomplete scan. Failure to
-/// read the recovery root itself still returns an error.
+/// Discover recovery candidates at startup. An inaccessible entry or a reached
+/// scan limit does not hide unrelated snapshots; the flag reports an incomplete
+/// scan while the newest bounded candidates are kept. Failure to read the
+/// recovery root itself still returns an error.
 pub fn discover_recovery_paths(legacy_path: &Path) -> Result<(Vec<PathBuf>, bool), String> {
     scan_recovery_paths(legacy_path, false)
 }
 
 /// Bound directory entries examined under the recovery root so a huge or
-/// adversarial directory cannot stall startup.
+/// adversarial directory cannot stall startup. Reaching the bound marks the
+/// scan partial and makes strict callers return an error.
 const MAX_RECOVERY_DIRECTORY_ENTRIES: usize = 4096;
 /// Keep only this many newest candidate snapshots without sorting every
-/// candidate. Tests use a smaller bound to exercise truncation cheaply.
+/// candidate. Exceeding the cap marks the scan partial for non-strict callers
+/// and returns an error for strict callers. Tests use a smaller bound to
+/// exercise truncation cheaply.
 #[cfg(not(test))]
 const MAX_RECOVERY_CANDIDATES: usize = 64;
 #[cfg(test)]
 const MAX_RECOVERY_CANDIDATES: usize = 4;
+
+fn recovery_candidate_limit_error() -> String {
+    format!(
+        "復旧候補が上限（{MAX_RECOVERY_CANDIDATES} 件）を超えたため、完全な一覧を取得できませんでした"
+    )
+}
+
+fn recovery_directory_limit_error(max_directory_entries: usize) -> String {
+    format!(
+        "復旧先の確認件数が上限（{max_directory_entries} 件）に達したため、完全な一覧を取得できませんでした"
+    )
+}
 
 fn record_recovery_entry_error(
     strict: bool,
@@ -920,16 +938,32 @@ fn add_recovery_candidate(
 }
 
 fn scan_recovery_paths(legacy_path: &Path, strict: bool) -> Result<(Vec<PathBuf>, bool), String> {
+    scan_recovery_paths_bounded(legacy_path, strict, MAX_RECOVERY_DIRECTORY_ENTRIES)
+}
+
+fn scan_recovery_paths_bounded(
+    legacy_path: &Path,
+    strict: bool,
+    max_directory_entries: usize,
+) -> Result<(Vec<PathBuf>, bool), String> {
     let mut partial = false;
     let mut candidates = Vec::new();
-    if let Err(error) = add_recovery_candidate(&mut candidates, legacy_path.to_path_buf()) {
-        record_recovery_entry_error(strict, &mut partial, error)?;
+    match add_recovery_candidate(&mut candidates, legacy_path.to_path_buf()) {
+        Ok(true) => {
+            record_recovery_entry_error(strict, &mut partial, recovery_candidate_limit_error())?
+        }
+        Ok(false) => {}
+        Err(error) => record_recovery_entry_error(strict, &mut partial, error)?,
     }
     match fs::read_dir(recovery_root(legacy_path)) {
         Ok(entries) => {
             for (examined, entry) in entries.enumerate() {
-                if examined >= MAX_RECOVERY_DIRECTORY_ENTRIES {
-                    partial = true;
+                if examined >= max_directory_entries {
+                    record_recovery_entry_error(
+                        strict,
+                        &mut partial,
+                        recovery_directory_limit_error(max_directory_entries),
+                    )?;
                     break;
                 }
                 let entry = match entry {
@@ -950,7 +984,11 @@ fn scan_recovery_paths(legacy_path: &Path, strict: bool) -> Result<(Vec<PathBuf>
                     Ok(kind) if kind.is_dir() => {
                         for name in ["recovery.morph", "previous.morph"] {
                             match add_recovery_candidate(&mut candidates, entry.path().join(name)) {
-                                Ok(true) => partial = true,
+                                Ok(true) => record_recovery_entry_error(
+                                    strict,
+                                    &mut partial,
+                                    recovery_candidate_limit_error(),
+                                )?,
                                 Ok(false) => {}
                                 Err(error) => {
                                     record_recovery_entry_error(strict, &mut partial, error)?;
@@ -2387,6 +2425,85 @@ mod bounded_recovery_scan_tests {
         assert_eq!(paths, expected);
         // Repeated scans stay read-only and return the same bounded result.
         assert_eq!(discover_recovery_paths(&legacy).unwrap(), (expected, true));
+    }
+
+    fn make_recovery_snapshots(total: usize) -> (Scratch, PathBuf, Vec<PathBuf>) {
+        let scratch = Scratch::new();
+        let legacy = scratch.0.join("recovery.morph");
+        let base = UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let mut expected = Vec::new();
+        for index in 0..total {
+            let directory = scratch.0.join(format!("recovery-slot-{index:02}"));
+            fs::create_dir(&directory).unwrap();
+            let path = directory.join("recovery.morph");
+            fs::write(&path, b"snapshot").unwrap();
+            let modified = base + std::time::Duration::from_secs(index as u64 + 1);
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            expected.push((modified, path));
+        }
+        expected.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let expected = expected.into_iter().map(|(_, path)| path).collect();
+        (scratch, legacy, expected)
+    }
+
+    #[test]
+    fn candidate_cap_boundary_is_complete_and_overflow_is_strict_error() {
+        let (_exact_scratch, exact_legacy, exact_expected) =
+            make_recovery_snapshots(MAX_RECOVERY_CANDIDATES);
+        assert_eq!(
+            discover_recovery_paths(&exact_legacy).unwrap(),
+            (exact_expected.clone(), false)
+        );
+        assert_eq!(list_recovery_paths(&exact_legacy).unwrap(), exact_expected);
+
+        let (_over_scratch, over_legacy, mut over_expected) =
+            make_recovery_snapshots(MAX_RECOVERY_CANDIDATES + 1);
+        over_expected.truncate(MAX_RECOVERY_CANDIDATES);
+        assert_eq!(
+            discover_recovery_paths(&over_legacy).unwrap(),
+            (over_expected, true)
+        );
+        let error = list_recovery_paths(&over_legacy).unwrap_err();
+        assert!(
+            error.contains("上限") && error.contains("完全な一覧"),
+            "unexpected strict candidate cap error: {error}"
+        );
+    }
+
+    #[test]
+    fn directory_entry_cap_boundary_and_overflow_strict_error() {
+        let dir_cap = 2;
+
+        let (_exact_scratch, exact_legacy, exact_expected) = make_recovery_snapshots(dir_cap);
+        assert_eq!(
+            scan_recovery_paths_bounded(&exact_legacy, false, dir_cap).unwrap(),
+            (exact_expected.clone(), false)
+        );
+        assert_eq!(
+            scan_recovery_paths_bounded(&exact_legacy, true, dir_cap).unwrap(),
+            (exact_expected, false)
+        );
+
+        let (_over_scratch, over_legacy, all_expected) = make_recovery_snapshots(dir_cap + 1);
+        let (paths, partial) = scan_recovery_paths_bounded(&over_legacy, false, dir_cap).unwrap();
+        assert!(partial);
+        assert_eq!(paths.len(), dir_cap);
+        assert!(paths.iter().all(|path| all_expected.contains(path)));
+        let mtimes: Vec<SystemTime> = paths
+            .iter()
+            .map(|path| fs::metadata(path).unwrap().modified().unwrap())
+            .collect();
+        assert!(mtimes.windows(2).all(|pair| pair[0] >= pair[1]));
+        let error = scan_recovery_paths_bounded(&over_legacy, true, dir_cap).unwrap_err();
+        assert!(
+            error.contains("上限") && error.contains("完全な一覧"),
+            "unexpected strict directory cap error: {error}"
+        );
     }
 }
 
