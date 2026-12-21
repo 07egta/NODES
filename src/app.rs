@@ -6821,6 +6821,15 @@ impl eframe::App for NodesApp {
                 }
                 self.request(PendingAction::Open(path), ctx);
             }
+        } else if ctx.input(|i| i.raw.dropped_files.iter().any(|d| d.path.is_some())) {
+            self.notify(
+                if showing_recovery || departure_blocked {
+                    "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                } else {
+                    "アプリを閉じようとしているため、ファイルをドロップできませんでした。"
+                },
+                false,
+            );
         }
         self.file_dialog(ctx);
         self.cad_commands.poll(ctx);
@@ -12034,6 +12043,12 @@ mod recovery_prompt_tests {
         assert_eq!(setup.app.project.name, "Current");
         assert_eq!(setup.app.file_path.as_ref(), Some(&setup.current));
         assert!(setup.app.confirm_action.is_none());
+        assert!(
+            setup.app.toast.active().is_some_and(|toast| toast.message
+                == "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                && !toast.error),
+            "a gated drop must tell the user to drop the file again"
+        );
         assert_eq!(std::fs::read(&setup.current).unwrap(), setup.current_bytes);
         assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
     }
@@ -12075,6 +12090,12 @@ mod recovery_prompt_tests {
         assert_eq!(setup.app.project.name, "Current");
         assert_eq!(setup.app.file_path.as_ref(), Some(&setup.current));
         assert!(setup.app.confirm_action.is_none());
+        assert!(
+            setup.app.toast.active().is_some_and(|toast| toast.message
+                == "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                && !toast.error),
+            "a same-frame gated drop must tell the user to drop the file again"
+        );
         assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
     }
 
