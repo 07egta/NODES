@@ -14,6 +14,20 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<(), String> {
         .map_err(format_error)
 }
 
+/// Reject duplicate object members with the same syntax diagnosis and optional
+/// typed detail that ordinary v1 decode and streaming decode share.
+/// Non-duplicate syntax errors fall through to the caller's existing
+/// error/version path.
+pub(crate) fn reject_duplicates<T>(
+    bytes: &[u8],
+    typed: impl FnOnce() -> Result<T, String>,
+) -> Result<(), String> {
+    match validate(bytes) {
+        Err(syntax) if is_duplicate_member(&syntax) => Err(explain(syntax, typed())),
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn format_error(error: serde_json::Error) -> String {
     format!("作品のJSONを安全に読み込めません: {error}")
 }

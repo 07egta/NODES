@@ -220,12 +220,9 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     // Reject ambiguous duplicate object members (for example inside raw baked
     // values or CAD metadata maps) instead of silently keeping the last one.
     // Non-duplicate syntax errors keep the existing parse/future-version path.
-    if let Err(syntax) = unique_json::validate(bytes)
-        && unique_json::is_duplicate_member(&syntax)
-    {
-        let typed = serde_json::from_slice::<Project>(bytes).map_err(parse_error);
-        return Err(unique_json::explain(syntax, typed));
-    }
+    unique_json::reject_duplicates(bytes, || {
+        serde_json::from_slice::<Project>(bytes).map_err(parse_error)
+    })?;
     #[derive(Deserialize)]
     struct Header {
         schema_version: u32,
