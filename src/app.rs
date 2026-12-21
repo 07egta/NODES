@@ -6332,28 +6332,43 @@ impl NodesApp {
             return;
         }
         let result = (|| {
-            let legacy_path =
-                recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             if self.recovery_slot.is_none() {
+                let legacy_path =
+                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
                 self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
             }
             self.recovery_slot
                 .as_mut()
                 .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save_rotating(&self.project)
+                .save_rotating_with_reason(&self.project)
         })();
         match result {
-            Ok(true) => self.notify(
-                "破損した復旧ファイルを保持し、新しい自動保存を作成しました。",
-                false,
-            ),
-            Ok(false) => {}
-            Err(error) => self.notify(
-                format!("自動保存に失敗しました。手動で保存してください: {error}"),
-                true,
-            ),
+            Ok(Some(reason)) => {
+                let message = match reason {
+                    persistence::RecoveryRotationReason::UnusableCheckpoint => {
+                        "破損した復旧ファイルを保持し、新しい自動保存を作成しました。"
+                    }
+                    persistence::RecoveryRotationReason::ReadOnlyPrevious => {
+                        "読み取り専用の復旧ファイルを保持し、新しい自動保存を作成しました。"
+                    }
+                };
+                self.notify(message, false);
+            }
+            Ok(None) => {}
+            Err(error) => self.notify(autosave_failure_message(&error), true),
         }
         self.last_autosave = Instant::now();
+    }
+}
+
+fn autosave_failure_message(error: &str) -> String {
+    if persistence::is_project_too_large(error) {
+        // Saving manually cannot succeed while the encoded project is over
+        // the same hard limit. Name the actionable cause instead of sending
+        // the user to an impossible Save/Save As retry.
+        "自動保存できません。作品が 8 MB の上限を超えています。ノード、スクリプト、大きな形状を減らしてから保存してください。現在の変更はまだ保護されていません。".into()
+    } else {
+        format!("自動保存に失敗しました。手動で保存してください: {error}")
     }
 }
 
@@ -6469,6 +6484,96 @@ mod unexpected_exit_checkpoint_tests {
         app.allow_close = true;
         eframe::App::on_exit(&mut app, None);
         assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+    }
+}
+
+#[cfg(test)]
+mod autosave_guidance_tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn oversized_project() -> Project {
+        let mut graph = Graph::default();
+        let payload = format!("{}1", "// linked worksheet revision\n".repeat(265));
+        for index in 0..1150 {
+            let id = graph
+                .add(
+                    NodeKind::Script,
+                    [(index % 20) as f32 * 200., (index / 20) as f32 * 100.],
+                )
+                .unwrap();
+            graph.node_mut(id).unwrap().script.clone_from(&payload);
+        }
+        let project = Project::new("oversized autosave", graph);
+        project.validate().unwrap();
+        let error = persistence::encode_normal_copy(&project).unwrap_err();
+        assert!(persistence::is_project_too_large(&error), "{error}");
+        project
+    }
+
+    #[test]
+    fn oversized_autosave_actionable_guidance_keeps_prior_snapshot() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-autosave-guidance-{}-{nonce}",
+            std::process::id()
+        )));
+        fs::create_dir(&root.0).unwrap();
+        let prior = Project::new("prior", Graph::default());
+        let slot = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        slot.save(&prior).unwrap();
+        let prior_path = slot.path().to_path_buf();
+        let prior_bytes = fs::read(&prior_path).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(&cc, None, None);
+        app.recovery_slot = Some(slot);
+        app.project = oversized_project();
+        app.dirty = true;
+        app.last_autosave = Instant::now() - Duration::from_secs(30);
+
+        app.save_recovery();
+
+        let (message, is_error) = app
+            .toast
+            .active()
+            .map(|toast| (&toast.message, toast.error))
+            .unwrap();
+        assert!(is_error);
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(message.contains("減らして"), "{message}");
+        assert!(message.contains("保護されていません"), "{message}");
+        assert!(!message.contains("手動で保存してください"), "{message}");
+        assert!(
+            app.dirty,
+            "the failed autosave must not claim edits are safe"
+        );
+        assert_eq!(fs::read(&prior_path).unwrap(), prior_bytes);
+        assert_eq!(persistence::load(&prior_path).unwrap(), prior);
+    }
+
+    #[test]
+    fn non_size_autosave_failure_keeps_generic_io_advice() {
+        let error = "保存先を確認できませんでした: disk full";
+        let message = autosave_failure_message(error);
+        assert_eq!(
+            message,
+            format!("自動保存に失敗しました。手動で保存してください: {error}")
+        );
+        assert!(!message.contains("8 MB"));
     }
 }
 
