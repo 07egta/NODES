@@ -645,11 +645,17 @@ fn open_conic_param(g: &CurveGeo, p: mt::Point3, tol: f64) -> R<f64> {
 
 /// The open conic between parameters `t0` and `t1` as a kernel curve.
 fn open_conic_curve(g: &CurveGeo, t0: f64, t1: f64) -> R<mt::Curve> {
-    match g {
-        CurveGeo::Hyperbola { f, a, b } => Ok(mt::Curve::NurbsCurve(hyperbola_arc(f, *a, *b, t0, t1))),
-        CurveGeo::Parabola { f, focal } => Ok(mt::Curve::BSplineCurve(parabola_arc(f, *focal, t0, t1))),
-        _ => Err("not an open conic".into()),
-    }
+    let curve = match g {
+        CurveGeo::Hyperbola { f, a, b } => mt::Curve::NurbsCurve(hyperbola_arc(f, *a, *b, t0, t1)),
+        CurveGeo::Parabola { f, focal } => mt::Curve::BSplineCurve(parabola_arc(f, *focal, t0, t1)),
+        _ => return Err("not an open conic".into()),
+    };
+    let finite = match &curve {
+        mt::Curve::NurbsCurve(c) => c.control_points().iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && p.w.is_finite()),
+        mt::Curve::BSplineCurve(c) => c.control_points().iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()),
+        _ => true,
+    };
+    if finite { Ok(curve) } else { Err("放物線または双曲線の制御点が有限ではありません".into()) }
 }
 
 fn conic_angle(f: &Frame, a: f64, b: f64, p: mt::Point3) -> f64 {
@@ -1367,5 +1373,24 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             surface(cx, p.get(1).and_then(Param::as_ref_id).ok_or("trimmed surface without basis")?, extent, seam, sense, depth + 1)
         }
         n => Err(format!("unsupported surface {n}")),
+    }
+}
+
+#[cfg(test)]
+mod bounded_conic_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_hyperbola_rejects_overflowing_control_points() {
+        let frame = Frame {
+            o: mt::Point3::new(0.0, 0.0, 0.0),
+            x: mt::Vector3::new(1.0, 0.0, 0.0),
+            y: mt::Vector3::new(0.0, 1.0, 0.0),
+            z: mt::Vector3::new(0.0, 0.0, 1.0),
+        };
+        let curve = CurveGeo::Hyperbola { f: frame, a: 1.0e9, b: 1.0e-300 };
+        let extent = [mt::Point3::new(0.0, 1.0, 0.0), mt::Point3::new(0.0, 2.0, 0.0)];
+        let error = bounded_curve(&curve, &extent).expect_err("overflowing open-conic control points must be refused");
+        assert!(error.contains("有限"), "{error}");
     }
 }
