@@ -2044,8 +2044,13 @@ pub(crate) fn run(
             )
         }
         Rectangle => {
-            let x = num(a, 0)? / 2.;
-            let y = num(a, 1)? / 2.;
+            let width = num(a, 0)?;
+            let depth = num(a, 1)?;
+            if !width.is_finite() || !depth.is_finite() {
+                return Err("長方形の幅と奥行には有限値が必要です。".into());
+            }
+            let x = width / 2.;
+            let y = depth / 2.;
             as_curve(
                 vec![[-x, -y, 0.], [x, -y, 0.], [x, y, 0.], [-x, y, 0.]],
                 true,
@@ -2118,7 +2123,15 @@ pub(crate) fn run(
             sphere(num(a, 0)?, num(a, 1)? as usize, num(a, 2)? as usize, cancel)?,
             cancel,
         ),
-        Box => as_mesh(box_mesh(num(a, 0)?, num(a, 1)?, num(a, 2)?), cancel),
+        Box => {
+            let w = num(a, 0)?;
+            let d = num(a, 1)?;
+            let h = num(a, 2)?;
+            if !w.is_finite() || !d.is_finite() || !h.is_finite() {
+                return Err("箱の幅・奥行・高さには有限値が必要です。".into());
+            }
+            as_mesh(box_mesh(w, d, h), cancel)
+        }
         Cylinder => as_mesh(
             cylinder(num(a, 0)?, num(a, 1)?, num(a, 2)? as usize, cancel)?,
             cancel,
@@ -2608,6 +2621,9 @@ fn cone(
     segments: usize,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Mesh, String> {
+    if !radius.is_finite() || !height.is_finite() {
+        return Err("円錐の半径と高さには有限値が必要です。".into());
+    }
     if segments < 3 {
         return Err("周の分割は 3 以上にしてください。".into());
     }
@@ -2638,6 +2654,9 @@ fn torus(
     tube: usize,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Mesh, String> {
+    if !major.is_finite() || !minor.is_finite() {
+        return Err("トーラスの主半径と副半径には有限値が必要です。".into());
+    }
     if segments < 3 || tube < 3 {
         return Err("分割数は 3 以上にしてください。".into());
     }
@@ -4390,6 +4409,79 @@ mod tests {
     fn vase_rejects_zero_or_overflowing_layer_counts() {
         assert!(vase(20., 80., 2., 0, 0., 64, 0, &|| false).is_err());
         assert!(vase(20., 80., 2., 0, 0., 64, usize::MAX, &|| false).is_err());
+    }
+
+    #[test]
+    fn rectangle_rejects_non_finite_dimensions_but_keeps_signed_values() {
+        let ten = Value::Number(10.);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let value = Value::Number(bad);
+            let err = run(NodeKind::Rectangle, &[&value, &ten], &|| false).unwrap_err();
+            assert!(err.contains("有限"), "rectangle width {bad}: {err}");
+            let err = run(NodeKind::Rectangle, &[&ten, &value], &|| false).unwrap_err();
+            assert!(err.contains("有限"), "rectangle depth {bad}: {err}");
+        }
+        // Negative dimensions describe the same rectangle with reversed corners.
+        let width = Value::Number(-10.);
+        let depth = Value::Number(-5.);
+        assert!(run(NodeKind::Rectangle, &[&width, &depth], &|| false).is_ok());
+    }
+
+    #[test]
+    fn box_rejects_non_finite_dimensions_but_keeps_signed_values() {
+        let ten = Value::Number(10.);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let value = Value::Number(bad);
+            let err = run(NodeKind::Box, &[&value, &ten, &ten], &|| false).unwrap_err();
+            assert!(err.contains("有限"), "box width {bad}: {err}");
+            let err = run(NodeKind::Box, &[&ten, &value, &ten], &|| false).unwrap_err();
+            assert!(err.contains("有限"), "box depth {bad}: {err}");
+            let err = run(NodeKind::Box, &[&ten, &ten, &value], &|| false).unwrap_err();
+            assert!(err.contains("有限"), "box height {bad}: {err}");
+        }
+        // Signed dimensions keep the legacy mirrored solid geometry.
+        let width = Value::Number(-10.);
+        let depth = Value::Number(5.);
+        let height = Value::Number(-3.);
+        assert!(run(NodeKind::Box, &[&width, &depth, &height], &|| false).is_ok());
+    }
+
+    #[test]
+    fn cone_and_torus_reject_non_finite_parameters_but_keep_signed_values() {
+        let ten = Value::Number(10.);
+        let eight = Value::Number(8.);
+        let twelve = Value::Number(12.);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let value = Value::Number(bad);
+            let err = run(NodeKind::Cone, &[&value, &ten, &eight], &|| false).unwrap_err();
+            assert!(err.contains("有限"), "cone radius {bad}: {err}");
+            let err = run(NodeKind::Cone, &[&ten, &value, &eight], &|| false).unwrap_err();
+            assert!(err.contains("有限"), "cone height {bad}: {err}");
+            let err =
+                run(NodeKind::Torus, &[&value, &ten, &twelve, &eight], &|| false).unwrap_err();
+            assert!(err.contains("有限"), "torus major {bad}: {err}");
+            let err =
+                run(NodeKind::Torus, &[&ten, &value, &twelve, &eight], &|| false).unwrap_err();
+            assert!(err.contains("有限"), "torus minor {bad}: {err}");
+        }
+        // Negative radius/height and a negative minor radius stay valid.
+        let neg_radius = Value::Number(-2.);
+        let neg_height = Value::Number(-3.);
+        assert!(
+            run(NodeKind::Cone, &[&neg_radius, &neg_height, &eight], &|| {
+                false
+            })
+            .is_ok()
+        );
+        let neg_minor = Value::Number(-2.);
+        assert!(
+            run(
+                NodeKind::Torus,
+                &[&ten, &neg_minor, &twelve, &eight],
+                &|| false
+            )
+            .is_ok()
+        );
     }
 
     #[test]
