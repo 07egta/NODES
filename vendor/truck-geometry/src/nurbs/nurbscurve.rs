@@ -485,7 +485,7 @@ where
                 algo::curve::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
             }
         };
-        algo::curve::search_nearest_parameter(self, point, hint, trial)
+        nearest::curve(self, point, hint, trial)
     }
 }
 

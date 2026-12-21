@@ -71,7 +71,7 @@ fn meet_curves(body: &Body, stop: Stop) -> R<Vec<Curve>> {
         .history()
         .ok_or("交線の由来が記録されていません。")?
         .clone();
-    let fine = (tol::chord(body.size()) * 0.05).max(1e-4);
+    let fine = (tol::body_chord(body) * 0.05).max(1e-4);
     let edges = kernel("交線の取得", stop, || body.edges(fine))?;
     if edges.len() != history.edges.len() {
         return Err("交線の記録と稜線の数が一致しません。".into());
@@ -609,7 +609,7 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
 /// The number of the highest face (the usual one to open for a cup).
 pub fn top_face(b: &BrepValue, stop: Stop) -> R<usize> {
     let faces = kernel("面の取得", stop, || {
-        b.body().faces(tol::chord(b.body().size()))
+        b.body().faces(tol::body_chord(b.body()))
     })?;
     faces
         .iter()
@@ -627,7 +627,7 @@ pub fn fillet_variable(b: &BrepValue, edge: usize, r0: f64, r1: f64, stop: Stop)
     let (r0, r1) = (positive("始点の半径", r0)?, positive("終点の半径", r1)?);
     kb::require_closed_brep("可変フィレット", b, stop)?;
     let edges = kernel("稜線の取得", stop, || {
-        b.body().edges(tol::chord(b.body().size()))
+        b.body().edges(tol::body_chord(b.body()))
     })?;
     let e = edges.get(edge).ok_or_else(|| {
         format!(
@@ -679,7 +679,7 @@ pub fn draft(b: &BrepValue, angle_deg: f64, stop: Stop) -> R<BrepValue> {
         return Err("ドラフト角は -89° より大きく 89° より小さくしてください。".into());
     }
     let faces = kernel("面の取得", stop, || {
-        b.body().faces(tol::chord(b.body().size()))
+        b.body().faces(tol::body_chord(b.body()))
     })?;
     let walls: Vec<Vec3> = faces
         .iter()
@@ -1336,7 +1336,7 @@ pub fn zebra(b: &BrepValue, stripes: f64, axis: usize, stop: Stop) -> R<crate::m
         .iter()
         .map(|n| stripes * dot(*n, dir).clamp(-1., 1.).acos() / std::f64::consts::PI)
         .collect();
-    let lift = tol::chord(b.body().size()) * 0.5;
+    let lift = tol::body_chord(b.body()) * 0.5;
     let lifted = crate::model::Mesh {
         vertices: m
             .vertices
@@ -1398,7 +1398,7 @@ pub fn diagnose(b: &BrepValue, stop: Stop) -> R<Vec<f64>> {
         },
         body.unmeshed_faces() as f64,
         b.volume().unwrap_or(0.),
-        tol::chord(body.size()),
+        tol::body_chord(body),
         tol::ABS,
     ])
 }
@@ -1741,7 +1741,7 @@ fn grade(v: f64) -> sk::Continuity {
 fn edge_point(b: &BrepValue, edge: f64, stop: Stop) -> R<Vec3> {
     let index = whole("稜線番号", edge)?;
     let edges = kernel("稜線の取得", stop, || {
-        b.body().edges(tol::chord(b.body().size()))
+        b.body().edges(tol::body_chord(b.body()))
     })?;
     edges.get(index).map(|e| e.mid).ok_or_else(|| {
         format!(
@@ -1802,7 +1802,7 @@ pub fn match_sheet(
     }
     let index = whole("面番号", face)?;
     let faces = kernel("面の取得", stop, || {
-        sheet.body().faces(tol::chord(sheet.body().size()))
+        sheet.body().faces(tol::body_chord(sheet.body()))
     })?;
     let at = faces.get(index).map(|f| f.centroid).ok_or_else(|| {
         format!(

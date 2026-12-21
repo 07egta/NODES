@@ -104,15 +104,19 @@ fn process_one_pair_of_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         _ => shell0.robust_triangulation(tol),
     };
     let poly_shell1 = shell1.robust_triangulation(tol);
+    // SolidCraft: cancelled meshing leaves faces unmeshed; stop before using them.
+    crate::tr!(crate::going_on(), "cancelled");
     let loops_store::LoopsStoreQuadruple {
         geom_loops_store0: loops_store0,
         geom_loops_store1: loops_store1,
         ..
     } = crate::tr!(loops_store::create_loops_stores(shell0, &poly_shell0, shell1, &poly_shell1, tol, lineage), "loops stores");
+    crate::tr!(crate::going_on(), "cancelled");
     let mut cls0 = crate::tr!(divide_face::divide_faces(shell0, &loops_store0, tol, lineage), "divide faces 0");
     cls0.integrate_by_component();
     let mut cls1 = crate::tr!(divide_face::divide_faces(shell1, &loops_store1, tol, lineage), "divide faces 1");
     cls1.integrate_by_component();
+    crate::tr!(crate::going_on(), "cancelled");
     let [mut and0, mut or0, unknown0] = cls0.and_or_unknown();
     let inward1 = and && !unknown0.is_empty() && faces_inward(&poly_shell1)?;
     unknown0.into_iter().try_for_each(|face| {
@@ -214,6 +218,7 @@ fn boolean<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let meshed0 = meshed0.filter(|m| m.len() == solid0.boundaries().len()).and_then(|m| m.first());
     let mut shell = pick(crate::tr!(process_one_pair_of_shells(shell0, meshed0, shell1, tol, &mut lineage, and), "first shells"));
     for other in iter0.chain(iter1) {
+        crate::tr!(crate::going_on(), "cancelled");
         shell = pick(crate::tr!(process_one_pair_of_shells(&shell, None, other, tol, &mut lineage, and), "another shell"));
     }
     let solid = crate::tr!(Solid::try_new(components_in_order(&shell)).ok(), "result solid");
