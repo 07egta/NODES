@@ -1652,21 +1652,7 @@ impl NodesApp {
                             Err(e) => self.notify(e, true),
                         }
                     }
-                    FileTask::LoadPart => {
-                        match cluster::load_part(&path, &mut self.project.graph) {
-                            Ok(def_id) => {
-                                let at = self.canvas.center_for_add(&self.project);
-                                match cluster::instantiate(&mut self.project.graph, def_id, at) {
-                                    Ok(id) => {
-                                        self.canvas.select_only(id);
-                                        self.notify("部品を読み込みました", false);
-                                    }
-                                    Err(e) => self.notify(e, true),
-                                }
-                            }
-                            Err(e) => self.notify(e, true),
-                        }
-                    }
+                    FileTask::LoadPart => self.load_part_from(&path),
                     FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep => {
                         let Some(target) = self.import_target.take() else {
                             self.notify("再指定するノードが見つかりません。", true);
@@ -2077,23 +2063,56 @@ impl NodesApp {
             Err(e) => self.notify(e, true),
         }
     }
+    fn load_part_from(&mut self, path: &Path) {
+        let at = self.canvas.center_for_add(&self.project);
+        let result = persistence::commit_candidate(
+            &mut self.project,
+            "部品を読み込めません",
+            "読み込む部品を小さくするか、大きな値を削除してから再試行してください。",
+            |candidate| {
+                let def_id = cluster::load_part(path, &mut candidate.graph)?;
+                cluster::instantiate(&mut candidate.graph, def_id, at)
+            },
+        );
+        match result {
+            Ok(id) => {
+                self.canvas.select_only(id);
+                self.notify("部品を読み込みました", false);
+            }
+            Err(e) => self.notify(e, true),
+        }
+    }
+    fn add_part_instance(&mut self, def_id: u64, looped: bool) {
+        let at = self.canvas.center_for_add(&self.project);
+        let (action, advice) = if looped {
+            (
+                "部品を反復追加できません",
+                "追加する部品を減らすか、大きな値を削除してから再試行してください。",
+            )
+        } else {
+            (
+                "部品を追加できません",
+                "追加する部品を減らすか、大きな値を削除してから再試行してください。",
+            )
+        };
+        let result =
+            persistence::commit_candidate(&mut self.project, action, advice, |candidate| {
+                if looped {
+                    cluster::instantiate_loop(&mut candidate.graph, def_id, at)
+                } else {
+                    cluster::instantiate(&mut candidate.graph, def_id, at)
+                }
+            });
+        match result {
+            Ok(id) => self.canvas.select_only(id),
+            Err(e) => self.notify(e, true),
+        }
+    }
     fn part_action(&mut self, action: crate::script_ui::PartAction) {
         use crate::script_ui::PartAction;
         match action {
-            PartAction::Add(def_id) => {
-                let at = self.canvas.center_for_add(&self.project);
-                match cluster::instantiate(&mut self.project.graph, def_id, at) {
-                    Ok(id) => self.canvas.select_only(id),
-                    Err(e) => self.notify(e, true),
-                }
-            }
-            PartAction::AddLoop(def_id) => {
-                let at = self.canvas.center_for_add(&self.project);
-                match cluster::instantiate_loop(&mut self.project.graph, def_id, at) {
-                    Ok(id) => self.canvas.select_only(id),
-                    Err(e) => self.notify(e, true),
-                }
-            }
+            PartAction::Add(def_id) => self.add_part_instance(def_id, false),
+            PartAction::AddLoop(def_id) => self.add_part_instance(def_id, true),
             PartAction::Export(def_id) => {
                 let name = self
                     .project
@@ -2339,7 +2358,35 @@ impl NodesApp {
                 return;
             }
         }
-        self.project.graph = candidate;
+        // GUI Bake is a discrete commit, so pay the whole-project checks here
+        // rather than on every edit frame. Clone only the document metadata;
+        // the candidate graph is moved in, not cloned again.
+        let candidate_project = Project {
+            schema_version: self.project.schema_version,
+            name: self.project.name.clone(),
+            graph: candidate,
+            pan: self.project.pan,
+            zoom: self.project.zoom,
+            controls: self.project.controls.clone(),
+            cad_scene: self.project.cad_scene.clone(),
+        };
+        if let Err(error) = candidate_project.validate() {
+            self.notify(
+                format!("固定できません。固定後の作品を検証できませんでした: {error}"),
+                true,
+            );
+            return;
+        }
+        if let Err(error) = persistence::check_encoded_size(&candidate_project) {
+            self.notify(
+                format!(
+                    "固定できません。固定後の作品ファイルが上限（8 MB）を超えるためです。固定するノードを減らすか、大きな値を削除してから再試行してください（{error}）"
+                ),
+                true,
+            );
+            return;
+        }
+        self.project.graph = candidate_project.graph;
         self.notify(
             "値として固定しました。上流との接続を切り離しました（Ctrl+Z で戻せます）",
             false,
@@ -2397,7 +2444,12 @@ impl NodesApp {
     fn make_group(&mut self) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
         let name = format!("グループ {}", self.project.graph.groups.len() + 1);
-        match annotations::add_group(&mut self.project.graph, &ids, &name) {
+        match persistence::commit_candidate(
+            &mut self.project,
+            "グループを作成できません",
+            "グループにするノードを減らすか、大きな値を削除してから再試行してください。",
+            |candidate| annotations::add_group(&mut candidate.graph, &ids, &name),
+        ) {
             Ok(_) => self.notify(
                 "グループを作りました。見出しを右クリックで名前・色を変更できます",
                 false,
@@ -11994,3 +12046,372 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod bake_size_preflight_tests {
+    use super::*;
+    use nodes::model::{Curve, Value};
+
+    fn baked_curve() -> (Tree, usize) {
+        let points = (0..32_000).map(|index| [index as f64, 0.0, 0.0]).collect();
+        let tree = Tree::single(Value::Curve(std::sync::Arc::new(Curve {
+            points,
+            ..Default::default()
+        })));
+        let mut probe = Graph::default();
+        let id = probe.add(NodeKind::Number, [0., 0.]).unwrap();
+        probe.bake_node(id, &tree).unwrap();
+        let baked = probe.node(id).unwrap().baked.as_ref().unwrap();
+        let bytes = serde_json::to_string(&*baked.data).unwrap().len();
+        assert!(bytes < nodes::baked::MAX_BAKED_BYTES);
+        (tree, bytes)
+    }
+
+    /// A valid document just below the file limit: the same realistic
+    /// script-heavy shape used by the persistence size fixture.
+    fn near_limit_project(baked_bytes: usize) -> (Project, NodeId) {
+        let mut payload = "// linked worksheet revision\n".repeat(265);
+        payload.push('1');
+        let mut project = Project::new("near limit", Graph::default());
+        let selected = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        for _ in 0..900 {
+            let id = project.graph.add(NodeKind::Script, [0., 0.]).unwrap();
+            project.graph.node_mut(id).unwrap().script = payload.clone();
+        }
+        loop {
+            let bytes = serde_json::to_vec_pretty(&project).unwrap().len() + 1;
+            if bytes >= persistence::MAX_PROJECT_BYTES {
+                panic!("fixture crossed the project limit before bake");
+            }
+            if bytes.saturating_add(baked_bytes) > persistence::MAX_PROJECT_BYTES {
+                break;
+            }
+            for _ in 0..20 {
+                let id = project.graph.add(NodeKind::Script, [0., 0.]).unwrap();
+                project.graph.node_mut(id).unwrap().script = payload.clone();
+            }
+        }
+        project.validate().unwrap();
+        (project, selected)
+    }
+
+    #[test]
+    fn gui_bake_rejects_oversized_candidate_and_still_bakes_when_it_fits() {
+        let (tree, baked_bytes) = baked_curve();
+        let (project, selected) = near_limit_project(baked_bytes);
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-bake-size-preflight.png")),
+        );
+        app.project = project;
+        app.edits = EditTracker::new(&app.project);
+        app.canvas.select_only(selected);
+        app.evaluation = Some(Evaluation {
+            outputs: [(selected, Ok(tree.clone()))].into(),
+            ..Default::default()
+        });
+        app.result_revision = app.revision;
+        app.pending_compute = false;
+        app.worker_failed = false;
+        app.in_flight = None;
+        app.dirty = true;
+        app.history = History::default();
+        app.history.checkpoint(&app.project);
+        app.toast = Default::default();
+        assert!(!app.stale());
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+
+        // The fixture is only useful if the baked candidate validates and the
+        // rejection comes from the file-size cap, not from graph validation.
+        let mut candidate_project = app.project.clone();
+        candidate_project.graph.bake_node(selected, &tree).unwrap();
+        assert!(candidate_project.validate().is_ok());
+        assert!(persistence::check_encoded_size(&candidate_project).is_err());
+
+        let before = app.project.clone();
+        let before_selection = app.canvas.selected.clone();
+        let before_dirty = app.dirty;
+        let before_undo = app.history.can_undo();
+        let before_redo = app.history.can_redo();
+
+        app.bake_selected(false);
+
+        assert_eq!(app.project, before);
+        assert_eq!(app.canvas.selected, before_selection);
+        assert_eq!(app.dirty, before_dirty);
+        assert_eq!(app.history.can_undo(), before_undo);
+        assert_eq!(app.history.can_redo(), before_redo);
+        assert!(app.project.graph.node(selected).unwrap().baked.is_none());
+        let (message, is_error) = app
+            .toast
+            .active()
+            .map(|toast| (&toast.message, &toast.error))
+            .expect("bake rejection notification");
+        assert!(*is_error, "bake rejection reported as success: {message}");
+        assert!(message.contains("固定できません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains("固定するノードを減らすか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
+
+        // The same document bakes normally once the padding is removed.
+        app.project.graph.nodes.retain(|node| node.id == selected);
+        app.project.graph.groups.clear();
+        app.project.graph.clusters.clear();
+        app.project.graph.notes.clear();
+        app.project.graph.next_id = selected + 1;
+        app.project.validate().unwrap();
+        app.edits = EditTracker::new(&app.project);
+        app.canvas.select_only(selected);
+        app.evaluation = Some(Evaluation {
+            outputs: [(selected, Ok(tree))].into(),
+            ..Default::default()
+        });
+        app.result_revision = app.revision;
+        app.pending_compute = false;
+        app.in_flight = None;
+        app.toast = Default::default();
+
+        app.bake_selected(false);
+
+        assert!(app.project.graph.node(selected).unwrap().baked.is_some());
+        let (message, is_error) = app
+            .toast
+            .active()
+            .map(|toast| (&toast.message, &toast.error))
+            .expect("bake success notification");
+        assert!(!*is_error, "successful bake reported as error: {message}");
+        assert!(message.contains("固定しました"), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod make_size_preflight_tests {
+    use super::*;
+
+    fn app_with(project: Project) -> NodesApp {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-make-size-preflight.png")),
+        );
+        app.project = project;
+        app.edits = EditTracker::new(&app.project);
+        app.toast = Default::default();
+        app
+    }
+
+    fn part_project() -> (Project, u64, NodeId) {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let add = graph.add(NodeKind::Add, [200., 0.]).unwrap();
+        graph.connect(source, add, "a").unwrap();
+        let instance = cluster::group_nodes(&mut graph, &[add], "部品A").unwrap();
+        let def_id = graph.node(instance).unwrap().cluster.unwrap();
+        (Project::new("part size", graph), def_id, instance)
+    }
+
+    fn pad_near_limit(project: &mut Project, reserve: usize) {
+        let max_script = nodes::script::MAX_SCRIPT_BYTES;
+        let target = persistence::MAX_PROJECT_BYTES.saturating_sub(reserve);
+        let encoded = |project: &Project| serde_json::to_vec_pretty(project).unwrap().len() + 1;
+        let before = encoded(project);
+        assert!(before < target);
+        let count = (target - before).div_ceil(max_script - 1);
+        let mut padding = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
+            project.graph.node_mut(id).unwrap().script = "x".into();
+            padding.push(id);
+        }
+        let mut needed = target.saturating_sub(encoded(project));
+        for id in padding {
+            if needed == 0 {
+                break;
+            }
+            let take = needed.min(max_script - 1);
+            project.graph.node_mut(id).unwrap().script = "x".repeat(take + 1);
+            needed -= take;
+        }
+        assert_eq!(needed, 0);
+        assert_eq!(encoded(project), target);
+        project.validate().unwrap();
+    }
+
+    fn active_toast(app: &NodesApp) -> (&str, bool) {
+        app.toast
+            .active()
+            .map(|toast| (toast.message.as_str(), toast.error))
+            .expect("notification")
+    }
+
+    #[test]
+    fn group_creation_near_limit_is_rejected_without_mutation_and_normal_add_notifies() {
+        let (mut project, _, instance) = part_project();
+        pad_near_limit(&mut project, 8);
+        assert!(persistence::check_encoded_size(&project).is_ok());
+        let mut app = app_with(project);
+        app.canvas.select_only(instance);
+        let before = app.project.clone();
+        let selected_before = app.canvas.selected.clone();
+
+        app.make_group();
+
+        assert_eq!(app.project, before);
+        assert_eq!(app.canvas.selected, selected_before);
+        let (message, is_error) = active_toast(&app);
+        assert!(is_error, "group rejection reported as success: {message}");
+        assert!(message.contains("グループを作成できません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains(
+                "グループにするノードを減らすか、大きな値を削除してから再試行してください"
+            ),
+            "{message}"
+        );
+
+        let (project, _, instance) = part_project();
+        let mut app = app_with(project);
+        app.canvas.select_only(instance);
+        app.make_group();
+
+        assert_eq!(app.project.graph.groups.len(), 1);
+        assert_eq!(app.project.graph.groups[0].nodes, [instance]);
+        app.project.validate().unwrap();
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            !is_error,
+            "successful group add reported as error: {message}"
+        );
+        assert!(message.contains("グループを作りました"), "{message}");
+    }
+
+    #[test]
+    fn part_add_and_loop_near_limit_are_rejected_without_mutation_and_normal_add_selects() {
+        let (mut project, def_id, instance) = part_project();
+        pad_near_limit(&mut project, 8);
+        let mut app = app_with(project);
+        app.canvas.select_only(instance);
+        let before = app.project.clone();
+        let selected_before = app.canvas.selected.clone();
+
+        app.add_part_instance(def_id, false);
+        assert_eq!(app.project, before);
+        assert_eq!(app.canvas.selected, selected_before);
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            is_error,
+            "part add rejection reported as success: {message}"
+        );
+        assert!(message.contains("部品を追加できません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains("追加する部品を減らすか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
+
+        app.add_part_instance(def_id, true);
+        assert_eq!(app.project, before);
+        assert_eq!(app.canvas.selected, selected_before);
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            is_error,
+            "part loop rejection reported as success: {message}"
+        );
+        assert!(message.contains("部品を反復追加できません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains("追加する部品を減らすか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
+
+        let (project, def_id, _) = part_project();
+        let mut app = app_with(project);
+        app.add_part_instance(def_id, false);
+        assert_eq!(app.project.graph.nodes.len(), 3);
+        assert_eq!(app.canvas.selected.len(), 1);
+        let added = *app.canvas.selected.iter().next().unwrap();
+        assert_eq!(
+            app.project.graph.node(added).unwrap().kind,
+            NodeKind::Cluster
+        );
+        app.project.validate().unwrap();
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+
+        app.add_part_instance(def_id, true);
+        assert_eq!(app.project.graph.nodes.len(), 4);
+        assert_eq!(app.canvas.selected.len(), 1);
+        let looped = *app.canvas.selected.iter().next().unwrap();
+        assert_eq!(
+            app.project.graph.node(looped).unwrap().kind,
+            NodeKind::ClusterLoop
+        );
+        app.project.validate().unwrap();
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+    }
+
+    #[test]
+    fn load_part_near_limit_is_rejected_without_partial_import_and_normal_load_notifies() {
+        let (project, def_id, _) = part_project();
+        let text = cluster::export_part(&project.graph, def_id).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "nodes-part-size-preflight-{}.morphpart",
+            std::process::id()
+        ));
+        std::fs::write(&path, text).unwrap();
+
+        let (mut near_limit, _, selected) = part_project();
+        pad_near_limit(&mut near_limit, 8);
+        let mut app = app_with(near_limit);
+        app.canvas.select_only(selected);
+        let before = app.project.clone();
+        let selected_before = app.canvas.selected.clone();
+
+        app.load_part_from(&path);
+
+        assert_eq!(app.project, before);
+        assert_eq!(app.project.graph.clusters.len(), 1);
+        assert_eq!(app.canvas.selected, selected_before);
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            is_error,
+            "part load rejection reported as success: {message}"
+        );
+        assert!(message.contains("部品を読み込めません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message
+                .contains("読み込む部品を小さくするか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
+
+        let (project, _, _) = part_project();
+        let mut app = app_with(project);
+        app.load_part_from(&path);
+
+        assert_eq!(app.project.graph.clusters.len(), 2);
+        assert_eq!(app.project.graph.nodes.len(), 3);
+        assert_eq!(app.canvas.selected.len(), 1);
+        let loaded = *app.canvas.selected.iter().next().unwrap();
+        assert_eq!(
+            app.project.graph.node(loaded).unwrap().kind,
+            NodeKind::Cluster
+        );
+        app.project.validate().unwrap();
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            !is_error,
+            "successful part load reported as error: {message}"
+        );
+        assert!(message.contains("部品を読み込みました"), "{message}");
+        let _ = std::fs::remove_file(path);
+    }
+}
