@@ -52,6 +52,19 @@ impl ViewportSnap {
         self.settings.enabled = true;
     }
 
+    #[cfg(test)]
+    pub(super) fn enable_only_for_test(&mut self, kind: SnapKind) {
+        self.settings.enabled = true;
+        self.settings.modes = [false; 11];
+        self.settings.modes[kind as usize] = true;
+        self.last = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_hit_for_test(&self) -> Option<SnapHit> {
+        self.last.as_ref().and_then(|(_, hit)| *hit)
+    }
+
     pub fn status(&self, ctrl: bool) -> &'static str {
         if !self.settings.enabled {
             "3D候補 OFF"

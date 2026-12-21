@@ -148,6 +148,11 @@ impl PrecisionMeasure {
         self.capture.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn allow_approximate_for_test(&mut self) {
+        self.allow_approximate = true;
+    }
+
     pub(super) fn begin_capture(&mut self) {
         self.clear();
         self.capture = Some(Capture::default());
