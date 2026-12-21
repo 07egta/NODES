@@ -1184,6 +1184,204 @@ mod tests {
     }
 
     #[test]
+    fn gui_ipc_returning_to_saved_baseline_clears_dirty_and_preserves_history() {
+        use eframe::egui;
+        use nodes::persistence::{self, Project};
+        use std::path::PathBuf;
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn gui_frame(
+            ctx: &eframe::egui::Context,
+            app: &mut super::super::NodesApp,
+            viewport: &mut eframe::Frame,
+            events: Vec<eframe::egui::Event>,
+            dropped_files: Vec<eframe::egui::DroppedFile>,
+        ) {
+            let _ = ctx.run(
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        eframe::egui::Pos2::ZERO,
+                        eframe::egui::vec2(1800., 900.),
+                    )),
+                    events,
+                    dropped_files,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, viewport),
+            );
+        }
+
+        fn ipc_request(
+            ctx: &eframe::egui::Context,
+            app: &mut super::super::NodesApp,
+            viewport: &mut eframe::Frame,
+            descriptor: &Value,
+            command: Value,
+        ) -> Value {
+            let (client, receive) = spawn_request(descriptor, command);
+            let until = Instant::now() + DEADLINE + Duration::from_secs(1);
+            loop {
+                gui_frame(ctx, app, viewport, vec![], vec![]);
+                match receive.try_recv() {
+                    Ok(response) => {
+                        client.join().unwrap();
+                        return response;
+                    }
+                    Err(TryRecvError::Disconnected) => panic!("GUI IPC client failed"),
+                    Err(TryRecvError::Empty) => {}
+                }
+                assert!(Instant::now() < until, "GUI IPC request timed out");
+                thread::sleep(POLL);
+            }
+        }
+
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "nodes-ipc-saved-baseline-{}",
+            random_hex().unwrap()
+        )));
+        std::fs::create_dir(&scratch.0).unwrap();
+        let source = scratch.0.join("baseline.morph");
+        let mut baseline = Graph::default();
+        let id = baseline.add(NodeKind::Number, [0., 0.]).unwrap();
+        persistence::save(&source, &Project::new("baseline", baseline.clone())).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app =
+            super::super::NodesApp::new(&cc, Some(source), Some(scratch.0.join("unused.png")));
+        assert!(!app.dirty);
+        assert_eq!(app.project.graph, baseline);
+        let mut viewport = eframe::Frame::_new_kittest();
+        gui_frame(&ctx, &mut app, &mut viewport, vec![], vec![]);
+
+        app.gui_ipc = Some(Session::start(ctx.clone()).unwrap());
+        let until = Instant::now() + DEADLINE;
+        let descriptor: Value = loop {
+            gui_frame(&ctx, &mut app, &mut viewport, vec![], vec![]);
+            if let Some(value) = app.gui_ipc.as_ref().unwrap().connection_json() {
+                break serde_json::from_str(&value).unwrap();
+            }
+            assert!(Instant::now() < until, "GUI IPC startup timed out");
+            thread::sleep(POLL);
+        };
+
+        let moved = ipc_request(
+            &ctx,
+            &mut app,
+            &mut viewport,
+            &descriptor,
+            json!({
+                "op": "edit",
+                "expected_revision": 0,
+                "request": {"api_version": 1, "edits": [{
+                    "op": "move", "node": id.to_string(), "position": [10., 0.]
+                }]}
+            }),
+        );
+        assert_eq!(moved["ok"], true, "{moved}");
+        assert_eq!(moved["revision"], 1, "{moved}");
+        assert_eq!(app.project.graph.node(id).unwrap().position, [10., 0.]);
+        assert!(app.dirty);
+        assert!(app.history.can_undo());
+
+        // The second edit produces a candidate equal to the saved baseline:
+        // dirty must follow saved_document instead of staying latched by OR.
+        let restored = ipc_request(
+            &ctx,
+            &mut app,
+            &mut viewport,
+            &descriptor,
+            json!({
+                "op": "edit",
+                "expected_revision": 1,
+                "request": {"api_version": 1, "edits": [{
+                    "op": "move", "node": id.to_string(), "position": [0., 0.]
+                }]}
+            }),
+        );
+        assert_eq!(restored["ok"], true, "{restored}");
+        assert_eq!(restored["revision"], 2, "{restored}");
+        assert_eq!(app.project.graph, baseline);
+        assert!(!app.dirty, "saved baseline must be clean");
+        assert!(app.history.can_undo());
+        assert!(!app.history.can_redo());
+
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::COMMAND,
+            pressed: true,
+            repeat: false,
+        };
+        gui_frame(
+            &ctx,
+            &mut app,
+            &mut viewport,
+            vec![key(egui::Key::Z)],
+            vec![],
+        );
+        assert_eq!(app.project.graph.node(id).unwrap().position, [10., 0.]);
+        assert!(app.dirty);
+        assert!(app.history.can_redo());
+        gui_frame(
+            &ctx,
+            &mut app,
+            &mut viewport,
+            vec![key(egui::Key::Y)],
+            vec![],
+        );
+        assert_eq!(app.project.graph, baseline);
+        assert!(!app.dirty);
+        assert!(!app.history.can_redo());
+
+        let inspected = ipc_request(
+            &ctx,
+            &mut app,
+            &mut viewport,
+            &descriptor,
+            json!({"op": "inspect"}),
+        );
+        assert_eq!(inspected["ok"], true, "{inspected}");
+        assert_eq!(inspected["document"]["dirty"], false, "{inspected}");
+        let revision = inspected["revision"].as_u64().unwrap();
+
+        let edited = ipc_request(
+            &ctx,
+            &mut app,
+            &mut viewport,
+            &descriptor,
+            json!({
+                "op": "edit",
+                "expected_revision": revision,
+                "request": {"api_version": 1, "edits": [{
+                    "op": "move", "node": id.to_string(), "position": [20., 5.]
+                }]}
+            }),
+        );
+        assert_eq!(edited["ok"], true, "{edited}");
+        assert_eq!(edited["revision"].as_u64(), Some(revision + 1), "{edited}");
+        assert_eq!(app.project.graph.node(id).unwrap().position, [20., 5.]);
+        assert!(app.dirty);
+        assert!(app.history.can_undo());
+
+        gui_frame(
+            &ctx,
+            &mut app,
+            &mut viewport,
+            vec![key(egui::Key::Z)],
+            vec![],
+        );
+        assert_eq!(app.project.graph, baseline);
+        assert!(!app.dirty);
+    }
+
+    #[test]
     fn expired_ticket_is_rejected_even_without_worker_poll() {
         let mut graph = Graph::default();
         let mut revision = 0;
