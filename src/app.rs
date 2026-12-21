@@ -6779,7 +6779,12 @@ impl eframe::App for NodesApp {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
                     // A Save As or departure confirmation owns input, even
                     // if it was dismissed earlier in this same input batch.
-                    if departure_modal_at_start || self.departure_modal_active() {
+                    // Keyboard Save As opens after drop handling in this update,
+                    // so reserve the drop before that picker exists.
+                    if departure_modal_at_start
+                        || self.departure_modal_active()
+                        || save_shortcut == Some(true)
+                    {
                         continue;
                     }
                     if self.cluster_editor.is_open() {
