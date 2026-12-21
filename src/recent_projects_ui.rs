@@ -19,14 +19,73 @@ pub enum Action {
     Clear,
 }
 
+/// UTF-8 paths stay plain JSON strings for backward compatibility. Raw
+/// non-UTF-8 paths use a platform-tagged form so history round trips losslessly.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum StoredPath {
+    Text(String),
+    #[cfg(windows)]
+    Wide {
+        wide: Vec<u16>,
+    },
+    #[cfg(unix)]
+    Bytes {
+        bytes: Vec<u8>,
+    },
+}
+
+impl StoredPath {
+    fn from_path(path: &Path) -> Result<Self, String> {
+        if let Some(text) = path.to_str() {
+            return Ok(Self::Text(text.to_owned()));
+        }
+        Self::from_non_utf8(path)
+    }
+
+    #[cfg(windows)]
+    fn from_non_utf8(path: &Path) -> Result<Self, String> {
+        use std::os::windows::ffi::OsStrExt;
+        Ok(Self::Wide {
+            wide: path.as_os_str().encode_wide().collect(),
+        })
+    }
+
+    #[cfg(unix)]
+    fn from_non_utf8(path: &Path) -> Result<Self, String> {
+        use std::os::unix::ffi::OsStrExt;
+        Ok(Self::Bytes {
+            bytes: path.as_os_str().as_bytes().to_vec(),
+        })
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    fn from_non_utf8(_path: &Path) -> Result<Self, String> {
+        Err("作品パスを保存できません。".into())
+    }
+
+    fn into_path_buf(self) -> PathBuf {
+        match self {
+            Self::Text(text) => PathBuf::from(text),
+            #[cfg(windows)]
+            Self::Wide { wide } => {
+                use std::os::windows::ffi::OsStringExt;
+                PathBuf::from(std::ffi::OsString::from_wide(&wide))
+            }
+            #[cfg(unix)]
+            Self::Bytes { bytes } => {
+                use std::os::unix::ffi::OsStringExt;
+                PathBuf::from(std::ffi::OsString::from_vec(bytes))
+            }
+        }
+    }
+}
+
 fn absolute_path(path: &Path) -> Result<PathBuf, String> {
     if path.as_os_str().is_empty() {
         return Err("空の作品パスです。".into());
     }
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
-    if path.to_str().is_none() {
-        return Err("作品パスを設定に保存できる文字列に変換できません。".into());
-    }
     Ok(path)
 }
 
@@ -49,10 +108,10 @@ fn unique(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 }
 
 fn parse(raw: &str) -> Vec<PathBuf> {
-    serde_json::from_str::<Vec<String>>(raw)
+    serde_json::from_str::<Vec<StoredPath>>(raw)
         .unwrap_or_default()
         .into_iter()
-        .map(PathBuf::from)
+        .map(StoredPath::into_path_buf)
         .collect()
 }
 
@@ -113,7 +172,7 @@ impl RecentProjects {
         }
         let values = next
             .iter()
-            .map(|path| path.to_str().ok_or("作品パスを保存できません。"))
+            .map(|path| StoredPath::from_path(path))
             .collect::<Result<Vec<_>, _>>()?;
         let value = serde_json::to_string(&values).map_err(|e| e.to_string())?;
         write(&format!("{KEY}={value}"))?;
@@ -479,6 +538,86 @@ mod tests {
         let saved = std::fs::read_to_string(expected).unwrap();
         assert!(saved.lines().any(|line| line == "recent_projects_v1=[]"));
         assert!(saved.lines().any(|line| line == "fixture_unrelated=keep"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recent_projects_preserves_non_utf8_windows_paths() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        let scratch = Scratch::new();
+        let mut name: Vec<u16> = "作品".encode_utf16().collect();
+        name.push(0xD800);
+        name.extend(".morph".encode_utf16());
+        let path = scratch.0.join(std::ffi::OsString::from_wide(&name));
+        std::fs::write(&path, b"fixture project").unwrap();
+        assert!(path.to_str().is_none());
+        let expected = absolute_path(&path).unwrap();
+        assert!(expected.to_str().is_none());
+
+        let mut history = RecentProjects::from_setting(None, false);
+        history.record(&path).unwrap();
+        assert_eq!(history.paths, vec![expected.clone()]);
+
+        let mut line = String::new();
+        let mut saved = RecentProjects::from_setting(None, false);
+        saved
+            .replace_with(vec![expected.clone()], |value| {
+                line = value.to_owned();
+                Ok(())
+            })
+            .unwrap();
+        let value = line.strip_prefix("recent_projects_v1=").unwrap();
+        assert!(value.contains("\"wide\""));
+        let mut loaded = RecentProjects::from_setting(Some(value), false);
+        assert_eq!(loaded.paths, vec![expected.clone()]);
+        assert_eq!(
+            loaded.paths[0]
+                .as_os_str()
+                .encode_wide()
+                .collect::<Vec<_>>(),
+            expected.as_os_str().encode_wide().collect::<Vec<_>>()
+        );
+        assert!(loaded.paths[0].to_str().is_none());
+        assert!(loaded.paths[0].is_file());
+        assert_eq!(std::fs::read(&loaded.paths[0]).unwrap(), b"fixture project");
+        loaded.record(&path).unwrap();
+        assert_eq!(loaded.paths, vec![expected]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recent_projects_preserves_non_utf8_unix_paths() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let scratch = Scratch::new();
+        let path = scratch
+            .0
+            .join(std::ffi::OsString::from_vec(b"bad-\xff.morph".to_vec()));
+        std::fs::write(&path, b"fixture project").unwrap();
+        assert!(path.to_str().is_none());
+        let expected = absolute_path(&path).unwrap();
+
+        let mut line = String::new();
+        let mut history = RecentProjects::from_setting(None, false);
+        history
+            .replace_with(vec![expected.clone()], |value| {
+                line = value.to_owned();
+                Ok(())
+            })
+            .unwrap();
+        let value = line.strip_prefix("recent_projects_v1=").unwrap();
+        assert!(value.contains("\"bytes\""));
+        let mut loaded = RecentProjects::from_setting(Some(value), false);
+        assert_eq!(loaded.paths, vec![expected.clone()]);
+        assert_eq!(
+            loaded.paths[0].as_os_str().as_bytes(),
+            expected.as_os_str().as_bytes()
+        );
+        assert!(loaded.paths[0].to_str().is_none());
+        assert_eq!(std::fs::read(&loaded.paths[0]).unwrap(), b"fixture project");
+        loaded.record(&path).unwrap();
+        assert_eq!(loaded.paths, vec![expected]);
     }
 
     #[cfg(windows)]
