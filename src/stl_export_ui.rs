@@ -1209,6 +1209,16 @@ mod split_overwrite_tests {
         ui
     }
 
+    fn assert_binary_stl_triangles(path: &Path, triangles: usize) {
+        let bytes = std::fs::read(path).unwrap();
+        assert!(bytes.starts_with(b"NODES binary STL"));
+        assert_eq!(bytes.len(), 84 + 50 * triangles);
+        assert_eq!(
+            u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize,
+            triangles
+        );
+    }
+
     #[test]
     fn normal_split_picker_waits_to_replace_the_actual_numbered_files() {
         let dir = Temp::new("confirm");
@@ -1275,16 +1285,8 @@ mod split_overwrite_tests {
 
         ui.approve_split_overwrite(&src);
         assert!(ui.split_overwrite.is_none());
-        assert!(
-            std::fs::read(&first)
-                .unwrap()
-                .starts_with(b"NODES binary STL")
-        );
-        assert!(
-            std::fs::read(&second)
-                .unwrap()
-                .starts_with(b"NODES binary STL")
-        );
+        assert_binary_stl_triangles(&first, 1);
+        assert_binary_stl_triangles(&second, 1);
         assert!(ui.take_output_stl_success());
         assert!(!base.exists());
     }
