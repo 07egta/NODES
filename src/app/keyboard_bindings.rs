@@ -355,6 +355,17 @@ impl Bindings {
         }
     }
 
+    /// History menus use the same labels as Settings. Keep Ctrl+Y as the
+    /// compact default Redo hint; Ctrl+Shift+Z remains active as its alias.
+    pub(super) fn history_shortcut_label(&self, action: Action) -> Option<String> {
+        let effective = self.effective(action);
+        let preferred = match action {
+            Action::Redo => effective.last(),
+            _ => effective.first(),
+        };
+        preferred.map(|chord| chord.label())
+    }
+
     fn validate(&self) -> Result<(), String> {
         for (index, action) in ALL.iter().copied().enumerate() {
             for other in ALL[index + 1..].iter().copied() {
