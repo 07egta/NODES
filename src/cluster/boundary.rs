@@ -91,7 +91,7 @@ impl ClusterBoundary {
         &self,
         graph: &Graph,
         instance: NodeId,
-        upstream: &BTreeMap<NodeId, Result<Tree, String>>,
+        upstream: &crate::engine::Outputs,
         cancel: &dyn Fn() -> bool,
     ) -> Result<OutputResults, String> {
         // A one-shot cancellation signal must not become a port-local error.

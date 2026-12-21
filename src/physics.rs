@@ -10,6 +10,7 @@
 pub mod ccd;
 pub mod cloth;
 pub(crate) mod rigid_drop;
+pub mod simulation;
 
 use crate::engine::cancelled;
 use crate::mesh_tools::{
