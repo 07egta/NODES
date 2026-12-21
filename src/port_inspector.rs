@@ -1066,13 +1066,14 @@ impl eframe::App for Inspector {
                     });
                 }
                 for row in &self.rows {
+                    let row_pending = self.is_pending(row.endpoint);
                     ui.push_id((row.endpoint.node, row.endpoint.port), |ui| {
                         ui.group(|ui| {
                             let heading = ui.label(RichText::new(row.heading()).strong());
                             if jump_to == Some(row.endpoint) {
                                 heading.scroll_to_me(Some(egui::Align::Center));
                             }
-                            let _ = heading.on_hover_text(if self.is_pending(row.endpoint) {
+                            let _ = heading.on_hover_text(if row_pending {
                                 format!("登録型: {} · 状態: 計算中", row.declared_kind.label())
                             } else if let Some(result) = self.published.get(&row.endpoint) {
                                 result.metadata(row.declared_kind)
@@ -1166,8 +1167,7 @@ impl eframe::App for Inspector {
                                     }
                                 });
                             }
-                            let pending =
-                                requested == Some(row.endpoint) || self.is_pending(row.endpoint);
+                            let pending = requested == Some(row.endpoint) || row_pending;
                             if pending {
                                 ui.label("計算中");
                             } else if let Some(result) = self.published.get(&row.endpoint) {
