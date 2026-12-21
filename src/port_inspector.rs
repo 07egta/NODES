@@ -558,6 +558,12 @@ impl Inspector {
         self.job = None;
     }
 
+    fn is_pending(&self, endpoint: PortRef) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.requested.contains(&endpoint))
+    }
+
     fn open_detail(&mut self, endpoint: PortRef) {
         self.detail_endpoint = Some(endpoint);
         self.detail_branch = 0;
@@ -584,11 +590,7 @@ impl Inspector {
             .default_width(380.)
             .show(ctx, |ui| {
                 ui.label(RichText::new(row.heading()).strong());
-                if self
-                    .job
-                    .as_ref()
-                    .is_some_and(|job| job.requested.contains(&endpoint))
-                {
+                if self.is_pending(endpoint) {
                     ui.label(format!("登録型: {}", row.declared_kind.label()));
                     ui.label("計算中");
                     return;
@@ -1040,13 +1042,16 @@ impl eframe::App for Inspector {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let errors = self
                     .published
-                    .values()
-                    .filter(|result| result.state == OutputState::Error)
+                    .iter()
+                    .filter(|(endpoint, result)| {
+                        !self.is_pending(**endpoint) && result.state == OutputState::Error
+                    })
                     .count();
                 if errors > 0 {
                     ui.collapsing(format!("確認済み出力の問題 ({errors} 件)"), |ui| {
                         for (endpoint, result) in &self.published {
-                            if result.state == OutputState::Error
+                            if !self.is_pending(*endpoint)
+                                && result.state == OutputState::Error
                                 && ui
                                     .button(format!(
                                         "#{} [{}] · {}",
@@ -1067,25 +1072,13 @@ impl eframe::App for Inspector {
                             if jump_to == Some(row.endpoint) {
                                 heading.scroll_to_me(Some(egui::Align::Center));
                             }
-                            let _ = heading.on_hover_text(
-                                self.published.get(&row.endpoint).map_or_else(
-                                    || {
-                                        let state = if self.job.as_ref().is_some_and(|job| {
-                                            job.requested.contains(&row.endpoint)
-                                        }) {
-                                            "計算中"
-                                        } else {
-                                            "未計算"
-                                        };
-                                        format!(
-                                            "登録型: {} · 状態: {}",
-                                            row.declared_kind.label(),
-                                            state
-                                        )
-                                    },
-                                    |result| result.metadata(row.declared_kind),
-                                ),
-                            );
+                            let _ = heading.on_hover_text(if self.is_pending(row.endpoint) {
+                                format!("登録型: {} · 状態: 計算中", row.declared_kind.label())
+                            } else if let Some(result) = self.published.get(&row.endpoint) {
+                                result.metadata(row.declared_kind)
+                            } else {
+                                format!("登録型: {} · 状態: 未計算", row.declared_kind.label())
+                            });
                             ui.add(egui::Label::new(&row.title).truncate())
                                 .on_hover_ui(|ui| {
                                     ui.label(&row.title);
@@ -1173,11 +1166,8 @@ impl eframe::App for Inspector {
                                     }
                                 });
                             }
-                            let pending = requested == Some(row.endpoint)
-                                || self
-                                    .job
-                                    .as_ref()
-                                    .is_some_and(|job| job.requested.contains(&row.endpoint));
+                            let pending =
+                                requested == Some(row.endpoint) || self.is_pending(row.endpoint);
                             if pending {
                                 ui.label("計算中");
                             } else if let Some(result) = self.published.get(&row.endpoint) {
@@ -2296,6 +2286,305 @@ mod inspector_tests {
     }
 
     #[test]
+    fn pending_error_recompute_hides_old_summary_and_hover_until_success() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let target = graph.add(NodeKind::Add, [100., 0.]).unwrap();
+        let endpoint = PortRef {
+            node: point,
+            port: 1,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("error refresh", graph)).unwrap();
+        doc.connect(endpoint, target, "a").unwrap();
+        let bytes = doc.encode().unwrap();
+        let mut view = Inspector::new(Ok(doc));
+        let mut remaining = DETAIL_CELLS;
+        let old = summarize_port(
+            Some(&Err("以前のエラー".into())),
+            Some(NodeTiming {
+                elapsed_ms: 12.5,
+                cached: true,
+            }),
+            &mut remaining,
+        );
+        assert_eq!(old.state, OutputState::Error);
+        let old_headline = old.headline.clone();
+        view.published.insert(endpoint, old);
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        ctx.style_mut(|style| style.interaction.tooltip_delay = 0.);
+        let mut fw = eframe::Frame::_new_kittest();
+        let mut time = 0.;
+        let mut render = |view: &mut Inspector, events: Vec<egui::Event>| {
+            time += 0.15;
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 740.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, &mut fw),
+            )
+        };
+
+        let baseline = render(&mut view, vec![]);
+        let summary = "確認済み出力の問題 (1 件)";
+        assert!(frame_text_contains(&baseline, summary));
+        let summary_pos = baseline
+            .shapes
+            .iter()
+            .find_map(|s| {
+                shape_text_pos(&s.shape, "確認済み出力の問題").filter(|p| s.clip_rect.contains(*p))
+            })
+            .unwrap();
+        let _ = render(&mut view, vec![egui::Event::PointerMoved(summary_pos)]);
+        for pressed in [true, false] {
+            let _ = render(
+                &mut view,
+                vec![egui::Event::PointerButton {
+                    pos: summary_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let list_label = format!("#{} [{}] · {}", endpoint.node, endpoint.port, old_headline);
+        let expanded = render(&mut view, vec![]);
+        assert!(frame_text_contains(&expanded, &list_label));
+
+        let (tx, result) = mpsc::sync_channel(1);
+        view.job = Some(Job {
+            requested: vec![endpoint],
+            cancel: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+        let pending = render(&mut view, vec![]);
+        assert!(frame_text_contains(&pending, "計算中"));
+        assert!(!frame_text_contains(&pending, "確認済み出力の問題"));
+        assert!(!frame_text_contains(&pending, &old_headline));
+        assert!(!frame_text_contains(&pending, &list_label));
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+        assert_eq!(view.published[&endpoint].headline, old_headline);
+
+        let heading = view
+            .rows
+            .iter()
+            .find(|row| row.endpoint == endpoint)
+            .unwrap()
+            .heading();
+        let heading_pos = pending
+            .shapes
+            .iter()
+            .find_map(|s| shape_text_pos(&s.shape, &heading).filter(|p| s.clip_rect.contains(*p)))
+            .unwrap();
+        let hover = hover_frame(&mut view, &mut render, heading_pos);
+        assert!(frame_text_contains(&hover, "状態: 計算中"));
+        assert!(!frame_text_contains(&hover, "状態: エラー"));
+        assert!(!frame_text_contains(&hover, "12.500 ms"));
+
+        let mut remaining = DETAIL_CELLS;
+        let fresh = summarize_port(
+            Some(&Ok(Tree::single(Value::Number(42.)))),
+            Some(NodeTiming {
+                elapsed_ms: 1.5,
+                cached: false,
+            }),
+            &mut remaining,
+        );
+        let fresh_headline = fresh.headline.clone();
+        tx.send(Ok(BTreeMap::from([(endpoint, fresh)]))).unwrap();
+        view.poll_job();
+        assert!(view.job.is_none());
+        assert!(matches!(view.results, Some(Ok(()))));
+        assert_eq!(view.published[&endpoint].state, OutputState::Ready);
+        assert_eq!(view.published[&endpoint].headline, fresh_headline);
+        let done = render(&mut view, vec![]);
+        assert!(frame_text_contains(&done, &fresh_headline));
+        assert!(!frame_text_contains(&done, &old_headline));
+        assert!(!frame_text_contains(&done, "確認済み出力の問題"));
+        assert!(!frame_text_contains(&done, "状態: エラー"));
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn cancelled_or_failed_error_recompute_restores_old_summary_and_hover() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let target = graph.add(NodeKind::Add, [100., 0.]).unwrap();
+        let endpoint = PortRef {
+            node: point,
+            port: 1,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("error restore", graph)).unwrap();
+        doc.connect(endpoint, target, "a").unwrap();
+        let bytes = doc.encode().unwrap();
+        let mut view = Inspector::new(Ok(doc));
+        let mut remaining = DETAIL_CELLS;
+        let old = summarize_port(
+            Some(&Err("以前のエラー".into())),
+            Some(NodeTiming {
+                elapsed_ms: 12.5,
+                cached: true,
+            }),
+            &mut remaining,
+        );
+        assert_eq!(old.state, OutputState::Error);
+        let old_headline = old.headline.clone();
+        view.published.insert(endpoint, old);
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        ctx.style_mut(|style| style.interaction.tooltip_delay = 0.);
+        let mut fw = eframe::Frame::_new_kittest();
+        let mut time = 0.;
+        let mut render = |view: &mut Inspector, events: Vec<egui::Event>| {
+            time += 0.15;
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 740.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, &mut fw),
+            )
+        };
+
+        let baseline = render(&mut view, vec![]);
+        assert!(frame_text_contains(&baseline, "確認済み出力の問題 (1 件)"));
+        let summary_pos = baseline
+            .shapes
+            .iter()
+            .find_map(|s| {
+                shape_text_pos(&s.shape, "確認済み出力の問題").filter(|p| s.clip_rect.contains(*p))
+            })
+            .unwrap();
+        let _ = render(&mut view, vec![egui::Event::PointerMoved(summary_pos)]);
+        for pressed in [true, false] {
+            let _ = render(
+                &mut view,
+                vec![egui::Event::PointerButton {
+                    pos: summary_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let list_label = format!("#{} [{}] · {}", endpoint.node, endpoint.port, old_headline);
+        let expanded = render(&mut view, vec![]);
+        assert!(frame_text_contains(&expanded, &list_label));
+
+        let (tx, result) = mpsc::sync_channel(1);
+        view.job = Some(Job {
+            requested: vec![endpoint],
+            cancel: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+        let pending = render(&mut view, vec![]);
+        assert!(frame_text_contains(&pending, "計算中"));
+        assert!(!frame_text_contains(&pending, "確認済み出力の問題"));
+        assert!(!frame_text_contains(&pending, &old_headline));
+        assert!(!frame_text_contains(&pending, &list_label));
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+
+        let heading = view
+            .rows
+            .iter()
+            .find(|row| row.endpoint == endpoint)
+            .unwrap()
+            .heading();
+        let heading_pos = pending
+            .shapes
+            .iter()
+            .find_map(|s| shape_text_pos(&s.shape, &heading).filter(|p| s.clip_rect.contains(*p)))
+            .unwrap();
+        let hover = hover_frame(&mut view, &mut render, heading_pos);
+        assert!(frame_text_contains(&hover, "状態: 計算中"));
+        assert!(!frame_text_contains(&hover, "状態: エラー"));
+        assert!(!frame_text_contains(&hover, "12.500 ms"));
+
+        view.job
+            .as_ref()
+            .unwrap()
+            .cancel
+            .store(true, Ordering::Relaxed);
+        tx.send(Err("再計算失敗".into())).unwrap();
+        view.poll_job();
+        assert!(matches!(&view.results, Some(Err(e)) if e == CANCELLED));
+        assert!(view.job.is_none());
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+        assert_eq!(view.published[&endpoint].headline, old_headline);
+        let restored = render(&mut view, vec![]);
+        assert!(frame_text_contains(&restored, "確認済み出力の問題 (1 件)"));
+        assert!(frame_text_contains(&restored, &old_headline));
+        if !frame_text_contains(&restored, &list_label) {
+            let summary_pos = restored
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    shape_text_pos(&s.shape, "確認済み出力の問題")
+                        .filter(|p| s.clip_rect.contains(*p))
+                })
+                .unwrap();
+            let _ = render(&mut view, vec![egui::Event::PointerMoved(summary_pos)]);
+            for pressed in [true, false] {
+                let _ = render(
+                    &mut view,
+                    vec![egui::Event::PointerButton {
+                        pos: summary_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            let reopened = render(&mut view, vec![]);
+            assert!(frame_text_contains(&reopened, &list_label));
+        }
+        let heading_pos = restored
+            .shapes
+            .iter()
+            .find_map(|s| shape_text_pos(&s.shape, &heading).filter(|p| s.clip_rect.contains(*p)))
+            .unwrap();
+        let restored_hover = hover_frame(&mut view, &mut render, heading_pos);
+        assert!(frame_text_contains(&restored_hover, "状態: エラー"));
+        assert!(frame_text_contains(&restored_hover, "12.500 ms"));
+        assert!(!frame_text_contains(&restored_hover, "状態: 計算中"));
+
+        let (tx, result) = mpsc::sync_channel(1);
+        view.job = Some(Job {
+            requested: vec![endpoint],
+            cancel: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+        let pending_again = render(&mut view, vec![]);
+        assert!(!frame_text_contains(&pending_again, "確認済み出力の問題"));
+        assert!(!frame_text_contains(&pending_again, &old_headline));
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+        tx.send(Err("別の失敗".into())).unwrap();
+        view.poll_job();
+        assert!(matches!(&view.results, Some(Err(e)) if e == "別の失敗"));
+        assert!(view.job.is_none());
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+        assert_eq!(view.published[&endpoint].headline, old_headline);
+        let failed = render(&mut view, vec![]);
+        assert!(frame_text_contains(&failed, "確認済み出力の問題 (1 件)"));
+        assert!(frame_text_contains(&failed, &old_headline));
+        assert!(!frame_text_contains(&failed, "エラー: 別の失敗"));
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
     fn scrolling_old_values_does_not_hide_the_start_of_a_new_page_or_branch() {
         use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Shape};
 
@@ -2910,6 +3199,36 @@ mod inspector_tests {
             egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, text)),
             _ => None,
         }
+    }
+    fn frame_text_contains(frame: &egui::FullOutput, needle: &str) -> bool {
+        fn contains(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text().contains(needle),
+                egui::Shape::Vec(parts) => parts.iter().any(|s| contains(s, needle)),
+                _ => false,
+            }
+        }
+        frame.shapes.iter().any(|s| contains(&s.shape, needle))
+    }
+    fn shape_text_pos(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                Some(t.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(parts) => parts.iter().find_map(|s| shape_text_pos(s, needle)),
+            _ => None,
+        }
+    }
+    fn hover_frame(
+        view: &mut Inspector,
+        render: &mut impl FnMut(&mut Inspector, Vec<egui::Event>) -> egui::FullOutput,
+        pos: egui::Pos2,
+    ) -> egui::FullOutput {
+        let mut frame = render(view, vec![egui::Event::PointerMoved(pos)]);
+        for _ in 0..4 {
+            frame = render(view, vec![egui::Event::PointerMoved(pos)]);
+        }
+        frame
     }
     #[test]
     fn cancelled_job_cannot_publish_an_already_queued_result() {
