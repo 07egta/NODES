@@ -6373,32 +6373,40 @@ impl NodesApp {
                 recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
         }
-        self.recovery_slot
-            .as_ref()
-            .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-            .save(&self.project)
+        let slot = self
+            .recovery_slot
+            .as_mut()
+            .ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+        let previous_read_only = recovery_previous_is_read_only(slot);
+        if slot.save_rotating(&self.project)? {
+            eprintln!(
+                "Emergency recovery snapshot warning: {}",
+                recovery_rotation_notice(previous_read_only)
+            );
+        }
+        Ok(())
     }
 
     fn save_recovery(&mut self) {
         if !self.dirty || self.last_autosave.elapsed() < RECOVERY_INTERVAL {
             return;
         }
+        let mut previous_read_only = false;
         let result = (|| {
             let legacy_path =
                 recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             if self.recovery_slot.is_none() {
                 self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
             }
-            self.recovery_slot
+            let slot = self
+                .recovery_slot
                 .as_mut()
-                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save_rotating(&self.project)
+                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+            previous_read_only = recovery_previous_is_read_only(slot);
+            slot.save_rotating(&self.project)
         })();
         match result {
-            Ok(true) => self.notify(
-                "破損した復旧ファイルを保持し、新しい自動保存を作成しました。",
-                false,
-            ),
+            Ok(true) => self.notify(recovery_rotation_notice(previous_read_only), false),
             Ok(false) => {}
             Err(error) => self.notify(
                 format!("自動保存に失敗しました。手動で保存してください: {error}"),
@@ -6406,6 +6414,20 @@ impl NodesApp {
             ),
         }
         self.last_autosave = Instant::now();
+    }
+}
+
+fn recovery_previous_is_read_only(slot: &persistence::RecoverySlot) -> bool {
+    let fallback = slot.path().with_file_name("previous.morph");
+    std::fs::symlink_metadata(fallback)
+        .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.permissions().readonly())
+}
+
+fn recovery_rotation_notice(previous_read_only: bool) -> &'static str {
+    if previous_read_only {
+        "読み取り専用の復旧ファイルを保持し、新しい自動保存を作成しました。"
+    } else {
+        "破損した復旧ファイルを保持し、新しい自動保存を作成しました。"
     }
 }
 
@@ -6521,6 +6543,91 @@ mod unexpected_exit_checkpoint_tests {
         app.allow_close = true;
         eframe::App::on_exit(&mut app, None);
         assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+    }
+
+    #[test]
+    fn unexpected_exit_rotates_from_readonly_fallback_and_saves_latest_edit() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-unexpected-exit-readonly-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let original_path = root.0.join("original.morph");
+        let original = Project::new("Original", Graph::default());
+        persistence::save(&original_path, &original).unwrap();
+        let original_bytes = std::fs::read(&original_path).unwrap();
+        let legacy_path = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy_path).unwrap();
+        let first = Project::new("First", Graph::default());
+        let second = Project::new("Second", Graph::default());
+        slot.save(&first).unwrap();
+        slot.save(&second).unwrap();
+        let old_latest = slot.path().to_path_buf();
+        let old_previous = old_latest.with_file_name("previous.morph");
+        let old_files = [
+            old_latest.clone(),
+            old_previous.clone(),
+            old_latest.with_extension("morph.checksum"),
+            old_previous.with_extension("morph.checksum"),
+        ];
+        let old_bytes = old_files
+            .each_ref()
+            .map(|path| std::fs::read(path).unwrap());
+        let original_permissions = std::fs::metadata(&old_previous).unwrap().permissions();
+        let mut readonly = original_permissions.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&old_previous, readonly).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        // Suppress normal profile settings writes while constructing the app.
+        let mut app = NodesApp::new(
+            &cc,
+            Some(original_path.clone()),
+            Some(root.0.join("unused.png")),
+        );
+        app.recovery_slot = Some(slot);
+        app.screenshot = None;
+        app.project = Project::new("Latest", Graph::default());
+        app.dirty = true;
+        app.last_autosave = Instant::now();
+        let latest = app.project.clone();
+
+        // The shutdown callback runs before the periodic autosave is due.
+        eframe::App::on_exit(&mut app, None);
+        let still_readonly = std::fs::metadata(&old_previous)
+            .unwrap()
+            .permissions()
+            .readonly();
+        std::fs::set_permissions(&old_previous, original_permissions).unwrap();
+
+        let new_slot = app.recovery_slot.as_ref().unwrap().path().to_path_buf();
+        assert_ne!(new_slot, old_latest);
+        assert!(still_readonly);
+        assert_eq!(
+            old_files
+                .each_ref()
+                .map(|path| std::fs::read(path).unwrap()),
+            old_bytes
+        );
+        assert_eq!(persistence::load_recovery(&old_latest).unwrap(), second);
+        assert_eq!(persistence::load_recovery(&old_previous).unwrap(), first);
+        assert_eq!(persistence::load_recovery(&new_slot).unwrap(), latest);
+        assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+        let candidates = persistence::list_recovery_paths(&legacy_path).unwrap();
+        assert!(candidates.contains(&old_latest));
+        assert!(candidates.contains(&old_previous));
+        assert!(candidates.contains(&new_slot));
     }
 }
 
