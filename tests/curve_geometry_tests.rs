@@ -1241,6 +1241,8 @@ fn hostile_inputs_never_panic_bh_geom() {
 #[allow(non_snake_case)]
 fn PI_HALF() -> f64 {
     std::f64::consts::FRAC_PI_2
+}
+
 #[test]
 fn curve_split_at_crossings_preserves_exact_rational_spans() {
     let source = val(CurveGeometry::nurbs(
