@@ -54,6 +54,7 @@ fn edit_layer(
     ui: &mut egui::Ui,
     project: &mut Project,
     path: &str,
+    document_generation: u64,
 ) -> Result<(egui::Response, egui::Response), String> {
     let local = project.cad_scene.cad_layer_style(path).cloned();
     let mut style = local.clone().unwrap_or_default();
@@ -85,13 +86,23 @@ fn edit_layer(
     }
     line_type(ui, &mut style.line_type);
     let draft_id = ui.make_persistent_id("move_layer_path");
-    let mut destination = ui.data_mut(|data| {
-        data.get_temp::<String>(draft_id)
-            .unwrap_or_else(|| path.to_owned())
+    // The same widget path can reappear in a different opened work. Stamp
+    // only its draft; the text field's egui identity and focus stay as before.
+    let mut destination = ui.data(|data| {
+        data.get_temp::<(u64, String)>(draft_id)
+            .filter(|(generation, _)| *generation == document_generation)
+            .map_or_else(|| path.to_owned(), |(_, text)| text)
     });
-    ui.text_edit_singleline(&mut destination);
+    let _destination_field = ui.text_edit_singleline(&mut destination);
+    #[cfg(test)]
+    ui.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::new("test_cad_layer_destination"),
+            (_destination_field.id, destination.clone()),
+        );
+    });
     let move_requested = ui.button("階層を移動・名前変更").clicked();
-    ui.data_mut(|data| data.insert_temp(draft_id, destination.clone()));
+    ui.data_mut(|data| data.insert_temp(draft_id, (document_generation, destination.clone())));
     if move_requested {
         project.cad_move_layer(path, &destination)?;
         return Ok(responses);
@@ -392,6 +403,7 @@ pub(super) fn show(
     project: &mut Project,
     object_list: &mut ObjectListState,
     selection: &mut BTreeSet<ObjectId>,
+    document_generation: u64,
 ) -> Option<String> {
     let mut error = None;
     ui.menu_button("CAD レイヤー・属性（作品保存）", |ui| {
@@ -422,7 +434,9 @@ pub(super) fn show(
                     for path in &paths[range] {
                         ui.push_id(path, |ui| {
                             ui.menu_button(path, |ui| {
-                                if let Err(message) = edit_layer(ui, project, path) {
+                                if let Err(message) =
+                                    edit_layer(ui, project, path, document_generation)
+                                {
                                     error = Some(message);
                                 }
                             });
@@ -476,6 +490,178 @@ mod tests {
             vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
             triangles: vec![[0, 1, 2]],
         }))
+    }
+
+    #[test]
+    fn actual_layer_destination_draft_does_not_leak_into_another_opened_document() {
+        use crate::app::{NodesApp, PendingAction};
+        use std::path::PathBuf;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-layer-draft-switch-{}-{stamp}",
+            std::process::id(),
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let a_path = root.0.join("最初.morph");
+        let b_path = root.0.join("次.morph");
+        let mut a = Project::new("最初の作品", Graph::default());
+        let mut b = Project::new("次の作品", Graph::default());
+        insert(&mut a, "最初の部品", &mesh(), "共通階層");
+        insert(&mut b, "別の部品", &Value::Point([12., 4., 2.]), "共通階層");
+        persistence::save(&a_path, &a).unwrap();
+        persistence::save(&b_path, &b).unwrap();
+        let a_bytes = std::fs::read(&a_path).unwrap();
+        let b_bytes = std::fs::read(&b_path).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(a_path.clone()), Some(root.0.join("unused.png")));
+        assert_eq!(app.file_path.as_ref(), Some(&a_path));
+        assert_eq!(app.project.cad_scene, a.cad_scene);
+        // Mount the real ordinary CAD menu in a simple panel instead of
+        // depending on the unrelated native toolbar's workspace/visibility.
+        // Its document and selection still belong to the actual NodesApp.
+        let draw = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1700., 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(
+                            show(
+                                ui,
+                                &mut app.project,
+                                &mut app.cad_object_list,
+                                &mut app.cad_object_selection,
+                                app.document_generation,
+                            )
+                            .is_none()
+                        );
+                    });
+                },
+            )
+        };
+        let click = |app: &mut NodesApp, pos| {
+            draw(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            draw(app, vec![])
+        };
+        let open_layer = |app: &mut NodesApp| {
+            let mut output = draw(app, vec![]);
+            for label in ["CAD レイヤー・属性（作品保存）", "レイヤー (1)", "共通階層"]
+            {
+                let point = find_text(&output, label)
+                    .unwrap_or_else(|| panic!("missing actual menu: {label}"));
+                output = click(app, point);
+            }
+            assert!(
+                find_text(&output, "階層を移動・名前変更").is_some(),
+                "actual layer editor must be open"
+            );
+            output
+        };
+        let actual_field = || {
+            ctx.data(|d| {
+                d.get_temp::<(egui::Id, String)>(egui::Id::new("test_cad_layer_destination"))
+            })
+            .expect("actual displayed layer destination editor")
+        };
+        let open = open_layer(&mut app);
+        let (first_field, initial) = actual_field();
+        assert_eq!(initial, "共通階層");
+        assert!(find_text(&open, "階層を移動・名前変更").is_some());
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            modifiers,
+            repeat: false,
+        };
+        for _ in 0..28 {
+            if ctx.memory(|m| m.focused()) == Some(first_field) {
+                break;
+            }
+            for pressed in [true, false] {
+                draw(
+                    &mut app,
+                    vec![key(egui::Key::Tab, pressed, egui::Modifiers::NONE)],
+                );
+            }
+        }
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(first_field),
+            "Tab must reach the actual layer editor"
+        );
+        let typed = draw(
+            &mut app,
+            vec![
+                key(egui::Key::A, true, egui::Modifiers::COMMAND),
+                egui::Event::Text("持ち越してはいけない階層".into()),
+            ],
+        );
+        assert_eq!(actual_field().1, "持ち越してはいけない階層");
+        assert!(find_text(&typed, "持ち越してはいけない階層").is_some());
+        assert_eq!(
+            app.project.cad_scene, a.cad_scene,
+            "draft must not mutate the first project"
+        );
+
+        let first_generation = app.document_generation;
+        click(&mut app, egui::pos2(1610., 810.));
+        let same_document = open_layer(&mut app);
+        assert_eq!(app.document_generation, first_generation);
+        assert_eq!(actual_field().1, "持ち越してはいけない階層");
+        assert!(find_text(&same_document, "持ち越してはいけない階層").is_some());
+        assert_eq!(
+            app.project.cad_scene, a.cad_scene,
+            "retained draft must remain unsaved"
+        );
+        click(&mut app, egui::pos2(1610., 810.));
+        app.request(PendingAction::Open(b_path.clone()), &ctx);
+        draw(&mut app, vec![]);
+        assert_eq!(app.file_path.as_ref(), Some(&b_path));
+        assert_ne!(app.document_generation, first_generation);
+        assert_eq!(app.project.cad_scene, b.cad_scene);
+        let second = open_layer(&mut app);
+        let (_, destination) = actual_field();
+        assert!(
+            destination != "持ち越してはいけない階層",
+            "a layer rename draft leaked into another opened document with the same layer path"
+        );
+        assert_eq!(destination, "共通階層");
+        assert!(find_text(&second, "持ち越してはいけない階層").is_none());
+        assert_eq!(app.project.cad_scene, b.cad_scene);
+        assert_eq!(std::fs::read(&a_path).unwrap(), a_bytes);
+        assert_eq!(std::fs::read(&b_path).unwrap(), b_bytes);
     }
 
     #[test]
@@ -689,7 +875,7 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let (visibility, lock) = edit_layer(ui, &mut project, "試験").unwrap();
+                        let (visibility, lock) = edit_layer(ui, &mut project, "試験", 0).unwrap();
                         centers = [visibility.rect.center(), lock.rect.center()];
                     });
                 },
