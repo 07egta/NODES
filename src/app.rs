@@ -6332,22 +6332,29 @@ impl NodesApp {
             return;
         }
         let result = (|| {
-            let legacy_path =
-                recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             if self.recovery_slot.is_none() {
+                let legacy_path =
+                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
                 self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
             }
             self.recovery_slot
                 .as_mut()
                 .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save_rotating(&self.project)
+                .save_rotating_with_reason(&self.project)
         })();
         match result {
-            Ok(true) => self.notify(
-                "破損した復旧ファイルを保持し、新しい自動保存を作成しました。",
-                false,
-            ),
-            Ok(false) => {}
+            Ok(Some(reason)) => {
+                let message = match reason {
+                    persistence::RecoveryRotationReason::UnusableCheckpoint => {
+                        "破損した復旧ファイルを保持し、新しい自動保存を作成しました。"
+                    }
+                    persistence::RecoveryRotationReason::ReadOnlyPrevious => {
+                        "読み取り専用の復旧ファイルを保持し、新しい自動保存を作成しました。"
+                    }
+                };
+                self.notify(message, false);
+            }
+            Ok(None) => {}
             Err(error) => self.notify(autosave_failure_message(&error), true),
         }
         self.last_autosave = Instant::now();
