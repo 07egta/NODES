@@ -20,7 +20,10 @@ fn existing_length_and_display_tolerances_are_distinct() {
     assert_eq!(tol::CLOSE, 1e-3);
     assert_eq!(tol::STITCH, 1e-4);
     assert_eq!(tol::chord(0.001), tol::CHORD_MIN);
-    assert_eq!(tol::chord(1e6), tol::CHORD_MAX);
+    // Up to 2.5 m the chord stops at CHORD_MAX; beyond it, it follows the size again so a
+    // large body's triangle count stays bounded.
+    assert_eq!(tol::chord(2500.), tol::CHORD_MAX);
+    assert_eq!(tol::chord(1e6), 1e6 * tol::CHORD_LARGE_FRACTION);
     assert_eq!(tol::weld(0.001), tol::ABS);
 }
 
