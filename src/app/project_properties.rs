@@ -1,5 +1,5 @@
 //! Properties of the active native project; no new persistent metadata.
-use super::NodesApp;
+use super::{NodesApp, ime_input};
 use eframe::egui;
 
 // Match Project::validate_with_cancel's existing UTF-8 byte and NUL rules.
@@ -22,19 +22,19 @@ impl NodesApp {
         let Some(mut name) = self.project_properties_name.take() else {
             return;
         };
-        let ime_blocked = self.keyboard_bindings.ime_blocked;
+        let editor_id = egui::Id::new(("project_properties_name", self.document_generation));
         let modal = egui::Modal::new(egui::Id::new("project_properties")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 48.).clamp(160., 380.));
             ui.heading("作品プロパティ");
             ui.label("作品名（編集可能）");
-            let id = ui.make_persistent_id("project_properties_name");
-            let (_, committed) = super::ime_input::singleline(ui, id, &name, |ui, text, id| {
-                ui.add(
-                    egui::TextEdit::singleline(text)
-                        .id(id)
-                        .desired_width(f32::INFINITY),
-                )
-            });
+            let (_, committed, guard_ime) =
+                ime_input::singleline_guarded(ui, editor_id, &name, |ui, text, id| {
+                    ui.add(
+                        egui::TextEdit::singleline(text)
+                            .id(id)
+                            .desired_width(f32::INFINITY),
+                    )
+                });
             if let Some(committed) = committed {
                 name = committed;
             }
@@ -64,21 +64,23 @@ impl NodesApp {
             ui.label("現在の作品形式はこれらの属性を保存しません。出力時の単位設定とは別です。");
             ui.separator();
             ui.label("適用すると作品名が変わります。ファイルへの保存は別途行ってください。");
-            ui.horizontal(|ui| {
-                let apply = ui
-                    .add_enabled(valid && !ime_blocked, egui::Button::new("適用"))
-                    .clicked();
-                let cancel = ui.button("キャンセル").clicked();
-                (apply, cancel)
-            })
-            .inner
+            let (apply, cancel) = ui
+                .horizontal(|ui| {
+                    let apply = ui
+                        .add_enabled(valid && !guard_ime, egui::Button::new("適用"))
+                        .clicked();
+                    let cancel = ui.button("キャンセル").clicked();
+                    (apply, cancel)
+                })
+                .inner;
+            (apply, cancel, guard_ime)
         });
-        let (apply, cancel) = modal.inner;
-        let escape = modal.is_top_modal
+        let (apply, cancel, guard_ime) = modal.inner;
+        let escape = !guard_ime
+            && modal.is_top_modal
             && !modal.any_popup_open
-            && !ime_blocked
-            && ctx.input(|input| {
-                input.events.iter().any(|event| {
+            && ctx.input_mut(|i| {
+                i.events.iter().any(|event| {
                     matches!(
                         event,
                         egui::Event::Key {
@@ -89,13 +91,14 @@ impl NodesApp {
                             ..
                         }
                     )
-                })
-            })
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                }) && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+            });
         if cancel || escape {
+            ime_input::discard_singleline(ctx, editor_id);
             return;
         }
         if apply && name_valid(&name) {
+            ime_input::discard_singleline(ctx, editor_id);
             if name != self.project.name {
                 self.project.name = name;
                 // File drops and close requests later in the frame must see
@@ -287,6 +290,28 @@ mod tests {
     }
 
     #[test]
+    fn project_properties_only_plain_escape_closes_the_dialog() {
+        let mut h = Harness::new();
+        h.open();
+        for modifiers in [egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
+            h.run(vec![ime_key(egui::Key::Escape, true, modifiers)]);
+            assert!(
+                h.app.project_properties_name.is_some(),
+                "modified Escape must not close project properties"
+            );
+            h.run(vec![ime_key(egui::Key::Escape, false, modifiers)]);
+        }
+        h.run(vec![ime_key(
+            egui::Key::Escape,
+            true,
+            egui::Modifiers::NONE,
+        )]);
+        assert!(h.app.project_properties_name.is_none());
+        assert_eq!(h.app.project.name, "変更前");
+        assert!(!h.app.dirty && !h.app.history.can_undo());
+    }
+
+    #[test]
     fn project_properties_ime_escape_keeps_draft_until_fresh_cancel() {
         fn key(key: egui::Key, pressed: bool) -> egui::Event {
             egui::Event::Key {
@@ -416,5 +441,125 @@ mod tests {
         assert_eq!(h.app.project.name, "新しい作品");
         assert!(!h.app.dirty);
         assert_eq!(persistence::load(&h.path).unwrap().name, "変更前");
+    }
+
+    fn ime_key(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed,
+            repeat: false,
+        }
+    }
+
+    fn start_title_preedit(h: &mut Harness, candidate: &str) {
+        h.open();
+        h.click("変更前");
+        assert!(h.ctx.wants_keyboard_input());
+        let none = egui::Modifiers::NONE;
+        h.run(vec![ime_key(egui::Key::End, true, none)]);
+        h.run(vec![ime_key(egui::Key::End, false, none)]);
+        let preedit = h.run(vec![
+            egui::Event::Ime(egui::ImeEvent::Enabled),
+            egui::Event::Ime(egui::ImeEvent::Preedit(candidate.into())),
+        ]);
+        assert!(preedit.platform_output.ime.is_some());
+        assert!(
+            Harness::position(&preedit, &format!("変更前{candidate}")).is_some(),
+            "the uncommitted title candidate must actually paint"
+        );
+        assert_eq!(h.app.project.name, "変更前");
+        assert!(!h.app.dirty && !h.app.history.can_undo());
+    }
+
+    #[test]
+    fn project_properties_apply_never_publishes_japanese_preedit() {
+        let mut h = Harness::new();
+        let source = std::fs::read(&h.path).unwrap();
+        let candidate = "みかくてい";
+        start_title_preedit(&mut h, candidate);
+        h.click("適用");
+
+        if h.app.project.name == format!("変更前{candidate}") {
+            assert!(h.app.dirty && h.app.history.can_undo());
+            assert_eq!(std::fs::read(&h.path).unwrap(), source);
+            panic!("project properties Apply published the visible uncommitted IME title");
+        }
+        assert_eq!(h.app.project.name, "変更前");
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更前"));
+        assert!(!h.app.dirty && !h.app.history.can_undo());
+        assert_eq!(std::fs::read(&h.path).unwrap(), source);
+
+        // The user can still explicitly cancel; reopening starts at the saved title.
+        h.click("キャンセル");
+        assert!(h.app.project_properties_name.is_none());
+        h.open();
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更前"));
+    }
+
+    #[test]
+    fn project_properties_ime_escape_keeps_dialog_then_fresh_escape_closes() {
+        let mut h = Harness::new();
+        let none = egui::Modifiers::NONE;
+        start_title_preedit(&mut h, "みかくてい");
+        h.run(vec![
+            ime_key(egui::Key::Escape, true, none),
+            egui::Event::Ime(egui::ImeEvent::Preedit(String::new())),
+            egui::Event::Ime(egui::ImeEvent::Disabled),
+        ]);
+        if h.app.project_properties_name.is_none() {
+            assert_eq!(h.app.project.name, "変更前");
+            assert!(!h.app.dirty && !h.app.history.can_undo());
+            panic!("project properties Escape closed the dialog during IME cancellation");
+        }
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更前"));
+        assert!(h.ctx.wants_keyboard_input());
+        h.run(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            modifiers: none,
+            pressed: true,
+            repeat: true,
+        }]);
+        assert!(h.app.project_properties_name.is_some());
+        h.run(vec![ime_key(egui::Key::Escape, false, none)]);
+        h.run(vec![ime_key(egui::Key::Escape, true, none)]);
+        assert!(h.app.project_properties_name.is_none());
+        assert_eq!(h.app.project.name, "変更前");
+        assert!(!h.app.dirty && !h.app.history.can_undo());
+    }
+
+    #[test]
+    fn project_properties_committed_ime_title_saves_and_reopens_after_one_undo_step() {
+        let mut h = Harness::new();
+        let source = std::fs::read(&h.path).unwrap();
+        start_title_preedit(&mut h, "かくてい");
+        let none = egui::Modifiers::NONE;
+        h.run(vec![
+            egui::Event::Ime(egui::ImeEvent::Commit("確定名".into())),
+            egui::Event::Ime(egui::ImeEvent::Disabled),
+            ime_key(egui::Key::Enter, true, none),
+        ]);
+        h.run(vec![ime_key(egui::Key::Enter, false, none)]);
+        assert_eq!(
+            h.app.project_properties_name.as_deref(),
+            Some("変更前確定名")
+        );
+        assert_eq!(h.app.project.name, "変更前");
+        assert!(!h.app.dirty && !h.app.history.can_undo());
+        h.click("適用");
+        assert!(h.app.project_properties_name.is_none());
+        assert_eq!(h.app.project.name, "変更前確定名");
+        assert!(h.app.dirty && h.app.history.can_undo());
+        assert_eq!(std::fs::read(&h.path).unwrap(), source);
+        h.app.undo(&h.ctx);
+        assert_eq!(h.app.project.name, "変更前");
+        assert!(!h.app.history.can_undo() && h.app.history.can_redo());
+        h.app.redo(&h.ctx);
+        h.run(vec![]);
+        h.run(vec![ime_key(egui::Key::S, true, egui::Modifiers::COMMAND)]);
+        assert!(!h.app.dirty);
+        assert_eq!(persistence::load(&h.path).unwrap().name, "変更前確定名");
     }
 }
