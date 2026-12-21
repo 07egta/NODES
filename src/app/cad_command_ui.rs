@@ -210,8 +210,8 @@ fn blocked_enter(events: &[egui::Event]) -> bool {
 }
 
 // The command body can be shorter than its buttons. Reveal only a newly
-// focused action so a user can still scroll away from it afterwards.
-fn reveal_focused_body_action(ui: &egui::Ui, response: &egui::Response) {
+// focused control so a user can still scroll away from it afterwards.
+fn reveal_focused_body_control(ui: &egui::Ui, response: &egui::Response) {
     if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
         response.scroll_to_me(None);
     }
@@ -564,10 +564,18 @@ impl CommandUi {
                                 .desired_width(280.)
                                 .char_limit(256),
                         );
+                        #[cfg(test)]
+                        ui.data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::new("test_direct_cad_numeric_editor"),
+                                response.id,
+                            );
+                        });
                         if self.focus_entry {
                             response.request_focus();
                             self.focus_entry = false;
                         }
+                        reveal_focused_body_control(ui, &response);
                         // The text widget handles Enter; ignore an IME event in the
                         // same frame so a composition commit isn't a command submit.
                         if composing && response.lost_focus() {
@@ -605,7 +613,7 @@ impl CommandUi {
                             confirm.id,
                         );
                     });
-                    reveal_focused_body_action(ui, &confirm);
+                    reveal_focused_body_control(ui, &confirm);
                     if confirm.clicked() {
                         action = Action::Confirm;
                     }
@@ -631,7 +639,7 @@ impl CommandUi {
                 ui.data_mut(|data| {
                     data.insert_temp(egui::Id::new("test_direct_cad_back_button"), back.id);
                 });
-                reveal_focused_body_action(ui, &back);
+                reveal_focused_body_control(ui, &back);
                 if back.clicked() {
                     action = Action::Back;
                 }
@@ -1653,6 +1661,90 @@ mod tests {
         assert!(!modal.is_open());
         assert!(modal.runner.preview().is_none());
         assert!(modal.runner.history().is_empty());
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn advanced_box_numeric_field_remains_visible_when_short_view_takes_focus() {
+        let ctx = egui::Context::default();
+        let tall = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 730.));
+        let short = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 195.));
+        let mut graph = Graph::default();
+        let unchanged = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Box, &graph, 1, [0.; 2])
+            .unwrap();
+        let origin = Arg::Point([0.; 3]);
+        let width = Arg::Length(20.);
+        modal.runner.submit(origin).unwrap();
+        modal.runner.submit(width).unwrap();
+        modal.entry = "30".into();
+        let mut time = 0.0;
+        let draw = |modal: &mut CommandUi,
+                    graph: &mut Graph,
+                    time: &mut f64,
+                    screen: egui::Rect,
+                    events| {
+            *time += 1. / 60.;
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(screen),
+                    time: Some(*time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| assert!(modal.show(ctx, graph, 1, None, None, [0., 0.]).is_none()),
+            );
+        };
+        let editor = || {
+            let id = ctx
+                .data(|d| d.get_temp::<egui::Id>(egui::Id::new("test_direct_cad_numeric_editor")))
+                .expect("real direct CAD numeric field ID");
+            let response = ctx.read_response(id).expect("real numeric response");
+            (id, response)
+        };
+        let fully_visible = |response: &egui::Response, viewport: egui::Rect| {
+            response.rect.is_positive()
+                && viewport.contains_rect(response.rect)
+                && response.interact_rect.contains_rect(response.rect)
+        };
+        draw(&mut modal, &mut graph, &mut time, tall, vec![]);
+        draw(&mut modal, &mut graph, &mut time, tall, vec![]);
+        let (before, previous_response) = editor();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(before));
+        assert!(fully_visible(&previous_response, tall));
+        assert_eq!(modal.runner.args(), &[origin, width]);
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+            repeat: false,
+        };
+        draw(&mut modal, &mut graph, &mut time, tall, vec![enter(true)]);
+        assert_eq!(modal.runner.args(), &[origin, width, Arg::Length(30.)]);
+        assert!(modal.runner.next_step().is_some());
+        assert!(modal.entry.is_empty());
+        draw(&mut modal, &mut graph, &mut time, short, vec![enter(false)]);
+        let mut is_visible = false;
+        for _ in 0..60 {
+            let (id, response) = editor();
+            assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+            if fully_visible(&response, short) {
+                is_visible = true;
+                break;
+            }
+            draw(&mut modal, &mut graph, &mut time, short, vec![]);
+        }
+        assert!(
+            is_visible,
+            "real Box height input took keyboard focus but remained clipped in the short modal"
+        );
+        assert_eq!(modal.runner.args(), &[origin, width, Arg::Length(30.)]);
         assert_eq!(graph, unchanged);
     }
 
