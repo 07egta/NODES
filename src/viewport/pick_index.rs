@@ -10,7 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-const MIN_INDEX_ITEMS: usize = 256;
+pub(super) const MIN_INDEX_ITEMS: usize = 256;
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -158,7 +158,7 @@ pub(super) struct PickIndices {
 }
 
 impl PickIndices {
-    fn build(
+    pub(super) fn build(
         rect: Rect,
         points: &[PickPoint],
         segments: &[PickSegment],
@@ -169,15 +169,17 @@ impl PickIndices {
             points: (points.len() >= MIN_INDEX_ITEMS).then(|| {
                 Index::new(
                     points.len(),
-                    points.iter().map(|p| overlay_bounds(&[p.p], view, 8.0)),
+                    points.iter().map(|p| {
+                        overlay_bounds(&[p.p], view, f64::from(super::POINT_PICK_TOLERANCE))
+                    }),
                 )
             }),
             segments: (segments.len() >= MIN_INDEX_ITEMS).then(|| {
                 Index::new(
                     segments.len(),
-                    segments
-                        .iter()
-                        .map(|s| overlay_bounds(&[s.a, s.b], view, 6.0)),
+                    segments.iter().map(|s| {
+                        overlay_bounds(&[s.a, s.b], view, f64::from(super::SEGMENT_PICK_TOLERANCE))
+                    }),
                 )
             }),
             triangles: (triangles.len() >= MIN_INDEX_ITEMS).then(|| {
@@ -191,13 +193,13 @@ impl PickIndices {
 
     pub(super) fn point(&self, at: Pos2, items: &[PickPoint]) -> Option<usize> {
         last_hit(self.points.as_ref(), at, items.len(), |i| {
-            items[i].p.distance(at) < 8.0
+            items[i].p.distance(at) < super::POINT_PICK_TOLERANCE
         })
     }
 
     pub(super) fn segment(&self, at: Pos2, items: &[PickSegment]) -> Option<usize> {
         last_hit(self.segments.as_ref(), at, items.len(), |i| {
-            super::segment_distance(at, items[i].a, items[i].b) < 6.0
+            super::segment_distance(at, items[i].a, items[i].b) < super::SEGMENT_PICK_TOLERANCE
         })
     }
 
@@ -379,13 +381,16 @@ mod tests {
         ] {
             assert_eq!(
                 index.point(at, &points),
-                points.iter().rposition(|p| p.p.distance(at) < 8.0)
+                points
+                    .iter()
+                    .rposition(|p| p.p.distance(at) < super::super::POINT_PICK_TOLERANCE)
             );
             assert_eq!(
                 index.segment(at, &segments),
-                segments
-                    .iter()
-                    .rposition(|s| super::super::segment_distance(at, s.a, s.b) < 6.0)
+                segments.iter().rposition(|s| {
+                    super::super::segment_distance(at, s.a, s.b)
+                        < super::super::SEGMENT_PICK_TOLERANCE
+                })
             );
             assert_eq!(
                 index.triangle(at, &triangles),
