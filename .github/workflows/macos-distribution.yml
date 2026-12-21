@@ -1,13 +1,7 @@
 name: macOS arm64 distribution candidate
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'src/bin/nodes-agent.rs'
-      - 'scripts/packaged_smoke.py'
-      - '.github/workflows/macos-distribution.yml'
   workflow_dispatch:
 
 permissions:

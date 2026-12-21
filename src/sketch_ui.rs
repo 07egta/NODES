@@ -4,9 +4,9 @@
 use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::model::{Graph, NodeId};
-use nodes::sketch_nodes::{MAX_SKETCH_TEXT, parse, solve_sketch};
+use nodes::sketch_nodes::{MAX_SKETCH_TEXT, session::SketchSession};
 use solidcraft_geom::Vec2;
-use solidcraft_sketch::{CurveKind, Sketch};
+use solidcraft_sketch::{CurveKind, Sketch, SolveReport};
 use std::sync::Arc;
 
 const EXAMPLE: &str = "# 例: 60 × 40 の板に半径 8 の穴\n長方形 r 0 0 60 40\n固定 r.p0\n長さ r.b 60\n長さ r.l 40\n円 c 30 20 8\n半径 c 8\n";
@@ -15,7 +15,7 @@ const VISUAL_LIMIT: usize = 128;
 const COORD_LIMIT: f64 = 1e6;
 const EPS: f64 = 1e-7;
 
-type Preview = Result<(Sketch, usize), String>;
+type Preview = Result<(Sketch, SolveReport), String>;
 
 fn preview(text: &str) -> Preview {
     let commands = text
@@ -27,9 +27,12 @@ fn preview(text: &str) -> Preview {
             "直接編集は {VISUAL_LIMIT} 命令までです。文章編集は引き続き使えます。"
         ));
     }
-    let mut sk = parse(text)?;
-    let dof = solve_sketch(&mut sk)?;
-    Ok((sk, dof))
+    let mut session = SketchSession::from_text(text)?;
+    let attempt = session.solve();
+    if !attempt.committed {
+        return Err(session.failure_message(&attempt));
+    }
+    Ok((session.into_sketch(), attempt.report))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -566,7 +569,7 @@ fn pick_with_focus(state: &mut Editor, snap: Snap, viewport: &egui::Response) {
 
 fn visual(ui: &mut egui::Ui, state: &mut Editor) {
     let snapshot = Arc::clone(&state.preview);
-    let (sk, dof) = match snapshot.as_ref() {
+    let (sk, report) = match snapshot.as_ref() {
         Ok(v) => v,
         Err(error) => {
             ui.colored_label(theme::error(), error);
@@ -574,15 +577,25 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
             return;
         }
     };
-    ui.label(
-        RichText::new(format!("自由度: {dof}  /  拘束: {}", sk.constraints.len())).color(
-            if *dof == 0 {
-                theme::teal()
-            } else {
-                ui.visuals().text_color()
-            },
-        ),
-    );
+    let dof = report.dof;
+    let count = sk.constraints.len();
+    let status = match dof {
+        0 => "完全拘束",
+        _ => "不足拘束",
+    };
+    let summary = format!("{status} / 自由度: {dof} / 拘束: {count}");
+    let color = if dof == 0 {
+        theme::teal()
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.label(RichText::new(summary).color(color));
+    ui.label(format!("最大残差: {:.3e}", report.max_residual));
+    if !report.redundant.is_empty() {
+        let count = report.redundant.len();
+        ui.label(format!("冗長拘束を検出: {count} 件"))
+            .on_hover_text(report.redundant.join(", "));
+    }
     if state.source != state.buffer {
         ui.label(theme::small(
             "文章に未適用の変更があります。適用または破棄してから直接編集してください。",
@@ -640,7 +653,7 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
     for (i, curve) in sk.curves.iter().enumerate() {
         let poly = sk.polyline(i);
         if poly.len() >= 2 {
-            let color = if curve.id == state.selected_curve || *dof == 0 {
+            let color = if curve.id == state.selected_curve || dof == 0 {
                 theme::teal()
             } else {
                 ui.visuals().text_color()
@@ -964,6 +977,22 @@ mod tests {
             matches!(&sk.curves[0].kind, CurveKind::Circle { r, .. } if (*r - 8.).abs() < 1e-5)
         );
         assert!(edit_dimension(before, 0, 10.).is_err());
+    }
+
+    #[test]
+    fn preview_reports_redundancy_and_rejects_conflicting_dimensions() {
+        let source = "point b 10 0\nline l origin b\nlength l 10\nlength l 10";
+        let mut state = Editor::new(source);
+        let (_, report) = state.preview.as_ref().as_ref().unwrap();
+        assert_eq!(report.dof, 1);
+        assert!(!report.redundant.is_empty());
+        let candidate = appended(source, &["length l 13".into()]);
+        assert!(!state.commit(candidate));
+        let message = state.message.as_ref().unwrap();
+        assert!(message.contains("矛盾"));
+        assert!(message.contains("5 行目"));
+        assert_eq!(state.source, source);
+        assert_eq!(state.buffer, source);
     }
 
     #[test]

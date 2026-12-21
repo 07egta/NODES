@@ -15,6 +15,8 @@ const DIRECTORY_SCAN_LIMIT: usize = 10_000;
 pub enum FileTask {
     Open,
     Save,
+    SaveCopy,
+    ManualBackup,
     ExportStl,
     ExportObj,
     ExportPly,
@@ -73,10 +75,12 @@ impl FileTask {
                 | Self::PickSlicer
         )
     }
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Open => "作品を開く",
-            Self::Save => "作品を保存",
+            Self::Save => "名前を付けて保存（保存先を切り替える）",
+            Self::SaveCopy => "作品コピーを保存（編集中の作品はそのまま）",
+            Self::ManualBackup => "作品のバックアップを作成",
             Self::ExportStl => "STL に書き出す",
             Self::ExportObj => "OBJ に書き出す",
             Self::ExportPly => "PLY に書き出す",
@@ -97,7 +101,7 @@ impl FileTask {
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Open | Self::Save => "morph",
+            Self::Open | Self::Save | Self::SaveCopy | Self::ManualBackup => "morph",
             Self::ExportStl | Self::ImportMesh => "stl",
             Self::ExportObj => "obj",
             Self::ExportPly => "ply",
@@ -130,14 +134,14 @@ impl FileTask {
     /// Extension text for the footer line.
     fn filter_hint(self) -> &'static str {
         match self {
-            Self::Open | Self::Save => ".morph",
+            Self::Open | Self::Save | Self::SaveCopy | Self::ManualBackup => ".morph",
             Self::ExportStl => ".stl",
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
             Self::ExportGltf => ".gltf",
             Self::ExportGlb => ".glb",
             Self::SavePart | Self::LoadPart => ".morphpart",
-            Self::ImportMesh => ".stl / .obj / .3dm / .3mf / .gltf / .glb",
+            Self::ImportMesh => ".stl / .obj / .3dm / .3mf / .gltf / .glb / .ply",
             Self::ExportStep | Self::ImportStep => ".step / .stp / .iges / .igs",
             Self::ExportGcode => ".gcode",
             Self::ExportThreeMf => ".3mf",
@@ -150,6 +154,8 @@ impl FileTask {
         match self {
             Self::Open => "開く",
             Self::Save => "保存",
+            Self::SaveCopy => "コピーを保存",
+            Self::ManualBackup => "バックアップを作成",
             Self::LoadPart | Self::ImportMesh | Self::ImportStep | Self::Import3dmBrep => {
                 "読み込む"
             }
@@ -165,6 +171,35 @@ impl FileTask {
             | Self::Export3dm
             | Self::SavePart => "書き出す",
         }
+    }
+}
+
+/// Re-requests a closed picker's launcher focus at the end of the frame after
+/// the close, once egui no longer blocks widgets under the old modal layer.
+#[derive(Default)]
+struct ReturnFocus {
+    pending: Option<(egui::Id, u64)>,
+}
+
+impl egui::Plugin for ReturnFocus {
+    fn debug_name(&self) -> &'static str {
+        "file_picker_return_focus"
+    }
+
+    fn on_end_pass(&mut self, ctx: &egui::Context) {
+        let Some((id, frame)) = self.pending else {
+            return;
+        };
+        if ctx.cumulative_frame_nr() <= frame {
+            return;
+        }
+        self.pending = None;
+        // Respect any focus the user or another widget has taken meanwhile.
+        ctx.memory_mut(|memory| {
+            if memory.focused().is_none() {
+                memory.request_focus(id);
+            }
+        });
     }
 }
 
@@ -290,6 +325,11 @@ impl FilePicker {
                     });
                 });
                 ui.add_space(4.0);
+                if self.task == FileTask::ManualBackup {
+                    ui.label(
+                        "編集中の内容を別ファイルに保存します。元の作品は変更せず、上書きも行いません。",
+                    );
+                }
 
                 if let Some(path) = self.overwrite.clone() {
                     ui.label("同じ名前のファイルがすでにあります。");
@@ -583,6 +623,12 @@ impl FilePicker {
         // egui will drop its stale ID rather than focusing an arbitrary widget.
         if is_top_modal && let Some(id) = self.return_focus {
             ctx.memory_mut(|memory| memory.request_focus(id));
+            // egui keeps treating this modal as the top layer during the next
+            // frame and drops focus from the launcher beneath it; ask once more
+            // when that frame ends.
+            ctx.add_plugin(ReturnFocus::default());
+            let frame = ctx.cumulative_frame_nr();
+            ctx.with_plugin(|plugin: &mut ReturnFocus| plugin.pending = Some((id, frame)));
             ctx.request_repaint();
         }
     }
@@ -746,6 +792,26 @@ impl FilePicker {
             self.error =
                 Some("保存先のフォルダーが見つかりません。場所を選び直してください。".into());
             return None;
+        }
+        // Never enter overwrite confirmation for a backup, even for a
+        // dangling symlink. Publication independently checks for races.
+        if self.task == FileTask::ManualBackup {
+            return match fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    self.error = Some(
+                        "同じ名前が使われています。バックアップには新しい名前を指定してください。"
+                            .into(),
+                    );
+                    None
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Some(PickerEvent::Chosen(path))
+                }
+                Err(e) => {
+                    self.error = Some(format!("保存先を確認できませんでした: {e}"));
+                    None
+                }
+            };
         }
         match path.try_exists() {
             Ok(true) if !path.is_file() => {
@@ -1191,6 +1257,29 @@ mod directory_listing_tests {
     }
 
     #[test]
+    fn manual_backup_picker_never_offers_overwrite() {
+        let directory = temp_directory("manual-backup");
+        let original = directory.0.join("作品.morph");
+        fs::write(&original, b"original").unwrap();
+        let mut picker = FilePicker::new(
+            FileTask::ManualBackup,
+            directory.0.clone(),
+            "作品.morph".into(),
+        );
+        assert!(picker.choose().is_none());
+        assert!(picker.overwrite.is_none());
+        assert!(picker.error.as_ref().unwrap().contains("新しい名前"));
+        assert_eq!(fs::read(original).unwrap(), b"original");
+
+        picker.filename = "控え".into();
+        assert!(matches!(
+            picker.choose(),
+            Some(PickerEvent::Chosen(path)) if path == directory.0.join("控え.morph")
+        ));
+        assert!(!directory.0.join("控え.morph").exists());
+    }
+
+    #[test]
     fn pasted_quote_unwrapping_requires_one_absolute_path() {
         let path = std::env::temp_dir().join("保存 data").join("shape.morph");
         let path = path.to_str().unwrap();
@@ -1212,6 +1301,31 @@ mod directory_listing_tests {
         ] {
             assert_eq!(quoted_absolute_path(&text), None, "{text:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn project_save_copy_uses_the_existing_overwrite_confirmation() {
+        let directory = temp_directory("project-copy");
+        let existing = directory.0.join("copy.morph");
+        fs::write(&existing, b"previous").unwrap();
+
+        for task in [FileTask::Save, FileTask::SaveCopy] {
+            let mut picker = FilePicker::new(task, directory.0.clone(), "copy".into());
+            assert!(picker.choose().is_none());
+            assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
+            assert_eq!(fs::read(&existing).unwrap(), b"previous");
+
+            let mut picker = FilePicker::new(task, directory.0.clone(), "new-copy".into());
+            assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path))
+                if path == directory.0.join("new-copy.morph")));
+            assert!(!directory.0.join("new-copy.morph").exists());
+        }
+        assert_ne!(FileTask::Save.title(), FileTask::SaveCopy.title());
+        assert_ne!(
+            FileTask::Save.action_label(),
+            FileTask::SaveCopy.action_label()
+        );
     }
 
     #[cfg(windows)]
@@ -1426,6 +1540,7 @@ mod directory_listing_tests {
             "model.3dm",
             "model.GLTF",
             "model.glb",
+            "model.PLY",
         ] {
             let p = Path::new(name);
             assert!(FileTask::ImportMesh.accepts(p));
@@ -2033,6 +2148,8 @@ mod directory_listing_tests {
         let path = directory.0.join("z.morph");
         fs::write(&path, b"fixture").unwrap();
         let ctx = egui::Context::default();
+        // Compare the ring at full opacity, not part-way through the modal fade-in.
+        ctx.style_mut(|style| style.animation_time = 0.0);
         let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), String::new());
         focus_previous_file_row(&ctx, &mut picker);
         let focused = ctx.memory(|memory| memory.focused()).unwrap();
