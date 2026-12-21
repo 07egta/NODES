@@ -77,6 +77,10 @@ Changes:
   holds what lies outside it. Faces with reversed surfaces (a revolved body's) counted the wrong
   way, and a void dropped every face outside it: a cut beside a sealed void came out empty or
   with the body gone. An OR keeps truck's count.
+- `lib.rs`, `transversal/{integrate,loops_store,divide_face,intersection_curve}/mod.rs`: a set
+  operation gives up (`None`) at its next face pair, face or intersection polyline once the
+  cancel check of `truck_meshalgo::cancel` says stop. Without a check, or while it says go on,
+  nothing changes. `crates/sc-kernel/tests/kernel_cancel.rs` holds it.
 
 ## truck-geometry 0.5.0 (Apache-2.0, © RICOS Co. Ltd., https://github.com/ricosjp/truck)
 
@@ -126,6 +130,18 @@ Changes:
   `crates/sc-kernel/tests/intersection_projection_accuracy.rs` holds it to the analytic
   intersections of planes with a cylinder (down to a grazing angle of 4.5e-5), a sphere and a
   torus, and to tangent line and point contacts.
+- `nearest.rs` (new) and the `SearchNearestParameter` impls of the NURBS and B-spline curves
+  and surfaces, `ProjectedCurve`, `ExtrudedCurve`, `PCurve` and `Processor`, and
+  `double_projection`: truck_geotrait's Newton searches stop at `|f| < TOLERANCE ·
+  min(speed, 1)`, which on a surface tens of metres across asks for the point to lie closer to
+  its projection than its coordinates are rounded, so they ran out of trials and every
+  intersection curve on such a surface failed to evaluate. Where truck's search fails, and only
+  where its demand was within 1000 rounding steps of the coordinates, the search is done again
+  from the same start to `TOLERANCE` as a distance. Every search truck settles keeps its answer.
+  `double_projection` does this through `nearest::project` even for surfaces whose own search
+  goes straight to truck_geotrait (a surface of revolution inside `truck_modeling::Surface`).
+  `crates/sc-kernel/tests/boolean_scale_invariance.rs` holds booleans to the same result from
+  parts 0.4 mm to 4 km across.
 
 ### NODES kernel evolution Ω01: Monstertruck local support (Apache-2.0)
 
@@ -299,6 +315,18 @@ Changes:
   ears would overlap (the pinched face of #1648 is one): it stays as it was.
   `crates/kernel/src/thin_face_tests.rs` holds it, `crates/kernel/tests/tess_loop_fill.rs` the
   ear clipping (through the `test-hooks` feature).
+- `cancel.rs` (new), `tessellation/triangulation.rs`, `analyzers/collision.rs`: a per-thread
+  cancel check that the caller installs. Once it says stop, edges are their two ends, faces get
+  no mesh and collision searches find nothing more, so a heavy tessellation ends within
+  milliseconds; the caller throws such a result away. The check goes with each edge and face to
+  the thread that meshes it. Without a check the result is the same bit for bit.
+  `crates/sc-kernel/tests/kernel_cancel.rs` holds it.
+- `cancel.rs` (`isolated`), `tessellation/triangulation.rs`, `analyzers/collision.rs`: the
+  parallel steps of work under a check run on a worker pool of that check's own (kept and
+  reused once the job is done), not on rayon's shared pool. There a worker of a cancelled job
+  could steal a face of another job while it waited and had to finish it first (up to 0.5 s
+  past the stop), and a job started beside another waited for a free worker (up to 0.4 s to
+  start). Work without a check runs on the shared pool as before; the results do not change.
 
 ## matext4cgmath 0.1.0 (Apache-2.0, © RICOS Co. Ltd., https://github.com/ricosjp/matext4cgmath)
 

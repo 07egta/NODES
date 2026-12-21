@@ -127,6 +127,11 @@ pub(crate) fn edges_evaluate(solid: &Solid) -> bool {
     use truck_meshalgo::prelude::TrySubs;
     use truck_modeling::BoundedCurve;
     solid.boundaries().iter().flat_map(|shell| shell.edge_iter()).all(|edge| {
+        // Each sample of an intersection edge can take a millisecond: refused once cancelled
+        // (the result is thrown away, see `crate::watch::cancellable`).
+        if crate::watch::is_cancelled() {
+            return false;
+        }
         let curve = edge.curve();
         let (t0, t1) = curve.range_tuple();
         (0..=EVALUATION_SAMPLES).all(|k| {
