@@ -614,6 +614,8 @@ where
     for face_index0 in 0..store0_len {
         candidates.row(face_index0).iter().copied().map(|j| (face_index0, j))
         .try_for_each(|(face_index0, face_index1)| {
+            // SolidCraft: a cancelled operation intersects no more faces.
+            crate::tr!(crate::going_on(), "cancelled");
             let ori0 = geom_shell0[face_index0].orientation();
             let ori1 = geom_shell1[face_index1].orientation();
             let surface0 = geom_shell0[face_index0].surface();

@@ -19,6 +19,7 @@
 mod construct;
 mod curves;
 mod decompose;
+mod dimension_conflicts;
 mod dims;
 mod ends;
 mod freeform_offset;
@@ -46,6 +47,7 @@ pub use curves::{
     spline_end_tangent, spline_end_tangent_mode, spline_point, spline_point_mode, spline_polyline, spline_polyline_mode,
 };
 pub use decompose::Budget;
+pub use dimension_conflicts::{DimensionConflict, conflicting_dimensions};
 pub use dims::{
     DimFrame, DimLayout, chain_centres, default_text, default_text_offset, dim_frame, dim_layout, dim_layout_reaching, dim_reach, encode_text,
 };
