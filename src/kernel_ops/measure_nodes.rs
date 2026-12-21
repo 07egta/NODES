@@ -111,7 +111,7 @@ pub fn exact_volume(b: &BrepValue, stop: Stop) -> R<f64> {
         .volume()
         .ok_or("開いた B-rep には体積がありません。「穴をふさぐ」で閉じてください。")?;
     stopped(stop)?;
-    if !b.body().is_mesh() && sk::certified_volume(b.body()).is_some() {
+    if !b.body().is_mesh() && solidcraft_kernel::certified_volume(b.body()).is_some() {
         return Ok(number(measured, None));
     }
     if !b.native_is_closed() {
