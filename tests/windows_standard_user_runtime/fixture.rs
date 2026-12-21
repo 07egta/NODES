@@ -1,9 +1,8 @@
 //! Windows-only subprocess fixture. Never change the parent environment or
 //! write into the real user profile, an installation directory, or Program Files.
 use super::recovery_path;
-use crate::ui_polish;
+use crate::{node_shelf, ui_polish};
 use nodes::{model::NodeKind, persistence, templates};
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
@@ -114,10 +113,18 @@ fn child() {
         assert_eq!(snapshot.get("theme").as_deref(), Some("dark"));
         assert_eq!(snapshot.get("ui_scale").as_deref(), Some("1.2"));
 
-        let favorites = BTreeSet::from([NodeKind::Number]);
-        ui_polish::save_favorites(&favorites).unwrap();
-        assert_eq!(ui_polish::load_favorites(), favorites);
-        assert!(settings.with_file_name("favorites.json").is_file());
+        let favorites = [NodeKind::Number];
+        let recents = [NodeKind::Circle];
+        node_shelf::save_lists(&favorites, &recents).unwrap();
+        let snapshot = ui_polish::SettingsSnapshot::load();
+        let (loaded, recent, _) = node_shelf::restore_lists(&snapshot, || {
+            panic!("an explicit favorites setting must not read the legacy file")
+        });
+        assert_eq!(loaded, favorites);
+        assert_eq!(recent.kinds(), &recents);
+        assert_eq!(snapshot.get("theme").as_deref(), Some("dark"));
+        assert_eq!(snapshot.get("ui_scale").as_deref(), Some("1.2"));
+        assert!(!settings.with_file_name("favorites.json").exists());
 
         let mut project = templates::create(0);
         project.name = "標準ユーザーの作品".into();
@@ -171,7 +178,7 @@ fn child() {
         );
         assert_eq!(recovery_path().as_deref(), Some(recovery.as_path()));
         assert!(ui_polish::save_setting_line("theme=dark").is_err());
-        assert!(ui_polish::save_favorites(&BTreeSet::new()).is_err());
+        assert!(node_shelf::save_lists(&[], &[]).is_err());
         assert!(persistence::RecoverySlot::new(&recovery).is_err());
         assert_eq!(fs::read(&profile).unwrap().as_slice(), b"not a directory");
     } else {
@@ -182,7 +189,7 @@ fn child() {
         assert!(ui_polish::settings_path().is_none());
         assert!(recovery_path().is_none());
         assert!(ui_polish::save_setting_line("theme=dark").is_err());
-        assert!(ui_polish::save_favorites(&BTreeSet::new()).is_err());
+        assert!(node_shelf::save_lists(&[], &[]).is_err());
         assert!(ui_polish::SettingsSnapshot::load().get("theme").is_none());
         assert!(!profile.exists());
     }
