@@ -96,7 +96,7 @@ impl Assembly {
                 let local = Xf([[scale, 0.0, 0.0, x], [0.0, scale, 0.0, y], [0.0, 0.0, scale, z]]);
                 let transform = t.own_xf(seq as i64, 0)?.then(&local).then(&t.own_xf(definition as i64, 0)?);
                 if !transform.0.iter().flatten().all(|v| v.is_finite()) {
-                    return Err("non-finite IGES instance placement".into());
+                    return Err("IGES 組立インスタンスの変換行列に非有限値（NaN/Inf）が含まれています".into());
                 }
                 out.instances.insert(seq, Instance { definition, transform });
                 out.referenced.insert(definition);
@@ -234,15 +234,24 @@ impl Assembly {
 
 fn transformation(out: &mut Out, xf: Xf) -> R<u64> {
     if !xf.0.iter().flatten().all(|v| v.is_finite()) {
-        return Err("non-finite IGES assembly placement".into());
+        return Err("IGES 組立インスタンスの変換行列に非有限値（NaN/Inf）が含まれています".into());
     }
     let [x, y, z] = [xf.dir([1.0, 0.0, 0.0]), xf.dir([0.0, 1.0, 0.0]), xf.dir([0.0, 0.0, 1.0])];
     let [sx, sy, sz] = [norm(x), norm(y), norm(z)];
-    let scale = xf.scale();
-    if [sx, sy, sz, scale].iter().any(|s| !s.is_finite() || *s <= 1e-300) {
-        return Err("singular IGES assembly placement".into());
+    let max = sx.max(sy).max(sz);
+    let min = sx.min(sy).min(sz);
+    if !(max.is_finite() && max > XFORM_AXIS_FLOOR && min > max * XFORM_AXIS_SPREAD) {
+        return Err("IGES 組立インスタンスの変換行列が特異（縮退）しています".into());
     }
-    let (x, y, z, o) = (out.dir(mul(x, 1.0 / sx)), out.dir(mul(y, 1.0 / sy)), out.dir(mul(z, 1.0 / sz)), out.point(xf.point([0.0; 3])));
+    let (ux, uy, uz) = (mul(x, 1.0 / sx), mul(y, 1.0 / sy), mul(z, 1.0 / sz));
+    if [dot(ux, uy), dot(ux, uz), dot(uy, uz)].iter().any(|cos| !cos.is_finite() || cos.abs() > XFORM_AXIS_COS_TOL) {
+        return Err("IGES 組立インスタンスの合成変換行列が非直交です（せん断を含む変換は正確に表現できないため未対応）".into());
+    }
+    let scale = xf.scale();
+    if !scale.is_finite() || scale <= XFORM_AXIS_FLOOR {
+        return Err("IGES 組立インスタンスの変換行列が特異（縮退）または範囲外です".into());
+    }
+    let (x, y, z, o) = (out.dir(ux), out.dir(uy), out.dir(uz), out.point(xf.point([0.0; 3])));
     Ok(out.add(format!("CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM('','',#{x},#{y},#{o},{},#{z},{},{})", r(sx), r(sy), r(sz))))
 }
 
