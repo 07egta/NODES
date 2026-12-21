@@ -1219,3 +1219,143 @@ fn grouped_contract_keeps_siblings_on_explicit_missing_or_duplicate_lane() {
         assert_eq!(calls.len(), if failed == 4 { 2 } else { 3 });
     }
 }
+
+#[test]
+fn reopened_v3_signed_wires_keep_unmatched_exact_paths_empty() {
+    use crate::multi_port::{graph::PortGraph, list_item, native_file::NativePortProject};
+    use crate::persistence::ports::native::{open_v3_read_only, save_copy};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn evaluate(graph: &PortGraph, roots: &[PortRef]) -> PortEvaluation {
+        super::signed_list_runtime::evaluate_signed_list_snapshot(graph, roots, &|| false)
+            .expect("the read-only V3 document uses the supported signed-list subset")
+    }
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let temp = std::env::temp_dir().join(format!(
+        "nodes-v3-signed-route-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    fs::create_dir(&temp).unwrap();
+    let scratch = Scratch(temp);
+    let path = scratch.0.join("符号付き経路.morph");
+
+    let tree = |first: &[f64], second: &[f64]| Tree {
+        branches: [(vec![2, 7], first), (vec![9], second)]
+            .into_iter()
+            .map(|(path, values)| (path, values.iter().copied().map(Value::Number).collect()))
+            .collect(),
+    };
+    let mut metadata = Graph::default();
+    let values = metadata.add(NodeKind::Number, [0., 0.]).unwrap();
+    let indices = metadata.add(NodeKind::Number, [0., 100.]).unwrap();
+    let item = metadata.add(NodeKind::ListItem, [100., 0.]).unwrap();
+    let left = metadata.add(NodeKind::Reroute, [200., 0.]).unwrap();
+    let right = metadata.add(NodeKind::Reroute, [200., 100.]).unwrap();
+    metadata
+        .bake_node(values, &tree(&[10., 20., 30.], &[40., 50., 60.]))
+        .unwrap();
+    metadata
+        .bake_node(
+            indices,
+            &Tree {
+                branches: BTreeMap::from([
+                    (vec![2, 7], vec![Value::Number(1.)]),
+                    (vec![10], vec![Value::Number(1.)]),
+                ]),
+            },
+        )
+        .unwrap();
+    let settings = &mut metadata.node_mut(item).unwrap().params;
+    settings.insert("wrap".into(), 0.);
+    let mut authored =
+        NativePortProject::from_legacy(Project::new("符号付き経路", metadata)).unwrap();
+    assert!(list_item::resize(&mut authored.graph, item, (0, 0), (1, 1)).unwrap());
+    let minus = port(item, list_item::port_id(-1).unwrap());
+    let plus = port(item, list_item::port_id(1).unwrap());
+    authored
+        .graph
+        .connect(PortRef::primary(values), item, "list")
+        .unwrap();
+    authored
+        .graph
+        .connect(PortRef::primary(indices), item, "index")
+        .unwrap();
+    authored.graph.connect(minus, left, "value").unwrap();
+    authored.graph.connect(plus, right, "value").unwrap();
+    save_copy(&path, &authored).unwrap();
+    let source = fs::read(&path).unwrap();
+    drop(authored);
+
+    let mut reopened = open_v3_read_only(&path).unwrap();
+    let left_root = PortRef::primary(left);
+    let right_root = PortRef::primary(right);
+    let expected = |value| Tree {
+        branches: BTreeMap::from([
+            (vec![2, 7], vec![Value::Number(value)]),
+            (vec![9], vec![]),
+            (vec![10], vec![]),
+        ]),
+    };
+    let expected_left = expected(10.);
+    let expected_right = expected(30.);
+    let left_only = evaluate(&reopened.graph, &[left_root]);
+    assert_eq!(
+        left_only.outputs[&left_root].as_ref().unwrap().as_ref(),
+        &expected_left
+    );
+    assert!(left_only.outputs.contains_key(&minus));
+    assert!(!left_only.outputs.contains_key(&plus));
+    assert!(!left_only.outputs.contains_key(&right_root));
+
+    let both = evaluate(&reopened.graph, &[left_root, right_root]);
+    for (endpoint, expected) in [
+        (minus, &expected_left),
+        (left_root, &expected_left),
+        (plus, &expected_right),
+        (right_root, &expected_right),
+    ] {
+        assert_eq!(
+            both.outputs[&endpoint].as_ref().unwrap().as_ref(),
+            expected,
+            "{endpoint:?}"
+        );
+    }
+    assert!(!both.outputs.contains_key(&PortRef::primary(item)));
+
+    // A separate saved/reopened copy changes only the right source endpoint.
+    assert!(
+        reopened
+            .graph
+            .reconnect(plus, minus, right, "value")
+            .unwrap()
+    );
+    let rewired_path = scratch.0.join("配線変更.morph");
+    save_copy(&rewired_path, &reopened).unwrap();
+    let rewired_bytes = fs::read(&rewired_path).unwrap();
+    drop(reopened);
+    let rewired = open_v3_read_only(&rewired_path).unwrap();
+    let result = evaluate(&rewired.graph, &[right_root]);
+    assert_eq!(
+        result.outputs[&right_root].as_ref().unwrap().as_ref(),
+        &expected_left
+    );
+    assert!(result.outputs.contains_key(&minus));
+    assert!(!result.outputs.contains_key(&plus));
+    assert_eq!(fs::read(&path).unwrap(), source);
+    assert_eq!(fs::read(&rewired_path).unwrap(), rewired_bytes);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+}
