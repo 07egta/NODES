@@ -159,7 +159,7 @@ fn translated_style_covers_every_piece_of_a_split_periodic_face() {
         assert_eq!(paint.faces.len(), count);
         let mut indices = Vec::new();
         for styled in &paint.faces {
-            indices.push(styled.face as usize);
+            indices.push(styled.face);
             assert_eq!(styled.color, [0.125, 0.5, 0.75]);
             assert_eq!(styled.opacity, 0.75);
         }
