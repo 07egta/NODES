@@ -1290,6 +1290,11 @@ impl NodesApp {
     }
 
     fn save_copy_to(&mut self, path: PathBuf) -> bool {
+        // A copy must not replace the file reserved for a pending Open, even
+        // when the copy picker was opened before the drop queued that Open.
+        if self.refuse_pending_open_overwrite(&path) {
+            return false;
+        }
         // Do not let a copy overwrite the currently edited document, even if
         // it was reached through a different spelling or a directory symlink.
         if self
@@ -1394,6 +1399,9 @@ impl NodesApp {
         }
     }
     fn finish_save_picker(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.refuse_pending_open_overwrite(&path) {
+            return;
+        }
         let action = self.after_save.take();
         if self.save_to(path) {
             if let Some(action) = action {
@@ -1402,6 +1410,33 @@ impl NodesApp {
         } else if let Some(action) = action {
             self.confirm_action = Some(action);
         }
+    }
+
+    // Overwriting the document queued to open would invalidate that request
+    // before it can read the user's original document. Move a deferred Open
+    // back to the confirmation modal so the departure is never lost.
+    fn refuse_pending_open_overwrite(&mut self, path: &Path) -> bool {
+        const MESSAGE: &str = "これから開く作品には上書きできません。別の名前で保存してください。";
+        let confirmed = matches!(
+            self.confirm_action.as_ref(),
+            Some(PendingAction::Open(next)) if same_project_path(next, path)
+        );
+        let deferred = matches!(
+            self.after_save.as_ref(),
+            Some(PendingAction::Open(next)) if same_project_path(next, path)
+        );
+        if !confirmed && !deferred {
+            return false;
+        }
+        if deferred {
+            if confirmed {
+                self.after_save = None;
+            } else {
+                self.confirm_action = self.after_save.take();
+            }
+        }
+        self.notify(MESSAGE, true);
+        true
     }
 
     fn save_before_pending_action(&mut self, action: PendingAction, ctx: &egui::Context) {
@@ -1602,19 +1637,25 @@ impl NodesApp {
             .unwrap_or_else(|| PathBuf::from("."))
     }
     fn file_dialog(&mut self, ctx: &egui::Context) {
-        // An unaccepted backup belongs to the document for which it was opened.
-        if self
-            .file_picker
-            .as_ref()
-            .is_some_and(|picker| picker.task == FileTask::ManualBackup)
-            && (self.replaced_document_this_frame
-                || self.confirm_action.is_some()
-                || self.after_save.is_some()
-                || ctx.input(|i| i.viewport().close_requested()))
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        let picker_task = self.file_picker.as_ref().map(|picker| picker.task);
+        // An unaccepted backup or Save Copy belongs to the document for which
+        // it was opened. A replacement or close discards the snapshot picker.
+        if matches!(
+            picker_task,
+            Some(FileTask::ManualBackup | FileTask::SaveCopy)
+        ) && (self.replaced_document_this_frame || close_requested)
         {
             self.file_picker = None;
             return;
         }
+        if picker_task == Some(FileTask::ManualBackup)
+            && (self.confirm_action.is_some() || self.after_save.is_some())
+        {
+            self.file_picker = None;
+            return;
+        }
+        let pending_departure = self.confirm_action.is_some() || self.after_save.is_some();
         let response = self
             .file_picker
             .as_mut()
@@ -1630,6 +1671,8 @@ impl NodesApp {
                     self.step_export = None;
                     self.stl_export.cancel_picker();
                 }
+                PickerEvent::Chosen(path)
+                    if !task.picks_existing() && self.refuse_pending_open_overwrite(&path) => {}
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
                     FileTask::SaveCopy => {
@@ -1750,6 +1793,10 @@ impl NodesApp {
                     }
                 },
             }
+        } else if pending_departure && picker_task == Some(FileTask::SaveCopy) {
+            // Even with no picker event, a departure queued during this frame
+            // owns the input; do not leave the snapshot picker stacked over it.
+            self.file_picker = None;
         }
     }
     fn stage_3dm_export(&mut self, path: PathBuf) -> Result<(), String> {
