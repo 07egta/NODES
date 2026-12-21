@@ -2,6 +2,7 @@
 mod copy;
 #[cfg(test)]
 mod fold_tests;
+pub(crate) use copy::publish_manual_backup;
 
 use eframe::egui;
 use nodes::model::{Node, NodeId, NodeKind};
@@ -10,7 +11,7 @@ use nodes::multi_port::{
     PRIMARY_PORT, PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT, declared_outputs,
     is_copyable_xyz_source,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
     Arc,
@@ -25,6 +26,24 @@ const SHOWN_LIMIT: usize = 256;
 // One conservative UTF-8 leaf limit for copies shared between filesystems.
 const PORTABLE_COPY_FILENAME_BYTES: usize = 255;
 const AXES: [(u32, &str); 3] = [(X_PORT, "X"), (Y_PORT, "Y"), (Z_PORT, "Z")];
+
+/// One node's wrapped rows. An expanded node's title row is only as tall as the
+/// title (like the former standalone title label), so folding controls do not
+/// push compact layouts down; the port controls keep the themed size.
+fn node_rows<R>(ui: &mut egui::Ui, folded: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let interact = ui.spacing().interact_size;
+    ui.scope(|ui| {
+        if !folded {
+            ui.spacing_mut().interact_size.y = 0.0;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size = interact;
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
 
 fn source_caption(source_kinds: &HashMap<NodeId, NodeKind>, endpoint: PortRef) -> String {
     // Port IDs are scoped to a kind; Dispatch A (port 1) is not Point X.
@@ -802,7 +821,7 @@ impl eframe::App for Editor {
                         (false, true) => "点（値として固定）",
                         (false, false) => "点",
                     };
-                    (n.id, node_caption(n, kind))
+                    (n.id, n.kind, node_caption(n, kind))
                 })
                 .collect();
             const ADD: &[(&str, &str)] = &[("a", "A"), ("b", "B")];
@@ -836,9 +855,9 @@ impl eframe::App for Editor {
                 let mut first_output = None;
                 let mut first_input = None;
                 ui.heading("点・ベクトルの出力");
-                for (id, title) in sources {
+                for (id, kind, title) in sources {
                     let folded = self.folded_nodes.contains(&id);
-                    ui.horizontal_wrapped(|ui| {
+                    node_rows(ui, folded, |ui| {
                         self.fold_header(ui, id, &title, folded);
                         if !folded {
                             ui.end_row();
@@ -848,6 +867,9 @@ impl eframe::App for Editor {
                             let endpoint = PortRef { node: id, port };
                             let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
                             let output = ui.push_id(("source", id, port), |ui| ui.add(egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))).inner;
+                            let output = output.on_hover_ui(|ui| {
+                                ui.label(crate::output_port_metadata::tooltip(kind, port));
+                            });
                             if output.clicked() {
                                 output.request_focus();
                                 match self.session.begin_wire(endpoint) {
@@ -865,7 +887,7 @@ impl eframe::App for Editor {
                 ui.heading("接続先の入力");
                 for (id, title, inputs) in targets {
                     let folded = self.folded_nodes.contains(&id);
-                    ui.horizontal_wrapped(|ui| {
+                    node_rows(ui, folded, |ui| {
                         self.fold_header(ui, id, &title, folded);
                         for &(key, name) in inputs {
                             if !folded {
@@ -895,7 +917,14 @@ impl eframe::App for Editor {
                             }
 
                             if let Some(source) = self.input_source(id, key) {
-                                ui.label(format!("← {}", source_caption(&source_kinds, source)));
+                                ui.label(format!("← {}", source_caption(&source_kinds, source)))
+                                    .on_hover_ui(|ui| {
+                                        if let Some(&kind) = source_kinds.get(&source.node) {
+                                            ui.label(crate::output_port_metadata::tooltip(kind, source.port));
+                                        } else {
+                                            ui.label("出力元の宣言なし / Source declaration unavailable");
+                                        }
+                                    });
                                 let remove = ui.push_id(("disconnect", id, key), |ui|
                                     ui.add_enabled(self.pending.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線を外す")))
                                 ).inner;
@@ -1349,6 +1378,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -1727,6 +1757,7 @@ mod tests {
                 filename: String::new(),
                 copy_ime: CopyIme::default(),
                 node_filter: NodeFilter::default(),
+                folded_nodes: HashSet::new(),
                 notice: String::new(),
                 last_copy: None,
                 close: CloseState::default(),

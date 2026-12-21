@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Self-authored structural fixture; NOT a Grasshopper-generated Cluster archive. -->
+<Archive name="Root"><chunks count="1">
+<chunk name="Definition">
+<items count="0"></items>
+<chunks count="1">
+<chunk name="DefinitionObjects">
+<items count="1"><item name="ObjectCount">3</item></items>
+<chunks count="3">
+<chunk name="Object" index="0">
+<items count="2"><item name="GUID">000002bc-0000-4000-8000-000000000001</item><item name="Name">Deconstruct Point (synthetic)</item></items>
+<chunks count="1">
+<chunk name="Container">
+<items count="2"><item name="InstanceGuid">00000064-0000-4000-8000-000000000001</item><item name="Name">Deconstruct Point (synthetic)</item></items>
+<chunks count="1">
+<chunk name="ParameterData">
+<items count="5"><item name="InputCount">0</item><item name="OutputCount">3</item><item name="OutputId" index="0">0000038e-0000-4000-8000-000000000001</item><item name="OutputId" index="1">0000038f-0000-4000-8000-000000000001</item><item name="OutputId" index="2">00000390-0000-4000-8000-000000000001</item></items>
+<chunks count="3">
+<chunk name="OutputParam" index="0">
+<items count="3"><item name="InstanceGuid">00000065-0000-4000-8000-000000000001</item><item name="Name">X</item><item name="SourceCount">0</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+<chunk name="OutputParam" index="1">
+<items count="3"><item name="InstanceGuid">00000066-0000-4000-8000-000000000001</item><item name="Name">Y</item><item name="SourceCount">0</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+<chunk name="OutputParam" index="2">
+<items count="3"><item name="InstanceGuid">00000067-0000-4000-8000-000000000001</item><item name="Name">Z</item><item name="SourceCount">0</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+<chunk name="Object" index="1">
+<items count="2"><item name="GUID">000002bd-0000-4000-8000-000000000001</item><item name="Name">Cluster (synthetic)</item></items>
+<chunks count="1">
+<chunk name="Container">
+<items count="2"><item name="InstanceGuid">000000c8-0000-4000-8000-000000000001</item><item name="Name">Cluster (synthetic)</item></items>
+<chunks count="2">
+<chunk name="ParameterData">
+<items count="6"><item name="InputCount">2</item><item name="OutputCount">2</item><item name="InputId" index="0">00000384-0000-4000-8000-000000000001</item><item name="InputId" index="1">00000385-0000-4000-8000-000000000001</item><item name="OutputId" index="0">0000038e-0000-4000-8000-000000000001</item><item name="OutputId" index="1">0000038f-0000-4000-8000-000000000001</item></items>
+<chunks count="4">
+<chunk name="InputParam" index="0">
+<items count="5"><item name="InstanceGuid">000000c9-0000-4000-8000-000000000001</item><item name="Name">Ordered</item><item name="SourceCount">2</item><item name="Source" index="0">00000066-0000-4000-8000-000000000001</item><item name="Source" index="1">00000065-0000-4000-8000-000000000001</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+<chunk name="InputParam" index="1">
+<items count="4"><item name="InstanceGuid">000000ca-0000-4000-8000-000000000001</item><item name="Name">Unknown</item><item name="SourceCount">1</item><item name="Source" index="0">000003e7-0000-4000-8000-000000000001</item></items>
+<chunks count="1">
+<chunk name="PersistentData">
+<items count="1"><item name="Count">3</item></items>
+<chunks count="3">
+<chunk name="Branch" index="0">
+<items count="2"><item name="Path">{0;3}</item><item name="Count">2</item></items>
+<chunks count="2">
+<chunk name="Item" index="0">
+<items count="1"><item name="value" type_name="gh_bool" type_code="1">true</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+<chunk name="Item" index="1">
+<items count="1"><item name="value" type_name="gh_int64" type_code="4">9007199254740993</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+<chunk name="Branch" index="1">
+<items count="2"><item name="Path">{4;9}</item><item name="Count">0</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+<chunk name="Branch" index="2">
+<items count="2"><item name="Path">{10}</item><item name="Count">1</item></items>
+<chunks count="1">
+<chunk name="Item" index="0">
+<items count="1"><item name="value" type_name="gh_string" type_code="10">未知 &lt;データ&gt;</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+<chunk name="OutputParam" index="0">
+<items count="3"><item name="InstanceGuid">000000cb-0000-4000-8000-000000000001</item><item name="Name">A</item><item name="SourceCount">0</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+<chunk name="OutputParam" index="1">
+<items count="3"><item name="InstanceGuid">000000cc-0000-4000-8000-000000000001</item><item name="Name">B</item><item name="SourceCount">0</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+<chunk name="SyntheticClusterPayload">
+<items count="1"><item name="Bytes" type_name="gh_bytearray" type_code="20">AAEC/w==</item></items>
+<chunks count="1">
+<chunk name="NestedDefinition">
+<items count="1"><item name="Opaque" type_name="gh_string" type_code="10">keep &amp; preserve</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+<chunk name="Object" index="2">
+<items count="2"><item name="GUID">000002be-0000-4000-8000-000000000001</item><item name="Name">Sort List (synthetic)</item></items>
+<chunks count="1">
+<chunk name="Container">
+<items count="2"><item name="InstanceGuid">0000012c-0000-4000-8000-000000000001</item><item name="Name">Sort List (synthetic)</item></items>
+<chunks count="1">
+<chunk name="ParameterData">
+<items count="5"><item name="InputCount">1</item><item name="OutputCount">2</item><item name="InputId" index="0">00000384-0000-4000-8000-000000000001</item><item name="OutputId" index="0">0000038e-0000-4000-8000-000000000001</item><item name="OutputId" index="1">0000038f-0000-4000-8000-000000000001</item></items>
+<chunks count="3">
+<chunk name="InputParam" index="0">
+<items count="5"><item name="InstanceGuid">0000012d-0000-4000-8000-000000000001</item><item name="Name">K</item><item name="SourceCount">2</item><item name="Source" index="0">000000cc-0000-4000-8000-000000000001</item><item name="Source" index="1">000000cb-0000-4000-8000-000000000001</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+<chunk name="OutputParam" index="0">
+<items count="3"><item name="InstanceGuid">0000012e-0000-4000-8000-000000000001</item><item name="Name">K</item><item name="SourceCount">0</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+<chunk name="OutputParam" index="1">
+<items count="3"><item name="InstanceGuid">0000012f-0000-4000-8000-000000000001</item><item name="Name">A</item><item name="SourceCount">0</item></items>
+<chunks count="0">
+
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks>
+</chunk>
+</chunks></Archive>

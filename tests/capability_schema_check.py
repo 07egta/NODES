@@ -164,7 +164,24 @@ def main():
 
         cad = {"capability_version": 2, "command": "export_stl"}
         validators["cad"].validate(cad)
-        cli("cad", edited, write(root / "cad.json", cad), root / "typed.stl")
+        cmd = catalog["cad"]["commands"][0]
+        assert [arg["id"] for arg in cmd["cli_arguments"]] == [
+            "project", "request", "destination", "timeout_ms"
+        ]
+        assert all(arg["default"] is None for arg in cmd["cli_arguments"])
+        request_path = write(root / "cad.json", cad)
+        typed = root / "typed.stl"
+        exported = cli("cad", edited, request_path, typed)
+        assert exported["format"] == cmd["output"]["format"]
+        assert exported["units"] == "millimeters" and cmd["output"]["unit"] == "mm"
+        assert exported["printability_verified"] is cmd["constraints"]["printability_verified"]
+        assert exported["triangles"] > 0 and typed.is_file()
+        before = edited.read_bytes()
+        for destination in (edited, request_path, root / "wrong.obj"):
+            cli("cad", edited, request_path, destination, success=False)
+        assert edited.read_bytes() == before
+        assert json.loads(request_path.read_text(encoding="utf-8")) == cad
+        assert not (root / "wrong.obj").exists()
         cli("export-stl", edited, root / "legacy.stl")
         assert (root / "typed.stl").read_bytes() == (root / "legacy.stl").read_bytes()
         cad["command"] = "unknown"

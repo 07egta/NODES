@@ -132,7 +132,7 @@ fn base64_decode(text: &str, maximum: usize) -> Result<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(size);
     let bad = || fail("base64 が不正です");
-    for (i, group) in bytes.chunks_exact(4).enumerate() {
+    for (i, group) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let last = i + 1 == bytes.len() / 4;
         let a = digit(group[0]).ok_or_else(bad)?;
         let b = digit(group[1]).ok_or_else(bad)?;
