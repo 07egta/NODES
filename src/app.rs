@@ -6879,39 +6879,66 @@ impl eframe::App for NodesApp {
                 self.open_dialog(ctx);
             }
         }
-        // Handle geometry drops on the visible document before a project
-        // replacement can change it. The OS order of a mixed drop should not
-        // decide which project receives the geometry or discard the new node.
-        let mut project_drops = Vec::new();
-        for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
-            if let Some(path) = dropped.path {
-                if let Some(kind) = FileTask::dropped_import_kind(&path) {
-                    if self.cluster_editor.is_open() {
-                        self.notify(
-                            "部品の中ではファイルをドロップできません。ホームに戻ってください。",
-                            true,
-                        );
-                        continue;
+        // A recovery or departure modal owns this frame. Dismissing the
+        // recovery prompt clears `self.recovery`; restoring it also installs
+        // the recovered document. A departure modal can likewise complete in
+        // this frame. A drop delivered in the same frame must not import into,
+        // or open behind, the document being dismissed or restored, and must
+        // not replace a confirmation or Save As action that is still pending.
+        // Use the frame-start departure state plus the live state for a modal
+        // opened earlier in this frame, not the post-dialog state.
+        let departure_blocked = departure_modal_at_start || self.departure_modal_active();
+        // Priority is modal > native close > OS drops. Even a clean close has
+        // no drop target: do not import geometry or open a project behind it.
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if !showing_recovery && !departure_blocked && !close_requested {
+            // Handle geometry drops on the visible document before a project
+            // replacement can change it. The OS order of a mixed drop should
+            // not decide which project receives the geometry or discard the
+            // new node.
+            let mut project_drops = Vec::new();
+            for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
+                if let Some(path) = dropped.path {
+                    if let Some(kind) = FileTask::dropped_import_kind(&path) {
+                        if self.cluster_editor.is_open() {
+                            self.notify(
+                                "部品の中ではファイルをドロップできません。ホームに戻ってください。",
+                                true,
+                            );
+                            continue;
+                        }
+                        if self.workspace_mode.is_cad() {
+                            self.notify(
+                                "形状の読み込みは現在、混合モードで行ってください。",
+                                false,
+                            );
+                            continue;
+                        }
+                        // The drop itself carries no position; the last pointer position is used.
+                        let at = ctx
+                            .input(|i| i.pointer.latest_pos())
+                            .and_then(|p| self.canvas.world_at(&self.project, p));
+                        self.set_import_file(&path, kind, None, at);
+                    } else {
+                        project_drops.push(path);
                     }
-                    if self.workspace_mode.is_cad() {
-                        self.notify("形状の読み込みは現在、混合モードで行ってください。", false);
-                        continue;
-                    }
-                    // The drop itself carries no position; the last pointer position is used.
-                    let at = ctx
-                        .input(|i| i.pointer.latest_pos())
-                        .and_then(|p| self.canvas.world_at(&self.project, p));
-                    self.set_import_file(&path, kind, None, at);
-                } else {
-                    project_drops.push(path);
                 }
             }
-        }
-        for path in project_drops {
-            if self.confirm_action.is_some() {
-                break;
+            for path in project_drops {
+                if self.confirm_action.is_some() {
+                    break;
+                }
+                self.request(PendingAction::Open(path), ctx);
             }
-            self.request(PendingAction::Open(path), ctx);
+        } else if ctx.input(|i| i.raw.dropped_files.iter().any(|d| d.path.is_some())) {
+            self.notify(
+                if showing_recovery || departure_blocked {
+                    "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                } else {
+                    "アプリを閉じようとしているため、ファイルをドロップできませんでした。"
+                },
+                false,
+            );
         }
         self.file_dialog(ctx);
         self.cad_commands.poll(ctx);
@@ -12091,6 +12118,304 @@ mod recovery_prompt_tests {
         let (_, selected, skip) = fixture.frame(vec![escape()]);
         assert_eq!(selected, None);
         assert!(!skip);
+    }
+
+    struct RecoveryScratch(PathBuf);
+
+    impl RecoveryScratch {
+        fn new(label: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path =
+                std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for RecoveryScratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct RecoveryDropSetup {
+        ctx: egui::Context,
+        app: NodesApp,
+        current: PathBuf,
+        dropped: PathBuf,
+        snapshot: Project,
+        current_bytes: Vec<u8>,
+        dropped_bytes: Vec<u8>,
+    }
+
+    fn recovery_drop_setup(label: &str) -> (RecoveryScratch, RecoveryDropSetup) {
+        let scratch = RecoveryScratch::new(label);
+        let current = scratch.path("current.morph");
+        let dropped = scratch.path("dropped.morph");
+        persistence::save(&current, &Project::new("Current", Graph::default())).unwrap();
+        persistence::save(&dropped, &Project::new("Dropped", Graph::default())).unwrap();
+        let current_bytes = std::fs::read(&current).unwrap();
+        let dropped_bytes = std::fs::read(&dropped).unwrap();
+
+        let legacy = scratch.path("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let snapshot = Project::new("Snapshot", Graph::default());
+        slot.save(&snapshot).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let app = NodesApp::new_with_recovery_path(&cc, Some(current.clone()), None, Some(legacy));
+        assert_eq!(app.project.name, "Current");
+        assert_eq!(app.recovery.len(), 1);
+        (
+            scratch,
+            RecoveryDropSetup {
+                ctx,
+                app,
+                current,
+                dropped,
+                snapshot,
+                current_bytes,
+                dropped_bytes,
+            },
+        )
+    }
+
+    fn run_app_frame(
+        ctx: &egui::Context,
+        app: &mut NodesApp,
+        frame: &mut eframe::Frame,
+        events: Vec<Event>,
+        dropped: Vec<PathBuf>,
+    ) -> FullOutput {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1800., 900.))),
+                events,
+                dropped_files: dropped
+                    .into_iter()
+                    .map(|path| egui::DroppedFile {
+                        path: Some(path),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ctx| eframe::App::update(app, ctx, frame),
+        )
+    }
+
+    fn text_center(output: &FullOutput, label: &str) -> Pos2 {
+        fn find(shape: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    let p = text.visual_bounding_rect().center();
+                    clip.contains(p).then_some(p)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, shape.clip_rect, label))
+            .unwrap_or_else(|| panic!("missing recovery prompt text: {label}"))
+    }
+
+    #[test]
+    fn active_recovery_prompt_gates_os_dropped_project() {
+        let (_scratch, mut setup) = recovery_drop_setup("nodes-recovery-drop-gate");
+        let mut frame = eframe::Frame::_new_kittest();
+        run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let dropped = setup.dropped.clone();
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![],
+            vec![dropped],
+        );
+
+        assert_eq!(setup.app.recovery.len(), 1, "the prompt must stay open");
+        assert_eq!(setup.app.project.name, "Current");
+        assert_eq!(setup.app.file_path.as_ref(), Some(&setup.current));
+        assert!(setup.app.confirm_action.is_none());
+        assert!(
+            setup.app.toast.active().is_some_and(|toast| toast.message
+                == "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                && !toast.error),
+            "a gated drop must tell the user to drop the file again"
+        );
+        assert_eq!(std::fs::read(&setup.current).unwrap(), setup.current_bytes);
+        assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
+    }
+
+    #[test]
+    fn same_frame_recovery_skip_does_not_open_dropped_project() {
+        let (_scratch, mut setup) = recovery_drop_setup("nodes-recovery-drop-skip");
+        let mut frame = eframe::Frame::_new_kittest();
+        run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let output = run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let skip = text_center(&output, SKIP);
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![Event::PointerMoved(skip)],
+            vec![],
+        );
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(skip, true)],
+            vec![],
+        );
+        let dropped = setup.dropped.clone();
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(skip, false)],
+            vec![dropped],
+        );
+
+        assert!(
+            setup.app.recovery.is_empty(),
+            "skip must dismiss the prompt"
+        );
+        assert_eq!(setup.app.project.name, "Current");
+        assert_eq!(setup.app.file_path.as_ref(), Some(&setup.current));
+        assert!(setup.app.confirm_action.is_none());
+        assert!(
+            setup.app.toast.active().is_some_and(|toast| toast.message
+                == "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                && !toast.error),
+            "a same-frame gated drop must tell the user to drop the file again"
+        );
+        assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
+    }
+
+    #[test]
+    fn same_frame_recovery_restore_does_not_open_dropped_project() {
+        let (_scratch, mut setup) = recovery_drop_setup("nodes-recovery-drop-restore");
+        let mut frame = eframe::Frame::_new_kittest();
+        run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let output = run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let open = text_center(&output, OPEN);
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![Event::PointerMoved(open)],
+            vec![],
+        );
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(open, true)],
+            vec![],
+        );
+        let dropped = setup.dropped.clone();
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(open, false)],
+            vec![dropped],
+        );
+
+        assert!(
+            setup.app.recovery.is_empty(),
+            "restore must dismiss the prompt"
+        );
+        assert_eq!(setup.app.project, setup.snapshot);
+        assert!(setup.app.dirty && setup.app.recovered_copy);
+        assert!(setup.app.file_path.is_none());
+        assert!(
+            setup.app.confirm_action.is_none(),
+            "the same-frame drop must not queue a project open"
+        );
+        assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
+    }
+
+    #[test]
+    fn corrupt_latest_keeps_previous_selectable_and_preserves_files() {
+        let scratch = RecoveryScratch::new("nodes-recovery-previous");
+        let opened = scratch.path("opened.morph");
+        persistence::save(&opened, &Project::new("Opened", Graph::default())).unwrap();
+        let opened_bytes = std::fs::read(&opened).unwrap();
+
+        let legacy = scratch.path("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let older = Project::new("Older", Graph::default());
+        let newer = Project::new("Newer", Graph::default());
+        slot.save(&older).unwrap();
+        slot.save(&newer).unwrap();
+        let latest = slot.path().to_path_buf();
+        let previous = latest.with_file_name("previous.morph");
+        let latest_checksum = latest.with_extension("morph.checksum");
+        let previous_checksum = previous.with_extension("morph.checksum");
+
+        // Corrupt only the latest payload; its checksum sidecar and the
+        // previous generation stay intact.
+        std::fs::write(&latest, b"{broken").unwrap();
+        let latest_bytes = std::fs::read(&latest).unwrap();
+        let previous_bytes = std::fs::read(&previous).unwrap();
+        let latest_checksum_bytes = std::fs::read(&latest_checksum).unwrap();
+        let previous_checksum_bytes = std::fs::read(&previous_checksum).unwrap();
+
+        let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.contains(&latest));
+        assert!(candidates.contains(&previous));
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app =
+            NodesApp::new_with_recovery_path(&cc, Some(opened.clone()), None, Some(legacy));
+        assert_eq!(app.recovery.len(), 2);
+        assert!(app.recovery.contains(&latest));
+        assert!(app.recovery.contains(&previous));
+
+        let error = app.restore_recovery(&latest, &ctx).unwrap_err();
+        assert!(error.contains("チェックサム"), "{error}");
+        assert_eq!(app.project.name, "Opened");
+        assert_eq!(app.file_path.as_ref(), Some(&opened));
+        assert_eq!(
+            app.recovery.len(),
+            2,
+            "a failed selection must keep both candidates"
+        );
+
+        app.restore_recovery(&previous, &ctx).unwrap();
+        assert_eq!(app.project, older);
+        assert!(app.dirty && app.recovered_copy);
+        assert!(app.file_path.is_none());
+        assert!(app.recovery.is_empty());
+
+        assert_eq!(std::fs::read(&opened).unwrap(), opened_bytes);
+        assert_eq!(std::fs::read(&latest).unwrap(), latest_bytes);
+        assert_eq!(std::fs::read(&previous).unwrap(), previous_bytes);
+        assert_eq!(
+            std::fs::read(&latest_checksum).unwrap(),
+            latest_checksum_bytes
+        );
+        assert_eq!(
+            std::fs::read(&previous_checksum).unwrap(),
+            previous_checksum_bytes
+        );
+        assert!(!app.save_to(opened));
+        assert!(!app.save_to(previous));
     }
 }
 
