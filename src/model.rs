@@ -1037,7 +1037,10 @@ pub enum NodeKind {
     RemoteReceive,
     // Differential surface measurements, appended.
     SurfacePrincipalLines,
+    SurfaceCurvatureDirections,
+    SurfacePrincipalTrace,
     SurfaceNormalCurvature,
+    SurfaceGeodesic,
     SurfaceUvCondition,
     // Minimum wall thickness colour check (per-face classes), appended.
     MeshMinThickness,
@@ -1259,6 +1262,8 @@ pub enum NodeKind {
     TextMatch,
     TextTrim,
     TextFormatList,
+    // 2D offset of planar curves with arcs, multiple offsets; appended.
+    CurveOffset2d,
     // Equal circles packed inside a rectangle on a hex lattice, appended.
     CirclePack,
 }
@@ -1615,7 +1620,10 @@ impl NodeKind {
             Self::SurfaceMeanCurvature,
             Self::SurfacePrincipalCurvatures,
             Self::SurfacePrincipalLines,
+            Self::SurfaceCurvatureDirections,
+            Self::SurfacePrincipalTrace,
             Self::SurfaceNormalCurvature,
+            Self::SurfaceGeodesic,
             Self::SurfaceUvCondition,
             Self::SurfaceInsertKnot,
             Self::MeshMinThickness,
@@ -2292,6 +2300,7 @@ impl NodeKind {
             Self::TextMatch,
             Self::TextTrim,
             Self::TextFormatList,
+            Self::CurveOffset2d,
             Self::CirclePack,
         ]
     }
