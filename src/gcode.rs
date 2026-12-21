@@ -13,7 +13,6 @@
 
 use crate::model::{Mesh, Tree, Value};
 use crate::persistence;
-use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::io::Write;
 use std::path::Path;
@@ -504,7 +503,10 @@ pub(crate) fn slice_plane(
         if above[0] == above[1] && above[1] == above[2] {
             continue;
         }
-        let mut crossings: Vec<((u32, u32), [f64; 2])> = Vec::with_capacity(2);
+        // A plane crosses a triangle's edges at most twice; kept on the stack (this runs for
+        // every crossed triangle of every layer).
+        let mut crossings = [((0u32, 0u32), [0.0f64; 2]); 3];
+        let mut count = 0;
         for (a, b) in [(0usize, 1usize), (1, 2), (2, 0)] {
             if above[a] == above[b] {
                 continue;
@@ -515,9 +517,10 @@ pub(crate) fn slice_plane(
                 points[lo][0] + (points[hi][0] - points[lo][0]) * t,
                 points[lo][1] + (points[hi][1] - points[lo][1]) * t,
             ];
-            crossings.push(((tri[lo], tri[hi]), point));
+            crossings[count] = ((tri[lo], tri[hi]), point);
+            count += 1;
         }
-        if let [first, second] = crossings.as_slice() {
+        if let [first, second] = &crossings[..count] {
             segments.push(Segment {
                 a_key: first.0,
                 a: first.1,
@@ -530,11 +533,22 @@ pub(crate) fn slice_plane(
 }
 
 fn chain_loops(segments: &[Segment]) -> Vec<Vec<[f64; 2]>> {
-    let mut by_key: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    // Every segment under both of its end keys, sorted by key and then by segment, so a key's
+    // segments are found by binary search in the order they were made. (A map of lists did the
+    // same with two hashed lookups and a small allocation per crossing, every layer.)
+    let mut by_key: Vec<((u32, u32), usize)> = Vec::with_capacity(segments.len() * 2);
     for (index, seg) in segments.iter().enumerate() {
-        by_key.entry(seg.a_key).or_default().push(index);
-        by_key.entry(seg.b_key).or_default().push(index);
+        by_key.push((seg.a_key, index));
+        by_key.push((seg.b_key, index));
     }
+    by_key.sort_unstable();
+    let at_key = |key: (u32, u32)| {
+        let start = by_key.partition_point(|(k, _)| *k < key);
+        by_key[start..]
+            .iter()
+            .take_while(move |(k, _)| *k == key)
+            .map(|(_, index)| *index)
+    };
     let mut used = vec![false; segments.len()];
     let mut loops = Vec::new();
     for first in 0..segments.len() {
@@ -554,9 +568,7 @@ fn chain_loops(segments: &[Segment]) -> Vec<Vec<[f64; 2]>> {
                 closed = true;
                 break;
             }
-            let next = by_key
-                .get(&current)
-                .and_then(|list| list.iter().copied().find(|&j| !used[j]));
+            let next = at_key(current).find(|&j| !used[j]);
             let Some(j) = next else {
                 break;
             };
@@ -1098,6 +1110,107 @@ fn write_end(w: &mut Writer, s: &GcodeSettings, top_mm: f64) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `chain_loops` as it was, on a map of lists: the sorted index must chain the same loops,
+    /// in the same order, from the same points.
+    fn chain_loops_by_map(segments: &[Segment]) -> Vec<Vec<[f64; 2]>> {
+        let mut by_key: std::collections::HashMap<(u32, u32), Vec<usize>> = Default::default();
+        for (index, seg) in segments.iter().enumerate() {
+            by_key.entry(seg.a_key).or_default().push(index);
+            by_key.entry(seg.b_key).or_default().push(index);
+        }
+        let mut used = vec![false; segments.len()];
+        let mut loops = Vec::new();
+        for first in 0..segments.len() {
+            if used[first] {
+                continue;
+            }
+            used[first] = true;
+            let seed = segments[first];
+            let origin = seed.a_key;
+            let mut points = vec![seed.a, seed.b];
+            let mut current = seed.b_key;
+            let mut closed = false;
+            loop {
+                if current == origin {
+                    closed = true;
+                    break;
+                }
+                let next = by_key
+                    .get(&current)
+                    .and_then(|list| list.iter().copied().find(|&j| !used[j]));
+                let Some(j) = next else { break };
+                used[j] = true;
+                let seg = segments[j];
+                if seg.a_key == current {
+                    points.push(seg.b);
+                    current = seg.b_key;
+                } else {
+                    points.push(seg.a);
+                    current = seg.a_key;
+                }
+            }
+            if closed {
+                points.pop();
+                loops.push(points);
+            }
+        }
+        loops
+    }
+
+    #[test]
+    fn sorted_key_chaining_matches_the_map_of_lists() {
+        // Clean slices of a closed mesh, and tangles from a few keys: keys shared by three or
+        // more segments, segments with both ends on one key, open chains, repeats.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut sets = Vec::new();
+        let ring = |n: u32, offset: u32| -> Vec<Segment> {
+            (0..n)
+                .map(|i| {
+                    let (a, b) = (offset + i, offset + (i + 1) % n);
+                    let at = |k: u32| [f64::from(k).cos(), f64::from(k).sin()];
+                    Segment {
+                        a_key: (a, a + 1),
+                        a: at(a),
+                        b_key: (b, b + 1),
+                        b: at(b),
+                    }
+                })
+                .collect()
+        };
+        sets.push([ring(40, 0), ring(7, 100), ring(3, 200)].concat());
+        for keys in [3u64, 5, 12, 60] {
+            let segments: Vec<Segment> = (0..80)
+                .map(|_| {
+                    let (a, b) = (next(keys) as u32, next(keys) as u32);
+                    let (x, y) = (next(1000) as f64 * 0.01, next(1000) as f64 * 0.01);
+                    Segment {
+                        a_key: (a, a / 2),
+                        a: [x, y],
+                        b_key: (b, b / 2),
+                        b: [y, -x],
+                    }
+                })
+                .collect();
+            sets.push(segments);
+        }
+        let mut shuffled = sets[0].clone();
+        for i in (1..shuffled.len()).rev() {
+            shuffled.swap(i, next(i as u64 + 1) as usize);
+        }
+        sets.push(shuffled);
+        for (n, segments) in sets.iter().enumerate() {
+            let want = chain_loops_by_map(segments);
+            assert_eq!(chain_loops(segments), want, "set {n}");
+        }
+        assert_eq!(chain_loops(&sets[0]).len(), 3);
+    }
 
     /// Even-odd test of a point against the loops (the same rule as the infill).
     fn inside(loops: &[Vec<[f64; 2]>], p: [f64; 2]) -> bool {
