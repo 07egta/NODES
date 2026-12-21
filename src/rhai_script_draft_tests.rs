@@ -68,6 +68,15 @@ impl Fixture {
     }
 
     fn run(&mut self, events: Vec<Event>, close: bool) -> FullOutput {
+        self.run_with_drops(events, close, Vec::new())
+    }
+
+    fn run_with_drops(
+        &mut self,
+        events: Vec<Event>,
+        close: bool,
+        drops: Vec<PathBuf>,
+    ) -> FullOutput {
         self.app.last_autosave = Instant::now();
         let mut input = RawInput {
             focused: true,
@@ -76,6 +85,13 @@ impl Fixture {
                 egui::vec2(2200., 1400.),
             )),
             events,
+            dropped_files: drops
+                .into_iter()
+                .map(|path| egui::DroppedFile {
+                    path: Some(path),
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         };
         if close {
@@ -185,6 +201,21 @@ impl Fixture {
         assert_eq!(self.script(), OUTSIDE);
     }
 
+    fn make_unappliable_and_oversized_drafts(&mut self) -> NodeId {
+        let oversized_id = self.add_script_node(BEFORE);
+        self.make_unappliable_draft();
+        let oversized = "あ".repeat(3000);
+        self.select(oversized_id);
+        self.focus_editor_of(oversized_id);
+        self.paste(&oversized);
+        assert_eq!(self.draft_text_at(self.id).as_deref(), Some(AFTER));
+        assert_eq!(
+            self.draft_text_at(oversized_id).as_deref(),
+            Some(oversized.as_str())
+        );
+        oversized_id
+    }
+
     fn checkpoint_with_script(&mut self, id: NodeId, script: &str) {
         let mut previous = self.app.project.clone();
         previous.graph.node_mut(id).unwrap().script = script.into();
@@ -238,6 +269,10 @@ impl Fixture {
     }
 
     fn click_text(&mut self, label: &str) -> FullOutput {
+        self.click_text_with_drops(label, Vec::new())
+    }
+
+    fn click_text_with_drops(&mut self, label: &str, drops: Vec<PathBuf>) -> FullOutput {
         self.run(vec![], false);
         let painted = self.run(vec![], false);
         let pos = find_text(&painted, label).expect("visible confirmation button");
@@ -249,7 +284,17 @@ impl Fixture {
             pressed,
         };
         self.run(vec![button(true)], false);
-        self.run(vec![button(false)], false)
+        self.run_with_drops(vec![button(false)], false, drops)
+    }
+}
+
+fn same_pending_action(actual: &PendingAction, expected: &PendingAction) -> bool {
+    match (actual, expected) {
+        (PendingAction::New, PendingAction::New) | (PendingAction::Exit, PendingAction::Exit) => {
+            true
+        }
+        (PendingAction::Open(actual), PendingAction::Open(expected)) => actual == expected,
+        _ => false,
     }
 }
 
@@ -1334,5 +1379,401 @@ fn refused_delete_keeps_project_and_changed_draft() {
         assert!(f.app.project.graph.node(clicked).is_some());
         assert_eq!(f.draft_text().as_deref(), Some(AFTER));
         assert_eq!(f.rendered_widget_id_at(f.id), Some(widget));
+    }
+}
+
+const GATED_DROP_TOAST: &str = "確認画面を閉じてから、もう一度ファイルをドロップしてください。";
+
+#[test]
+fn changed_draft_modal_gates_os_drops_with_exact_toast() {
+    let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-changed-drop-gate"),
+        (NodeKind::GcodeStart, "nodes-gcode-changed-drop-gate"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.make_unappliable_draft();
+        let other = f.scratch.0.join("other.morph");
+        persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+        let other_path = other.clone();
+        let ctx = f.ctx.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            f.app.request(PendingAction::Open(other_path.clone()), ctx)
+        });
+        assert!(matches!(
+            f.app.changed_drafts_pending.as_ref(),
+            Some(DraftIntent::Departure(PendingAction::Open(path))) if path == &other_path
+        ));
+        let before_graph = f.app.project.graph.clone();
+        let before_file = std::fs::read(&f.path).unwrap();
+        let before_draft = f.draft_text();
+        assert_eq!(before_draft.as_deref(), Some(AFTER));
+
+        let dropped = f.scratch.0.join("dropped.morph");
+        let mut dropped_graph = Graph::default();
+        dropped_graph.add(NodeKind::Number, [10., 10.]).unwrap();
+        persistence::save(&dropped, &Project::new("Dropped", dropped_graph)).unwrap();
+        let dropped_bytes = std::fs::read(&dropped).unwrap();
+        let output = f.run_with_drops(vec![], false, vec![dropped.clone()]);
+        assert_eq!(f.app.project.name, "Script draft");
+        assert_eq!(f.app.project.graph, before_graph);
+        assert_eq!(f.app.file_path.as_ref(), Some(&f.path));
+        assert_eq!(f.draft_text(), before_draft);
+        assert_eq!(f.script(), OUTSIDE);
+        assert!(
+            matches!(
+                f.app.changed_drafts_pending.as_ref(),
+                Some(DraftIntent::Departure(PendingAction::Open(path))) if path == &other_path
+            ),
+            "the changed-draft modal must keep its pending destination"
+        );
+        assert!(
+            find_text(&output, "未適用の下書きが残っています").is_some(),
+            "the changed-draft modal must stay visible"
+        );
+        assert!(
+            f.app
+                .toast
+                .active()
+                .is_some_and(|toast| { toast.message == GATED_DROP_TOAST && !toast.error }),
+            "a project drop behind the changed-draft modal needs the retry toast"
+        );
+        assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+        assert_eq!(std::fs::read(&dropped).unwrap(), dropped_bytes);
+
+        let mesh = f.scratch.0.join("part.stl");
+        std::fs::write(&mesh, stl).unwrap();
+        let mesh_bytes = std::fs::read(&mesh).unwrap();
+        let output = f.run_with_drops(vec![], false, vec![mesh.clone()]);
+        assert_eq!(f.app.project.graph, before_graph);
+        assert_eq!(f.app.file_path.as_ref(), Some(&f.path));
+        assert_eq!(f.draft_text(), before_draft);
+        assert!(matches!(
+            f.app.changed_drafts_pending.as_ref(),
+            Some(DraftIntent::Departure(PendingAction::Open(path))) if path == &other_path
+        ));
+        assert!(find_text(&output, "未適用の下書きが残っています").is_some());
+        assert!(
+            f.app
+                .toast
+                .active()
+                .is_some_and(|toast| { toast.message == GATED_DROP_TOAST && !toast.error })
+        );
+        assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+        assert_eq!(std::fs::read(&mesh).unwrap(), mesh_bytes);
+    }
+}
+
+#[test]
+fn changed_draft_discard_with_same_frame_drop_keeps_destination_and_toast() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-changed-same-frame-drop"),
+        (NodeKind::GcodeStart, "nodes-gcode-changed-same-frame-drop"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.make_unappliable_draft();
+        let other = f.scratch.0.join("other.morph");
+        persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+        let other_path = other.clone();
+        let other_bytes = std::fs::read(&other).unwrap();
+        let ctx = f.ctx.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            f.app.request(PendingAction::Open(other_path.clone()), ctx)
+        });
+        let third = f.scratch.0.join("third.morph");
+        let mut third_graph = Graph::default();
+        third_graph.add(NodeKind::Number, [20., 30.]).unwrap();
+        persistence::save(&third, &Project::new("Third", third_graph)).unwrap();
+        let third_bytes = std::fs::read(&third).unwrap();
+
+        let output = f.click_text_with_drops("未適用の下書きを破棄して続行", vec![third.clone()]);
+        assert_eq!(f.app.project.name, "Other");
+        assert_eq!(f.app.file_path.as_ref(), Some(&other_path));
+        assert_eq!(
+            f.app.project.graph,
+            persistence::load(&other_path).unwrap().graph
+        );
+        assert!(f.app.changed_drafts_pending.is_none());
+        assert!(f.app.confirm_action.is_none());
+        assert!(f.draft_text().is_none());
+        assert!(!has_command(&output, false));
+        assert!(
+            f.app
+                .toast
+                .active()
+                .is_some_and(|toast| { toast.message == GATED_DROP_TOAST && !toast.error }),
+            "a same-frame drop after discarding drafts must be gated"
+        );
+        assert_eq!(std::fs::read(&third).unwrap(), third_bytes);
+        assert_eq!(std::fs::read(&other).unwrap(), other_bytes);
+    }
+}
+
+#[test]
+fn changed_draft_discard_then_failed_save_restores_confirmation_and_document() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-discard-save-failure"),
+        (NodeKind::GcodeStart, "nodes-gcode-discard-save-failure"),
+    ] {
+        for destination in 0..3 {
+            let mut f = Fixture::new_kind(&format!("{label}-{destination}"), kind);
+            f.make_unappliable_draft();
+            let save_dir = f.scratch.0.join(format!("save-dir-{destination}"));
+            std::fs::create_dir(&save_dir).unwrap();
+            let save_path = save_dir.join("script.morph");
+            std::fs::rename(&f.path, &save_path).unwrap();
+            let moved_dir = f.scratch.0.join(format!("moved-dir-{destination}"));
+            f.path = save_path.clone();
+            f.app.file_path = Some(save_path.clone());
+            let before_file = std::fs::read(&save_path).unwrap();
+            let before_name = f.app.project.name.clone();
+            let before_graph = f.app.project.graph.clone();
+            let before_saved_document = f.app.saved_document.clone();
+            let before_source_bytes = f.app.file_source_bytes.clone();
+            assert!(before_source_bytes.is_some());
+
+            let other = f.scratch.0.join("other.morph");
+            persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+            let action = match destination {
+                0 => PendingAction::New,
+                1 => PendingAction::Open(other),
+                _ => PendingAction::Exit,
+            };
+            f.app.confirm_action = Some(action.clone());
+            f.click_text("保存して進む");
+            assert!(matches!(
+                f.app.changed_drafts_pending.as_ref(),
+                Some(DraftIntent::Save {
+                    save_as: false,
+                    then: Some(pending),
+                }) if same_pending_action(pending, &action)
+            ));
+            assert!(f.app.confirm_action.is_none());
+            assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+            assert_eq!(f.app.project.graph, before_graph);
+
+            std::fs::rename(&save_dir, &moved_dir).unwrap();
+            let output = f.click_text("未適用の下書きを破棄して続行");
+            assert!(matches!(
+                f.app.confirm_action.as_ref(),
+                Some(pending) if same_pending_action(pending, &action)
+            ));
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert!(f.app.oversized_pending.is_none());
+            assert!(f.app.after_save.is_none());
+            assert!(!f.app.allow_close);
+            assert!(!has_command(&output, false));
+            assert!(f.draft_text().is_none());
+            assert_eq!(f.app.project.name, before_name);
+            assert_eq!(f.app.project.graph, before_graph);
+            assert_eq!(f.app.file_path.as_ref(), Some(&save_path));
+            assert_eq!(f.app.saved_document, before_saved_document);
+            assert_eq!(f.app.file_source_bytes, before_source_bytes);
+            assert!(!f.app.dirty);
+            assert!(f.app.toast.active().is_some_and(|toast| toast.error));
+            assert_eq!(
+                std::fs::read(moved_dir.join("script.morph")).unwrap(),
+                before_file
+            );
+            assert!(!save_path.exists());
+        }
+    }
+}
+
+#[test]
+fn oversized_then_changed_drafts_chain_for_departure() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-chain-departure"),
+        (NodeKind::GcodeStart, "nodes-gcode-chain-departure"),
+    ] {
+        for destination in 0..3 {
+            let mut f = Fixture::new_kind(&format!("{label}-{destination}"), kind);
+            let oversized_id = f.make_unappliable_and_oversized_drafts();
+            let other = f.scratch.0.join("other.morph");
+            persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+            let other_path = other.clone();
+            let action = match destination {
+                0 => PendingAction::New,
+                1 => PendingAction::Open(other),
+                _ => PendingAction::Exit,
+            };
+            let before_graph = f.app.project.graph.clone();
+            let before_file = std::fs::read(&f.path).unwrap();
+            let before_path = f.path.clone();
+
+            if destination == 2 {
+                let output = f.run(vec![], true);
+                assert!(has_command(&output, true));
+            } else {
+                let ctx = f.ctx.clone();
+                let _ = ctx.run(RawInput::default(), |ctx| {
+                    f.app.request(action.clone(), ctx)
+                });
+            }
+            assert!(matches!(
+                f.app.oversized_pending.as_ref(),
+                Some(DraftIntent::Departure(pending)) if same_pending_action(pending, &action)
+            ));
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert!(f.draft_text_at(oversized_id).is_some());
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(AFTER));
+            assert_eq!(f.app.project.graph, before_graph);
+            assert_eq!(f.app.file_path.as_ref(), Some(&before_path));
+            assert!(!f.app.allow_close);
+
+            f.click_text("未適用の下書きを破棄して続行");
+            assert!(f.app.oversized_pending.is_none());
+            assert!(matches!(
+                f.app.changed_drafts_pending.as_ref(),
+                Some(DraftIntent::Departure(pending)) if same_pending_action(pending, &action)
+            ));
+            assert!(f.draft_text_at(oversized_id).is_none());
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(AFTER));
+            assert_eq!(f.app.project.graph, before_graph);
+            assert_eq!(f.app.file_path.as_ref(), Some(&before_path));
+            assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+            assert!(!f.app.allow_close);
+
+            f.click_text("編集に戻る（下書きを保持）");
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(AFTER));
+            assert_eq!(f.app.project.graph, before_graph);
+            assert_eq!(f.app.file_path.as_ref(), Some(&before_path));
+            assert!(!f.app.allow_close);
+
+            if destination == 2 {
+                let output = f.run(vec![], true);
+                assert!(has_command(&output, true));
+            } else {
+                let ctx = f.ctx.clone();
+                let _ = ctx.run(RawInput::default(), |ctx| {
+                    f.app.request(action.clone(), ctx)
+                });
+            }
+            assert!(f.app.oversized_pending.is_none());
+            assert!(matches!(
+                f.app.changed_drafts_pending.as_ref(),
+                Some(DraftIntent::Departure(pending)) if same_pending_action(pending, &action)
+            ));
+            let output = f.click_text("未適用の下書きを破棄して続行");
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert!(f.draft_text_at(f.id).is_none());
+            assert!(f.draft_text_at(oversized_id).is_none());
+            match destination {
+                0 => {
+                    assert_eq!(f.app.project.name, "新しい作品");
+                    assert!(f.app.file_path.is_none());
+                    assert!(f.app.project.graph.nodes.is_empty());
+                    assert!(!f.app.allow_close);
+                    assert!(!has_command(&output, false));
+                }
+                1 => {
+                    assert_eq!(f.app.project.name, "Other");
+                    assert_eq!(f.app.file_path.as_ref(), Some(&other_path));
+                    assert_eq!(
+                        f.app.project.graph,
+                        persistence::load(&other_path).unwrap().graph
+                    );
+                    assert!(!f.app.allow_close);
+                    assert!(!has_command(&output, false));
+                }
+                _ => {
+                    assert!(f.app.allow_close);
+                    assert!(has_command(&output, false));
+                    assert_eq!(f.app.project.graph, before_graph);
+                    assert_eq!(f.app.file_path.as_ref(), Some(&before_path));
+                }
+            }
+            assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+        }
+    }
+}
+
+#[test]
+fn oversized_then_changed_drafts_chain_for_save_then_action() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-chain-save"),
+        (NodeKind::GcodeStart, "nodes-gcode-chain-save"),
+    ] {
+        for destination in 0..3 {
+            let mut f = Fixture::new_kind(&format!("{label}-{destination}"), kind);
+            let oversized_id = f.make_unappliable_and_oversized_drafts();
+            let other = f.scratch.0.join("other.morph");
+            let mut other_graph = Graph::default();
+            other_graph.add(NodeKind::Number, [12., 34.]).unwrap();
+            persistence::save(&other, &Project::new("Other", other_graph)).unwrap();
+            let other_path = other.clone();
+            let action = match destination {
+                0 => PendingAction::New,
+                1 => PendingAction::Open(other),
+                _ => PendingAction::Exit,
+            };
+            let before_graph = f.app.project.graph.clone();
+            let before_file = std::fs::read(&f.path).unwrap();
+            let before_path = f.path.clone();
+
+            f.app.confirm_action = Some(action.clone());
+            f.click_text("保存して進む");
+            assert!(f.app.confirm_action.is_none());
+            assert!(matches!(
+                f.app.oversized_pending.as_ref(),
+                Some(DraftIntent::Save {
+                    save_as: false,
+                    then: Some(pending),
+                }) if same_pending_action(pending, &action)
+            ));
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert!(f.draft_text_at(oversized_id).is_some());
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(AFTER));
+            assert_eq!(f.app.project.graph, before_graph);
+            assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+
+            f.click_text("未適用の下書きを破棄して続行");
+            assert!(f.app.oversized_pending.is_none());
+            assert!(matches!(
+                f.app.changed_drafts_pending.as_ref(),
+                Some(DraftIntent::Save {
+                    save_as: false,
+                    then: Some(pending),
+                }) if same_pending_action(pending, &action)
+            ));
+            assert!(f.draft_text_at(oversized_id).is_none());
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(AFTER));
+            assert_eq!(f.app.project.graph, before_graph);
+            assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+
+            let output = f.click_text("未適用の下書きを破棄して続行");
+            assert!(f.app.oversized_pending.is_none());
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert!(f.draft_text_at(f.id).is_none());
+            assert!(f.draft_text_at(oversized_id).is_none());
+            assert!(!f.app.dirty);
+            assert_eq!(persistence::load(&f.path).unwrap().graph, before_graph);
+            match destination {
+                0 => {
+                    assert_eq!(f.app.project.name, "新しい作品");
+                    assert!(f.app.file_path.is_none());
+                    assert!(f.app.project.graph.nodes.is_empty());
+                    assert!(!f.app.allow_close);
+                    assert!(!has_command(&output, false));
+                }
+                1 => {
+                    assert_eq!(f.app.project.name, "Other");
+                    assert_eq!(f.app.file_path.as_ref(), Some(&other_path));
+                    assert_eq!(
+                        f.app.project.graph,
+                        persistence::load(&other_path).unwrap().graph
+                    );
+                    assert!(!f.app.allow_close);
+                    assert!(!has_command(&output, false));
+                }
+                _ => {
+                    assert!(f.app.allow_close);
+                    assert!(has_command(&output, false));
+                    assert_eq!(f.app.project.graph, before_graph);
+                    assert_eq!(f.app.file_path.as_ref(), Some(&before_path));
+                }
+            }
+        }
     }
 }
