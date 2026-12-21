@@ -1610,7 +1610,7 @@ impl NodesApp {
                 Some(bytes) => {
                     cluster::save_part_for_revision(path, &self.project.graph, id, bytes)
                 }
-                None => cluster::save_part(path, &self.project.graph, id),
+                None => cluster::save_new_part(path, &self.project.graph, id),
             });
         match result {
             Ok(()) => self.notify("部品を書き出しました", false),
@@ -9456,6 +9456,107 @@ mod part_export_destination_tests {
         let instance = cluster::group_nodes(&mut graph, &[value], name).unwrap();
         let def_id = graph.node(instance).unwrap().cluster.unwrap();
         (graph, def_id)
+    }
+
+    #[test]
+    fn unoccupied_part_destination_cannot_replace_a_file_created_after_selection() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-part-new-destination-{}-{nonce}",
+            std::process::id()
+        )));
+        fs::create_dir(&root.0).unwrap();
+        let (other, other_id) = named_part("別の部品");
+        let competing = cluster::export_part(&other, other_id).unwrap();
+        for appeared in [false, true] {
+            let case = root.0.join(if appeared { "競合" } else { "新規" });
+            fs::create_dir(&case).unwrap();
+            let (graph, id) = named_part("my-part");
+            let export = cluster::export_part(&graph, id).unwrap();
+            let source = case.join("元.morph");
+            let target = case.join("my-part.morphpart");
+            assert_ne!(competing, export);
+            persistence::save(&source, &Project::new("src", graph)).unwrap();
+            let source_bytes = fs::read(&source).unwrap();
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new_with_recovery_path(
+                &cc,
+                Some(source.clone()),
+                Some(case.join("unused.png")),
+                None,
+            );
+            app.part_action(crate::script_ui::PartAction::Export(id));
+            let mut picker = app.file_picker.take().unwrap();
+            let mut frame = |events| {
+                let mut reply = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200., 800.),
+                        )),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| reply = picker.show(ctx),
+                );
+                reply
+            };
+            let _ = frame(vec![]);
+            let enter = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let response = frame(vec![enter]).or_else(|| {
+                frame(vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }])
+            });
+            let Some(PickerEvent::Chosen(chosen)) = response else {
+                panic!("new part target must be selected without overwrite consent");
+            };
+            assert_eq!(chosen, target);
+            assert!(!target.exists());
+            if appeared {
+                fs::write(&target, competing.as_bytes()).unwrap();
+            }
+
+            // Inject a competing writer between the actual picker response
+            // and the matching unconfirmed SavePart dispatch.
+            app.finish_part_export(&chosen, None);
+            assert_eq!(fs::read(&source).unwrap(), source_bytes);
+            let written = fs::read(&target).unwrap();
+            if appeared {
+                assert_eq!(
+                    &written,
+                    competing.as_bytes(),
+                    "unconfirmed part export overwrote a file created after selection"
+                );
+                let mut refused = false;
+                while let Some(toast) = app.toast.active() {
+                    refused |= toast.error && toast.message.contains("すでに存在");
+                    app.toast.dismiss(Instant::now());
+                }
+                assert!(
+                    refused,
+                    "new-path conflict must explain why no bytes were written"
+                );
+            } else {
+                assert_eq!(&written, export.as_bytes());
+            }
+        }
     }
 
     #[test]
