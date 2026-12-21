@@ -375,6 +375,17 @@ impl StockEnvelope {
         gap > 0. && (dx.hypot(dy) - gap).abs() <= 1.0e-4
     }
 
+    fn proves_xy_disjoint(&self, other: &Self) -> Option<bool> {
+        let dx = self.reference.center[0].sub(other.reference.center[0])?;
+        let dy = self.reference.center[1].sub(other.reference.center[1])?;
+        let gap_sq = dx.square()?.add(dy.square()?)?;
+        let a = Range::point(self.upper_sq.sqrt().next_up())?;
+        let b = Range::point(other.upper_sq.sqrt().next_up())?;
+        // Keep a small separation floor rather than dispatch through trim uncertainty.
+        let reach_sq = a.add(b)?.add(Range::point(1e-6)?)?.square()?;
+        Some(gap_sq.lo > reach_sq.hi)
+    }
+
     /// Inflate a certified upper bound by an explicit policy allowance in mm.
     /// This is distinct from the interval's own outward numeric padding.
     fn upper_with_clearance(&self, clearance_mm: f64) -> Option<f64> {
@@ -424,10 +435,107 @@ impl StockEnvelope {
     }
 }
 
+/// A strict negative intersection test using two certified stock enclosures.
+/// The rough seed distances limit work only. Touching or uncertified material
+/// reaches the ordinary Boolean with no tolerance or lineage policy change.
+pub(crate) fn small_native_stocks_prove_disjoint(a: &Body, b: &Body) -> bool {
+    let hint = |body: &Body| -> Option<([f64; 2], f64)> {
+        if body.is_mesh() || body.boundary_tol.is_some() || body.face_count() != 4 || body.shell_count() != 1 {
+            return None;
+        }
+        let cap = body.solid.face_iter().find(|f| matches!(f.surface(), mt::Surface::Plane(_)))?;
+        let wires = cap.absolute_boundaries();
+        if wires.len() != 1 || wires[0].len() != 2 {
+            return None;
+        }
+        let seed = cap.edge_iter().next()?;
+        let p = seed.absolute_front().point();
+        let q = seed.absolute_back().point();
+        let center = [p.x * 0.5 + q.x * 0.5, p.y * 0.5 + q.y * 0.5];
+        let radius = (p.x - center[0]).hypot(p.y - center[1]);
+        (center.iter().all(|v| v.is_finite()) && radius.is_finite() && radius > 0.).then_some((center, radius))
+    };
+    let axial_wall_layers_match = |body: &Body| {
+        let mut walls = 0;
+        for face in body.solid.face_iter() {
+            if let mt::Surface::NurbsSurface(support) = face.surface() {
+                let raw = support.non_rationalized();
+                let (ku, kv) = raw.knot_vecs();
+                let Some([bottom, top]) = wall_layers(ku.as_ref(), kv.as_ref(), raw.control_points()) else {
+                    return false;
+                };
+                if bottom != top {
+                    return false;
+                }
+                walls += 1;
+            }
+        }
+        walls == 2
+    };
+    crate::guard("native stock separation", || {
+        if crate::watch::is_cancelled() {
+            return Ok(false);
+        }
+        let (Some((a_hint, ra)), Some((b_hint, rb))) = (hint(a), hint(b)) else {
+            return Ok(false);
+        };
+        // No sampled endpoint, cap source tag, or rounded distance may
+        // establish the answer. Poor hints simply decline this fast path.
+        if (a_hint[0] - b_hint[0]).hypot(a_hint[1] - b_hint[1]) <= ra + rb + 1e-9 {
+            return Ok(false);
+        }
+        if !axial_wall_layers_match(a) || !axial_wall_layers_match(b) {
+            return Ok(false);
+        }
+        let Some(ea) = StockEnvelope::from_small_native_stock(a) else {
+            return Ok(false);
+        };
+        if crate::watch::is_cancelled() {
+            return Ok(false);
+        }
+        let Some(eb) = StockEnvelope::from_small_native_stock(b) else {
+            return Ok(false);
+        };
+        Ok(ea.proves_xy_disjoint(&eb).unwrap_or(false))
+    })
+    .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod stock_tests {
     use super::*;
     use solidcraft_geom::Vec3;
+
+    #[test]
+    fn separated_native_stock_intersection_admits_neither_touch_nor_overlap() {
+        use crate::{BoolOp, boolean, cylinder};
+
+        for origin in [Vec3::ZERO, Vec3::new(65_536., -32_768., 0.)] {
+            let a = cylinder(origin, Vec3::Z, 10., 12.).unwrap();
+            for (d, empty, proven) in [(19.96875, false, false), (20., true, false), (20.03125, true, true)] {
+                let b = cylinder(origin + Vec3::new(d, 0., 0.), Vec3::Z, 10., 12.).unwrap();
+                for (x, y) in [(&a, &b), (&b, &a)] {
+                    assert_eq!(small_native_stocks_prove_disjoint(x, y), proven, "{origin:?}, {d}");
+                    assert_eq!(boolean(x, y, BoolOp::Intersect).unwrap().is_none(), empty, "{origin:?}, {d}");
+                }
+            }
+            let b = cylinder(origin + Vec3::new(20.03125, 0., 0.), Vec3::Z, 10., 12.).unwrap();
+            let tilted = cylinder(origin + Vec3::new(20.03125, 0., 0.), Vec3::new(0., 0.125, 1.), 10., 12.).unwrap();
+            assert!(!small_native_stocks_prove_disjoint(&a, &tilted));
+            let barely = cylinder(origin + Vec3::new(20. + 2_f64.powi(-23), 0., 0.), Vec3::Z, 10., 12.).unwrap();
+            assert!(!small_native_stocks_prove_disjoint(&a, &barely));
+            // Horizontal caps alone do not make a strictly axial wall.
+            let far = cylinder(origin + Vec3::new(100., 0., 0.), Vec3::Z, 10., 12.).unwrap();
+            let sheared = crate::transform_matrix(&far, [[1., 0., 0., 0.], [0., 1., 0., 0.], [0.125, 0., 1., 0.], [0., 0., 0., 1.]]).unwrap();
+            assert!(crate::boolean_checked::has_closed_native_shells(&sheared));
+            let ea = StockEnvelope::from_small_native_stock(&a).unwrap();
+            let es = StockEnvelope::from_small_native_stock(&sheared).unwrap();
+            assert_eq!(ea.proves_xy_disjoint(&es), Some(true));
+            assert!(!small_native_stocks_prove_disjoint(&a, &sheared));
+            let marked = b.with_boundary_tol(Some(1e-3));
+            assert!(!small_native_stocks_prove_disjoint(&a, &marked));
+        }
+    }
 
     #[test]
     fn native_positive_z_cylinder_stock_proof_is_tight_at_far_origin() {
