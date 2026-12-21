@@ -941,27 +941,34 @@ fn for_segment_cells(
         if next >= 1.0 {
             break;
         }
-        t0 = next;
-        let step_x = tx <= ty;
-        let step_y = ty <= tx;
-        if step_x && step_y {
-            // The segment passes exactly through a grid corner. Include the two side
-            // cells so that a wall and a travel crossing at the same corner share a cell.
+        let corner = tx.is_finite()
+            && ty.is_finite()
+            && (tx - ty).abs() <= GRID_CORNER_T_EPS * tx.abs().max(ty.abs()).max(1.0);
+        if corner {
+            // The segment passes through a grid corner, up to accumulation rounding.
+            // Include both side cells so a wall and a travel crossing the same corner
+            // share a cell, even when their exact paths differ by rounding error.
+            let (lo, hi) = if tx <= ty { (tx, ty) } else { (ty, tx) };
             for key in [(cx.saturating_add(sx), cy), (cx, cy.saturating_add(sy))] {
                 visited += 1;
                 if visited > limit {
                     return false;
                 }
-                if !visit(key, next, next) {
+                if !visit(key, lo, hi) {
                     return true;
                 }
             }
-        }
-        if step_x {
+            t0 = hi;
+            cx = cx.saturating_add(sx);
+            cy = cy.saturating_add(sy);
+            tx += GRID_CELL_MM / dx.abs();
+            ty += GRID_CELL_MM / dy.abs();
+        } else if tx < ty {
+            t0 = next;
             cx = cx.saturating_add(sx);
             tx += GRID_CELL_MM / dx.abs();
-        }
-        if step_y {
+        } else {
+            t0 = next;
             cy = cy.saturating_add(sy);
             ty += GRID_CELL_MM / dy.abs();
         }
@@ -1215,6 +1222,8 @@ const GRID_CELL_MM: f64 = 2.0;
 const MAX_GRID_CELLS: usize = 2_000_000;
 /// Maximum grid cells one travel check may visit.
 const MAX_TRAVEL_CELLS: usize = 4096;
+/// Crossing-time tolerance for treating two axis crossings as one grid corner.
+const GRID_CORNER_T_EPS: f64 = 1e-9;
 /// Highest printed outer or inner wall height per grid cell.
 type WallGrid = HashMap<(i32, i32), f64>;
 
@@ -3236,6 +3245,79 @@ mod tests {
         let issues = job.check(&never).unwrap();
         assert!(
             issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn safety_flags_audit_travel_through_grid_corner_wall_end() {
+        // Audit repro: the wall ends at (100, 100), a 2 mm grid corner, and the
+        // travel crosses that corner outside the 3 mm end margin.
+        let job = job_with(vec![line_seg(100.0, 100.0, 160.0, 160.0, 0.2)]);
+        let grid = job.wall_grid(&never).unwrap().unwrap();
+        assert!(grid.contains_key(&(50, 50)));
+        assert!(crosses_wall(&grid, [90.0, 120.0, 0.2], [110.0, 80.0, 0.2]));
+        assert!(crosses_wall(&grid, [110.0, 80.0, 0.2], [90.0, 120.0, 0.2]));
+        // Perpendicular crossing through the same corner from both directions.
+        assert!(crosses_wall(&grid, [110.0, 90.0, 0.2], [90.0, 110.0, 0.2]));
+        assert!(crosses_wall(&grid, [90.0, 110.0, 0.2], [110.0, 90.0, 0.2]));
+        // Passing above the wall still does not count as a crossing.
+        assert!(!crosses_wall(&grid, [90.0, 120.0, 0.4], [110.0, 80.0, 0.4]));
+    }
+
+    #[test]
+    fn safety_flags_wall_endpoint_grid_corner_crossings_consistently() {
+        let travels = [
+            ([90.0, 120.0, 0.2], [110.0, 80.0, 0.2]),
+            ([110.0, 80.0, 0.2], [90.0, 120.0, 0.2]),
+            ([90.0, 80.0, 0.2], [110.0, 120.0, 0.2]),
+            ([110.0, 120.0, 0.2], [90.0, 80.0, 0.2]),
+            ([110.0, 90.0, 0.2], [90.0, 110.0, 0.2]),
+            ([90.0, 110.0, 0.2], [110.0, 90.0, 0.2]),
+            ([110.0, 100.0, 0.2], [90.0, 100.0, 0.2]),
+            ([90.0, 100.0, 0.2], [110.0, 100.0, 0.2]),
+            ([100.0, 110.0, 0.2], [100.0, 90.0, 0.2]),
+            ([100.0, 90.0, 0.2], [100.0, 110.0, 0.2]),
+        ];
+        let walls = [
+            line_seg(100.0, 100.0, 160.0, 160.0, 0.2),
+            line_seg(160.0, 160.0, 100.0, 100.0, 0.2),
+            line_seg(100.0, 100.0, 160.0, 100.0, 0.2),
+            line_seg(160.0, 100.0, 100.0, 100.0, 0.2),
+            line_seg(100.0, 100.0, 100.0, 160.0, 0.2),
+            line_seg(100.0, 160.0, 100.0, 100.0, 0.2),
+            line_seg(100.0, 100.0, 40.0, 40.0, 0.2),
+            line_seg(40.0, 40.0, 100.0, 100.0, 0.2),
+        ];
+        for wall in walls {
+            let job = job_with(vec![wall]);
+            let grid = job.wall_grid(&never).unwrap().unwrap();
+            assert!(grid.contains_key(&(50, 50)));
+            for &(from, to) in &travels {
+                assert!(
+                    crosses_wall(&grid, from, to),
+                    "wall grid missed grid-corner crossing {from:?} -> {to:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn safety_flags_audit_grid_corner_travel_with_check_and_hop() {
+        let mut job = job_with(vec![
+            line_seg(100.0, 100.0, 160.0, 160.0, 0.2),
+            line_seg(160.0, 150.0, 90.0, 120.0, 0.2),
+            line_seg(110.0, 80.0, 110.0, 70.0, 0.2),
+        ]);
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+        job.profile.hop_mm = 1.0;
+        let issues = job.check(&never).unwrap();
+        assert!(
+            !issues.iter().any(|i| i.text.contains("横切る")),
             "{issues:?}"
         );
     }
