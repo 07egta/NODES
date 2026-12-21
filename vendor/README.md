@@ -321,6 +321,12 @@ Changes:
   milliseconds; the caller throws such a result away. The check goes with each edge and face to
   the thread that meshes it. Without a check the result is the same bit for bit.
   `crates/sc-kernel/tests/kernel_cancel.rs` holds it.
+- `cancel.rs` (`isolated`), `tessellation/triangulation.rs`, `analyzers/collision.rs`: the
+  parallel steps of work under a check run on a worker pool of that check's own (kept and
+  reused once the job is done), not on rayon's shared pool. There a worker of a cancelled job
+  could steal a face of another job while it waited and had to finish it first (up to 0.5 s
+  past the stop), and a job started beside another waited for a free worker (up to 0.4 s to
+  start). Work without a check runs on the shared pool as before; the results do not change.
 
 ## matext4cgmath 0.1.0 (Apache-2.0, © RICOS Co. Ltd., https://github.com/ricosjp/matext4cgmath)
 
