@@ -1105,14 +1105,17 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
     let deg = |i: usize| base.get(i).and_then(Param::as_i64).filter(|d| (1..=32).contains(d)).map(|d| d as usize).ok_or("bad B-spline degree");
     let (du, dv) = (deg(1)?, deg(2)?);
     let rows = base.get(3).and_then(Param::as_list).ok_or("B-spline surface without control points")?;
+    if rows.len() > MAX_CTRL {
+        return Err("B-spline surface with too many control points".into());
+    }
     let mut ctrl: Vec<Vec<mt::Point3>> = Vec::with_capacity(rows.len());
     let mut total = 0usize;
     for r in rows {
         let r = r.as_list().ok_or("bad control point row")?;
-        total += r.len();
-        if total > MAX_CTRL {
+        if r.len() > MAX_CTRL - total {
             return Err("B-spline surface with too many control points".into());
         }
+        total += r.len();
         ctrl.push(r.iter().map(|c| point(cx, c.as_ref_id().ok_or("bad control point")?)).collect::<R<_>>()?);
     }
     let nu = ctrl.len();
@@ -1367,5 +1370,26 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             surface(cx, p.get(1).and_then(Param::as_ref_id).ok_or("trimmed surface without basis")?, extent, seam, sense, depth + 1)
         }
         n => Err(format!("unsupported surface {n}")),
+    }
+}
+
+#[cfg(test)]
+mod control_point_budget_tests {
+    use super::*;
+    use crate::step_in::p21::{Exchange, Record};
+
+    #[test]
+    fn bspline_surface_rejects_too_many_rows_before_reserving_them() {
+        let rows = vec![Param::List(Vec::new()); MAX_CTRL + 1];
+        let entity = Entity {
+            records: vec![Record {
+                name: "QUASI_UNIFORM_SURFACE".into(),
+                params: vec![Param::Str(String::new()), Param::Int(1), Param::Int(1), Param::List(rows)],
+            }],
+        };
+        let exchange = Exchange::default();
+        let cx = Ctx { ex: &exchange, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+        let error = bspline_surface(&cx, &entity).unwrap_err();
+        assert!(error.contains("too many control points"), "{error}");
     }
 }
