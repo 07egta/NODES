@@ -257,6 +257,272 @@ fn assert_source_sides_preserved(brep: &BrepValue, model: &cadmpeg_ir::document:
     }
 }
 
+fn point_distance(actual: [f64; 3], expected: [f64; 3]) -> f64 {
+    let dx = actual[0] - expected[0];
+    let dy = actual[1] - expected[1];
+    let dz = actual[2] - expected[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn model_vertex_position(
+    model: &cadmpeg_ir::document::Model,
+    vertex_id: &cadmpeg_ir::ids::VertexId,
+) -> [f64; 3] {
+    let vertex = model
+        .vertices
+        .iter()
+        .find(|vertex| vertex.id == *vertex_id)
+        .expect("vertex");
+    let point = model
+        .points
+        .iter()
+        .find(|point| point.id == vertex.point)
+        .expect("vertex point");
+    let position = point.position().get();
+    [position.x, position.y, position.z]
+}
+
+fn source_seam_vertices_match_poles(brep: &BrepValue) -> bool {
+    let (source, _) = brep
+        .body()
+        .inspection_topology()
+        .expect("source cylinder topology");
+    let shell = source.shells.first().expect("one source shell");
+    let mut seams = 0usize;
+    for edge in &shell.edges {
+        let (start, end) = match &edge.curve {
+            PortableCurve::Line { start, end } => (*start, *end),
+            PortableCurve::Spline { points, .. } if points.len() == 2 => (points[0], points[1]),
+            _ => continue,
+        };
+        seams += 1;
+        let vertex_start = shell.vertices[edge.vertices[0] as usize];
+        let vertex_end = shell.vertices[edge.vertices[1] as usize];
+        if start != vertex_start || end != vertex_end {
+            return false;
+        }
+    }
+    seams == 2
+}
+
+fn assert_side_nurbs_contract(brep: &BrepValue, model: &cadmpeg_ir::document::Model) {
+    let source = source_side_surfaces(brep);
+    let output = model
+        .surfaces
+        .iter()
+        .filter_map(|surface| {
+            let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) = &surface.geometry
+            else {
+                return None;
+            };
+            (nurbs.u_degree() == 2 && nurbs.v_degree() == 1).then_some(nurbs)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        output.len(),
+        source.len(),
+        "one output rational side per source side"
+    );
+    for (u_knots, v_knots, homogeneous) in &source {
+        assert!(
+            output.iter().any(|nurbs| {
+                let Some(weights) = nurbs.weights() else {
+                    return false;
+                };
+                nurbs.u_degree() == 2
+                    && nurbs.v_degree() == 1
+                    && !nurbs.u_periodic()
+                    && !nurbs.v_periodic()
+                    && !nurbs.normal_reversed()
+                    && nurbs.u_knots().as_slice() == u_knots.as_slice()
+                    && nurbs.v_knots().as_slice() == v_knots.as_slice()
+                    && nurbs.u_count() == homogeneous.len()
+                    && nurbs.v_count() == homogeneous.first().map_or(0, Vec::len)
+                    && weights.len() == homogeneous.len()
+                    && weights.iter().zip(homogeneous).all(|(row, source_row)| {
+                        row.len() == source_row.len()
+                            && row
+                                .iter()
+                                .zip(source_row)
+                                .all(|(weight, pole)| weight.get().to_bits() == pole[3].to_bits())
+                    })
+            }),
+            "side NURBS must be degree 2x1, non-periodic, non-reversed, with source knots and weights"
+        );
+    }
+}
+
+fn output_cap_centers(model: &cadmpeg_ir::document::Model) -> Vec<[f64; 3]> {
+    model
+        .surfaces
+        .iter()
+        .filter_map(|surface| {
+            let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) = &surface.geometry
+            else {
+                return None;
+            };
+            if nurbs.u_degree() != 1
+                || nurbs.v_degree() != 1
+                || nurbs.u_count() != 2
+                || nurbs.v_count() != 2
+            {
+                return None;
+            }
+            let grid = nurbs.control_grid();
+            let mut center = [0.0_f64; 3];
+            let mut count = 0.0_f64;
+            for point in grid.iter().flatten() {
+                let point = point.get();
+                center[0] += point.x;
+                center[1] += point.y;
+                center[2] += point.z;
+                count += 1.0;
+            }
+            Some([center[0] / count, center[1] / count, center[2] / count])
+        })
+        .collect()
+}
+
+fn assert_cylinder_ir_geometry(
+    model: &cadmpeg_ir::document::Model,
+    base: [f64; 3],
+    axis: [f64; 3],
+    radius: f64,
+    height: f64,
+    tolerance: f64,
+) {
+    let top = [
+        base[0] + axis[0] * height,
+        base[1] + axis[1] * height,
+        base[2] + axis[2] * height,
+    ];
+    let mut centers = output_cap_centers(model);
+    assert_eq!(centers.len(), 2, "two planar degree-1 cap patches");
+    for expected in [base, top] {
+        let Some(index) = centers
+            .iter()
+            .position(|center| point_distance(*center, expected) <= tolerance)
+        else {
+            panic!("no cap center within {tolerance} of {expected:?}: {centers:?}");
+        };
+        centers.remove(index);
+    }
+
+    let mut bottom_vertices = 0usize;
+    let mut top_vertices = 0usize;
+    for vertex in &model.vertices {
+        let point = model_vertex_position(model, &vertex.id);
+        let delta = [point[0] - base[0], point[1] - base[1], point[2] - base[2]];
+        let axial = delta[0] * axis[0] + delta[1] * axis[1] + delta[2] * axis[2];
+        let radial_vector = [
+            delta[0] - axis[0] * axial,
+            delta[1] - axis[1] * axial,
+            delta[2] - axis[2] * axial,
+        ];
+        let radial =
+            (radial_vector[0].powi(2) + radial_vector[1].powi(2) + radial_vector[2].powi(2)).sqrt();
+        if axial.abs() <= tolerance {
+            bottom_vertices += 1;
+        } else if (axial - height).abs() <= tolerance {
+            top_vertices += 1;
+        } else {
+            panic!("vertex {point:?} is off both cap planes (axial {axial})");
+        }
+        assert!(
+            (radial - radius).abs() <= tolerance,
+            "vertex {point:?} has radius {radial}, expected {radius}"
+        );
+    }
+    assert!(
+        bottom_vertices > 0 && top_vertices > 0,
+        "both cap boundaries must carry output vertices"
+    );
+    assert_eq!(bottom_vertices + top_vertices, model.vertices.len());
+}
+
+fn assert_rim_nurbs_contract(
+    model: &cadmpeg_ir::document::Model,
+    expected_rims: usize,
+    expected_seams: usize,
+) {
+    let mut rims = 0usize;
+    let mut seams = 0usize;
+    for curve in &model.curves {
+        let Some(SolvedCurveGeometry::Nurbs(nurbs)) = curve.geometry.solved() else {
+            panic!("output cylinder edge curves are NURBS");
+        };
+        match nurbs.degree() {
+            2 => {
+                rims += 1;
+                assert!(!nurbs.periodic(), "rim curves stay non-periodic");
+                assert_eq!(
+                    nurbs.knots().as_slice(),
+                    &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    "rim span knots"
+                );
+                assert_eq!(nurbs.pole_count(), 3, "one rational quadratic rim span");
+                let weights = nurbs.weights().expect("rim spans are rational");
+                assert_eq!(weights.len(), 3);
+                assert!(
+                    weights
+                        .iter()
+                        .all(|weight| weight.get().is_finite() && weight.get() > 0.0),
+                    "rim weights stay finite and positive"
+                );
+            }
+            1 => {
+                seams += 1;
+                assert!(!nurbs.periodic(), "seam lines stay non-periodic");
+                assert_eq!(
+                    nurbs.knots().as_slice(),
+                    &[0.0, 0.0, 1.0, 1.0],
+                    "native seam knots"
+                );
+                assert_eq!(nurbs.pole_count(), 2, "seam line has two poles");
+                assert!(nurbs.weights().is_none(), "seam line stays polynomial");
+            }
+            degree => panic!("unexpected cylinder edge curve degree {degree}"),
+        }
+    }
+    assert_eq!(rims, expected_rims, "one rational curve per rim span");
+    assert_eq!(seams, expected_seams, "one degree-1 curve per seam");
+    assert_eq!(model.curves.len(), model.edges.len());
+    assert_eq!(model.edges.len(), expected_rims + expected_seams);
+    assert_eq!(model.vertices.len(), expected_rims);
+}
+
+fn assert_seams_follow_vertices(model: &cadmpeg_ir::document::Model, exact: bool, tolerance: f64) {
+    let mut seams = 0usize;
+    for curve in &model.curves {
+        let Some(SolvedCurveGeometry::Nurbs(nurbs)) = curve.geometry.solved() else {
+            continue;
+        };
+        if nurbs.degree() != 1 {
+            continue;
+        }
+        seams += 1;
+        let edge = model
+            .edges
+            .iter()
+            .find(|edge| edge.carrier.curve() == Some(&curve.id))
+            .expect("seam edge");
+        let poles = nurbs.pole_rows().raw_points();
+        assert_eq!(poles.len(), 2, "seam line has two poles");
+        let pole_start = [poles[0].x, poles[0].y, poles[0].z];
+        let pole_end = [poles[1].x, poles[1].y, poles[1].z];
+        let vertex_start = model_vertex_position(model, &edge.start);
+        let vertex_end = model_vertex_position(model, &edge.end);
+        if exact {
+            assert_eq!(pole_start, vertex_start, "seam start pole equals vertex");
+            assert_eq!(pole_end, vertex_end, "seam end pole equals vertex");
+        } else {
+            assert!(point_distance(pole_start, vertex_start) <= tolerance);
+            assert!(point_distance(pole_end, vertex_end) <= tolerance);
+        }
+    }
+    assert_eq!(seams, 2, "two seam lines");
+}
+
 fn assert_cylinder_body(
     brep: &BrepValue,
     radius: f64,
@@ -696,12 +962,12 @@ fn reimported_cylinder_in_mixed_scene_reexports_without_omissions() {
 
 #[test]
 fn far_origin_tilted_small_radius_reexports_without_false_rejection() {
-    let source = translated_cylinder(
-        Vec3::new(999_000.0, -999_000.0, 999_000.0),
-        Vec3::new(0.6, 0.8, 0.0),
-        1.0,
-        2.0,
-    );
+    let base = Vec3::new(999_000.0, -999_000.0, 999_000.0);
+    let axis = Vec3::new(0.6, 0.8, 0.0);
+    let source = translated_cylinder(base, axis, 1.0, 2.0);
+    let center = [base.x, base.y, base.z];
+    let direction = [axis.x, axis.y, axis.z];
+    let tolerance = 1.0e-6;
     let (first_bytes, first_summary) =
         encode_scene(&[], std::slice::from_ref(&source)).expect("far tilted cylinder encodes");
     assert_eq!(first_summary.breps_written, 1);
@@ -711,6 +977,20 @@ fn far_origin_tilted_small_radius_reexports_without_false_rejection() {
         "{:?}",
         first_summary.warnings
     );
+    let first_decoded = RhinoCodec
+        .decode(&mut Cursor::new(&first_bytes), &DecodeOptions::default())
+        .expect("first far tilted archive decodes");
+    let first_model = &first_decoded.ir().model;
+    assert_eq!(first_model.faces.len(), 4);
+    assert_source_sides_preserved(&source, first_model);
+    assert_side_nurbs_contract(&source, first_model);
+    assert_rim_nurbs_contract(first_model, 16, 2);
+    assert_cylinder_ir_geometry(first_model, center, direction, 1.0, 2.0, tolerance);
+    assert_seams_follow_vertices(
+        first_model,
+        source_seam_vertices_match_poles(&source),
+        tolerance,
+    );
     let mut first_import =
         parse_3dm_breps(&first_bytes, &|| false).expect("far tilted cylinder imports");
     assert_eq!(first_import.len(), 1);
@@ -719,6 +999,7 @@ fn far_origin_tilted_small_radius_reexports_without_false_rejection() {
     assert!(first.native_is_closed());
     assert!(first.is_closed());
     assert_eq!(first.face_count(), 4);
+    assert_cylinder_body(&first, 1.0, 2.0, 4, 18, 16);
 
     let (second_bytes, second_summary) =
         encode_scene(&[], std::slice::from_ref(&first)).expect("far tilted cylinder re-exports");
@@ -728,6 +1009,21 @@ fn far_origin_tilted_small_radius_reexports_without_false_rejection() {
         second_summary.warnings.is_empty(),
         "{:?}",
         second_summary.warnings
+    );
+    let second_decoded = RhinoCodec
+        .decode(&mut Cursor::new(&second_bytes), &DecodeOptions::default())
+        .expect("second far tilted archive decodes");
+    let second_model = &second_decoded.ir().model;
+    assert_eq!(second_model.faces.len(), 4);
+    assert_source_sides_preserved(&source, second_model);
+    assert_source_sides_preserved(&first, second_model);
+    assert_side_nurbs_contract(&source, second_model);
+    assert_rim_nurbs_contract(second_model, 16, 2);
+    assert_cylinder_ir_geometry(second_model, center, direction, 1.0, 2.0, tolerance);
+    assert_seams_follow_vertices(
+        second_model,
+        source_seam_vertices_match_poles(&first),
+        tolerance,
     );
     let mut second_import =
         parse_3dm_breps(&second_bytes, &|| false).expect("second far tilted import");
@@ -739,6 +1035,7 @@ fn far_origin_tilted_small_radius_reexports_without_false_rejection() {
     assert_eq!(second.face_count(), first.face_count());
     assert_eq!(second.edge_count(), first.edge_count());
     assert_eq!(second.body().vertex_count(), first.body().vertex_count());
+    assert_cylinder_body(&second, 1.0, 2.0, 4, 18, 16);
 }
 
 fn side_pcurve_us(model: &cadmpeg_ir::document::Model) -> Vec<f64> {
@@ -1119,20 +1416,63 @@ fn rhino_cylinder_export_is_byte_identical_across_calls() {
 
 #[test]
 fn far_origin_cylinder_round_trips_with_local_tolerance() {
-    let source = native_cylinder(
-        Vec3::new(999_000.0, -999_000.0, 999_000.0),
-        Vec3::Z,
-        2.5,
-        7.0,
-    );
+    let base = Vec3::new(999_000.0, -999_000.0, 999_000.0);
+    let axis = Vec3::Z;
+    let source = native_cylinder(base, axis, 2.5, 7.0);
+    let center = [base.x, base.y, base.z];
+    let direction = [axis.x, axis.y, axis.z];
+    let tolerance = 1.0e-6;
     let (bytes, summary) =
         encode_scene(&[], std::slice::from_ref(&source)).expect("far-origin cylinder encodes");
     assert_eq!(summary.breps_written, 1);
     assert_eq!(summary.breps_skipped, 0);
-    let imported = parse_3dm_breps(&bytes, &|| false).expect("far-origin cylinder reimports");
+    assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("far-origin archive decodes");
+    let model = &decoded.ir().model;
+    assert_eq!(model.faces.len(), 4);
+    assert_source_sides_preserved(&source, model);
+    assert_side_nurbs_contract(&source, model);
+    assert_rim_nurbs_contract(model, 8, 2);
+    assert_cylinder_ir_geometry(model, center, direction, 2.5, 7.0, tolerance);
+    assert_seams_follow_vertices(model, source_seam_vertices_match_poles(&source), tolerance);
+    let mut imported = parse_3dm_breps(&bytes, &|| false).expect("far-origin cylinder reimports");
     assert_eq!(imported.len(), 1);
     assert_measured(&imported[0], 2.5, 7.0);
     assert!(imported[0].native_is_closed());
+    assert_cylinder_body(&imported[0], 2.5, 7.0, 4, 10, 8);
+
+    let (second_bytes, second_summary) =
+        encode_scene(&[], std::slice::from_ref(&imported[0])).expect("far-origin re-export");
+    assert_eq!(second_summary.breps_written, 1);
+    assert_eq!(second_summary.breps_skipped, 0);
+    assert!(
+        second_summary.warnings.is_empty(),
+        "{:?}",
+        second_summary.warnings
+    );
+    let second_decoded = RhinoCodec
+        .decode(&mut Cursor::new(&second_bytes), &DecodeOptions::default())
+        .expect("second far-origin archive decodes");
+    let second_model = &second_decoded.ir().model;
+    assert_eq!(second_model.faces.len(), 4);
+    assert_source_sides_preserved(&source, second_model);
+    assert_source_sides_preserved(&imported[0], second_model);
+    assert_side_nurbs_contract(&source, second_model);
+    assert_rim_nurbs_contract(second_model, 8, 2);
+    assert_cylinder_ir_geometry(second_model, center, direction, 2.5, 7.0, tolerance);
+    assert_seams_follow_vertices(
+        second_model,
+        source_seam_vertices_match_poles(&imported[0]),
+        tolerance,
+    );
+    let mut second_import =
+        parse_3dm_breps(&second_bytes, &|| false).expect("second far-origin import");
+    assert_eq!(second_import.len(), 1);
+    assert_measured(&second_import[0], 2.5, 7.0);
+    assert!(second_import[0].native_is_closed());
+    assert_cylinder_body(&second_import[0], 2.5, 7.0, 4, 10, 8);
 }
 
 #[test]
