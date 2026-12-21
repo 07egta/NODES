@@ -2621,9 +2621,14 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             Ok(out)
         }
         K::CurveSplitByPlane => {
-            let open_curve = curve_at(a, 0)?;
+            // Preserve main's axis -> position -> curve input evaluation order,
+            // so the first invalid input reports the same error as before.
+            // The open branch keeps the exact-sample splitter; the closed path
+            // below keeps its existing bindings and behavior.
+            let (split_axis, split_position, open_curve) =
+                (axis_of(a, 1)?, num(a, 2)?, curve_at(a, 0)?);
             if !open_curve.closed {
-                return split_open_plane(a, open_curve, axis_of(a, 1)?, num(a, 2)?, stop);
+                return split_open_plane(a, open_curve, split_axis, split_position, stop);
             }
             let axis = axis_of(a, 1)?;
             let position = num(a, 2)?;

@@ -454,3 +454,31 @@ fn open_on_plane_subresolution_samples_are_preserved() {
         ],
     );
 }
+
+#[test]
+fn input_errors_keep_main_axis_before_curve() {
+    // main's CurveSplitByPlane evaluates axis(1) -> position(2) -> curve(0).
+    // With both axis and curve invalid, the axis error must win as on main.
+    let invalid_curve = Value::Number(0.);
+    let error = run_item(
+        K::CurveSplitByPlane,
+        &[&invalid_curve, &Value::Number(9.), &Value::Number(0.)],
+        &|| false,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "平面の向きは 0（X）・1（Y）・2（Z）のどれかにしてください。"
+    );
+
+    // With a valid axis but invalid position, the position error also wins
+    // over the invalid curve, matching main's full input order.
+    let invalid_position = Value::Point([0., 0., 0.]);
+    let error = run_item(
+        K::CurveSplitByPlane,
+        &[&invalid_curve, &Value::Number(2.), &invalid_position],
+        &|| false,
+    )
+    .unwrap_err();
+    assert_eq!(error, "数値を接続してください。");
+}
