@@ -138,7 +138,7 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<D2> for Extrude
                 algo::surface::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
             }
         };
-        algo::surface::search_nearest_parameter(self, point, hint, trials)
+        nearest::surface(self, point, hint, trials)
     }
 }
 

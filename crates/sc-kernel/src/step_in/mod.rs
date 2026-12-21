@@ -1456,6 +1456,10 @@ pub fn step_import_shared(text: &str) -> Result<std::sync::Arc<StepImport>> {
         return Ok(imp);
     }
     let imp = std::sync::Arc::new(step_import(text)?);
+    // Read while cancelled: perhaps not whole, so never kept (see `crate::watch::cancellable`).
+    if crate::watch::is_cancelled() {
+        return Err(crate::watch::cancelled_error("STEP import"));
+    }
     remember(key, &imp, text.len() <= KEEP_SMALL_BYTES);
     Ok(imp)
 }
