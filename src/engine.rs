@@ -55,7 +55,7 @@ pub struct Evaluation {
 /// One evaluation's live-node membership and published dependency revisions.
 /// Dense IDs use direct indexing; sparse/serialized IDs never determine allocation size.
 /// A live node not yet published has revision 0, just like an absent or disabled source
-/// in the existing cache key. Membership still distinguishes absent IDs for cache cleanup.
+/// in the existing cache key.
 struct RevisionTable {
     dense: Vec<Option<u64>>,
     sparse: BTreeMap<NodeId, u64>,
