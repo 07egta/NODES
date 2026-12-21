@@ -1,0 +1,25 @@
+name: CAD selection properties fixtures
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
+on:
+  workflow_dispatch:
+
+jobs:
+  selection-properties:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record checked source SHA
+        shell: bash
+        run: |
+          echo "HEAD=$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.88.0'
+          components: rustfmt
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: CAD selection property fixtures
+        run: cargo test --locked --bin NODES cad_selection_properties::tests -- --nocapture

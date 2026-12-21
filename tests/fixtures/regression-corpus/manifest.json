@@ -200,7 +200,7 @@
       "path": "examples/13.morph",
       "source": "existing_repository_example",
       "source_revision": "29305e2b9b9015ac1143966cab004438eed03623",
-      "blob_sha": "60be50c687db0e5ada7f747dc5b631d4730640d3",
+      "blob_sha": "4a0f10c07d9c42ccb2e9f1f44362681d2bcb818a",
       "license_note": "Existing distributed NODES example; retain repository notices; no external copy added",
       "category": "root",
       "edit_node": 0,

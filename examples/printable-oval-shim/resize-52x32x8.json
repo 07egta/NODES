@@ -1,0 +1,23 @@
+{
+  "api_version": 1,
+  "edits": [
+    {
+      "op": "set",
+      "node": "0",
+      "input": "value",
+      "value": 52
+    },
+    {
+      "op": "set",
+      "node": "1",
+      "input": "value",
+      "value": 32
+    },
+    {
+      "op": "set",
+      "node": "2",
+      "input": "value",
+      "value": 8
+    }
+  ]
+}

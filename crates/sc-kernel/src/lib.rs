@@ -98,6 +98,7 @@ mod meshbody;
 #[cfg(test)]
 mod modify_history_tests;
 mod native;
+mod nearest_search;
 mod numbered;
 mod offset;
 mod ops;
@@ -179,7 +180,8 @@ pub use build::{
 pub use clearance::{Clearance, Occupancy};
 pub use coaxial_overlap::{CoaxialOverlap, coaxial_candidate, coaxial_overlap};
 pub use continuity::{
-    ContinuityReport, ContinuityTolerances, EdgePick, MAX_SAMPLES, MIN_SAMPLES, SeamReport, SeamVerdict, SeamWorst, pick_edges, seam_diagnostics,
+    ContinuityReport, ContinuityTolerances, EdgePick, MAX_SAMPLES, MIN_SAMPLES, SeamReport, SeamVerdict, SeamWorst, adaptive_seams, pick_edges,
+    seam_diagnostics,
 };
 pub use corner_g2::{corner_g2_patch, seam_error};
 pub use delete_face::delete_faces;
@@ -199,7 +201,10 @@ pub use matchsurf::{match_surface, seam_continuity};
 pub use measure::{BodyMeasure, MassMeasure, measure, measure_mass, measure_volume};
 pub use mesh_convert::convert_prismatic_mesh;
 pub use meshbody::{MAX_TRIANGLES, mesh_body};
-pub use native::{decode_native_body, encode_native_body, from_portable_brep, native_preview_mesh};
+pub use native::from_portable_brep;
+pub use native::{
+    AdaptivePreview, decode_native_body, encode_native_body, native_adaptive_preview_mesh, native_preview_mesh, native_preview_mesh_cancellable,
+};
 pub use offset::{offset_solid_faces, with_same_surface};
 pub use ops::{
     BoolOp, boolean, can_join_all_touching_faces, can_join_touching_faces, compound_disjoint_extrusions, half_space, is_planar, join_apart,
@@ -274,7 +279,13 @@ pub fn guarded() -> bool {
 }
 
 /// Run third-party kernel code, converting a panic into an error.
+///
+/// Once the work is cancelled ([`watch::cancellable`]) a guarded step does not start: it fails
+/// at once, so the steps after a cancellation cost nothing (their results are thrown away).
 pub fn guard<T>(what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    if watch::is_cancelled() {
+        return Err(watch::cancelled_error(what));
+    }
     struct Depth;
     impl Drop for Depth {
         fn drop(&mut self) {
