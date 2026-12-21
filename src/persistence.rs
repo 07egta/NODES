@@ -142,9 +142,7 @@ impl Project {
         // Graph::validate on a definition: its nested cluster references are
         // resolved in the outer project, not in the definition's empty table.
         for definition in &self.graph.clusters {
-            crate::annotations::validate(&definition.graph)
-                .and_then(|()| crate::baked::validate_payloads(&definition.graph, cancel))
-                .map_err(|error| format!("部品「{}」: {error}", definition.name))?;
+            crate::cluster::validate_def_payloads(definition, cancel)?;
         }
         self.cad_scene.validate(&self.graph, cancel)
     }
