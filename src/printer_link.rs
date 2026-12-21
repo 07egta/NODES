@@ -114,6 +114,11 @@ impl Target {
     pub fn base(&self) -> &str {
         &self.base
     }
+
+    /// Full URL for an API path such as `/api/job` (the path starts with `/`).
+    pub fn url(&self, path: &str) -> String {
+        format!("{}{}", self.base, path)
+    }
 }
 
 /// An API key is optional. Blank means no key. Control characters are refused
