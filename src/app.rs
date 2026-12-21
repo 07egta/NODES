@@ -658,6 +658,7 @@ pub struct NodesApp {
     manual_open: bool,
     /// Advanced: G-code (vase mode) from the その他の書き出し menu.
     gcode: GcodeDialog,
+    printer_link: crate::gcode_ui::PrinterLinkPanel,
     /// The Gコード書き出し node whose file the picker is choosing.
     gcode_node: Option<NodeId>,
     cage_edit: crate::cage_edit::CageEdit,
@@ -899,6 +900,7 @@ impl NodesApp {
             help_open: false,
             manual_open: false,
             gcode: GcodeDialog::default(),
+            printer_link: Default::default(),
             gcode_node: None,
             cage_edit: Default::default(),
             cad_commands: Default::default(),
@@ -4662,7 +4664,9 @@ impl NodesApp {
         }
         if node.kind == NodeKind::GcodeWrite {
             let job = self.gcode_node_job(id).ok();
-            if crate::gcode_ui::write_panel(ui, job.as_deref()) {
+            let file_name = format!("{}.gcode", safe_name(&self.project.name));
+            if crate::gcode_ui::write_panel(ui, job.as_deref(), &mut self.printer_link, &file_name)
+            {
                 self.gcode_node = Some(id);
                 self.file_picker = Some(FilePicker::new(
                     FileTask::ExportGcode,
