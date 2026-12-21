@@ -564,6 +564,18 @@ impl GcodeJob {
     /// start G-code are taken from the first job, so anything that affects those
     /// must match; purely stylistic settings may differ and are ignored.
     pub fn ensure_join_compatible(&self, other: &GcodeJob) -> Result<(), String> {
+        let end = (other.end.mode != ScriptMode::Auto).then_some(&other.end);
+        self.ensure_join_compatible_with_end(other, end)
+    }
+
+    /// Same as `ensure_join_compatible`, with `other_end` being the end script
+    /// that actually replaces the first job's end after joining (`None` when
+    /// `other`'s end is Auto or a later job's end wins).
+    pub(crate) fn ensure_join_compatible_with_end(
+        &self,
+        other: &GcodeJob,
+        other_end: Option<&Script>,
+    ) -> Result<(), String> {
         const EPS: f64 = 1e-9;
         let close = |a: f64, b: f64| (a - b).abs() <= EPS;
         let pa = &self.printer;
@@ -606,16 +618,37 @@ impl GcodeJob {
             );
         }
         if pa.m600_confirmed != pb.m600_confirmed {
-            return Err(
-                "結合する Gコードの M600 対応確認が一致しません。同じプリンタ設定で作った Gコードだけを結合してください。"
-                    .into(),
-            );
+            let needs_m600 = other.color_changes.iter().any(|&l| l < other.layer_count())
+                || other_end.is_some_and(|script| contains_m600(&script.text));
+            if needs_m600 && !pa.can_emit_m600() {
+                return Err(format!(
+                    "結合する Gコードの M600 対応確認が一致しません（先: {} / 後: {}）。後の Gコードは M600 を必要としますが、先のプリンタ設定では M600 を出力できません。同じプリンタ設定で作った Gコードだけを結合してください。",
+                    if pa.m600_confirmed {
+                        "確認済み"
+                    } else {
+                        "未確認"
+                    },
+                    if pb.m600_confirmed {
+                        "確認済み"
+                    } else {
+                        "未確認"
+                    },
+                ));
+            }
         }
         if pa.use_klipper_macros != pb.use_klipper_macros {
-            return Err(
-                "結合する Gコードの Klipper マクロ設定が一致しません。同じプリンタ設定で作った Gコードだけを結合してください。"
-                    .into(),
-            );
+            let a_macros = pa.use_klipper_macros && pa.spec.firmware == Firmware::Klipper;
+            let b_macros = pb.use_klipper_macros && pb.spec.firmware == Firmware::Klipper;
+            let uses_macros = other_end.is_some_and(|script| {
+                b_macros
+                    && (script.mode == ScriptMode::AutoPlus || contains_klipper_macro(&script.text))
+            });
+            if uses_macros && !a_macros {
+                return Err(
+                    "結合する Gコードの Klipper マクロ設定が一致しません（先: マクロなし / 後: マクロあり）。後の終了Gコードは PRINT_END などの Klipper マクロを使いますが、先の設定ではマクロを使いません。同じプリンタ設定で作った Gコードだけを結合してください。"
+                        .into(),
+                );
+            }
         }
         if !close(pa.filament_d, pb.filament_d) {
             return Err(format!(
@@ -647,6 +680,30 @@ impl GcodeJob {
             return Err(format!(
                 "結合する Gコードの流量が一致しません（先: {} % / 後: {} %）。押出量が変わるため結合できません。",
                 fa.flow_pct, fb.flow_pct
+            ));
+        }
+        if !close(fa.nozzle_c, fb.nozzle_c) {
+            return Err(format!(
+                "結合する Gコードのノズル温度が一致しません（先: {} ℃ / 後: {} ℃）。加熱設定が変わるため結合できません。",
+                fa.nozzle_c, fb.nozzle_c
+            ));
+        }
+        if !close(fa.bed_c, fb.bed_c) {
+            return Err(format!(
+                "結合する Gコードのベッド温度が一致しません（先: {} ℃ / 後: {} ℃）。加熱設定が変わるため結合できません。",
+                fa.bed_c, fb.bed_c
+            ));
+        }
+        if !close(fa.max_flow_mm3_s, fb.max_flow_mm3_s) {
+            return Err(format!(
+                "結合する Gコードの最大押出流量が一致しません（先: {} mm³/s / 後: {} mm³/s）。押出量の上限が変わるため結合できません。",
+                fa.max_flow_mm3_s, fb.max_flow_mm3_s
+            ));
+        }
+        if !close(fa.fan_pct, fb.fan_pct) {
+            return Err(format!(
+                "結合する Gコードのファン設定が一致しません（先: {} % / 後: {} %）。冷却設定が変わるため結合できません。",
+                fa.fan_pct, fb.fan_pct
             ));
         }
         if fa.relative_e != fb.relative_e {
@@ -1668,6 +1725,46 @@ pub(crate) fn contains_m600(text: &str) -> bool {
             if digits > 0 && value == 600 {
                 return true;
             }
+        }
+        false
+    })
+}
+
+/// Detect explicit Klipper PRINT_START / PRINT_END macro commands, ignoring comments.
+pub(crate) fn contains_klipper_macro(text: &str) -> bool {
+    text.split(['\r', '\n']).any(|line| {
+        let mut comment_depth = 0usize;
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b';' && comment_depth == 0 {
+                break;
+            }
+            if b == b'(' {
+                comment_depth = comment_depth.saturating_add(1);
+                i += 1;
+                continue;
+            }
+            if b == b')' {
+                comment_depth = comment_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if comment_depth == 0 && (b.is_ascii_alphanumeric() || b == b'_') {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = &line[start..i];
+                if word.eq_ignore_ascii_case("PRINT_START")
+                    || word.eq_ignore_ascii_case("PRINT_END")
+                {
+                    return true;
+                }
+                continue;
+            }
+            i += 1;
         }
         false
     })
@@ -3767,6 +3864,16 @@ mod explicit_m600_guard_tests {
         assert!(contains_m600("; comment\r\nM600\r\n"));
         assert!(!contains_m600("; M600\rG90\r"));
         assert!(!contains_m600("; M600\n(M600) G90\nM6000"));
+    }
+
+    #[test]
+    fn klipper_macro_commands_ignore_comments_and_longer_names() {
+        assert!(contains_klipper_macro("PRINT_END"));
+        assert!(contains_klipper_macro("  print_start X0"));
+        assert!(contains_klipper_macro("(PRINT_END) PRINT_END ; comment"));
+        assert!(!contains_klipper_macro("; PRINT_END\nM84"));
+        assert!(!contains_klipper_macro("(PRINT_END) G90\nM84"));
+        assert!(!contains_klipper_macro("PRINT_END_X\nM84"));
     }
 
     #[test]
