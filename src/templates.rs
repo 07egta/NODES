@@ -585,6 +585,17 @@ fn build(index: usize) -> Result<Project, String> {
             if let Some(node) = graph.node_mut(output) {
                 node.preview = false;
             }
+            // The lobed base is not convex: its solid bottom layers travel across the
+            // notches between lobes, over the wall printed in the same layer. Lift for
+            // those travels (added last so the saved example keeps its node ids).
+            let hop = add(
+                &mut graph,
+                NodeKind::GcodeZHop,
+                [262.0, 450.0],
+                &[("height", 0.4), ("min_travel", 2.0)],
+            )?;
+            graph.connect(temp, hop, "job")?;
+            graph.connect(hop, slice, "job")?;
         }
         13 => {
             let bowl = add(

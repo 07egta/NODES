@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "name": "非周期タイル",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "penrose_triangles",
+        "name": "ペンローズ三角形",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "radius": 30,
+          "depth": 3,
+          "seed": 23,
+          "min_edge": 0.1
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          350,
+          30
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 2
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

@@ -1,0 +1,106 @@
+{
+  "schema_version": 2,
+  "format": "nodes-port-graph",
+  "project": {
+    "schema_version": 1,
+    "name": "Ordered sparse ports / 順序",
+    "graph": {
+      "nodes": [
+        {
+          "id": 40,
+          "kind": "point",
+          "name": "XYZ",
+          "position": [
+            100,
+            100
+          ],
+          "params": {
+            "x": 2,
+            "y": 7,
+            "z": 19
+          },
+          "inputs": {},
+          "preview": true
+        },
+        {
+          "id": 91,
+          "kind": "add",
+          "name": "Z + 200",
+          "position": [
+            500,
+            100
+          ],
+          "params": {
+            "a": 0,
+            "b": 200
+          },
+          "inputs": {},
+          "preview": true
+        },
+        {
+          "id": 12,
+          "kind": "add",
+          "name": "X + 100",
+          "position": [
+            500,
+            200
+          ],
+          "params": {
+            "a": 0,
+            "b": 100
+          },
+          "inputs": {},
+          "preview": true
+        },
+        {
+          "id": 83,
+          "kind": "add",
+          "name": "Z + 10",
+          "position": [
+            500,
+            300
+          ],
+          "params": {
+            "a": 0,
+            "b": 10
+          },
+          "inputs": {},
+          "preview": true
+        }
+      ],
+      "next_id": 100
+    },
+    "pan": [
+      32,
+      100
+    ],
+    "zoom": 1,
+    "controls": []
+  },
+  "wires": [
+    {
+      "from": {
+        "node": 40,
+        "port": 3
+      },
+      "to": 91,
+      "input": "a"
+    },
+    {
+      "from": {
+        "node": 40,
+        "port": 1
+      },
+      "to": 12,
+      "input": "a"
+    },
+    {
+      "from": {
+        "node": 40,
+        "port": 3
+      },
+      "to": 83,
+      "input": "a"
+    }
+  ]
+}
