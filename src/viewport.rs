@@ -1110,15 +1110,35 @@ impl Viewport {
     /// Same as `show`, for an item list the caller keeps between frames. The same `Arc` is
     /// known to hold the same data, so the scene is neither fingerprinted nor rebuilt.
     pub fn show_shared(&mut self, ui: &mut egui::Ui, items: &Arc<Vec<PreviewItem>>) -> Option<u64> {
+        self.show_shared_snapshot(ui, items, false)
+    }
+
+    /// Only embedded previews with an ancestor ScrollArea use this route.
+    /// A wheel that actually changes this camera is not also passed to that scroll area.
+    pub(crate) fn show_shared_owning_wheel(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &Arc<Vec<PreviewItem>>,
+    ) -> Option<u64> {
+        self.show_shared_snapshot(ui, items, true)
+    }
+
+    fn show_shared_snapshot(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &Arc<Vec<PreviewItem>>,
+        own_wheel: bool,
+    ) -> Option<u64> {
         let unchanged = self
             .last_items
             .as_ref()
             .is_some_and(|last| Arc::ptr_eq(last, items));
-        let picked = self.show_snapshot(
+        let picked = self.show_snapshot_with_wheel(
             ui,
             Some(items.as_slice()),
             unchanged,
             ui_polish::hover_labels_enabled(),
+            own_wheel,
         );
         self.last_items = Some(Arc::clone(items));
         picked
@@ -1196,6 +1216,17 @@ impl Viewport {
         items: Option<&[PreviewItem]>,
         unchanged: bool,
         labels_enabled: bool,
+    ) -> Option<u64> {
+        self.show_snapshot_with_wheel(ui, items, unchanged, labels_enabled, false)
+    }
+
+    fn show_snapshot_with_wheel(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: Option<&[PreviewItem]>,
+        unchanged: bool,
+        labels_enabled: bool,
+        own_wheel: bool,
     ) -> Option<u64> {
         // Accept a completed snapshot even if a temporarily tiny viewport cannot
         // paint it; the caller can then safely record which revision is installed.
@@ -1334,7 +1365,13 @@ impl Viewport {
                 drag.cancelled = true;
             }
         }
-        if response.hovered() && !touch.block_pointer && !gumball_used && !cube_input {
+        let mut consumed_scroll = [false; 2];
+        if response.hovered()
+            && (!own_wheel || ui.rect_contains_pointer(response.interact_rect))
+            && !touch.block_pointer
+            && !gumball_used
+            && !cube_input
+        {
             let options = ui.ctx().options(|options| options.input_options);
             let preset = ui_polish::nav_preset();
             let wheel = ui.input(|input| Self::wheel_zoom(input, options));
@@ -1342,17 +1379,27 @@ impl Viewport {
                 if ui_polish::scroll_action(preset, from_center) == ui_polish::NavAction::Pan {
                     let scroll = ui.input(|i| i.smooth_scroll_delta);
                     if scroll.x.is_finite() && scroll.y.is_finite() {
+                        let before = self.target;
                         self.pan_by_screen(rect, scroll);
+                        if own_wheel && before != self.target {
+                            consumed_scroll = [scroll.x != 0.0, scroll.y != 0.0];
+                        }
                     }
                 } else {
+                    let before = self.span;
                     self.zoom_by(rect, factor, if from_center { None } else { pointer });
+                    consumed_scroll[1] = own_wheel && before != self.span;
                 }
             } else if preset == ui_polish::NavPreset::Trackpad {
                 // wheel_zoom intentionally tests vertical scroll only. A
                 // horizontal-only trackpad swipe still moves the view.
                 let scroll = ui.input(|i| i.smooth_scroll_delta);
                 if scroll.x.is_finite() && scroll.y.is_finite() && scroll.x.abs() > 0.01 {
+                    let before = self.target;
                     self.pan_by_screen(rect, scroll);
+                    if own_wheel && before != self.target {
+                        consumed_scroll = [true, scroll.y != 0.0];
+                    }
                 }
             }
             // Trackpad pinch zooms about the cursor. A Ctrl+scroll already zoomed above.
@@ -1973,6 +2020,20 @@ impl Viewport {
                 ui.label("操作できる表示形状がありません");
             }
         });
+
+        // Clear only the axes actually handled by the camera, after the rest
+        // of this viewport has observed its wheel gesture and before the
+        // enclosing scroll area processes input after rendering its body.
+        if consumed_scroll[0] || consumed_scroll[1] {
+            ui.input_mut(|input| {
+                if consumed_scroll[0] {
+                    input.smooth_scroll_delta.x = 0.0;
+                }
+                if consumed_scroll[1] {
+                    input.smooth_scroll_delta.y = 0.0;
+                }
+            });
+        }
 
         // The app already rejects stale IDs; avoid even issuing a pick when
         // displaying an adopted old result or processing a focus-loss batch.

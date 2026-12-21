@@ -504,8 +504,7 @@ impl CommandUi {
                 } if *modifiers == egui::Modifiers::NONE)
             })
         });
-        let modal = egui::Modal::new(egui::Id::new("direct_cad_command")).show(ctx, |ui| {
-            ui.set_width(420.);
+        let show_body = |ui: &mut egui::Ui| {
             ui.heading("直接モデリング");
             let mut action = Action::None;
             if let Some(kind) = self.runner.kind() {
@@ -587,7 +586,7 @@ impl CommandUi {
                     let size = egui::vec2(ui.available_width().max(100.), 210.);
                     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        let _ = self.viewport.show_shared(ui, items);
+                        let _ = self.viewport.show_shared_owning_wheel(ui, items);
                     });
                     if ui
                         .add_enabled(self.preview_presented, egui::Button::new("確定 (Enter)"))
@@ -695,6 +694,39 @@ impl CommandUi {
                 ui.label(message);
             }
             self.show_history(ui);
+            action
+        };
+        let modal = egui::Modal::new(egui::Id::new("direct_cad_command")).show(ctx, |ui| {
+            ui.set_width(420.);
+            let spacing = ui.spacing();
+            let button_height = spacing.interact_size.y.max(
+                ui.text_style_height(&egui::TextStyle::Button) + 2. * spacing.button_padding.y,
+            );
+            let margins = egui::Frame::popup(ui.style()).total_margin();
+            // Reserve the frame, separator, and last button. The command
+            // body can scroll on short screens; Cancel remains in view and
+            // keeps its place after the body's keyboard-focusable controls.
+            let chrome =
+                margins.top + margins.bottom + button_height + 3. * spacing.item_spacing.y + 6.;
+            let body_height = (ctx.content_rect().height() - chrome).max(1.);
+            let command_body = egui::ScrollArea::vertical()
+                .id_salt("direct_cad_command_body")
+                .max_height(body_height)
+                .min_scrolled_height(0.)
+                .auto_shrink([false, true])
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: false,
+                    ..Default::default()
+                })
+                .show(ui, show_body);
+            #[cfg(test)]
+            ui.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new("test_direct_cad_body_scroll_y"),
+                    command_body.state.offset.y,
+                );
+            });
+            let mut action = command_body.inner;
             ui.separator();
             if ui.button("終了 / 取消 (Esc)").clicked() {
                 action = Action::Cancel;
@@ -1125,6 +1157,203 @@ mod tests {
         assert!(modal.preview.is_none());
         assert!(modal.runner.preview().is_none());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn short_direct_cad_preview_keeps_pointer_cancel_available() {
+        fn text_position(
+            output: &egui::FullOutput,
+            screen: egui::Rect,
+            label: &str,
+        ) -> Option<egui::Pos2> {
+            fn find(shape: &egui::Shape, clip: egui::Rect, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let bounds = text.visual_bounding_rect();
+                        clip.contains_rect(bounds).then_some(bounds.center())
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, clip, label)),
+                    _ => None,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, s.clip_rect.intersect(screen), label))
+        }
+
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let unchanged = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0.; 2])
+            .unwrap();
+        modal.runner.submit(Arg::Point([0.; 3])).unwrap();
+        modal.runner.submit(Arg::Point([20., 0., 0.])).unwrap();
+        let preview = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.runner.accept_preview(preview.run(&|| false).unwrap()));
+        let tree = modal.runner.preview().expect("genuine CAD line preview");
+        modal.preview = Some(Arc::new(vec![PreviewItem {
+            node_id: 0,
+            tree: tree.clone(),
+            selected: true,
+        }]));
+        let mut draw = |screen, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(
+                        modal
+                            .show(ctx, &mut graph, 1, None, None, [0., 0.])
+                            .is_none(),
+                        "a layout or Cancel event must never commit the preview"
+                    );
+                },
+            )
+        };
+        let rect = |height| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., height));
+        let tall = rect(730.);
+        let short = rect(260.);
+        let cancel = "終了 / 取消 (Esc)";
+        draw(tall, vec![]);
+        let tall_frame = draw(tall, vec![]);
+        assert!(text_position(&tall_frame, tall, cancel).is_some());
+        assert!(text_position(&tall_frame, tall, "確定 (Enter)").is_some());
+
+        draw(short, vec![]);
+        let short_frame = draw(short, vec![]);
+        let Some(position) = text_position(&short_frame, short, cancel) else {
+            assert!(modal.is_open() && modal.preview_presented && modal.runner.preview().is_some());
+            assert_eq!(graph, unchanged);
+            panic!("short CAD preview clipped the actual pointer Cancel control");
+        };
+        draw(short, vec![egui::Event::PointerMoved(position)]);
+        for pressed in [true, false] {
+            draw(
+                short,
+                vec![egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert!(!modal.is_open(), "visible Cancel must accept a real click");
+        assert!(modal.runner.preview().is_none());
+        assert!(modal.runner.history().is_empty());
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn short_direct_cad_preview_wheel_does_not_scroll_the_command_body() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 260.));
+        let mut graph = Graph::default();
+        let unchanged = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0.; 2])
+            .unwrap();
+        modal.runner.submit(Arg::Point([0.; 3])).unwrap();
+        modal.runner.submit(Arg::Point([20., 0., 0.])).unwrap();
+        let preview = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.runner.accept_preview(preview.run(&|| false).unwrap()));
+        modal.preview = Some(Arc::new(vec![PreviewItem {
+            node_id: 0,
+            tree: modal.runner.preview().unwrap().clone(),
+            selected: true,
+        }]));
+
+        let draw = |modal: &mut CommandUi, graph: &mut Graph, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(modal.show(ctx, graph, 1, None, None, [0., 0.]).is_none());
+                },
+            )
+        };
+        let body_y = || {
+            ctx.data(|data| data.get_temp::<f32>(egui::Id::new("test_direct_cad_body_scroll_y")))
+                .expect("actual command body measured")
+        };
+        let camera_points = |modal: &CommandUi| {
+            let rect = modal
+                .viewport
+                .test_viewport_rect()
+                .expect("viewport rectangle");
+            [
+                modal.viewport.test_project([0., 0., 0.]).unwrap() - rect.min,
+                modal.viewport.test_project([20., 0., 0.]).unwrap() - rect.min,
+            ]
+        };
+        let wheel = || egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -96.),
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        draw(&mut modal, &mut graph, vec![]);
+        draw(&mut modal, &mut graph, vec![]);
+        let preview = modal.viewport.test_viewport_rect().unwrap();
+        assert!(preview.height() > 180.);
+        let over_preview = egui::pos2(preview.center().x, preview.top() + 22.);
+        assert!(screen.shrink(24.).contains(over_preview));
+        draw(
+            &mut modal,
+            &mut graph,
+            vec![egui::Event::PointerMoved(over_preview)],
+        );
+        assert_eq!(body_y(), 0.0, "start at top of the real scroll body");
+        let before_camera = camera_points(&modal);
+        draw(&mut modal, &mut graph, vec![wheel()]);
+        let after_preview_body_y = body_y();
+        let after_camera = camera_points(&modal);
+        assert!(
+            before_camera
+                .iter()
+                .zip(after_camera)
+                .any(|(a, b)| (*a - b).length() > 0.1),
+            "the actual preview must consume the wheel as camera movement"
+        );
+        assert!(modal.is_open() && modal.runner.preview().is_some());
+        assert_eq!(graph, unchanged);
+        if after_preview_body_y > 0.5 {
+            panic!("one preview wheel event moved both CAD camera and command body");
+        }
+        assert_eq!(after_preview_body_y, 0.0);
+
+        // The preview occupies a lower portion of this tall body; a wheel over
+        // its visible heading above the preview can still scroll the outer UI.
+        let over_heading = egui::pos2(preview.center().x, preview.top() - 24.);
+        assert!(screen.contains(over_heading) && !preview.contains(over_heading));
+        let before_heading_camera = camera_points(&modal);
+        draw(
+            &mut modal,
+            &mut graph,
+            vec![egui::Event::PointerMoved(over_heading), wheel()],
+        );
+        assert!(
+            body_y() > 0.5,
+            "wheel outside the preview must still scroll the genuinely overflowing body"
+        );
+        assert_eq!(before_heading_camera, camera_points(&modal));
+        assert_eq!(graph, unchanged);
     }
 
     #[test]
