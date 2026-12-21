@@ -687,9 +687,13 @@ impl GcodeJob {
             }
             match cur {
                 None => {
-                    let above = [first[0], first[1], first[2] + 2.0];
-                    visit(&mk(Op::Travel, above, above, p.speed_travel, 0.0, true))?;
-                    visit(&mk(Op::Travel, above, first, p.speed_travel, 0.0, false))?;
+                    if p.hop_mm > 0.0 {
+                        let above = [first[0], first[1], first[2] + p.hop_mm];
+                        visit(&mk(Op::Travel, above, above, p.speed_travel, 0.0, true))?;
+                        visit(&mk(Op::Travel, above, first, p.speed_travel, 0.0, false))?;
+                    } else {
+                        visit(&mk(Op::Travel, first, first, p.speed_travel, 0.0, false))?;
+                    }
                 }
                 Some(c) => {
                     let d = dist3(c, first);
@@ -3564,8 +3568,10 @@ mod tests {
 
     #[test]
     fn preflight_rejects_generated_out_of_bounds_travel() {
+        // With no hop, the first move stays at the path height and fits the 180 mm bed.
         let job = job_with(vec![square(179.0, 0, PathKind::Outer)]);
-        assert!(job.render(&never).is_err());
+        assert!(!job.check(&never).unwrap().iter().any(|i| i.error));
+        assert!(job.render(&never).is_ok());
 
         let mut job = job_with(vec![
             square(0.2, 0, PathKind::Outer),
@@ -3575,6 +3581,30 @@ mod tests {
         assert!(job.render(&never).is_err());
         job.profile.hop_mm = 0.0;
         assert!(!job.check(&never).unwrap().iter().any(|i| i.error));
+    }
+
+    #[test]
+    fn first_travel_uses_hop_height_and_respects_the_bed_limit() {
+        let mut job = job_with(vec![square(179.0, 0, PathKind::Outer)]);
+        let (text, stats) = job.render(&never).unwrap();
+        let body = text.split(";BODY-START").nth(1).unwrap();
+        let first_g0 = body.lines().find(|l| l.starts_with("G0 ")).unwrap();
+        assert!(first_g0.contains("Z179.0000"), "{first_g0}");
+        assert_eq!(stats.travel_mm, 0.0);
+
+        // Z = 179 + 1.0 reaches exactly the top of the bed.
+        job.profile.hop_mm = 1.0;
+        let (text, _) = job.render(&never).unwrap();
+        assert!(text.contains("Z180.0000"), "{text}");
+
+        job.profile.hop_mm = 1.01;
+        assert!(job.render(&never).is_err());
+        assert!(
+            job.check(&never)
+                .unwrap()
+                .iter()
+                .any(|i| i.error && i.text.contains("ベッド範囲外"))
+        );
     }
 
     #[test]
