@@ -429,7 +429,7 @@ fn inspect_native(b: &BrepValue, r: &mut Report, stop: &dyn Fn() -> bool) {
                     "declared_boundary_tolerance_mm": declared,
                     "model_absolute_mm": tol::ABS,
                     "stitch_mm": tol::STITCH,
-                    "preview_chord_policy_mm": tol::chord(b.body().size())
+                    "preview_chord_policy_mm": tol::body_chord(b.body())
                 }),
             );
         }
