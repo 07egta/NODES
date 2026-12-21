@@ -686,7 +686,8 @@ fn trimmed_line(
         }
         let first = point3(first.get())?;
         let last = point3(last.get())?;
-        Some(first + (last - first) * t)
+        let point = first + (last - first) * t;
+        (point.x.is_finite() && point.y.is_finite() && point.z.is_finite()).then_some(point)
     };
     let (Some(start), Some(end)) = (at(range[0]), at(range[1])) else {
         return Err("直線の NURBS 稜線の範囲を評価できません".into());
@@ -1588,6 +1589,48 @@ mod tests {
 
     /// A closed sphere face (one seam used twice) is split at the opposite meridian into two
     /// exact faces so the kernel can mesh it; the surface itself is unchanged.
+    #[test]
+    fn trimmed_nurbs_line_rejects_overflowing_range_evaluation() {
+        use cadmpeg_ir::geometry::nurbs::NurbsPoles3;
+        use cadmpeg_ir::ids::{EdgeId, PointId, VertexId};
+
+        let mut ir = CadIr::empty();
+        let point_id = PointId::mint("nodes:test:point#0").expect("point id");
+        let vertex_id = VertexId::mint("nodes:test:vertex#0").expect("vertex id");
+        ir.model.points.push(Point::new(
+            point_id.clone(),
+            finite_point([0.0, 0.0, 0.0]),
+            None,
+        ));
+        ir.model.vertices.push(Vertex {
+            id: vertex_id.clone(),
+            point: point_id,
+            tolerance: None,
+        });
+        let line = NurbsCurve::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            NurbsPoles3::Polynomial {
+                points: vec![
+                    finite_point([0.0, 0.0, 0.0]),
+                    finite_point([10.0, 0.0, 0.0]),
+                ],
+            },
+            false,
+        )
+        .expect("degree-1 line");
+        let edge = Edge {
+            id: EdgeId::mint("nodes:test:edge#0").expect("edge id"),
+            carrier: EdgeCarrier::Free,
+            start: vertex_id.clone(),
+            end: vertex_id,
+            tolerance: None,
+        };
+        let error = trimmed_line(&ir.model, &edge, &line, [0.0, 1.0e308])
+            .expect_err("an overflowing trimmed line must be refused");
+        assert!(error.contains("評価できません"), "{error}");
+    }
+
     #[test]
     fn a_closed_sphere_face_is_split_into_two_exact_faces() {
         let bytes = include_bytes!("../../tests/fixtures/rhino/sphere_r5_a80.3dm");
