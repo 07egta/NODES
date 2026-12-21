@@ -9,6 +9,7 @@ use crate::engine::{
     orient_outward, shape, sub, validate_mesh,
 };
 use crate::model::*;
+use crate::robust_geometry::{SegmentContact, segment_contact};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -1085,8 +1086,9 @@ fn segments_touch(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
     let d2 = orient2(c, d, b);
     let d3 = orient2(a, b, c);
     let d4 = orient2(a, b, d);
-    let strictly_across = |x: f64, y: f64| (x > EPS && y < -EPS) || (x < -EPS && y > EPS);
-    if strictly_across(d1, d2) && strictly_across(d3, d4) {
+    // A proper crossing is decided by exact signs: an absolute tolerance on the
+    // determinants (areas) would miss crossings of very short segments.
+    if segment_contact(a, b, c, d) == Some(SegmentContact::ProperCrossing) {
         return true;
     }
     (d1.abs() <= EPS && on_segment(c, d, a))
@@ -2062,6 +2064,10 @@ mod tests {
     fn segments_touch_detects_a_crossing_and_not_a_parallel_pair() {
         assert!(segments_touch([0., 0.], [2., 2.], [0., 2.], [2., 0.]));
         assert!(!segments_touch([0., 0.], [2., 0.], [0., 1.], [2., 1.]));
+        // A plus-shaped crossing whose determinants are below 1e-9.
+        for h in [1e-5, 1e-9, 1e-100] {
+            assert!(segments_touch([-h, 0.], [h, 0.], [0., -h], [0., h]));
+        }
     }
 
     // Frozen starting-main implementation for complete output comparison.

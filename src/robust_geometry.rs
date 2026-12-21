@@ -64,6 +64,8 @@ impl Interval {
 pub enum SignMethod {
     /// A strict sign certified by an error-bound or outward-rounded interval filter.
     IntervalFilter,
+    /// Exact sum of error-free products (floating-point expansion).
+    ExactExpansion,
     ExactInteger,
 }
 
@@ -118,32 +120,119 @@ fn bounded_difference(a: f64, b: f64) -> Option<f64> {
     }
 }
 
-// Each signed monomial contains at most three rounded differences and two
-// rounded products. Six terms need at most five further additions. With
-// u = EPSILON/2, gamma_10 < 11u; 32 EPSILON times the computed absolute
-// sum also allows for rounding that sum and the bound itself. The strict
-// test excludes cancellation and leaves the original filters in charge.
-// Only `orient2d` uses it; `orient3d` uses the tighter Shewchuk stage
-// (`orient3_fast`), which certifies every input this bound would.
-fn bounded_sum_sign<const N: usize>(terms: [f64; N]) -> Option<Ordering> {
-    let det: f64 = terms.iter().sum();
-    let magnitude: f64 = terms.iter().map(|x| x.abs()).sum();
-    let error = (32. * f64::EPSILON) * magnitude;
-    if det > error {
+/// Unit roundoff of binary64, 2^-53.
+const ROUNDOFF: f64 = f64::EPSILON / 2.;
+
+/// Shewchuk's (1997) stage A for orient2d. With the determinant evaluated as
+/// two products of rounded differences and one subtraction, the computed sign
+/// is correct when it exceeds `(3 + 16u)u * (|left| + |right|)`, provided no
+/// operation overflows or underflows; [`bounded_difference`] guarantees that.
+/// The strict test leaves exact zeros to the later stages.
+fn orient_fast(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<Ordering> {
+    const BOUND: f64 = (3. + 16. * ROUNDOFF) * ROUNDOFF;
+    let x = bounded_difference(b[0], a[0])?;
+    let y = bounded_difference(b[1], a[1])?;
+    let u = bounded_difference(c[0], a[0])?;
+    let v = bounded_difference(c[1], a[1])?;
+    let (left, right) = (x * v, y * u);
+    beyond(left - right, BOUND * (left.abs() + right.abs()))
+}
+
+/// The sign of `det` when its magnitude exceeds the error bound.
+fn beyond(det: f64, bound: f64) -> Option<Ordering> {
+    if det > bound {
         Some(Ordering::Greater)
-    } else if det < -error {
+    } else if -det > bound {
         Some(Ordering::Less)
     } else {
         None
     }
 }
 
-fn orient_fast(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<Ordering> {
-    let x = bounded_difference(b[0], a[0])?;
-    let y = bounded_difference(b[1], a[1])?;
-    let u = bounded_difference(c[0], a[0])?;
-    let v = bounded_difference(c[1], a[1])?;
-    bounded_sum_sign([x * v, -(y * u)])
+/// Stage A for incircle2d: `(10 + 96u)u * permanent` (Shewchuk 1997). Nonzero
+/// differences are limited to `[2^-200, 2^200]`, so every product of two is
+/// normal, a rounded 2x2 minor is zero or at least 2^-452, and every product
+/// of a lift and a minor is zero or normal and finite.
+fn incircle_fast(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> Option<Ordering> {
+    const BOUND: f64 = (10. + 96. * ROUNDOFF) * ROUNDOFF;
+    let difference = |q: [f64; 2], i: usize| {
+        let d = q[i] - p[i];
+        (d == 0. || (EXPANSION_LO..=EXPANSION_HI).contains(&d.abs())).then_some(d)
+    };
+    let (adx, ady) = (difference(a, 0)?, difference(a, 1)?);
+    let (bdx, bdy) = (difference(b, 0)?, difference(b, 1)?);
+    let (cdx, cdy) = (difference(c, 0)?, difference(c, 1)?);
+    let (bc, cb) = (bdx * cdy, cdx * bdy);
+    let (ca, ac) = (cdx * ady, adx * cdy);
+    let (ab, ba) = (adx * bdy, bdx * ady);
+    let alift = adx * adx + ady * ady;
+    let blift = bdx * bdx + bdy * bdy;
+    let clift = cdx * cdx + cdy * cdy;
+    let det = alift * (bc - cb) + blift * (ca - ac) + clift * (ab - ba);
+    let permanent = (bc.abs() + cb.abs()) * alift
+        + (ca.abs() + ac.abs()) * blift
+        + (ab.abs() + ba.abs()) * clift;
+    beyond(det, BOUND * permanent)
+}
+
+/// Magnitudes for which the product of two coordinates and its rounding error
+/// are both representable: the error is a multiple of at least 2^-1004.
+const PRODUCT_LO: f64 = f64::from_bits((1023 - 450) << 52);
+const PRODUCT_HI: f64 = f64::from_bits((1023 + 450) << 52);
+
+/// Exact sign of orient2d from the six coordinate products, with no rounded
+/// difference. `None` when a nonzero coordinate leaves `[2^-450, 2^450]`,
+/// where the error-free transforms no longer hold.
+fn orient2d_expansion(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<Ordering> {
+    if [a, b, c]
+        .iter()
+        .flatten()
+        .any(|x| *x != 0. && !(PRODUCT_LO..=PRODUCT_HI).contains(&x.abs()))
+    {
+        return None;
+    }
+    let mut expansion = [0.; 12];
+    let mut len = 0;
+    for (p, q) in [(a, b), (b, c), (c, a)] {
+        for (x, y) in [(p[0], q[1]), (-p[1], q[0])] {
+            let (product, error) = two_product(x, y);
+            grow_expansion(&mut expansion, &mut len, error);
+            grow_expansion(&mut expansion, &mut len, product);
+        }
+    }
+    expansion_sign(&expansion[..len])
+}
+
+/// Grow-Expansion with zero elimination: the first `len` words stay
+/// nonoverlapping and increasing in magnitude, and their sum stays exact.
+/// The caller provides one word per term added.
+fn grow_expansion<const N: usize>(expansion: &mut [f64; N], len: &mut usize, term: f64) {
+    if term == 0. {
+        return;
+    }
+    let mut q = term;
+    let mut kept = 0;
+    for k in 0..*len {
+        let (sum, tail) = two_sum(q, expansion[k]);
+        q = sum;
+        if tail != 0. {
+            expansion[kept] = tail;
+            kept += 1;
+        }
+    }
+    if q != 0. {
+        expansion[kept] = q;
+        kept += 1;
+    }
+    *len = kept;
+}
+
+/// The largest word of an expansion carries its sign.
+fn expansion_sign(expansion: &[f64]) -> Option<Ordering> {
+    match expansion.last() {
+        None => Some(Ordering::Equal),
+        Some(top) => top.partial_cmp(&0.),
+    }
 }
 
 /// Did the stored result u preserve the exact affine value a + t(b - a)?
@@ -450,11 +539,23 @@ pub fn orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<CertifiedSign> 
     if [a, b, c].iter().flatten().any(|x| !x.is_finite()) {
         return None;
     }
-    if let Some(sign) = orient_fast(a, b, c).or_else(|| orient_filter(a, b, c)) {
+    let filtered = |sign| CertifiedSign {
+        sign,
+        method: SignMethod::IntervalFilter,
+    };
+    if let Some(sign) = orient_fast(a, b, c) {
+        return Some(filtered(sign));
+    }
+    // Collinear and nearly collinear inputs skip the interval stage, which
+    // cannot certify a zero.
+    if let Some(sign) = orient2d_expansion(a, b, c) {
         return Some(CertifiedSign {
             sign,
-            method: SignMethod::IntervalFilter,
+            method: SignMethod::ExactExpansion,
         });
+    }
+    if let Some(sign) = orient_filter(a, b, c) {
+        return Some(filtered(sign));
     }
     let mut pos = [0; LIMBS];
     let mut neg = [0; LIMBS];
@@ -578,7 +679,7 @@ pub fn incircle2d(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> Option<
     if points.iter().flatten().any(|x| !x.is_finite()) {
         return None;
     }
-    if let Some(sign) = incircle_filter(a, b, c, p) {
+    if let Some(sign) = incircle_fast(a, b, c, p).or_else(|| incircle_filter(a, b, c, p)) {
         return Some(CertifiedSign {
             sign,
             method: SignMethod::IntervalFilter,
@@ -856,32 +957,11 @@ impl ExactMinors {
             }
             for m in minor {
                 let (p, e) = two_product(m, wi);
-                for term in [e, p] {
-                    if term == 0. {
-                        continue;
-                    }
-                    let mut q = term;
-                    let mut kept = 0;
-                    for k in 0..len {
-                        let (sum, tail) = two_sum(q, expansion[k]);
-                        q = sum;
-                        if tail != 0. {
-                            expansion[kept] = tail;
-                            kept += 1;
-                        }
-                    }
-                    if q != 0. {
-                        expansion[kept] = q;
-                        kept += 1;
-                    }
-                    len = kept;
-                }
+                grow_expansion(&mut expansion, &mut len, e);
+                grow_expansion(&mut expansion, &mut len, p);
             }
         }
-        Some(match len {
-            0 => Ordering::Equal,
-            _ => expansion[len - 1].partial_cmp(&0.)?,
-        })
+        expansion_sign(&expansion[..len])
     }
 }
 
@@ -1362,7 +1442,7 @@ mod tests {
             orient2d(a, b, c),
             Some(CertifiedSign {
                 sign: Ordering::Greater,
-                method: SignMethod::ExactInteger,
+                method: SignMethod::ExactExpansion,
             })
         );
         assert_eq!(
@@ -1465,5 +1545,141 @@ mod tests {
             segment_contact([0., 0.], [2., 0.], [1., 0.], [1., 0.]),
             Some(PointContact)
         );
+    }
+
+    /// Independent oracle: every coordinate used below is an integer multiple
+    /// of `unit`, and the determinants of those integers fit in i128.
+    fn integers<const N: usize>(p: [[f64; 2]; N]) -> [[i128; 2]; N] {
+        p.map(|q| q.map(|x| x as i128))
+    }
+
+    fn orient_oracle(p: [[f64; 2]; 3]) -> Ordering {
+        let [a, b, c] = integers(p);
+        ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).cmp(&0)
+    }
+
+    fn incircle_oracle(p: [[f64; 2]; 4]) -> Ordering {
+        let q = integers(p);
+        let [a, b, c] = [0, 1, 2].map(|i| [q[i][0] - q[3][0], q[i][1] - q[3][1]]);
+        let lift = |v: [i128; 2]| v[0] * v[0] + v[1] * v[1];
+        let cross = |u: [i128; 2], v: [i128; 2]| u[0] * v[1] - u[1] * v[0];
+        (lift(a) * cross(b, c) + lift(b) * cross(c, a) + lift(c) * cross(a, b)).cmp(&0)
+    }
+
+    fn nudge(x: f64, step: u64) -> f64 {
+        match step % 3 {
+            0 => x.next_down(),
+            1 => x,
+            _ => x.next_up(),
+        }
+    }
+
+    const PERMUTATIONS: [([usize; 3], bool); 6] = [
+        ([0, 1, 2], false),
+        ([1, 2, 0], false),
+        ([2, 0, 1], false),
+        ([1, 0, 2], true),
+        ([0, 2, 1], true),
+        ([2, 1, 0], true),
+    ];
+
+    #[test]
+    fn orient2d_stages_match_integer_oracle_near_collinear_at_all_scales() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut methods = [0_usize; 3];
+        let pow2 = |e: i32| f64::from_bits(((1023 + e) as u64) << 52);
+        for round in 0..4000 {
+            // Near 2^52 one ulp is one integer; near 2^30 the coordinates are
+            // small and many triples are exactly collinear.
+            let base = if round % 2 == 0 { pow2(52) } else { pow2(30) };
+            let (dx, dy) = ((next() % 1000) as f64, (next() % 1000) as f64);
+            let mut p: [[f64; 2]; 3] = std::array::from_fn(|_| {
+                let t = (next() % 4096) as f64;
+                [base + t * dx, base + t * dy]
+            });
+            if round % 3 != 0 {
+                p[2] = p[2].map(|x| nudge(x, next()).round());
+            }
+            let want = orient_oracle(p);
+            for scale in [pow2(-700), pow2(-400), 1., pow2(400), pow2(700)] {
+                let q = p.map(|v| v.map(|x| x * scale));
+                for (order, odd) in PERMUTATIONS {
+                    let got = orient2d(q[order[0]], q[order[1]], q[order[2]]).unwrap();
+                    let want = if odd { want.reverse() } else { want };
+                    assert_eq!(got.sign, want, "{q:?} {order:?}");
+                    methods[got.method as usize] += 1;
+                }
+            }
+        }
+        // Filter, expansion and integer stages were all exercised.
+        assert!(methods.iter().all(|&n| n > 0), "{methods:?}");
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(orient2d([0.; 2], [1., 0.], [bad, 0.]).is_none());
+        }
+    }
+
+    #[test]
+    fn incircle_filter_matches_integer_oracle_near_cocircular() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        // Lattice points of the circle of radius 5.
+        let circle: [[f64; 2]; 12] = [
+            [5., 0.],
+            [4., 3.],
+            [3., 4.],
+            [0., 5.],
+            [-3., 4.],
+            [-4., 3.],
+            [-5., 0.],
+            [-4., -3.],
+            [-3., -4.],
+            [0., -5.],
+            [3., -4.],
+            [4., -3.],
+        ];
+        let pow2 = |e: i32| f64::from_bits(((1023 + e) as u64) << 52);
+        let (mut decided, mut left) = (0, 0);
+        for round in 0..4000 {
+            let base = if round % 2 == 0 { pow2(52) } else { 0. };
+            let size = (1 + next() % (1 << 20)) as f64;
+            let mut p: [[f64; 2]; 4] = std::array::from_fn(|_| {
+                circle[(next() % 12) as usize].map(|x| base + 16. * pow2(20) + x * size)
+            });
+            if round % 3 != 0 {
+                p[3] = p[3].map(|x| nudge(x, next()).round());
+            }
+            if round % 7 == 0 {
+                p[3] = p[3].map(|x| x + (next() % 1000) as f64);
+            }
+            let want = incircle_oracle(p);
+            // The static stage accepts differences in [2^-200, 2^200] only.
+            for scale in [pow2(-500), pow2(-100), 1., pow2(100), pow2(500)] {
+                let q = p.map(|v| v.map(|x| x * scale));
+                match incircle_fast(q[0], q[1], q[2], q[3]) {
+                    Some(sign) => {
+                        decided += 1;
+                        assert_eq!(sign, want, "{q:?}");
+                    }
+                    None => left += 1,
+                }
+                for (order, odd) in PERMUTATIONS {
+                    let got = incircle2d(q[order[0]], q[order[1]], q[order[2]], q[3]).unwrap();
+                    let want = if odd { want.reverse() } else { want };
+                    assert_eq!(got.sign, want, "{q:?} {order:?}");
+                }
+            }
+        }
+        assert!(decided > 0 && left > 0, "decided {decided}, left {left}");
     }
 }
