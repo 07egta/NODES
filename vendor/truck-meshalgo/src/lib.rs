@@ -28,6 +28,7 @@ use truck_polymesh::{StandardVertex as Vertex, *};
 /// - investigates positional relations between mesh and point clouds.
 #[cfg(feature = "analyzers")]
 pub mod analyzers;
+pub mod cancel;
 mod common;
 /// Edits meshes. Add normals, optimizing data, and so on.
 #[cfg(feature = "filters")]

@@ -95,6 +95,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> (Option<Ac
                                     (DataType::Any, "Any"),
                                     (DataType::Gcode, "G-code"),
                                     (DataType::Plane, "Plane"),
+                                    (DataType::Text, "Text"),
                                 ] {
                                     let (rect, _) = ui.allocate_exact_size(
                                         egui::vec2(26.0, 22.0),

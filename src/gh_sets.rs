@@ -40,6 +40,7 @@ const TREE_KINDS: &[K] = &[
     K::TreeExplodeIndex,
     K::TreeMergeMany,
     K::SplitTree,
+    K::ShiftPaths,
 ];
 
 /// Nodes that read a whole list per matched branch.
@@ -276,6 +277,22 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 g("b", "データ B", DataType::Any),
                 g("c", "データ C", DataType::Any),
                 g("d", "データ D", DataType::Any)
+            ]
+        ),
+        K::ShiftPaths => node_spec!(
+            "パスをシフト",
+            "正の整数はパスの先頭、負の整数は末尾から階層を削除します。0 は変更なし。同じパスの枝は元の順番で連結し、空枝も保持します。枝の深さ以上を削除するとエラーです。オフセットは先頭の値を使います。",
+            "shift paths pshift tree signed offset パス シフト 階層",
+            DataType::Any,
+            [
+                g("tree", "ツリー", DataType::Any),
+                i(
+                    "offset",
+                    "オフセット",
+                    -1.,
+                    i32::MIN as f64,
+                    i32::MAX as f64
+                )
             ]
         ),
         _ => None,
@@ -718,7 +735,15 @@ pub fn run_list(
             if first.is_empty() {
                 return Ok(Vec::new());
             }
-            let mut out: Vec<Value> = first.iter().take(target).cloned().collect();
+            let mut out: Vec<Value> = if longest && target > first.len() {
+                // The padded result is already bounded. Allocate its final storage
+                // before copying the prefix; do not grow a short temporary vector.
+                let mut padded = Vec::with_capacity(target);
+                padded.extend_from_slice(first);
+                padded
+            } else {
+                first.iter().take(target).cloned().collect()
+            };
             if let Some(last) = first.last() {
                 while out.len() < target {
                     out.push(last.clone());
@@ -834,6 +859,14 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
             }
             out
         }
+        K::ShiftPaths => {
+            let offset = first_number(&inputs[1])?;
+            let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+            if offset.fract() != 0. || !range.contains(&offset) {
+                return Err("オフセットは符号付き32ビット整数にしてください。".into());
+            }
+            dt::shift_paths(tree, offset as i32)?
+        }
         K::TreeMergeMany => dt::merge(inputs)?,
         _ => return Err("このノードは未対応です。".into()),
     };
@@ -882,7 +915,7 @@ mod tests {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
             assert!(!(is_list_kind(*kind) && is_tree_kind(*kind)), "{kind:?}");
         }
-        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 20);
+        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 21);
         for kind in LIST_KINDS.iter().chain(TREE_KINDS) {
             assert!(K::all().contains(kind), "{kind:?} missing from all()");
         }
