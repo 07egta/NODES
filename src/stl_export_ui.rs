@@ -1248,6 +1248,16 @@ mod split_overwrite_tests {
         ui
     }
 
+    fn assert_binary_stl_triangles(path: &Path, triangles: usize) {
+        let bytes = std::fs::read(path).unwrap();
+        assert!(bytes.starts_with(b"NODES binary STL"));
+        assert_eq!(bytes.len(), 84 + 50 * triangles);
+        assert_eq!(
+            u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize,
+            triangles
+        );
+    }
+
     #[test]
     fn normal_split_picker_waits_to_replace_the_actual_numbered_files() {
         let dir = Temp::new("confirm");
@@ -1314,16 +1324,8 @@ mod split_overwrite_tests {
 
         ui.approve_split_overwrite(&src);
         assert!(ui.split_overwrite.is_none());
-        assert!(
-            std::fs::read(&first)
-                .unwrap()
-                .starts_with(b"NODES binary STL")
-        );
-        assert!(
-            std::fs::read(&second)
-                .unwrap()
-                .starts_with(b"NODES binary STL")
-        );
+        assert_binary_stl_triangles(&first, 1);
+        assert_binary_stl_triangles(&second, 1);
         assert!(ui.take_output_stl_success());
         assert!(!base.exists());
     }
@@ -1408,19 +1410,17 @@ mod split_overwrite_tests {
             assert!(ui.pick_request(&src).is_some());
             ui.finish_picker(&src, &base);
             assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
-            let target = if split {
-                dir.0.join("part_02.stl")
+            // split_sources has two single-triangle bodies: split exports one
+            // triangle per numbered file, while the single file has both.
+            let (target, triangles) = if split {
+                (dir.0.join("part_02.stl"), 1)
             } else {
-                base
+                (base, 2)
             };
             // The untouched previous output still has the one-click path.
             assert!(ui.quick(&src).is_none());
             assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
-            assert!(
-                std::fs::read(&target)
-                    .unwrap()
-                    .starts_with(b"NODES binary STL")
-            );
+            assert_binary_stl_triangles(&target, triangles);
 
             std::fs::remove_file(&target).unwrap();
             std::fs::write(&target, b"externally replaced output").unwrap();
@@ -1436,11 +1436,7 @@ mod split_overwrite_tests {
             assert!(!ui.take_output_stl_success());
             ui.approve_split_overwrite(&src);
             assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
-            assert!(
-                std::fs::read(&target)
-                    .unwrap()
-                    .starts_with(b"NODES binary STL")
-            );
+            assert_binary_stl_triangles(&target, triangles);
             assert!(ui.quick(&src).is_none());
             assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
         }
