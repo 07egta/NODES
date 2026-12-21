@@ -580,6 +580,28 @@ mod tests {
         }
     }
 
+    /// Far from the origin a part under a millimetre still has its full-size volume and area;
+    /// only the centre loses what f64 spacing at the offset costs. Translating the measured
+    /// centre back by `+ c` rounds to at most half a spacing, and `c` is itself a rounded box
+    /// centre, so four spacings cover both. `at = 2^17 mm` (about 1e5 mm) makes the spacing
+    /// exactly `2^17 * EPSILON = 2^-35 mm`.
+    #[test]
+    fn a_far_part_under_a_millimetre_measures_as_its_full_size_copy() {
+        let full = measure_mass(&torus(Vec3::ZERO, 16.0, 6.0).unwrap()).unwrap();
+        let at = Vec3::new(131072.0, 0.0, 0.0); // 2^17 mm
+        // |x| * EPSILON is between one and two ULPs of x; at a power of two it is the ULP.
+        let spacing = at.x * f64::EPSILON;
+        for s in [1e-2, 1e-3] {
+            let small = torus(at, 16.0 * s, 6.0 * s).unwrap();
+            let m = measure_mass(&small).unwrap();
+            let (volume, area) = (m.volume / s.powi(3), m.area / s.powi(2));
+            assert!((volume / full.volume - 1.0).abs() <= 1e-9, "scale {s:e}: volume {volume} against {}", full.volume);
+            assert!((area / full.area - 1.0).abs() <= 1e-9, "scale {s:e}: area {area} against {}", full.area);
+            let want = at + full.centroid * s;
+            assert!(m.centroid.dist(want) <= 4.0 * spacing, "scale {s:e}: centre {:?} against {want:?}, spacing {spacing:e}", m.centroid);
+        }
+    }
+
     /// A 10 mm cube at `at`, each side in n × n squares of two triangles, one face per side;
     /// without its first `open` triangles.
     fn cube(at: Vec3, n: usize, open: usize) -> Mesh {
