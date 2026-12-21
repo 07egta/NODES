@@ -4260,8 +4260,8 @@ impl NodesApp {
         ) && let Some(Ok(tree)) = self.evaluation.as_ref().and_then(|e| e.outputs.get(&id))
             && let Some(note) = tree
                 .branches
-                .iter()
-                .flat_map(|(_, values)| values.iter())
+                .values()
+                .flatten()
                 .find_map(nodes::kernel_ops::measurement_note)
         {
             ui.label(RichText::new(note).size(12.).color(theme::error()));
