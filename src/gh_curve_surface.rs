@@ -943,8 +943,15 @@ fn curve_plane_sample_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
     let (mut path, closed) = if let Some(gm) = curved {
         (gm.preview(DENSE, stop)?, gm.closed()?)
     } else {
+        // Degree-one geometry is handled from the stored vertices, but its
+        // actual closure is authoritative: a closed flag on open degree-one
+        // geometry must not synthesize a phantom closing edge.
+        let closed = match c.geometry.as_ref() {
+            Some(gm) => gm.closed()?,
+            None => c.closed,
+        };
         let mut count = c.points.len();
-        if c.closed && count > 1 && c.points.first() == c.points.last() {
+        if closed && count > 1 && c.points.first() == c.points.last() {
             count -= 1;
         }
         if count < 2 {
@@ -953,7 +960,7 @@ fn curve_plane_sample_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
         if count > MAX_POINTS * 2 {
             return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
         }
-        (c.points[..count].to_vec(), c.closed)
+        (c.points[..count].to_vec(), closed)
     };
     if closed && let Some(&first) = path.first() {
         path.push(first);

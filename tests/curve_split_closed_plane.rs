@@ -247,6 +247,42 @@ fn closed_flag_with_open_analytic_geometry_returns_original() {
 }
 
 #[test]
+fn closed_flag_with_open_degree_one_geometry_returns_original() {
+    // Same inconsistency as above, but with degree-1 geometry: a closed flag
+    // on a genuinely open polyline must not synthesize a closing edge. The
+    // real open chain crosses z=0 once ([0, 0, 0]); only the phantom closing
+    // segment [2, 0, 1] -> [-1, 0, -1] would add a second crossing and turn
+    // this into a cyclic two-piece split.
+    let points: [P; 3] = [[-1., 0., -1.], [1., 0., 1.], [2., 0., 1.]];
+    let geometry = CurveGeometry::nurbs(NurbsCurve::polyline(points.to_vec(), false).unwrap());
+    assert_eq!(geometry.as_nurbs().map(|n| n.degree()), Some(1));
+    assert!(!geometry.closed().unwrap());
+    let curve = Arc::new(Curve {
+        points: points.to_vec(),
+        closed: true,
+        geometry: Some(geometry),
+    });
+    let value = Value::Curve(Arc::clone(&curve));
+    assert_original(&split(&value, 2., 0.), &curve);
+}
+
+#[test]
+fn closed_at_point_limit_oversized_piece_returns_original() {
+    // 8192 distinct stored points (the sample-path limit) with a single
+    // negative excursion at index 1. The two crossings on segments 0->1 and
+    // 1->2 leave a 3-point piece and a large piece holding 8191 stored
+    // vertices plus both exact cut points: 8193 points. That exceeds the
+    // piece limit, so the split must fall back to the original exact Value
+    // instead of propagating the point-count error.
+    let points: Vec<P> = (0..8192)
+        .map(|k| if k == 1 { [1., 0., -1.] } else { [k as f64, 0., 1.] })
+        .collect();
+    assert_eq!(points.len(), 8192);
+    let (value, original) = closed_poly(&points);
+    assert_original(&split(&value, 2., 0.), &original);
+}
+
+#[test]
 fn closed_ordinary_crossings_preserve_the_1292_order() {
     let rect = [[0., 0., 0.], [4., 0., 0.], [4., 2., 0.], [0., 2., 0.]];
     let long = vec![[1., 0., 0.], [4., 0., 0.], [4., 2., 0.], [1., 2., 0.]];

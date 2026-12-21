@@ -138,7 +138,14 @@ pub(super) fn run(
 
     let mut out = Vec::new();
     for piece in usable {
-        out.push(exact_poly_value(piece)?);
+        // A piece that cannot be represented exactly (for example one that
+        // grows past the point limit by adding its two cut points) must not
+        // turn the whole split into a partial result or an error; keep the
+        // original exact Value instead.
+        let Ok(value) = exact_poly_value(piece) else {
+            return original();
+        };
+        out.push(value);
     }
 
     // Completeness: consecutive pieces share the exact cut point cyclically, and
