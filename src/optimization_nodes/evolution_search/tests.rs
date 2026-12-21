@@ -376,6 +376,32 @@ fn duplicate_objective_crowding_uses_gene_spread_instead_of_attempt_id() {
 }
 
 #[test]
+fn partial_duplicate_objective_crowding_uses_gene_spread_without_touching_distinct() {
+    let candidate = |id, gene, objective| Candidate {
+        id,
+        genes: vec![gene],
+        objectives: vec![objective],
+        constraints: Vec::new(),
+        violation: 0.,
+    };
+    let pop = vec![
+        candidate(0, 0.0, 0.),
+        candidate(1, 0.1, 1.),
+        candidate(2, 0.2, 1.),
+        candidate(3, 0.5, 1.),
+        candidate(4, 0.8, 1.),
+        candidate(5, 1.0, 2.),
+    ];
+    let front: Vec<usize> = (0..pop.len()).collect();
+    let mut distance = vec![0.; pop.len()];
+    crowding(&pop, &front, 1, &mut distance);
+    assert_eq!(distance[1], 0.5, "{distance:?}");
+    assert_eq!(distance[4], 0.5, "{distance:?}");
+    assert!(distance[2] > 0., "{distance:?}");
+    assert!(distance[3] > distance[2], "{distance:?}");
+}
+
+#[test]
 fn observed_graph_progress_and_verified_atomic_adoption() {
     let mut graph = Graph::default();
     let x = node(&mut graph, NodeKind::Number);

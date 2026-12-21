@@ -438,17 +438,24 @@ fn add_spread(
 
 fn crowding(pop: &[Candidate], front: &[usize], dimensions: usize, distance: &mut [f64]) {
     let mut order = Vec::with_capacity(front.len());
-    let mut varied = false;
     for d in 0..dimensions {
-        varied = add_spread(pop, front, distance, &mut order, |c| c.objectives[d]) || varied;
+        add_spread(pop, front, distance, &mut order, |c| c.objectives[d]);
     }
-    // When every objective is constant/duplicated across the front, objective
-    // crowding cannot spread survivors. Normalize by gene coordinates so the
-    // choice is not left only to the attempt-ID tie-break.
-    if !varied && !front.is_empty() {
-        let gene_dimensions = pop[front[0]].genes.len();
-        for d in 0..gene_dimensions {
-            add_spread(pop, front, distance, &mut order, |c| c.genes[d]);
+    // Zero crowding identifies duplicate-objective interiors (including a front
+    // whose objectives are all identical). Add normalized gene-space spread
+    // only to those candidates so survivors are not chosen by attempt ID alone,
+    // while leaving crowding of distinct-objective candidates unchanged.
+    if front.is_empty() || front.iter().all(|&i| distance[i] != 0.) {
+        return;
+    }
+    let mut gene_distance = vec![0.; distance.len()];
+    let gene_dimensions = pop[front[0]].genes.len();
+    for d in 0..gene_dimensions {
+        add_spread(pop, front, &mut gene_distance, &mut order, |c| c.genes[d]);
+    }
+    for &i in front {
+        if distance[i] == 0. {
+            distance[i] = gene_distance[i];
         }
     }
 }
