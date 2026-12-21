@@ -1,14 +1,7 @@
 name: Command palette keyboard (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - src/command_palette.rs
-      - .github/workflows/command-palette-keyboard.yml
-      - docs/development/COMMAND_PALETTE_KEYBOARD_FIXTURE.md
-  push:
-    branches:
-      - fix/command-palette-keyboard-focus-20261208
   workflow_dispatch:
 
 permissions:

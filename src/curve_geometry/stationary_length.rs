@@ -26,19 +26,48 @@ pub(super) fn with_zero_speed_breaks(
     breaks: Vec<f64>,
     cancel: &dyn Fn() -> bool,
 ) -> R<Vec<f64>> {
+    zero_speed_breaks(curve, breaks, cancel, true)
+}
+
+/// `certify` = false runs the sampling search on every span the cone test
+/// does not clear (the reference the certified skip must reproduce).
+fn zero_speed_breaks(
+    curve: &CurveGeometry,
+    breaks: Vec<f64>,
+    cancel: &dyn Fn() -> bool,
+    certify: bool,
+) -> R<Vec<f64>> {
     let Some(n) = curve.as_nurbs() else {
         return Ok(breaks);
     };
     if n.degree < 2 {
         return Ok(breaks);
     }
+    let [ia, ib] = curve.interval;
+    // Evaluator speed at each break, computed on first use.
+    let mut ends = vec![None; breaks.len()];
+    let mut end_speed = |i: usize| {
+        *ends[i].get_or_insert_with(|| probe(curve, breaks[i]).map_or(f64::NAN, |(_, s, _)| s))
+    };
     let mut out = Vec::with_capacity(breaks.len());
-    for w in breaks.windows(2) {
+    for (i, w) in breaks.windows(2).enumerate() {
         stopped(cancel)?;
         out.push(w[0]);
-        if !cone_bounded(curve, w[0], w[1]) {
-            out.extend(span_minima(curve, w[0], w[1], cancel)?);
+        if cone_bounded(curve, w[0], w[1]) {
+            continue;
         }
+        // A certified speed floor above NEAR_ZERO_RATIO of the certified
+        // maximum means no minimum the sampling search finds could pass its
+        // acceptance test, so that search would add nothing here.
+        if certify && let (Ok(t0), Ok(t1)) = (curve.native(w[0]), curve.native(w[1])) {
+            let (lo, hi) = (t0.min(t1), t0.max(t1));
+            let ends = [end_speed(i), end_speed(i + 1)];
+            let scale = (ib - ia).abs() / (hi - lo);
+            if speed_bound::speed_stays_above(n, lo, hi, scale, ends, NEAR_ZERO_RATIO) {
+                continue;
+            }
+        }
+        out.extend(span_minima(curve, w[0], w[1], cancel)?);
     }
     out.extend(breaks.last());
     Ok(out)
@@ -222,6 +251,8 @@ fn root(
     let (_, s_hi, _) = probe(curve, hi)?;
     Some(if s_lo <= s_hi { lo } else { hi })
 }
+
+mod speed_bound;
 
 #[cfg(test)]
 mod adversarial_tests;

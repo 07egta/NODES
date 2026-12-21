@@ -30,6 +30,12 @@ macro_rules! tr {
 }
 pub(crate) use tr;
 
+/// SolidCraft: `None` once the caller's cancel check says stop (see `truck_meshalgo::cancel`):
+/// a set operation then gives up at its next step.
+pub(crate) fn going_on() -> Option<()> {
+    (!truck_meshalgo::cancel::cancelled()).then_some(())
+}
+
 mod healing;
 pub use healing::{RobustSplitClosedEdgesAndFaces, SplitClosedEdgesAndFaces};
 mod transversal;
@@ -40,4 +46,8 @@ pub use transversal::{
 // SolidCraft: exercised by kernel regressions in the workspace CI.
 #[doc(hidden)]
 pub use transversal::IntersectionCurveWithParameters;
+#[doc(hidden)]
+pub use transversal::construct_polylines;
+#[doc(hidden)]
+pub use transversal::with_reversed_intersection_chains;
 mod alternative;
