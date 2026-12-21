@@ -72,6 +72,8 @@ mod work_plane_ui;
 
 mod design_study;
 #[cfg(test)]
+mod library_favorite_keyboard_tests;
+#[cfg(test)]
 mod save_filesystem_boundary_tests;
 #[path = "statusbar_metrics.rs"]
 mod statusbar_metrics;
@@ -3585,14 +3587,41 @@ impl NodesApp {
                     self.library_purpose = None;
                     ui.ctx().request_repaint();
                 }
-                let mut list = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                let (fresh_activation, repeated_activation) = ctx.input(|input| {
+                    let mut fresh = false;
+                    let mut repeated = false;
+                    for event in &input.events {
+                        if let egui::Event::Key {
+                            key: egui::Key::Space | egui::Key::Enter,
+                            pressed: true,
+                            repeat,
+                            ..
+                        } = event
+                        {
+                            fresh |= !*repeat;
+                            repeated |= *repeat;
+                        }
+                    }
+                    (fresh, repeated)
+                });
+                let mut list = egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .animated(!fresh_activation);
                 if search_changed
                     || previous_purpose != self.library_purpose
                     || previous_filter != self.library_filter
                 {
                     list = list.vertical_scroll_offset(0.);
                 }
-                list.show(ui, |ui| {
+                #[cfg(test)]
+                let scroll_before = ui.ctx().input(|input| {
+                    (
+                        input.pointer.interact_pos(),
+                        input.raw_scroll_delta,
+                        input.smooth_scroll_delta,
+                    )
+                });
+                let _library_list = list.show(ui, |ui| {
                     let mut last = "";
                     for kind in ordered {
                         let spec = kind.spec();
@@ -3606,16 +3635,66 @@ impl NodesApp {
                         }
                         ui.horizontal(|ui| {
                             let starred = self.shelf.is_favorite(kind);
-                            if ui
-                                .small_button(if starred { "★" } else { "☆" })
-                                .on_hover_text(if starred {
-                                    "お気に入りから外す"
+                            let favorite_button = ui
+                                .push_id(
+                                    ("library-favorite", std::mem::discriminant(&kind)),
+                                    |ui| ui.small_button(if starred { "★" } else { "☆" }),
+                                )
+                                .inner;
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|data| {
+                                data.insert_temp(
+                                    egui::Id::new((
+                                        "library-favorite-test-response",
+                                        std::mem::discriminant(&kind),
+                                    )),
+                                    (
+                                        favorite_button.id,
+                                        favorite_button.rect,
+                                        favorite_button.interact_rect,
+                                    ),
+                                );
+                            });
+                            let action = || {
+                                if starred {
+                                    format!("「{}」をお気に入りから外す", spec.label)
                                 } else {
-                                    "お気に入りに追加"
-                                })
-                                .clicked()
+                                    format!("「{}」をお気に入りに追加", spec.label)
+                                }
+                            };
+                            // Keep the compact star, but name its action when
+                            // reached via Tab as well as when hovered.
+                            if favorite_button.has_focus()
+                                && favorite_button
+                                    .interact_rect
+                                    .contains(favorite_button.rect.center())
                             {
-                                favorite = Some(kind);
+                                favorite_button.show_tooltip_text(action());
+                            } else {
+                                favorite_button.clone().on_hover_ui(|ui| {
+                                    ui.label(action());
+                                });
+                            }
+                            if favorite_button.clicked() {
+                                let keyboard_activation = favorite_button.has_focus()
+                                    && (fresh_activation || repeated_activation)
+                                    && !favorite_button.clicked_by(egui::PointerButton::Primary);
+                                if !keyboard_activation {
+                                    favorite = Some(kind);
+                                } else if fresh_activation {
+                                    if favorite_button.interact_rect.is_positive() {
+                                        favorite = Some(kind);
+                                    } else {
+                                        // A focused control can receive a synthetic click while
+                                        // entirely out of view. Reveal first, then require a new press.
+                                        ctx.input_mut(|input| input.smooth_scroll_delta.y = 0.);
+                                        favorite_button.scroll_to_me_animation(
+                                            Some(egui::Align::Center),
+                                            egui::style::ScrollAnimation::none(),
+                                        );
+                                        ctx.request_repaint();
+                                    }
+                                }
                             }
                             let (r, _) =
                                 ui.allocate_exact_size(egui::vec2(6., 17.), Sense::hover());
@@ -3649,6 +3728,24 @@ impl NodesApp {
                     if ui.small_button("新規作品…").clicked() {
                         self.open_new_project_dialog();
                     }
+                });
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::new("library-favorite-test-scroll"),
+                        (
+                            _library_list.inner_rect,
+                            _library_list.content_size,
+                            _library_list.state.offset,
+                        ),
+                    );
+                });
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::new("library-favorite-test-scroll-input-before"),
+                        scroll_before,
+                    );
                 });
                 if let Some(kind) = favorite {
                     self.toggle_favorite(kind);
