@@ -356,7 +356,8 @@ fn keep(worst: &mut Option<SeamWorst>, value: f64, at: Vec3, edge_fraction: f64)
 /// A face's surface, kept over the stations of one edge so each search can start at the last
 /// answer (stations run along the edge, so the parameters move smoothly).
 struct FaceSurface {
-    surface: mt::Surface,
+    /// The surface, with the grid of its cold searches kept for the edge's later stations.
+    search: crate::nearest_search::NearestSearch,
     hint: Option<(f64, f64)>,
 }
 
@@ -364,7 +365,7 @@ impl FaceSurface {
     /// The face's own outward-facing surface (`oriented_surface`: a reversed face's surface is
     /// inverted, so its normal is the material's outward normal).
     fn new(face: &mt::Face) -> Self {
-        Self { surface: face.oriented_surface(), hint: None }
+        Self { search: crate::nearest_search::NearestSearch::new(face.oriented_surface()), hint: None }
     }
 
     /// The nearest point of the surface to `p`, the outward unit normal there and the
@@ -375,12 +376,17 @@ impl FaceSurface {
         // the antipode on a cylinder. It is a stationary point of distance
         // too. Refinement deliberately visits nonconsecutive stations, so
         // compare against a fresh projection if the seed misses the edge.
-        let candidate = |hint| {
-            let uv = self.surface.search_nearest_parameter(p3(p), hint, 100)?;
+        let search = &self.search;
+        let surface = search.surface();
+        let candidate = |hint: Option<(f64, f64)>| {
+            let uv = match hint {
+                Some(hint) => surface.search_nearest_parameter(p3(p), hint, 100)?,
+                None => search.nearest(p3(p), 100)?,
+            };
             if !(uv.0.is_finite() && uv.1.is_finite()) {
                 return None;
             }
-            let q = from_p3(self.surface.subs(uv.0, uv.1));
+            let q = from_p3(surface.subs(uv.0, uv.1));
             let residual = q.dist(p);
             residual.is_finite().then_some((uv, q, residual))
         };
@@ -392,7 +398,7 @@ impl FaceSurface {
             best = Some(cold);
         }
         let (uv, q, _) = best?;
-        let n = self.surface.normal(uv.0, uv.1);
+        let n = self.search.surface().normal(uv.0, uv.1);
         let normal = Vec3::new(n.x, n.y, n.z).normalized()?;
         self.hint = Some(uv);
         Some((q, normal, uv))
@@ -406,8 +412,8 @@ impl FaceSurface {
     /// the surface has no curvature.
     fn normal_curvature(&self, uv: (f64, f64), normal: Vec3, direction: Vec3) -> Option<f64> {
         use mt::ParametricSurface;
-        let ru = vec3(self.surface.uder(uv.0, uv.1));
-        let rv = vec3(self.surface.vder(uv.0, uv.1));
+        let ru = vec3(self.search.surface().uder(uv.0, uv.1));
+        let rv = vec3(self.search.surface().vder(uv.0, uv.1));
         let (ru_len, rv_len) = (ru.len(), rv.len());
         if !(ru_len > 0.0 && rv_len > 0.0) {
             return None;
@@ -432,9 +438,9 @@ impl FaceSurface {
             return None;
         }
         let second = normal.dot(
-            vec3(self.surface.uuder(uv.0, uv.1)) * (du * du)
-                + vec3(self.surface.uvder(uv.0, uv.1)) * (2.0 * du * dv)
-                + vec3(self.surface.vvder(uv.0, uv.1)) * (dv * dv),
+            vec3(self.search.surface().uuder(uv.0, uv.1)) * (du * du)
+                + vec3(self.search.surface().uvder(uv.0, uv.1)) * (2.0 * du * dv)
+                + vec3(self.search.surface().vvder(uv.0, uv.1)) * (dv * dv),
         );
         (second / (speed * speed)).is_finite().then_some(second / (speed * speed))
     }
