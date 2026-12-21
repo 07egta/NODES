@@ -1017,6 +1017,7 @@ impl<'a> Build<'a> {
         Ok(controls)
     }
 
+    #[allow(clippy::needless_range_loop)] // face_number also names the face in errors
     fn make_loops(&mut self) -> Result<(), String> {
         let mut planned: Vec<PlannedCoedge> = Vec::new();
         let mut loops = Vec::new();
@@ -2124,10 +2125,12 @@ fn insert_homogeneous_knot(
         return Err("ノット挿入の分母が正ではありません".into());
     }
     let weight = (knot - knots[mix]) / denominator;
-    let mut row = Vec::with_capacity(v_count);
-    for v in 0..v_count {
-        row.push(lerp_homogeneous(rows[mix][v], rows[mix - 1][v], weight));
-    }
+    let row: Vec<_> = rows[mix]
+        .iter()
+        .zip(&rows[mix - 1])
+        .take(v_count)
+        .map(|(&a, &b)| lerp_homogeneous(a, b, weight))
+        .collect();
     inserted.push(row);
     for row in rows.iter().skip(mix) {
         inserted.push(row.clone());
