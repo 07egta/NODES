@@ -262,8 +262,9 @@ fn collision(poly0: &PolygonMesh, poly1: &PolygonMesh) -> Vec<(Point3, Point3)> 
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
-        // Indexed parallel collect: results in the same order as the sequential loop.
-        pairs.par_iter().filter_map(test).collect()
+        // Indexed parallel collect: results in the same order as the sequential loop. On the
+        // workers of this job alone (see `crate::cancel::isolated`).
+        cancel::isolated(|| pairs.par_iter().filter_map(test).collect())
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -283,7 +284,7 @@ fn are_colliding(poly0: &PolygonMesh, poly1: &PolygonMesh) -> Option<(Point3, Po
     {
         use rayon::prelude::*;
         // The first collision in sweep order, as the sequential search returns.
-        pairs.par_iter().find_map_first(test)
+        cancel::isolated(|| pairs.par_iter().find_map_first(test))
     }
     #[cfg(target_arch = "wasm32")]
     {
