@@ -150,12 +150,14 @@ pub struct BrepValue {
     closed: bool,
     native_closed: bool,
     recovered_boolean_preview: bool,
+    uncertified_boolean_recovery: bool,
 }
 
 impl PartialEq for BrepValue {
     fn eq(&self, other: &Self) -> bool {
         self.native_closed == other.native_closed
             && self.recovered_boolean_preview == other.recovered_boolean_preview
+            && self.uncertified_boolean_recovery == other.uncertified_boolean_recovery
             && self.closed == other.closed
             && (Arc::ptr_eq(&self.preview, &other.preview) || self.preview == other.preview)
     }
@@ -191,6 +193,7 @@ impl BrepValue {
             closed,
             native_closed,
             recovered_boolean_preview: false,
+            uncertified_boolean_recovery: false,
         })
     }
     pub fn body(&self) -> &Body {
@@ -209,6 +212,10 @@ impl BrepValue {
     /// Does not prove surface/edge consistency or absence of self-intersection.
     pub fn native_is_closed(&self) -> bool {
         self.native_closed
+    }
+    /// An evaluation-time notice; absence is not an exactness certificate.
+    pub fn has_uncertified_boolean_recovery(&self) -> bool {
+        self.uncertified_boolean_recovery
     }
     /// Whether the display/STL mesh itself is watertight.
     pub fn mesh_is_watertight(&self) -> bool {
@@ -1543,7 +1550,17 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
     };
     require_closed_brep(what, a, stop)?;
     require_closed_brep(what, b, stop)?;
-    match kernel(what, stop, || sk::boolean(a.body(), b.body(), kop))? {
+    let (accepted, recovery_notice) = kernel(what, stop, || {
+        let (result, observation) =
+            sk::observe_boolean_diagnostics(|| sk::boolean(a.body(), b.body(), kop));
+        result.map(|accepted| {
+            (
+                accepted,
+                sk::boolean_checked::recovery_not_certified(&observation),
+            )
+        })
+    })?;
+    match accepted {
         Some(body) => {
             require_brep_topology(what, &body, stop)?;
             let mut result = brep(body, stop)?;
@@ -1558,6 +1575,7 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
                 result.recovered_boolean_preview = true;
             }
             require_closed_preview(what, &result, stop)?;
+            result.uncertified_boolean_recovery = recovery_notice;
             Ok(result)
         }
         None => Err(format!(
