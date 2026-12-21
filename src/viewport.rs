@@ -4877,6 +4877,76 @@ mod box_select_gesture_tests {
     }
 
     #[test]
+    fn embedded_orientation_cube_click_rotates_without_taking_keyboard_focus() {
+        let ctx = egui::Context::default();
+        let mut viewport = Viewport {
+            first_fit: false,
+            show_orientation_cube: true,
+            span: 220.,
+            ..Default::default()
+        };
+        viewport.set_view("front");
+        let items = Arc::new(vec![PreviewItem {
+            node_id: POINT_NODE,
+            tree: Tree::single(Value::Point([0., 0., 0.])),
+            selected: false,
+        }]);
+        let mut time = 0.0;
+        let mut frame = |viewport: &mut Viewport, events| {
+            time += 1. / 60.;
+            let mut picked = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        picked = viewport.show_shared_owning_wheel(ui, &items);
+                    });
+                },
+            );
+            assert_eq!(picked, None);
+        };
+        frame(&mut viewport, vec![]);
+        let area = orientation::region(viewport.test_viewport_rect().unwrap()).unwrap();
+        let corner = area.center() + Vec2::new(14., -14.);
+        let generation = viewport.generation;
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: corner,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut viewport, vec![egui::Event::PointerMoved(corner)]);
+        frame(&mut viewport, vec![pointer(true)]);
+        assert!((viewport.yaw + FRAC_PI_2).abs() < 1e-12);
+        frame(&mut viewport, vec![pointer(false)]);
+        let after_click = (viewport.yaw, viewport.pitch);
+        assert!((after_click.0 + FRAC_PI_4).abs() < 1e-12);
+        assert!((after_click.1 - (1_f64 / 2_f64.sqrt()).atan()).abs() < 1e-12);
+        assert!(
+            !ctx.wants_keyboard_input(),
+            "the embedded cube stole keyboard focus"
+        );
+        frame(
+            &mut viewport,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowLeft,
+                physical_key: Some(egui::Key::ArrowLeft),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!((viewport.yaw, viewport.pitch), after_click);
+        assert_eq!(viewport.generation, generation);
+        assert_eq!(viewport.scene.points.len(), 1);
+    }
+
+    #[test]
     fn arrow_orbit_uses_three_step_sizes_and_declines_unrelated_modifiers() {
         assert_eq!(
             orbit_key_delta(egui::Key::ArrowLeft, egui::Modifiers::NONE),

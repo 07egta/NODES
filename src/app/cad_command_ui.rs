@@ -209,6 +209,14 @@ fn blocked_enter(events: &[egui::Event]) -> bool {
     })
 }
 
+// The command body can be shorter than its buttons. Reveal only a newly
+// focused action so a user can still scroll away from it afterwards.
+fn reveal_focused_body_action(ui: &egui::Ui, response: &egui::Response) {
+    if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
+        response.scroll_to_me(None);
+    }
+}
+
 fn eligible_shape_arg(
     runner: &CommandRunner,
     selected: Option<NodeId>,
@@ -588,10 +596,17 @@ impl CommandUi {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                         let _ = self.viewport.show_shared_owning_wheel(ui, items);
                     });
-                    if ui
-                        .add_enabled(self.preview_presented, egui::Button::new("確定 (Enter)"))
-                        .clicked()
-                    {
+                    let confirm =
+                        ui.add_enabled(self.preview_presented, egui::Button::new("確定 (Enter)"));
+                    #[cfg(test)]
+                    ui.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::new("test_direct_cad_confirm_button"),
+                            confirm.id,
+                        );
+                    });
+                    reveal_focused_body_action(ui, &confirm);
+                    if confirm.clicked() {
                         action = Action::Confirm;
                     }
                 } else if self.runner.pending() {
@@ -608,13 +623,16 @@ impl CommandUi {
                         ui.label("前の計算の終了を待っています。");
                     }
                 }
-                if ui
-                    .add_enabled(
-                        !self.runner.args().is_empty(),
-                        egui::Button::new("一つ戻る"),
-                    )
-                    .clicked()
-                {
+                let back = ui.add_enabled(
+                    !self.runner.args().is_empty(),
+                    egui::Button::new("一つ戻る"),
+                );
+                #[cfg(test)]
+                ui.data_mut(|data| {
+                    data.insert_temp(egui::Id::new("test_direct_cad_back_button"), back.id);
+                });
+                reveal_focused_body_action(ui, &back);
+                if back.clicked() {
                     action = Action::Back;
                 }
             } else {
@@ -1477,6 +1495,159 @@ mod tests {
         assert!(
             reached,
             "ordinary Tab must focus the currently painted pinned Cancel"
+        );
+        draw(vec![key(egui::Key::Enter, true)]);
+        assert!(!modal.is_open());
+        assert!(modal.runner.preview().is_none());
+        assert!(modal.runner.history().is_empty());
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn short_direct_cad_tab_reveals_confirm_and_back_before_cancel() {
+        fn shape_text(shape: &egui::Shape, clip: egui::Rect, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => {
+                    let rect = shape.visual_bounding_rect();
+                    clip.contains_rect(rect).then_some(rect.center())
+                }
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .find_map(|shape| shape_text(shape, clip, text)),
+                _ => None,
+            }
+        }
+        fn visible(
+            output: &egui::FullOutput,
+            screen: egui::Rect,
+            text: &str,
+        ) -> Option<egui::Pos2> {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| shape_text(&s.shape, s.clip_rect.intersect(screen), text))
+        }
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 260.));
+        let mut graph = Graph::default();
+        let unchanged = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0.; 2])
+            .unwrap();
+        modal.runner.submit(Arg::Point([0.; 3])).unwrap();
+        modal.runner.submit(Arg::Point([20., 0., 0.])).unwrap();
+        let preview = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.runner.accept_preview(preview.run(&|| false).unwrap()));
+        modal.preview = Some(Arc::new(vec![PreviewItem {
+            node_id: 0,
+            tree: modal.runner.preview().unwrap().clone(),
+            selected: true,
+        }]));
+        let mut time = 0.0;
+        let mut draw = |events| {
+            time += 1.0 / 60.0;
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(
+                        modal
+                            .show(ctx, &mut graph, 1, None, None, [0., 0.])
+                            .is_none(),
+                        "Enter on actual focused Cancel must not confirm the active preview"
+                    );
+                },
+            )
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+            repeat: false,
+        };
+        draw(vec![]);
+        let start = draw(vec![]);
+        assert!(
+            visible(&start, screen, "確定 (Enter)").is_none(),
+            "fixture must have a Confirm clipped inside the short preview body"
+        );
+        assert!(
+            visible(&start, screen, "終了 / 取消 (Esc)").is_some(),
+            "pinned actual Cancel button must be visible"
+        );
+        let cancel_id = ctx
+            .data(|data| data.get_temp::<egui::Id>(egui::Id::new("test_direct_cad_cancel_button")))
+            .expect("exact normal Cancel button ID");
+        let lookup_id = |name| {
+            ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::new(name)))
+                .expect("exact rendered command response")
+        };
+        let confirm_id = lookup_id("test_direct_cad_confirm_button");
+        let back_id = lookup_id("test_direct_cad_back_button");
+        let buttons = [(confirm_id, "確定 (Enter)"), (back_id, "一つ戻る")];
+        let focused = || ctx.memory(|memory| memory.focused());
+        let fits = |frame: &egui::FullOutput, id, label| {
+            let Some(center) = visible(frame, screen, label) else {
+                return false;
+            };
+            ctx.read_response(id).is_some_and(|response| {
+                response.enabled()
+                    && response.rect.is_positive()
+                    && response.interact_rect.contains_rect(response.rect)
+                    && response.interact_rect.contains(center)
+            })
+        };
+        let mut seen = [false; 2];
+        let mut reached_cancel = false;
+        for _ in 0..16 {
+            draw(vec![key(egui::Key::Tab, true)]);
+            let mut frame = draw(vec![key(egui::Key::Tab, false)]);
+            if focused() == Some(cancel_id) {
+                reached_cancel = fits(&frame, cancel_id, "終了 / 取消 (Esc)");
+                if reached_cancel {
+                    break;
+                }
+            }
+            if let Some((index, (id, label))) = buttons
+                .iter()
+                .enumerate()
+                .find(|(_, (id, _))| focused() == Some(*id))
+            {
+                for _ in 0..60 {
+                    if fits(&frame, *id, label) {
+                        break;
+                    }
+                    frame = draw(vec![]);
+                }
+                assert_eq!(
+                    focused(),
+                    Some(*id),
+                    "Tab focus was lost while revealing {label}"
+                );
+                assert!(
+                    fits(&frame, *id, label),
+                    "ordinary Tab focused {label} but left it clipped in the CAD command body"
+                );
+                seen[index] = true;
+            }
+        }
+        assert_eq!(
+            seen,
+            [true, true],
+            "both real body actions must remain reachable"
+        );
+        assert!(
+            reached_cancel,
+            "ordinary Tab must reach the real pinned Cancel"
         );
         draw(vec![key(egui::Key::Enter, true)]);
         assert!(!modal.is_open());
