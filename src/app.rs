@@ -341,7 +341,7 @@ enum PendingAction {
 }
 
 #[derive(Clone)]
-enum OversizedIntent {
+enum DraftIntent {
     Save {
         save_as: bool,
         then: Option<PendingAction>,
@@ -715,7 +715,10 @@ pub struct NodesApp {
     recovery_inspection: Option<(PathBuf, String)>,
     recovery_slot: Option<persistence::RecoverySlot>,
     /// A save/departure waiting on an explicit oversized-draft decision.
-    oversized_pending: Option<OversizedIntent>,
+    oversized_pending: Option<DraftIntent>,
+    /// A save/departure waiting on an explicit decision for changed drafts that
+    /// cannot be applied to the current graph (changed base or missing node).
+    changed_drafts_pending: Option<DraftIntent>,
     /// An undo/redo waiting on an explicit decision for drafts it would retire.
     history_drafts_pending: Option<HistoryNavigation>,
     /// A delete waiting on an explicit decision for the targets' changed drafts.
@@ -956,6 +959,7 @@ impl NodesApp {
             recovery_inspection: None,
             recovery_slot: None,
             oversized_pending: None,
+            changed_drafts_pending: None,
             history_drafts_pending: None,
             delete_drafts_pending: None,
             recovered_copy: false,
@@ -1473,14 +1477,21 @@ impl NodesApp {
             ) > 0
     }
 
-    fn existing_modal_blocks_history(&self) -> bool {
+    /// Modals that own the frame regardless of draft decisions: the unsaved
+    /// confirmation, Save As outcome, recovery prompt and the like.
+    fn base_modal_blocks(&self) -> bool {
         self.confirm_action.is_some()
-            || self.oversized_pending.is_some()
             || self.after_save.is_some()
             || self.new_project_open
             || self.project_properties_name.is_some()
             || !self.recovery.is_empty()
             || self.file_picker.is_some()
+    }
+
+    fn existing_modal_blocks_history(&self) -> bool {
+        self.base_modal_blocks()
+            || self.oversized_pending.is_some()
+            || self.changed_drafts_pending.is_some()
     }
 
     fn delete_blocked_by_modal(&self) -> bool {
@@ -1512,7 +1523,7 @@ impl NodesApp {
         true
     }
 
-    fn block_for_oversized_drafts(&mut self, ctx: &egui::Context, intent: OversizedIntent) -> bool {
+    fn block_for_oversized_drafts(&mut self, ctx: &egui::Context, intent: DraftIntent) -> bool {
         if self.oversized_pending.is_some() {
             return true;
         }
@@ -1525,11 +1536,27 @@ impl NodesApp {
         true
     }
 
+    /// Stop a departure on drafts that survived `apply_departing_script_drafts`:
+    /// a changed base or a missing node makes them unappliable, so replacing or
+    /// closing would silently drop the user's text. Only an explicit discard
+    /// may give them up; returning to the editor keeps them.
+    fn block_for_changed_drafts(&mut self, ctx: &egui::Context, intent: DraftIntent) -> bool {
+        if self.changed_drafts_pending.is_some() {
+            return true;
+        }
+        if !self.has_changed_script_drafts(ctx) {
+            return false;
+        }
+        self.changed_drafts_pending = Some(intent);
+        ctx.request_repaint();
+        true
+    }
+
     fn save_with_drafts(&mut self, save_as: bool, ctx: &egui::Context) -> bool {
         self.apply_departing_script_drafts(ctx);
         if self.block_for_oversized_drafts(
             ctx,
-            OversizedIntent::Save {
+            DraftIntent::Save {
                 save_as,
                 then: None,
             },
@@ -1543,7 +1570,16 @@ impl NodesApp {
         self.apply_departing_script_drafts(ctx);
         if self.block_for_oversized_drafts(
             ctx,
-            OversizedIntent::Save {
+            DraftIntent::Save {
+                save_as: false,
+                then: Some(action.clone()),
+            },
+        ) {
+            return;
+        }
+        if self.block_for_changed_drafts(
+            ctx,
+            DraftIntent::Save {
                 save_as: false,
                 then: Some(action.clone()),
             },
@@ -1575,6 +1611,7 @@ impl NodesApp {
         self.confirm_action.is_some()
             || self.after_save.is_some()
             || self.oversized_pending.is_some()
+            || self.changed_drafts_pending.is_some()
             || self.history_drafts_pending.is_some()
             || self.delete_drafts_pending.is_some()
             || self
@@ -1590,7 +1627,10 @@ impl NodesApp {
         self.new_project_open = false;
         self.apply_departing_script_drafts(ctx);
         if self.has_oversized_drafts(ctx) {
-            self.block_for_oversized_drafts(ctx, OversizedIntent::Departure(action));
+            self.block_for_oversized_drafts(ctx, DraftIntent::Departure(action));
+            return;
+        }
+        if self.block_for_changed_drafts(ctx, DraftIntent::Departure(action)) {
             return;
         }
         // Menus, commands and drops can request departure before finish().
@@ -1659,6 +1699,7 @@ impl NodesApp {
         // replacement is not reachable while they are active through the
         // normal UI, but install must never carry that state to a new document.
         self.oversized_pending = None;
+        self.changed_drafts_pending = None;
         self.delete_drafts_pending = None;
         self.history_drafts_pending = None;
         self.gcode_node = None;
@@ -6516,6 +6557,12 @@ impl NodesApp {
         if self.oversized_pending.is_none() {
             return;
         }
+        // An existing confirmation, recovery or picker modal owns the frame.
+        // The history and delete dialogs already wait behind this one, so only
+        // the base modals can take precedence here.
+        if self.base_modal_blocks() {
+            return;
+        }
         let gcode = crate::gcode_ui::oversized_script_draft_count(ctx, &self.project.graph);
         let script = crate::script_ui::oversized_script_draft_count(ctx, &self.project.graph);
         let modal = egui::Modal::new(egui::Id::new("oversized_script_drafts")).show(ctx, |ui| {
@@ -6550,16 +6597,78 @@ impl NodesApp {
             crate::gcode_ui::discard_oversized_script_drafts(ctx, &self.project.graph);
             crate::script_ui::discard_oversized_script_drafts(ctx, &self.project.graph);
             match intent {
-                OversizedIntent::Save {
+                DraftIntent::Save {
                     then: Some(action), ..
                 } => self.save_before_pending_action(action, ctx),
-                OversizedIntent::Save {
+                DraftIntent::Save {
                     save_as,
                     then: None,
                 } => {
                     self.save_with_drafts(save_as, ctx);
                 }
-                OversizedIntent::Departure(action) => self.request(action, ctx),
+                DraftIntent::Departure(action) => self.request(action, ctx),
+            }
+        }
+    }
+
+    /// Changed drafts that no longer match the current node cannot be applied,
+    /// so leaving the document would silently drop them. Keep them by default;
+    /// only an explicit discard resumes the interrupted save or departure.
+    fn changed_drafts_dialog(&mut self, ctx: &egui::Context) {
+        if self.changed_drafts_pending.is_none() {
+            return;
+        }
+        // The oversized dialog keeps precedence; the history and delete
+        // dialogs already wait behind both draft dialogs.
+        if self.base_modal_blocks() || self.oversized_pending.is_some() {
+            return;
+        }
+        let gcode = crate::gcode_ui::changed_script_draft_count(ctx);
+        let script = crate::script_ui::changed_script_draft_count(ctx);
+        if gcode + script == 0 {
+            self.changed_drafts_pending = None;
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::new("unapplied_script_drafts")).show(ctx, |ui| {
+            ui.set_width(500.);
+            ui.heading("未適用の下書きが残っています");
+            ui.label(format!(
+                "Gコード {gcode} 件 / スクリプト {script} 件の未適用の下書きは、現在のノードに適用できません（編集開始時の文章から変わっているか、対象のノードがありません）。"
+            ));
+            ui.label(
+                "保存済みの文章は変更していません。下書きを保持して編集を続けるか、下書きを破棄して続行してください。",
+            );
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                let back = ui.button("編集に戻る（下書きを保持）").clicked();
+                let discard = ui.button("未適用の下書きを破棄して続行").clicked();
+                (back, discard)
+            })
+            .inner
+        });
+        let (back, discard) = modal.inner;
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.changed_drafts_pending = None;
+        } else if discard {
+            let Some(intent) = self.changed_drafts_pending.take() else {
+                return;
+            };
+            crate::gcode_ui::discard_changed_script_drafts(ctx);
+            crate::script_ui::discard_changed_script_drafts(ctx);
+            match intent {
+                DraftIntent::Save {
+                    then: Some(action), ..
+                } => self.save_before_pending_action(action, ctx),
+                DraftIntent::Save {
+                    save_as,
+                    then: None,
+                } => {
+                    self.save_with_drafts(save_as, ctx);
+                }
+                DraftIntent::Departure(action) => self.request(action, ctx),
             }
         }
     }
@@ -6954,6 +7063,7 @@ impl eframe::App for NodesApp {
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
             && self.oversized_pending.is_none()
+            && self.changed_drafts_pending.is_none()
             && self.history_drafts_pending.is_none()
             && self.delete_drafts_pending.is_none()
             && !self.new_project_open
@@ -7206,11 +7316,13 @@ impl eframe::App for NodesApp {
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
         self.oversized_drafts_dialog(ctx);
+        self.changed_drafts_dialog(ctx);
         self.history_drafts_dialog(ctx);
         self.delete_drafts_dialog(ctx);
         if !showing_recovery
             && self.confirm_action.is_none()
             && self.oversized_pending.is_none()
+            && self.changed_drafts_pending.is_none()
             && self.history_drafts_pending.is_none()
             && self.delete_drafts_pending.is_none()
             && self.file_picker.is_none()
@@ -7453,10 +7565,11 @@ impl eframe::App for NodesApp {
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.apply_departing_script_drafts(ctx);
             if self.has_oversized_drafts(ctx) {
-                self.block_for_oversized_drafts(
-                    ctx,
-                    OversizedIntent::Departure(PendingAction::Exit),
-                );
+                self.block_for_oversized_drafts(ctx, DraftIntent::Departure(PendingAction::Exit));
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else if self
+                .block_for_changed_drafts(ctx, DraftIntent::Departure(PendingAction::Exit))
+            {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             } else {
                 self.refresh_dirty();

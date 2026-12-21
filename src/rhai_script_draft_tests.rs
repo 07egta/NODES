@@ -4,6 +4,7 @@ use egui::{Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, Sh
 
 const BEFORE: &str = "a * 2";
 const AFTER: &str = "a * 3";
+const OUTSIDE: &str = "a * 9";
 
 struct Scratch(PathBuf);
 
@@ -153,6 +154,7 @@ impl Fixture {
         let painted = self.run(vec![], false);
         for title in [
             "上限を超えた未適用の下書きがあります",
+            "未適用の下書きが残っています",
             "履歴を移動すると未適用の下書きが失われます",
             "削除すると未適用の下書きが失われます",
         ] {
@@ -161,6 +163,26 @@ impl Fixture {
                 "stale dialog after replacement: {title}"
             );
         }
+    }
+
+    /// A changed draft whose base no longer matches the saved source: it can
+    /// never be applied, so a departure must not drop it without a decision.
+    fn make_unappliable_draft(&mut self) {
+        self.focus_editor();
+        self.paste(AFTER);
+        assert_eq!(self.draft_text().as_deref(), Some(AFTER));
+        // Stop rendering the editor so it cannot retire the stale buffer the
+        // way an in-view base change does.
+        self.app.canvas.selected.clear();
+        self.run(vec![], false);
+        self.app.project.graph.node_mut(self.id).unwrap().script = OUTSIDE.into();
+        // Keep the document itself clean so only the draft decision is tested:
+        // fixture setup is not a user edit (see `add_script_node`).
+        self.app.saved_document = Some(self.app.project.clone());
+        self.app.edits = EditTracker::new(&self.app.project);
+        self.run(vec![], false);
+        assert_eq!(self.draft_text().as_deref(), Some(AFTER));
+        assert_eq!(self.script(), OUTSIDE);
     }
 
     fn checkpoint_with_script(&mut self, id: NodeId, script: &str) {
@@ -757,6 +779,118 @@ fn oversized_close_can_be_cancelled_or_explicitly_discarded() {
     assert!(f.app.allow_close);
     assert!(has_command(&output, false));
     assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+}
+
+#[test]
+fn unappliable_changed_draft_blocks_new_or_open_until_explicit_discard() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-unappliable-departure"),
+        (NodeKind::GcodeStart, "nodes-gcode-unappliable-departure"),
+    ] {
+        for open in [false, true] {
+            let mut f = Fixture::new_kind(&format!("{label}-{open}"), kind);
+            f.make_unappliable_draft();
+            let other = f.scratch.0.join("other.morph");
+            persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+            let other_path = other.clone();
+            let action = if open {
+                PendingAction::Open(other)
+            } else {
+                PendingAction::New
+            };
+
+            let ctx = f.ctx.clone();
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                f.app.request(action.clone(), ctx)
+            });
+            assert!(
+                matches!(
+                    f.app.changed_drafts_pending.as_ref(),
+                    Some(DraftIntent::Departure(_))
+                ),
+                "the departure must wait for an explicit draft decision"
+            );
+            assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+            assert_eq!(f.app.project.name, "Script draft");
+            assert!(f.app.file_path.is_some());
+
+            f.click_text("編集に戻る（下書きを保持）");
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+            assert_eq!(f.app.project.name, "Script draft");
+            assert!(f.app.file_path.is_some());
+
+            let ctx = f.ctx.clone();
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                f.app.request(action.clone(), ctx)
+            });
+            assert!(f.app.changed_drafts_pending.is_some());
+            f.click_text("未適用の下書きを破棄して続行");
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert!(f.draft_text().is_none());
+            if open {
+                assert_eq!(f.app.project.name, "Other");
+                assert_eq!(f.app.file_path.as_ref(), Some(&other_path));
+            } else {
+                assert_eq!(f.app.project.name, "新しい作品");
+                assert!(f.app.file_path.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn unappliable_changed_draft_blocks_close_until_explicit_discard() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-unappliable-close"),
+        (NodeKind::GcodeStart, "nodes-gcode-unappliable-close"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        f.make_unappliable_draft();
+
+        let output = f.run(vec![], true);
+        assert!(has_command(&output, true));
+        assert!(matches!(
+            f.app.changed_drafts_pending.as_ref(),
+            Some(DraftIntent::Departure(PendingAction::Exit))
+        ));
+        assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+        assert!(!f.app.allow_close);
+
+        f.click_text("編集に戻る（下書きを保持）");
+        assert!(f.app.changed_drafts_pending.is_none());
+        assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+        assert!(!f.app.allow_close);
+
+        let output = f.run(vec![], true);
+        assert!(has_command(&output, true));
+        assert!(f.app.changed_drafts_pending.is_some());
+        let output = f.click_text("未適用の下書きを破棄して続行");
+        assert!(f.app.changed_drafts_pending.is_none());
+        assert!(f.draft_text().is_none());
+        assert!(f.app.allow_close);
+        assert!(has_command(&output, false));
+        assert_eq!(f.script(), OUTSIDE);
+    }
+}
+
+#[test]
+fn oversized_dialog_yields_to_an_earlier_confirmation() {
+    let mut f = Fixture::new("nodes-rhai-oversized-yield");
+    f.focus_editor();
+    let oversized = "あ".repeat(3000);
+    f.paste(&oversized);
+    f.run(vec![save_key()], false);
+    assert!(f.app.oversized_pending.is_some());
+
+    // An unsaved-changes confirmation owns the frame; the oversized dialog waits.
+    f.app.confirm_action = Some(PendingAction::Exit);
+    let painted = f.run(vec![], false);
+    assert!(find_text(&painted, "上限を超えた未適用の下書きがあります").is_none());
+
+    f.app.confirm_action = None;
+    let painted = f.run(vec![], false);
+    assert!(find_text(&painted, "上限を超えた未適用の下書きがあります").is_some());
 }
 
 #[test]

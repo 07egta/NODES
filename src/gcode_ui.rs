@@ -463,6 +463,30 @@ pub(crate) fn discard_oversized_script_drafts(
     discarded
 }
 
+/// Explicitly discard every unapplied G-code draft. Used only by the user's
+/// explicit "discard and continue" decision on a departing document; drafts
+/// that can still be applied are handled by `apply_valid_script_drafts`.
+pub(crate) fn discard_changed_script_drafts(ctx: &egui::Context) -> bool {
+    let (discarded, retired) = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        let ids: Vec<_> = edits.buffers.keys().copied().collect();
+        for id in &ids {
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = ids
+            .iter()
+            .map(|&id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        (!ids.is_empty(), retired)
+    });
+    release_retired_script_focus(ctx, &retired);
+    discarded
+}
+
 /// Node IDs whose edited G-code draft can survive a history move from
 /// `previous` to `graph`: the same node, kind, and saved source must remain.
 fn retained_script_edit_ids(

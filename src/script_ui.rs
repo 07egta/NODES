@@ -353,6 +353,30 @@ pub(crate) fn discard_oversized_script_drafts(ctx: &egui::Context, graph: &Graph
     discarded
 }
 
+/// Explicitly discard every unapplied Script draft. Used only by the user's
+/// explicit "discard and continue" decision on a departing document; drafts
+/// that can still be applied are handled by `apply_valid_script_drafts`.
+pub(crate) fn discard_changed_script_drafts(ctx: &egui::Context) -> bool {
+    let (discarded, retired) = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        let revision = edits.revision;
+        let ids: Vec<_> = edits.buffers.keys().copied().collect();
+        for id in &ids {
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = ids
+            .iter()
+            .map(|&id| script_node_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        (!ids.is_empty(), retired)
+    });
+    release_retired_script_node_focus(ctx, &retired);
+    discarded
+}
+
 /// Multi-line editor for a Script node. Edits are applied with the button or when the
 /// field loses focus, so each keystroke does not create an undo step or a recompute.
 pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
