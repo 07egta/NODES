@@ -638,8 +638,10 @@ mod tests {
     #[test]
     fn real_checkboxes_and_child_creation_keep_the_layer_editor_draft_local() {
         use eframe::egui;
-        let mut panel = Layers::default();
-        panel.open = true;
+        let mut panel = Layers {
+            open: true,
+            ..Default::default()
+        };
         let a = panel.book.add("外装", None).unwrap();
         let b = panel.book.add("内装", None).unwrap();
         let blue = [15, 80, 178];
