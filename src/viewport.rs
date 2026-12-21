@@ -1255,18 +1255,21 @@ impl Viewport {
             self.pending_context_action = None;
             return None;
         }
-        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        // The embedded command preview cannot take keyboard orbit while its
+        // modal is open. Don't take a Tab stop and immediately surrender it:
+        // doing that prevents Tab from ever reaching the command controls.
+        let surface_sense = if own_wheel {
+            Sense::click_and_drag().difference(Sense::FOCUSABLE)
+        } else {
+            Sense::click_and_drag()
+        };
+        let response = ui.allocate_rect(rect, surface_sense);
         let cube_rect = self
             .show_orientation_cube
             .then(|| orientation::region(rect))
             .flatten();
-        let cube_response = cube_rect.map(|area| {
-            ui.interact(
-                area,
-                response.id.with("orientation-cube"),
-                Sense::click_and_drag(),
-            )
-        });
+        let cube_response = cube_rect
+            .map(|area| ui.interact(area, response.id.with("orientation-cube"), surface_sense));
         let cube_input = cube_response.as_ref().is_some_and(|cube| {
             cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked() || cube.hovered()
         });
