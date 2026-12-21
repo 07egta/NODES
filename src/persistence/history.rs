@@ -107,6 +107,18 @@ impl History {
         self.redo.tip.is_some()
     }
 
+    /// Materialize the snapshot an undo would restore without changing either
+    /// stack. Callers use this to inspect draft compatibility before moving.
+    pub fn peek_undo(&self) -> Option<Project> {
+        self.undo.peek_pop()
+    }
+
+    /// Materialize the snapshot a redo would restore without changing either
+    /// stack.
+    pub fn peek_redo(&self) -> Option<Project> {
+        self.redo.peek_pop()
+    }
+
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -147,6 +159,15 @@ impl SnapshotStack {
         Some(tip)
     }
 
+    fn peek_pop(&self) -> Option<Project> {
+        let tip = self.tip.as_ref()?;
+        let mut previous = tip.clone();
+        if let Some(patch) = self.older.back() {
+            patch.clone().restore(&mut previous);
+        }
+        Some(previous)
+    }
+
     fn clear(&mut self) {
         *self = Self::default();
     }
@@ -155,6 +176,7 @@ impl SnapshotStack {
 /// Changed payloads from the older document, not an entire second graph.
 /// Store small scalar metadata unconditionally (including navigation) so a
 /// restore reproduces the original snapshot, not the live view.
+#[derive(Clone)]
 struct ProjectDelta {
     schema_version: u32,
     name: String,
@@ -229,6 +251,7 @@ impl ProjectDelta {
 /// keep runs of reusable newer elements rather than a full vector of IDs.
 /// Changed elements are owned by the patch, including deleted nodes and all
 /// their parameters, wires, scripts, and baked data.
+#[derive(Clone)]
 enum KeyedPatch<T> {
     SameOrder(Vec<(usize, T)>),
     Reordered {
@@ -237,6 +260,7 @@ enum KeyedPatch<T> {
     },
 }
 
+#[derive(Clone)]
 enum Run {
     Reuse { start: usize, len: usize },
     Replace { len: usize },
