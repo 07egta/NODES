@@ -18,7 +18,8 @@ pub(crate) fn map<T: Sync, R: Send>(what: &'static str, items: &[T], parallel: b
     {
         use rayon::prelude::*;
         if parallel && items.len() > 1 && rayon::current_num_threads() > 1 {
-            return items.par_iter().map(one).collect();
+            // On the workers of this job alone: see `truck_meshalgo::cancel::isolated`.
+            return truck_meshalgo::cancel::isolated(|| items.par_iter().map(one).collect());
         }
     }
     items.iter().map(one).collect()

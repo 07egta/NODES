@@ -1265,7 +1265,10 @@ mod tests {
 
     #[test]
     fn component_layout_without_outputs_does_not_invent_a_source() {
-        let sample = include_str!("../tests/fixtures/ghx-explicit-zero-output.ghx");
+        // A Windows checkout may contain CRLF even though the source literal uses LF.
+        // Normalize only fixture construction, then exercise both input byte layouts.
+        let sample =
+            include_str!("../tests/fixtures/ghx-explicit-zero-output.ghx").replace("\r\n", "\n");
         let modern = sample.replace("<item name=\"OutputCount\">0</item>", "");
         let legacy = sample.replace(
             r#"<chunk name="ParameterData">
@@ -1285,15 +1288,23 @@ mod tests {
         );
         assert_ne!(modern, sample);
         assert_ne!(legacy, sample);
-        for xml in [modern, legacy] {
-            let report = inspect(xml.as_bytes()).unwrap();
-            assert_eq!(report.source_xml, xml);
-            assert!(report.objects[0].outputs.is_empty());
-            assert_eq!(report.summary.connections, 1);
-            assert_eq!(report.summary.resolved_connections, 0);
-            assert_eq!(report.summary.unresolved_connections, 1);
-            assert_eq!(report.connections[0].source_object, None);
-            assert!(convert(xml.as_bytes()).is_err());
+        assert!(legacy.contains("<chunk name=\"param_input\" index=\"0\">"));
+        for lf in [modern, legacy] {
+            let crlf = lf.replace('\n', "\r\n");
+            assert_ne!(
+                lf, crlf,
+                "test fixture must contain distinct LF and CRLF forms"
+            );
+            for xml in [lf, crlf] {
+                let report = inspect(xml.as_bytes()).unwrap();
+                assert_eq!(report.source_xml, xml);
+                assert!(report.objects[0].outputs.is_empty());
+                assert_eq!(report.summary.connections, 1);
+                assert_eq!(report.summary.resolved_connections, 0);
+                assert_eq!(report.summary.unresolved_connections, 1);
+                assert_eq!(report.connections[0].source_object, None);
+                assert!(convert(xml.as_bytes()).is_err());
+            }
         }
     }
 
