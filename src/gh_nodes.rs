@@ -398,18 +398,34 @@ pub fn run_list(
         }
         SubList => {
             let start = list_ops::integer(setting(lists, 1)?)?;
-            let count = list_ops::integer(setting(lists, 2)?)?.max(0) as usize;
+            let count = list_ops::integer(setting(lists, 2)?)?;
             // Old callers and saved graphs retain the non-wrapping start/count contract.
             let wrap = lists.len() > 3 && setting(lists, 3)? != 0.;
-            if wrap {
+            // A negative count is an empty interval when clipping; a wrapped
+            // extraction has no such interval and rejects it explicitly.
+            let count = if wrap {
+                let count =
+                    usize::try_from(count).map_err(|_| "個数は 0 以上の整数にしてください。")?;
                 too_many(count)?;
-            }
+                count
+            } else {
+                count.max(0) as usize
+            };
             list_ops::sub_list(list, start, count, wrap, cancel)
         }
         Bounds => {
             let values = numbers(list)?;
-            let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
-            let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if values.is_empty() {
+                return Ok(Vec::new());
+            }
+            let lo = values
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, crate::engine::ordered_min);
+            let hi = values
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, crate::engine::ordered_max);
             checked_numbers(vec![lo, hi])
         }
         Remap => {

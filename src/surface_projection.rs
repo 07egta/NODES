@@ -52,6 +52,68 @@ impl Cell {
         s.dv = s.dv.map(|x| x * (self.v[1] - self.v[0]));
         Ok(s)
     }
+
+    /// Second derivatives in the same cell-normalized chart as `sample`.
+    fn second(self, surface: &NurbsSurface, uv: [f64; 2]) -> R<[Point3; 3]> {
+        let [u, v] = self.native(uv);
+        let jet = surface.evaluate_native2(u, v)?;
+        let (a, b) = (self.u[1] - self.u[0], self.v[1] - self.v[0]);
+        Ok([
+            jet.duu.map(|x| x * a * a),
+            jet.duv.map(|x| x * a * b),
+            jet.dvv.map(|x| x * b * b),
+        ])
+    }
+}
+
+/// Bounded Newton step for f = |S - q|^2 / 2 with the exact Hessian
+/// J'J + r.S''. Gauss-Newton drops r.S'', which overshoots by a factor of
+/// about 1 + |r| * curvature: far queries and curved patches then exhaust
+/// the iteration budget long before convergence. Axes at a bound whose
+/// descent points outward are fixed (projected Newton on the free axes).
+/// None when the reduced Hessian is not positive definite.
+fn newton_step(surface: &NurbsSurface, start: &Seed, residual: Point3) -> R<Option<[f64; 2]>> {
+    let [duu, duv, dvv] = start.cell.second(surface, start.uv)?;
+    let (du, dv) = (start.sample.du, start.sample.dv);
+    let g = [dot(du, residual), dot(dv, residual)];
+    let h = [
+        dot(du, du) + dot(duu, residual),
+        dot(du, dv) + dot(duv, residual),
+        dot(dv, dv) + dot(dvv, residual),
+    ];
+    let blocked = |t: f64, g: f64| (t == 0. && g > 0.) || (t == 1. && g < 0.);
+    let mut free = [!blocked(start.uv[0], g[0]), !blocked(start.uv[1], g[1])];
+    let outward = |t: f64, d: f64| (t == 0. && d < 0.) || (t == 1. && d > 0.);
+    for _ in 0..2 {
+        let delta = match free {
+            [true, true] => {
+                let det = h[0].mul_add(h[2], -h[1] * h[1]);
+                if !(h[0] > 0. && det > 0.) {
+                    return Ok(None);
+                }
+                [
+                    h[1].mul_add(g[1], -h[2] * g[0]) / det,
+                    h[1].mul_add(g[0], -h[0] * g[1]) / det,
+                ]
+            }
+            [true, false] if h[0] > 0. => [-g[0] / h[0], 0.],
+            [false, true] if h[2] > 0. => [0., -g[1] / h[2]],
+            _ => return Ok(None),
+        };
+        if !delta.iter().all(|x| x.is_finite()) {
+            return Ok(None);
+        }
+        // A full step that leaves through a bound keeps the other axis.
+        let out = [
+            outward(start.uv[0], delta[0]),
+            outward(start.uv[1], delta[1]),
+        ];
+        if out == [false, false] {
+            return Ok(Some(delta));
+        }
+        free = [free[0] && !out[0], free[1] && !out[1]];
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Copy)]
@@ -110,6 +172,28 @@ fn improve(
         }
         let start = seed;
         let residual = sub(start.sample.point, target);
+        if let Some(delta) = newton_step(surface, &start, residual)? {
+            line_search(surface, start, &mut seed, target, delta)?;
+            if seed.uv != start.uv {
+                continue;
+            }
+            // A positive definite Newton step too short to reduce the
+            // rounded distance: the remaining decrease is below rounding,
+            // so pattern probes cannot resolve it either. Keep the Newton
+            // point unless it is strictly farther, then stop.
+            if delta.iter().all(|x| x.abs() <= 1e-7) {
+                let uv = [
+                    (start.uv[0] + delta[0]).clamp(0., 1.),
+                    (start.uv[1] + delta[1]).clamp(0., 1.),
+                ];
+                let sample = start.cell.sample(surface, uv)?;
+                if !better(start.sample.point, sample.point, target) {
+                    seed.uv = uv;
+                    seed.sample = sample;
+                }
+                break;
+            }
+        }
         let lu = length(start.sample.du);
         let lv = length(start.sample.dv);
         // A rank-deficient chart can still have a usable tangent along one
@@ -209,6 +293,10 @@ type H = [f64; 4];
 const MAX_NODES: usize = 2048;
 /// Halvings along each axis before a patch is always a refinement start.
 const MAX_DEPTH: u8 = 16;
+/// A patch whose center sample is within this fraction of its own lower
+/// bound cannot hide a point nearer than the sample by more than that
+/// fraction; it is resolved and becomes a refinement start.
+const GAP: f64 = 1e-6;
 
 /// Bezier extraction by Boehm insertion, raising every interior knot to
 /// multiplicity p. Each control is a row of `width` homogeneous points
@@ -299,6 +387,9 @@ struct Patch {
     v: [f64; 2],
     depth: [u8; 2],
     lower: f64,
+    /// Distance of the patch's own center sample: an upper bound on the
+    /// nearest distance inside the patch.
+    upper: f64,
 }
 
 impl Patch {
@@ -322,6 +413,7 @@ impl Patch {
             v,
             depth,
             lower: if lower.is_nan() { 0. } else { lower },
+            upper: f64::INFINITY,
         }
     }
 
@@ -331,6 +423,7 @@ impl Patch {
     /// next to a foot point, where box bounds keep a whole disc of patches.
     fn tighten(&mut self, toward: Point3) {
         let len = length(toward);
+        self.upper = len;
         if !(len > 0. && len.is_finite()) {
             return;
         }
@@ -518,13 +611,15 @@ fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool
             continue;
         }
         nodes += 1;
-        // Split the longer control polygon. A patch small against its
-        // distance, flat across, or at full depth is a refinement start.
+        // Split the longer control polygon until the patch is resolved:
+        // its center sample is within GAP of its lower bound. Size against
+        // the distance alone is not enough: far away, a whole wrapped patch
+        // (a revolved seam, a pole) is small but holds several basins.
         let [eu, ev] = patch.extents(m, n);
-        let small = 0.05 * patch.lower;
-        let can = |axis: usize, extent: f64| patch.depth[axis] < MAX_DEPTH && extent > small;
+        let can = |axis: usize, extent: f64| patch.depth[axis] < MAX_DEPTH && extent > 0.;
+        let resolved = patch.upper - patch.lower <= GAP * patch.upper;
         let along_u = match (can(0, eu), can(1, ev)) {
-            _ if nodes >= MAX_NODES => {
+            _ if nodes >= MAX_NODES || resolved => {
                 leaves.push(patch);
                 continue;
             }
@@ -631,9 +726,219 @@ impl Surface {
 }
 
 #[cfg(test)]
+#[path = "surface_projection_props.rs"]
+mod props;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::surface_kernel::PlaneSurface;
+
+    fn check_projection(
+        surface: &Surface,
+        query: Point3,
+        expected: Point3,
+        expected_uv: [f64; 2],
+        expected_distance: f64,
+        tolerance: f64,
+    ) {
+        let point = surface.closest_point_cancellable(query, &|| false).unwrap();
+        let uv = surface
+            .closest_nurbs_uv_cancellable(query, &|| false)
+            .unwrap()
+            .unwrap();
+        near(point, expected, tolerance);
+        for (actual, expected) in uv.into_iter().zip(expected_uv) {
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "UV {actual} != {expected}"
+            );
+        }
+        near(
+            surface.evaluate(uv[0], uv[1]).unwrap().point,
+            expected,
+            tolerance,
+        );
+        let distance = length(sub(point, query));
+        let distance_tolerance = tolerance.max(expected_distance * (4. * f64::EPSILON));
+        assert!(
+            (distance - expected_distance).abs() <= distance_tolerance,
+            "distance {distance} != {expected_distance}"
+        );
+    }
+
+    #[test]
+    fn distant_queries_preserve_the_correct_knot_cell() {
+        // S(u,v)=(20u,v,0) with 20 native knot cells. Ported from #2114,
+        // whose shortlist lost cells when all hypot distances rounded to the
+        // same value. Main's projection rejects coordinates beyond 1e9 mm
+        // (`finite`), so probe at that limit, where the in-plane offsets are
+        // within a few ulps of the distance, instead of #2114's 1e12/1e308.
+        let mut knots = vec![0.];
+        knots.extend((0..=20).map(f64::from));
+        knots.push(20.);
+        let points = (0..=20)
+            .flat_map(|i| [[f64::from(i), 0., 0.], [f64::from(i), 1., 0.]])
+            .collect();
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                21,
+                2,
+                1,
+                1,
+                knots,
+                vec![0., 0., 1., 1.],
+                points,
+                vec![1.; 42],
+            )
+            .unwrap(),
+        );
+        for height in [1e9, -1e9] {
+            check_projection(
+                &surface,
+                [18.37, 0.37, height],
+                [18.37, 0.37, 0.],
+                [18.37 / 20., 0.37],
+                height.abs(),
+                1e-7,
+            );
+            check_projection(
+                &surface,
+                [23., 0.37, height],
+                [20., 0.37, 0.],
+                [1., 0.37],
+                height.abs(),
+                1e-7,
+            );
+            check_projection(
+                &surface,
+                [23., -2., height],
+                [20., 0., 0.],
+                [1., 0.],
+                height.abs(),
+                1e-7,
+            );
+        }
+    }
+
+    #[test]
+    fn parabola_strip_with_two_local_minima() {
+        // S=(x,v,x^2), x=4u-2. For query (5/32,0.37,2), the
+        // stationary cubic is 2x^3-3x-5/32=0. Its unique positive
+        // root x=5/4 is globally best: reflecting a negative x lowers
+        // the distance, and the derivative has only one positive root.
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 1., 1.],
+                vec![
+                    [-2., 0., 4.],
+                    [-2., 1., 4.],
+                    [0., 0., -4.],
+                    [0., 1., -4.],
+                    [2., 0., 4.],
+                    [2., 1., 4.],
+                ],
+                vec![1.; 6],
+            )
+            .unwrap(),
+        );
+        check_projection(
+            &surface,
+            [5. / 32., 0.37, 2.],
+            [1.25, 0.37, 1.5625],
+            [0.8125, 0.37],
+            (35_f64 / 32.).hypot(7. / 16.),
+            2e-6,
+        );
+    }
+
+    #[test]
+    fn rational_quarter_cylinder_interior_and_rim() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 1., 1.],
+                vec![
+                    [2., 0., 0.],
+                    [2., 0., 4.],
+                    [2., 2., 0.],
+                    [2., 2., 4.],
+                    [0., 2., 0.],
+                    [0., 2., 4.],
+                ],
+                vec![1., 1., w, w, 1., 1.],
+            )
+            .unwrap(),
+        );
+        // Exact rational quadratic circle at t=1/4, radius two.
+        let (a, b, c) = (9. / 16., 6. * w / 16., 1. / 16.);
+        let den = a + b + c;
+        let x = 2. * (a + b) / den;
+        let y = 2. * (b + c) / den;
+        check_projection(
+            &surface,
+            [3. * x, 3. * y, 1.48],
+            [x, y, 1.48],
+            [0.25, 0.37],
+            4.,
+            2e-6,
+        );
+        check_projection(
+            &surface,
+            [3. * x, 3. * y, 7.],
+            [x, y, 4.],
+            [0.25, 1.],
+            5.,
+            2e-6,
+        );
+    }
+
+    #[test]
+    fn rational_sphere_octant_radial_projection() {
+        // Tensor product of exact rational circular quadrants; the
+        // midpoint of each parameter is a 45-degree angle.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (x, y, wu) in [(1., 0., 1.), (1., 1., w), (0., 1., 1.)] {
+            for (rho, z, wv) in [(2., 0., 1.), (2., 2., w), (0., 2., 1.)] {
+                points.push([rho * x, rho * y, z]);
+                weights.push(wu * wv);
+            }
+        }
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                3,
+                2,
+                2,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 0., 1., 1., 1.],
+                points,
+                weights,
+            )
+            .unwrap(),
+        );
+        let z = std::f64::consts::SQRT_2;
+        check_projection(
+            &surface,
+            [3., 3., 3. * z],
+            [1., 1., z],
+            [0.5, 0.5],
+            4.,
+            2e-6,
+        );
+    }
 
     fn near(actual: Point3, expected: Point3, tolerance: f64) {
         assert!(

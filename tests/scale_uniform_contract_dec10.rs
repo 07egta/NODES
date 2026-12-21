@@ -1,10 +1,11 @@
 //! Independent regression fixtures for the existing uniform Scale node.
 //! Starting main: 17c6d2c9d4a3847c32e60f77587e8eaff6215978.
 //!
-//! Current Scale: world-origin pivot, inclusive factor 0.01..=100;
-//! negative and zero factors are unsupported and must fail safely.
-//! #896 owns signed-scale/winding changes and ScaleAtPoint; this test
-//! intentionally makes no production, Mirror or shared transform changes.
+//! Current Scale: world-origin pivot, absolute factor inclusive 0.01..=100.
+//! Since #896 (merged as #2157) a negative factor in that range mirrors
+//! through the origin; zero, tiny and oversized factors must fail safely.
+//! This test intentionally makes no production, Mirror or shared transform
+//! changes.
 use nodes::engine::{Evaluation, Evaluator};
 use nodes::model::{Graph, Mesh, NodeId, NodeKind, Value};
 
@@ -212,21 +213,27 @@ fn invalid_factors_fail_safely_without_mutating_sources() {
         add(&mut graph, NodeKind::Circle, &[("radius", 2.)]),
         add(&mut graph, NodeKind::Box, &[]),
     ];
-    let invalid = [-100., -2., -0.01, 0., 0.009999, 100.0001];
+    let invalid = [-100.0001, -0.009999, -0., 0., 0.009999, 100.0001];
+    // Signed legacy scales (#2157) are valid mirrors, not failures.
+    let signed = [-100., -2., -0.01];
     let mut cases = Vec::new();
     for source in sources {
-        for factor in invalid {
+        for (factor, valid) in invalid
+            .into_iter()
+            .map(|f| (f, false))
+            .chain(signed.into_iter().map(|f| (f, true)))
+        {
             let direct = connect_scale(&mut graph, source, factor);
             let wired = connect_scale(&mut graph, source, 1.);
             let number = add(&mut graph, NodeKind::Number, &[("value", factor)]);
             graph.connect(number, wired, "factor").unwrap();
-            cases.push((source, direct, wired, factor));
+            cases.push((source, direct, wired, factor, valid));
         }
     }
     let e = Evaluator::default().evaluate(&graph, &|| false);
-    for (source, direct, wired, factor) in cases {
-        assert!(e.outputs[&direct].is_err(), "direct factor={factor}");
-        assert!(e.outputs[&wired].is_err(), "wired factor={factor}");
+    for (source, direct, wired, factor, valid) in cases {
+        assert_eq!(e.outputs[&direct].is_ok(), valid, "direct factor={factor}");
+        assert_eq!(e.outputs[&wired].is_ok(), valid, "wired factor={factor}");
         assert!(e.outputs[&source].is_ok(), "source changed: {factor}");
     }
 }

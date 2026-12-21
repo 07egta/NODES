@@ -443,6 +443,27 @@ fn separate_lumps_of_one_part_are_separate_solids() {
 /// stated resolution: the loop is closed and the box sews into a solid. A gap of half a
 /// millimetre is no corner written loosely, and stays open.
 #[test]
+fn linear_iges_paths_charge_all_attempted_segments_without_double_counting() {
+    for (payload, expected) in [("1,5,0.,0.,0.,1.,0.,2.,0.,3.,0.,4.,0.", 4), ("1,5,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,0.", 0)] {
+        let text = iges_file(&[(106, 11, payload.into())]);
+        let f = parse(&text).unwrap();
+        let mut tr = Tr {
+            f: &f,
+            o: Out { lines: Vec::new() },
+            warnings: Vec::new(),
+            tol: 1e-6,
+            surf_cache: HashMap::new(),
+            curve_work: MAX_CURVE_WORK - 5,
+            composites: Vec::new(),
+            snapped: 0.0,
+        };
+        assert_eq!(tr.curve(1, &Xf::ID, 0).unwrap().len(), expected);
+        assert_eq!(tr.curve_work, MAX_CURVE_WORK); // one visit, four potential segments
+        assert!(tr.curve(1, &Xf::ID, 0).err().unwrap().contains("too complex"));
+    }
+}
+
+#[test]
 fn trim_loops_with_small_gaps_still_close() {
     let with_gap = |gap: f64| {
         let mut ents = Vec::new();

@@ -214,7 +214,11 @@ fn every_new_node_is_finite_and_non_empty() {
                 | Value::Solid(_)
                 | Value::Brep(_)
                 | Value::Cage(_)
-                | Value::Gcode(_) => {}
+                | Value::Gcode(_)
+                | Value::Plane(_)
+                | Value::Path(_)
+                | Value::Null
+                | Value::Text(_) => {}
             }
         }
     }

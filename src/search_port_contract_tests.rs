@@ -8,7 +8,7 @@ use nodes::multi_port::{
 use nodes::persistence::Project;
 use std::collections::BTreeSet;
 
-const TYPES: [DataType; 12] = [
+const TYPES: [DataType; 16] = [
     DataType::Number,
     DataType::Point,
     DataType::Curve,
@@ -21,6 +21,10 @@ const TYPES: [DataType; 12] = [
     DataType::Brep,
     DataType::Cage,
     DataType::Gcode,
+    DataType::Plane,
+    DataType::Path,
+    DataType::Null,
+    DataType::Text,
 ];
 
 // Explicit compatibility oracle for the current legacy declaration contract.
@@ -39,10 +43,14 @@ fn expected_accepts(target: DataType, source: DataType) -> bool {
         Any => true,
         Surface => matches!(source, Surface | DisplayGeometry | Any),
         Solid => matches!(source, Solid | DisplayGeometry | Any),
-        DisplayGeometry => !matches!(source, Number | Gcode),
+        DisplayGeometry => !matches!(source, Number | Gcode | Plane | Path | Null | Text),
         Brep => matches!(source, Brep | DisplayGeometry | Any),
         Cage => matches!(source, Cage | DisplayGeometry | Any),
         Gcode => matches!(source, Gcode | Any),
+        Plane => matches!(source, Plane | Any),
+        Path => matches!(source, Path | Any),
+        Null => matches!(source, Null | Any),
+        Text => matches!(source, Text | Any),
     }
 }
 

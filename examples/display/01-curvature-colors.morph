@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "name": "トーラス曲率 — 色見本と数値タグ（色は形状に未適用）",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "torus_surface",
+        "name": "精密トーラス",
+        "position": [
+          20,
+          40
+        ],
+        "params": {
+          "major": 35,
+          "minor": 8
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "series",
+        "name": "9個の曲率サンプル",
+        "position": [
+          20,
+          380
+        ],
+        "params": {
+          "start": 0,
+          "step": 0.125,
+          "count": 9
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "graft",
+        "name": "サンプルを枝に分ける",
+        "position": [
+          280,
+          380
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "evaluate_surface",
+        "name": "曲面上の点",
+        "position": [
+          550,
+          40
+        ],
+        "params": {
+          "u": 0.125,
+          "v": 0.5
+        },
+        "inputs": {
+          "surface": 0,
+          "v": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "surface_gaussian_curvature",
+        "name": "ガウス曲率 K",
+        "position": [
+          550,
+          300
+        ],
+        "params": {
+          "u": 0.125,
+          "v": 0.5
+        },
+        "inputs": {
+          "surface": 0,
+          "v": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "display_color_gradient",
+        "name": "曲率 → ARGB（値を見る）",
+        "position": [
+          850,
+          300
+        ],
+        "params": {
+          "lower": -0.005,
+          "upper": 0.005,
+          "parameter": 0.5,
+          "start": 4280571845,
+          "middle": 4294309365,
+          "end": 4291112253,
+          "space": 2
+        },
+        "inputs": {
+          "parameter": 4
+        },
+        "preview": false
+      },
+      {
+        "id": 6,
+        "kind": "display_numeric_tag",
+        "name": "曲率の数値タグ（選択してプレビュー）",
+        "position": [
+          850,
+          40
+        ],
+        "params": {
+          "value": 0,
+          "size": 1,
+          "decimals": 4
+        },
+        "inputs": {
+          "point": 3,
+          "value": 4
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 7
+  },
+  "pan": [
+    20,
+    35
+  ],
+  "zoom": 0.72
+}

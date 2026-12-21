@@ -211,6 +211,49 @@ impl<'a> Lexer<'a> {
     fn expect(&mut self, c: u8) -> Result<(), String> {
         if self.eat(c)? { Ok(()) } else { self.fail(&format!("expected `{}`", c as char)) }
     }
+    /// Skip optional Part 21 metadata, without interpreting its entries or
+    /// resolving references. Only a terminator at a record boundary counts.
+    fn skip_optional_section(&mut self) -> Result<(), String> {
+        self.expect(b';')?;
+        let mut entry_start = true;
+        loop {
+            self.ws()?;
+            let rest = self.s.get(self.i..).unwrap_or_default();
+            if rest.starts_with(br"\N\") || rest.starts_with(br"\F\") {
+                self.i += 3;
+                continue;
+            }
+            if entry_start && rest.starts_with(b"ENDSEC;") {
+                self.i += 7;
+                return Ok(());
+            }
+            let Some(c) = self.peek() else { return self.fail("unterminated section") };
+            if entry_start && !matches!(c, b'<' | b'#' | b'@') {
+                return self.fail("expected an optional metadata entry or ENDSEC;");
+            }
+            self.i += 1;
+            entry_start = c == b';';
+            if let Some(end) = match c {
+                b'<' => Some(b'>'),
+                b'\'' | b'"' => Some(c),
+                _ => None,
+            } {
+                // Comments and semicolons inside an opaque resource/string
+                // are not record separators. STEP apostrophes double in strings.
+                loop {
+                    let Some(offset) = self.s.get(self.i..).and_then(|s| s.iter().position(|&b| b == end)) else {
+                        return self.fail("unterminated literal in optional section");
+                    };
+                    self.i += offset + 1;
+                    if end != b'\'' || self.peek() != Some(end) {
+                        break;
+                    }
+                    self.i += 1;
+                }
+            }
+        }
+    }
+
     fn keyword(&mut self) -> Result<String, String> {
         self.ws()?;
         let st = self.i;
@@ -566,8 +609,9 @@ pub fn parse(text: &str) -> Result<Exchange, String> {
                 lx.expect(b';')?;
                 return Ok(ex);
             }
-            // ANCHOR / REFERENCE / SIGNATURE sections (Part 21 edition 3): skip to ENDSEC.
-            "ANCHOR" | "REFERENCE" | "SIGNATURE" => {
+            // Local geometry does not depend on parsing names in optional metadata.
+            "ANCHOR" | "REFERENCE" => lx.skip_optional_section()?,
+            "SIGNATURE" => {
                 let rest = lx.s.get(lx.i..).unwrap_or(&[]);
                 match rest.windows(7).position(|w| w == b"ENDSEC;") {
                     Some(p) => lx.i += p + 7,
