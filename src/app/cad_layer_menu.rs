@@ -115,7 +115,11 @@ fn edit_layer(
     Ok(responses)
 }
 
-fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String, String>) {
+fn attributes(
+    ui: &mut egui::Ui,
+    values: &mut std::collections::BTreeMap<String, String>,
+    document_generation: u64,
+) {
     ui.menu_button("オブジェクト属性", |ui| {
         let mut remove = None;
         for (key, value) in values.iter_mut() {
@@ -131,8 +135,21 @@ fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String,
             values.remove(&key);
         }
         let id = ui.make_persistent_id("attribute_name");
-        let mut key = ui.data_mut(|data| data.get_temp::<String>(id).unwrap_or_default());
-        ui.text_edit_singleline(&mut key);
+        // Object IDs are local to a document. Keep an unsubmitted key only
+        // for the document whose object editor produced it.
+        let mut key = ui.data(|data| {
+            data.get_temp::<(u64, String)>(id)
+                .filter(|(generation, _)| *generation == document_generation)
+                .map_or_else(String::new, |(_, text)| text)
+        });
+        let _key_field = ui.text_edit_singleline(&mut key);
+        #[cfg(test)]
+        ui.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new("test_new_cad_attribute_key"),
+                (_key_field.id, key.clone()),
+            );
+        });
         if ui
             .add_enabled(
                 !key.is_empty() && !values.contains_key(&key),
@@ -143,7 +160,7 @@ fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String,
             values.insert(key.clone(), String::new());
             key.clear();
         }
-        ui.data_mut(|data| data.insert_temp(id, key));
+        ui.data_mut(|data| data.insert_temp(id, (document_generation, key)));
     });
 }
 
@@ -251,6 +268,7 @@ fn edit_object(
     project: &mut Project,
     id: ObjectId,
     paths: &[String],
+    document_generation: u64,
 ) -> Result<(), String> {
     let Some(object) = project.cad_scene.get(id) else {
         return Ok(());
@@ -279,7 +297,7 @@ fn edit_object(
     ui.checkbox(&mut local.use_layer_color, "レイヤー色を使用");
     rgba(ui, &mut metadata.color);
     line_type(ui, &mut local.line_type);
-    attributes(ui, &mut metadata.attributes);
+    attributes(ui, &mut metadata.attributes, document_generation);
     if let Some(effective) = project.cad_scene.cad_effective_presentation(id) {
         ui.label(format!(
             "実効: {} / {}",
@@ -306,6 +324,7 @@ fn show_object_list(
     project: &mut Project,
     state: &mut ObjectListState,
     paths: &[String],
+    document_generation: u64,
 ) -> Option<String> {
     ui.set_min_width(320.0);
     ui.add(
@@ -385,7 +404,9 @@ fn show_object_list(
             if rows.iter().any(|row| row.id == id) {
                 ui.push_id(id.0, |ui| {
                     ui.menu_button("選択中の属性を編集", |ui| {
-                        if let Err(message) = edit_object(ui, project, id, paths) {
+                        if let Err(message) =
+                            edit_object(ui, project, id, paths, document_generation)
+                        {
                             error = Some(message);
                         }
                     });
@@ -450,7 +471,9 @@ pub(super) fn show(
         ui.menu_button(
             format!("オブジェクト ({})", project.cad_scene.objects().len()),
             |ui| {
-                if let Some(message) = show_object_list(ui, project, object_list, &paths) {
+                if let Some(message) =
+                    show_object_list(ui, project, object_list, &paths, document_generation)
+                {
                     error = Some(message);
                 }
             },
@@ -665,6 +688,192 @@ mod tests {
     }
 
     #[test]
+    fn actual_cad_add_attribute_cannot_apply_another_documents_key_draft() {
+        use crate::app::{NodesApp, PendingAction};
+        use std::path::PathBuf;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-attribute-key-switch-{}-{stamp}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let a_path = root.0.join("入力元.morph");
+        let b_path = root.0.join("別の作品.morph");
+        let mut a = Project::new("入力元", Graph::default());
+        let mut b = Project::new("別の作品", Graph::default());
+        let id_a = insert(&mut a, "原本部品", &mesh(), "既定");
+        let id_b = insert(&mut b, "別部品", &Value::Point([12., 4., 2.]), "既定");
+        assert_eq!(
+            id_a, id_b,
+            "numeric object IDs intentionally alias across files"
+        );
+        persistence::save(&a_path, &a).unwrap();
+        persistence::save(&b_path, &b).unwrap();
+        let a_bytes = std::fs::read(&a_path).unwrap();
+        let b_bytes = std::fs::read(&b_path).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(a_path.clone()), Some(root.0.join("unused.png")));
+        assert_eq!(app.file_path.as_ref(), Some(&a_path));
+        let draw = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1700., 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(
+                            show(
+                                ui,
+                                &mut app.project,
+                                &mut app.cad_object_list,
+                                &mut app.cad_object_selection,
+                                app.document_generation,
+                            )
+                            .is_none()
+                        );
+                    });
+                },
+            )
+        };
+        let click = |app: &mut NodesApp, pos| {
+            draw(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            draw(app, vec![])
+        };
+        let attribute_menu = |app: &mut NodesApp, id| {
+            // Select the known real object so this witness concerns the
+            // editable attribute controls, not virtual row navigation.
+            app.cad_object_list.selected = Some(id);
+            let mut output = draw(app, vec![]);
+            for label in [
+                "CAD レイヤー・属性（作品保存）",
+                "オブジェクト (1)",
+                "選択中の属性を編集",
+                "オブジェクト属性",
+            ] {
+                let point = find_text(&output, label)
+                    .unwrap_or_else(|| panic!("missing actual CAD attribute menu: {label}"));
+                output = click(app, point);
+            }
+            assert!(
+                find_text(&output, "属性を追加").is_some(),
+                "actual nested attribute menu should open"
+            );
+            output
+        };
+        let key_field = || {
+            ctx.data(|d| {
+                d.get_temp::<(egui::Id, String)>(egui::Id::new("test_new_cad_attribute_key"))
+            })
+            .expect("actual attribute key input")
+        };
+        attribute_menu(&mut app, id_a);
+        let (first, before) = key_field();
+        assert!(before.is_empty());
+        for _ in 0..32 {
+            if ctx.memory(|m| m.focused()) == Some(first) {
+                break;
+            }
+            for pressed in [true, false] {
+                draw(
+                    &mut app,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: Some(egui::Key::Tab),
+                        modifiers: egui::Modifiers::NONE,
+                        pressed,
+                        repeat: false,
+                    }],
+                );
+            }
+        }
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(first),
+            "Tab must focus the actual new attribute key"
+        );
+        let draft = "入力元だけの属性";
+        let typed = draw(&mut app, vec![egui::Event::Text(draft.into())]);
+        assert_eq!(
+            key_field().1,
+            draft,
+            "actual key input must receive the draft"
+        );
+        assert!(find_text(&typed, draft).is_some());
+        assert_eq!(
+            app.project.cad_scene, a.cad_scene,
+            "typing A key must not add it"
+        );
+
+        let generation_a = app.document_generation;
+        click(&mut app, egui::pos2(1610., 810.));
+        let same_a = attribute_menu(&mut app, id_a);
+        assert_eq!(app.document_generation, generation_a);
+        assert_eq!(key_field().1, draft, "A may still finish its own draft");
+        assert!(find_text(&same_a, draft).is_some());
+        assert_eq!(
+            app.project.cad_scene, a.cad_scene,
+            "reopening A does not apply Add"
+        );
+        click(&mut app, egui::pos2(1610., 810.));
+        app.request(PendingAction::Open(b_path.clone()), &ctx);
+        draw(&mut app, vec![]);
+        assert_eq!(app.file_path.as_ref(), Some(&b_path));
+        assert_ne!(app.document_generation, generation_a);
+        assert_eq!(app.project.cad_scene, b.cad_scene);
+        let opened_b = attribute_menu(&mut app, id_b);
+        let (_, b_draft) = key_field();
+        let add = find_text(&opened_b, "属性を追加").expect("actual Add action in B");
+        click(&mut app, add);
+        assert_eq!(std::fs::read(&a_path).unwrap(), a_bytes);
+        assert_eq!(std::fs::read(&b_path).unwrap(), b_bytes);
+        assert!(
+            !app.project
+                .cad_scene
+                .get(id_b)
+                .unwrap()
+                .metadata()
+                .attributes
+                .contains_key(draft),
+            "Add wrote a CAD attribute key drafted only in the previously opened document"
+        );
+        assert!(
+            b_draft.is_empty(),
+            "the new document must not offer an old attribute draft"
+        );
+        assert_eq!(app.project.cad_scene, b.cad_scene);
+    }
+
+    #[test]
     fn cad_object_filter_combines_live_metadata_kind_and_effective_visibility() {
         let mut project = Project::new("一覧", Graph::default());
         let a = insert(&mut project, "部品 A", &Value::Point([0.; 3]), "A");
@@ -740,7 +949,7 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(show_object_list(ui, project, state, &[]).is_none());
+                    assert!(show_object_list(ui, project, state, &[], 0).is_none());
                 });
             },
         )
