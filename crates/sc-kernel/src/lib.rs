@@ -98,6 +98,7 @@ mod meshbody;
 #[cfg(test)]
 mod modify_history_tests;
 mod native;
+mod nearest_search;
 mod numbered;
 mod offset;
 mod ops;
