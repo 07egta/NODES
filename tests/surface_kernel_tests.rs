@@ -277,7 +277,15 @@ fn all_precise_nodes_have_stable_specs_and_evaluate_on_examples() {
         for s in kind.spec().inputs.iter().filter(|s| s.default.is_none()) {
             let from = match s.key {
                 // Principal directions are undefined on a plane (umbilic everywhere).
-                "surface" if matches!(kind, SurfacePrincipalLines | SurfacePrincipalDirection) => {
+                "surface"
+                    if matches!(
+                        kind,
+                        SurfacePrincipalLines
+                            | SurfacePrincipalDirection
+                            | SurfaceCurvatureDirections
+                            | SurfacePrincipalTrace
+                    ) =>
+                {
                     cylinder
                 }
                 "surface" => plane,

@@ -2279,6 +2279,8 @@ pub(crate) fn run(
         | SurfaceMeanCurvature
         | SurfacePrincipalCurvatures
         | SurfacePrincipalLines
+        | SurfaceCurvatureDirections
+        | SurfacePrincipalTrace
         | SurfaceNormalCurvature
         | SurfaceUvCondition
         | SurfaceInsertKnot
