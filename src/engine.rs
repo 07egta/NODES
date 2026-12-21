@@ -2008,8 +2008,8 @@ pub(crate) fn run(
         }
         Polygon => {
             let r = num(a, 0)?;
-            if !r.is_finite() || r <= 0. {
-                return Err("多角形の半径には正の有限値が必要です。".into());
+            if !r.is_finite() {
+                return Err("多角形の半径には有限値が必要です。".into());
             }
             let n = generation_count(num(a, 1)?, MAX_VERTICES)?;
             if n < 1 {
@@ -2028,10 +2028,8 @@ pub(crate) fn run(
         Star => {
             let r = num(a, 0)?;
             let inner = num(a, 1)?;
-            if !r.is_finite() || r <= 0. || !inner.is_finite() || inner < 0. {
-                return Err(
-                    "星形の半径には正の有限値、内半径には 0 以上の有限値が必要です。".into(),
-                );
+            if !r.is_finite() || !inner.is_finite() {
+                return Err("星形の半径と内半径には有限値が必要です。".into());
             }
             // A star emits two points per division; cap the doubled count.
             let n = generation_count(num(a, 2)?, MAX_VERTICES / 2)?;
@@ -4417,17 +4415,25 @@ mod tests {
     #[test]
     fn curve_primitives_reject_non_finite_or_negative_radii() {
         let segments = Value::Number(8.);
+        // Circle radii must stay positive (already required on main).
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0., -1.] {
             let radius = Value::Number(bad);
             assert!(
                 run(NodeKind::Circle, &[&radius, &segments], &|| false).is_err(),
                 "circle {bad}"
             );
+        }
+        // Polygon radii only require finiteness: a negative radius produced a
+        // valid rotated polygon before, so keep accepting it.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let radius = Value::Number(bad);
             assert!(
                 run(NodeKind::Polygon, &[&radius, &segments], &|| false).is_err(),
                 "polygon {bad}"
             );
         }
+        let neg_radius = Value::Number(-10.);
+        assert!(run(NodeKind::Polygon, &[&neg_radius, &segments], &|| false).is_ok());
         let inner = Value::Number(5.);
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0., -1.] {
             let radius = Value::Number(bad);
@@ -4437,13 +4443,24 @@ mod tests {
             );
         }
         let radius = Value::Number(10.);
-        for bad_inner in [f64::NAN, f64::INFINITY, -1.] {
+        for bad_inner in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let inner = Value::Number(bad_inner);
             assert!(
                 run(NodeKind::Star, &[&radius, &inner, &segments], &|| false).is_err(),
                 "star inner {bad_inner}"
             );
         }
+        // Both radii negative (with inner < outer) is a rotated star, as before.
+        let neg_outer = Value::Number(-5.);
+        let neg_inner = Value::Number(-10.);
+        assert!(
+            run(
+                NodeKind::Star,
+                &[&neg_outer, &neg_inner, &segments],
+                &|| false
+            )
+            .is_ok()
+        );
     }
 
     #[test]
