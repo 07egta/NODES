@@ -4748,6 +4748,11 @@ impl NodesApp {
             });
     }
     fn right_panel(&mut self, ctx: &egui::Context) {
+        // Earlier input in this frame may have changed the graph, before
+        // finish_document_edits advances the compute revision. Paint the
+        // adopted geometry, but don't interact with it in that interval.
+        let result_current = interactions_are_current(self.stale())
+            && same_calculation(&self.edits.previous.graph, &self.project.graph);
         let bounds = sidebar_width::workspace(ctx.available_rect().width());
         self.sidebar_widths.prepare(ctx, "workspace", bounds);
         egui::SidePanel::right("workspace")
@@ -4809,7 +4814,7 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
-                            let current = interactions_are_current(self.stale());
+                            let current = result_current;
                             self.viewport.selected_camera_controls(
                                 ui,
                                 &self.canvas.selected,
@@ -4850,20 +4855,18 @@ impl NodesApp {
                 // selection or the ordinary preview cache for a held key.
                 let hovered = if self.coordinate_popup_allowed()
                     && !self.command_palette.open
-                    && !self.stale()
+                    && result_current
                 {
                     self.canvas.temporary_preview_target(ctx, &self.project)
                 } else {
                     None
                 };
                 let temporary = hovered.filter(|id| {
-                    same_calculation(&self.edits.previous.graph, &self.project.graph)
-                        && self
-                            .evaluation
-                            .as_ref()
-                            .and_then(|e| e.outputs.get(id))
-                            .and_then(|result| result.as_ref().ok())
-                            .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
+                    self.evaluation
+                        .as_ref()
+                        .and_then(|e| e.outputs.get(id))
+                        .and_then(|result| result.as_ref().ok())
+                        .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
                 });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
@@ -4874,7 +4877,7 @@ impl NodesApp {
                     "一時表示できる形状がないか、表示上限を超えています。".to_owned()
                 } else {
                     preview_result_label(
-                        self.stale(),
+                        !result_current,
                         self.worker_failed,
                         self.evaluation.as_ref(),
                         self.preview_cache
@@ -4896,7 +4899,7 @@ impl NodesApp {
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.
-                let current = temporary.is_none() && interactions_are_current(self.stale());
+                let current = temporary.is_none() && result_current;
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -4907,8 +4910,7 @@ impl NodesApp {
                     && !self.suppress_history
                     && !self.replaced_document_this_frame
                     && self.coordinate_popup_allowed()
-                    && !self.command_palette.open
-                    && same_calculation(&self.edits.previous.graph, &self.project.graph);
+                    && !self.command_palette.open;
                 let gumball_selected =
                     crate::viewport::gumball::single_selected(&self.canvas.selected);
                 let candidate = if gumball_current {
