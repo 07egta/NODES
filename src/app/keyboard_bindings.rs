@@ -355,6 +355,12 @@ impl Bindings {
         }
     }
 
+    /// Current key text for `action`, for tooltips and hints. None when unassigned.
+    pub(super) fn hint(&self, action: Action) -> Option<String> {
+        let labels: Vec<_> = self.effective(action).iter().map(|c| c.label()).collect();
+        (!labels.is_empty()).then(|| labels.join(" / "))
+    }
+
     fn validate(&self) -> Result<(), String> {
         for (index, action) in ALL.iter().copied().enumerate() {
             for other in ALL[index + 1..].iter().copied() {
@@ -543,6 +549,19 @@ mod tests {
         assert!(Bindings::decode(r#"{"edit.duplicate":"Ctrl+Shift+E"}"#).is_err());
         assert!(Bindings::decode(r#"{"edit.duplicate":"Ctrl+C"}"#).is_err());
         assert!(Bindings::decode(r#"{"unknown":"disabled"}"#).is_err());
+    }
+
+    #[test]
+    fn hints_follow_the_effective_binding() {
+        let mut bindings = Bindings::default();
+        assert_eq!(bindings.hint(Action::ToggleOff).as_deref(), Some("Ctrl+E"));
+        let custom = Chord::new(Key::J, Mods::Command);
+        bindings
+            .assign(Action::ToggleOff, Some(Some(custom)))
+            .unwrap();
+        assert_eq!(bindings.hint(Action::ToggleOff).as_deref(), Some("Ctrl+J"));
+        bindings.assign(Action::ToggleOff, Some(None)).unwrap();
+        assert_eq!(bindings.hint(Action::ToggleOff), None);
     }
 
     #[test]
