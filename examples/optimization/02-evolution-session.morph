@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "name": "進化探索とスライダー採用",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "number",
+        "name": "探索下限",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "value": -10
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "number",
+        "name": "探索上限",
+        "position": [
+          0,
+          180
+        ],
+        "params": {
+          "value": 10
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "opt_evolution",
+        "name": "進化ソルバー",
+        "position": [
+          300,
+          0
+        ],
+        "params": {
+          "population": 24,
+          "generations": 60,
+          "seed": 7,
+          "maximize": 0,
+          "time_ms": 2000
+        },
+        "inputs": {
+          "lower": 0,
+          "upper": 1
+        },
+        "preview": true,
+        "script": "(x - 3)^2"
+      },
+      {
+        "id": 3,
+        "kind": "number",
+        "name": "採用先 x (#3)",
+        "position": [
+          300,
+          420
+        ],
+        "params": {
+          "value": 0
+        },
+        "inputs": {},
+        "preview": true
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

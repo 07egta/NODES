@@ -5,6 +5,8 @@ use crate::model::*;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod simulation_nodes;
+
 const GOLDEN_ANGLE: f64 = 2.399963229728653;
 const KINDS: &[NodeKind] = &[
     NodeKind::Phyllotaxis,
@@ -23,7 +25,7 @@ const KINDS: &[NodeKind] = &[
 ];
 
 pub(crate) fn is_kind(kind: NodeKind) -> bool {
-    KINDS.contains(&kind)
+    KINDS.contains(&kind) || simulation_nodes::spec(kind).is_some()
 }
 
 static SNAP_FIT_HOOK: NodeSpec = NodeSpec {
@@ -208,6 +210,9 @@ static POISSON_DISK2D: NodeSpec = NodeSpec {
 };
 
 pub(crate) fn spec(kind: NodeKind) -> &'static NodeSpec {
+    if let Some(spec) = simulation_nodes::spec(kind) {
+        return spec;
+    }
     use NodeKind::*;
     match kind {
         Phyllotaxis => &PHYLLOTAXIS,
@@ -272,7 +277,7 @@ pub(crate) fn estimate(kind: NodeKind, args: &[&Value]) -> Result<(usize, usize)
             (n, n)
         }
         SnapFitHook => (6, 1),
-        _ => return Err("生成デザインの種類が無効です。".into()),
+        _ => return simulation_nodes::estimate(kind, args),
     };
     Ok(result)
 }
@@ -364,8 +369,17 @@ fn random(state: &mut u64) -> f64 {
 fn snap_fit_hook(length: f64, thickness: f64, hook: f64, strain: f64) -> Result<Value, String> {
     let required = (1.5 * thickness * hook / strain).sqrt();
     let arm = if length <= 0. { required } else { length };
+    // The hook's inner corner sits one thickness back from the tip; a shorter
+    // arm would put it behind the root and the closed profile would cross itself.
+    if arm <= thickness {
+        return Err(format!(
+            "爪の長さ {arm:.2} mm が厚み {thickness:.2} mm 以下です。厚みより長い爪にしてください。"
+        ));
+    }
     let at_arm = 1.5 * thickness * hook / (arm * arm);
-    if at_arm > strain {
+    // Squaring the rounded square root can land a few ulps above the limit, so
+    // the required length itself (length 0) must not be refused.
+    if at_arm > strain * (1. + 1e-12) {
         return Err(format!(
             "爪の長さ {arm:.2} mm では、ひずみ {:.2} % が許容値 {:.2} % を超えます。{required:.2} mm 以上にしてください（参考値・実機未確認）。",
             at_arm * 100.,
@@ -439,6 +453,7 @@ fn reaction(args: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, St
     for _ in 0..steps {
         cancelled(cancel)?;
         for y in 0..side {
+            cancelled(cancel)?;
             for x in 0..side {
                 let j = y * side + x;
                 let neighbors = [
@@ -541,6 +556,9 @@ pub(crate) fn run_item(
     use NodeKind::*;
     cancelled(cancel)?;
     validate(kind, args)?;
+    if simulation_nodes::spec(kind).is_some() {
+        return simulation_nodes::run(kind, args, cancel);
+    }
     match kind {
         Phyllotaxis => {
             let n = count(args, 0)?;
@@ -745,5 +763,38 @@ mod snap_fit_tests {
             Err(message) => assert!(message.contains("許容値")),
             Ok(_) => panic!("a short arm must be refused"),
         }
+    }
+
+    /// Length 0 means "use the required length". Squaring the rounded square
+    /// root used to land a hair above the allowed strain for some inputs, so
+    /// the automatic length refused itself ("5.48 mm exceeds 1.00 % > 1.00 %").
+    #[test]
+    fn automatic_length_never_refuses_itself() {
+        for thickness in [0.2_f64, 0.3, 0.7, 1.1, 2., 3.3, 7.9, 12.5] {
+            for hook in [0.05, 0.4, 1., 2.7] {
+                for strain in [0.003, 0.01, 0.017, 0.05] {
+                    let required = (1.5 * thickness * hook / strain).sqrt();
+                    if required <= thickness {
+                        continue;
+                    }
+                    let result = snap_fit_hook(0., thickness, hook, strain);
+                    assert!(result.is_ok(), "{thickness} {hook} {strain}: {result:?}");
+                }
+            }
+        }
+    }
+
+    /// An arm no longer than the hook's own thickness put the hook's inner
+    /// corner behind the root, so the closed profile crossed itself.
+    #[test]
+    fn arm_shorter_than_the_thickness_is_refused_instead_of_crossing_itself() {
+        // Required length sqrt(1.5 * 50 * 0.05 / 0.2) = 4.33 mm < 50 mm.
+        for length in [0., 30., 50.] {
+            match snap_fit_hook(length, 50., 0.05, 0.2) {
+                Err(message) => assert!(message.contains("厚み"), "{message}"),
+                Ok(_) => panic!("length {length}: a self-crossing profile was returned"),
+            }
+        }
+        assert!(snap_fit_hook(60., 50., 0.05, 0.2).is_ok());
     }
 }
