@@ -3359,6 +3359,51 @@ mod portable_clearance_production_tests {
     }
 
     #[test]
+    fn slightly_rotated_source_less_box_is_not_certified_for_the_shortcut() -> Result<()> {
+        let a = portable_rect(0.)?;
+        let separated = portable_rect(12.)?;
+        assert!(intersection_boxes_clearly_apart(&a, &separated), "the unrotated control has positive clearance");
+        // A small rotation off the world axes keeps six flat rectangular faces, so only the exact
+        // world-axis plane certificate can reject it. Rotating about Z leaves the two caps
+        // axis-aligned: the four sides are what must fail the check.
+        let rotated = transform(&a, Vec3::ZERO, Vec3::ZERO, Vec3::Z, 0.01)?;
+        assert!(rotated.face_sources().is_none());
+        assert_eq!(rotated.face_count(), 6);
+        assert_eq!(rotated.shell_count(), 1);
+        assert!(live_axis_box_bounds(&rotated).is_none(), "a rotated box is not a live axis box");
+        assert!(built_box_bounds(&rotated).is_none());
+        assert!(clearance_box_bounds(&rotated).is_none());
+        assert!(!intersection_boxes_clearly_apart(&rotated, &separated), "no Intersect shortcut off the axes");
+        assert!(!intersection_boxes_clearly_apart(&separated, &rotated), "no Intersect shortcut off the axes");
+        Ok(())
+    }
+
+    #[test]
+    fn hollow_two_shell_box_is_not_certified_for_the_shortcut() -> Result<()> {
+        // The sealed-cavity constructor used by body_lump_tests: the inner box leaves a second
+        // shell, so the outer shell's six faces are not the body's bounds.
+        let block = crate::box_solid(Vec3::ZERO, Vec3::new(40., 40., 40.))?;
+        let cavity = crate::box_solid(Vec3::new(25., 25., 25.), Vec3::new(30., 30., 30.))?;
+        let hollow = boolean(&block, &cavity, BoolOp::Cut)?.expect("the cavity leaves material");
+        assert_eq!(hollow.shell_count(), 2, "the cavity is a second shell");
+        let far = portable_rect(100.)?;
+        let plain = crate::from_portable_brep(block.inspection_topology()?.0)?;
+        assert!(clearance_box_bounds(&plain).is_some(), "the uncut control is a certified live axis box");
+        assert!(intersection_boxes_clearly_apart(&plain, &far), "the uncut control has positive clearance");
+        let reconstructed = crate::from_portable_brep(hollow.inspection_topology()?.0)?;
+        assert!(reconstructed.face_sources().is_none());
+        assert_eq!(reconstructed.shell_count(), 2, "the portable reconstruction keeps the sealed cavity");
+        for body in [&hollow, &reconstructed] {
+            assert!(live_axis_box_bounds(body).is_none(), "an inner shell is out of scope");
+            assert!(built_box_bounds(body).is_none());
+            assert!(clearance_box_bounds(body).is_none());
+            assert!(!intersection_boxes_clearly_apart(body, &far), "no Intersect shortcut with a cavity");
+            assert!(!intersection_boxes_clearly_apart(&far, body), "no Intersect shortcut with a cavity");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn source_less_box_public_retry_preserves_diagnostics_history_and_cancellation() -> Result<()> {
         let left = portable_rect(0.)?;
         for (gap, expect_shortcut) in [(0., false), (2., true)] {
