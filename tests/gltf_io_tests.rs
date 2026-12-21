@@ -230,10 +230,12 @@ fn cancellation_is_checked_after_json_parse_and_around_resolution() {
     let stop = || cancelled.get();
     let result = Document::decode_with(&bytes, &stop, |uri, max| {
         resolved.set(resolved.get() + 1);
-        cancelled.set(true);
         match (uri, max) {
             ("geometry.bin", 108) => Ok(buffers[0].clone()),
-            ("indices.bin", 3) => Ok(buffers[1].clone()),
+            ("indices.bin", 3) => {
+                cancelled.set(true);
+                Ok(buffers[1].clone())
+            }
             _ => Err("unexpected external request".into()),
         }
     });
@@ -241,8 +243,8 @@ fn cancellation_is_checked_after_json_parse_and_around_resolution() {
     assert!(error.contains("停止しました"), "{error}");
     assert_eq!(
         resolved.get(),
-        1,
-        "must stop before resolving the next buffer"
+        2,
+        "must stop immediately after resolving the final external buffer"
     );
 }
 

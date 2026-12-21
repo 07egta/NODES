@@ -585,7 +585,9 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
     }
     if let Some(encoding) = declared_xml_encoding(bytes) {
         let utf8 = encoding.eq_ignore_ascii_case("utf-8") || encoding.eq_ignore_ascii_case("utf8");
-        if !utf8 {
+        let ascii =
+            encoding.eq_ignore_ascii_case("us-ascii") || encoding.eq_ignore_ascii_case("ascii");
+        if !utf8 && !(ascii && bytes.is_ascii()) {
             return Err(format!(
                 "SVG: XML 宣言の文字コード「{encoding}」は未対応、または内容と一致しません。UTF-8 で保存してください。"
             ));

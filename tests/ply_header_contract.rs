@@ -188,18 +188,29 @@ fn header_state_and_declaration_errors() {
 fn header_limit_counts_bytes_through_real_terminator() {
     let dir = FixtureDir::new();
     let admitted = import_available();
-    for size in [65_535, 65_536] {
-        let header = header_at_length(size);
-        expect_control(&dir, admitted, &format!("limit-{size}"), &ascii(&header));
+    let with_bom = |bytes: &[u8]| {
+        let mut out = vec![0xef, 0xbb, 0xbf];
+        out.extend_from_slice(bytes);
+        out
+    };
+    for (label, bom) in [("plain", false), ("bom", true)] {
+        for size in [65_535, 65_536] {
+            let header = header_at_length(size);
+            let bytes = ascii(&header);
+            let bytes = if bom { with_bom(&bytes) } else { bytes };
+            expect_control(&dir, admitted, &format!("limit-{label}-{size}"), &bytes);
+        }
+        let header = header_at_length(65_537);
+        let bytes = ascii(&header);
+        let bytes = if bom { with_bom(&bytes) } else { bytes };
+        expect_reject(
+            &dir,
+            admitted,
+            &format!("limit-{label}-plus-one"),
+            &bytes,
+            BAD_HEADER,
+        );
     }
-    let header = header_at_length(65_537);
-    expect_reject(
-        &dir,
-        admitted,
-        "limit-plus-one",
-        &ascii(&header),
-        BAD_HEADER,
-    );
 }
 
 fn binary(little: bool, signed: bool) -> (Vec<u8>, usize) {

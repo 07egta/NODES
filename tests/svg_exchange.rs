@@ -95,7 +95,7 @@ fn reject_unbounded_depth_and_relative_viewport() {
 }
 
 #[test]
-fn xml_encoding_declaration_must_be_utf8_and_utf8_bom_is_accepted() {
+fn xml_encoding_declaration_accepts_utf8_and_ascii_only_us_ascii() {
     let body = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><title>図形</title><g id="グループ"><path id="線" d="M0 0 L1 0 L0 1 Z"/></g></svg>"#;
     let declared = format!(r#"<?xml version="1.0" encoding="UTF-8"?>{body}"#);
     let with_bom = |bytes: &[u8]| {
@@ -121,8 +121,29 @@ fn xml_encoding_declaration_must_be_utf8_and_utf8_bom_is_accepted() {
         };
         assert_eq!(children[0].id(), Some("線"), "{label}");
     }
+    let ascii_body = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><title>Triangle</title><g id="group"><path id="line" d="M0 0 L1 0 L0 1 Z"/></g></svg>"#;
+    for encoding in ["US-ASCII", "us-ascii", "ASCII"] {
+        let bytes = format!(r#"<?xml version="1.0" encoding="{encoding}"?>{ascii_body}"#);
+        let doc = parse_svg(bytes.as_bytes(), &|| false)
+            .unwrap_or_else(|error| panic!("ascii {encoding}: {error}"));
+        let Geometry::Group(roots) = doc.root().geometry() else {
+            panic!("ascii {encoding}: root group");
+        };
+        assert_eq!(roots.len(), 1, "ascii {encoding}");
+        assert_eq!(roots[0].id(), Some("group"), "ascii {encoding}");
+        let Geometry::Group(children) = roots[0].geometry() else {
+            panic!("ascii {encoding}: path group");
+        };
+        assert_eq!(children[0].id(), Some("line"), "ascii {encoding}");
+    }
     for encoding in ["ISO-8859-1", "US-ASCII", "Shift_JIS"] {
         let bytes = format!(r#"<?xml version="1.0" encoding="{encoding}"?>{body}"#);
+        let error = parse_svg(bytes.as_bytes(), &|| false).expect_err(encoding);
+        assert!(error.contains("文字コード"), "{encoding}: {error}");
+        assert!(error.contains(encoding), "{encoding}: {error}");
+    }
+    for encoding in ["ISO-8859-1", "Shift_JIS"] {
+        let bytes = format!(r#"<?xml version="1.0" encoding="{encoding}"?>{ascii_body}"#);
         let error = parse_svg(bytes.as_bytes(), &|| false).expect_err(encoding);
         assert!(error.contains("文字コード"), "{encoding}: {error}");
         assert!(error.contains(encoding), "{encoding}: {error}");
