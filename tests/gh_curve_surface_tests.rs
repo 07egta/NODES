@@ -87,6 +87,181 @@ fn distance_and_self_intersection() {
     }
 }
 
+fn point_coordinates(value: &Value) -> [f64; 3] {
+    match value {
+        Value::Point(point) => *point,
+        other => panic!("expected point, got {other:?}"),
+    }
+}
+
+fn assert_point_near(actual: [f64; 3], expected: [f64; 3], tolerance: f64) {
+    for axis in 0..3 {
+        assert!(
+            (actual[axis] - expected[axis]).abs() <= tolerance,
+            "axis {axis}: {actual:?} vs {expected:?} (tol {tolerance})"
+        );
+    }
+}
+
+fn assert_segment_proximity(
+    a: [[f64; 3]; 2],
+    b: [[f64; 3]; 2],
+    expected_a: [f64; 3],
+    expected_b: [f64; 3],
+    expected_distance: f64,
+    tolerance: f64,
+) {
+    let curve_a = poly(&a, false);
+    let curve_b = poly(&b, false);
+    let distance =
+        numbers(&item(K::CurveDistance, &[curve_a.clone(), curve_b.clone()]).unwrap())[0];
+    assert!(
+        (distance - expected_distance).abs() <= tolerance,
+        "distance {distance} vs {expected_distance} (tol {tolerance})"
+    );
+
+    let nearest = item(K::CurveNearestPoints, &[curve_a, curve_b]).unwrap();
+    assert_eq!(nearest.len(), 2);
+    let actual_a = point_coordinates(&nearest[0]);
+    let actual_b = point_coordinates(&nearest[1]);
+    assert_point_near(actual_a, expected_a, tolerance);
+    assert_point_near(actual_b, expected_b, tolerance);
+
+    let measured = (actual_a[0] - actual_b[0])
+        .hypot(actual_a[1] - actual_b[1])
+        .hypot(actual_a[2] - actual_b[2]);
+    assert!(
+        (measured - distance).abs() <= tolerance,
+        "nearest-point distance {measured} disagrees with Curve Distance {distance}"
+    );
+}
+
+#[test]
+fn analytic_segment_proximity_covers_skew_parallel_collinear_endpoints_and_degeneracy() {
+    // Skew supporting lines: the interior nearest pair is separated in Z.
+    assert_segment_proximity(
+        [[0., 0., 0.], [4., 0., 0.]],
+        [[2., -1., 3.], [2., 2., 3.]],
+        [2., 0., 0.],
+        [2., 0., 3.],
+        3.,
+        1e-10,
+    );
+
+    // Reversing both segment directions and swapping the inputs preserves the
+    // geometric pair while keeping the two output points in input order.
+    assert_segment_proximity(
+        [[4., 0., 0.], [0., 0., 0.]],
+        [[2., 2., 3.], [2., -1., 3.]],
+        [2., 0., 0.],
+        [2., 0., 3.],
+        3.,
+        1e-10,
+    );
+    assert_segment_proximity(
+        [[2., -1., 3.], [2., 2., 3.]],
+        [[0., 0., 0.], [4., 0., 0.]],
+        [2., 0., 3.],
+        [2., 0., 0.],
+        3.,
+        1e-10,
+    );
+
+    // Parallel, disjoint finite segments have an endpoint-to-endpoint minimum.
+    assert_segment_proximity(
+        [[0., 0., 0.], [1., 0., 0.]],
+        [[3., 2., 0.], [4., 2., 0.]],
+        [1., 0., 0.],
+        [3., 2., 0.],
+        8_f64.sqrt(),
+        1e-10,
+    );
+
+    // Parallel segments with overlapping projections have an interior
+    // continuum of minima; endpoint projections still find the exact gap.
+    assert_segment_proximity(
+        [[0., 0., 0.], [4., 0., 0.]],
+        [[2., 2., 0.], [6., 2., 0.]],
+        [4., 0., 0.],
+        [4., 2., 0.],
+        2.,
+        1e-10,
+    );
+
+    // Collinear overlap has infinitely many zero-distance pairs; the solver's
+    // deterministic boundary order selects the first endpoint pair found.
+    assert_segment_proximity(
+        [[0., 0., 0.], [4., 0., 0.]],
+        [[2., 0., 0.], [6., 0., 0.]],
+        [4., 0., 0.],
+        [4., 0., 0.],
+        0.,
+        1e-10,
+    );
+
+    // Collinear but disjoint segments meet only at the closest endpoints.
+    assert_segment_proximity(
+        [[0., 0., 0.], [1., 0., 0.]],
+        [[2., 0., 0.], [3., 0., 0.]],
+        [1., 0., 0.],
+        [2., 0., 0.],
+        1.,
+        1e-10,
+    );
+
+    // The supporting lines' closest pair lies outside both finite intervals.
+    assert_segment_proximity(
+        [[0., 0., 0.], [1., 0., 0.]],
+        [[2., 1., 0.], [2., 3., 0.]],
+        [1., 0., 0.],
+        [2., 1., 0.],
+        2_f64.sqrt(),
+        1e-10,
+    );
+
+    // A zero-length segment is a point, not an invalid curve or an empty path.
+    assert_segment_proximity(
+        [[1., 2., 3.], [1., 2., 3.]],
+        [[0., 2., 3.], [2., 2., 3.]],
+        [1., 2., 3.],
+        [1., 2., 3.],
+        0.,
+        1e-10,
+    );
+
+    // The degenerate segment is also handled in the second input position.
+    assert_segment_proximity(
+        [[0., 2., 3.], [2., 2., 3.]],
+        [[1., 2., 3.], [1., 2., 3.]],
+        [1., 2., 3.],
+        [1., 2., 3.],
+        0.,
+        1e-10,
+    );
+
+    // Nonzero segments shorter than the old 1e-9 path-dedup threshold survive.
+    assert_segment_proximity(
+        [[0., 0., 0.], [1e-15, 0., 0.]],
+        [[0., 2e-15, 0.], [1e-15, 2e-15, 0.]],
+        [0., 0., 0.],
+        [0., 2e-15, 0.],
+        2e-15,
+        1e-27,
+    );
+
+    // Shallow, nearly parallel lines still produce their analytic interior pair.
+    let length = 2_f64.powi(20);
+    let half_gap = 2_f64.powi(-5);
+    assert_segment_proximity(
+        [[0., 0., 0.], [length, 0., 0.]],
+        [[0., -half_gap, 0.25], [length, half_gap, 0.25]],
+        [length / 2., 0., 0.],
+        [length / 2., 0., 0.25],
+        0.25,
+        1e-7,
+    );
+}
+
 #[test]
 fn chord_division_dashes_and_contours() {
     let line = poly(&[[0., 0., 0.], [10., 0., 0.]], false);
@@ -684,4 +859,184 @@ fn ordinary_chords_and_shorter_than_target_are_unchanged() {
         .unwrap();
         assert_path(&result, &expected_x);
     }
+}
+
+#[test]
+fn through_tween_uses_exact_keys_nonuniform_clock_and_legacy_two_curve_path() {
+    let curves = [
+        poly(&[[0., 0., 0.], [4., 0., 0.]], false),
+        poly(&[[0., 0., 2.], [1., 0., 2.], [4., 0., 2.]], false),
+        poly(&[[0., 0., 8.], [4., 0., 8.]], false),
+    ];
+    let keys = [Value::Number(0.), Value::Number(0.25), Value::Number(1.)];
+    let run = |curves: &[Value], keys: &[Value], f| {
+        run_list(
+            K::CurveTweenThrough,
+            &[curves, keys, &[Value::Number(f)], &[Value::Number(8.)]],
+            &|| false,
+        )
+    };
+    for (i, f) in [0., 0.25, 1.].into_iter().enumerate() {
+        assert_eq!(run(&curves, &keys, f).unwrap(), vec![curves[i].clone()]);
+    }
+    // The sections translate by 8*t, so every Catmull-Rom derivative is 8.
+    let mid = run(&curves, &keys, 0.625).unwrap();
+    let Value::Curve(c) = &mid[0] else {
+        panic!("expected curve")
+    };
+    assert!(c.points.iter().all(|p| (p[2] - 5.).abs() < 1e-10));
+    assert!((c.points.first().unwrap()[0]).abs() < 1e-10);
+    assert!((c.points.last().unwrap()[0] - 4.).abs() < 1e-10);
+    let pair = [curves[0].clone(), curves[2].clone()];
+    let two_keys = [Value::Number(0.), Value::Number(1.)];
+    assert_eq!(
+        run(&pair, &two_keys, 0.375).unwrap(),
+        item(
+            K::CurveTween,
+            &[
+                pair[0].clone(),
+                pair[1].clone(),
+                Value::Number(0.375),
+                Value::Number(8.)
+            ]
+        )
+        .unwrap()
+    );
+    assert!(
+        run(
+            &curves,
+            &[Value::Number(0.), Value::Number(0.), Value::Number(1.)],
+            0.5
+        )
+        .is_err()
+    );
+    assert!(run(&curves, &keys, f64::NAN).is_err());
+    assert!(
+        run_list(
+            K::CurveTweenThrough,
+            &[&curves, &keys, &[Value::Number(0.5)], &[Value::Number(8.)]],
+            &|| true,
+        )
+        .is_err()
+    );
+}
+
+fn boundary_box(x: f64, y: f64, size: f64, reverse: bool) -> Value {
+    // Tilted plane z=x, exact area scaling sqrt(2).
+    let mut p = [
+        [x, y, x],
+        [x + size, y, x + size],
+        [x + size, y + size, x + size],
+        [x, y + size, x],
+    ];
+    if reverse {
+        p.reverse();
+    }
+    poly(&p, true)
+}
+
+fn boundary_preview_area(value: &Value) -> f64 {
+    let Value::Brep(b) = value else {
+        panic!("expected brep")
+    };
+    let mesh = b.preview();
+    mesh.triangles
+        .iter()
+        .map(|t| {
+            let [a, c, d] = t.map(|i| mesh.vertices[i as usize]);
+            let u = std::array::from_fn::<_, 3, _>(|i| c[i] - a[i]);
+            let v = std::array::from_fn::<_, 3, _>(|i| d[i] - a[i]);
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            0.5 * n.into_iter().map(|x| x * x).sum::<f64>().sqrt()
+        })
+        .sum()
+}
+
+fn boundary_signed_xy_area(value: &Value) -> f64 {
+    let Value::Brep(b) = value else {
+        panic!("expected brep")
+    };
+    let mesh = b.preview();
+    mesh.triangles
+        .iter()
+        .map(|t| {
+            let [a, c, d] = t.map(|i| mesh.vertices[i as usize]);
+            0.5 * ((c[0] - a[0]) * (d[1] - a[1]) - (c[1] - a[1]) * (d[0] - a[0]))
+        })
+        .sum()
+}
+
+#[test]
+fn planar_boundary_holes_islands_order_and_orientation() {
+    let shapes = [
+        boundary_box(2., 2., 6., true),  // hole before outer
+        boundary_box(3., 3., 2., false), // island
+        boundary_box(0., 0., 10., true),
+        boundary_box(20., 20., 3., false), // disjoint
+    ];
+    let out = run_list(K::BoundarySurfaces, &[&shapes], &|| false).unwrap();
+    assert_eq!(out.len(), 3);
+    let area: f64 = out.iter().map(boundary_preview_area).sum();
+    assert!((area - 77. * 2_f64.sqrt()).abs() < 1e-6, "{area}");
+    let reordered = [
+        boundary_box(0., 0., 10., false),
+        boundary_box(20., 20., 3., true),
+        boundary_box(2., 2., 6., false),
+        boundary_box(3., 3., 2., true),
+    ];
+    let second = run_list(K::BoundarySurfaces, &[&reordered], &|| false).unwrap();
+    assert_eq!(second.len(), 3);
+    let signed: f64 = out.iter().map(boundary_signed_xy_area).sum();
+    let signed_second: f64 = second.iter().map(boundary_signed_xy_area).sum();
+    assert!((signed.abs() - 77.).abs() < 1e-6, "{signed}");
+    assert!((signed - signed_second).abs() < 1e-6, "{signed_second}");
+    assert!(
+        run_list(
+            K::BoundarySurfaces,
+            &[&[
+                boundary_box(0., 0., 10., false),
+                boundary_box(0., 1., 2., false)
+            ]],
+            &|| false
+        )
+        .is_err()
+    );
+    let bent = poly(
+        &[[0., 0., 0.], [1., 0., 0.], [1., 1., 1.], [0., 1., 0.]],
+        true,
+    );
+    assert!(run_list(K::BoundarySurfaces, &[&[bent]], &|| false).is_err());
+}
+
+#[test]
+fn curve_boundary_adapters_register_append_only_ids_and_access_modes() {
+    use nodes::node_access::{InputAccess, for_input};
+    for (kind, id) in [
+        (K::CurveProjectToPlane, "curve_project_to_plane"),
+        (K::CurveSplitAtCurve, "curve_split_at_curve"),
+        (K::CurveTweenThrough, "curve_tween_through"),
+        (K::BoundarySurfaces, "boundary_surfaces"),
+        (K::CurveExtremeInDirection, "curve_extreme_in_direction"),
+        (K::CurveSideInPlane, "curve_side_in_plane"),
+        (K::CurveFilletAtParameter, "curve_fillet_at_parameter"),
+    ] {
+        assert!(K::all().contains(&kind));
+        assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{id}\""));
+        assert!(!kind.spec().inputs.is_empty());
+        assert_eq!(
+            serde_json::from_str::<K>(&format!("\"{id}\"")).unwrap(),
+            kind
+        );
+    }
+    assert_eq!(for_input(K::CurveTweenThrough, 0), Some(InputAccess::List));
+    assert_eq!(for_input(K::CurveTweenThrough, 1), Some(InputAccess::List));
+    assert_eq!(
+        for_input(K::CurveTweenThrough, 2),
+        Some(InputAccess::FirstItem)
+    );
+    assert_eq!(for_input(K::BoundarySurfaces, 0), Some(InputAccess::List));
 }

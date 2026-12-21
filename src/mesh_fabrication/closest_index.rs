@@ -245,14 +245,20 @@ fn box_distance(node: &Node, p: P) -> f64 {
 /// first candidate of the smallest exact squared distance. The mesh must have
 /// passed `validate_mesh` and `p` must be finite.
 pub(super) fn scan(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, String> {
-    let mut best = None::<P>;
+    scan_hit(m, p, stop).map(|(point, _)| point)
+}
+
+/// The same full scan, also returning the original index of the winning face.
+/// A strict comparison keeps the first face on exact ties.
+pub(super) fn scan_hit(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<(P, usize), String> {
+    let mut best = None::<(P, usize)>;
     for face in 0..m.triangles.len() as u32 {
         tick(face as usize, stop)?;
         face_candidates(p, corners(m, face), |x| {
-            if best.is_none_or(|previous| {
+            if best.is_none_or(|(previous, _)| {
                 compare_squared_distances(p, x, previous) == Some(Ordering::Less)
             }) {
-                best = Some(x);
+                best = Some((x, face as usize));
             }
         });
     }

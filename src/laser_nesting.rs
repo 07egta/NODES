@@ -26,6 +26,7 @@ pub enum NestingError {
     InvalidSettings,
     InvalidPart(usize),
     BudgetExceeded,
+    Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,11 +181,23 @@ fn push_free(free: &mut Vec<Aabb2>, min: Vec2, max: Vec2) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SplitDirection {
+    Adaptive,
+    Vertical,
+    Horizontal,
+}
+
 /// Split an occupied lower-left corner into two nonoverlapping free rectangles.
 /// Reserve the positive-side gap in the allocated rectangle, not at each sheet edge.
-fn split_free(free: &mut Vec<Aabb2>, slot: usize, cut: Vec2) {
+fn split_free(free: &mut Vec<Aabb2>, slot: usize, cut: Vec2, split: SplitDirection) {
     let old = free.remove(slot);
-    if old.max.x - cut.x > old.max.y - cut.y {
+    let vertical = match split {
+        SplitDirection::Adaptive => old.max.x - cut.x > old.max.y - cut.y,
+        SplitDirection::Vertical => true,
+        SplitDirection::Horizontal => false,
+    };
+    if vertical {
         push_free(free, Vec2::new(cut.x, old.min.y), old.max);
         push_free(
             free,
@@ -219,11 +232,34 @@ struct Candidate {
 /// No output is returned for invalid input or input-budget overflow.
 ///
 /// Uses descending net area, best-short-side-fit over disjoint guillotine
-/// free rectangles, and explicit stable ties. No randomness or time-based cutoff.
+/// free rectangles, and explicit stable ties. Tries alternate split directions
+/// only when a part remains unplaced. No randomness or time-based cutoff.
 /// A conservative actual transformed-box check is performed before publication.
 /// This is a floating-point heuristic, not a certified manufacturing clearance
 /// test; allow a machining safety margin and validate before cutting.
 pub fn nest(parts: &[Region2], settings: &NestingSettings) -> Result<NestingResult, NestingError> {
+    nest_with_stop(parts, settings, &|| false)
+}
+
+fn check_stop(stop: &dyn Fn() -> bool) -> Result<(), NestingError> {
+    if stop() {
+        Err(NestingError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+/// Try at most three deterministic guillotine layouts; keep the highest net
+/// material utilization, then largest part count, then the original layout.
+/// A cancellation discards the entire result, including completed passes.
+/// The caller may use a deadline in `stop`; no clock-dependent partial layout
+/// is published. The original input and rotation limits still apply.
+pub fn nest_with_stop(
+    parts: &[Region2],
+    settings: &NestingSettings,
+    stop: &dyn Fn() -> bool,
+) -> Result<NestingResult, NestingError> {
+    check_stop(stop)?;
     let NestingSettings {
         width,
         height,
@@ -255,7 +291,9 @@ pub fn nest(parts: &[Region2], settings: &NestingSettings) -> Result<NestingResu
     let mut total_segments = 0usize;
     let mut input = Vec::with_capacity(parts.len());
     for (index, region) in parts.iter().enumerate() {
+        check_stop(stop)?;
         for outline in region.loops() {
+            check_stop(stop)?;
             total_segments = total_segments.saturating_add(outline.segs.len());
             if total_segments > MAX_SEGMENTS {
                 return Err(NestingError::BudgetExceeded);
@@ -280,6 +318,39 @@ pub fn nest(parts: &[Region2], settings: &NestingSettings) -> Result<NestingResu
         input.push((index, area, local));
     }
     input.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut best = nest_pass(&input, settings, &rotations, SplitDirection::Adaptive, stop)?;
+    for split in [SplitDirection::Vertical, SplitDirection::Horizontal] {
+        // With all parts placed there is no material-utilization gain possible.
+        if best.unplaced.is_empty() {
+            break;
+        }
+        let candidate = nest_pass(&input, settings, &rotations, split, stop)?;
+        if candidate.utilization > best.utilization
+            || (candidate.utilization == best.utilization
+                && candidate.placed.len() > best.placed.len())
+        {
+            best = candidate;
+        }
+    }
+    check_stop(stop)?;
+    Ok(best)
+}
+
+fn nest_pass(
+    input: &[(usize, f64, Region2)],
+    settings: &NestingSettings,
+    rotations: &[f64],
+    split: SplitDirection,
+    stop: &dyn Fn() -> bool,
+) -> Result<NestingResult, NestingError> {
+    check_stop(stop)?;
+    let NestingSettings {
+        width,
+        height,
+        margin,
+        gap,
+        ..
+    } = settings;
     let sheet = Aabb2 {
         min: Vec2::new(*margin, *margin),
         max: Vec2::new(width - margin, height - margin),
@@ -289,16 +360,18 @@ pub fn nest(parts: &[Region2], settings: &NestingSettings) -> Result<NestingResu
         max: sheet.max + Vec2::new(*gap, *gap),
     }];
     let mut result = NestingResult {
-        placed: Vec::with_capacity(parts.len()),
+        placed: Vec::with_capacity(input.len()),
         unplaced: Vec::new(),
         utilization: 0.0,
     };
     let mut area_placed = 0.0;
-    for (index, area, local) in input {
+    for &(index, area, ref local) in input {
+        check_stop(stop)?;
         let mut oriented = Vec::with_capacity(rotations.len());
-        for &angle in &rotations {
+        for &angle in rotations {
+            check_stop(stop)?;
             let invalid = NestingError::InvalidPart(index);
-            let region = transform(&local, angle, Vec2::ZERO).ok_or(invalid)?;
+            let region = transform(local, angle, Vec2::ZERO).ok_or(invalid)?;
             let bounds = region_bounds(&region).ok_or(invalid)?;
             oriented.push(Oriented {
                 angle,
@@ -308,6 +381,7 @@ pub fn nest(parts: &[Region2], settings: &NestingSettings) -> Result<NestingResu
         }
         let mut candidates = Vec::new();
         for (slot, available) in free.iter().enumerate() {
+            check_stop(stop)?;
             for (orientation, variant) in oriented.iter().enumerate() {
                 let size = variant.bounds.size() + Vec2::new(*gap, *gap);
                 let left = available.size() - size;
@@ -336,6 +410,7 @@ pub fn nest(parts: &[Region2], settings: &NestingSettings) -> Result<NestingResu
         });
         let mut accepted = false;
         for candidate in candidates {
+            check_stop(stop)?;
             let available = free[candidate.slot];
             let variant = &oriented[candidate.orientation];
             let invalid = NestingError::InvalidPart(index);
@@ -355,7 +430,7 @@ pub fn nest(parts: &[Region2], settings: &NestingSettings) -> Result<NestingResu
             {
                 continue;
             }
-            split_free(&mut free, candidate.slot, cut);
+            split_free(&mut free, candidate.slot, cut, split);
             result.placed.push(Placement {
                 part_index: index,
                 angle_degrees: variant.angle,

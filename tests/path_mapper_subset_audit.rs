@@ -1,4 +1,4 @@
-//! Baseline of the restricted Path Mapper on 2026-12-09 main.
+//! Baseline of the Path Mapper subset, updated for the PR #1552 expansion.
 //! Intentional syntax expansions must update the baseline and compatibility note.
 
 use nodes::data_tree::path_mapper;
@@ -84,27 +84,36 @@ fn empty_input_does_not_bypass_mask_validation() {
         "{A;B}->{A}|{9;A}->{Z}",
         "{*;B}->{B}",
         "{a;B}->{B}",
-        "{A;B} -> {+1}",
     ] {
         assert!(path_mapper(&empty, rule).is_err(), "empty: {rule}");
         assert!(path_mapper(&nonempty, rule).is_err(), "nonempty: {rule}");
     }
+    // PR #1552 accepts unary signs in target expressions.
+    assert_eq!(path_mapper(&empty, "{A;B} -> {+1}").unwrap(), empty);
+    assert_eq!(
+        path_mapper(&nonempty, "{A;B} -> {+1}").unwrap(),
+        numbers(&[(&[1], &[5.])])
+    );
 }
 
 #[test]
-fn documented_gh_expressions_are_not_current_subset_successes() {
+fn documented_gh_expressions_are_supported_after_path_mapper_expansion() {
     let input = numbers(&[(&[1, 2], &[4., 5.])]);
-    // Baseline observations, not a permanent ban on GH-compatible expansion.
-    // Update these assertions when the dedicated expansion (PR #1552) lands.
-    for rule in [
-        "{A;B}->{A+1;B}",
-        "{A;B}->{item_count}",
-        "{A;B}->{path_count}",
-        "{A;B}->{path_index}",
-        "{A;B}(i)->{A;B;i}",
-        "{A;B}(i)->{A;i}(B)",
-        "{A;B}->{A;B}(0)",
+    // PR #1552 implements the documented GH target constants, arithmetic and
+    // item-index masks. Holes and duplicate item indices still fail.
+    for (rule, expected) in [
+        ("{A;B}->{A+1;B}", numbers(&[(&[2, 2], &[4., 5.])])),
+        ("{A;B}->{item_count}", numbers(&[(&[2], &[4., 5.])])),
+        ("{A;B}->{path_count}", numbers(&[(&[1], &[4., 5.])])),
+        ("{A;B}->{path_index}", numbers(&[(&[0], &[4., 5.])])),
+        (
+            "{A;B}(i)->{A;B;i}",
+            numbers(&[(&[1, 2, 0], &[4.]), (&[1, 2, 1], &[5.])]),
+        ),
     ] {
+        assert_eq!(path_mapper(&input, rule).unwrap(), expected, "{rule}");
+    }
+    for rule in ["{A;B}(i)->{A;i}(B)", "{A;B}->{A;B}(0)"] {
         assert!(path_mapper(&input, rule).is_err(), "{rule}");
     }
 }
