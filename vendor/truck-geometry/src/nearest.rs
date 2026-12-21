@@ -124,7 +124,7 @@ where
 pub fn project<S>(surface: &S, point: Point3, hint: Option<(f64, f64)>, trials: usize) -> Option<(f64, f64)>
 where S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3> {
     if let Some(uv) = surface.search_nearest_parameter(point, hint, trials) {
-        return Some(uv);
+        return Some(small_surface_settled(surface, point, uv, trials).unwrap_or(uv));
     }
     // Truck's demand is out of reach only where speed times coordinate passes TOLERANCE over
     // ROUNDING_ULPS rounding steps (4.5e6 mm); the grid search below costs thousands of
@@ -139,4 +139,62 @@ where S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3> {
         (None, _) => return None,
     };
     surface_by_distance(surface, point, start, trials)
+}
+
+/// Below this fraction of the product of its parametric speeds squared (`|uder|² |vder|²`) the
+/// Hessian of the squared distance counts as singular in [`small_surface_settled`].
+const SMALL_SINGULAR: f64 = 1.0e-6;
+
+/// Where truck's search stopped on a singular-looking Hessian that is only small, the search
+/// done again from where it stopped; `None` where truck's answer stands.
+///
+/// `truck_geotrait::algo::surface::search_nearest_parameter` also stops, and returns the
+/// parameters it was at, when the determinant of the squared distance's Hessian is below
+/// `TOLERANCE` (`so_small`). That determinant goes with the fourth power of the surface's size:
+/// about `|uder|² |vder|²` away from the surface's centres of curvature. On a torus 0.044 mm
+/// across (minor radius 0.006 mm, speeds 0.022 and 0.006 mm per radian) it is 1.7e-8, so every
+/// search stopped at once on its hint, and an intersection curve on it never settled within
+/// `TOLERANCE` of both surfaces: the result of a boolean of such parts could not be evaluated.
+/// Searched again here only where truck stopped short of its own test (`|f| < TOLERANCE ·
+/// min(speed, 1)`) on a determinant below `TOLERANCE` that is still above [`SMALL_SINGULAR`] of
+/// `|uder|² |vder|²` - so only for surfaces whose speeds multiply to less than 1 mm², as truck's
+/// own singular test cannot trigger there otherwise - and taken only where the Newton steps
+/// meet truck's test within `trials`.
+fn small_surface_settled<S>(surface: &S, point: Point3, uv: (f64, f64), trials: usize) -> Option<(f64, f64)>
+where S: ParametricSurface3D {
+    // truck's gradient and Hessian at (u, v), its convergence test, and whether the Hessian is
+    // singular for its size.
+    let state = |(u, v): (f64, f64)| {
+        let s = surface.subs(u, v);
+        let (ud, vd) = (surface.uder(u, v), surface.vder(u, v));
+        let f = Vector2::new(ud.dot(s - point), vd.dot(s - point));
+        let a = surface.uuder(u, v).dot(s - point) + ud.dot(ud);
+        let c = surface.uvder(u, v).dot(s - point) + ud.dot(vd);
+        let b = surface.vvder(u, v).dot(s - point) + vd.dot(vd);
+        let fprime = Matrix2::new(a, c, c, b);
+        let dermag2 = f64::min(1.0, ud.magnitude2()).min(vd.magnitude2());
+        let settled = f.magnitude2() < TOLERANCE2 * dermag2;
+        let singular = fprime.determinant().abs() <= SMALL_SINGULAR * ud.magnitude2() * vd.magnitude2();
+        (f, fprime, settled, singular)
+    };
+    let (_, fprime, settled, singular) = state(uv);
+    if settled || singular || !fprime.determinant().so_small() {
+        return None;
+    }
+    let mut at = uv;
+    for _ in 0..=trials {
+        let (f, fprime, settled, singular) = state(at);
+        if settled {
+            return Some(at);
+        }
+        if singular {
+            return None;
+        }
+        let step = fprime.invert()? * f;
+        at = (at.0 - step.x, at.1 - step.y);
+        if !at.0.is_finite() || !at.1.is_finite() {
+            return None;
+        }
+    }
+    None
 }
