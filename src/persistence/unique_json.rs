@@ -5,11 +5,21 @@ use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;
 use std::fmt;
 
+const DUPLICATE_MEMBER: &str = "duplicate JSON object member";
+
 /// The caller has already enforced the project byte limit.
 pub(crate) fn validate(bytes: &[u8]) -> Result<(), String> {
     serde_json::from_slice::<UniqueJson>(bytes)
         .map(|_| ())
-        .map_err(|e| format!("作品のJSONを安全に読み込めません: {e}"))
+        .map_err(format_error)
+}
+
+pub(crate) fn format_error(error: serde_json::Error) -> String {
+    format!("作品のJSONを安全に読み込めません: {error}")
+}
+
+pub(crate) fn is_duplicate_member(message: &str) -> bool {
+    message.contains(DUPLICATE_MEMBER)
 }
 
 /// Keep the typed reader's own duplicate diagnosis (serde's "duplicate field
@@ -28,7 +38,7 @@ pub(crate) fn explain<T>(syntax: String, typed: Result<T, String>) -> String {
 // Only keys in the current object are kept; value trees are not materialized.
 // Escaped spellings are compared after JSON decoding. Serde's recursion
 // limit remains enabled.
-struct UniqueJson;
+pub(crate) struct UniqueJson;
 struct UniqueJsonVisitor;
 
 impl<'de> Deserialize<'de> for UniqueJson {
@@ -48,7 +58,7 @@ impl<'de> Visitor<'de> for UniqueJsonVisitor {
         let mut keys = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
             if !keys.insert(key) {
-                return Err(de::Error::custom("duplicate JSON object member"));
+                return Err(de::Error::custom(DUPLICATE_MEMBER));
             }
             map.next_value::<UniqueJson>()?;
         }

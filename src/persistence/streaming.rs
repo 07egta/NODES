@@ -207,6 +207,27 @@ pub fn load_project(
     check_cancel(cancel).map_err(io_error)?;
     let (mut file, stamp) =
         SourceStamp::open(path, budget.project_cap() as u64).map_err(io_error)?;
+    // Same duplicate-member guard as the ordinary v1 decoder. Any other syntax
+    // error falls through to the existing decode/future-version error path.
+    let syntax = decode_from_file::<super::unique_json::UniqueJson>(
+        &mut file,
+        stamp,
+        budget,
+        Phase::ReadingProject,
+        cancel,
+        progress,
+    );
+    check_cancel(cancel).map_err(io_error)?;
+    stamp.verify(&file).map_err(io_error)?;
+    match syntax {
+        Ok(_) => {}
+        Err(error) if error.is_io() => return Err(parse_error(error)),
+        Err(error) if super::unique_json::is_duplicate_member(&error.to_string()) => {
+            return Err(super::unique_json::format_error(error));
+        }
+        Err(_) => {}
+    }
+    file.seek(SeekFrom::Start(0)).map_err(io_error)?;
     #[derive(Deserialize)]
     struct Header {
         schema_version: u32,

@@ -217,6 +217,15 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     if bytes.len() > MAX_PROJECT_BYTES {
         return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
     }
+    // Reject ambiguous duplicate object members (for example inside raw baked
+    // values or CAD metadata maps) instead of silently keeping the last one.
+    // Non-duplicate syntax errors keep the existing parse/future-version path.
+    if let Err(syntax) = unique_json::validate(bytes)
+        && unique_json::is_duplicate_member(&syntax)
+    {
+        let typed = serde_json::from_slice::<Project>(bytes).map_err(parse_error);
+        return Err(unique_json::explain(syntax, typed));
+    }
     #[derive(Deserialize)]
     struct Header {
         schema_version: u32,

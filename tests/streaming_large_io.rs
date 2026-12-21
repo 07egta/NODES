@@ -170,6 +170,28 @@ fn malformed_and_future_project_never_publish() {
 }
 
 #[test]
+fn duplicate_json_members_are_rejected_without_rewriting_source() {
+    let dir = TempDir::new();
+    let path = dir.file("duplicate.morph");
+    const FIXED: &str = r#"{"schema_version":1,"name":"fixed","graph":{"nodes":[{"id":0,"kind":"number","name":"number","position":[0,0],"params":{"value":1.0},"inputs":{},"preview":false,"baked":{"data":{"branches":[{"path":[0],"items":[{"type":"number","value":2.0}]}]}}}],"next_id":1}}"#;
+    let duplicate = FIXED.replace("\"value\":2.0", "\"value\":2.0,\"value\":3.0");
+    assert_ne!(duplicate.as_str(), FIXED);
+    fs::write(&path, &duplicate).unwrap();
+    let error = streaming::load_project(&path, budget(64), &never, &quiet).unwrap_err();
+    assert!(
+        error.contains("作品のJSONを安全に読み込めません"),
+        "{error}"
+    );
+    assert!(error.contains("duplicate JSON object member"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), duplicate.as_bytes());
+
+    fs::write(&path, FIXED).unwrap();
+    let actual = streaming::load_project(&path, budget(64), &never, &quiet).unwrap();
+    assert_eq!(actual, persistence::load(&path).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), FIXED.as_bytes());
+}
+
+#[test]
 fn project_cancel_before_commit_and_byte_cap_keep_old_file() {
     let dir = TempDir::new();
     let path = dir.file("destination.morph");
