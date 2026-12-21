@@ -824,12 +824,15 @@ impl Evaluator {
                 // The existing batch limit bounds unpublished output memory.
                 let mut results: [Option<Computed>; MAX_LEVEL_BATCH_NODES] =
                     std::array::from_fn(|_| None);
+                // The kernel's cancellation of this evaluation (if the caller set one, see
+                // `solidcraft_kernel::watch::cancellable`) goes with each node to its lane.
+                let kernel_cancel = solidcraft_kernel::watch::Cancel::current();
                 scheduler::with_pool(threads, misses.len(), worker_limit, |pool| {
                     let work = |k: usize, cell: &mut Option<Computed>| {
                         if !stop() {
                             let i = misses[k];
                             let began = Instant::now();
-                            let r = compute_node(slots[i].node, outputs);
+                            let r = kernel_cancel.run(|| compute_node(slots[i].node, outputs));
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };

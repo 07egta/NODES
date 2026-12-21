@@ -203,13 +203,20 @@ fn candidate_pairs(
     let boxes = [tris0, tris1];
     let mut open = [Vec::<usize>::new(), Vec::<usize>::new()];
     let mut pairs = Vec::new();
-    for EndPoint {
-        r#type,
-        segnum,
-        index,
-        ..
-    } in endpoints
+    for (
+        k,
+        EndPoint {
+            r#type,
+            segnum,
+            index,
+            ..
+        },
+    ) in endpoints.into_iter().enumerate()
     {
+        // SolidCraft: a cancelled search finds nothing (see `crate::cancel`).
+        if k % 4096 == 4095 && cancel::cancelled() {
+            return Vec::new();
+        }
         match r#type {
             EndPointType::Front => {
                 let mine = &boxes[segnum][index].1;
@@ -243,12 +250,21 @@ fn collision(poly0: &PolygonMesh, poly1: &PolygonMesh) -> Vec<(Point3, Point3)> 
     };
     let (tris0, tris1) = (boxed_triangles(poly0), boxed_triangles(poly1));
     let pairs = candidate_pairs(&tris0, &tris1, unit);
-    let test = |&(i, j): &(usize, usize)| collide_triangles(tris0[i].0, tris1[j].0);
+    // SolidCraft: a cancelled search finds nothing more (see `crate::cancel`); the caller's
+    // check is held here, as the pairs are tested on other threads.
+    let check = cancel::current();
+    let test = |&(i, j): &(usize, usize)| {
+        if cancel::says_stop(&check) {
+            return None;
+        }
+        collide_triangles(tris0[i].0, tris1[j].0)
+    };
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
-        // Indexed parallel collect: results in the same order as the sequential loop.
-        pairs.par_iter().filter_map(test).collect()
+        // Indexed parallel collect: results in the same order as the sequential loop. On the
+        // workers of this job alone (see `crate::cancel::isolated`).
+        cancel::isolated(|| pairs.par_iter().filter_map(test).collect())
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -268,7 +284,7 @@ fn are_colliding(poly0: &PolygonMesh, poly1: &PolygonMesh) -> Option<(Point3, Po
     {
         use rayon::prelude::*;
         // The first collision in sweep order, as the sequential search returns.
-        pairs.par_iter().find_map_first(test)
+        cancel::isolated(|| pairs.par_iter().find_map_first(test))
     }
     #[cfg(target_arch = "wasm32")]
     {

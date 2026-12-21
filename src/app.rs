@@ -151,9 +151,18 @@ impl Worker {
                     pending_dam_checkpoint =
                         Some((request.revision, evaluator.data_dam_checkpoint()));
                     let checkpoint = evaluator.recorder_checkpoint();
-                    let result = evaluator.evaluate(&request.graph, &|| {
-                        revision.load(Ordering::Relaxed) != request.revision
-                    });
+                    // A newer edit also stops the kernel inside a long tessellation or
+                    // boolean, not only between nodes.
+                    let latest = revision.clone();
+                    let wanted = request.revision;
+                    let result = solidcraft_kernel::watch::cancellable(
+                        Arc::new(move || latest.load(Ordering::Relaxed) != wanted),
+                        || {
+                            evaluator.evaluate(&request.graph, &|| {
+                                revision.load(Ordering::Relaxed) != request.revision
+                            })
+                        },
+                    );
                     if !result.cancelled && revision.load(Ordering::Relaxed) == request.revision {
                         // Derive diagnostics once from the matching graph snapshot, away
                         // from the UI thread. Stop obsolete analysis so a newer edit can
