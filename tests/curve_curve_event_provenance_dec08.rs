@@ -85,12 +85,12 @@ fn ccx_returns_an_analytic_tangent_contact_as_an_untyped_point() {
 fn ccx_partial_overlap_is_only_a_point_candidate_not_an_interval() {
     // A runs 0 -> 4; B runs 3 -> 1. The true overlap is x in [1, 3].
     // Its oriented parameter correspondence is A [0.25, 0.75], B [1, 0].
+    // #950: the detectable linear overlap is refused, not seeded as one point.
     let a = line([0., 0., 0.], [4., 0., 0.]);
     let b = line([3., 0., 0.], [1., 0., 0.]);
 
-    let hits = intersections(&a, &b);
-    assert_eq!(hits.len(), 1);
-    near_point(hits[0], [1., 0., 0.]);
+    let error = nurbs_nodes::run(K::ExactCurveCurve, &[&a, &b], &|| false).unwrap_err();
+    assert!(error.contains("重複"), "{error}");
 }
 
 #[test]

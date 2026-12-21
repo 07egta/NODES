@@ -216,3 +216,26 @@ Point の mm は維持し、ベクトルの成分や他の未確認単位を mm 
 ラベル、単位状態、固定出力数、実 CLI JSON と既存 PortEvaluator の
 Point/ConstructVector/Dispatch の独立数値 fixture を照合する。
 既存 Check の全ターゲット Rust テストで実行される。
+
+## 登録メタデータの追加監査（#1324 連携）
+
+#1324 の `src/help.rs` と既存登録仕様を参照し、入力型が Number の場合のみ
+明示的な括弧付き単位と限定された確認済みの単位を公開する。deg/rad/mm のほか、
+1 は無次元倍率、count は個数、index は選択番号を表す。未記載は null のまま。
+Degrees/Radians の主出力は変換後の単位、ベクトルの XYZ は引き続き不明とする。
+形状出力の mm は座標系の規約であり、数値スカラー型を意味しない。
+入力と出力の type_label_ja、登録済み keywords を追加する。Cluster の入力は
+定義依存の予約枠であり、固定された実インスタンスの端子とは限らない。
+evaluation_guaranteed=false は登録や静的適格性が実評価の成功を保証しないことを示す。
+
+CAD コマンドの列挙は CadCommand::ALL の網羅 match から生成する。
+実装済み export_stl のみ、CLI 引数（JSON 本体とは別）、出力型と形式、既定値、
+出力ノード条件、パス制約、造形可能性未検証を公開。#1063 の直接 CAD コマンド
+登録機構と実行経路は未統合なので available=false を維持する。
+GUI のパレット操作や #1324 のヘルプ UI は変更しない。Graph API の権限も変更しない。
+
+独立 Rust テストで全 kind の名称・説明・キー・型・アクセス・数値既定値・範囲・
+ステップを登録 spec と照合し、代表単位・Cluster・CAD の可否を確認する。
+既存 Python fixture では実 CLI の STL 形式、単位、造形可能性の非保証と、
+同一入力/要求パス・異なる拡張子の拒否を照合する。Python は既存開発テストのみ。
+テストは対象 head の CI 確認まで未検証と扱う。

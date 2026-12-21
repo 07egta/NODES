@@ -52,6 +52,7 @@ macro_rules! example_cases {
 
 example_cases! {
     (beginner_proportional_display_stand, "beginner/proportional-display-stand.morph", 0, "value", 60.0, 3, Mesh, true),
+    (beginner_first_tutorial_box_fillet, "beginner/first-tutorial-box-fillet.morph", 0, "width", 50.0, 2, Brep, false),
     (twisted_vase, "01.morph", 0, "height", 112.0, 2, Mesh, true),
     (light_ring, "02.morph", 1, "x", 75.0, 3, Mesh, true),
     (star_totem, "03.morph", 1, "height", 120.0, 3, Mesh, false),
@@ -69,9 +70,12 @@ example_cases! {
     (circle_divisions, "curves/11-circle-divisions.morph", 0, "radius", 36.0, 1, Point, false),
     (helix_frames, "curves/12-helix-frames.morph", 0, "radius", 30.0, 2, Point, false),
     (furniture_profile, "curves/13-furniture-profile.morph", 2, "amp", 25.0, 4, Curve, false),
+    (adaptive_rebuild, "curves/18-adaptive-rebuild.morph", 5, "tolerance", 0.001, 6, Point, false),
     (offset_preview, "curves/14-offset-preview.morph", 1, "distance", 5.0, 1, Curve, false),
     (line_intersection, "curves/15-line-intersection.morph", 2, "x", -10.0, 6, Point, false),
+    (seam_locator, "curves/20-seam-locator.morph", 1, "radius", 2.0, 4, Number, false),
     (trimmed_loft, "curves/16-trim-loft.morph", 1, "end", 72.0, 4, Mesh, false),
+    (soft_move, "curves/19-soft-move.morph", 1, "dz", 6.0, 2, Point, false),
     (display_curvature_colors, "display/01-curvature-colors.morph", 6, "size", 1.5, 6, Curve, false),
     (display_point_indices, "display/02-point-indices.morph", 2, "size", 4.0, 2, Curve, false),
     (analytic_ring_offset, "curves/17-analytic-ring-offset.morph", 0, "radius", 30.0, 2, Curve, false),
@@ -88,6 +92,9 @@ example_cases! {
     (density_wall, "generative/09-density-wall.morph", 7, "height", 7.0, 10, Mesh, false),
     (surface_lattice, "generative/10-surface-lattice.morph", 1, "radius", 38.0, 2, Curve, false),
     (curve_shape_morph, "generative/11-curve-shape-morph.morph", 4, "radius", 30.0, 6, Curve, false),
+    (pattern_crystal_fcc, "patterns/01-crystal-fcc.morph", 0, "cell", 12.0, 1, Point, false),
+    (pattern_penrose_triangles, "patterns/02-penrose.morph", 0, "radius", 36.0, 1, Curve, false),
+    (pattern_plain_weave, "patterns/03-plain-weave.morph", 0, "pitch", 12.0, 1, Mesh, false),
     (smooth_vase_radius, "math/smooth-vase-radius.morph", 3, "x", 0.9, 2, Mesh, false),
     (ornament_truchet_cylinder, "ornament/truchet-cylinder.morph", 0, "seed", 27.0, 2, Curve, false),
     (ornament_asanoha_screen, "ornament/asanoha-screen.morph", 0, "size", 15.0, 1, Curve, false),
@@ -109,6 +116,7 @@ example_cases! {
     (optimization_bounded_search, "optimization/01-bounded-search.morph", 2, "upper", 12.0, 2, Number, false),
     (printable_desk_token, "printable/desk-token-24x18x6.morph", 0, "width", 30.0, 1, Mesh, true),
     (offset_spherical_cover, "surface-offset-spherical-cover.morph", 0, "radius", 12.0, 2, Brep, false),
+    (scalar_compiler, "optimization/02-scalar-compiler.morph", 4, "b", 7.0, 4, Number, false),
     (revolved_nurbs_vase, "surface-vase.morph", 0, "middle", 42.0, 2, Surface, false),
     (mesh_topology_laboratory, "mesh-fabrication/topology-laboratory.morph", 0, "width", 48.0, 5, Mesh, false),
     (math_catenoid, "mathematical/catenoid.morph", 0, "radius", 28.0, 1, Mesh, false),
@@ -153,6 +161,15 @@ example_cases! {
     (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
     (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
     (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 5, Mesh, false),
+    (printable_oval_shim, "printable-oval-shim/oval-shim.morph", 0, "value", 52.0, 5, Mesh, true),
+    (printable_cable_pass_through, "printable-cable-pass-through/cable-pass-through.morph", 0, "value", 64.0, 10, Mesh, true),
+    (optimization_evolution_session, "optimization/02-evolution-session.morph", 1, "value", 8.0, 2, Number, false),
+    (scientific_assembly_tenons, "scientific/assembly-tenons.morph", 1, "size", 12.0, 2, Mesh, false),
+    (scientific_image_heightfield, "scientific/image-heightfield.morph", 1, "amplitude", 8.0, 2, Mesh, false),
+    (simulation_life3d, "simulation/01-life3d.morph", 0, "spacing", 3.0, 1, Point, false),
+    (simulation_mycelium, "simulation/02-mycelium.morph", 0, "spacing", 3.0, 1, Curve, false),
+    (simulation_mycelium3d, "simulation/03-mycelium3d.morph", 0, "spacing", 3.0, 1, Curve, false),
+    (simulation_physarum3d, "simulation/04-physarum3d.morph", 0, "spacing", 3.0, 1, Point, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -229,6 +246,10 @@ fn every_committed_example_has_an_explicit_parameter_edit_fixture() {
     );
 }
 
+// The scalar-compiler example deliberately demonstrates that division by zero is
+// an error. Keep asserting that exact failure while evaluating everything else.
+const EXPECTED_ERRORS: &[(&str, NodeId)] = &[("optimization/02-scalar-compiler.morph", 5)];
+
 fn verify_evaluation(project: &Project, result: &Evaluation, fixture: Fixture, phase: &str) {
     assert!(!result.cancelled, "{}: {phase} cancelled", fixture.path);
     assert_eq!(
@@ -238,6 +259,17 @@ fn verify_evaluation(project: &Project, result: &Evaluation, fixture: Fixture, p
         fixture.path
     );
     for (id, output) in &result.outputs {
+        if EXPECTED_ERRORS
+            .iter()
+            .any(|(path, node)| *path == fixture.path && node == id)
+        {
+            assert!(
+                output.is_err(),
+                "{}: {phase} node {id} must keep failing: {output:?}",
+                fixture.path
+            );
+            continue;
+        }
         assert!(
             output.is_ok(),
             "{}: {phase} node {id} failed: {output:?}",

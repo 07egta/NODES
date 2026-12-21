@@ -16,6 +16,7 @@ use crate::surface_kernel::{ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod compat;
 pub mod pcx_output;
 mod planar_containment;
 
@@ -46,7 +47,11 @@ const ITEM_KINDS: &[K] = &[
     K::CurveDashPattern,
     K::CurveContour,
     K::CurvePlaneIntersect,
+    K::CurvePlaneFramePoints,
+    K::CurvePlaneFrameParams,
+    K::CurvePlaneFrameUv,
     K::CurveSplitByPlane,
+    K::CurveSplitByCurve,
     K::CurveTrimEnds,
     K::CurveExtend,
     K::PolylineFillet,
@@ -56,6 +61,11 @@ const ITEM_KINDS: &[K] = &[
     K::PolylineCollapse,
     K::PolylineSmooth,
     K::CurveTween,
+    K::CurveProjectToPlane,
+    K::CurveSplitAtCurve,
+    K::CurveExtremeInDirection,
+    K::CurveSideInPlane,
+    K::CurveFilletAtParameter,
     K::CurveCatenary,
     K::RectangleTwoPoint,
     K::PolygonByEdge,
@@ -69,7 +79,13 @@ const ITEM_KINDS: &[K] = &[
     K::ExtrudeToPoint,
 ];
 
-const LIST_KINDS: &[K] = &[K::CurveFitLine, K::CurveFitCircle, K::SurfaceFromGrid];
+const LIST_KINDS: &[K] = &[
+    K::CurveFitLine,
+    K::CurveFitCircle,
+    K::SurfaceFromGrid,
+    K::CurveTweenThrough,
+    K::BoundarySurfaces,
+];
 
 /// Nodes evaluated one matched item at a time.
 pub fn is_item_kind(kind: K) -> bool {
@@ -246,6 +262,45 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             Point,
             [CURVE, AXIS, n("position", "位置", 0., -BIG, BIG, 1.)]
         ),
+        K::CurvePlaneFramePoints => node_spec!(
+            "曲線と任意平面の交点候補",
+            "曲線",
+            "原点と X・Y 方向から平面を作り、曲線の点列上の交点候補を曲線順に返します。滑らかな曲線では近似で、重複区間はエラーです。",
+            "curve plane pcx intersection point arbitrary plane 平面 交点 任意",
+            Point,
+            [
+                CURVE,
+                g("origin", "平面の原点", DataType::Point),
+                g("x_axis", "平面の X 方向", DataType::Point),
+                g("y_axis", "平面の Y 方向", DataType::Point)
+            ]
+        ),
+        K::CurvePlaneFrameParams => node_spec!(
+            "曲線と任意平面のパラメータ",
+            "曲線",
+            "任意平面の交点候補に対応する曲線の正規化パラメータ (0〜1)。近接点の復元誤差が許容差を超える場合はエラーです。",
+            "curve plane pcx intersection parameter t 平面 交差 パラメータ",
+            Number,
+            [
+                CURVE,
+                g("origin", "平面の原点", DataType::Point),
+                g("x_axis", "平面の X 方向", DataType::Point),
+                g("y_axis", "平面の Y 方向", DataType::Point)
+            ]
+        ),
+        K::CurvePlaneFrameUv => node_spec!(
+            "曲線と任意平面の UV",
+            "曲線",
+            "任意平面上の交点候補を、指定した原点と直交化した X・Y 軸に沿う座標 (u, v, 0) として返します。単位はモデル単位です。",
+            "curve plane pcx intersection uv coordinates 平面 交差 座標",
+            Point,
+            [
+                CURVE,
+                g("origin", "平面の原点", DataType::Point),
+                g("x_axis", "平面の X 方向", DataType::Point),
+                g("y_axis", "平面の Y 方向", DataType::Point)
+            ]
+        ),
         K::CurveSplitByPlane => node_spec!(
             "曲線を平面で分割",
             "曲線",
@@ -253,6 +308,18 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "split curve plane cut 分割 平面 切断",
             Curve,
             [CURVE, AXIS, n("position", "位置", 0., -BIG, BIG, 1.)]
+        ),
+        K::CurveSplitByCurve => node_spec!(
+            "曲線を曲線で分割",
+            "曲線",
+            "1つ目の曲線を、2つ目の曲線との交点（許容距離以内で近づく所）で分割し、断片を曲線のリストで返します。交点がなければ元の曲線のままです。",
+            "split curve curve intersection 交点 分割 トリム 交差",
+            Curve,
+            [
+                CURVE,
+                g("other", "交わる曲線", DataType::Curve),
+                n("tolerance", "許容距離", 0.001, 0., BIG, 0.001)
+            ]
         ),
         K::CurveTrimEnds => node_spec!(
             "曲線の両端を切り詰め",
@@ -269,7 +336,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveExtend => node_spec!(
             "曲線を延長",
             "曲線",
-            "開いた曲線の両端を指定の長さだけ直線で延ばします。端点の接線を使い、接線が求まらないときは端の辺を使います。出力は折れ線です。",
+            "開いた曲線を端の接線方向へ直線で延長します。元の形状を保てる端点固定NURBSと折れ線に対応します。",
             "extend curve lengthen 延長 のばす",
             Curve,
             [
@@ -346,6 +413,90 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 n("factor", "割合 (0〜1)", 0.5, 0., 1., 0.05),
                 i("samples", "分割数", 48., 4., 512.)
             ]
+        ),
+        K::CurveFilletAtParameter => node_spec!(
+            "指定位置の曲線フィレット",
+            "曲線",
+            "開いた折れ線の指定位置に最も近い角を、指定半径の正確な円弧で丸めます。半径が大きすぎる場合はエラーになり、勝手に縮小しません。結果は二次NURBSとして再パラメータ化します。",
+            "curve fillet parameter exact rational corner 曲線 フィレット 角 丸め",
+            Curve,
+            [
+                CURVE,
+                n("parameter", "角に近い位置 (0〜1)", 0.5, 0., 1., 0.01),
+                n("radius", "半径", 1., 1e-6, BIG, 0.1)
+            ]
+        ),
+        K::CurveExtremeInDirection => node_spec!(
+            "曲線の最高点・最低点",
+            "曲線",
+            "指定方向に沿う最大・最小点を求めます。直線・折れ線・二次有理曲線に対応し、最大と最小を選択して個別に出力します。",
+            "curve extremes highest lowest direction 最高点 最低点 極値",
+            Point,
+            [
+                CURVE,
+                g("direction", "極値方向", DataType::Point),
+                i("mode", "0:最高点 1:最低点", 0., 0., 1.)
+            ]
+        ),
+        K::CurveSideInPlane => node_spec!(
+            "平面内の曲線の左右",
+            "曲線",
+            "平面上の直線・折れ線に対し -1:左、0:一致、1:右を返します。最近区間の側が不定の場合はエラーになります。",
+            "curve side plane left right 左右 向き",
+            Number,
+            [
+                CURVE,
+                g("point", "測る点", DataType::Point),
+                g("origin", "平面の原点", DataType::Point),
+                g("point_x", "平面上の点 X", DataType::Point),
+                g("point_y", "平面上の点 Y", DataType::Point)
+            ]
+        ),
+        K::CurveProjectToPlane => node_spec!(
+            "任意平面に曲線を投影",
+            "曲線",
+            "平面上の3点で指定した平面へ直交投影します。元の精密曲線を保ちます。退化した平面や点に縮退する投影はエラーになります。",
+            "curve orthogonal project plane projection 任意平面 投影",
+            Curve,
+            [
+                CURVE,
+                g("origin", "平面の原点", DataType::Point),
+                g("point_x", "平面上の点 X", DataType::Point),
+                g("point_y", "平面上の点 Y", DataType::Point)
+            ]
+        ),
+        K::CurveSplitAtCurve => node_spec!(
+            "曲線の交点で分割",
+            "曲線",
+            "開いた直線・折れ線を別の直線・折れ線との交点で分割します。重複区間、曲線の高次区間、閉じた対象は未対応です。",
+            "curve split intersection shatter 交点 分割",
+            Curve,
+            [
+                CURVE,
+                g("cutter", "分割する曲線", DataType::Curve),
+                n("tolerance", "許容差", 1e-6, 1e-9, 1., 1e-6)
+            ]
+        ),
+        K::CurveTweenThrough => node_spec!(
+            "複数曲線の経由補間",
+            "曲線",
+            "指定した位置で元の曲線を通過します。中間は弧長に沿って点数をそろえ、位置に応じた三次補間を行う折れ線近似です。2曲線の場合は従来の中間ノードを使います。",
+            "tween through curves multi section catmull rom 経由 補間",
+            Curve,
+            [
+                g("curves", "曲線のリスト", DataType::Curve),
+                g("positions", "通過位置のリスト (0〜1)", DataType::Number),
+                n("factor", "割合 (0〜1)", 0.5, 0., 1., 0.01),
+                i("samples", "分割数", 48., 4., 512.)
+            ]
+        ),
+        K::BoundarySurfaces => node_spec!(
+            "境界から平面曲面",
+            "精密曲面",
+            "同じ平面上の閉じた折れ線から精密B-rep面を作ります。穴、島、離れた外周に対応します。交差・接触・非平面・高次曲線はエラーになります。",
+            "boundary surfaces planar brep holes 境界 平面 穴",
+            Brep,
+            [g("curves", "閉じた境界のリスト", DataType::Curve)]
         ),
         K::CurveCatenary => node_spec!(
             "懸垂線（カテナリー）",
@@ -627,6 +778,143 @@ fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
         && let Some(&f) = path.first()
     {
         path.push(f);
+    }
+    path.dedup_by(|cur, prev| dist(*cur, *prev) <= 1e-9);
+    check_path(path)
+}
+
+/// Attach degree-elevated straight Bezier spans to a clamped, full-domain NURBS.
+/// The original knots, control points and weights stay in their original order.
+/// Interior joins have multiplicity p (C0 in the knot representation); the
+/// line is chosen along the endpoint tangent, so the geometric join is G1.
+/// A trimmed, unclamped or analytic non-NURBS basis cannot be concatenated
+/// using this API without changing its original shape; refuse rather than sample.
+fn extend_curve_line(c: &Curve, start: f64, end: f64, stop: &dyn Fn() -> bool) -> R<Value> {
+    let legacy;
+    let geometry = if let Some(g) = &c.geometry {
+        g
+    } else {
+        legacy = CurveGeometry::nurbs(NurbsCurve::polyline(dense_path(c, stop)?, false)?);
+        &legacy
+    };
+    if geometry.closed()? {
+        return Err("閉じた曲線は延長できません。".into());
+    }
+    let unsupported = "元の形状を保てる端点固定NURBS全区間の直線延長のみ対応しています。";
+    let basis = geometry.as_nurbs().ok_or(unsupported)?;
+    let [lo, hi] = basis.domain();
+    let reversed = geometry.domain() == [hi, lo];
+    if basis.periodic() || (!reversed && geometry.domain() != [lo, hi]) {
+        return Err(unsupported.into());
+    }
+    let degree = basis.degree();
+    let mut knots = basis.knots().to_vec();
+    if !knots[..=degree].iter().all(|&u| u == lo)
+        || !knots[knots.len() - degree - 1..].iter().all(|&u| u == hi)
+    {
+        return Err(unsupported.into());
+    }
+    // Work in the original native orientation; only reverse the final interval.
+    let (start, end) = if reversed { (end, start) } else { (start, end) };
+    let native = if reversed {
+        geometry.reversed()
+    } else {
+        geometry.clone()
+    };
+    let span = hi - lo;
+    let mut points = basis.control_points();
+    let mut weights = basis.weights();
+    let unresolved = "延長区間を数値的に表現できません。";
+    if start > 0. {
+        let endpoint = points[0];
+        let tangent = native.tangent(0.)?;
+        let outer = lo - span;
+        if !outer.is_finite() || outer >= lo || add(endpoint, scale(tangent, -start)) == endpoint {
+            return Err(unresolved.into());
+        }
+        let mut prefix = Vec::with_capacity(degree + points.len());
+        for j in (1..=degree).rev() {
+            prefix.push(add(
+                endpoint,
+                scale(tangent, -start * (j as f64 / degree as f64)),
+            ));
+        }
+        prefix.append(&mut points);
+        points = prefix;
+        let mut prefix = vec![weights[0]; degree];
+        prefix.append(&mut weights);
+        weights = prefix;
+        let mut prefix = vec![outer; degree + 1];
+        // Reduce the original clamped endpoint to an internal join of multiplicity p.
+        prefix.extend_from_slice(&knots[1..]);
+        knots = prefix;
+    }
+    if end > 0. {
+        let endpoint = *points.last().ok_or(unresolved)?;
+        let tangent = native.tangent(1.)?;
+        let outer = hi + span;
+        if !outer.is_finite() || outer <= hi || add(endpoint, scale(tangent, end)) == endpoint {
+            return Err(unresolved.into());
+        }
+        let weight = *weights.last().ok_or(unresolved)?;
+        for j in 1..=degree {
+            points.push(add(
+                endpoint,
+                scale(tangent, end * (j as f64 / degree as f64)),
+            ));
+            weights.push(weight);
+        }
+        knots.pop();
+        knots.extend(std::iter::repeat_n(outer, degree + 1));
+    }
+    cancelled(stop)?;
+    let basis = NurbsCurve::new(degree, points, weights, knots)?;
+    // Degree-one control points are the actual vertices, not a dense sampling.
+    let display = (degree == 1).then(|| basis.control_points());
+    let geometry = CurveGeometry::nurbs(basis);
+    let geometry = if reversed {
+        geometry.reversed()
+    } else {
+        geometry
+    };
+    if geometry.closed()? {
+        return Err("延長後の始点と終点が一致します。".into());
+    }
+    let points = if let Some(mut display) = display {
+        if reversed {
+            display.reverse();
+        }
+        display
+    } else {
+        geometry.preview(DENSE, stop)?
+    };
+    let points = check_path(points)?;
+    if points.len() > MAX_POINTS * 2 {
+        return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
+    }
+    Ok(Value::Curve(Arc::new(Curve {
+        points,
+        closed: false,
+        geometry: Some(geometry),
+    })))
+}
+
+/// Paths for distance/nearest-point nodes. Stored polylines keep repeated and
+/// sub-tolerance vertices so a zero-length edge remains a valid point segment.
+/// Exact curved geometry keeps the existing bounded dense-sampling behaviour.
+fn distance_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
+    let curved = c
+        .geometry
+        .as_ref()
+        .filter(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1));
+    let Some(gm) = curved else {
+        return check_path(open_path(c)?);
+    };
+    let mut path = gm.preview(DENSE, stop)?;
+    if gm.closed()?
+        && let Some(&first) = path.first()
+    {
+        path.push(first);
     }
     path.dedup_by(|cur, prev| dist(*cur, *prev) <= 1e-9);
     check_path(path)
@@ -956,6 +1244,188 @@ pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
     (add(p1, scale(d1, s)), add(p2, scale(d2, t)))
 }
 
+fn max_abs_component(v: P) -> f64 {
+    v[0].abs().max(v[1].abs()).max(v[2].abs())
+}
+
+/// Evaluate value * numerator / denominator without needlessly overflowing
+/// the intermediate ratio or underflowing a small numerator.
+fn scaled_product_ratio(value: f64, numerator: f64, denominator: f64) -> f64 {
+    if value == 0. || numerator == 0. {
+        return 0.;
+    }
+    let ratio = numerator / denominator;
+    if ratio.is_finite() && ratio != 0. {
+        value * ratio
+    } else {
+        (value * numerator) / denominator
+    }
+}
+
+/// A scale-independent unit direction and segment length. None means exactly
+/// zero length; a nonzero short segment is never classified as a point.
+fn segment_frame(a: P, b: P) -> R<Option<(P, f64)>> {
+    let delta = sub(b, a);
+    if !finite_point(delta) {
+        return Err("線分の方向ベクトルが数値範囲を超えています。".into());
+    }
+    let magnitude = max_abs_component(delta);
+    if magnitude == 0. {
+        return Ok(None);
+    }
+    let scaled = [
+        delta[0] / magnitude,
+        delta[1] / magnitude,
+        delta[2] / magnitude,
+    ];
+    let scaled_length = scaled[0].hypot(scaled[1]).hypot(scaled[2]);
+    let length = magnitude * scaled_length;
+    if !scaled_length.is_finite() || scaled_length == 0. || !length.is_finite() {
+        return Err("線分の長さを数値範囲内で扱えません。".into());
+    }
+    let direction = [
+        scaled[0] / scaled_length,
+        scaled[1] / scaled_length,
+        scaled[2] / scaled_length,
+    ];
+    Ok(Some((direction, length)))
+}
+
+/// Projection parameter of a point onto a segment, clamped to [0, 1].
+fn projected_segment_parameter(point: P, start: P, direction: P, length: f64) -> R<f64> {
+    let offset = sub(point, start);
+    if !finite_point(offset) {
+        return Err("点と線分の相対位置が数値範囲を超えています。".into());
+    }
+    let magnitude = max_abs_component(offset);
+    if magnitude == 0. {
+        return Ok(0.);
+    }
+    let scaled = [
+        offset[0] / magnitude,
+        offset[1] / magnitude,
+        offset[2] / magnitude,
+    ];
+    let along = dot(scaled, direction);
+    if !along.is_finite() {
+        return Err("線分への射影を計算できません。".into());
+    }
+    let parameter = scaled_product_ratio(along, magnitude, length);
+    if parameter.is_nan() {
+        return Err("線分への射影を計算できません。".into());
+    }
+    Ok(parameter.clamp(0., 1.))
+}
+
+fn project_point_to_segment(point: P, start: P, end: P, frame: Option<(P, f64)>) -> R<P> {
+    let Some((direction, length)) = frame else {
+        return Ok(start);
+    };
+    let t = projected_segment_parameter(point, start, direction, length)?;
+    let projected = lerp(start, end, t);
+    if finite_point(projected) {
+        Ok(projected)
+    } else {
+        Err("最近接点が数値範囲を超えています。".into())
+    }
+}
+
+fn segment_pair_distance(a: P, b: P) -> R<f64> {
+    let delta = sub(a, b);
+    if !finite_point(delta) {
+        return Err("最近接点間の距離が数値範囲を超えています。".into());
+    }
+    let distance = delta[0].hypot(delta[1]).hypot(delta[2]);
+    if distance.is_finite() {
+        Ok(distance)
+    } else {
+        Err("最近接点間の距離が数値範囲を超えています。".into())
+    }
+}
+
+fn consider_segment_pair(best: &mut Option<(P, P, f64)>, a: P, b: P) -> R<()> {
+    let distance = segment_pair_distance(a, b)?;
+    if best.as_ref().is_none_or(|current| distance < current.2) {
+        *best = Some((a, b, distance));
+    }
+    Ok(())
+}
+
+/// Analytic finite-segment proximity used only by Curve Distance and
+/// Curve Nearest Points. Four boundary projections cover endpoint minima and
+/// parallel/collinear cases; the cross-product solution covers an interior
+/// minimum for nonparallel supporting lines.
+fn closest_segments_for_distance(p1: P, q1: P, p2: P, q2: P) -> R<(P, P, f64)> {
+    if [p1, q1, p2, q2].iter().any(|p| !finite_point(*p)) {
+        return Err("線分の座標が有限ではありません。".into());
+    }
+
+    let frame1 = segment_frame(p1, q1)?;
+    let frame2 = segment_frame(p2, q2)?;
+    let mut best = None;
+
+    // Every constrained minimum lies on one of the four parameter-box edges,
+    // unless the unconstrained line-line minimum lies in the interior.
+    let on_second_from_p1 = project_point_to_segment(p1, p2, q2, frame2)?;
+    consider_segment_pair(&mut best, p1, on_second_from_p1)?;
+
+    let on_second_from_q1 = project_point_to_segment(q1, p2, q2, frame2)?;
+    consider_segment_pair(&mut best, q1, on_second_from_q1)?;
+
+    let on_first_from_p2 = project_point_to_segment(p2, p1, q1, frame1)?;
+    consider_segment_pair(&mut best, on_first_from_p2, p2)?;
+
+    let on_first_from_q2 = project_point_to_segment(q2, p1, q1, frame1)?;
+    consider_segment_pair(&mut best, on_first_from_q2, q2)?;
+
+    if let (Some((u, length1)), Some((v, length2))) = (frame1, frame2) {
+        let normal = robust_cross(u, v);
+        let normal_scale = max_abs_component(normal);
+        if normal_scale > 0. {
+            let normal_unit = [
+                normal[0] / normal_scale,
+                normal[1] / normal_scale,
+                normal[2] / normal_scale,
+            ];
+            let normal_squared = dot(normal_unit, normal_unit);
+            let offset = sub(p1, p2);
+            if !finite_point(offset) {
+                return Err("線分間の相対位置が数値範囲を超えています。".into());
+            }
+            let offset_scale = max_abs_component(offset);
+            let offset_unit = if offset_scale == 0. {
+                [0.; 3]
+            } else {
+                [
+                    offset[0] / offset_scale,
+                    offset[1] / offset_scale,
+                    offset[2] / offset_scale,
+                ]
+            };
+
+            // Signed distances along the two unit directions. Scaling the
+            // normal and offset separately keeps the cross-product ratio
+            // useful for shallow angles and very small coordinate ranges.
+            let alpha_coefficient = dot(robust_cross(v, offset_unit), normal_unit) / normal_squared;
+            let beta_coefficient = dot(robust_cross(u, offset_unit), normal_unit) / normal_squared;
+            let alpha = scaled_product_ratio(alpha_coefficient, offset_scale, normal_scale);
+            let beta = scaled_product_ratio(beta_coefficient, offset_scale, normal_scale);
+
+            if alpha.is_finite()
+                && beta.is_finite()
+                && (0. ..=length1).contains(&alpha)
+                && (0. ..=length2).contains(&beta)
+            {
+                let s = alpha / length1;
+                let t = beta / length2;
+                consider_segment_pair(&mut best, lerp(p1, q1, s), lerp(p2, q2, t))?;
+            }
+        }
+    }
+
+    best.ok_or_else(|| "最近接点を数値範囲内で計算できません。".into())
+}
+
 /// A conservative broad phase for sampled self-intersection. Compare the gap
 /// rather than expanding boxes by the tolerance in world coordinates: the
 /// expansion can round away at large translations.
@@ -971,18 +1441,50 @@ fn closest_paths(pa: &[P], pb: &[P], stop: &dyn Fn() -> bool) -> R<(P, P, f64)> 
     if pa.len().saturating_mul(pb.len()) > 16_000_000 {
         return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
     }
-    let mut best = (pa[0], pb[0], f64::INFINITY);
+    let mut best = None;
     for wa in pa.windows(2) {
         cancelled(stop)?;
         for wb in pb.windows(2) {
-            let (x, y) = closest_segments(wa[0], wa[1], wb[0], wb[1]);
-            let d = dist(x, y);
-            if d < best.2 {
-                best = (x, y, d);
+            let candidate = closest_segments_for_distance(wa[0], wa[1], wb[0], wb[1])?;
+            if best
+                .as_ref()
+                .is_none_or(|current: &(P, P, f64)| candidate.2 < current.2)
+            {
+                best = Some(candidate);
             }
         }
     }
-    Ok(best)
+    best.ok_or_else(|| "最近接点を計算できません。".into())
+}
+
+/// Points where two polylines come within `tol` of each other, as (point on `path`, segment
+/// index of `path`). Sorted along `path`; hits that merge into one crossing are kept once.
+fn curve_hits(path: &[P], other: &[P], tol: f64, stop: &dyn Fn() -> bool) -> R<Vec<(P, usize)>> {
+    const MAX_HITS: usize = 4096;
+    let mut hits: Vec<(P, usize)> = Vec::new();
+    for (k, w) in path.windows(2).enumerate() {
+        cancelled(stop)?;
+        for v in other.windows(2) {
+            let (p, q) = closest_segments(w[0], w[1], v[0], v[1]);
+            if dist(p, q) <= tol {
+                hits.push((p, k));
+                if hits.len() > MAX_HITS {
+                    return Err("交点が多すぎます。許容距離を小さくしてください。".into());
+                }
+            }
+        }
+    }
+    hits.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then(dist(path[a.1], a.0).total_cmp(&dist(path[b.1], b.0)))
+    });
+    let mut kept: Vec<(P, usize)> = Vec::new();
+    for hit in hits {
+        if kept.last().is_none_or(|last| dist(last.0, hit.0) > tol) {
+            kept.push(hit);
+        }
+    }
+    Ok(kept)
 }
 
 /// Where a path crosses the plane `coordinate[axis] = position`: (point, segment index).
@@ -1015,6 +1517,97 @@ fn curve_plane_crossing_point(a: P, b: P, axis: usize, position: f64) -> P {
     p
 }
 
+/// The point-only intersection component, unlike the splitting/contour
+/// helper, must include on-plane vertices from either side exactly once.
+/// A nonzero coplanar segment cannot be represented as isolated point events.
+fn plane_point_events(
+    path: &[P],
+    signed_distance: impl Fn(P) -> f64,
+    tolerance: f64,
+    closed: bool,
+    stop: &dyn Fn() -> bool,
+) -> R<Vec<P>> {
+    let distance = |p| -> R<f64> {
+        let d = signed_distance(p);
+        if !d.is_finite() {
+            return Err("平面までの距離が無効です。".into());
+        }
+        Ok(if d.abs() <= tolerance { 0. } else { d })
+    };
+    let mut out = Vec::new();
+    for (k, &p) in path.iter().enumerate() {
+        cancelled(stop)?;
+        let fa = distance(p)?;
+        if fa == 0. && !(closed && k + 1 == path.len() && path.first() == Some(&p)) {
+            out.push(p);
+        }
+        if let Some(&q) = path.get(k + 1) {
+            let fb = distance(q)?;
+            if fa == 0. && fb == 0. {
+                return Err(
+                    "曲線と平面の重複区間は未対応です。交点だけでは表現できません。".into(),
+                );
+            }
+            if (fa < 0. && fb > 0.) || (fa > 0. && fb < 0.) {
+                out.push(lerp(p, q, fa / (fa - fb)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Use the existing curve sampling and parameter evaluator; do not imply
+/// certified root isolation for smooth curves or a native Plane value.
+fn framed_plane_intersection(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    let c = curve_at(a, 0)?;
+    let origin = point_at_arg(a, 1)?;
+    let x0 = point_at_arg(a, 2)?;
+    let y0 = point_at_arg(a, 3)?;
+    if !finite_point(origin) || !finite_point(x0) || !finite_point(y0) {
+        return Err("平面の原点または軸が無効です。".into());
+    }
+    let x = unit(x0).ok_or("平面の X 方向が無効です。")?;
+    let y = unit(y0).ok_or("平面の Y 方向が無効です。")?;
+    let normal = unit(cross(x, y)).ok_or("平面の軸が平行です。")?;
+    let y = cross(normal, x);
+    let path = dense_path(c, stop)?;
+    let tolerance = crate::kernel_bridge::tol::ABS;
+    let hits = plane_point_events(
+        &path,
+        |p| dot(sub(p, origin), normal),
+        tolerance,
+        c.closed,
+        stop,
+    )?;
+    match kind {
+        K::CurvePlaneFramePoints => hits.into_iter().map(point_value).collect(),
+        K::CurvePlaneFrameUv => hits
+            .into_iter()
+            .map(|p| {
+                let r = sub(p, origin);
+                point_value([dot(r, x), dot(r, y), 0.])
+            })
+            .collect(),
+        K::CurvePlaneFrameParams => {
+            let g = crate::curve_nodes::geometry(c)?;
+            hits.into_iter()
+                .map(|p| {
+                    cancelled(stop)?;
+                    let t = g.closest_parameter(p, stop)?;
+                    let q = g.point(t)?;
+                    if !(0. ..=1.).contains(&t)
+                        || dist(p, q) > tolerance * 10.
+                        || dot(sub(q, origin), normal).abs() > tolerance * 10.
+                    {
+                        return Err("交点候補の曲線パラメータを許容差内で復元できません。".into());
+                    }
+                    Ok(Value::Number(t))
+                })
+                .collect()
+        }
+        _ => Err("不明な曲線・平面交差出力です。".into()),
+    }
+}
 /// Discrete contacts along a sampled path. Crossing a segment interior or visiting
 /// an on-plane vertex are distinct cases; the latter must not depend on which
 /// half-space the neighboring segments occupy.
@@ -1547,12 +2140,23 @@ fn arc_piece(
     end: f64,
     stop: &dyn Fn() -> bool,
 ) -> R<Value> {
+    arc_piece_segments(gm, table, start, end, 32, stop)
+}
+
+fn arc_piece_segments(
+    gm: &CurveGeometry,
+    table: &crate::curve_geometry::LengthTable,
+    start: f64,
+    end: f64,
+    segments: usize,
+    stop: &dyn Fn() -> bool,
+) -> R<Value> {
     let lo = table.parameter(gm, start, stop)?;
     let hi = table.parameter(gm, end, stop)?;
     if lo >= hi {
         return Err("切り出し区間の精度を確認できません。".into());
     }
-    geometry_curve(gm.subcurve(lo, hi)?, 32, stop)
+    geometry_curve(gm.subcurve(lo, hi)?, segments, stop)
 }
 
 fn dash_ranges(
@@ -1657,8 +2261,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             )?))
         }
         K::CurveDistance | K::CurveNearestPoints => {
-            let pa = dense_path(curve_at(a, 0)?, stop)?;
-            let pb = dense_path(curve_at(a, 1)?, stop)?;
+            let pa = distance_path(curve_at(a, 0)?, stop)?;
+            let pb = distance_path(curve_at(a, 1)?, stop)?;
             let (x, y, d) = closest_paths(&pa, &pb, stop)?;
             if kind == K::CurveDistance {
                 number(d)
@@ -1813,6 +2417,47 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 .map(point_value)
                 .collect()
         }
+        K::CurvePlaneFramePoints | K::CurvePlaneFrameParams | K::CurvePlaneFrameUv => {
+            framed_plane_intersection(kind, a, stop)
+        }
+        K::CurveSplitByCurve => {
+            let c = curve_at(a, 0)?;
+            let other = curve_at(a, 1)?;
+            let tol = num(a, 2)?.max(0.);
+            let path = dense_path(c, stop)?;
+            let crossing = dense_path(other, stop)?;
+            let hits = curve_hits(&path, &crossing, tol, stop)?;
+            if hits.is_empty() {
+                return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
+            }
+            let mut pieces: Vec<Vec<P>> = Vec::new();
+            let mut current = vec![path[0]];
+            let mut next_hit = 0usize;
+            for k in 0..path.len() - 1 {
+                while let Some((p, seg)) = hits.get(next_hit)
+                    && *seg == k
+                {
+                    current.push(*p);
+                    pieces.push(std::mem::replace(&mut current, vec![*p]));
+                    next_hit += 1;
+                }
+                current.push(path[k + 1]);
+            }
+            pieces.push(current);
+            if c.closed && pieces.len() > 1 {
+                let head = pieces.remove(0);
+                if let Some(last) = pieces.last_mut() {
+                    last.extend(head.into_iter().skip(1));
+                }
+            }
+            let mut out = Vec::new();
+            for piece in pieces {
+                if piece.len() >= 2 && piece.windows(2).any(|w| dist(w[0], w[1]) > 1e-9) {
+                    out.push(poly_value(piece, false)?);
+                }
+            }
+            Ok(out)
+        }
         K::CurveSplitByPlane => {
             let axis = axis_of(a, 1)?;
             let position = num(a, 2)?;
@@ -1863,11 +2508,19 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 if cut_start == 0. && cut_end == 0. {
                     return Ok(vec![Value::clone(a[0])]);
                 }
-                return Ok(vec![arc_piece(
+                // Degree-one knot breaks already contain every corner. Do not
+                // add artificial display vertices to a piecewise linear trim.
+                let segments = if gm.as_nurbs().is_some_and(|n| n.degree() == 1) {
+                    1
+                } else {
+                    32
+                };
+                return Ok(vec![arc_piece_segments(
                     gm,
                     &table,
                     cut_start,
                     total - cut_end,
+                    segments,
                     stop,
                 )?]);
             }
@@ -1888,31 +2541,13 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 return Err("閉じた曲線は延長できません。開いた曲線を接続してください。".into());
             }
             let (ext_start, ext_end) = (num(a, 1)?, num(a, 2)?);
-            let path = dense_path(c, stop)?;
-            let n = path.len();
-            let mut out = Vec::with_capacity(n + 2);
-            if ext_start > 0. {
-                // The first display chord is a secant, not the endpoint tangent.
-                let head = c
-                    .geometry
-                    .as_ref()
-                    .and_then(|g| g.tangent(0.).ok())
-                    .map(|t| scale(t, -1.))
-                    .or_else(|| unit(sub(path[0], path[1])))
-                    .ok_or("始点の向きを決められません。")?;
-                out.push(add(path[0], scale(head, ext_start)));
+            if ext_start < 0. || ext_end < 0. {
+                return Err("負の延長長には未対応です。曲線の切り詰めを使ってください。".into());
             }
-            out.extend_from_slice(&path);
-            if ext_end > 0. {
-                let tail = c
-                    .geometry
-                    .as_ref()
-                    .and_then(|g| g.tangent(1.).ok())
-                    .or_else(|| unit(sub(path[n - 1], path[n - 2])))
-                    .ok_or("終点の向きを決められません。")?;
-                out.push(add(path[n - 1], scale(tail, ext_end)));
+            if ext_start == 0. && ext_end == 0. {
+                return Ok(vec![Value::clone(a[0])]);
             }
-            Ok(vec![poly_value(out, false)?])
+            Ok(vec![extend_curve_line(c, ext_start, ext_end, stop)?])
         }
         K::PolylineFillet => fillet::run(a, stop),
         K::PolylineChamfer => {
@@ -2057,6 +2692,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
             Ok(vec![poly_value(out, ca.closed)?])
         }
+        K::CurveFilletAtParameter => compat::fillet(a, stop),
+        K::CurveExtremeInDirection => compat::extreme(a, stop),
+        K::CurveSideInPlane => compat::side(a, stop),
+        K::CurveProjectToPlane => compat::project(a, stop),
+        K::CurveSplitAtCurve => compat::split(a, stop),
         K::CurveCatenary => {
             let (start, end) = (point_at_arg(a, 0)?, point_at_arg(a, 1)?);
             let points = catenary(start, end, num(a, 2)?, num(a, 3)? as usize)?;
@@ -2228,6 +2868,8 @@ pub fn run_list(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<V
     cancelled(stop)?;
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     match kind {
+        K::CurveTweenThrough => compat::tween(lists, stop),
+        K::BoundarySurfaces => compat::boundary(list, stop),
         K::CurveFitLine => {
             let points = points_of(list)?;
             let fit = principal_axes(&points)?;
