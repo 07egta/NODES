@@ -193,6 +193,12 @@ struct Inspector {
 }
 // Look up only the authored declaration at this exact endpoint. No result,
 // wire or evaluation state participates in the tooltip.
+// Borrows only the job field, so UI closures can still update other fields.
+fn job_is_pending(job: &Option<Job>, endpoint: PortRef) -> bool {
+    job.as_ref()
+        .is_some_and(|job| job.requested.contains(&endpoint))
+}
+
 fn output_declaration(document: Option<&PortProject>, endpoint: PortRef) -> Option<String> {
     let node = document?.project.graph.node(endpoint.node)?;
     Some(crate::output_port_metadata::tooltip(
@@ -564,9 +570,7 @@ impl Inspector {
     }
 
     fn is_pending(&self, endpoint: PortRef) -> bool {
-        self.job
-            .as_ref()
-            .is_some_and(|job| job.requested.contains(&endpoint))
+        job_is_pending(&self.job, endpoint)
     }
 
     fn open_detail(&mut self, endpoint: PortRef) {
@@ -1049,13 +1053,13 @@ impl eframe::App for Inspector {
                     .published
                     .iter()
                     .filter(|(endpoint, result)| {
-                        !self.is_pending(**endpoint) && result.state == OutputState::Error
+                        !job_is_pending(&self.job, **endpoint) && result.state == OutputState::Error
                     })
                     .count();
                 if errors > 0 {
                     ui.collapsing(format!("確認済み出力の問題 ({errors} 件)"), |ui| {
                         for (endpoint, result) in &self.published {
-                            if !self.is_pending(*endpoint)
+                            if !job_is_pending(&self.job, *endpoint)
                                 && result.state == OutputState::Error
                                 && ui
                                     .button(format!(
@@ -1079,7 +1083,7 @@ impl eframe::App for Inspector {
                                 if jump_to == Some(row.endpoint) {
                                     heading.scroll_to_me(Some(egui::Align::Center));
                                 }
-                                let _ = heading.on_hover_text(if self.is_pending(row.endpoint) {
+                                let _ = heading.on_hover_text(if job_is_pending(&self.job, row.endpoint) {
                                     format!("登録型: {} · 状態: 計算中", row.declared_kind.label())
                                 } else if let Some(result) = self.published.get(&row.endpoint) {
                                     result.metadata(row.declared_kind)
@@ -1186,7 +1190,7 @@ impl eframe::App for Inspector {
                                 });
                             }
                             let pending =
-                                requested == Some(row.endpoint) || self.is_pending(row.endpoint);
+                                requested == Some(row.endpoint) || job_is_pending(&self.job, row.endpoint);
                             if pending {
                                 ui.label("計算中");
                             } else if let Some(result) = self.published.get(&row.endpoint) {

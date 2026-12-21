@@ -8545,7 +8545,10 @@ mod file_path_prevalidation_tests {
         app.dirty = true;
         let before = app.project.clone();
         drop_frame(&ctx, &mut app, vec![setup(&scratch.0)]);
-        assert_eq!(app.project, before);
+        // The first frame fits the view, so compare the contents, not pan and zoom.
+        assert_eq!(app.project.graph, before.graph);
+        assert_eq!(app.project.cad_scene, before.cad_scene);
+        assert_eq!(app.project.name, before.name);
         assert_eq!(app.file_path.as_ref(), Some(&current));
         assert!(app.dirty && app.confirm_action.is_none());
         assert!(app.project_open_failure.is_none());

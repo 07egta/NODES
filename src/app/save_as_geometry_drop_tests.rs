@@ -238,6 +238,9 @@ fn same_frame_save_as_shortcut_and_geometry_drop_does_not_edit_the_document() {
         app.file_picker.as_ref().map(|picker| picker.task),
         Some(FileTask::Save)
     ));
+    // The shortcut opens the picker late in that frame; it takes keyboard focus
+    // when it is first drawn, on the next one.
+    draw(&mut app, vec![], none, false);
     assert!(app.departure_modal_active() && ctx.wants_keyboard_input());
     assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
     assert_eq!(std::fs::read(&source).unwrap(), source_bytes);

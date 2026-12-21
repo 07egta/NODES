@@ -1463,10 +1463,8 @@ impl GcodeJob {
                         cells_full = true;
                     }
                 }
-                Op::Travel if !m.hop => {
-                    if crosses_wall(&printed, m.from, m.to) {
-                        *crossings.entry(m.layer).or_insert(0) += 1;
-                    }
+                Op::Travel if !m.hop && crosses_wall(&printed, m.from, m.to) => {
+                    *crossings.entry(m.layer).or_insert(0) += 1;
                 }
                 _ => {}
             }

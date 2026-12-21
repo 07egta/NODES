@@ -19,7 +19,7 @@ pub fn publish_staged_file_no_replace(staged: &Path, destination: &Path) -> io::
     publish_staged_file_no_replace_with(
         staged,
         destination,
-        fs::hard_link,
+        |from: &Path, to: &Path| fs::hard_link(from, to),
         publish_without_hard_link,
     )
 }
