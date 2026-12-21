@@ -313,6 +313,8 @@ mod tests {
     }
 
     impl CadPresetHarness {
+        const DEFAULT_SIZE: egui::Vec2 = egui::vec2(650.0, 450.0);
+
         fn new() -> Self {
             let corners: Vec<[f64; 3]> = [-30.0, 30.0]
                 .into_iter()
@@ -346,14 +348,22 @@ mod tests {
         }
 
         fn frame(&self, viewport: &mut Viewport, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.frame_at(Self::DEFAULT_SIZE, viewport, events)
+        }
+
+        /// Render one frame at `size` through the same `screen_rect` path a
+        /// resized window takes; the viewport derives its rect and aspect from it.
+        fn frame_at(
+            &self,
+            size: egui::Vec2,
+            viewport: &mut Viewport,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
             self.time.set(self.time.get() + 0.2);
             self.ctx.run(
                 egui::RawInput {
                     focused: true,
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(650.0, 450.0),
-                    )),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                     time: Some(self.time.get()),
                     events,
                     ..Default::default()
@@ -373,7 +383,11 @@ mod tests {
         }
 
         fn click_preset(&self, viewport: &mut Viewport, label: &str) {
-            let output = self.frame(viewport, vec![]);
+            self.click_preset_at(Self::DEFAULT_SIZE, viewport, label);
+        }
+
+        fn click_preset_at(&self, size: egui::Vec2, viewport: &mut Viewport, label: &str) {
+            let output = self.frame_at(size, viewport, vec![]);
             let button = output
                 .shapes
                 .iter()
@@ -381,9 +395,10 @@ mod tests {
                     text_point(&shape.shape, label).filter(|&pos| shape.clip_rect.contains(pos))
                 })
                 .unwrap_or_else(|| panic!("preset button {label} is drawn"));
-            let _ = self.frame(viewport, vec![egui::Event::PointerMoved(button)]);
+            let _ = self.frame_at(size, viewport, vec![egui::Event::PointerMoved(button)]);
             for pressed in [true, false] {
-                let _ = self.frame(
+                let _ = self.frame_at(
+                    size,
                     viewport,
                     vec![egui::Event::PointerButton {
                         pos: button,
@@ -393,11 +408,16 @@ mod tests {
                     }],
                 );
             }
-            let _ = self.frame(viewport, vec![]);
+            let _ = self.frame_at(size, viewport, vec![]);
         }
 
         fn assert_visible(&self, viewport: &Viewport, marker: &str) {
-            let rect = viewport.test_viewport_rect().unwrap();
+            self.assert_visible_within(viewport, 0.0, marker);
+        }
+
+        /// Every model corner stays inside the rendered viewport inset by `margin`.
+        fn assert_visible_within(&self, viewport: &Viewport, margin: f32, marker: &str) {
+            let rect = viewport.test_viewport_rect().unwrap().shrink(margin);
             for &corner in &self.corners {
                 let position = viewport.test_project(corner).unwrap();
                 assert!(
@@ -405,6 +425,17 @@ mod tests {
                     "{marker}: {corner:?} -> {position:?} outside {rect:?}"
                 );
             }
+        }
+    }
+
+    /// The framing target is camera state: no preset click or aspect change moves it.
+    fn assert_target_unchanged(viewport: &Viewport, framed: &[f64; 6], marker: &str) {
+        let camera = viewport.test_cache_state().camera;
+        for (axis, (actual, expected)) in camera[3..].iter().zip(&framed[3..]).enumerate() {
+            assert!(
+                (*actual - *expected).abs() < 1.0e-12,
+                "{marker}: target axis {axis} changed from {expected} to {actual}"
+            );
         }
     }
 
@@ -489,6 +520,51 @@ mod tests {
         // Returning to orthographic keeps the expanded framing; no span shrink is required.
         harness.click_preset(&mut viewport, "正面");
         assert_state(&viewport, true, front_yaw, 0.0, "front orthographic return");
+    }
+
+    #[test]
+    fn aspect_change_after_perspective_preset_keeps_the_framed_model_visible() {
+        let harness = CadPresetHarness::new();
+        let tall = egui::vec2(450.0, 900.0);
+        let wide = egui::vec2(900.0, 300.0);
+        let mut viewport = Viewport::default();
+        viewport.set_view("front");
+        viewport.show_grid = false;
+        let _ = harness.frame_at(tall, &mut viewport, vec![]);
+        let depth_shift = 12.0;
+        assert!(viewport.frame_selected_bounds([(
+            [-30.0, -20.0 + depth_shift, -10.0],
+            [30.0, 20.0 + depth_shift, 10.0],
+        )]));
+        let _ = harness.frame_at(tall, &mut viewport, vec![]);
+        let framed = viewport.test_cache_state().camera;
+        let expected_target = [0.0, depth_shift, 0.0];
+        for (axis, (actual, expected)) in framed[3..].iter().zip(expected_target).enumerate() {
+            assert!(
+                (*actual - expected).abs() < 1.0e-12,
+                "framed target axis {axis} was {actual}, expected {expected}"
+            );
+        }
+        assert!(viewport.orthographic);
+        harness.assert_visible_within(&viewport, 8.0, "tall framing");
+
+        harness.click_preset_at(tall, &mut viewport, "透視");
+        assert!(
+            !viewport.orthographic,
+            "real click did not change projection"
+        );
+        assert_target_unchanged(&viewport, &framed, "perspective preset");
+        harness.assert_visible_within(&viewport, 8.0, "perspective preset at the tall viewport");
+
+        // The span is an internal detail and is never asserted here; only the
+        // framing result on screen matters across the aspect change.
+        let _ = harness.frame_at(wide, &mut viewport, vec![]);
+        assert!(
+            !viewport.orthographic,
+            "aspect change changed the projection"
+        );
+        assert_target_unchanged(&viewport, &framed, "wide viewport after the aspect change");
+        harness.assert_visible_within(&viewport, 8.0, "wide viewport after the aspect change");
     }
 
     #[test]
