@@ -90,8 +90,8 @@ fn canonical_parent(path: &Path) -> Option<PathBuf> {
     .ok()
 }
 
-/// A manually retained copy must not become a managed rotation/checkpoint
-/// merely because its chosen filename was not occupied at publication time.
+/// A chosen save target must not occupy space reserved for managed rotation
+/// or recovery, even when the chosen filename is not already occupied.
 pub(super) fn managed_destination(destination: &Path) -> bool {
     let Some(parent) = canonical_parent(destination) else {
         return false;
