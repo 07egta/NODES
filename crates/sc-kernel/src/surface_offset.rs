@@ -356,7 +356,7 @@ fn fit(f: &mt::Face, search: &NearestSearch, distance: f64, tolerance: f64) -> R
     // tightest sampled radius on that side.
     let mut tightest: Option<f64> = None;
     let check_fold = |u, v, tightest: &mut Option<f64>| {
-        let (k1, k2) = principal_curvatures(&s, u, v)?;
+        let (k1, k2) = principal_curvatures(s, u, v)?;
         let k = if d > 0.0 { k1.max(k2) } else { k1.min(k2) };
         if d * k > 0.0 && 1.0 - d * k <= 0.05 {
             let r = 1.0 / k.abs();
@@ -373,7 +373,7 @@ fn fit(f: &mt::Face, search: &NearestSearch, distance: f64, tolerance: f64) -> R
                 && vr.is_none_or(|(lo, hi)| (lo..=hi).contains(&v))
                 && (s.subs(u, v) - q).magnitude2() <= 1e-12
         };
-        Some(hint).filter(matches).or_else(|| refine_parameter(&s, from_p3(q), hint).filter(matches))
+        Some(hint).filter(matches).or_else(|| refine_parameter(s, from_p3(q), hint).filter(matches))
     };
     // The face's span in its surface's parameters: its boundary, found on the surface.
     let (mut u0, mut u1, mut v0, mut v1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
@@ -441,7 +441,7 @@ fn fit(f: &mt::Face, search: &NearestSearch, distance: f64, tolerance: f64) -> R
     // At most 3 × 8 additional actual curvature samples, never an extrapolation.
     if tightest.is_none()
         && peak.0 > 0.0
-        && full_tensor_face(f, &s)
+        && full_tensor_face(f, s)
         && let (Some((ua, ub)), Some((va, vb))) = (ur, vr)
     {
         for h in [0.5, 0.25, 0.125] {
