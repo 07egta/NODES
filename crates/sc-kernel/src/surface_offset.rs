@@ -9,13 +9,14 @@
 
 use std::collections::HashMap;
 
-use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
+use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D};
 use solidcraft_geom::{Grid, Vec3};
 use truck_modeling as mt;
 
 use crate::body::{Body, from_p3, p3};
 use crate::build::interpolate_net;
 use crate::history::FaceOrigin;
+use crate::nearest_search::NearestSearch;
 use crate::surfaces::{Offset, map_curve, map_surface, surface_body};
 use crate::{KernelError, Result, guard};
 
@@ -39,8 +40,14 @@ enum How {
         surfaces: Vec<(u64, mt::BSplineSurface<mt::Point3>)>,
         sign: f64,
         tolerance: f64,
+        /// The face's own surface, with its nearest-point search ready for the many samples of
+        /// every moved edge (boxed: a surface is large beside the exact movers).
+        search: Box<NearestSearch>,
     },
 }
+
+/// Newton trials of every nearest-point search here.
+const SEARCH_TRIALS: usize = 100;
 
 impl FaceMover {
     /// A mover for `face` at each of `distances` (along its outward normal), refused where a
@@ -56,13 +63,14 @@ impl FaceMover {
                 How::Exact(off)
             }
             None => {
+                let search = NearestSearch::new(face.surface());
                 let mut surfaces = Vec::new();
                 for d in distances.iter().filter(|d| **d != 0.0) {
                     if !surfaces.iter().any(|(b, _)| *b == d.to_bits()) {
-                        surfaces.push((d.to_bits(), fit(face, *d, tolerance)?));
+                        surfaces.push((d.to_bits(), fit(face, &search, *d, tolerance)?));
                     }
                 }
-                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 }, tolerance }
+                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 }, tolerance, search: Box::new(search) }
             }
         };
         Ok(FaceMover { face: face.clone(), how })
@@ -73,7 +81,7 @@ impl FaceMover {
         match &self.how {
             How::Exact(off) => Ok(off.map(p, d)),
             How::Fitted { .. } if d == 0.0 => Ok(p),
-            How::Fitted { sign, .. } => offset_point(&self.face.surface(), p, sign * d),
+            How::Fitted { sign, search, .. } => offset_point(search, p, sign * d),
         }
     }
 
@@ -213,8 +221,9 @@ pub fn offset_surface(body: &Body, faces: &[usize], distance: f64, tolerance: f6
 }
 
 /// The point `p` on `s` (absolute) moved by `d` along the surface's own normal there.
-fn offset_point(s: &mt::Surface, p: Vec3, d: f64) -> Result<Vec3> {
-    let hint = s.search_nearest_parameter(p3(p), None, 100).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
+fn offset_point(search: &NearestSearch, p: Vec3, d: f64) -> Result<Vec3> {
+    let s = search.surface();
+    let hint = search.nearest(p3(p), SEARCH_TRIALS).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
     // Truck stops its search on an absolute determinant test. On a surface whose parameter
     // spans make a derivative tiny (a U span of 1e10 is enough) that test fires at once and
     // the coarse pre-search grid cell is returned, so every sample of a moved edge would jump
@@ -285,8 +294,8 @@ fn refine_parameter(s: &mt::Surface, p: Vec3, hint: (f64, f64)) -> Option<(f64, 
 }
 
 /// The fitted offset of a face that is not a plane or a circular cylinder.
-fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface<mt::Point3>> {
-    let s = f.surface();
+fn fit(f: &mt::Face, search: &NearestSearch, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface<mt::Point3>> {
+    let s = search.surface();
     let sign = if f.orientation() { 1.0 } else { -1.0 };
     let d = sign * distance;
     // The face's span in its surface's parameters: its boundary, found on the surface.
@@ -296,7 +305,7 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
         let (t0, t1) = c.range_tuple();
         for k in 0..=16 {
             let q = c.subs(t0 + (t1 - t0) * k as f64 / 16.0);
-            if let Some((u, v)) = s.search_nearest_parameter(q, None, 100) {
+            if let Some((u, v)) = search.nearest(q, SEARCH_TRIALS) {
                 (u0, u1, v0, v1) = (u0.min(u), u1.max(u), v0.min(v), v1.max(v));
             }
         }
@@ -320,7 +329,7 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
     for i in 0..=START_GRID {
         for j in 0..=START_GRID {
             let (u, v) = (u0 + (u1 - u0) * i as f64 / START_GRID as f64, v0 + (v1 - v0) * j as f64 / START_GRID as f64);
-            let Some((k1, k2)) = principal_curvatures(&s, u, v) else { continue };
+            let Some((k1, k2)) = principal_curvatures(s, u, v) else { continue };
             for k in [k1, k2] {
                 if d * k > 0.0 && 1.0 - d * k <= 0.05 {
                     let r = 1.0 / k.abs();
@@ -431,6 +440,7 @@ fn reparameterised(s: mt::BSplineSurface<mt::Point3>, u: (f64, f64), v: (f64, f6
 mod tests {
     use super::*;
     use crate::{box_solid, cylinder, measure, sphere};
+    use mt::SearchNearestParameter;
 
     fn rel(a: f64, b: f64) -> f64 {
         (a - b).abs() / b.abs().max(1e-9)
