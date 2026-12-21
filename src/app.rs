@@ -2953,8 +2953,8 @@ impl NodesApp {
                         });
                         ui.menu_button("編集", |ui| {
                             use undo_redo_display::{Direction, HistoryActionDisplay};
-                            let undo = HistoryActionDisplay::from_availability(self.can_undo_edit(), Direction::Undo);
-                            let redo = HistoryActionDisplay::from_availability(self.can_redo_edit(), Direction::Redo);
+                            let undo = HistoryActionDisplay::from_availability(self.can_undo_edit(), Direction::Undo, &self.keyboard_bindings);
+                            let redo = HistoryActionDisplay::from_availability(self.can_redo_edit(), Direction::Redo, &self.keyboard_bindings);
                             if ui.button("直接モデリング…").clicked() {
                                 self.execute_command(CommandAction::DirectCad, ctx);
                                 ui.close();
@@ -5160,10 +5160,12 @@ impl NodesApp {
                             let undo = HistoryActionDisplay::from_availability(
                                 self.can_undo_edit(),
                                 Direction::Undo,
+                                &self.keyboard_bindings,
                             );
                             let redo = HistoryActionDisplay::from_availability(
                                 self.can_redo_edit(),
                                 Direction::Redo,
+                                &self.keyboard_bindings,
                             );
                             if ui
                                 .add_enabled(undo.enabled, egui::Button::new("↩"))
