@@ -41,6 +41,9 @@ pub mod specifieds;
 /// Declares some decorators
 pub mod decorators;
 
+/// SolidCraft: nearest-parameter searches whose tolerance is a distance at any size.
+pub mod nearest;
+
 /// re-export all modules.
 pub mod prelude {
     use crate::*;
