@@ -1,10 +1,9 @@
 //! Bounded, reusable CPU dispatch for the evaluator's existing independent batches.
 //! Dependency discovery, revision/cache bookkeeping and publication stay in engine.rs.
-use crate::model::{Node, NodeId, NodeKind, Tree, Value};
+use crate::model::{Node, NodeKind, Value};
 use rayon::ThreadPool;
 use rayon::prelude::*;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 // Reserve logical CPU capacity rather than guessing which core is a P/E core.
@@ -70,7 +69,7 @@ thread_local! {
 /// Only bypass parallel dispatch for provably small arithmetic work. Unknown
 /// node kinds, fixed values and non-scalar inputs remain eligible; do not walk
 /// large trees or estimate the cost of geometry in the scheduling hot path.
-fn cheap_scalar(node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>) -> bool {
+fn cheap_scalar(node: &Node, outputs: &crate::engine::Outputs) -> bool {
     if node.baked.is_some()
         || !matches!(
             node.kind,
@@ -99,7 +98,7 @@ fn cheap_scalar(node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>) -
 pub(super) fn should_parallelize<'a>(
     threads: usize,
     nodes: impl Iterator<Item = &'a Node>,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &crate::engine::Outputs,
 ) -> bool {
     // A single expensive miss plus a handful of scalar operations does not
     // justify dispatch. Two expensive misses can benefit even in a tiny graph.
@@ -199,7 +198,8 @@ pub(super) fn for_each<T: Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Graph;
+    use crate::engine::Outputs;
+    use crate::model::{Graph, NodeId, Tree};
 
     #[test]
     fn reserve_cpu_headroom_without_assuming_core_types() {
@@ -258,14 +258,14 @@ mod tests {
         let first = graph.add(NodeKind::Sphere, [0., 0.]).unwrap();
         let second = graph.add(NodeKind::Sphere, [0., 0.]).unwrap();
         graph.connect(scalar, add, "a").unwrap();
-        let outputs = BTreeMap::from([(scalar, Ok(Tree::single(Value::Number(2.))))]);
+        let outputs = Outputs::from([(scalar, Ok(Tree::single(Value::Number(2.))))]);
         let nodes = |ids: [NodeId; 2]| ids.map(|id| graph.node(id).unwrap()).into_iter();
         assert!(!should_parallelize(8, nodes([scalar, add]), &outputs));
         assert!(!should_parallelize(8, nodes([add, first]), &outputs));
         assert!(!should_parallelize(1, nodes([first, second]), &outputs));
         assert!(should_parallelize(2, nodes([first, second]), &outputs));
         // Missing or non-scalar inputs are deliberately not assumed cheap.
-        assert!(should_parallelize(2, nodes([add, first]), &BTreeMap::new()));
+        assert!(should_parallelize(2, nodes([add, first]), &Outputs::new()));
     }
 
     #[test]

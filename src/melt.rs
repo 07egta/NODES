@@ -26,6 +26,9 @@ pub enum Marker {
     Ring,
     VerticalPill,
     Parallelogram,
+    Tag,
+    Slashed,
+    TextLines,
 }
 
 /// Stable, non-colour cue for every declared port type. The type tooltip and
@@ -45,6 +48,9 @@ pub fn marker_of(kind: DataType) -> Marker {
         DataType::Any => Marker::Ring,
         DataType::Gcode => Marker::VerticalPill,
         DataType::Plane => Marker::Parallelogram,
+        DataType::Path => Marker::Tag,
+        DataType::Null => Marker::Slashed,
+        DataType::Text => Marker::TextLines,
     }
 }
 
@@ -163,6 +169,58 @@ pub fn port_marker(
                 stroke,
             ));
         }
+        Marker::Tag => {
+            // A label tag pointing right reads as a branch address.
+            let (w, h) = (r * 1.25, r * 0.85);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    center + egui::vec2(-w, -h),
+                    center + egui::vec2(w * 0.35, -h),
+                    center + egui::vec2(w, 0.0),
+                    center + egui::vec2(w * 0.35, h),
+                    center + egui::vec2(-w, h),
+                ],
+                fill,
+                stroke,
+            ));
+        }
+        Marker::Slashed => {
+            // An empty-set sign: a circle crossed by one diagonal.
+            painter.circle_filled(center, r, fill);
+            painter.circle_stroke(center, r, stroke);
+            let detail = if color == fill {
+                theme::canvas_bg()
+            } else {
+                color
+            };
+            let d = r * 0.95;
+            painter.line_segment(
+                [center + egui::vec2(-d, d), center + egui::vec2(d, -d)],
+                Stroke::new(width, detail),
+            );
+        }
+        Marker::TextLines => {
+            // A small page with two text lines reads as a string value.
+            let rect = Rect::from_center_size(center, egui::vec2(r * 2.3, r * 1.7));
+            painter.rect(rect, radius(r * 0.2), fill, stroke, StrokeKind::Inside);
+            let detail = Stroke::new(
+                width * 0.75,
+                if color == fill {
+                    theme::canvas_bg()
+                } else {
+                    color
+                },
+            );
+            for dy in [-0.3, 0.3] {
+                painter.line_segment(
+                    [
+                        center + egui::vec2(-r * 0.7, r * dy),
+                        center + egui::vec2(r * 0.7, r * dy),
+                    ],
+                    detail,
+                );
+            }
+        }
     }
 }
 
@@ -245,21 +303,60 @@ pub fn root_cause(
     }
 }
 
-/// Root errors are red; blocked downstream nodes use the muted theme token.
-pub fn error_badge(painter: &Painter, card: Rect, zoom: f32, blocked: bool) -> Rect {
-    let center = card.right_top() + egui::vec2(-3.0, 3.0) * zoom;
-    let r = (5.5 * zoom).max(3.5);
-    painter.circle_filled(center, r + 1.5, theme::canvas_bg());
-    painter.circle_filled(
-        center,
-        r,
-        if blocked {
-            theme::muted()
-        } else {
-            theme::error()
-        },
+/// A circle marks a direct error; a triangle marks a downstream warning.
+/// The count is the number of upstream root candidates, not local errors.
+pub fn error_badge(
+    painter: &Painter,
+    card: Rect,
+    zoom: f32,
+    blocked: bool,
+    root_count: usize,
+) -> Rect {
+    let r = (5.5 * zoom).clamp(4., 9.);
+    // Above the header: do not cover the preview eye or the help hit target.
+    let center = card.right_top() - egui::vec2(r + 2., r + 2.);
+    let bg = theme::canvas_bg();
+    let color = if blocked {
+        theme::muted()
+    } else {
+        theme::error()
+    };
+    painter.circle_filled(center, r + 1.5, bg);
+    if blocked {
+        painter.add(Shape::convex_polygon(
+            vec![
+                center + egui::vec2(0., -r),
+                center + egui::vec2(r, r * 0.75),
+                center + egui::vec2(-r, r * 0.75),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+    } else {
+        painter.circle_filled(center, r, color);
+    }
+    painter.line_segment(
+        [
+            center + egui::vec2(0., -r * 0.35),
+            center + egui::vec2(0., r * 0.08),
+        ],
+        Stroke::new(1.2_f32, bg),
     );
-    Rect::from_center_size(center, egui::vec2(r * 2.0 + 6.0, r * 2.0 + 6.0))
+    painter.circle_filled(center + egui::vec2(0., r * 0.42), 0.8, bg);
+    let mut hit = Rect::from_center_size(center, egui::vec2(2. * r + 4., 2. * r + 4.));
+    if blocked && root_count > 1 && zoom >= 0.62 {
+        let galley =
+            painter.layout_no_wrap(format!("×{root_count}"), FontId::proportional(11.), color);
+        let size = galley.size() + egui::vec2(8., 4.);
+        // Keep the count above the header even when the theme font is taller
+        // than the badge itself.
+        let top = (center.y - size.y * 0.5).min(card.top() - size.y);
+        let count = Rect::from_min_size(egui::pos2(center.x - r - size.x - 2., top), size);
+        painter.rect_filled(count, 5, bg);
+        painter.galley(count.center() - galley.size() * 0.5, galley, color);
+        hit = hit.union(count);
+    }
+    hit
 }
 
 /// How much of a card is drawn at a zoom level: the whole card, the header only, or just the shape.
@@ -923,6 +1020,9 @@ mod tests {
             DataType::Any,
             DataType::Gcode,
             DataType::Plane,
+            DataType::Path,
+            DataType::Null,
+            DataType::Text,
         ];
         for (index, kind) in kinds.iter().enumerate() {
             for other in &kinds[index + 1..] {

@@ -126,3 +126,68 @@ fn dispatch_axes_have_independent_sparse_outputs_and_ignore_the_legacy_side_wire
     assert_eq!(read(&enabled, PortRef::primary(a_sink)), expected_a);
     assert_eq!(read(&enabled, PortRef::primary(b_sink)), expected_b);
 }
+#[test]
+fn node_preview_visibility_does_not_mutate_named_dispatch_port_results() {
+    let mut graph = Graph::default();
+    let list = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let pattern = graph.add(NodeKind::Number, [0., 150.]).unwrap();
+    let side = graph.add(NodeKind::Number, [0., 300.]).unwrap();
+    let dispatch = graph.add(NodeKind::SetDispatch, [280., 0.]).unwrap();
+    graph
+        .bake_node(list, &tree(&[(&[2, 3], &[10., 20., 30.]), (&[5], &[])]))
+        .unwrap();
+    graph
+        .bake_node(pattern, &tree(&[(&[0], &[1., 0.])]))
+        .unwrap();
+    let mut document =
+        PortProject::from_legacy(Project::new("named port preview fixture", graph)).unwrap();
+    for (source, input) in [(list, "list"), (pattern, "pattern"), (side, "side")] {
+        document
+            .connect(PortRef::primary(source), dispatch, input)
+            .unwrap();
+    }
+    let a = PortRef {
+        node: dispatch,
+        port: DISPATCH_A_PORT,
+    };
+    let b = PortRef {
+        node: dispatch,
+        port: DISPATCH_B_PORT,
+    };
+    let requested = [a, b];
+    let mut evaluator = PortEvaluator::default();
+    let before = evaluator
+        .evaluate(&document, &requested, &|| false)
+        .unwrap();
+    let a_before = path_bits(before.outputs[&a].as_ref().unwrap());
+    let b_before = path_bits(before.outputs[&b].as_ref().unwrap());
+    assert_eq!(
+        a_before,
+        path_bits(&tree(&[(&[2, 3], &[10., 30.]), (&[5], &[])])),
+    );
+    assert_eq!(
+        b_before,
+        path_bits(&tree(&[(&[2, 3], &[20.]), (&[5], &[])])),
+    );
+
+    // The legacy preview flag is node-wide, not a per-PortRef selector.
+    // Neither that flag nor the downstream wire contract changes calculation.
+    document.project.graph.node_mut(dispatch).unwrap().preview = false;
+    let hidden = evaluator
+        .evaluate(&document, &requested, &|| false)
+        .unwrap();
+    assert_eq!(path_bits(hidden.outputs[&a].as_ref().unwrap()), a_before);
+    assert_eq!(path_bits(hidden.outputs[&b].as_ref().unwrap()), b_before);
+    assert!(hidden.timings[&a].cached);
+    assert!(hidden.timings[&b].cached);
+
+    document.project.graph.node_mut(dispatch).unwrap().preview = true;
+    let restored = evaluator
+        .evaluate(&document, &requested, &|| false)
+        .unwrap();
+    assert_eq!(path_bits(restored.outputs[&a].as_ref().unwrap()), a_before);
+    assert_eq!(path_bits(restored.outputs[&b].as_ref().unwrap()), b_before);
+    assert_eq!(document.wires.len(), 3);
+    assert!(restored.timings[&a].cached);
+    assert!(restored.timings[&b].cached);
+}

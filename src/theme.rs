@@ -160,6 +160,18 @@ pub fn muted() -> Color32 {
         _ => pick3(MUTED, c(169, 183, 183), MELT_DIM),
     }
 }
+/// Outer outline used only for the keyboard-focused general egui control.
+/// Keep this distinct from pointer hover and active/pressed widget styling.
+pub fn focus_ring() -> Color32 {
+    match mode() {
+        Mode::Light => c(0, 91, 152),
+        Mode::HighContrast => Color32::WHITE,
+        Mode::Oled => c(116, 220, 255),
+        Mode::Dark => c(143, 226, 255),
+        Mode::Melt => MELT_FOCUS,
+    }
+}
+
 pub fn teal() -> Color32 {
     match mode() {
         Mode::Oled => c(91, 210, 157),
@@ -602,6 +614,9 @@ pub fn port_color(kind: nodes::model::DataType) -> Color32 {
         Any => ((102, 118, 119), (151, 159, 164), (175, 182, 168)),
         Gcode => ((133, 59, 18), (222, 163, 99), (221, 142, 73)),
         Plane => ((55, 60, 180), (125, 140, 255), (125, 130, 255)),
+        Path => ((86, 110, 40), (184, 214, 120), (176, 210, 110)),
+        Null => ((104, 104, 108), (176, 176, 182), (160, 160, 166)),
+        Text => ((112, 64, 40), (224, 208, 144), (232, 216, 136)),
     };
     pick3(
         c(light.0, light.1, light.2),
@@ -773,6 +788,7 @@ mod tests {
             DataType::Any,
             DataType::Gcode,
             DataType::Plane,
+            DataType::Text,
         ];
         for mode in Mode::ALL {
             set_mode(mode);

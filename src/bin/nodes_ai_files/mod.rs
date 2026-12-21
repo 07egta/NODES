@@ -78,12 +78,11 @@ fn linked(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0
+        if metadata.file_attributes() & 0x400 != 0 {
+            return true;
+        }
     }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
+    metadata.file_type().is_symlink()
 }
 
 fn regular(metadata: &Metadata) -> bool {

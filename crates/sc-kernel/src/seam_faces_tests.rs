@@ -107,16 +107,44 @@ fn a_ball_pressed_into_a_read_pins_side_matches_the_built_pin() {
     assert!(rel(read, built) < 1e-3, "{read} {built}");
 }
 
+/// A cone along Z, radius 8 at the bottom and 5 at the top, 20 high, its seam at +Y.
+fn cone() -> Body {
+    let outline =
+        Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(8.0, 0.0), Vec2::new(5.0, 20.0), Vec2::new(0.0, 20.0)]), holes: vec![] };
+    revolve(&Plane::YZ, &[outline], Vec2::ZERO, Vec2::Y, 2.0 * PI).unwrap().pop().unwrap()
+}
+
+/// A block pressed into [`cone`]'s side across its seam.
+fn cone_block() -> Body {
+    box_solid(Vec3::new(-2.0, 4.0, 6.0), Vec3::new(2.0, 12.0, 12.0)).unwrap()
+}
+
 /// A cone's side read from STEP is one face along its seam as well.
 #[test]
 fn a_block_pressed_into_a_read_cones_side_matches_the_built_cone() {
-    let outline =
-        Region2 { outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(8.0, 0.0), Vec2::new(5.0, 20.0), Vec2::new(0.0, 20.0)]), holes: vec![] };
-    let cone = revolve(&Plane::YZ, &[outline], Vec2::ZERO, Vec2::Y, 2.0 * PI).unwrap().pop().unwrap();
+    let (cone, block) = (cone(), cone_block());
     let read = through_step(&cone);
     assert!(super::needed(&read, &cone));
-    let block = box_solid(Vec3::new(-2.0, 4.0, 6.0), Vec3::new(2.0, 12.0, 12.0)).unwrap();
     let built = volume(&boolean(&cone, &block, BoolOp::Intersect).unwrap().unwrap());
     let read = volume(&exact(&read, &block, BoolOp::Intersect).unwrap());
     assert!(rel(read, built) < 1e-3, "{read} {built}");
+}
+
+/// Which way a chain of the meshes' interference points is walked into an intersection curve
+/// is arbitrary, so the boolean must come out the same either way. It did not: an intersection
+/// curve ending on a seam began the wire of the face piece it bounds there when walked one way,
+/// and the piece's polygon in the face's parameters started on the wrong side of the seam (the
+/// boolean of the read cone needed a nudged retry). Each boolean is run with every chain as
+/// traced and again with every chain turned round.
+#[test]
+fn booleans_come_out_the_same_whichever_way_their_intersection_curves_run() {
+    let cases = [(through_step(&cone()), cone_block()), (through_step(&pin()), block())];
+    let op = BoolOp::Intersect;
+    for (a, b) in &cases {
+        let forward = exact(a, b, op).unwrap();
+        let (backward, turned) = truck_shapeops::with_reversed_intersection_chains(|| exact(a, b, op).unwrap());
+        assert!(turned > 0, "{op:?}: no chain was turned round");
+        assert!(rel(volume(&backward), volume(&forward)) < 1e-6, "{op:?}: {} {}", volume(&backward), volume(&forward));
+        assert_eq!(backward.face_count(), forward.face_count(), "{op:?}");
+    }
 }
