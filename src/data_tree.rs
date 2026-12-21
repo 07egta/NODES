@@ -142,28 +142,64 @@ fn check_repack_weight(
 }
 
 /// Incremental checks happen before cloning, including for geometry payloads.
+///
+/// Most producers (graft, entwine, partition, shift, matching) emit paths in
+/// strictly ascending order. While that holds, branches are pushed onto a
+/// sorted run without any map search and the map is bulk-built once, in
+/// linear time, by `finish`. The first descending path moves the run into the
+/// map (also a linear bulk build) and every later append uses the map, so
+/// collision order and empty-branch behaviour are exactly the same as before.
+/// A switch made just before a rejected append keeps the same branches, so a
+/// failed append still leaves the logical content unchanged.
 #[derive(Default)]
 struct Builder {
+    /// Strictly ascending, unique paths. Empty once `tree` is in use.
+    run: Vec<(Path, Vec<Value>)>,
     tree: Tree,
     items: usize,
     weight: usize,
 }
+enum BranchSlot<'a> {
+    New,
+    Last(&'a mut Vec<Value>),
+    Map(Option<&'a mut Vec<Value>>),
+}
 impl Builder {
+    fn len(&self) -> usize {
+        self.run.len() + self.tree.branches.len()
+    }
+    fn slot(&mut self, path: &[u32]) -> BranchSlot<'_> {
+        if self.tree.branches.is_empty() {
+            match self.run.last().map(|(last, _)| path.cmp(last)) {
+                None | Some(std::cmp::Ordering::Greater) => return BranchSlot::New,
+                Some(std::cmp::Ordering::Equal) => {
+                    return BranchSlot::Last(&mut self.run.last_mut().expect("non-empty run").1);
+                }
+                // A descending path: switch to the map once, keeping order.
+                Some(std::cmp::Ordering::Less) => {
+                    self.tree.branches = std::mem::take(&mut self.run).into_iter().collect();
+                }
+            }
+        }
+        BranchSlot::Map(self.tree.branches.get_mut(path))
+    }
     fn append(&mut self, path: &[u32], items: &[Value]) -> Result<(), String> {
         validate_path(path)?;
-        // One borrowed lookup for existing branches; on a miss, allocate a
-        // key only after all preflight checks. Do not clone keys on hits.
-        let at_capacity = self.tree.branches.len() >= MAX_ITEMS;
-        let branch = self.tree.branches.get_mut(path);
+        // One lookup for existing branches; on a miss, allocate a key only
+        // after all preflight checks. Do not clone keys on hits.
+        let at_capacity = self.len() >= MAX_ITEMS;
+        let (count, mut weight) = (self.items, self.weight);
+        let branch = match self.slot(path) {
+            BranchSlot::New | BranchSlot::Map(None) => None,
+            BranchSlot::Last(branch) | BranchSlot::Map(Some(branch)) => Some(branch),
+        };
         let new = branch.is_none();
         if new && at_capacity {
             return Err("枝数の上限を超えました。".into());
         }
-        let count = self
-            .items
+        let count = count
             .checked_add(items.len())
             .ok_or("要素数のオーバーフロー")?;
-        let mut weight = self.weight;
         if new {
             weight = weight.saturating_add(path.len() + 1);
         }
@@ -177,13 +213,28 @@ impl Builder {
         if let Some(branch) = branch {
             branch.extend_from_slice(items);
         } else {
-            self.tree.branches.insert(path.to_vec(), items.to_vec());
+            self.insert_new(path.to_vec(), items.to_vec());
         }
         self.items = count;
         self.weight = weight;
         Ok(())
     }
-    fn finish(self) -> Tree {
+    /// Insert a branch whose path is known to be absent (no budget checks).
+    fn insert_new(&mut self, path: Path, items: Vec<Value>) {
+        if self.tree.branches.is_empty() && self.run.last().is_none_or(|(last, _)| path > *last) {
+            self.run.push((path, items));
+        } else {
+            if !self.run.is_empty() {
+                self.tree.branches = std::mem::take(&mut self.run).into_iter().collect();
+            }
+            self.tree.branches.insert(path, items);
+        }
+    }
+    fn finish(mut self) -> Tree {
+        if self.tree.branches.is_empty() {
+            // Strictly ascending unique keys: a linear bulk build.
+            self.tree.branches = self.run.into_iter().collect();
+        }
         self.tree
     }
 }
@@ -198,12 +249,49 @@ pub fn flatten_to(tree: &Tree, destination: &[u32]) -> Result<Tree, String> {
     validate_path(destination)?;
     let weight = validated_weight(tree)?;
     check_repack_weight(tree, weight, destination.len() + 1)?;
+    // The topology pass already checks the item bound. Reserve exactly once
+    // and clone only the Value handles (large geometry remains Arc-shared).
     let mut values = Vec::with_capacity(tree.item_count());
     for branch in tree.branches.values() {
         values.extend_from_slice(branch);
     }
     Ok(Tree {
         branches: BTreeMap::from([(destination.to_vec(), values)]),
+    })
+}
+
+/// Owned Flatten fast path for callers able to relinquish their input tree.
+/// Retains the same {0} topology, sorted branch/item order and preflight
+/// errors as the borrowed API. It moves Value handles rather than cloning them
+/// and reuses the exact existing branch buffer for single-branch trees.
+/// Multi-branch trees use a single preallocated destination buffer. The borrowed flatten() remains unchanged for callers
+/// that must keep their input.
+pub fn flatten_owned(tree: Tree) -> Result<Tree, String> {
+    let weight = validated_weight(&tree)?;
+    check_repack_weight(&tree, weight, 2)?;
+    let total = tree.item_count();
+    let mut branches = tree.branches;
+    if branches.len() == 1 {
+        // Even a different path can be renamed without touching its items.
+        let (_, values) = branches.pop_first().expect("one checked branch");
+        return Ok(Tree {
+            branches: BTreeMap::from([(vec![0], values)]),
+        });
+    }
+    if branches.is_empty() {
+        return Ok(Tree {
+            branches: BTreeMap::from([(vec![0], Vec::new())]),
+        });
+    }
+    // With one branch, its buffer was transferred above. For multiple
+    // branches, move values in lexicographic path order into one allocation,
+    // preserving each branch's item order without cloning any Value.
+    let mut values = Vec::with_capacity(total);
+    for (_, branch) in branches {
+        values.extend(branch);
+    }
+    Ok(Tree {
+        branches: BTreeMap::from([(vec![0], values)]),
     })
 }
 
@@ -309,6 +397,10 @@ pub fn remap_paths(
 }
 
 pub fn merge(trees: &[Tree]) -> Result<Tree, String> {
+    merge_iter(trees)
+}
+
+pub(crate) fn merge_iter<'a>(trees: impl IntoIterator<Item = &'a Tree>) -> Result<Tree, String> {
     let mut b = Builder::default();
     for t in trees {
         validate_topology(t)?;
@@ -320,9 +412,13 @@ pub fn merge(trees: &[Tree]) -> Result<Tree, String> {
 }
 
 pub fn entwine(trees: &[Tree]) -> Result<Tree, String> {
+    entwine_iter(trees)
+}
+
+pub(crate) fn entwine_iter<'a>(trees: impl IntoIterator<Item = &'a Tree>) -> Result<Tree, String> {
     let mut b = Builder::default();
     let mut scratch = [0; MAX_DEPTH + 1];
-    for (i, t) in trees.iter().enumerate() {
+    for (i, t) in trees.into_iter().enumerate() {
         validate_topology(t)?;
         let prefix = u32::try_from(i).map_err(|_| "入力数が多すぎます。")?;
         scratch[0] = prefix;
@@ -370,15 +466,19 @@ pub fn unflatten(data: &Tree, guide: &Tree) -> Result<Tree, String> {
     check_repack_weight(data, weight, path_weight)?;
 
     // Stream borrowed items directly into the destination. The guide contains
-    // only topology: its payload values are not copied.
+    // only topology: its payload values are not copied. Guide paths are unique
+    // and ascending, so the map is bulk-built once, not searched per branch.
     let mut source = data.branches.values().flatten();
-    let mut result = Tree::default();
-    for (path, guide_values) in &guide.branches {
-        let mut values = Vec::with_capacity(guide_values.len());
-        values.extend(source.by_ref().take(guide_values.len()).cloned());
-        result.branches.insert(path.clone(), values);
-    }
-    Ok(result)
+    let branches = guide
+        .branches
+        .iter()
+        .map(|(path, guide_values)| {
+            let mut values = Vec::with_capacity(guide_values.len());
+            values.extend(source.by_ref().take(guide_values.len()).cloned());
+            (path.clone(), values)
+        })
+        .collect();
+    Ok(Tree { branches })
 }
 
 /// Transpose a rectangular tree. Ragged data are rejected instead of silently dropped.
@@ -401,15 +501,17 @@ pub fn flip_matrix(tree: &Tree) -> Result<Tree, String> {
     // Width is bounded by the validated input's item count (MAX_ITEMS).
     // Every destination column has one unique path of the original depth.
     check_repack_weight(tree, weight, width * (first_path.len() + 1))?;
-    let mut result = Tree::default();
-    for col in 0..width {
-        let mut path = Vec::with_capacity(first_path.len());
-        path.extend_from_slice(&first_path[..first_path.len() - 1]);
-        path.push(col as u32);
-        let values = tree.branches.values().map(|row| row[col].clone()).collect();
-        result.branches.insert(path, values);
-    }
-    Ok(result)
+    // Column paths are unique and ascending: collect, then bulk-build once.
+    let branches = (0..width)
+        .map(|col| {
+            let mut path = Vec::with_capacity(first_path.len());
+            path.extend_from_slice(&first_path[..first_path.len() - 1]);
+            path.push(col as u32);
+            let values = tree.branches.values().map(|row| row[col].clone()).collect();
+            (path, values)
+        })
+        .collect();
+    Ok(Tree { branches })
 }
 
 pub fn apply_transform(tree: &Tree, mode: PortTransform) -> Result<Tree, String> {
@@ -621,6 +723,25 @@ fn branch_matches_with_topology<'a>(
     })
 }
 
+/// Check the existing Cross combination budget as the product grows. An empty
+/// lane anywhere means zero tuples, even if preceding lengths exceed the budget.
+fn cross_cardinality(lists: &[&[Value]], remaining: usize) -> Result<usize, String> {
+    if lists.is_empty() || lists.iter().any(|list| list.is_empty()) {
+        return Ok(0);
+    }
+    let limit = remaining.min(MAX_ITEMS);
+    let mut count = 1usize;
+    for list in lists {
+        count = count
+            .checked_mul(list.len())
+            .ok_or("クロス参照の件数が大きすぎます。")?;
+        if count > limit {
+            return Err("データ照合の件数が上限を超えました。".into());
+        }
+    }
+    Ok(count)
+}
+
 /// Cardinality is checked before any combination is emitted. No Cartesian matrix
 /// is materialised. For Cross, the last port varies fastest (NODES policy).
 pub struct ItemMatches<'a> {
@@ -645,10 +766,7 @@ impl<'a> ItemMatches<'a> {
             match mode {
                 MatchMode::Longest => lists.iter().map(|l| l.len()).max().unwrap_or(0),
                 MatchMode::Shortest => lists.iter().map(|l| l.len()).min().unwrap_or(0),
-                MatchMode::Cross => lists.iter().try_fold(1usize, |n, l| {
-                    n.checked_mul(l.len())
-                        .ok_or("クロス参照の件数が大きすぎます。")
-                })?,
+                MatchMode::Cross => cross_cardinality(lists, remaining)?,
             }
         };
         if count > remaining.min(MAX_ITEMS) {
@@ -772,7 +890,18 @@ fn match_reference_with_topology(
     // Consume one alignment at a time so cancellation or a rejected first
     // branch never builds the full matrix of borrowed branch references.
     let inputs: Vec<_> = inputs.iter().collect();
-    for m in branch_matches_with_topology(&inputs, gh1_item_topology)? {
+    let branches = branch_matches_with_topology(&inputs, gh1_item_topology)?;
+    // A later Cross branch may exceed the shared budget even if each preceding
+    // branch fits. Check all matched branches before cloning any output values.
+    // Single-branch Cross already has the complete preflight in the loop below.
+    if mode == MatchMode::Cross && branches.size_hint().0 > 1 {
+        preflight_cross_reference(
+            branch_matches_with_topology(&inputs, gh1_item_topology)?,
+            inputs.len(),
+            cancel,
+        )?;
+    }
+    for m in branches {
         check_reference_cancel(cancel)?;
         let mut matches = ItemMatches::new(&m.lists, mode, remaining)?;
         let cardinality = matches.cardinality();
@@ -811,11 +940,44 @@ fn match_reference_with_topology(
             }
         }
         for (builder, branch) in builders.iter_mut().zip(branches) {
-            builder.tree.branches.insert(m.path.clone(), branch);
+            builder.insert_new(m.path.clone(), branch);
         }
     }
     check_reference_cancel(cancel)?;
     Ok(builders.into_iter().map(Builder::finish).collect())
+}
+
+/// Cross-only, bounded-memory preflight: retain one counter per output stream
+/// and the current borrowed branch, not the Cartesian product or a branch plan.
+fn preflight_cross_reference(
+    branches: BranchMatches<'_>,
+    streams: usize,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let mut remaining = MAX_ITEMS;
+    let mut stream_weights = vec![0usize; streams];
+    let mut total_weight = 0usize;
+    for m in branches {
+        check_reference_cancel(cancel)?;
+        let cardinality = cross_cardinality(&m.lists, remaining)?;
+        remaining -= cardinality;
+        for (stream_weight, list) in stream_weights.iter_mut().zip(&m.lists) {
+            let weight = (m.path.len() + 1).saturating_add(reference_weight(
+                list,
+                MatchMode::Cross,
+                cardinality,
+            ));
+            *stream_weight = stream_weight.saturating_add(weight);
+            if *stream_weight > MAX_TOTAL_WEIGHT / 2 {
+                return Err("データツリーが容量の上限を超えました。".into());
+            }
+            total_weight = total_weight.saturating_add(weight);
+            if total_weight > MAX_TOTAL_WEIGHT {
+                return Err("クロス参照が大きすぎます。".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Logical item weight of one expanded stream without enumerating tuples.
@@ -846,115 +1008,12 @@ fn check_reference_cancel(cancel: &dyn Fn() -> bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Path mapper subset: literals and single uppercase variables only.
-/// Separate rules with `|`. For each original path, the first matching rule
-/// wins and is applied just once. Unmatched paths stay unchanged; destination
-/// collisions append in source order, including explicitly empty branches.
-/// No executable expressions, I/O, globbing or external dependencies.
+#[path = "path_mapper.rs"]
+mod path_mapper_impl;
+
+/// Apply the existing Path Mapper node's bounded lexical mapping language.
 pub fn path_mapper(tree: &Tree, rule: &str) -> Result<Tree, String> {
-    const MAX_RULES: usize = 32;
-    if rule.len() > 1024 {
-        return Err("パスマップが長すぎます。".into());
-    }
-
-    #[derive(Clone, Copy)]
-    enum Token {
-        Literal(u32),
-        Variable(usize),
-    }
-    fn parse(s: &str) -> Result<Vec<Token>, String> {
-        let s = s
-            .trim()
-            .strip_prefix('{')
-            .and_then(|s| s.strip_suffix('}'))
-            .ok_or("パスは {A;B} 形式です。")?;
-        let mut tokens = Vec::new();
-        for x in s.split(';') {
-            let x = x.trim();
-            let raw = x.as_bytes();
-            let token = if raw.len() == 1 && raw[0].is_ascii_uppercase() {
-                Token::Variable(usize::from(raw[0] - b'A'))
-            } else if !raw.is_empty() && raw.iter().all(u8::is_ascii_digit) {
-                let v = x.parse::<u32>().map_err(|_| "パス番号が範囲外です。")?;
-                validate_path(&[v])?;
-                Token::Literal(v)
-            } else {
-                return Err("変数 A〜Z と整数だけを使えます。".into());
-            };
-            tokens.push(token);
-            if tokens.len() > MAX_DEPTH {
-                return Err("パスが深すぎます。".into());
-            }
-        }
-        Ok(tokens)
-    }
-    struct Rule {
-        src: Vec<Token>,
-        dst: Vec<Token>,
-    }
-    impl Rule {
-        fn parse(text: &str) -> Result<Self, String> {
-            let (left, right) = text
-                .split_once("->")
-                .ok_or("パスマップは {A;B}->{B;A} 形式です。複数の場合は | で区切ります。")?;
-            let src = parse(left)?;
-            let dst = parse(right)?;
-            let mut declared = [false; 26];
-            for token in &src {
-                if let Token::Variable(v) = *token {
-                    declared[v] = true;
-                }
-            }
-            if dst
-                .iter()
-                .any(|t| matches!(*t, Token::Variable(v) if !declared[v]))
-            {
-                return Err("出力パスに未定義の変数があります。".into());
-            }
-            Ok(Self { src, dst })
-        }
-
-        fn match_path(&self, path: &[u32]) -> Option<Path> {
-            if path.len() != self.src.len() {
-                return None;
-            }
-            let mut vars = [None; 26];
-            for (&index, token) in path.iter().zip(&self.src) {
-                match *token {
-                    Token::Literal(v) if v != index => return None,
-                    Token::Variable(v)
-                        if vars[v].replace(index).is_some_and(|prev| prev != index) =>
-                    {
-                        return None;
-                    }
-                    _ => {}
-                }
-            }
-            self.dst
-                .iter()
-                .map(|t| match *t {
-                    Token::Literal(v) => Some(v),
-                    Token::Variable(v) => vars[v],
-                })
-                .collect()
-        }
-    }
-
-    // Parse all rules before mapping, so a typo in an unused rule is not
-    // silently accepted just because an earlier rule matched the data.
-    let mut rules = Vec::new();
-    for (i, part) in rule.split('|').enumerate() {
-        if i >= MAX_RULES {
-            return Err("パスマップの規則は 32 個までです。".into());
-        }
-        rules.push(Rule::parse(part)?);
-    }
-    remap_paths(tree, |path| {
-        Ok(rules
-            .iter()
-            .find_map(|r| r.match_path(path))
-            .unwrap_or_else(|| path.to_vec()))
-    })
+    path_mapper_impl::map(tree, rule)
 }
 
 /// Partition every branch into consecutive chunks, retaining empty branches.
@@ -1034,6 +1093,126 @@ mod reference_stream_tests {
 
     fn values(items: &[f64]) -> Vec<Value> {
         items.iter().copied().map(Value::Number).collect()
+    }
+
+    #[test]
+    fn cross_cardinality_respects_limit_and_trailing_empty_lane() {
+        let pair = values(&[1., 2.]);
+        let mut lanes = vec![pair.as_slice(); usize::BITS as usize];
+        assert!(ItemMatches::new(&lanes, MatchMode::Cross, MAX_ITEMS).is_err());
+        *lanes.last_mut().unwrap() = &[];
+        assert_eq!(
+            ItemMatches::new(&lanes, MatchMode::Cross, 0)
+                .unwrap()
+                .cardinality(),
+            0
+        );
+
+        let half = vec![Value::Number(3.); MAX_ITEMS / 2];
+        let lanes = [half.as_slice(), pair.as_slice()];
+        assert_eq!(
+            ItemMatches::new(&lanes, MatchMode::Cross, MAX_ITEMS)
+                .unwrap()
+                .cardinality(),
+            MAX_ITEMS
+        );
+        assert!(ItemMatches::new(&lanes, MatchMode::Cross, MAX_ITEMS - 1).is_err());
+        assert!(ItemMatches::new(&lanes, MatchMode::Cross, 0).is_err());
+    }
+
+    #[test]
+    fn cross_reference_rejects_late_combination_limit_without_expanding_prefix() {
+        use std::cell::Cell;
+
+        let mut inputs = [
+            Tree {
+                branches: [
+                    (vec![0], vec![Value::Number(1.); MAX_ITEMS / 4]),
+                    (vec![3], vec![Value::Number(2.); MAX_ITEMS / 4 + 1]),
+                ]
+                .into(),
+            },
+            Tree {
+                branches: [(vec![9], values(&[10., 20.]))].into(),
+            },
+        ];
+        let calls = Cell::new(0);
+        let error = match_reference(&inputs, MatchMode::Cross, &|| {
+            calls.set(calls.get() + 1);
+            false
+        })
+        .unwrap_err();
+        assert_eq!(error, "データ照合の件数が上限を超えました。");
+        // Cancellation is polled per emitted tuple; the rejected prefix must
+        // never enter that loop, despite having thousands of valid tuples.
+        assert!(calls.get() <= 4, "unexpected tuple expansion");
+
+        assert!(
+            inputs[0]
+                .branches
+                .get_mut(&[3][..])
+                .unwrap()
+                .pop()
+                .is_some()
+        );
+        let aligned = cross_reference(&inputs).unwrap();
+        assert_eq!(aligned[0].item_count(), MAX_ITEMS);
+        assert_eq!(aligned[1].item_count(), MAX_ITEMS);
+        assert_eq!(
+            aligned[1].branches[&vec![0]][..4],
+            values(&[10., 20., 10., 20.])
+        );
+        assert_eq!(aligned[0].branches[&vec![3]][0], Value::Number(2.));
+
+        calls.set(0);
+        let error = match_reference(&inputs, MatchMode::Cross, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        })
+        .unwrap_err();
+        assert_eq!(error, "データ照合を中断しました。");
+    }
+
+    #[test]
+    fn cross_reference_rejects_late_weight_limits_without_expanding_prefix() {
+        use crate::model::Curve;
+        use std::cell::Cell;
+        use std::sync::Arc;
+
+        let shape = Tree::single(Value::Curve(Arc::new(Curve {
+            points: vec![[0.; 3]; 1_000],
+            ..Curve::default()
+        })));
+        for (mut inputs, first, second, expected) in [
+            (
+                vec![shape.clone()],
+                1_000,
+                500,
+                "データツリーが容量の上限を超えました。",
+            ),
+            (
+                vec![shape.clone(), shape.clone(), shape],
+                600,
+                500,
+                "クロス参照が大きすぎます。",
+            ),
+        ] {
+            inputs.push(Tree {
+                branches: [
+                    (vec![0], vec![Value::Number(1.); first]),
+                    (vec![3], vec![Value::Number(2.); second]),
+                ]
+                .into(),
+            });
+            let calls = Cell::new(0);
+            let error = match_reference(&inputs, MatchMode::Cross, &|| {
+                calls.set(calls.get() + 1);
+                false
+            })
+            .unwrap_err();
+            assert_eq!(error, expected);
+            assert!(calls.get() <= 4, "unexpected tuple expansion");
+        }
     }
 
     #[test]
@@ -1433,7 +1612,7 @@ mod reparameterize_tests {
     }
 
     #[test]
-    fn reparameterize_refreshes_preview_when_the_old_clock_skips_the_curve_interior() {
+    fn reparameterize_refreshes_a_stale_preview_for_a_coarse_native_clock() {
         let lo = 2_f64.powi(52);
         let hi = lo + 1.;
         let basis = NurbsCurve::new(
@@ -1444,8 +1623,11 @@ mod reparameterize_tests {
         )
         .unwrap();
         let geometry = CurveGeometry::nurbs(basis);
-        let old_points = geometry.preview(4, &|| false).unwrap();
-        assert!(old_points.iter().all(|p| p[1] == 0.));
+        let center = [10., 10., 0.];
+        assert!(geometry.preview(4, &|| false).unwrap().contains(&center));
+        // Files saved before the unit chart could cache only the endpoints,
+        // even though the stored exact curve bends between them.
+        let old_points = vec![[0., 0., 0.], [20., 0., 0.]];
         let source = Tree::single(Value::Curve(Arc::new(Curve {
             points: old_points.clone(),
             closed: false,
@@ -1455,7 +1637,6 @@ mod reparameterize_tests {
         let Value::Curve(c) = &out.branches[&vec![0]][0] else {
             panic!("expected remapped curve");
         };
-        let center = [10., 10., 0.];
         assert_eq!(c.geometry.as_ref().unwrap().point(0.5).unwrap(), center);
         assert!(c.points.contains(&center));
         let Value::Curve(original) = &source.branches[&vec![0]][0] else {
@@ -1628,11 +1809,10 @@ mod branch_storage_tests {
         assert!(builder.append(&[], &[Value::Number(2.0)]).is_err());
         assert_eq!(builder.weight, weight);
         assert_eq!(builder.items, 1);
-        assert_eq!(builder.tree.branches.len(), MAX_ITEMS);
-        assert_eq!(
-            branch(&builder.tree, &[0]),
-            Some([Value::Number(1.0)].as_slice())
-        );
+        assert_eq!(builder.len(), MAX_ITEMS);
+        let tree = builder.finish();
+        assert_eq!(tree.branches.len(), MAX_ITEMS);
+        assert_eq!(branch(&tree, &[0]), Some([Value::Number(1.0)].as_slice()));
 
         let mut full = Builder::default();
         let items = vec![Value::Number(1.0); MAX_ITEMS];
@@ -1640,17 +1820,75 @@ mod branch_storage_tests {
         assert!(full.append(&[3], &[Value::Number(2.0)]).is_err());
         assert!(full.append(&[4], &[Value::Number(2.0)]).is_err());
         assert_eq!(full.items, MAX_ITEMS);
-        assert_eq!(full.tree.branches.len(), 1);
-        assert_eq!(branch(&full.tree, &[3]), Some(items.as_slice()));
-        assert_eq!(validated_weight(&full.tree), legacy_weight(&full.tree));
+        assert_eq!(full.len(), 1);
+        let full = full.finish();
+        assert_eq!(full.branches.len(), 1);
+        assert_eq!(branch(&full, &[3]), Some(items.as_slice()));
+        assert_eq!(validated_weight(&full), legacy_weight(&full));
 
         let mut weighted = Builder {
             weight: MAX_TOTAL_WEIGHT / 2,
             ..Default::default()
         };
         assert!(weighted.append(&[5], &[]).is_err());
-        assert!(weighted.tree.branches.is_empty());
+        assert_eq!(weighted.len(), 0);
         assert_eq!(weighted.weight, MAX_TOTAL_WEIGHT / 2);
+        assert!(weighted.finish().branches.is_empty());
+    }
+
+    #[test]
+    fn sorted_run_and_map_modes_match_a_map_oracle_in_every_order() {
+        // Deterministic sequences: purely ascending, ascending with repeated
+        // last keys, a late descending key, prefix/child mixtures and empties.
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        for case in 0..64u32 {
+            let mut builder = Builder::default();
+            let mut expected = BTreeMap::<Path, Vec<Value>>::new();
+            let mut cursor = 0u32;
+            for step in 0..(64 + case * 8) {
+                let path = match case % 4 {
+                    0 => {
+                        cursor += next(2);
+                        vec![cursor]
+                    }
+                    1 => {
+                        cursor += next(3);
+                        if next(4) == 0 {
+                            vec![cursor]
+                        } else {
+                            vec![cursor, next(3)]
+                        }
+                    }
+                    2 => {
+                        cursor += 1;
+                        if step == 40 { vec![0] } else { vec![1, cursor] }
+                    }
+                    _ => vec![next(5), next(5)],
+                };
+                let items: Vec<Value> = (0..next(3))
+                    .map(|i| Value::Number(f64::from(step * 3 + i)))
+                    .collect();
+                if case % 8 == 7 && !expected.contains_key(&path) {
+                    builder.items += items.len();
+                    builder.insert_new(path.clone(), items.clone());
+                } else {
+                    builder.append(&path, &items).unwrap();
+                }
+                expected.entry(path).or_default().extend(items);
+                assert_eq!(builder.len(), expected.len());
+            }
+            assert_eq!(
+                builder.items,
+                expected.values().map(Vec::len).sum::<usize>()
+            );
+            assert_eq!(builder.finish().branches, expected, "case {case}");
+        }
     }
 
     #[test]
