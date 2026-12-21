@@ -164,10 +164,24 @@ pub(crate) fn truck_step(bodies: &[&Body], system: &str) -> Result<String> {
             .iter()
             .map(|b| {
                 if is_step_open_sheet(b) {
-                    if b.solid.edge_iter().any(|edge| matches!(edge.curve(), mt::Curve::IntersectionCurve(_))) {
+                    let has_intersection = |solid: &mt::Solid| solid.edge_iter().any(|edge| matches!(edge.curve(), mt::Curve::IntersectionCurve(_)));
+                    if !has_intersection(&b.solid) {
+                        return Ok((true, b.solid.compress()));
+                    }
+                    // The fitted boundary is in the same plane, and the topology and
+                    // open-shell tag stay intact. Keep other open intersection cases refused.
+                    let mut faces = b.solid.face_iter();
+                    let one_planar_loop =
+                        faces.next().is_some_and(|face| matches!(face.oriented_surface(), mt::Surface::Plane(_)) && face.boundaries().len() == 1)
+                            && faces.next().is_none();
+                    if !one_planar_loop {
                         return Err(KernelError::Invalid("STEP export: open sheet has unsupported intersection curves".into()));
                     }
-                    Ok((true, b.solid.compress()))
+                    let fitted = plain_curves(b)?;
+                    if has_intersection(&fitted) {
+                        return Err(KernelError::Invalid("STEP export: open sheet has unsupported intersection curves".into()));
+                    }
+                    Ok((true, fitted.compress()))
                 } else if crate::boolean_checked::has_closed_native_shells(b) {
                     plain_curves(b).map(|solid| (false, solid.compress()))
                 } else {
@@ -391,5 +405,82 @@ mod short_intersection_tests {
         let imported = crate::step_import(&text).unwrap();
         assert_eq!(imported.bodies.len(), 1);
         assert!(imported.bodies[0].closed && imported.warnings.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod open_boolean_sheet_tests {
+    use super::*;
+    use crate::step_in::p21;
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn step_roundtrips_the_planar_face_left_after_removing_other_boolean_faces() {
+        let cylinder = crate::cylinder(Vec3::ZERO, Vec3::Z, 5., 40.).unwrap();
+        let cutter = crate::box_solid(Vec3::new(-20., -20., 20.), Vec3::new(20., 20., 60.)).unwrap();
+        let cutter = crate::ops::transform(&cutter, Vec3::ZERO, Vec3::new(0., 0., 20.), Vec3::X, 0.4).unwrap();
+        let closed = crate::boolean(&cylinder, &cutter, crate::BoolOp::Cut).unwrap().unwrap();
+        assert!(crate::boolean_checked::has_closed_native_shells(&closed));
+        let mut candidates = Vec::new();
+        for (index, face) in closed.solid.face_iter().enumerate() {
+            if closed.planar_face(index).is_some()
+                && face.boundaries().iter().flat_map(|wire| wire.edge_iter()).any(|edge| matches!(edge.curve(), mt::Curve::IntersectionCurve(_)))
+            {
+                candidates.push(index);
+            }
+        }
+        let [index] = candidates[..] else { panic!("unqualified setup: expected one planar cap with a native intersection boundary") };
+        let keep = |body: &Body, index| {
+            let delete: Vec<_> = (0..body.face_count()).filter(|i| *i != index).collect();
+            let sheet = crate::remove_faces(body, &delete).unwrap();
+            assert_eq!(sheet.face_count(), 1);
+            assert!(is_step_open_sheet(&sheet));
+            assert!(!crate::boolean_checked::has_closed_native_shells(&sheet));
+            sheet
+        };
+        let sheet = keep(&closed, index);
+        let has_intersection = |body: &Body| body.solid.edge_iter().any(|e| matches!(e.curve(), mt::Curve::IntersectionCurve(_)));
+        assert!(has_intersection(&sheet));
+        // A one-face curved sheet with the same kind of boundary is still unsupported.
+        let curved_index = closed
+            .solid
+            .face_iter()
+            .enumerate()
+            .find_map(|(i, face)| {
+                (closed.planar_face(i).is_none()
+                    && face.boundaries().iter().flat_map(|wire| wire.edge_iter()).any(|e| matches!(e.curve(), mt::Curve::IntersectionCurve(_))))
+                .then_some(i)
+            })
+            .expect("the opposing curved support is present");
+        let curved = keep(&closed, curved_index);
+        assert!(has_intersection(&curved));
+        let refused = step_export(&[&curved], "unchanged curved open refusal").unwrap_err().to_string();
+        assert!(refused.contains("open sheet has unsupported intersection curves"), "{refused}");
+        let verify_sheet = |text: &str| {
+            let exchange = p21::parse(text).unwrap();
+            assert_eq!(exchange.entities.values().filter(|e| e.name() == "OPEN_SHELL").count(), 1);
+            assert_eq!(exchange.entities.values().filter(|e| e.name() == "ADVANCED_FACE").count(), 1);
+            assert!(!exchange.entities.values().any(|e| e.name() == "MANIFOLD_SOLID_BREP"));
+            let imported = crate::step_import(text).unwrap();
+            assert_eq!(imported.bodies.len(), 1);
+            assert!(!imported.bodies[0].closed && imported.warnings.is_empty());
+        };
+        let cube = crate::box_solid(Vec3::ZERO, Vec3::new(2., 3., 4.)).unwrap();
+        let control = keep(&cube, 0);
+        assert!(!has_intersection(&control));
+        verify_sheet(&step_export(&[&control], "ordinary open STEP control").unwrap());
+
+        let text = step_export(&[&sheet], "open planar Boolean STEP witness")
+            .unwrap_or_else(|err| panic!("connected planar Boolean face must export as an open sheet: {err}"));
+        if let Some(path) = std::env::var_os("NODES_OPEN_INTERSECTION_SHEET_STEP_RECEIPT") {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            assert_eq!(std::fs::read(path).unwrap(), text.as_bytes());
+        }
+        verify_sheet(&text);
+        assert!(has_intersection(&sheet), "export must not mutate the original editable sheet");
     }
 }
