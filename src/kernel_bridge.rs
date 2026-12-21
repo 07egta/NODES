@@ -580,6 +580,16 @@ fn curve_pieces_up_to(c: &Curve, degree: usize, stop: Stop) -> R<(Vec<Piece>, bo
     Ok((pieces, closed))
 }
 
+/// Exact Bézier spans of a NURBS curve over its own interval, in traversal order.
+pub(crate) fn exact_pieces(g: &CurveGeometry, stop: Stop) -> R<Vec<Piece>> {
+    let n = g.as_nurbs().ok_or("NURBS 曲線が必要です。")?;
+    if n.degree() <= solidcraft_geom::bspline::MAX_SPLINE_DEGREE {
+        nurbs_pieces(n, g.domain(), stop)
+    } else {
+        nurbs_pieces_by_insertion(n, g.domain(), stop)
+    }
+}
+
 fn polyline_pieces(points: &[P3], closed: bool) -> R<Vec<Piece>> {
     // Validate the source before removing short edges. A NaN distance would
     // otherwise silently discard both adjacent edges, hiding malformed input.

@@ -16,7 +16,9 @@ use crate::surface_kernel::{ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod boundary;
 mod compat;
+pub use boundary::surfaces as boundary_surfaces_with_error;
 pub mod pcx_output;
 mod planar_containment;
 
@@ -501,7 +503,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveCatenary => node_spec!(
             "懸垂線（カテナリー）",
             "曲線",
-            "2 点の間に、指定の長さのひもを重力でたらしたときの形。重力は -Z 方向。長さは 2 点間の距離より長くします。",
+            "閉じた境界から面を張ります。開いた曲線は端どうしをつないで境界にします。同じ平面なら穴や島を含む厳密な平面、平面でなければ境界曲線を厳密に通る曲面（Coons パッチ）です。",
             "catenary hanging chain cable 懸垂線 カテナリー ひも",
             Curve,
             [
@@ -2869,7 +2871,7 @@ pub fn run_list(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<V
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     match kind {
         K::CurveTweenThrough => compat::tween(lists, stop),
-        K::BoundarySurfaces => compat::boundary(list, stop),
+        K::BoundarySurfaces => Ok(boundary::surfaces(list, stop)?.0),
         K::CurveFitLine => {
             let points = points_of(list)?;
             let fit = principal_axes(&points)?;
