@@ -37,8 +37,8 @@ pub enum FileTask {
 }
 
 impl FileTask {
-    /// Choose the same importer for a file drop as the explicit open-file dialog.
-    pub(crate) fn dropped_import_kind(path: &Path) -> Option<nodes::model::NodeKind> {
+    /// Extension-based importer choice shared by drops and explicit pickers.
+    pub(crate) fn import_kind_for_path(path: &Path) -> Option<nodes::model::NodeKind> {
         use nodes::model::NodeKind;
         if Self::ImportMesh.accepts(path) {
             Some(NodeKind::ImportMesh)
@@ -47,6 +47,15 @@ impl FileTask {
         } else {
             None
         }
+    }
+
+    /// Choose the same importer for a file drop as the explicit open-file dialog.
+    /// Only existing regular files with a locally valid path are eligible.
+    pub(crate) fn dropped_import_kind(path: &Path) -> Option<nodes::model::NodeKind> {
+        if path_validation_error(path).is_some() || !path.is_file() {
+            return None;
+        }
+        Self::import_kind_for_path(path)
     }
 
     /// Geometry and fabrication export only; project and part saving retain their policy.
@@ -117,7 +126,7 @@ impl FileTask {
     }
 
     /// Whether a file in the listing belongs to this task.
-    fn accepts(self, path: &Path) -> bool {
+    pub(crate) fn accepts(self, path: &Path) -> bool {
         match self {
             Self::ImportMesh => nodes::import::format_of(path).is_some(),
             Self::ExportStep | Self::ImportStep => {
@@ -132,7 +141,7 @@ impl FileTask {
     }
 
     /// Extension text for the footer line.
-    fn filter_hint(self) -> &'static str {
+    pub(crate) fn filter_hint(self) -> &'static str {
         match self {
             Self::Open | Self::Save | Self::SaveCopy | Self::ManualBackup => ".morph",
             Self::ExportStl => ".stl",
@@ -954,6 +963,19 @@ pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// Platform-specific lexical validation shared by pickers, drops and imports.
+pub(crate) fn path_validation_error(path: &Path) -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        windows_path_error(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Validate normal Windows file/directory components without opening a device.
 /// Drive and UNC prefixes, including verbatim disk/UNC long paths, remain valid.
 #[cfg(windows)]
@@ -972,6 +994,19 @@ fn windows_path_error(path: &Path) -> Option<&'static str> {
         };
         // Inspect only; do not round-trip the actual PathBuf through a string.
         let name = name.to_string_lossy();
+        if name.chars().any(char::is_control) {
+            return Some("Windows のファイル名やフォルダー名に制御文字は使えません。");
+        }
+        if name.contains(':') {
+            return Some(
+                "Windows のファイル名やフォルダー名にコロン（:）は使えません。代替データストリーム（ADS）も指定できません。",
+            );
+        }
+        if name.contains(['<', '>', '"', '/', '\\', '|', '?', '*']) {
+            return Some(
+                "Windows のファイル名やフォルダー名に禁止文字（< > \" / \\ | ? *）は使えません。",
+            );
+        }
         let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
         let upper = stem.to_ascii_uppercase();
         let numbered = upper
@@ -1377,6 +1412,46 @@ mod directory_listing_tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_rejects_ads_forbidden_and_control_characters() {
+        for path in [
+            r"C:\作品\base:secret.morph",
+            r"\\server\share\base:secret.morph",
+            r"relative\file:stream.obj",
+        ] {
+            let error = windows_path_error(Path::new(path)).expect(path);
+            assert!(error.contains("コロン") && error.contains("代替データストリーム"));
+        }
+        for name in [
+            "bad<name.morph",
+            "bad>name.morph",
+            "bad\"name.morph",
+            "bad|name.morph",
+            "bad?name.morph",
+            "bad*name.morph",
+        ] {
+            let error = windows_path_error(Path::new(name)).expect(name);
+            assert!(error.contains("禁止文字"), "{error}");
+        }
+        for name in [
+            "bad\u{0001}name.morph",
+            "bad\nname.morph",
+            "bad\u{007f}name.morph",
+        ] {
+            let error = windows_path_error(Path::new(name)).expect(name);
+            assert!(error.contains("制御文字"), "{error}");
+        }
+        for path in [
+            r"C:\作品 data\model.morph",
+            r"\\?\C:\作品 data\model.morph",
+            r"\\server\share\作品 data\model.morph",
+            r"\\?\UNC\server\share\作品 data\model.morph",
+        ] {
+            assert_eq!(windows_path_error(Path::new(path)), None, "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_picker_rejects_reserved_names_before_selection_or_navigation() {
         let dir = temp_directory("reserved-names");
         for task in [
@@ -1525,11 +1600,13 @@ mod directory_listing_tests {
     #[test]
     fn dropped_cad_paths_use_the_same_node_kind_as_the_picker() {
         use nodes::model::NodeKind;
+        let directory = temp_directory("dropped-cad");
         for name in ["model.STEP", "model.stp", "模型.IGES", "model.IgS"] {
-            let p = Path::new(name);
-            assert!(FileTask::ImportStep.accepts(p));
+            let p = directory.0.join(name);
+            fs::write(&p, b"fixture").unwrap();
+            assert!(FileTask::ImportStep.accepts(&p));
             assert_eq!(
-                FileTask::dropped_import_kind(p),
+                FileTask::dropped_import_kind(&p),
                 Some(NodeKind::ExactStepImport)
             );
         }
@@ -1542,13 +1619,26 @@ mod directory_listing_tests {
             "model.glb",
             "model.PLY",
         ] {
-            let p = Path::new(name);
-            assert!(FileTask::ImportMesh.accepts(p));
-            assert_eq!(FileTask::dropped_import_kind(p), Some(NodeKind::ImportMesh));
+            let p = directory.0.join(name);
+            fs::write(&p, b"fixture").unwrap();
+            assert!(FileTask::ImportMesh.accepts(&p));
+            assert_eq!(
+                FileTask::dropped_import_kind(&p),
+                Some(NodeKind::ImportMesh)
+            );
         }
         for name in ["project.morph", "part.step.txt", "part.igs.old", "part"] {
-            assert_eq!(FileTask::dropped_import_kind(Path::new(name)), None);
+            let p = directory.0.join(name);
+            fs::write(&p, b"fixture").unwrap();
+            assert_eq!(FileTask::dropped_import_kind(&p), None);
         }
+        let folder = directory.0.join("folder.stl");
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(FileTask::dropped_import_kind(&folder), None);
+        assert_eq!(
+            FileTask::dropped_import_kind(&directory.0.join("missing.stl")),
+            None
+        );
     }
 
     #[test]
