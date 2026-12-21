@@ -288,6 +288,11 @@ fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     Ok((measured, mesh))
 }
 
+/// The enclosed volume when a native proof encloses it (narrow prism shapes only).
+pub fn certified_volume(b: &Body) -> Option<f64> {
+    if b.is_mesh() { None } else { exact_volume::certified_volume(b) }
+}
+
 /// Signed enclosed volume without estimating area or centroid when a native
 /// proof already encloses the integral. Shapes outside the proof use the
 /// legacy measurement; triangle meshes keep the same signed result.

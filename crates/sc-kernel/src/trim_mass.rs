@@ -1,0 +1,273 @@
+//! Mass properties of a B-rep body by quadrature on its trimmed faces
+//! ([`solidcraft_geom::green_mass`]), with no tessellation.
+//!
+//! The kernel stores no parameter-space trim curves: each boundary edge is its model-space
+//! curve (line, B-spline, rational B-spline or surface intersection), and its surface
+//! parameters are found by projection at every quadrature point. An intersection edge is
+//! solved on both of its surfaces, so its leader polyline is only the starting point.
+
+use crate::{Body, KernelError, guard};
+use mt::{BoundedCurve, ParametricCurve, ParametricSurface};
+use solidcraft_geom::Vec3;
+use solidcraft_geom::green_mass as gm;
+use truck_modeling as mt;
+
+const MAX_FACES: usize = 512;
+const MAX_EDGE_USES: usize = 4096;
+const EVALUATIONS: usize = 12_000_000;
+
+/// Area, volume and centroids from trimmed-face quadrature.
+#[derive(Clone, Copy, Debug)]
+pub struct QuadratureMass {
+    pub area: f64,
+    pub area_centroid: Vec3,
+    /// Signed enclosed volume; meaningful for a closed body only.
+    pub volume: f64,
+    /// `None` when the signed volume is zero.
+    pub volume_centroid: Option<Vec3>,
+    /// Estimated quadrature error relative to the body size (not a certified bound).
+    pub estimated_error: f64,
+    /// Largest distance between a boundary curve and its face's surface, in mm.
+    pub deviation: f64,
+}
+
+struct Surface(mt::Surface);
+
+fn p3(p: mt::Point3) -> gm::P3 {
+    [p.x, p.y, p.z]
+}
+fn v3(v: mt::Vector3) -> gm::P3 {
+    [v.x, v.y, v.z]
+}
+
+fn distinct(knots: impl IntoIterator<Item = f64>) -> Vec<f64> {
+    let mut out: Vec<f64> = knots.into_iter().collect();
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
+}
+
+fn curve_knots(c: &mt::Curve) -> Vec<f64> {
+    match c {
+        mt::Curve::BSplineCurve(c) => distinct(c.knot_vec().iter().copied()),
+        mt::Curve::NurbsCurve(c) => distinct(c.knot_vec().iter().copied()),
+        mt::Curve::Line(_) | mt::Curve::IntersectionCurve(_) => Vec::new(),
+    }
+}
+
+impl gm::TrimSurface for Surface {
+    fn jet(&self, u: f64, v: f64) -> Option<gm::Jet> {
+        Some(gm::Jet { p: p3(self.0.subs(u, v)), du: v3(self.0.uder(u, v)), dv: v3(self.0.vder(u, v)) })
+    }
+
+    fn bounds(&self, axis: usize) -> Option<[f64; 2]> {
+        if matches!(self.0, mt::Surface::Plane(_)) {
+            return None;
+        }
+        let (u, v) = self.0.parameter_range();
+        let range = if axis == 0 { u } else { v };
+        let value = |b: std::ops::Bound<f64>| match b {
+            std::ops::Bound::Included(x) | std::ops::Bound::Excluded(x) => Some(x),
+            std::ops::Bound::Unbounded => None,
+        };
+        Some([value(range.0)?, value(range.1)?])
+    }
+
+    fn breaks(&self, axis: usize) -> Vec<f64> {
+        match &self.0 {
+            mt::Surface::Plane(_) => Vec::new(),
+            mt::Surface::BSplineSurface(s) => distinct(if axis == 0 { s.uknot_vec() } else { s.vknot_vec() }.iter().copied()),
+            mt::Surface::NurbsSurface(s) => distinct(if axis == 0 { s.uknot_vec() } else { s.vknot_vec() }.iter().copied()),
+            mt::Surface::RevolutedCurve(s) => {
+                // A reversed placement swaps the profile and angle parameters.
+                if (axis == 0) == s.orientation() {
+                    curve_knots(s.entity().entity_curve())
+                } else {
+                    (1..4).map(|k| f64::from(k) * std::f64::consts::FRAC_PI_2).collect()
+                }
+            }
+        }
+    }
+}
+
+/// A parametric edge curve.
+struct Parametric {
+    curve: mt::Curve,
+    range: [f64; 2],
+    breaks: Vec<f64>,
+}
+
+impl gm::TrimCurve for Parametric {
+    fn range(&self) -> [f64; 2] {
+        self.range
+    }
+    fn breaks(&self) -> Vec<f64> {
+        self.breaks.clone()
+    }
+    fn jet(&self, t: f64) -> Option<(gm::P3, gm::P3)> {
+        Some((p3(self.curve.subs(t)), v3(self.curve.der(t))))
+    }
+}
+
+/// An intersection edge before its two surfaces are borrowed.
+struct Intersection {
+    surfaces: [Surface; 2],
+    range: [f64; 2],
+    breaks: Vec<f64>,
+    leader: gm::Leader,
+}
+
+enum Edge {
+    Parametric(Parametric),
+    Intersection(Box<Intersection>),
+}
+
+fn leader(leader: &mt::Leader) -> Option<([f64; 2], Vec<f64>, gm::Leader)> {
+    match leader {
+        mt::Leader::Polyline(line) => {
+            if line.0.len() > MAX_EDGE_USES {
+                return None;
+            }
+            gm::polyline_leader(line.0.iter().copied().map(p3).collect())
+        }
+        mt::Leader::BSpline(curve) => {
+            let curve = curve.clone();
+            let (a, b) = curve.range_tuple();
+            let breaks = distinct(curve.knot_vec().iter().copied());
+            let at: gm::Leader = Box::new(move |t: f64| {
+                let along = v3(curve.der(t));
+                Some([p3(curve.subs(t)), along, along, v3(curve.der2(t))])
+            });
+            Some(([a, b], breaks, at))
+        }
+    }
+}
+
+fn edge(curve: mt::Curve) -> Option<Edge> {
+    if let mt::Curve::IntersectionCurve(c) = &curve {
+        let (range, breaks, at) = leader(c.leader())?;
+        let surfaces = [Surface(c.surface0().clone()), Surface(c.surface1().clone())];
+        return Some(Edge::Intersection(Box::new(Intersection { surfaces, range, breaks, leader: at })));
+    }
+    let (a, b) = curve.range_tuple();
+    let breaks = curve_knots(&curve);
+    Some(Edge::Parametric(Parametric { curve, range: [a, b], breaks }))
+}
+
+struct Face {
+    surface: Surface,
+    loops: Vec<Vec<Edge>>,
+    sign: f64,
+}
+
+fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'static str> {
+    const UNSUPPORTED: &str = "この B-rep の面または稜線を読み取れません";
+    const TOO_LARGE: &str = "面または稜線が多すぎます";
+    if body.is_mesh() {
+        return Err(UNSUPPORTED);
+    }
+    let size = body.size();
+    let mut faces = Vec::new();
+    let mut uses = 0usize;
+    let mut sum = [0.0; 3];
+    let mut vertices = 0usize;
+    for face in body.solid.face_iter() {
+        if stop() {
+            return Err(gm::CANCELLED);
+        }
+        if faces.len() == MAX_FACES {
+            return Err(TOO_LARGE);
+        }
+        let mut loops = Vec::new();
+        for wire in face.absolute_boundaries() {
+            let mut edges = Vec::new();
+            for e in wire.edge_iter() {
+                uses += 1;
+                if uses > MAX_EDGE_USES {
+                    return Err(TOO_LARGE);
+                }
+                let (front, back) = (p3(e.front().point()), p3(e.back().point()));
+                for (s, x) in sum.iter_mut().zip(front) {
+                    *s += x;
+                }
+                vertices += 1;
+                let curve = e.oriented_curve();
+                // An intersection curve's ends are solved later; the others must be trimmed
+                // to exactly the edge they stand for.
+                if !matches!(curve, mt::Curve::IntersectionCurve(_)) {
+                    let (a, b) = curve.range_tuple();
+                    let off = |t: f64, v: gm::P3| {
+                        let p = p3(curve.subs(t));
+                        (0..3).map(|k| (p[k] - v[k]).abs()).fold(0.0, f64::max)
+                    };
+                    if !(off(a, front) <= 1e-5 * size && off(b, back) <= 1e-5 * size) {
+                        return Err(UNSUPPORTED);
+                    }
+                }
+                edges.push(edge(curve).ok_or(UNSUPPORTED)?);
+            }
+            loops.push(edges);
+        }
+        let sign = if face.orientation() { 1.0 } else { -1.0 };
+        faces.push(Face { surface: Surface(face.surface()), loops, sign });
+    }
+    if faces.is_empty() {
+        return Err(UNSUPPORTED);
+    }
+    let count = vertices.max(1) as f64;
+    let reference = [sum[0] / count, sum[1] / count, sum[2] / count];
+
+    // Borrow the stored curves and surfaces as the integrator's trait objects.
+    let mut traced = Vec::new();
+    for e in faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+        if let Edge::Intersection(i) = e {
+            let [a, b] = &i.surfaces;
+            traced.push(gm::SurfaceIntersection::new([a, b], i.range, i.breaks.clone(), i.leader.as_ref(), size)?);
+        }
+    }
+    let mut next = traced.iter();
+    let mut input = Vec::with_capacity(faces.len());
+    for face in &faces {
+        let mut loops = Vec::with_capacity(face.loops.len());
+        for lp in &face.loops {
+            let mut curves: Vec<&dyn gm::TrimCurve> = Vec::with_capacity(lp.len());
+            for e in lp {
+                curves.push(match e {
+                    Edge::Parametric(c) => c,
+                    Edge::Intersection(_) => next.next().ok_or(UNSUPPORTED)?,
+                });
+            }
+            loops.push(curves);
+        }
+        input.push(gm::Face { surface: &face.surface, loops, sign: face.sign });
+    }
+    let options = gm::Options { max_evaluations: EVALUATIONS, ..Default::default() };
+    let mass = gm::integrate(&input, reference, size, options, stop)?;
+    let centroid = |m: gm::P3, total: f64| Vec3::new(reference[0] + m[0] / total, reference[1] + m[1] / total, reference[2] + m[2] / total);
+    let volume_centroid = (mass.volume.abs() > 1e-12).then(|| centroid(mass.volume_moment, mass.volume));
+    Ok(QuadratureMass {
+        area: mass.area,
+        area_centroid: centroid(mass.area_moment, mass.area),
+        volume: mass.volume,
+        volume_centroid,
+        estimated_error: mass.error,
+        deviation: mass.deviation,
+    })
+}
+
+impl Body {
+    /// Mass properties by quadrature on the trimmed faces. The error is a Japanese reason why
+    /// the body could not be integrated to the requested accuracy; nothing approximate is
+    /// ever returned in its place.
+    pub fn quadrature_mass(&self, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'static str> {
+        let mut result = Err("求積中にカーネルで問題が起きました");
+        let ran = guard("trimmed face quadrature", || {
+            result = solve(self, stop);
+            Ok::<(), KernelError>(())
+        });
+        if ran.is_err() {
+            return Err("求積中にカーネルで問題が起きました");
+        }
+        result
+    }
+}

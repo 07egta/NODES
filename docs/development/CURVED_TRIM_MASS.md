@@ -79,3 +79,28 @@ benchmark is the actual reproducible native timing target.
 Rust/Cargo and direct GitHub DNS were unavailable in this runtime; none
 of the new Rust tests, formatting, strict Clippy or Windows CI has been
 verified locally. Keep this work in draft until the isolated checks pass.
+
+## B-rep wiring by Green's theorem (#407)
+
+`crates/sc-geom/src/green_mass.rs` integrates whole trimmed faces and
+`crates/sc-kernel/src/trim_mass.rs` feeds it the kernel's faces and edge
+curves; `ExactArea`, `ExactCentroid` and `ExactVolume` use it. It does not use
+the signed fan above, which needs one knot rectangle and authored UV spans.
+
+With `q = S - r`, `n = S_u x S_v` and densities `f = |n|, q|n|, q.n/3,
+q(q.n)/4`, choose `z` as a non-periodic parameter and `p` as the other, and set
+`G(p,z) = integral of f from z0 to z`. The face integral is
+`+ closed integral G dp` over the loops when `z = u`, and `- closed integral
+G dp` when `z = v`. Sides of the parameter region collapsed to a pole are added
+as `integral G(p, z_pole) dp`; winding loops, poles and a periodic `z` are
+resolved modulo the whole-surface integral by `0 < area <= whole`.
+
+The kernel has no pcurves. Each quadrature point of an edge is projected onto
+the surface by Newton iteration and `u', v'` solve `C' = S_u u' + S_v v'`.
+Intersection edges are solved on both surfaces in a plane through the leader,
+with normals interpolated between vertex tangents. Refused (the node then
+reports a tessellated approximation): curve farther than 1e-6 of the body size
+from its surface, loop gaps above 1e-7 of the size, no convergence to 1e-10
+between panel halvings, loops winding both periods, degenerate tangent frames,
+work budget, or a result more than 0.5% from the tessellated measurement. The
+error figure is an indicator, not a certified bound.
