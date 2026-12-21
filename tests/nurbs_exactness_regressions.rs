@@ -123,12 +123,17 @@ fn step_round_trip_keeps_closure_and_volume() {
 #[test]
 fn display_tolerance_follows_the_one_policy() {
     use kb::tol;
-    for size in [1., 10., 100., 1e4] {
+    for size in [1., 10., 100., 1e3, 2500.] {
         let c = tol::chord(size);
         assert!(
             (tol::CHORD_MIN..=tol::CHORD_MAX).contains(&c),
             "{size}: {c}"
         );
+    }
+    // Larger bodies keep a fixed number of chords across their size, so their meshes stay
+    // within the triangle budget.
+    for size in [1e4, 1e5, 1e6] {
+        assert_eq!(tol::chord(size), size * tol::CHORD_LARGE_FRACTION, "{size}");
     }
     assert_eq!(tol::chord(f64::NAN), tol::CHORD_MAX);
     assert_eq!(tol::chord(-1.), tol::CHORD_MAX);
