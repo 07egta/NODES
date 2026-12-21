@@ -277,6 +277,8 @@ where
         .iter()
         .zip(loops_store)
         .try_for_each(|(face, loops)| {
+            // SolidCraft: a cancelled operation divides no more faces.
+            crate::tr!(crate::going_on(), "cancelled");
             if loops
                 .iter()
                 .all(|wire| wire.status() == ShapesOpStatus::Unknown)

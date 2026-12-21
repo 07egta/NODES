@@ -35,15 +35,41 @@ pub mod tol {
     pub const CHORD_FRACTION: f64 = 1e-3;
     pub const CHORD_MIN: f64 = 0.005;
     pub const CHORD_MAX: f64 = 0.25;
+    /// The finest chord a large body is meshed at, as a fraction of its size. [`CHORD_MAX`]
+    /// alone made the triangle count grow with the body (a sphere of radius 1e4 mm needed
+    /// 700 000 triangles, beyond [`super::limits::MAX_TRIANGLES`]), so above
+    /// `CHORD_MAX / CHORD_LARGE_FRACTION` (2.5 m) the chord follows the size again. A body
+    /// then never has more than 10 000 chords across its diagonal: about 90 000 triangles for
+    /// the densest primitive (a torus), whatever its size. Below 2.5 m nothing changes.
+    pub const CHORD_LARGE_FRACTION: f64 = 1e-4;
     /// Maximum volume difference accepted for a faceted Boolean preview.
     pub const BOOLEAN_PREVIEW_VOLUME_ERROR: f64 = 0.01;
-    /// Chord tolerance for a body of the given size (bounding-box diagonal, mm).
+    /// Chord tolerance for a body in one piece of the given size (bounding-box diagonal, mm).
     pub fn chord(size: f64) -> f64 {
+        chord_in_pieces(size, size)
+    }
+    /// Chord tolerance for a body of the given size whose largest separate piece has the size
+    /// `piece`. Only the piece makes the chord grow past [`CHORD_MAX`]: two 10 mm cylinders
+    /// 130 m apart span 130 m, yet a 13 m chord would flatten each of them into a sliver whose
+    /// mesh neither closes nor has a volume. A `piece` that is not finite, not positive, or
+    /// larger than `size` counts as `size`.
+    pub fn chord_in_pieces(size: f64, piece: f64) -> f64 {
         if size.is_finite() && size > 0. {
-            (size * CHORD_FRACTION).clamp(CHORD_MIN, CHORD_MAX)
+            let piece = if piece.is_finite() && piece > 0. {
+                piece.min(size)
+            } else {
+                size
+            };
+            (size * CHORD_FRACTION)
+                .clamp(CHORD_MIN, CHORD_MAX)
+                .max(piece * CHORD_LARGE_FRACTION)
         } else {
             CHORD_MAX
         }
+    }
+    /// [`chord_in_pieces`] for `body`: its size and the size of its largest piece.
+    pub fn body_chord(body: &solidcraft_kernel::Body) -> f64 {
+        chord_in_pieces(body.size(), body.piece_size())
     }
     /// Weld distance for display meshes of a body of the given size.
     pub fn weld(size: f64) -> f64 {
@@ -100,11 +126,16 @@ pub fn kernel_error(what: &str, e: KernelError) -> String {
 }
 
 /// Run a kernel call with panic protection, cancel checks and a Japanese error.
+/// Once the kernel's cancellation is set (`sk::watch::cancellable`, installed by the evaluator's
+/// caller) the call's result, error or not, is the stop itself: work cut short is never used.
 pub(crate) fn kernel<T>(what: &str, stop: Stop, f: impl FnOnce() -> sk::Result<T>) -> R<T> {
     stopped(stop)?;
-    let result = sk::guard(what, f).map_err(|e| kernel_error(what, e));
+    let result = sk::guard(what, f);
+    if sk::watch::is_cancelled() {
+        return Err(STOPPED.into());
+    }
     stopped(stop)?;
-    result
+    result.map_err(|e| kernel_error(what, e))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -291,7 +322,7 @@ pub fn boundary_edges(m: &Mesh) -> Vec<(u32, u32)> {
 pub fn display_mesh(body: &Body, stop: Stop) -> R<Mesh> {
     let size = body.size();
     let raw = kernel("メッシュ化", stop, || {
-        body.tessellate(tol::chord(size))
+        body.tessellate(tol::body_chord(body))
     })?;
     weld_tessellation(&raw, size, stop)
 }
@@ -310,9 +341,12 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
     }) {
         return Err("メッシュに無効な座標が含まれています。形の寸法を確認してください。".into());
     }
-    let (vertices, map) = weld(&points, tol::weld(size));
+    let (vertices, map) = weld_until(&points, tol::weld(size), stop).ok_or(STOPPED)?;
     let mut triangles = Vec::with_capacity(raw.triangles.len());
-    for t in &raw.triangles {
+    for (n, t) in raw.triangles.iter().enumerate() {
+        if n > 0 && n % CANCEL_STRIDE == 0 {
+            stopped(stop)?;
+        }
         let mut out = [0u32; 3];
         for k in 0..3 {
             let i = map
@@ -336,18 +370,32 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
 /// points and the new index of every input point. The distance test is inclusive.
 /// Invalid (negative or non-finite) tolerances leave the points unmerged.
 pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
+    // Never stopped, so always `Some`.
+    weld_until(points, eps, &|| false).unwrap_or_default()
+}
+
+/// How many points or triangles a mesh loop handles between two looks at the cancel flag
+/// (a few milliseconds of work). A mesh smaller than this is not looked at in between: the
+/// kernel call that made it has just looked.
+const CANCEL_STRIDE: usize = 65_536;
+
+/// [`weld`] that looks at the cancel flag as it goes: `None` once `stop` says so.
+fn weld_until(points: &[[f64; 3]], eps: f64, stop: Stop) -> Option<(Vec<[f64; 3]>, Vec<u32>)> {
     if !eps.is_finite() || eps < 0.0 {
-        return (
+        return Some((
             points.to_vec(),
             (0..points.len()).map(|i| i as u32).collect(),
-        );
+        ));
     }
     let cell = eps.max(f64::MIN_POSITIVE) * 4.;
     let key = |p: [f64; 3]| p.map(|v| (v / cell).floor() as i64);
     let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::with_capacity(points.len());
     let mut out: Vec<[f64; 3]> = Vec::with_capacity(points.len());
     let mut map = Vec::with_capacity(points.len());
-    for &p in points {
+    for (n, &p) in points.iter().enumerate() {
+        if n > 0 && n % CANCEL_STRIDE == 0 && stop() {
+            return None;
+        }
         let k = key(p);
         let mut found = None;
         'search: for dx in -1..=1 {
@@ -387,7 +435,7 @@ pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
         };
         map.push(i);
     }
-    (out, map)
+    Some((out, map))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1525,7 +1573,7 @@ fn faceted_boolean_preview(
     op: sk::BoolOp,
     stop: Stop,
 ) -> R<Mesh> {
-    let chord = tol::chord(result.size());
+    let chord = tol::body_chord(result);
     let a = a.keeping_meshes();
     let (target, tool) = kernel("ブーリアンの表示メッシュ", stop, || {
         Ok((a.tessellate(chord)?, b.tessellate(chord)?))
@@ -1702,7 +1750,7 @@ fn planned_native_boolean_preview(
 /// Edge pick points: every edge, or the listed edge numbers.
 pub(crate) fn edge_picks(b: &BrepValue, only: &[usize], stop: Stop) -> R<Vec<Vec3>> {
     let edges = kernel("稜線の取得", stop, || {
-        b.body().edges(tol::chord(b.body().size()))
+        b.body().edges(tol::body_chord(b.body()))
     })?;
     if only.is_empty() {
         return Ok(edges.iter().map(|e| e.mid).collect());
@@ -1748,7 +1796,7 @@ pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> 
     let t = positive("厚みの絶対値", thickness.abs())?;
     require_closed_brep("シェル", b, stop)?;
     let faces = kernel("面の取得", stop, || {
-        b.body().faces(tol::chord(b.body().size()))
+        b.body().faces(tol::body_chord(b.body()))
     })?;
     let selected = match open {
         Some(usize::MAX) => Some(
@@ -1871,9 +1919,9 @@ pub fn cap_holes(b: &BrepValue, stop: Stop) -> R<BrepValue> {
             loops.entry(root).or_default().push((pa, pc));
         }
     }
-    let size = b.body().size();
-    let edges = kernel("稜線の取得", stop, || b.body().edges(tol::chord(size)))?;
-    let near = tol::chord(size) * 4. + tol::ABS;
+    let chord = tol::body_chord(b.body());
+    let edges = kernel("稜線の取得", stop, || b.body().edges(chord))?;
+    let near = chord * 4. + tol::ABS;
     let mut caps: Vec<Body> = Vec::new();
     let mut keys: Vec<_> = loops.keys().copied().collect();
     keys.sort_unstable();
@@ -3356,7 +3404,7 @@ fn segment_triangle(p0: P3, p1: P3, tri: [P3; 3]) -> Option<f64> {
 pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
     let (pieces, samples) = dense(c, stop)?;
     let mesh = b.preview();
-    let chord = tol::chord(b.body().size());
+    let chord = tol::body_chord(b.body());
     // (piece, exact-ish parameter on that piece, parameter range of the sampled
     // segment, approximate hit on the display mesh). The parameter is kept
     // because mesh-triangle order is unrelated to curve direction.
@@ -3986,7 +4034,7 @@ mod native_closure_tests {
         let raw = sk::boolean(&sphere, &cutter, sk::BoolOp::Cut)
             .unwrap()
             .unwrap();
-        let chord = tol::chord(raw.size());
+        let chord = tol::body_chord(&raw);
         let native = sk::encode_native_body(&raw).unwrap();
         let reference = Cell::new(0usize);
         let baseline = planned_native_boolean_preview(&raw, chord, &|| {
