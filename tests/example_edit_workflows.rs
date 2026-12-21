@@ -161,6 +161,7 @@ example_cases! {
     (loom_vase, "loom-vase.morph", 0, "value", 2.0, 6, Mesh, false),
     (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
     (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
+    (tesseract_4d, "tesseract-4d.morph", 0, "edge", 36.0, 3, Mesh, false),
     (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 5, Mesh, false),
     (printable_oval_shim, "printable-oval-shim/oval-shim.morph", 0, "value", 52.0, 5, Mesh, true),
     (printable_cable_pass_through, "printable-cable-pass-through/cable-pass-through.morph", 0, "value", 64.0, 10, Mesh, true),

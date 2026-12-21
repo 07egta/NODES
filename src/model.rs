@@ -1264,6 +1264,9 @@ pub enum NodeKind {
     TextFormatList,
     // 2D offset of planar curves with arcs, multiple offsets; appended.
     CurveOffset2d,
+    // 4D polytope wire projection and hyperplane section (`geometry4d.rs`), appended.
+    Geometry4dWire,
+    Geometry4dSection,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2299,6 +2302,8 @@ impl NodeKind {
             Self::TextTrim,
             Self::TextFormatList,
             Self::CurveOffset2d,
+            Self::Geometry4dWire,
+            Self::Geometry4dSection,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2950,6 +2955,9 @@ impl NodeKind {
             other if crate::nurbs_nodes::is_kind(other) => crate::nurbs_nodes::spec(other),
             other if crate::gcode_nodes::is_kind(other) => crate::gcode_nodes::spec(other),
             other if crate::text_nodes::is_kind(other) => crate::text_nodes::spec(other),
+            other if crate::advanced_generation::geometry4d::nodes::is_kind(other) => {
+                crate::advanced_generation::geometry4d::nodes::spec(other)
+            }
             other if crate::bio_patterns::is_kind(other) => crate::bio_patterns::spec(other),
             other if crate::field_nodes::is_kind(other) => crate::field_nodes::spec(other),
             other if crate::matter::is_kind(other) => crate::matter::spec(other),

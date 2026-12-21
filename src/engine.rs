@@ -1832,6 +1832,9 @@ pub(crate) fn run(
             crate::mathematical_surfaces::run(k, a, cancel)
         }
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
+        k if crate::advanced_generation::geometry4d::nodes::is_kind(k) => {
+            crate::advanced_generation::geometry4d::nodes::run_item(k, a, cancel)
+        }
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
         k if crate::gh_coordinates::is_item_kind(k) => {
