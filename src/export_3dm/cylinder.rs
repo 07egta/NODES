@@ -182,6 +182,13 @@ struct RimMap {
 struct SeamMap {
     sub: usize,
     source_vertices: [u32; 2],
+    domain: [f64; 2],
+}
+
+struct SeamLine {
+    start: [f64; 3],
+    end: [f64; 3],
+    domain: [f64; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -454,7 +461,7 @@ impl<'a> Build<'a> {
                     .get(use_.edge as usize)
                     .ok_or_else(|| "側面が存在しない稜線を参照しています".to_string())?
                     .clone();
-                if seam_line_endpoints(&edge.curve)?.is_some() {
+                if seam_line(&edge.curve)?.is_some() {
                     seam_uses += 1;
                     continue;
                 }
@@ -602,7 +609,7 @@ impl<'a> Build<'a> {
         }
         let mut rim_edges = 0usize;
         for edge in &self.shell.edges {
-            if seam_line_endpoints(&edge.curve)?.is_none() {
+            if seam_line(&edge.curve)?.is_none() {
                 rim_edges += 1;
             }
         }
@@ -710,7 +717,7 @@ impl<'a> Build<'a> {
         let tol = self.tol;
         for number in 0..self.shell.edges.len() {
             let edge = self.shell.edges[number].clone();
-            let Some(endpoints) = validated_seam_line(
+            let Some(line) = validated_seam_line(
                 number,
                 &edge.curve,
                 edge.vertices,
@@ -722,11 +729,11 @@ impl<'a> Build<'a> {
             else {
                 continue;
             };
-            let (a, b) = (endpoints.start, endpoints.end);
+            let (a, b) = (line.start, line.end);
             let control = [[a[0], a[1], a[2], 1.0], [b[0], b[1], b[2], 1.0]];
             let start_vertex = self.vertices[edge.vertices[0] as usize].clone();
             let end_vertex = self.vertices[edge.vertices[1] as usize].clone();
-            let (_, edge_id) = self.make_nurbs_line(control, [start_vertex, end_vertex])?;
+            let (_, edge_id) = self.make_nurbs_line(&line, [start_vertex, end_vertex])?;
             let sub = self.split.len();
             self.split.push(SplitEdge {
                 edge: edge_id,
@@ -741,6 +748,7 @@ impl<'a> Build<'a> {
                 SeamMap {
                     sub,
                     source_vertices: edge.vertices,
+                    domain: line.domain,
                 },
             );
         }
@@ -768,29 +776,19 @@ impl<'a> Build<'a> {
                 RimCoverage::Whole => {
                     let (u_start, u_end) = {
                         let side = &self.sides[side_number];
-                        let a = self.shell.vertices[source_edge_value.vertices[0] as usize];
-                        let b = self.shell.vertices[source_edge_value.vertices[1] as usize];
-                        let [first, last] = side.row_boundary_points(v)?;
-                        let (start, end, forward) = if near(first, a, tol) && near(last, b, tol) {
-                            (
-                                source_edge_value.vertices[0],
-                                source_edge_value.vertices[1],
-                                true,
-                            )
-                        } else if near(first, b, tol) && near(last, a, tol) {
-                            (
-                                source_edge_value.vertices[1],
-                                source_edge_value.vertices[0],
-                                false,
-                            )
+                        // The coincident endpoints of a closed rim cannot determine its
+                        // direction. Use the direction already proved from the carrier.
+                        let [start, end] = if edge_u_forward {
+                            source_edge_value.vertices
                         } else {
-                            return Err(format!(
-                                "リム稜線 {source_edge} の端点が側面境界と一致しません"
-                            ));
+                            [source_edge_value.vertices[1], source_edge_value.vertices[0]]
                         };
-                        if forward != edge_u_forward {
+                        let a = self.shell.vertices[start as usize];
+                        let b = self.shell.vertices[end as usize];
+                        let [first, last] = side.row_boundary_points(v)?;
+                        if !near(first, a, tol) || !near(last, b, tol) {
                             return Err(format!(
-                                "リム稜線 {source_edge} の向きが側面境界と一致しません"
+                                "リム稜線 {source_edge} の端点が側面境界と同じ向きに並んでいません"
                             ));
                         }
                         (start, end)
@@ -1431,17 +1429,21 @@ impl<'a> Build<'a> {
             .ok_or_else(|| "分割稜線が見つかりません".to_string())?;
         match self.faces.get(face) {
             Some(FacePlan::Side(_)) => {
-                let is_seam = self.seams.values().any(|seam| seam.sub == use_.sub);
-                if is_seam {
+                if let Some(seam) = self.seams.values().find(|seam| seam.sub == use_.sub) {
                     let u = seam_u.ok_or_else(|| "シームの U 位置がありません".to_string())?;
                     let (start_v, end_v) = self
-                        .seam_v(face, use_, split)
+                        .seam_v(face, use_, seam)
                         .ok_or_else(|| "シームの V 位置がありません".to_string())?;
-                    let origin = Point2::new(u, start_v);
-                    let direction = Point2::new(0.0, end_v - start_v);
-                    LinePcurve::try_new(origin, direction)
-                        .map(PcurveGeometry::Line)
-                        .map_err(|error| format!("シームの UV 曲線を作れませんでした: {error}"))
+                    let [start, end] = seam.domain;
+                    let nurbs = PcurveNurbs::from_lanes(
+                        1,
+                        vec![start, start, end, end],
+                        vec![Point2::new(u, start_v), Point2::new(u, end_v)],
+                        None,
+                        false,
+                    )
+                    .map_err(|error| format!("シームの UV 曲線を作れませんでした: {error}"))?;
+                    Ok(PcurveGeometry::Nurbs { nurbs })
                 } else {
                     let origin = if use_.forward {
                         Point2::new(split.u0, split.v)
@@ -1492,11 +1494,9 @@ impl<'a> Build<'a> {
         }
     }
 
-    fn seam_v(&self, face: usize, use_: &ExpandedUse, split: &SplitEdge) -> Option<(f64, f64)> {
+    fn seam_v(&self, face: usize, use_: &ExpandedUse, seam: &SeamMap) -> Option<(f64, f64)> {
         let side_number = self.side_label(face)?;
         let side = &self.sides[side_number];
-        let seam = self.seams.values().find(|seam| seam.sub == use_.sub)?;
-        let _ = split;
         let mut vertex_v = Vec::new();
         for (&source_edge, info) in &self.rim {
             if info.side != side_number {
@@ -1585,24 +1585,14 @@ impl<'a> Build<'a> {
 
     fn make_nurbs_line(
         &mut self,
-        control: [[f64; 4]; 2],
+        line: &SeamLine,
         vertices: [VertexId; 2],
     ) -> Result<(CurveId, EdgeId), String> {
-        let mut points = Vec::with_capacity(2);
-        for value in control {
-            let point = dehomogenize(value, "シームの制御点")?;
-            points.push(
-                FinitePoint3::new(Point3::new(point[0], point[1], point[2]))
-                    .ok_or_else(|| "シームの制御点が有限ではありません".to_string())?,
-            );
-        }
-        let nurbs = NurbsCurve::new(
-            1,
-            vec![0.0, 0.0, 1.0, 1.0],
-            NurbsPoles3::Polynomial { points },
-            false,
-        )
-        .map_err(|error| format!("シーム NURBS を作れませんでした: {error}"))?;
+        let [a, b] = [line.start, line.end].map(|[x, y, z]| Point3::new(x, y, z));
+        let [start, end] = line.domain;
+        let nurbs =
+            NurbsCurve::from_lanes(1, vec![start, start, end, end], vec![a, b], None, false)
+                .map_err(|error| format!("シーム NURBS を作れませんでした: {error}"))?;
         let curve_id = mint!(CurveId, self.index, "curve", self.next_curve)?;
         self.next_curve += 1;
         self.ir.model.curves.push(Curve {
@@ -1613,7 +1603,7 @@ impl<'a> Build<'a> {
         });
         let edge_id = mint!(EdgeId, self.index, "edge", self.next_edge)?;
         self.next_edge += 1;
-        let carrier = EdgeCarrier::new(Some(curve_id.clone()), Some([0.0, 1.0]))
+        let carrier = EdgeCarrier::new(Some(curve_id.clone()), Some(line.domain))
             .map_err(|error| format!("シームの稜線範囲を作れませんでした: {error}"))?;
         self.ir.model.edges.push(Edge {
             id: edge_id.clone(),
@@ -2603,34 +2593,34 @@ fn rim_curve_matches_row(
     }
 }
 
-/// Exact seam carrier: an analytic line, or the writer's full-domain degree-1
-/// two-pole polynomial record `[0, 0, 1, 1]`. Any other polynomial spline is a
-/// malformed seam candidate, while non-seam carriers return `None`.
-fn seam_line_endpoints(curve: &SourceCurve) -> Result<Option<CurveEndpoints>, String> {
+/// An analytic segment, or a clamped degree-1 polynomial with exactly two poles.
+/// Preserve the spline's domain as well as its poles.
+fn seam_line(curve: &SourceCurve) -> Result<Option<SeamLine>, String> {
     match curve {
         SourceCurve::Line { start, end } => {
             if !is_finite_vec(*start) || !is_finite_vec(*end) {
                 return Err("シーム直線の端点が有限ではありません".into());
             }
-            Ok(Some(CurveEndpoints {
+            Ok(Some(SeamLine {
                 start: *start,
                 end: *end,
+                domain: [0.0, 1.0],
             }))
         }
         SourceCurve::Spline { knots, points } => {
-            let full_domain = [0.0_f64, 0.0, 1.0, 1.0];
             if points.len() != 2
-                || knots.as_slice() != full_domain.as_slice()
+                || !degree_one_knots(knots, 2)
                 || !points.iter().all(|point| is_finite_vec(*point))
             {
                 return Err(
-                    "シームの多項式 B-spline が 2 制御点・次数 1・フルドメイン [0,1] の直線ではありません"
+                    "シームの多項式 B-spline がクランプ済みの 2 制御点・次数 1 の直線ではありません"
                         .into(),
                 );
             }
-            Ok(Some(CurveEndpoints {
+            Ok(Some(SeamLine {
                 start: points[0],
                 end: points[1],
+                domain: [knots[1], knots[2]],
             }))
         }
         _ => Ok(None),
@@ -2645,8 +2635,8 @@ fn validated_seam_line(
     axis: [f64; 3],
     height: f64,
     tol: f64,
-) -> Result<Option<CurveEndpoints>, String> {
-    let Some(endpoints) = seam_line_endpoints(curve)? else {
+) -> Result<Option<SeamLine>, String> {
+    let Some(line) = seam_line(curve)? else {
         return Ok(None);
     };
     let a = *vertices
@@ -2655,12 +2645,12 @@ fn validated_seam_line(
     let b = *vertices
         .get(edge_vertices[1] as usize)
         .ok_or_else(|| "円柱のシーム終点が見つかりません".to_string())?;
-    if !near(endpoints.start, a, tol) || !near(endpoints.end, b, tol) {
+    if !near(line.start, a, tol) || !near(line.end, b, tol) {
         return Err(format!(
             "シーム稜線 {number} の端点が頂点と向きを一致させていません"
         ));
     }
-    let rail = sub(b, a);
+    let rail = sub(line.end, line.start);
     if length(rail) <= tol
         || (length(sub(rail, mul(axis, height))) > tol
             && length(add(rail, mul(axis, height))) > tol)
@@ -2669,7 +2659,7 @@ fn validated_seam_line(
             "シーム稜線 {number} が円柱の軸方向の直線ではありません"
         ));
     }
-    Ok(Some(CurveEndpoints { start: a, end: b }))
+    Ok(Some(line))
 }
 
 fn rim_curve_endpoints(curve: &SourceCurve) -> Result<Option<CurveEndpoints>, String> {
@@ -3312,21 +3302,21 @@ mod tests {
         let b = [0.0, 0.0, 2.0];
         let line = SourceCurve::Line { start: a, end: b };
         assert!(matches!(
-            seam_line_endpoints(&line),
-            Ok(Some(endpoints)) if endpoints.start == a && endpoints.end == b
+            seam_line(&line),
+            Ok(Some(line)) if line.start == a && line.end == b && line.domain == [0.0, 1.0]
         ));
         let polynomial = SourceCurve::Spline {
-            knots: vec![0.0, 0.0, 1.0, 1.0],
+            knots: vec![-3.0, -3.0, 2.0, 2.0],
             points: vec![a, b],
         };
         assert!(matches!(
-            seam_line_endpoints(&polynomial),
-            Ok(Some(endpoints)) if endpoints.start == a && endpoints.end == b
+            seam_line(&polynomial),
+            Ok(Some(line)) if line.start == a && line.end == b && line.domain == [-3.0, 2.0]
         ));
 
         let malformed = [
             SourceCurve::Spline {
-                knots: vec![0.0, 0.0, 2.0, 2.0],
+                knots: vec![0.0, 0.0, 0.0, 0.0],
                 points: vec![a, b],
             },
             SourceCurve::Spline {
@@ -3343,13 +3333,13 @@ mod tests {
             },
         ];
         for curve in &malformed {
-            assert!(seam_line_endpoints(curve).is_err());
+            assert!(seam_line(curve).is_err());
         }
         let rational = SourceCurve::RationalSpline {
             knots: vec![0.0, 0.0, 1.0, 1.0],
             homogeneous: vec![[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 2.0, 1.0]],
         };
-        assert!(matches!(seam_line_endpoints(&rational), Ok(None)));
+        assert!(matches!(seam_line(&rational), Ok(None)));
     }
 
     #[test]

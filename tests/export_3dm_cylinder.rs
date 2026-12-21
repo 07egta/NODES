@@ -3,7 +3,7 @@ use cadmpeg_codec_rhino::RhinoCodec;
 use cadmpeg_ir::codec::{Codec, DecodeOptions};
 use cadmpeg_ir::eval::admission::EvaluationAdmission;
 use cadmpeg_ir::eval::decode::{curve_point, nurbs_surface_point, pcurve_uv};
-use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry};
 use cadmpeg_ir::scalar::FiniteReal;
 use cadmpeg_ir::topology::Sense;
 use nodes::export_3dm::{encode_scene, write_scene};
@@ -910,10 +910,14 @@ fn source_cylinder_topologies_are_structural_and_stable() {
         rhino_shell
             .edges
             .iter()
-            .filter(|edge| matches!(&edge.curve, solidcraft_geom::brep::Curve::Line { .. }))
+            .filter(|edge| {
+                matches!(&edge.curve, PortableCurve::Spline { knots, points }
+                    if knots.as_slice() == [0.0, 0.0, 20.0, 20.0]
+                        && points.as_slice() == [[5.0, 0.0, 0.0], [5.0, 0.0, 20.0]])
+            })
             .count(),
         1,
-        "one seam line"
+        "the seam keeps its original poles and knots despite the slightly offset vertex"
     );
 }
 
@@ -1048,6 +1052,22 @@ fn rhino_fixture_cylinder_round_trips_through_native_export() {
     assert_eq!(model.faces.len(), 3, "one full side plus two caps");
     assert_eq!(model.edges.len(), 9, "eight quarter rims plus one seam");
     assert_eq!(model.vertices.len(), 8);
+    let seam = model
+        .curves
+        .iter()
+        .find_map(|curve| match curve.geometry.solved()? {
+            SolvedCurveGeometry::Nurbs(nurbs) if nurbs.degree() == 1 => Some(nurbs),
+            _ => None,
+        })
+        .expect("the output seam");
+    assert_eq!(seam.knots().as_slice(), &[0.0, 0.0, 20.0, 20.0]);
+    assert_eq!(
+        seam.pole_rows().raw_points(),
+        [
+            cadmpeg_ir::math::Point3::new(5.0, 0.0, 0.0),
+            cadmpeg_ir::math::Point3::new(5.0, 0.0, 20.0),
+        ]
+    );
 
     let again = parse_3dm_breps(&bytes, &|| false).expect("exported Rhino cylinder reimports");
     assert_eq!(again.len(), 1);
@@ -1293,16 +1313,19 @@ fn malformed_polynomial_seam_is_refused() {
         "{error}"
     );
 
-    let scaled_domain =
+    let piecewise_linear =
         mutated_reimported_cylinder(Vec3::ZERO, Vec3::new(0.6, 0.8, 0.0), 2.5, 7.0, |brep| {
             let curve = first_polynomial_seam_mut(brep);
-            let PortableCurve::Spline { knots, .. } = curve else {
+            let PortableCurve::Spline { knots, points } = curve else {
                 panic!("polynomial seam");
             };
-            *knots = vec![0.0, 0.0, 2.0, 2.0];
+            let (a, b) = (points[0], points[1]);
+            let middle = std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * 0.25);
+            *knots = vec![0.0, 0.0, 0.5, 1.0, 1.0];
+            points.insert(1, middle);
         });
-    let error = encode_scene(&[], std::slice::from_ref(&scaled_domain))
-        .expect_err("a non-canonical full-domain seam knot vector must be refused");
+    let error = encode_scene(&[], std::slice::from_ref(&piecewise_linear))
+        .expect_err("a seam with piecewise-linear parameterization must be refused");
     assert!(
         error.contains("シーム") || error.contains("円柱"),
         "{error}"
@@ -1399,10 +1422,18 @@ fn both_inward_cap_patches_are_refused() {
         let mut flipped = 0;
         for face in &mut brep.shells[0].faces {
             face.forward = !face.forward;
+            for wire in &mut face.loops {
+                wire.reverse();
+                for use_ in wire {
+                    use_.forward = !use_.forward;
+                }
+            }
             flipped += 1;
         }
         assert_eq!(flipped, 4, "the whole oriented shell turns inward");
     });
+    assert!(source.native_is_closed());
+    assert!(source.is_closed());
     let error = encode_scene(&[], std::slice::from_ref(&source))
         .expect_err("mutually opposite inward normals must not pass");
     assert!(error.contains("外向き"), "{error}");

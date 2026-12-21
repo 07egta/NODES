@@ -1602,6 +1602,19 @@ mod tests {
                 [0.0, 0.0, 1.0, 1.0].as_slice(),
                 "the Rhino seam uses its own non-canonical domain"
             );
+            // The archive's upper vertex is slightly off the original seam pole. Construct
+            // an exact match here to exercise orientation independently of that discrepancy.
+            *nurbs = NurbsCurve::from_lanes(
+                1,
+                nurbs.knots().as_slice().to_vec(),
+                vec![
+                    Point3::new(expected_start.x, expected_start.y, expected_start.z),
+                    Point3::new(expected_end.x, expected_end.y, expected_end.z),
+                ],
+                None,
+                false,
+            )
+            .expect("a seam with poles exactly at the vertices");
             nurbs.reverse_parameterization();
             let domain = cadmpeg_ir::eval::nurbs_curve_parameter_domain(nurbs)
                 .expect("the reversed seam has a full domain")
@@ -1610,10 +1623,9 @@ mod tests {
             let pole = |index: usize| point3(poles[index].get()).expect("finite reversed pole");
             (domain, pole(0), pole(1))
         };
-        assert!(
-            reversed_start.dist(expected_end) <= 1e-12
-                && reversed_end.dist(expected_start) <= 1e-12,
-            "the reversed curve runs from the edge end vertex to its start vertex"
+        assert_eq!(
+            (reversed_start, reversed_end),
+            (expected_end, expected_start)
         );
         model.edges[index].carrier = EdgeCarrier::Bounded(
             id,
