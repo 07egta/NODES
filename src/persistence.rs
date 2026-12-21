@@ -927,13 +927,11 @@ fn scan_recovery_paths(legacy_path: &Path, strict: bool) -> Result<(Vec<PathBuf>
     }
     match fs::read_dir(recovery_root(legacy_path)) {
         Ok(entries) => {
-            let mut examined = 0usize;
-            for entry in entries {
+            for (examined, entry) in entries.enumerate() {
                 if examined >= MAX_RECOVERY_DIRECTORY_ENTRIES {
                     partial = true;
                     break;
                 }
-                examined += 1;
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(error) => {
