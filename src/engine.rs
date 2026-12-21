@@ -4415,39 +4415,61 @@ mod tests {
     #[test]
     fn curve_primitives_reject_non_finite_or_negative_radii() {
         let segments = Value::Number(8.);
-        // Circle radii must stay positive (already required on main).
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0., -1.] {
+        // Value::number() rejects non-finite numbers before run() reaches any
+        // node-specific guard, so NaN/±inf stop at the generic input error.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let radius = Value::Number(bad);
+            let err = run(NodeKind::Circle, &[&radius, &segments], &|| false).unwrap_err();
             assert!(
-                run(NodeKind::Circle, &[&radius, &segments], &|| false).is_err(),
-                "circle {bad}"
+                err.contains("数値を接続してください。"),
+                "circle {bad}: {err}"
+            );
+            let err = run(NodeKind::Polygon, &[&radius, &segments], &|| false).unwrap_err();
+            assert!(
+                err.contains("数値を接続してください。"),
+                "polygon {bad}: {err}"
+            );
+        }
+        // Circle radii must stay positive: finite zero/negative values reach
+        // the new early guard (main only failed later in CurveGeometry::circle).
+        for bad in [0., -1.] {
+            let radius = Value::Number(bad);
+            let err = run(NodeKind::Circle, &[&radius, &segments], &|| false).unwrap_err();
+            assert!(
+                err.contains("円の半径には正の有限値が必要です。"),
+                "circle {bad}: {err}"
             );
         }
         // Polygon radii only require finiteness: a negative radius produced a
         // valid rotated polygon before, so keep accepting it.
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let radius = Value::Number(bad);
-            assert!(
-                run(NodeKind::Polygon, &[&radius, &segments], &|| false).is_err(),
-                "polygon {bad}"
-            );
-        }
         let neg_radius = Value::Number(-10.);
         assert!(run(NodeKind::Polygon, &[&neg_radius, &segments], &|| false).is_ok());
         let inner = Value::Number(5.);
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0., -1.] {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let radius = Value::Number(bad);
+            let err = run(NodeKind::Star, &[&radius, &inner, &segments], &|| false).unwrap_err();
             assert!(
-                run(NodeKind::Star, &[&radius, &inner, &segments], &|| false).is_err(),
-                "star outer {bad}"
+                err.contains("数値を接続してください。"),
+                "star outer {bad}: {err}"
+            );
+        }
+        // Finite outer radii at or below the inner radius are still rejected by
+        // the existing inner < outer check, not by a sign restriction.
+        for bad in [0., -1.] {
+            let radius = Value::Number(bad);
+            let err = run(NodeKind::Star, &[&radius, &inner, &segments], &|| false).unwrap_err();
+            assert!(
+                err.contains("内半径は外半径より小さくしてください。"),
+                "star outer {bad}: {err}"
             );
         }
         let radius = Value::Number(10.);
         for bad_inner in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let inner = Value::Number(bad_inner);
+            let err = run(NodeKind::Star, &[&radius, &inner, &segments], &|| false).unwrap_err();
             assert!(
-                run(NodeKind::Star, &[&radius, &inner, &segments], &|| false).is_err(),
-                "star inner {bad_inner}"
+                err.contains("数値を接続してください。"),
+                "star inner {bad_inner}: {err}"
             );
         }
         // Both radii negative (with inner < outer) is a rotated star, as before.
@@ -4471,31 +4493,38 @@ mod tests {
             Value::Number(2.),
             Value::Number(16.),
         );
+        // Value::number() rejects non-finite inputs before the Helix guard.
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let value = Value::Number(bad);
+            let err = run(
+                NodeKind::Helix,
+                &[&value, &height, &turns, &segments],
+                &|| false,
+            )
+            .unwrap_err();
             assert!(
-                run(
-                    NodeKind::Helix,
-                    &[&value, &height, &turns, &segments],
-                    &|| false
-                )
-                .is_err()
+                err.contains("数値を接続してください。"),
+                "helix radius {bad}: {err}"
             );
+            let err = run(
+                NodeKind::Helix,
+                &[&radius, &value, &turns, &segments],
+                &|| false,
+            )
+            .unwrap_err();
             assert!(
-                run(
-                    NodeKind::Helix,
-                    &[&radius, &value, &turns, &segments],
-                    &|| false
-                )
-                .is_err()
+                err.contains("数値を接続してください。"),
+                "helix height {bad}: {err}"
             );
+            let err = run(
+                NodeKind::Helix,
+                &[&radius, &height, &value, &segments],
+                &|| false,
+            )
+            .unwrap_err();
             assert!(
-                run(
-                    NodeKind::Helix,
-                    &[&radius, &height, &value, &segments],
-                    &|| false
-                )
-                .is_err()
+                err.contains("数値を接続してください。"),
+                "helix turns {bad}: {err}"
             );
         }
         // Negative radius, height and turns are signed geometric choices.
@@ -4536,9 +4565,10 @@ mod tests {
             geometry: None,
         };
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = extrude(&profile, bad, 1, &|| false).unwrap_err();
             assert!(
-                extrude(&profile, bad, 1, &|| false).is_err(),
-                "height {bad}"
+                err.contains("押し出しの高さには有限値が必要です。"),
+                "height {bad}: {err}"
             );
         }
         assert!(extrude(&profile, -10., 1, &|| false).is_ok());
@@ -4548,7 +4578,11 @@ mod tests {
             geometry: None,
         };
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(revolve(&axial, bad, 4, &|| false).is_err(), "angle {bad}");
+            let err = revolve(&axial, bad, 4, &|| false).unwrap_err();
+            assert!(
+                err.contains("回転角度には有限値が必要です。"),
+                "angle {bad}: {err}"
+            );
         }
         assert!(revolve(&axial, -90., 4, &|| false).is_ok());
     }
@@ -4556,25 +4590,29 @@ mod tests {
     #[test]
     fn vase_rejects_non_finite_or_negative_shape_parameters() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0., -1.] {
+            let err = vase(bad, 80., 2., 0, 0., 64, 4, &|| false).unwrap_err();
             assert!(
-                vase(bad, 80., 2., 0, 0., 64, 4, &|| false).is_err(),
-                "radius {bad}"
+                err.contains("花瓶の半径と高さには正の有限値が必要です。"),
+                "radius {bad}: {err}"
             );
+            let err = vase(20., bad, 2., 0, 0., 64, 4, &|| false).unwrap_err();
             assert!(
-                vase(20., bad, 2., 0, 0., 64, 4, &|| false).is_err(),
-                "height {bad}"
+                err.contains("花瓶の半径と高さには正の有限値が必要です。"),
+                "height {bad}: {err}"
             );
         }
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.] {
+            let err = vase(20., 80., bad, 0, 0., 64, 4, &|| false).unwrap_err();
             assert!(
-                vase(20., 80., bad, 0, 0., 64, 4, &|| false).is_err(),
-                "thickness {bad}"
+                err.contains("花瓶の肉厚には 0 以上の有限値、波の大きさには有限値が必要です。"),
+                "thickness {bad}: {err}"
             );
         }
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = vase(20., 80., 2., 0, bad, 64, 4, &|| false).unwrap_err();
             assert!(
-                vase(20., 80., 2., 0, bad, 64, 4, &|| false).is_err(),
-                "amplitude {bad}"
+                err.contains("花瓶の肉厚には 0 以上の有限値、波の大きさには有限値が必要です。"),
+                "amplitude {bad}: {err}"
             );
         }
         // Negative amplitude only flips the lobe phase.
