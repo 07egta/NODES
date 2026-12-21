@@ -372,6 +372,11 @@ fn fit_exact(e: &mt::Edge, tol: f64) -> Option<mt::Edge> {
 fn exact_edges(shell: &mt::Shell, tol: f64, trace: &mut Trace) -> Option<mt::Shell> {
     let mut subst: HashMap<mt::EdgeID, mt::Edge> = HashMap::new();
     for e in shell.edge_iter() {
+        // Fitting an intersection edge samples it: none once cancelled (the result is thrown
+        // away, see `crate::watch::cancellable`).
+        if crate::watch::is_cancelled() {
+            return None;
+        }
         if !subst.contains_key(&e.id())
             && let Some(x) = exact_curve(&e, tol)
         {

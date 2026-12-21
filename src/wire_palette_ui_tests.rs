@@ -27,6 +27,16 @@ fn press(key: egui::Key) -> egui::Event {
     press_with(key, egui::Modifiers::NONE)
 }
 
+fn release(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        modifiers: egui::Modifiers::NONE,
+        pressed: false,
+        repeat: false,
+    }
+}
+
 fn press_with(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key {
         key,
@@ -122,6 +132,13 @@ fn wire_palette_escape_cancels_without_touching_graph() {
         assert!(app.wire_source.is_none());
         assert_eq!(app.palette_wire_port, 0);
         assert_eq!(app.project.graph, before);
+        // Release the keys: egui reports a press of a still-held key as a
+        // repeat, and the IME search guard ignores repeated Enter/Escape.
+        palette_frame(
+            &ctx,
+            &mut app,
+            vec![release(egui::Key::Enter), release(egui::Key::Escape)],
+        );
     }
     let (edited, _) = app
         .edits

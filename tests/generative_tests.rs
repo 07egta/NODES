@@ -189,7 +189,45 @@ fn thin_planar_cells_survive_graph_roundtrip_and_share_boundaries() {
     let result = Evaluator::default().evaluate(&restored, &|| false);
     let ordinary = result.outputs[&voronoi].as_ref().unwrap();
     let weighted = result.outputs[&power].as_ref().unwrap();
-    assert_eq!(ordinary, weighted);
+    // Unweighted Power Diagram and Voronoi must describe the same cells. They are
+    // separate clipping implementations (the ordinary node uses exact distance
+    // signs and canonical crossing endpoints, the power node keeps its shared
+    // midpoint clipping), so identical cells can differ by the last bits of an
+    // interpolation. Compare geometry at the same 1e-9 tolerance the absolute
+    // cell bounds below use; do not require bit-identical f64 results.
+    assert_eq!(
+        ordinary.branches.keys().collect::<Vec<_>>(),
+        weighted.branches.keys().collect::<Vec<_>>()
+    );
+    for (path, ordinary_cell) in &ordinary.branches {
+        let weighted_cell = &weighted.branches[path];
+        assert_eq!(ordinary_cell.len(), weighted_cell.len(), "{path:?}");
+        for (ordinary_value, weighted_value) in ordinary_cell.iter().zip(weighted_cell) {
+            let (Value::Curve(ordinary_curve), Value::Curve(weighted_curve)) =
+                (ordinary_value, weighted_value)
+            else {
+                panic!("expected Voronoi cells at {path:?}");
+            };
+            assert_eq!(ordinary_curve.closed, weighted_curve.closed, "{path:?}");
+            assert_eq!(
+                ordinary_curve.points.len(),
+                weighted_curve.points.len(),
+                "{path:?}"
+            );
+            for (ordinary_point, weighted_point) in
+                ordinary_curve.points.iter().zip(&weighted_curve.points)
+            {
+                for (ordinary_coordinate, weighted_coordinate) in
+                    ordinary_point.iter().zip(weighted_point)
+                {
+                    assert!(
+                        (ordinary_coordinate - weighted_coordinate).abs() < 1e-9,
+                        "{path:?}: {ordinary_point:?} != {weighted_point:?}"
+                    );
+                }
+            }
+        }
+    }
     let values: Vec<_> = ordinary.branches.values().flatten().collect();
     assert_eq!(values.len(), 3);
 
@@ -564,4 +602,121 @@ mod spatial_noise_contracts {
             evaluate_field(NodeKind::FieldCurlNoise3d, p, 3.0, 1.5, 43)
         );
     }
+}
+
+#[test]
+fn voronoi2d_graph_fixture_conserves_area_and_preserves_neighbor_edges() {
+    let mut graph = Graph::default();
+    let grid = graph.add(NodeKind::RectGrid, [0., 0.]).unwrap();
+    {
+        let params = &mut graph.node_mut(grid).unwrap().params;
+        params.insert("nx".into(), 2.);
+        params.insert("ny".into(), 2.);
+        params.insert("dx".into(), 2.);
+        params.insert("dy".into(), 2.);
+    }
+    let voronoi = graph.add(NodeKind::Voronoi2d, [200., 0.]).unwrap();
+    {
+        let params = &mut graph.node_mut(voronoi).unwrap().params;
+        params.insert("width".into(), 10.);
+        params.insert("height".into(), 10.);
+    }
+    graph.connect(grid, voronoi, "points").unwrap();
+
+    let evaluated = Evaluator::default().evaluate(&graph, &|| false);
+    let output = evaluated.outputs[&voronoi].as_ref().unwrap();
+    let cells: Vec<_> = output.branches.values().flatten().collect();
+    assert_eq!(cells.len(), 4);
+
+    let signed_area = |value: &Value| {
+        let Value::Curve(curve) = value else {
+            panic!("Voronoi curve expected");
+        };
+        let origin = curve.points[0];
+        curve.points[1..]
+            .windows(2)
+            .map(|edge| {
+                let a = [edge[0][0] - origin[0], edge[0][1] - origin[1]];
+                let b = [edge[1][0] - origin[0], edge[1][1] - origin[1]];
+                a[0] * b[1] - a[1] * b[0]
+            })
+            .sum::<f64>()
+            * 0.5
+    };
+    let bounds = |value: &Value| {
+        let Value::Curve(curve) = value else {
+            panic!("Voronoi curve expected");
+        };
+        let min_x = curve
+            .points
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+        let max_x = curve
+            .points
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_y = curve
+            .points
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::INFINITY, f64::min);
+        let max_y = curve
+            .points
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        (min_x, max_x, min_y, max_y)
+    };
+    let close_point =
+        |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).abs() <= 1e-12 && (a[1] - b[1]).abs() <= 1e-12;
+    let shares_edge = |left: &Value, right: &Value| {
+        let (Value::Curve(left), Value::Curve(right)) = (left, right) else {
+            return false;
+        };
+        (0..left.points.len()).any(|i| {
+            let a = left.points[i];
+            let b = left.points[(i + 1) % left.points.len()];
+            (0..right.points.len()).any(|j| {
+                let c = right.points[j];
+                let d = right.points[(j + 1) % right.points.len()];
+                close_point(a, d) && close_point(b, c) && (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-10
+            })
+        })
+    };
+
+    let expected_bounds = [
+        (-5., 1., -5., 1.),
+        (1., 5., -5., 1.),
+        (-5., 1., 1., 5.),
+        (1., 5., 1., 5.),
+    ];
+    for (cell, expected) in cells.iter().zip(expected_bounds) {
+        let Value::Curve(curve) = cell else {
+            panic!("Voronoi curve expected");
+        };
+        assert!(curve.closed);
+        assert!(signed_area(cell) > 0.);
+        let actual = bounds(cell);
+        for (got, want) in [
+            (actual.0, expected.0),
+            (actual.1, expected.1),
+            (actual.2, expected.2),
+            (actual.3, expected.3),
+        ] {
+            assert!((got - want).abs() < 1e-12, "{actual:?} != {expected:?}");
+        }
+    }
+    let total_area = cells.iter().map(|cell| signed_area(cell)).sum::<f64>();
+    assert!((total_area - 100.).abs() < 1e-10);
+    for (a, b) in [(0, 1), (0, 2), (1, 3), (2, 3)] {
+        assert!(shares_edge(cells[a], cells[b]), "cells {a} and {b}");
+    }
+    for (a, b) in [(0, 3), (1, 2)] {
+        assert!(!shares_edge(cells[a], cells[b]), "cells {a} and {b}");
+    }
+
+    let repeated = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(output, repeated.outputs[&voronoi].as_ref().unwrap());
 }

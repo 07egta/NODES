@@ -1,0 +1,760 @@
+{
+  "schema": "analytic-intersection-contract-v1",
+  "provenance": "Hand-derived geometry; not a Grasshopper runtime capture.",
+  "ports": {
+    "CCX": [
+      [
+        "P",
+        "Point"
+      ],
+      [
+        "tA",
+        "Number"
+      ],
+      [
+        "tB",
+        "Number"
+      ]
+    ],
+    "CLX": [
+      [
+        "P",
+        "Point"
+      ],
+      [
+        "t",
+        "Number"
+      ],
+      [
+        "N",
+        "Integer"
+      ]
+    ],
+    "PCX": [
+      [
+        "P",
+        "Point"
+      ],
+      [
+        "t",
+        "Number"
+      ],
+      [
+        "uv",
+        "Point"
+      ]
+    ]
+  },
+  "point_cases": [
+    {
+      "name": "ccx_asymmetric_crossing",
+      "node": "ccx",
+      "a": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          8,
+          0,
+          0
+        ]
+      ],
+      "b": [
+        [
+          2,
+          -6,
+          0
+        ],
+        [
+          2,
+          2,
+          0
+        ]
+      ],
+      "points": [
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "legacy_point_test": true,
+      "native_domains": [
+        [
+          2,
+          6
+        ],
+        [
+          -4,
+          4
+        ]
+      ],
+      "native_parameters": [
+        [
+          3
+        ],
+        [
+          2
+        ]
+      ]
+    },
+    {
+      "name": "ccx_reverse_b",
+      "node": "ccx",
+      "a": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          8,
+          0,
+          0
+        ]
+      ],
+      "b": [
+        [
+          2,
+          2,
+          0
+        ],
+        [
+          2,
+          -6,
+          0
+        ]
+      ],
+      "points": [
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "legacy_point_test": true,
+      "native_domains": [
+        [
+          2,
+          6
+        ],
+        [
+          -4,
+          4
+        ]
+      ],
+      "native_parameters": [
+        [
+          3
+        ],
+        [
+          -2
+        ]
+      ]
+    },
+    {
+      "name": "ccx_two_hits_in_a_order",
+      "node": "ccx",
+      "a": [
+        [
+          0,
+          -2,
+          0
+        ],
+        [
+          2,
+          2,
+          0
+        ],
+        [
+          4,
+          -2,
+          0
+        ]
+      ],
+      "b": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          0
+        ]
+      ],
+      "points": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "legacy_point_test": true
+    },
+    {
+      "name": "ccx_endpoint",
+      "node": "ccx",
+      "a": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          0
+        ]
+      ],
+      "b": [
+        [
+          4,
+          0,
+          0
+        ],
+        [
+          4,
+          4,
+          0
+        ]
+      ],
+      "points": [
+        [
+          4,
+          0,
+          0
+        ]
+      ],
+      "legacy_point_test": true
+    },
+    {
+      "name": "ccx_disjoint",
+      "node": "ccx",
+      "a": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          0
+        ]
+      ],
+      "b": [
+        [
+          0,
+          2,
+          0
+        ],
+        [
+          4,
+          2,
+          0
+        ]
+      ],
+      "points": [],
+      "legacy_point_test": true
+    },
+    {
+      "name": "pcx_asymmetric_crossing",
+      "node": "pcx",
+      "a": [
+        [
+          2,
+          3,
+          -2
+        ],
+        [
+          2,
+          3,
+          6
+        ]
+      ],
+      "axis": 2,
+      "position": 0,
+      "points": [
+        [
+          2,
+          3,
+          0
+        ]
+      ],
+      "legacy_point_test": true,
+      "native_domains": [
+        [
+          4,
+          12
+        ]
+      ],
+      "native_parameters": [
+        [
+          6
+        ]
+      ],
+      "plane_uv": [
+        [
+          2,
+          3,
+          0
+        ]
+      ]
+    },
+    {
+      "name": "pcx_ordered_crossings",
+      "node": "pcx",
+      "a": [
+        [
+          0,
+          1,
+          -2
+        ],
+        [
+          2,
+          1,
+          2
+        ],
+        [
+          4,
+          1,
+          -2
+        ]
+      ],
+      "axis": 2,
+      "position": 0,
+      "points": [
+        [
+          1,
+          1,
+          0
+        ],
+        [
+          3,
+          1,
+          0
+        ]
+      ],
+      "legacy_point_test": true,
+      "plane_uv": [
+        [
+          1,
+          1,
+          0
+        ],
+        [
+          3,
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "name": "pcx_disjoint",
+      "node": "pcx",
+      "a": [
+        [
+          2,
+          3,
+          2
+        ],
+        [
+          2,
+          3,
+          6
+        ]
+      ],
+      "axis": 2,
+      "position": 0,
+      "points": [],
+      "legacy_point_test": true
+    },
+    {
+      "name": "pcx_positive_touch",
+      "node": "pcx",
+      "a": [
+        [
+          0,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          2
+        ]
+      ],
+      "axis": 2,
+      "position": 0,
+      "points": [
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "legacy_point_test": false,
+      "blocked_by": "PR #535 sampled contact correction"
+    },
+    {
+      "name": "pcx_negative_touch",
+      "node": "pcx",
+      "a": [
+        [
+          0,
+          0,
+          -2
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          -2
+        ]
+      ],
+      "axis": 2,
+      "position": 0,
+      "points": [
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "legacy_point_test": false,
+      "blocked_by": "PR #535 sampled contact correction"
+    }
+  ],
+  "future_event_cases": [
+    {
+      "name": "ccx_quadratic_tangent",
+      "a": {
+        "degree": 2,
+        "controls": [
+          [
+            -2,
+            2,
+            0
+          ],
+          [
+            0,
+            -2,
+            0
+          ],
+          [
+            2,
+            2,
+            0
+          ]
+        ],
+        "weights": [
+          1,
+          1,
+          1
+        ],
+        "knots": [
+          2,
+          2,
+          2,
+          6,
+          6,
+          6
+        ]
+      },
+      "b": {
+        "start": [
+          -4,
+          0,
+          0
+        ],
+        "end": [
+          4,
+          0,
+          0
+        ],
+        "domain": [
+          10,
+          18
+        ]
+      },
+      "events": [
+        {
+          "kind": "point",
+          "point": [
+            0,
+            0,
+            0
+          ],
+          "tA": 4,
+          "tB": 14
+        }
+      ]
+    },
+    {
+      "name": "ccx_partial_overlap_reversed",
+      "a": {
+        "start": [
+          0,
+          0,
+          0
+        ],
+        "end": [
+          8,
+          0,
+          0
+        ],
+        "domain": [
+          2,
+          10
+        ]
+      },
+      "b": {
+        "start": [
+          6,
+          0,
+          0
+        ],
+        "end": [
+          2,
+          0,
+          0
+        ],
+        "domain": [
+          20,
+          24
+        ]
+      },
+      "events": [
+        {
+          "kind": "overlap",
+          "endpoints": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              6,
+              0,
+              0
+            ]
+          ],
+          "a_parameters": [
+            4,
+            8
+          ],
+          "b_parameters_at_a_endpoints": [
+            24,
+            20
+          ]
+        }
+      ],
+      "note": "Geometric correspondence, not asserted GH overlap flattening/order."
+    },
+    {
+      "name": "clx_infinite_line_not_segment",
+      "curve": {
+        "start": [
+          0,
+          0,
+          0
+        ],
+        "end": [
+          8,
+          0,
+          0
+        ],
+        "domain": [
+          2,
+          6
+        ]
+      },
+      "line": {
+        "start": [
+          2,
+          4,
+          0
+        ],
+        "end": [
+          2,
+          5,
+          0
+        ]
+      },
+      "events": [
+        {
+          "kind": "point",
+          "point": [
+            2,
+            0,
+            0
+          ],
+          "t": 3
+        }
+      ],
+      "count": 1,
+      "note": "Infinite-line reference is RhinoCommon, component behavior still requires a GH capture."
+    },
+    {
+      "name": "clx_no_hit",
+      "curve": {
+        "start": [
+          0,
+          0,
+          0
+        ],
+        "end": [
+          8,
+          0,
+          0
+        ],
+        "domain": [
+          2,
+          6
+        ]
+      },
+      "line": {
+        "start": [
+          0,
+          2,
+          0
+        ],
+        "end": [
+          1,
+          2,
+          0
+        ]
+      },
+      "events": [],
+      "count": 0
+    },
+    {
+      "name": "pcx_rotated_frame",
+      "curve": {
+        "start": [
+          1,
+          6,
+          4
+        ],
+        "end": [
+          5,
+          6,
+          4
+        ],
+        "domain": [
+          4,
+          12
+        ]
+      },
+      "plane": {
+        "origin": [
+          2,
+          1,
+          1
+        ],
+        "x": [
+          0,
+          1,
+          0
+        ],
+        "y": [
+          0,
+          0,
+          1
+        ]
+      },
+      "events": [
+        {
+          "kind": "point",
+          "point": [
+            2,
+            6,
+            4
+          ],
+          "t": 6,
+          "uv": [
+            5,
+            3,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pcx_coplanar_overlap",
+      "curve": {
+        "start": [
+          1,
+          2,
+          0
+        ],
+        "end": [
+          5,
+          2,
+          0
+        ],
+        "domain": [
+          2,
+          6
+        ]
+      },
+      "plane": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "x": [
+          1,
+          0,
+          0
+        ],
+        "y": [
+          0,
+          1,
+          0
+        ]
+      },
+      "events": [
+        {
+          "kind": "overlap",
+          "endpoints": [
+            [
+              1,
+              2,
+              0
+            ],
+            [
+              5,
+              2,
+              0
+            ]
+          ],
+          "curve_parameters": [
+            2,
+            6
+          ]
+        }
+      ],
+      "note": "Do not claim legacy point list is an overlap event; GH flattening unverified."
+    }
+  ]
+}
