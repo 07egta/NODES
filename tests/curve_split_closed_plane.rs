@@ -275,7 +275,13 @@ fn closed_at_point_limit_oversized_piece_returns_original() {
     // piece limit, so the split must fall back to the original exact Value
     // instead of propagating the point-count error.
     let points: Vec<P> = (0..8192)
-        .map(|k| if k == 1 { [1., 0., -1.] } else { [k as f64, 0., 1.] })
+        .map(|k| {
+            if k == 1 {
+                [1., 0., -1.]
+            } else {
+                [k as f64, 0., 1.]
+            }
+        })
         .collect();
     assert_eq!(points.len(), 8192);
     let (value, original) = closed_poly(&points);
