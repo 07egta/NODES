@@ -18,6 +18,26 @@ struct View {
     document: NativePortProject,
     selected: Option<NodeId>,
     details: Option<Result<Details, String>>,
+    search: SidebarSearch,
+}
+
+#[derive(Default)]
+struct SidebarSearch {
+    query: String,
+    matches: Vec<usize>,
+}
+
+fn normalize_sidebar_search(text: &str) -> String {
+    text.trim()
+        .chars()
+        .flat_map(|ch| {
+            let ascii = match ch {
+                '\u{ff01}'..='\u{ff5e}' => char::from_u32(ch as u32 - 0xfee0).unwrap_or(ch),
+                _ => ch,
+            };
+            ascii.to_lowercase()
+        })
+        .collect()
 }
 
 impl View {
@@ -48,9 +68,71 @@ impl View {
                     ui.label("ノードがありません。");
                     return;
                 }
+                let search_id = egui::Id::new("native-v3-node-search");
+                let label = ui.label("ノード検索");
+                let change = ui
+                    .horizontal_wrapped(|ui| {
+                        let edited = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.search.query)
+                                    .id(search_id)
+                                    .hint_text("ノード名または #番号")
+                                    .char_limit(96)
+                                    .desired_width((ui.available_width() - 20.).clamp(100., 170.)),
+                            )
+                            .labelled_by(label.id)
+                            .changed();
+                        let cleared =
+                            !self.search.query.is_empty() && ui.button("絞り込みを解除").clicked();
+                        if cleared {
+                            self.search.query.clear();
+                            ui.memory_mut(|m| m.request_focus(search_id));
+                        }
+                        edited || cleared
+                    })
+                    .inner;
+                let active = !self.search.query.trim().is_empty();
+                if change {
+                    let q = normalize_sidebar_search(&self.search.query);
+                    self.search.matches.clear();
+                    if !q.is_empty() {
+                        let exact = q.strip_prefix('#').map(|term| term.parse::<NodeId>().ok());
+                        for (index, node) in nodes.iter().enumerate() {
+                            let hit = match exact {
+                                Some(id) => id == Some(node.id),
+                                None => {
+                                    normalize_sidebar_search(&node.name).contains(&q)
+                                        || normalize_sidebar_search(node.kind.spec().label)
+                                            .contains(&q)
+                                }
+                            };
+                            if hit {
+                                self.search.matches.push(index);
+                            }
+                        }
+                    }
+                }
+                let count = if active {
+                    self.search.matches.len()
+                } else {
+                    nodes.len()
+                };
+                if count == 0 {
+                    ui.label("一致するノードがありません。");
+                    return;
+                }
+                let mut scroll = egui::ScrollArea::vertical();
+                if change {
+                    scroll = scroll.vertical_scroll_offset(0.);
+                }
                 let height = ui.spacing().interact_size.y;
-                egui::ScrollArea::vertical().show_rows(ui, height, nodes.len(), |ui, range| {
-                    for node in &nodes[range] {
+                scroll.show_rows(ui, height, count, |ui, range| {
+                    for index in range {
+                        let node = &nodes[if active {
+                            self.search.matches[index]
+                        } else {
+                            index
+                        }];
                         let name = if node.name.is_empty() {
                             node.kind.spec().label
                         } else {
@@ -225,6 +307,7 @@ impl eframe::App for Inspector {
                     document,
                     selected: None,
                     details: None,
+                    search: Default::default(),
                 })),
                 Ok(Err(error)) => State::Error(error),
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -607,6 +690,7 @@ mod tests {
             document: open(&path).unwrap(),
             selected: None,
             details: None,
+            search: Default::default(),
         };
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
@@ -723,5 +807,176 @@ mod tests {
         assert_eq!(view.document, doc);
         assert_eq!(fs::read(&path).unwrap(), initial);
         assert_eq!(fs::read_dir(&cleanup.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn sidebar_exact_id_finds_late_duplicate_without_changing_the_project() {
+        use super::{View, egui, open};
+        use nodes::model::{Graph, NodeKind};
+        use nodes::multi_port::{list_item, native_file::NativePortProject};
+        use nodes::persistence::{Project, ports::native::save_copy};
+        use std::{
+            fs,
+            path::PathBuf,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(std::env::temp_dir().join(format!("nodes-v3-sidebar-{}-{}",
+            std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos())));
+        fs::create_dir(&root.0).unwrap();
+        let file = root.0.join("接続を探す.morph");
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
+        for _ in 0..590 {
+            graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        }
+        let late = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
+        for id in [first, late] {
+            graph.node_mut(id).unwrap().name = "同名の候補".into();
+        }
+        let mut doc = NativePortProject::from_legacy(Project::new("配線を確認", graph)).unwrap();
+        list_item::resize(&mut doc.graph, late, (0, 0), (1, 1)).unwrap();
+        save_copy(&file, &doc).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let mut view = View {
+            document: open(&file).unwrap(),
+            selected: None,
+            details: None,
+            search: Default::default(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760., 480.));
+        let paint = |view: &mut View, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |c| view.show(c),
+            )
+        };
+        fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(shape.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(|x| find(x, text)),
+                _ => None,
+            }
+        }
+        let click = |view: &mut View, label: &str, why: &str| {
+            let frame = paint(view, vec![]);
+            let at = frame
+                .shapes
+                .iter()
+                .find_map(|x| find(&x.shape, label).filter(|p| x.clip_rect.contains(*p)))
+                .unwrap_or_else(|| panic!("{why}: {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(view, vec![egui::Event::PointerMoved(at), event(true)]);
+            let _ = paint(view, vec![event(false)]);
+        };
+        click(
+            &mut view,
+            "ノード名または #番号",
+            "read-only sidebar search field missing",
+        );
+        let name_query = "同名";
+        let named = paint(&mut view, vec![egui::Event::Paste(name_query.into())]);
+        for id in [first, late] {
+            let label = format!("#{id}  同名の候補");
+            assert!(
+                named
+                    .shapes
+                    .iter()
+                    .any(|s| find(&s.shape, &label).is_some())
+            );
+        }
+        click(&mut view, name_query, "name query remains visible");
+        let all = |pressed| egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let _ = paint(&mut view, vec![all(true)]);
+        let input = format!(
+            "＃{}",
+            late.to_string()
+                .chars()
+                .map(|d| char::from_u32(d as u32 + 0xfee0).unwrap())
+                .collect::<String>()
+        );
+        let _ = paint(
+            &mut view,
+            vec![all(false), egui::Event::Paste(input.clone())],
+        );
+        let ids = paint(&mut view, vec![]);
+        assert!(
+            !ids.shapes
+                .iter()
+                .any(|s| find(&s.shape, &format!("#{first}  同名の候補")).is_some())
+        );
+        click(
+            &mut view,
+            &format!("#{late}  同名の候補"),
+            "known late id must be reachable",
+        );
+        assert_eq!(view.selected, Some(late));
+        assert_eq!(
+            view.details
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .outputs
+                .len(),
+            3
+        );
+        click(&mut view, &input, "filtered query must remain visible");
+        let _ = paint(&mut view, vec![all(true)]);
+        let output = paint(
+            &mut view,
+            vec![all(false), egui::Event::Paste("見つからない".into())],
+        );
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| find(&s.shape, "一致するノードがありません。").is_some())
+        );
+        assert_eq!(view.selected, Some(late));
+        click(
+            &mut view,
+            "絞り込みを解除",
+            "no-match must have an escape route",
+        );
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("native-v3-node-search"))));
+        assert_eq!(view.selected, Some(late));
+        assert_eq!(
+            view.details
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .outputs
+                .len(),
+            3
+        );
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
     }
 }
