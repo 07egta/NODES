@@ -121,9 +121,12 @@ impl LibraryPurpose {
             | CurveCurvature
             | CurveClosed
             | SurfaceArea
+            | SurfaceCurvatureDirections
+            | SurfacePrincipalTrace
             | SurfaceClosestPoint
             | SurfaceGaussianCurvature
             | SurfaceMeanCurvature
+            | SurfaceGeodesic
             | SurfacePrincipalCurvatures
             | ExactSeamEdges
             | ExactSeamMarkers

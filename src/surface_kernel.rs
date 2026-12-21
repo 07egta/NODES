@@ -11,10 +11,12 @@ mod adaptive;
 pub mod certified_intersection;
 pub mod face_fillet;
 mod form;
+mod geodesic;
 #[path = "surface_projection.rs"]
 mod projection;
 pub use adaptive::AdaptiveMesh;
 mod control_edit;
+mod curvature_lines;
 pub use control_edit::SurfaceEditPoint;
 
 pub type Point3 = [f64; 3];

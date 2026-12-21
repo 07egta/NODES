@@ -165,3 +165,161 @@ fn exact_tilted_circle_rejects_collapse_and_past_collapse() {
         }
     }
 }
+
+// ---- CurveOffset2d (cavalier_contours): round joins, arcs, multiple offsets, self-intersections.
+
+fn offset_2d(
+    points: &[[f64; 3]],
+    closed: bool,
+    distance: f64,
+    count: f64,
+) -> Result<Vec<Value>, String> {
+    let input = Value::Curve(Arc::new(Curve {
+        points: points.to_vec(),
+        closed,
+        geometry: None,
+    }));
+    let distance = Value::Number(distance);
+    let count = Value::Number(count);
+    curve_nodes::run_item(
+        NodeKind::CurveOffset2d,
+        &[&input, &distance, &count],
+        &|| false,
+    )
+}
+
+fn as_curve(value: &Value) -> &Curve {
+    match value {
+        Value::Curve(curve) => curve.as_ref(),
+        other => panic!("expected a curve, got {other:?}"),
+    }
+}
+
+fn shoelace(points: &[[f64; 3]]) -> f64 {
+    let n = points.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        / 2.
+}
+
+fn orient(o: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+}
+
+fn properly_cross(p1: [f64; 3], p2: [f64; 3], q1: [f64; 3], q2: [f64; 3]) -> bool {
+    orient(q1, q2, p1) * orient(q1, q2, p2) < -1e-12
+        && orient(p1, p2, q1) * orient(p1, p2, q2) < -1e-12
+}
+
+fn assert_simple_loop(points: &[[f64; 3]]) {
+    let n = points.len();
+    for i in 0..n {
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            let (c, d) = (points[j], points[(j + 1) % n]);
+            assert!(!properly_cross(a, b, c, d), "segments {i} and {j} cross");
+        }
+    }
+}
+
+const CCW_SQUARE: [[f64; 3]; 4] = [[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]];
+
+#[test]
+fn offset_2d_square_inward_is_mitred_and_outward_has_round_corners() {
+    let inward = offset_2d(&CCW_SQUARE, true, 1., 1.).unwrap();
+    let [inner] = inward.as_slice() else {
+        panic!("expected one loop");
+    };
+    let inner = as_curve(inner);
+    assert!(inner.closed);
+    assert!((shoelace(&inner.points) - 64.).abs() < 1e-9);
+
+    // Outward: four quarter-circle joins of radius 1 add pi to the 100 + 4 * 10 of the sides.
+    let outward = offset_2d(&CCW_SQUARE, true, -1., 1.).unwrap();
+    let [outer] = outward.as_slice() else {
+        panic!("expected one loop");
+    };
+    let outer = as_curve(outer);
+    assert!((shoelace(&outer.points) - (140. + std::f64::consts::PI)).abs() < 1e-3);
+}
+
+#[test]
+fn offset_2d_zero_distance_returns_the_input() {
+    let out = offset_2d(&CCW_SQUARE, true, 0., 3.).unwrap();
+    let [only] = out.as_slice() else {
+        panic!("expected the input once");
+    };
+    let curve = as_curve(only);
+    assert!(curve.closed);
+    assert_eq!(curve.points, CCW_SQUARE.to_vec());
+}
+
+#[test]
+fn offset_2d_multiple_offsets_are_ordered_by_step() {
+    let out = offset_2d(&CCW_SQUARE, true, 1., 3.).unwrap();
+    assert_eq!(out.len(), 3);
+    for (value, side) in out.iter().zip([8., 6., 4.]) {
+        assert!((shoelace(&as_curve(value).points) - side * side).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn offset_2d_open_line_keeps_open_ends() {
+    let line = [[0., 0., 0.], [10., 0., 0.]];
+    let out = offset_2d(&line, false, 1., 1.).unwrap();
+    let [only] = out.as_slice() else {
+        panic!("expected one open curve");
+    };
+    let curve = as_curve(only);
+    assert!(!curve.closed);
+    near(curve.points[0], [0., 1., 0.], 1e-9);
+    near(*curve.points.last().unwrap(), [10., 1., 0.], 1e-9);
+}
+
+#[test]
+fn offset_2d_removes_self_intersections() {
+    // A bow-tie: the two crossing edges must not survive as a self-intersecting loop.
+    let bowtie = [[0., 0., 0.], [10., 10., 0.], [10., 0., 0.], [0., 10., 0.]];
+    let out = offset_2d(&bowtie, true, 0.5, 1.).unwrap();
+    assert!(!out.is_empty());
+    for value in &out {
+        assert_simple_loop(&as_curve(value).points);
+    }
+}
+
+#[test]
+fn offset_2d_keeps_round_profiles_round() {
+    // A circle given as a fine sample: outward offset 1 stays on a circle of radius 6.
+    let circle: Vec<[f64; 3]> = (0..360)
+        .map(|k| {
+            let a = (k as f64).to_radians();
+            [5. * a.cos(), 5. * a.sin(), 0.]
+        })
+        .collect();
+    let out = offset_2d(&circle, true, -1., 1.).unwrap();
+    let [only] = out.as_slice() else {
+        panic!("expected one loop");
+    };
+    for p in &as_curve(only).points {
+        assert!((p[0].hypot(p[1]) - 6.).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn offset_2d_rejects_hostile_inputs() {
+    assert!(offset_2d(&CCW_SQUARE, true, f64::NAN, 1.).is_err());
+    assert!(offset_2d(&CCW_SQUARE, true, f64::INFINITY, 1.).is_err());
+    assert!(offset_2d(&CCW_SQUARE, true, 1., 0.).is_err());
+    assert!(offset_2d(&CCW_SQUARE, true, 1., 65.).is_err());
+    assert!(offset_2d(&CCW_SQUARE, true, 1., 1.5).is_err());
+    assert!(offset_2d(&[[0., 0., 0.], [1., 0., 0.], [0., 1., 2.]], true, 1., 1.).is_err());
+    assert!(offset_2d(&[[0., 0., 0.]], false, 1., 1.).is_err());
+    assert!(offset_2d(&[[f64::NAN, 0., 0.], [1., 0., 0.]], false, 1., 1.).is_err());
+}
