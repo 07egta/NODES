@@ -26,8 +26,10 @@ where
     }
     #[cfg(all(test, debug_assertions))]
     let mut log = Vec::new();
-    let mut uv0 = surface0.search_nearest_parameter(point, hint0, 10)?;
-    let mut uv1 = surface1.search_nearest_parameter(point, hint1, 10)?;
+    // SolidCraft: `nearest::project` searches again where a surface's own search fails on a
+    // point that only rounding keeps from settling (surfaces tens of metres across).
+    let mut uv0 = nearest::project(surface0, point, hint0, 10)?;
+    let mut uv1 = nearest::project(surface1, point, hint1, 10)?;
     if !finite_uv(uv0) || !finite_uv(uv1) {
         return None;
     }
@@ -80,10 +82,10 @@ where
     for _ in 0..trials {
         #[cfg(all(test, debug_assertions))]
         log.push((point, uv0, uv1));
-        let Some(next0) = surface0.search_nearest_parameter(point, Some(uv0), 10) else {
+        let Some(next0) = nearest::project(surface0, point, Some(uv0), 10) else {
             return settled;
         };
-        let Some(next1) = surface1.search_nearest_parameter(point, Some(uv1), 10) else {
+        let Some(next1) = nearest::project(surface1, point, Some(uv1), 10) else {
             return settled;
         };
         if !finite_uv(next0) || !finite_uv(next1) {
