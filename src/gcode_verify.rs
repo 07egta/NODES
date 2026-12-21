@@ -2,8 +2,9 @@
 //! Not a general firmware interpreter or a certificate of machine safety.
 
 use crate::gcode_job::{
-    Firmware, GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, bridge_fan_switch,
-    dist3, extrusion_e, leveling_command, purge_span,
+    Firmware, GcodeJob, MAX_OUTPUT_BYTES, Move, Op, PathKind, Piece, ScriptMode, Stats,
+    arc_geometry, bridge_fan_switch, dist3, extrusion_e, leveling_command, purge_span, run_pieces,
+    run_points,
 };
 use std::io::Write;
 use std::path::Path;
@@ -130,14 +131,15 @@ fn verify_header(job: &GcodeJob, header: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Parse only the five numeric words emitted by the NODES motion writer.
-/// A duplicate word, unsupported axis, unknown command, or non-finite number is an error.
-fn motion(line: &str, command: &str) -> Result<[Option<f64>; 5], String> {
+/// Parse only the numeric words emitted by the NODES motion writer: X/Y/Z/E/F,
+/// plus I/J for G2/G3 arcs. A duplicate word, unsupported axis, unknown command,
+/// or non-finite number is an error; linear moves reject I/J.
+fn motion(line: &str, command: &str) -> Result<[Option<f64>; 7], String> {
     let mut words = line.split_ascii_whitespace();
     if words.next() != Some(command) {
         return Err(fail("経路の命令種別・順序が一致しません。"));
     }
-    let mut values = [None; 5];
+    let mut values = [None; 7];
     for word in words {
         let index = match word.as_bytes().first() {
             Some(b'X') => 0,
@@ -145,6 +147,8 @@ fn motion(line: &str, command: &str) -> Result<[Option<f64>; 5], String> {
             Some(b'Z') => 2,
             Some(b'E') => 3,
             Some(b'F') => 4,
+            Some(b'I') => 5,
+            Some(b'J') => 6,
             _ => return Err(fail("移動命令に未知の引数があります。")),
         };
         let number = word.get(1..).ok_or_else(|| fail("数値がありません。"))?;
@@ -160,11 +164,379 @@ fn motion(line: &str, command: &str) -> Result<[Option<f64>; 5], String> {
             return Err(fail("非有限値または重複した引数です。"));
         }
     }
+    if command != "G2" && command != "G3" && (values[5].is_some() || values[6].is_some()) {
+        return Err(fail("直線移動に円弧の中心引数があります。"));
+    }
     Ok(values)
 }
 
 fn required(value: Option<f64>) -> Result<f64, String> {
     value.ok_or_else(|| fail("移動命令に必要な引数がありません。"))
+}
+
+/// Emitted X/Y coordinates and I/J offsets are rounded to 0.001 mm.
+const ARC_CENTER_TOLERANCE: f64 = 0.0025;
+const ARC_RADIUS_TOLERANCE: f64 = 0.005;
+/// Allowance for recomputing an arc's length from rounded coordinates, and for
+/// the 0.00001 mm rounding of E words.
+const ARC_LENGTH_ROUNDING_MM: f64 = 0.02;
+const ARC_E_ROUNDING_MM: f64 = 0.00003;
+
+/// State for reading back the body between `;BODY-START` and `;BODY-END`.
+/// Print moves are held like the writer's run so fitted arcs can be matched.
+struct BodyRead<'a> {
+    job: &'a GcodeJob,
+    lines: std::vec::IntoIter<&'a str>,
+    markers: std::vec::IntoIter<&'a str>,
+    off: [f64; 2],
+    report: OutputAudit,
+    e_abs: f64,
+    actual_e: f64,
+    expected_filament: f64,
+    expected_length: f64,
+    last_position: Option<[f64; 3]>,
+    last_z: f64,
+    top_z: f64,
+    feed: Option<f64>,
+    fan: bool,
+    next_change: usize,
+    last_layer: Option<u32>,
+    normal_fan: f64,
+    bridge_fan: Option<f64>,
+    bridge_active: bool,
+    run: Vec<Move>,
+}
+
+impl<'a> BodyRead<'a> {
+    fn visit(&mut self, m: &Move) -> Result<(), String> {
+        if m.op == Op::Print {
+            if let Some(prev) = self.run.last()
+                && (prev.layer != m.layer || prev.feed != m.feed || prev.bridge != m.bridge)
+            {
+                self.flush()?;
+            }
+            self.bridge_for(m.bridge)?;
+            self.run.push(*m);
+            return Ok(());
+        }
+        self.flush()?;
+        if m.op != Op::Layer {
+            self.bridge_off()?;
+        }
+        match m.op {
+            Op::Layer => self.layer(m),
+            Op::Dwell(ms) => expect(&mut self.lines, &format!("G4 P{ms}")),
+            Op::Travel => self.travel(m),
+            Op::Retract | Op::Unretract => self.extrude_only(m),
+            Op::Print => Ok(()),
+        }
+    }
+
+    fn bridge_for(&mut self, bridge: bool) -> Result<(), String> {
+        let want = self.fan && bridge;
+        if let Some(v) = bridge_fan_switch(
+            &mut self.bridge_active,
+            want,
+            self.normal_fan,
+            self.bridge_fan,
+        ) {
+            expect(&mut self.lines, &format!("M106 S{v:.0}"))?;
+        }
+        Ok(())
+    }
+
+    fn bridge_off(&mut self) -> Result<(), String> {
+        if let Some(v) = bridge_fan_switch(
+            &mut self.bridge_active,
+            false,
+            self.normal_fan,
+            self.bridge_fan,
+        ) {
+            expect(&mut self.lines, &format!("M106 S{v:.0}"))?;
+        }
+        Ok(())
+    }
+
+    fn layer(&mut self, m: &Move) -> Result<(), String> {
+        if self.last_layer.is_some_and(|previous| previous > m.layer) {
+            return Err(fail("経路の層番号が逆戻りしています。"));
+        }
+        self.last_layer = Some(m.layer);
+        let mut change = false;
+        let job = self.job;
+        while job
+            .color_changes
+            .get(self.next_change)
+            .is_some_and(|&l| l <= m.layer)
+        {
+            self.next_change += 1;
+            change = true;
+        }
+        if change && job.printer.can_emit_m600() {
+            expect(&mut self.lines, "M600")?;
+        }
+        expect(&mut self.markers, &format!(";LAYER:{}", m.layer))?;
+        expect(&mut self.markers, &format!(";Z:{:.3}", m.to[2]))?;
+        self.report.layer_markers += 1;
+        let pf = &job.profile;
+        if job.printer.heated
+            && pf.fan_pct > 0.0
+            && !self.fan
+            && (m.layer >= pf.fan_from_layer || m.kind == PathKind::Spiral)
+        {
+            expect(
+                &mut self.lines,
+                &format!("M106 S{:.0}", (pf.fan_pct * 2.55).round()),
+            )?;
+            self.fan = true;
+        }
+        Ok(())
+    }
+
+    fn check_feed(&mut self, f: Option<f64>, speed: f64) -> Result<(), String> {
+        if let Some(f) = f {
+            self.feed = Some(f);
+        }
+        let current = required(self.feed)?;
+        within(current, (speed * 60.0).round(), 0.0)?;
+        if current <= 0.0 {
+            return Err(fail("速度が正ではありません。"));
+        }
+        Ok(())
+    }
+
+    fn travel(&mut self, m: &Move) -> Result<(), String> {
+        let line = self
+            .lines
+            .next()
+            .ok_or_else(|| fail("移動命令が不足しています。"))?;
+        let [x, y, z, e, f, _, _] = motion(line, "G0")?;
+        self.check_feed(f, m.feed)?;
+        let pos = [required(x)?, required(y)?, required(z)?];
+        let bed = self.job.printer.bed;
+        let off = self.off;
+        bounded(pos, bed)?;
+        within(pos[0], m.to[0] + off[0], 0.0005)?;
+        within(pos[1], m.to[1] + off[1], 0.0005)?;
+        within(pos[2], m.to[2], 0.00005)?;
+        self.last_z = m.to[2];
+        if e.is_some() {
+            return Err(fail("移動命令に押出量があります。"));
+        }
+        self.report.travel_moves += 1;
+        self.last_position = Some(pos);
+        Ok(())
+    }
+
+    fn extrude_only(&mut self, m: &Move) -> Result<(), String> {
+        let line = self
+            .lines
+            .next()
+            .ok_or_else(|| fail("移動命令が不足しています。"))?;
+        let [x, y, z, e, f, _, _] = motion(line, "G1")?;
+        self.check_feed(f, m.feed)?;
+        if x.is_some() || y.is_some() || z.is_some() {
+            return Err(fail("押出専用命令に座標があります。"));
+        }
+        let relative = self.job.profile.relative_e;
+        self.e_abs += m.e;
+        let actual = required(e)?;
+        within(actual, if relative { m.e } else { self.e_abs }, 0.000005)?;
+        let delta = if relative {
+            actual
+        } else {
+            actual - self.actual_e
+        };
+        self.actual_e = if relative {
+            self.actual_e + actual
+        } else {
+            actual
+        };
+        if (m.op == Op::Retract && delta >= 0.0) || (m.op == Op::Unretract && delta <= 0.0) {
+            return Err(fail("引き戻し・復帰の方向が不正です。"));
+        }
+        Ok(())
+    }
+
+    fn line_piece(&mut self, m: &Move) -> Result<(), String> {
+        let line = self
+            .lines
+            .next()
+            .ok_or_else(|| fail("移動命令が不足しています。"))?;
+        let [x, y, z, e, f, _, _] = motion(line, "G1")?;
+        self.check_feed(f, m.feed)?;
+        let pos = [required(x)?, required(y)?, required(z)?];
+        let bed = self.job.printer.bed;
+        let off = self.off;
+        let relative = self.job.profile.relative_e;
+        bounded(pos, bed)?;
+        within(pos[0], m.to[0] + off[0], 0.0005)?;
+        within(pos[1], m.to[1] + off[1], 0.0005)?;
+        within(pos[2], m.to[2], 0.00005)?;
+        self.last_z = m.to[2];
+        self.e_abs += m.e;
+        let actual = required(e)?;
+        within(actual, if relative { m.e } else { self.e_abs }, 0.000005)?;
+        let delta = if relative {
+            actual
+        } else {
+            actual - self.actual_e
+        };
+        self.actual_e = if relative {
+            self.actual_e + actual
+        } else {
+            actual
+        };
+        let from = self
+            .last_position
+            .ok_or_else(|| fail("押出の開始座標がありません。"))?;
+        let length = dist3(from, pos);
+        if delta <= 0.0 || length <= 0.0 {
+            return Err(fail("丸め後に押出量または経路長がゼロになりました。"));
+        }
+        self.report.print_moves += 1;
+        self.report.filament_mm += delta;
+        self.report.print_mm += length;
+        self.expected_filament += m.e;
+        self.expected_length += dist3(m.from, m.to);
+        self.top_z = self.top_z.max(m.to[2]);
+        self.last_position = Some(pos);
+        Ok(())
+    }
+
+    fn arc_piece(
+        &mut self,
+        segs: &[Move],
+        start: [f64; 3],
+        ccw: bool,
+        center: [f64; 2],
+    ) -> Result<(), String> {
+        let (Some(first), Some(last)) = (segs.first(), segs.last()) else {
+            return Err(fail("円弧に対応する経路がありません。"));
+        };
+        let command = if ccw { "G3" } else { "G2" };
+        let line = self
+            .lines
+            .next()
+            .ok_or_else(|| fail("移動命令が不足しています。"))?;
+        let [x, y, z, e, f, i, j] = motion(line, command)?;
+        self.check_feed(f, first.feed)?;
+        let (Some(i), Some(j)) = (i, j) else {
+            return Err(fail("円弧命令に中心の I/J がありません。"));
+        };
+        let pos = [required(x)?, required(y)?, required(z)?];
+        let bed = self.job.printer.bed;
+        let off = self.off;
+        let relative = self.job.profile.relative_e;
+        bounded(pos, bed)?;
+        within(pos[0], last.to[0] + off[0], 0.0005)?;
+        within(pos[1], last.to[1] + off[1], 0.0005)?;
+        within(pos[2], last.to[2], 0.00005)?;
+        self.last_z = last.to[2];
+        let from = self
+            .last_position
+            .ok_or_else(|| fail("押出の開始座標がありません。"))?;
+        // I and J are offsets from the start point, in emitted coordinates.
+        let center_actual = [from[0] + i, from[1] + j];
+        within(center_actual[0], center[0] + off[0], ARC_CENTER_TOLERANCE)?;
+        within(center_actual[1], center[1] + off[1], ARC_CENTER_TOLERANCE)?;
+        let start_radius = (from[0] - center_actual[0]).hypot(from[1] - center_actual[1]);
+        let end_radius = (pos[0] - center_actual[0]).hypot(pos[1] - center_actual[1]);
+        if !start_radius.is_finite()
+            || !end_radius.is_finite()
+            || start_radius <= 1e-9
+            || (start_radius - end_radius).abs() > ARC_RADIUS_TOLERANCE
+        {
+            return Err(fail("円弧の始点・終点の半径が一致しません。"));
+        }
+        let (radius, sweep) =
+            arc_geometry([from[0], from[1]], [pos[0], pos[1]], center_actual, ccw)
+                .ok_or_else(|| fail("円弧の半径または角度が不正です。"))?;
+        let arc_len = radius * sweep;
+        let chord_sum: f64 = segs.iter().map(|m| dist3(m.from, m.to)).sum();
+        let planned_e: f64 = segs.iter().map(|m| m.e).sum();
+        let rate = if chord_sum > 1e-12 {
+            planned_e / chord_sum
+        } else {
+            let pf = &self.job.profile;
+            let pr = &self.job.printer;
+            extrusion_e(1.0, pf.width, pf.layer_h, pr.filament_d) * pf.flow_pct / 100.0
+        };
+        let (plan_radius, plan_sweep) =
+            arc_geometry([start[0], start[1]], [last.to[0], last.to[1]], center, ccw)
+                .ok_or_else(|| fail("元の経路の円弧形状が不正です。"))?;
+        let planned_len = plan_radius * plan_sweep;
+        let expected_arc_e = planned_len * rate;
+        self.e_abs += expected_arc_e;
+        let actual = required(e)?;
+        // Match the writer's cumulative E exactly (to the 5 printed decimals).
+        within(
+            actual,
+            if relative { expected_arc_e } else { self.e_abs },
+            0.000005,
+        )?;
+        let delta = if relative {
+            actual
+        } else {
+            actual - self.actual_e
+        };
+        self.actual_e = if relative {
+            self.actual_e + actual
+        } else {
+            actual
+        };
+        if delta <= 0.0 || arc_len <= 0.0 {
+            return Err(fail("丸め後に押出量または経路長がゼロになりました。"));
+        }
+        // The extrusion must also follow the arc's own length, not its chords.
+        within(
+            delta,
+            arc_len * rate,
+            ARC_LENGTH_ROUNDING_MM * rate.abs() + ARC_E_ROUNDING_MM,
+        )?;
+        self.report.print_moves += 1;
+        self.report.filament_mm += delta;
+        self.report.print_mm += arc_len;
+        self.expected_filament += expected_arc_e;
+        self.expected_length += planned_len;
+        self.top_z = self.top_z.max(last.to[2]);
+        self.last_position = Some(pos);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        if self.run.is_empty() {
+            return Ok(());
+        }
+        let run = std::mem::take(&mut self.run);
+        let pts = run_points(&run);
+        let tol = self.job.profile.arc_tol_mm;
+        for piece in run_pieces(&run, tol) {
+            match piece {
+                Piece::Line(k) => {
+                    let m = run
+                        .get(k)
+                        .ok_or_else(|| fail("経路の行番号が範囲外です。"))?;
+                    self.line_piece(m)?;
+                }
+                Piece::Arc {
+                    first,
+                    last,
+                    ccw,
+                    center,
+                } => {
+                    let segs = run
+                        .get(first..last)
+                        .ok_or_else(|| fail("円弧の範囲が経路と一致しません。"))?;
+                    let start = *pts
+                        .get(first)
+                        .ok_or_else(|| fail("円弧の始点がありません。"))?;
+                    self.arc_piece(segs, start, ccw, center)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn verify_footer(
@@ -249,162 +621,60 @@ fn verify_checked(
         .split_once("\n;BODY-END\n")
         .ok_or_else(|| fail("本体の終了がありません。"))?;
     verify_header(job, header)?;
-    let mut lines = code_lines(body);
-    let mut markers = body
+    let lines: Vec<&str> = code_lines(body).collect();
+    let markers: Vec<&str> = body
         .lines()
-        .filter(|line| line.starts_with(";LAYER:") || line.starts_with(";Z:"));
+        .filter(|line| line.starts_with(";LAYER:") || line.starts_with(";Z:"))
+        .collect();
     let pr = &job.printer;
     let pf = &job.profile;
-    let off = pr.offset();
-    let mut report = OutputAudit::default();
-    let mut e_abs = 0.0;
-    let mut actual_e = 0.0;
-    let mut expected_filament = 0.0;
-    let mut expected_length = 0.0;
-    let mut last_position = None;
-    let mut last_z = 0.0;
-    let mut top_z = 0.0_f64;
-    let mut feed = None;
-    let mut fan = false;
-    let mut next_change = 0;
-    let mut last_layer = None;
     let normal_fan = (pf.fan_pct * 2.55).round();
-    let bridge_fan = pf.bridge_fan_pct.map(|p| (p * 2.55).round());
-    let mut bridge_active = false;
-    job.walk(cancel, &mut |m| {
-        if m.op != Op::Layer {
-            let want = fan && m.op == Op::Print && m.bridge;
-            if let Some(v) = bridge_fan_switch(&mut bridge_active, want, normal_fan, bridge_fan) {
-                expect(&mut lines, &format!("M106 S{v:.0}"))?;
-            }
-        }
-        match m.op {
-            Op::Layer => {
-                if last_layer.is_some_and(|previous| previous > m.layer) {
-                    return Err(fail("経路の層番号が逆戻りしています。"));
-                }
-                last_layer = Some(m.layer);
-                let mut change = false;
-                while job
-                    .color_changes
-                    .get(next_change)
-                    .is_some_and(|&l| l <= m.layer)
-                {
-                    next_change += 1;
-                    change = true;
-                }
-                if change && pr.can_emit_m600() {
-                    expect(&mut lines, "M600")?;
-                }
-                expect(&mut markers, &format!(";LAYER:{}", m.layer))?;
-                expect(&mut markers, &format!(";Z:{:.3}", m.to[2]))?;
-                report.layer_markers += 1;
-                if pr.heated
-                    && pf.fan_pct > 0.0
-                    && !fan
-                    && (m.layer >= pf.fan_from_layer || m.kind == PathKind::Spiral)
-                {
-                    expect(
-                        &mut lines,
-                        &format!("M106 S{:.0}", (pf.fan_pct * 2.55).round()),
-                    )?;
-                    fan = true;
-                }
-                return Ok(());
-            }
-            Op::Dwell(ms) => return expect(&mut lines, &format!("G4 P{ms}")),
-            _ => {}
-        }
-        let line = lines
-            .next()
-            .ok_or_else(|| fail("移動命令が不足しています。"))?;
-        let travel = m.op == Op::Travel;
-        let [x, y, z, e, f] = motion(line, if travel { "G0" } else { "G1" })?;
-        if let Some(f) = f {
-            feed = Some(f);
-        }
-        within(required(feed)?, (m.feed * 60.0).round(), 0.0)?;
-        if required(feed)? <= 0.0 {
-            return Err(fail("速度が正ではありません。"));
-        }
-        let moving = travel || m.op == Op::Print;
-        let next = if moving {
-            let pos = [required(x)?, required(y)?, required(z)?];
-            bounded(pos, pr.bed)?;
-            within(pos[0], m.to[0] + off[0], 0.0005)?;
-            within(pos[1], m.to[1] + off[1], 0.0005)?;
-            within(pos[2], m.to[2], 0.00005)?;
-            last_z = m.to[2];
-            Some(pos)
-        } else {
-            if x.is_some() || y.is_some() || z.is_some() {
-                return Err(fail("押出専用命令に座標があります。"));
-            }
-            None
-        };
-        if travel {
-            if e.is_some() {
-                return Err(fail("移動命令に押出量があります。"));
-            }
-            report.travel_moves += 1;
-        } else {
-            e_abs += m.e;
-            let actual = required(e)?;
-            within(actual, if pf.relative_e { m.e } else { e_abs }, 0.000005)?;
-            let delta = if pf.relative_e {
-                actual
-            } else {
-                actual - actual_e
-            };
-            actual_e = if pf.relative_e {
-                actual_e + actual
-            } else {
-                actual
-            };
-            if m.op == Op::Print {
-                let from = last_position.ok_or_else(|| fail("押出の開始座標がありません。"))?;
-                let to = next.ok_or_else(|| fail("押出の終了座標がありません。"))?;
-                let length = dist3(from, to);
-                if delta <= 0.0 || length <= 0.0 {
-                    return Err(fail("丸め後に押出量または経路長がゼロになりました。"));
-                }
-                report.print_moves += 1;
-                report.filament_mm += delta;
-                report.print_mm += length;
-                expected_filament += m.e;
-                expected_length += dist3(m.from, m.to);
-                top_z = top_z.max(m.to[2]);
-            } else if (m.op == Op::Retract && delta >= 0.0)
-                || (m.op == Op::Unretract && delta <= 0.0)
-            {
-                return Err(fail("引き戻し・復帰の方向が不正です。"));
-            }
-        }
-        if let Some(pos) = next {
-            last_position = Some(pos);
-        }
-        Ok(())
-    })?;
-    if let Some(v) = bridge_fan_switch(&mut bridge_active, false, normal_fan, bridge_fan) {
-        expect(&mut lines, &format!("M106 S{v:.0}"))?;
-    }
-    if lines.next().is_some() || markers.next().is_some() {
+    let mut read = BodyRead {
+        job,
+        lines: lines.into_iter(),
+        markers: markers.into_iter(),
+        off: pr.offset(),
+        report: OutputAudit::default(),
+        e_abs: 0.0,
+        actual_e: 0.0,
+        expected_filament: 0.0,
+        expected_length: 0.0,
+        last_position: None,
+        last_z: 0.0,
+        top_z: 0.0,
+        feed: None,
+        fan: false,
+        next_change: 0,
+        last_layer: None,
+        normal_fan,
+        bridge_fan: pf.bridge_fan_pct.map(|p| (p * 2.55).round()),
+        bridge_active: false,
+        run: Vec::new(),
+    };
+    job.walk(cancel, &mut |m| read.visit(m))?;
+    read.flush()?;
+    read.bridge_off()?;
+    if read.lines.next().is_some() || read.markers.next().is_some() {
         return Err(fail("本体に余分な命令または層マーカーがあります。"));
     }
-    if report.print_moves == 0 {
+    if read.report.print_moves == 0 {
         return Err(fail("押出経路がありません。"));
     }
     within(
-        report.filament_mm,
-        expected_filament,
-        expected_filament * 0.02,
+        read.report.filament_mm,
+        read.expected_filament,
+        read.expected_filament * 0.02,
     )?;
-    within(report.print_mm, expected_length, expected_length * 0.02)?;
-    verify_footer(job, footer, e_abs, top_z, last_z)?;
+    within(
+        read.report.print_mm,
+        read.expected_length,
+        read.expected_length * 0.02,
+    )?;
+    verify_footer(job, footer, read.e_abs, read.top_z, read.last_z)?;
     if cancel() {
         return Err(fail("中断しました。"));
     }
-    Ok(report)
+    Ok(read.report)
 }
 
 /// Render and verify automatic G-code in memory before returning it.
@@ -490,7 +760,7 @@ pub fn verify_vase(
                 return Err(fail("捨て打ち線の命令順が不正です。"));
             }
         }
-        let [x, y, z, e, f] = motion(line, if travel { "G0" } else { "G1" })?;
+        let [x, y, z, e, f, _, _] = motion(line, if travel { "G0" } else { "G1" })?;
         let pos = [required(x)?, required(y)?, required(z)?];
         bounded(pos, settings.bed_mm)?;
         if !is_body {
@@ -591,6 +861,7 @@ pub fn verify_vase(
 mod tests {
     use super::*;
     use crate::gcode_job::{PathSeg, Preset, Printer};
+    use std::f64::consts::PI;
 
     fn job(preset: Preset, relative: bool) -> GcodeJob {
         let mut job = GcodeJob::new(Printer::from_preset(preset));
@@ -611,6 +882,27 @@ mod tests {
                 closed: true,
             });
         }
+        job
+    }
+
+    fn arc_job(relative: bool) -> GcodeJob {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
+        job.profile.relative_e = relative;
+        job.profile.hop_mm = 0.4;
+        job.profile.arc_tol_mm = 0.02;
+        let pts = (0..=60)
+            .map(|k| {
+                let t = PI * k as f64 / 60.0;
+                [50.0 + 15.0 * t.cos(), 50.0 + 15.0 * t.sin(), 0.2]
+            })
+            .collect();
+        job.paths.push(PathSeg {
+            pts,
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        });
         job
     }
 
@@ -770,6 +1062,138 @@ mod tests {
         ] {
             assert!(verify_vase(&settings, &bad, &report).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn arc_output_round_trips_through_write_verified() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-gcode-arc-audit-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let arc_len = PI * 15.0;
+        for relative in [false, true] {
+            let job = arc_job(relative);
+            let e_per_mm = extrusion_e(
+                1.0,
+                job.profile.width,
+                job.profile.layer_h,
+                job.printer.filament_d,
+            ) * job.profile.flow_pct
+                / 100.0;
+            let path = dir.join(if relative {
+                "relative.gcode"
+            } else {
+                "absolute.gcode"
+            });
+            let (stats, audit) = write_verified(&path, &job, &|| false).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.lines().any(|l| l.starts_with("G3 ")), "{text}");
+            assert_eq!(audit.print_moves, 1);
+            assert!(
+                (audit.print_mm - arc_len).abs() < 0.05,
+                "relative={relative}: {}",
+                audit.print_mm
+            );
+            assert!(
+                (audit.filament_mm - arc_len * e_per_mm).abs() < 0.01,
+                "relative={relative}: {}",
+                audit.filament_mm
+            );
+            assert!(
+                (audit.filament_mm - stats.filament_mm).abs() < stats.filament_mm * 0.02,
+                "relative={relative}: {} vs {}",
+                audit.filament_mm,
+                stats.filament_mm
+            );
+            assert_eq!(verify_generated(&job, &text, &|| false).unwrap(), audit);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn malformed_or_mismatched_arcs_fail_closed() {
+        let job = arc_job(false);
+        let (text, _, _) = render_verified(&job, &|| false).unwrap();
+        let arc = text
+            .lines()
+            .find(|l| l.starts_with("G2 ") || l.starts_with("G3 "))
+            .unwrap();
+        assert!(arc.starts_with("G3 "), "{arc}");
+        let words: Vec<&str> = arc.split_ascii_whitespace().collect();
+        let without = |prefix: char| {
+            words
+                .iter()
+                .filter(|w| !w.starts_with(prefix))
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let replace = |prefix: char, value: &str| {
+            words
+                .iter()
+                .map(|w| {
+                    if w.starts_with(prefix) {
+                        value.to_string()
+                    } else {
+                        (*w).to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let straight = {
+            let mut tokens: Vec<&str> = words
+                .iter()
+                .copied()
+                .filter(|w| !w.starts_with('I') && !w.starts_with('J'))
+                .collect();
+            tokens[0] = "G1";
+            tokens.join(" ")
+        };
+        for corrupt in [
+            arc.replacen("G3", "G2", 1),
+            without('I'),
+            without('J'),
+            replace('I', "I-14.500"),
+            replace('J', "J1.000"),
+            replace('X', "X34.000"),
+            replace('E', "E0.00000"),
+            replace('E', "E999.00000"),
+            replace('I', "Iabc"),
+            format!("{arc} K1"),
+            straight,
+        ] {
+            assert_ne!(corrupt, arc);
+            let changed = text.replacen(arc, &corrupt, 1);
+            assert_ne!(changed, text);
+            assert!(
+                verify_generated(&job, &changed, &|| false).is_err(),
+                "{corrupt}"
+            );
+        }
+    }
+
+    #[test]
+    fn arc_geometry_handles_directions_and_full_circles() {
+        let full = arc_geometry([1.0, 0.0], [1.0, 0.0], [0.0, 0.0], true).unwrap();
+        assert!((full.0 - 1.0).abs() < 1e-12);
+        assert!((full.1 - 2.0 * PI).abs() < 1e-12);
+        let cw_full = arc_geometry([1.0, 0.0], [1.0, 0.0], [0.0, 0.0], false).unwrap();
+        assert!((cw_full.1 - 2.0 * PI).abs() < 1e-12);
+        let half = arc_geometry([1.0, 0.0], [-1.0, 0.0], [0.0, 0.0], true).unwrap();
+        assert!((half.1 - PI).abs() < 1e-12);
+        let quarter = arc_geometry([1.0, 0.0], [0.0, -1.0], [0.0, 0.0], false).unwrap();
+        assert!((quarter.1 - PI / 2.0).abs() < 1e-12);
+        assert!(arc_geometry([0.0, 0.0], [1.0, 0.0], [0.0, 0.0], true).is_none());
+        assert!(arc_geometry([1.0, 0.0], [0.0, 0.0], [0.0, 0.0], true).is_none());
     }
 
     #[test]
