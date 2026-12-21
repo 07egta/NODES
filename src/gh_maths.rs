@@ -587,6 +587,48 @@ fn exact_ratio_exponent(numerator: &Exact, divisor: &Exact) -> Result<i64, Strin
     }
 }
 
+/// Return the binary64 fraction bits of the exactly normalized integer
+/// (significand in [1, 2)), along with its original leading-bit exponent.
+fn exact_normalized_fraction(value: &Exact) -> Option<(u64, i64)> {
+    let first = value.iter().position(|&word| word != 0)?;
+    let offset = value[first].trailing_zeros() as usize;
+    let bit_length = exact_bits(value);
+    let width = bit_length - (first * 64 + offset);
+    if width > 53 {
+        return None;
+    }
+    let mut significand = value[first] >> offset;
+    if width > 64 - offset {
+        significand |= value[first + 1] << (64 - offset);
+    }
+    let fraction = (significand << (53 - width)) & ((1_u64 << 52) - 1);
+    Some((fraction, bit_length as i64 - 1))
+}
+
+fn fast_weighted_ratio(numerator: &Exact, denominator: &Exact, negative: bool) -> Option<f64> {
+    let (numerator_fraction, numerator_top) = exact_normalized_fraction(numerator)?;
+    let (denominator_fraction, denominator_top) = exact_normalized_fraction(denominator)?;
+    let exponent = numerator_top - denominator_top + NUMERATOR_BASE_EXPONENT - WEIGHT_BASE_EXPONENT;
+    if !(-1075..=1024).contains(&exponent) {
+        return None;
+    }
+    // With at most 53 bits from the lowest to the highest set bit, each
+    // normalized significand is exact. Splitting the exponent difference
+    // keeps both operands normal (unbiased exponents in [-538, 538]) and
+    // preserves the exact scaled ratio, so the operand error is zero.
+    // Binary64 division rounds the actual ratio once, to nearest with ties to
+    // even, including subnormals. Rounding is symmetric, so the sign can be
+    // applied afterward, even for zero. Leave overflow to the exact path.
+    let numerator_exponent = exponent / 2;
+    let denominator_exponent = numerator_exponent - exponent;
+    let numerator_bits = (((numerator_exponent + 1023) as u64) << 52) | numerator_fraction;
+    let denominator_bits = (((denominator_exponent + 1023) as u64) << 52) | denominator_fraction;
+    let rounded = f64::from_bits(numerator_bits) / f64::from_bits(denominator_bits);
+    rounded
+        .is_finite()
+        .then_some(if negative { -rounded } else { rounded })
+}
+
 /// Convert an exact ratio whose numerator and denominator use the fixed bases
 /// above, rounded once to nearest, ties to even.
 fn exact_weighted_ratio(
@@ -698,6 +740,9 @@ fn weighted_average(
     exact_subtract(&mut numerator, &smaller_terms);
     let negative =
         (term_order == std::cmp::Ordering::Less) ^ (weight_order == std::cmp::Ordering::Less);
+    if let Some(rounded) = fast_weighted_ratio(&numerator, &denominator, negative) {
+        return Ok(rounded);
+    }
     exact_weighted_ratio(&numerator, &denominator, negative)
 }
 
@@ -1730,6 +1775,56 @@ mod tests {
             ),
             Ok(vec![f64::MIN_POSITIVE])
         );
+    }
+
+    #[test]
+    fn weighted_ratio_fast_path_matches_exact_rounding() {
+        let min_subnormal = f64::from_bits(1);
+        let max_significand = (1_u128 << 53) - 1;
+        let below_one = 1_f64.next_down();
+        // Each integer is supplied as (significand, shift); the ratio also
+        // includes the fixed 2^-1074 factor from the accumulators' bases.
+        let cases = [
+            // Ordinary inexact division, with a denominator crossing limbs.
+            ((7, 1137), (3, 63), Some(7. / 3.), true),
+            // Subnormal results, including both tie parities and signed zero.
+            ((1, 0), (2, 0), Some(0.), true),
+            ((2, 0), (3, 0), Some(min_subnormal), true),
+            ((3, 0), (2, 0), Some(f64::from_bits(2)), true),
+            ((max_significand, 0), (2, 0), Some(f64::MIN_POSITIVE), true),
+            // A normal tie needs more than 53 bits in the numerator.
+            (((1 << 53) + 1, 1021), (1, 0), Some(1.), false),
+            // A wide denominator must also be left unrounded.
+            ((1, 1127), ((1 << 53) + 1, 0), Some(below_one), false),
+            // MAX, both sides of the overflow midpoint, the midpoint itself,
+            // and an overflow with exact f64 division operands.
+            ((max_significand, 2045), (1, 0), Some(f64::MAX), true),
+            (((1 << 55) - 3, 2043), (1, 0), Some(f64::MAX), false),
+            (((1 << 54) - 1, 2044), (1, 0), None, false),
+            (((1 << 55) - 1, 2043), (1, 0), None, false),
+            ((1, 2098), (1, 0), None, false),
+        ];
+        for ((n, n_shift), (d, d_shift), expected, uses_fast_path) in cases {
+            let mut numerator = [0; EXACT_LIMBS];
+            let mut denominator = [0; EXACT_LIMBS];
+            exact_add(&mut numerator, n, n_shift).unwrap();
+            exact_add(&mut denominator, d, d_shift).unwrap();
+            for negative in [false, true] {
+                let expected_bits = expected.map(|v| if negative { -v } else { v }.to_bits());
+                let exact = exact_weighted_ratio(&numerator, &denominator, negative);
+                let exact_bits = exact.ok().map(f64::to_bits);
+                assert_eq!(exact_bits, expected_bits);
+                let fast = fast_weighted_ratio(&numerator, &denominator, negative);
+                assert_eq!(
+                    fast.is_some(),
+                    uses_fast_path,
+                    "{n} / {d}, negative={negative}"
+                );
+                if let Some(fast) = fast {
+                    assert_eq!(Some(fast.to_bits()), exact_bits);
+                }
+            }
+        }
     }
 
     #[test]
