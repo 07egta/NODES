@@ -3064,6 +3064,7 @@ impl NodesApp {
                                 &mut self.project,
                                 &mut self.cad_object_list,
                                 &mut self.cad_object_selection,
+                                self.document_generation,
                             ) {
                                 self.notify(error, true);
                             }
