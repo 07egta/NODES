@@ -212,6 +212,20 @@ where
     C: PolylineableCurve + 'a,
     S: PreMeshableSurface + 'a,
 {
+    // SolidCraft: on the workers of this job alone (see `crate::cancel::isolated`).
+    cancel::isolated(|| shell_tessellation_on_pool(shell, tol, sp))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shell_tessellation_on_pool<'a, C, S>(
+    shell: &Shell<Point3, C, S>,
+    tol: Deflection,
+    sp: impl SP<S>,
+) -> MeshedShell
+where
+    C: PolylineableCurve + 'a,
+    S: PreMeshableSurface + 'a,
+{
     let cap = face_cap(shell.len());
     let vmap: HashMap<_, _> = shell
         .vertex_par_iter()
@@ -414,6 +428,22 @@ where
 
 /// Tessellates faces
 pub(super) fn cshell_tessellation<'a, C, S>(
+    shell: &CompressedShell<Point3, C, S>,
+    tol: f64,
+    sp: impl SP<S>,
+) -> MeshedCShell
+where
+    C: PolylineableCurve + 'a,
+    S: PreMeshableSurface + 'a,
+{
+    // SolidCraft: on the workers of this job alone (see `crate::cancel::isolated`).
+    #[cfg(not(target_arch = "wasm32"))]
+    return cancel::isolated(|| cshell_tessellation_on_pool(shell, tol, sp));
+    #[cfg(target_arch = "wasm32")]
+    cshell_tessellation_on_pool(shell, tol, sp)
+}
+
+fn cshell_tessellation_on_pool<'a, C, S>(
     shell: &CompressedShell<Point3, C, S>,
     tol: f64,
     sp: impl SP<S>,
