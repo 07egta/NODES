@@ -1677,12 +1677,14 @@ fn prepare_first_layer(
             1 => hole,
             _ => true,
         };
+        let mut relaxed = false;
         if applies && layer_warning.is_none() {
             match first_layer_shift(&base, hole, cfg.first.elephant, &mut budget)? {
                 ShiftOutcome::Shifted(shifted) => {
                     if first_wall_ok(&shifted, hole, width, half) {
                         base = shifted;
                         corrected = true;
+                        relaxed = true;
                     } else {
                         notes.push(Issue {
                             error: false,
@@ -1710,7 +1712,7 @@ fn prepare_first_layer(
         loops.push(Some(PreparedLoop {
             base,
             original,
-            relaxed: applies,
+            relaxed,
         }));
     }
     if layer_warning.is_none() && corrected {
@@ -2015,6 +2017,15 @@ fn validate_first_layer_walls(
     Ok(CheckOutcome::Safe)
 }
 
+/// The path-capacity check shared by the corrected first-layer wall loop and its
+/// rollback, so a fallback cannot push the job past `MAX_PATHS` unchecked.
+fn check_path_capacity(paths: usize, walls: usize) -> Result<(), String> {
+    if paths.saturating_add(walls) >= crate::gcode_job::MAX_PATHS {
+        return Err("経路が多すぎます。形状を簡略化してください。".into());
+    }
+    Ok(())
+}
+
 fn contour_paths(
     job: &GcodeJob,
     cfg: ContourConfig,
@@ -2041,6 +2052,14 @@ fn contour_paths(
             ));
         }
         let depth = depths(&slice.loops);
+        let mut cfg = cfg;
+        if layer == 0 && !cfg.first.elephant.is_finite() {
+            notes.push(Issue {
+                error: false,
+                text: "1層目の広がり補正の値が有限ではないため、補正しません。".into(),
+            });
+            cfg.first.elephant = 0.0;
+        }
         let prepared = if layer == 0 && cfg.first.elephant > 0.0 {
             Some(prepare_first_layer(
                 slice, &depth, &cfg, width, half, &mut notes, cancel,
@@ -2082,9 +2101,7 @@ fn contour_paths(
                 if points.saturating_add(ring.len()) > MAX_POINTS {
                     return Err("経路の点が多すぎます。サンプル間隔を大きくしてください。".into());
                 }
-                if paths.len().saturating_add(walls.len()) >= crate::gcode_job::MAX_PATHS {
-                    return Err("経路が多すぎます。形状を簡略化してください。".into());
-                }
+                check_path_capacity(paths.len(), walls.len())?;
                 points += ring.len();
                 previous = area.abs();
                 if let Some(s) = seam {
@@ -2132,6 +2149,7 @@ fn contour_paths(
                 points = points_before_walls + rollback_points;
                 walls = rollback_walls;
                 innermost = rollback_innermost;
+                check_path_capacity(paths.len(), walls.len())?;
                 notes.push(Issue {
                     error: false,
                     text: if outcome == CheckOutcome::Invalid {
@@ -3062,7 +3080,7 @@ mod tests {
     }
 
     #[test]
-    fn allowed_elephant_foot_collapse_warns_without_removing_the_wall() {
+    fn rejected_elephant_foot_collapse_matches_disabled_output() {
         let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
         let mut job = GcodeJob::new(printer);
         job.profile.layer_h = 1.0;
@@ -3070,6 +3088,11 @@ mod tests {
             z_top: 1.0,
             loops: vec![vec![[0., 0.], [0.2, 0.], [0.2, 0.2], [0., 0.2]]],
         }];
+        let disabled = ContourConfig {
+            spacing: 0.05,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        assert!(contour_paths(&job, disabled, &never).is_err());
         let cfg = ContourConfig {
             spacing: 0.05,
             ..first_layer_contour_cfg(FirstLayer {
@@ -3077,18 +3100,64 @@ mod tests {
                 target: 0,
             })
         };
-        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        // A rejected correction no longer relaxes the area cutoff, so asking for
+        // it alone must not turn a dropped wall into an emitted one.
+        assert!(contour_paths(&job, cfg, &never).is_err());
+    }
+
+    #[test]
+    fn rejected_elephant_foot_loop_keeps_no_extra_wall() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 20., 20.),
+            rect_ring(30., 30., 30.2, 30.2),
+        ]);
+        let disabled_cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let disabled = contour_paths(&job, disabled_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 0.5,
+                target: 0,
+            })
+        };
+        let (enabled, notes) = contour_paths(&job, cfg, &never).unwrap();
         assert_eq!(notes.len(), 1);
-        assert!(!notes[0].error);
-        assert!(notes[0].text.contains("広がり補正"));
-        assert!(!paths.is_empty());
-        // Tiny fallback policy: the rejected correction still emits the original
-        // ring with a warning, even though disabled mode would drop it by area.
-        let (min_x, max_x, min_y, max_y) = wall_bounds(&paths, 0);
-        assert!((min_x - 0.).abs() < 1e-6, "{min_x}");
-        assert!((max_x - 0.2).abs() < 1e-6, "{max_x}");
-        assert!((min_y - 0.).abs() < 1e-6, "{min_y}");
-        assert!((max_y - 0.2).abs() < 1e-6, "{max_y}");
+        assert!(notes[0].text.contains("補正"));
+        assert_eq!(
+            layer_wall_count(&disabled, 0),
+            layer_wall_count(&enabled, 0)
+        );
+    }
+
+    #[test]
+    fn non_finite_elephant_foot_warns_and_leaves_output_unchanged() {
+        let job = hollow_contour_job();
+        let plain = contour_paths(&job, first_layer_contour_cfg(FirstLayer::default()), &never)
+            .unwrap()
+            .0;
+        for elephant in [f64::NAN, f64::INFINITY] {
+            let cfg = first_layer_contour_cfg(FirstLayer {
+                elephant,
+                target: 2,
+            });
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert_eq!(paths, plain);
+            assert_eq!(notes.len(), 1);
+            assert!(!notes[0].error);
+            assert!(notes[0].text.contains("有限"), "{}", notes[0].text);
+        }
+    }
+
+    #[test]
+    fn path_capacity_check_bounds_the_rollback() {
+        use crate::gcode_job::MAX_PATHS;
+        assert!(check_path_capacity(0, 0).is_ok());
+        assert!(check_path_capacity(MAX_PATHS - 2, 1).is_ok());
+        assert!(check_path_capacity(MAX_PATHS - 1, 1).is_err());
+        assert!(check_path_capacity(usize::MAX, 1).is_err());
     }
 
     fn tolerance_graph_hole_x(hole_mm: f64, elephant: f64) -> (f64, f64) {
