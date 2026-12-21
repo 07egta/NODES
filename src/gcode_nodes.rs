@@ -3117,4 +3117,1003 @@ mod tests {
             assert!(contour_paths(&j, cfg, &never).is_err());
         }
     }
+
+    fn first_layer_contour_cfg(first: FirstLayer) -> ContourConfig {
+        ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 0,
+            spacing: 1.0,
+            inset: false,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            top: 0,
+            density: 0.,
+            bottom_density: 0.,
+            first,
+        }
+    }
+
+    fn hollow_contour_job() -> GcodeJob {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let job = GcodeJob::new(printer);
+        let mesh = hollow_box(0.0, 20.0, 5.0, 15.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
+        let mut job = job;
+        job.slices = slices;
+        job.profile.layer_h = 1.0;
+        job
+    }
+
+    fn path_max_x(paths: &[PathSeg], layer: u32) -> f64 {
+        paths
+            .iter()
+            .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn outer_max_x(paths: &[PathSeg], layer: u32) -> f64 {
+        paths
+            .iter()
+            .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .fold(f64::MIN, f64::max)
+    }
+
+    #[test]
+    fn first_layer_ports_are_appended_and_disabled_by_default() {
+        let inputs = K::GcodeContour.spec().inputs;
+        let old = [
+            "job",
+            "walls",
+            "order",
+            "bottom_layers",
+            "spacing",
+            "inset",
+            "pattern",
+            "angle",
+            "alternate",
+            "top_layers",
+            "density",
+            "bottom_density",
+        ];
+        assert_eq!(inputs.len(), old.len() + 5);
+        for (input, key) in inputs.iter().zip(old) {
+            assert_eq!(input.key, key);
+        }
+        assert_eq!(inputs[12].key, "elephant_foot");
+        assert_eq!(inputs[12].default, Some(0.));
+        assert!(!inputs[12].integer);
+        assert_eq!(inputs[13].key, "elephant_target");
+        assert_eq!(inputs[13].default, Some(0.));
+        assert!(inputs[13].integer);
+        assert_eq!(inputs[14].key, "brim_width");
+        assert_eq!(inputs[14].default, Some(0.));
+        assert!(!inputs[14].integer);
+        assert_eq!(inputs[15].key, "brim_gap");
+        assert_eq!(inputs[15].default, Some(0.));
+        assert!(!inputs[15].integer);
+        assert_eq!(inputs[16].key, "skirt_gap");
+        assert_eq!(inputs[16].default, Some(0.));
+        assert!(!inputs[16].integer);
+    }
+
+    #[test]
+    fn first_layer_default_is_identical_to_zero_settings() {
+        let job = hollow_contour_job();
+        let (plain, _) =
+            contour_paths(&job, first_layer_contour_cfg(FirstLayer::default()), &never).unwrap();
+        let (explicit_zero, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.,
+                target: 2,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert_eq!(plain, explicit_zero);
+    }
+
+    #[test]
+    fn elephant_foot_outer_hole_and_both_targets_are_first_layer_only() {
+        let job = hollow_contour_job();
+        let (plain, _) =
+            contour_paths(&job, first_layer_contour_cfg(FirstLayer::default()), &never).unwrap();
+        let (outer, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!((outer_max_x(&plain, 0) - outer_max_x(&outer, 0) - 0.2).abs() < 1e-6);
+        assert!((path_max_x(&plain, 0) - path_max_x(&outer, 0)).abs() < 1e-9);
+        assert!((outer_max_x(&plain, 1) - outer_max_x(&outer, 1)).abs() < 1e-9);
+
+        let (holes, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 1,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!((path_max_x(&holes, 0) - path_max_x(&plain, 0) - 0.2).abs() < 1e-6);
+        assert!((outer_max_x(&plain, 0) - outer_max_x(&holes, 0)).abs() < 1e-9);
+        assert!((path_max_x(&plain, 1) - path_max_x(&holes, 1)).abs() < 1e-9);
+
+        let (both, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 2,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!((outer_max_x(&plain, 0) - outer_max_x(&both, 0) - 0.2).abs() < 1e-6);
+        assert!((path_max_x(&both, 0) - path_max_x(&plain, 0) - 0.2).abs() < 1e-6);
+        assert!((outer_max_x(&plain, 1) - outer_max_x(&both, 1)).abs() < 1e-9);
+        assert!((path_max_x(&plain, 1) - path_max_x(&both, 1)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rejected_elephant_foot_collapse_matches_disabled_output() {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let mut job = GcodeJob::new(printer);
+        job.profile.layer_h = 1.0;
+        job.slices = vec![Slice {
+            z_top: 1.0,
+            loops: vec![vec![[0., 0.], [0.2, 0.], [0.2, 0.2], [0., 0.2]]],
+        }];
+        let disabled = ContourConfig {
+            spacing: 0.05,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        assert!(contour_paths(&job, disabled, &never).is_err());
+        let cfg = ContourConfig {
+            spacing: 0.05,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 5.,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        // A rejected correction no longer relaxes the area cutoff, so asking for
+        // it alone must not turn a dropped wall into an emitted one.
+        assert!(contour_paths(&job, cfg, &never).is_err());
+    }
+
+    #[test]
+    fn rejected_elephant_foot_loop_keeps_no_extra_wall() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 20., 20.),
+            rect_ring(30., 30., 30.2, 30.2),
+        ]);
+        let disabled_cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let disabled = contour_paths(&job, disabled_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 0.5,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (enabled, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].text.contains("補正"));
+        assert_eq!(
+            layer_wall_count(&disabled, 0),
+            layer_wall_count(&enabled, 0)
+        );
+    }
+
+    #[test]
+    fn non_finite_elephant_foot_warns_and_leaves_output_unchanged() {
+        let job = hollow_contour_job();
+        let plain = contour_paths(&job, first_layer_contour_cfg(FirstLayer::default()), &never)
+            .unwrap()
+            .0;
+        for elephant in [f64::NAN, f64::INFINITY] {
+            let cfg = first_layer_contour_cfg(FirstLayer {
+                elephant,
+                target: 2,
+                ..FirstLayer::default()
+            });
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert_eq!(paths, plain);
+            assert_eq!(notes.len(), 1);
+            assert!(!notes[0].error);
+            assert!(notes[0].text.contains("有限"), "{}", notes[0].text);
+        }
+    }
+
+    #[test]
+    fn path_capacity_check_bounds_the_rollback() {
+        use crate::gcode_job::MAX_PATHS;
+        assert!(check_path_capacity(0, 0).is_ok());
+        assert!(check_path_capacity(MAX_PATHS - 2, 1).is_ok());
+        assert!(check_path_capacity(MAX_PATHS - 1, 1).is_err());
+        assert!(check_path_capacity(usize::MAX, 1).is_err());
+    }
+
+    fn tolerance_graph_hole_x(hole_mm: f64, elephant: f64) -> (f64, f64) {
+        let mut g = Graph::default();
+        let source = g.add(K::Box, [0., 0.]).unwrap();
+        g.bake_node(
+            source,
+            &Tree::single(Value::Mesh(Arc::new(hollow_box(0., 20., 5., 15.)))),
+        )
+        .unwrap();
+
+        let tolerance = g.add(K::MeshTolerance, [200., 0.]).unwrap();
+        g.node_mut(tolerance).unwrap().params.extend([
+            ("sx".to_string(), 1.),
+            ("sy".to_string(), 1.),
+            ("sz".to_string(), 1.),
+            ("offset".to_string(), 0.),
+            ("hole".to_string(), hole_mm),
+        ]);
+        g.connect(source, tolerance, "mesh").unwrap();
+
+        let printer = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        let slice = g.add(K::GcodeSlice, [0., 0.]).unwrap();
+        g.connect(tolerance, slice, "mesh").unwrap();
+        g.connect(printer, slice, "job").unwrap();
+        g.node_mut(slice)
+            .unwrap()
+            .params
+            .insert("layer_height".into(), 2.);
+
+        let contour = g.add(K::GcodeContour, [0., 0.]).unwrap();
+        g.connect(slice, contour, "job").unwrap();
+        g.node_mut(contour).unwrap().params.extend([
+            ("walls".to_string(), 1.),
+            ("bottom_layers".to_string(), 0.),
+            ("spacing".to_string(), 1.),
+            ("inset".to_string(), 0.),
+            ("top_layers".to_string(), 0.),
+            ("density".to_string(), 0.),
+            ("bottom_density".to_string(), 0.),
+            ("elephant_foot".to_string(), elephant),
+            (
+                "elephant_target".to_string(),
+                if elephant > 0. { 1. } else { 0. },
+            ),
+        ]);
+
+        let tree = eval(&g, contour).unwrap();
+        let Some(Value::Gcode(job)) = tree.branches.values().flatten().next() else {
+            panic!("no gcode job");
+        };
+        let hole_x = |layer: u32| {
+            let xs: Vec<f64> = job
+                .paths
+                .iter()
+                .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+                .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+                .collect();
+            xs.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        let (first, second) = (hole_x(0), hole_x(1));
+        assert!(
+            first.is_finite() && second.is_finite(),
+            "missing hole contours"
+        );
+        (first, second)
+    }
+
+    #[test]
+    fn mesh_tolerance_hole_compensation_and_first_layer_apply_once() {
+        let base = tolerance_graph_hole_x(0., 0.);
+        let global = tolerance_graph_hole_x(0.2, 0.);
+        let combined = tolerance_graph_hole_x(0.2, 0.1);
+
+        // MeshTolerance.hole=0.2 changes the hole diameter by 0.2 mm
+        // (0.1 mm per wall), on both layers.
+        assert!(
+            (global.0 - base.0 - 0.1).abs() < 0.02,
+            "{base:?} {global:?}"
+        );
+        assert!(
+            (global.1 - base.1 - 0.1).abs() < 0.02,
+            "{base:?} {global:?}"
+        );
+        // The first-layer hole correction adds exactly one 0.1 mm wall shift on
+        // layer 0, not a second copy of the global compensation.
+        assert!(
+            (combined.0 - global.0 - 0.1).abs() < 0.02,
+            "{global:?} {combined:?}"
+        );
+        assert!(
+            (combined.1 - global.1).abs() < 1e-9,
+            "layer 1 must not receive the first-layer correction"
+        );
+    }
+
+    fn contour_job_with_loops(loops: Vec<Vec<[f64; 2]>>) -> GcodeJob {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let mut job = GcodeJob::new(printer);
+        job.profile.layer_h = 1.0;
+        job.slices = vec![Slice { z_top: 1.0, loops }];
+        job
+    }
+
+    fn rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    fn wall_bounds(paths: &[PathSeg], layer: u32) -> (f64, f64, f64, f64) {
+        let mut bounds = (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for path in paths
+            .iter()
+            .filter(|path| path.layer == layer && path.kind != PathKind::Infill)
+        {
+            for p in &path.pts {
+                bounds.0 = bounds.0.min(p[0]);
+                bounds.1 = bounds.1.max(p[0]);
+                bounds.2 = bounds.2.min(p[1]);
+                bounds.3 = bounds.3.max(p[1]);
+            }
+        }
+        bounds
+    }
+
+    fn layer_wall_count(paths: &[PathSeg], layer: u32) -> usize {
+        paths
+            .iter()
+            .filter(|path| path.layer == layer && path.kind != PathKind::Infill)
+            .count()
+    }
+
+    #[test]
+    fn over_inset_square_with_preserved_winding_warns_and_keeps_original_wall() {
+        let ring = rect_ring(0., 0., 8., 8.);
+        let flipped = offset_left(&ring, 5.).unwrap();
+        assert!(gcode::signed_area(&ring) * gcode::signed_area(&flipped) > 0.0);
+        assert!(!edges_follow(&ring, &flipped));
+        let cancel = || false;
+        let mut budget = CheckBudget::new(&cancel);
+        assert!(matches!(
+            first_layer_shift(&ring, false, 5., &mut budget).unwrap(),
+            ShiftOutcome::Invalid
+        ));
+
+        let job = contour_job_with_loops(vec![ring]);
+        let cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 5.,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("広がり補正"));
+        let (min_x, max_x, min_y, max_y) = wall_bounds(&paths, 0);
+        assert!((min_x - 0.).abs() < 1e-6, "{min_x}");
+        assert!((max_x - 8.).abs() < 1e-6, "{max_x}");
+        assert!((min_y - 0.).abs() < 1e-6, "{min_y}");
+        assert!((max_y - 8.).abs() < 1e-6, "{max_y}");
+    }
+
+    #[test]
+    fn self_intersecting_shift_is_rejected_and_original_wall_is_kept() {
+        let notch = vec![
+            [0., 0.],
+            [10., 0.],
+            [10., 10.],
+            [6., 10.],
+            [6., 1.],
+            [4., 1.],
+            [4., 10.],
+            [0., 10.],
+        ];
+        let cancel = || false;
+        let mut budget = CheckBudget::new(&cancel);
+        let shifted = offset_left(&notch, 0.5).unwrap();
+        assert!(edges_follow(&notch, &shifted));
+        assert!(gcode::signed_area(&notch) * gcode::signed_area(&shifted) > 0.0);
+        assert!(matches!(
+            first_layer_shift(&notch, false, 0.5, &mut budget).unwrap(),
+            ShiftOutcome::Invalid
+        ));
+        let job = contour_job_with_loops(vec![notch]);
+        let cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 0.5,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("広がり補正"));
+        let (min_x, max_x, min_y, max_y) = wall_bounds(&paths, 0);
+        assert!((min_x - 0.).abs() < 1e-6, "{min_x}");
+        assert!((max_x - 10.).abs() < 1e-6, "{max_x}");
+        assert!((min_y - 0.).abs() < 1e-6, "{min_y}");
+        assert!((max_y - 10.).abs() < 1e-6, "{max_y}");
+    }
+
+    #[test]
+    fn nozzle_inset_loss_falls_back_to_original_wall_with_warning() {
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 2.4, 2.4)]);
+        let cfg = ContourConfig {
+            spacing: 1.2,
+            inset: true,
+            ..first_layer_contour_cfg(FirstLayer {
+                // The shifted ring stays above the 0.5 mm² cutoff; the inset wall then vanishes.
+                elephant: 0.7,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁が消える"));
+        let (min_x, max_x, _, _) = wall_bounds(&paths, 0);
+        assert!((min_x - 0.21).abs() < 1e-6, "{min_x}");
+        assert!((max_x - 2.19).abs() < 1e-6, "{max_x}");
+    }
+
+    #[test]
+    fn thin_wall_crossing_and_touch_revert_first_layer_with_warning() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 30., 30.),
+            rect_ring(5., 5., 25., 25.),
+        ]);
+        let plain_cfg = ContourConfig {
+            spacing: 10.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let plain = contour_paths(&job, plain_cfg, &never).unwrap().0;
+        for first in [
+            FirstLayer {
+                elephant: 3.,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            FirstLayer {
+                elephant: 2.5,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            FirstLayer {
+                elephant: 5.,
+                target: 0,
+                ..FirstLayer::default()
+            },
+            FirstLayer {
+                elephant: 5.,
+                target: 1,
+                ..FirstLayer::default()
+            },
+        ] {
+            let cfg = ContourConfig {
+                spacing: 10.0,
+                ..first_layer_contour_cfg(first)
+            };
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert_eq!(notes.len(), 1, "{first:?}");
+            assert!(!notes[0].error);
+            assert!(notes[0].text.contains("広がり補正"), "{}", notes[0].text);
+            assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+            assert_eq!(paths, plain, "{first:?}");
+        }
+    }
+
+    #[test]
+    fn nesting_change_reverts_first_layer_even_without_boundary_crossing() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 12., 12.),
+            rect_ring(2., 2., 10., 10.),
+        ]);
+        let plain_cfg = ContourConfig {
+            spacing: 4.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let plain = contour_paths(&job, plain_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            spacing: 4.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 3.,
+                target: 2,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("位置関係"));
+        assert!(notes[0].text.contains("取り消し"));
+        assert_eq!(paths, plain);
+    }
+
+    #[test]
+    fn nearby_holes_touch_and_cross_revert_first_layer_with_warning() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 50., 50.),
+            rect_ring(6., 10., 18., 22.),
+            rect_ring(26., 10., 38., 22.),
+        ]);
+        let plain_cfg = ContourConfig {
+            spacing: 6.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let plain = contour_paths(&job, plain_cfg, &never).unwrap().0;
+        for elephant in [4.0, 4.5] {
+            let cfg = ContourConfig {
+                spacing: 6.0,
+                ..first_layer_contour_cfg(FirstLayer {
+                    elephant,
+                    target: 1,
+                    ..FirstLayer::default()
+                })
+            };
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert_eq!(notes.len(), 1, "elephant {elephant}");
+            assert!(!notes[0].error);
+            assert!(notes[0].text.contains("広がり補正"));
+            assert!(notes[0].text.contains("取り消し"));
+            assert_eq!(paths, plain, "elephant {elephant}");
+        }
+    }
+
+    #[test]
+    fn normal_hollow_shape_corrects_without_warnings_and_keeps_valid_near_wall() {
+        let job = hollow_contour_job();
+        let cfg = ContourConfig {
+            spacing: 5.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 2,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert!(notes.is_empty());
+        let mut layer0_max_x: Vec<f64> = paths
+            .iter()
+            .filter(|p| p.layer == 0 && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .collect();
+        layer0_max_x.sort_by(f64::total_cmp);
+        assert_eq!(layer0_max_x.len(), 2);
+        assert!((layer0_max_x[0] - 15.2).abs() < 1e-6, "{layer0_max_x:?}");
+        assert!((layer0_max_x[1] - 19.8).abs() < 1e-6, "{layer0_max_x:?}");
+        assert!((outer_max_x(&paths, 1) - 20.0).abs() < 1e-6);
+
+        let near = ContourConfig {
+            spacing: 5.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 2.4,
+                target: 2,
+                ..FirstLayer::default()
+            })
+        };
+        let (near_paths, near_notes) = contour_paths(&job, near, &never).unwrap();
+        assert!(near_notes.is_empty());
+        let mut near_max_x: Vec<f64> = near_paths
+            .iter()
+            .filter(|p| p.layer == 0 && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .collect();
+        near_max_x.sort_by(f64::total_cmp);
+        assert_eq!(near_max_x.len(), 2);
+        assert!((near_max_x[0] - 17.4).abs() < 1e-6, "{near_max_x:?}");
+        assert!((near_max_x[1] - 17.6).abs() < 1e-6, "{near_max_x:?}");
+    }
+
+    #[test]
+    fn zero_elephant_setting_adds_no_first_layer_checks() {
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 20., 20.)]);
+        let calls = std::cell::Cell::new(0usize);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            false
+        };
+        let cfg = first_layer_contour_cfg(FirstLayer::default());
+        let (paths, notes) = contour_paths(&job, cfg, &cancel).unwrap();
+        assert!(!paths.is_empty());
+        assert!(notes.is_empty());
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn first_layer_validation_honors_cancellation() {
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 20., 20.)]);
+        let calls = std::cell::Cell::new(0usize);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 2
+        };
+        let cfg = first_layer_contour_cfg(FirstLayer {
+            elephant: 0.1,
+            target: 0,
+            ..FirstLayer::default()
+        });
+        let error = contour_paths(&job, cfg, &cancel).unwrap_err();
+        assert!(error.contains("計算を停止しました"), "{error}");
+        assert!(calls.get() >= 2);
+    }
+
+    #[test]
+    fn first_layer_check_budget_exhaustion_reverts_with_warning() {
+        let cancel = || false;
+        let mut limited = CheckBudget::with_limit(1, &cancel);
+        assert!(matches!(
+            first_layer_shift(&rect_ring(0., 0., 20., 20.), false, 0.1, &mut limited).unwrap(),
+            ShiftOutcome::Unproven
+        ));
+
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 150., 150.)]);
+        let cfg = ContourConfig {
+            spacing: 0.2,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 0.1,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("計算量上限"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        let (min_x, max_x, _, _) = wall_bounds(&paths, 0);
+        assert!((min_x - 0.).abs() < 1e-6, "{min_x}");
+        assert!((max_x - 150.).abs() < 1e-6, "{max_x}");
+    }
+
+    #[test]
+    fn wall_validation_reverts_nozzle_crossing_with_two_walls_and_inset() {
+        let job = hollow_contour_job();
+        let base_cfg = ContourConfig {
+            walls: 2,
+            inset: true,
+            spacing: 5.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert_eq!(layer_wall_count(&baseline, 0), 4);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 2.4,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("広がり補正"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_rollback_preserves_nonzero_infill() {
+        let job = hollow_contour_job();
+        let base_cfg = ContourConfig {
+            walls: 2,
+            inset: true,
+            spacing: 5.0,
+            bottom: 1,
+            bottom_density: 100.,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let baseline_infill = baseline
+            .iter()
+            .filter(|path| path.layer == 0 && path.kind == PathKind::Infill)
+            .count();
+        assert!(baseline_infill > 0, "fixture must generate real infill");
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 2.4,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+        let infill = paths
+            .iter()
+            .filter(|path| path.layer == 0 && path.kind == PathKind::Infill)
+            .count();
+        assert_eq!(infill, baseline_infill);
+        assert!(infill > 0);
+    }
+
+    #[test]
+    fn wall_validation_reverts_new_wall_crossing_and_keeps_baseline() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 20., 20.),
+            rect_ring(5., 4., 15., 14.),
+        ]);
+        let base_cfg = ContourConfig {
+            spacing: 5.0,
+            inset: true,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 1.8,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("交差"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_reverts_new_self_intersection_and_keeps_baseline() {
+        let notch = vec![
+            [0., 0.],
+            [10., 0.],
+            [10., 10.],
+            [6., 10.],
+            [6., 1.],
+            [4., 1.],
+            [4., 10.],
+            [0., 10.],
+        ];
+        let job = contour_job_with_loops(vec![notch]);
+        let base_cfg = ContourConfig {
+            spacing: 1.0,
+            walls: 2,
+            inset: false,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert_eq!(layer_wall_count(&baseline, 0), 2);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 0.1,
+                target: 0,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("自己交差"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_reverts_lost_inner_wall_and_keeps_baseline() {
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 3., 3.)]);
+        let base_cfg = ContourConfig {
+            spacing: 1.0,
+            walls: 2,
+            inset: false,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert_eq!(layer_wall_count(&baseline, 0), 2);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 0.8,
+                target: 0,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("欠落"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_rollback_rebuilds_brim_and_skirt_footprint() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(70., 70., 90., 90.),
+            rect_ring(75., 74., 85., 84.),
+        ]);
+        let base_first = FirstLayer {
+            brim_width: 1.0,
+            brim_gap: 0.5,
+            skirt_gap: 1.5,
+            ..FirstLayer::default()
+        };
+        let base_cfg = ContourConfig {
+            spacing: 5.0,
+            inset: true,
+            ..first_layer_contour_cfg(base_first)
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert!(layer_wall_count(&baseline, 0) > 2);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 1.8,
+                target: 2,
+                ..base_first
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn hole_expands_past_outer_and_reverts_to_baseline_with_warning() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 20., 20.),
+            rect_ring(5., 5., 15., 15.),
+        ]);
+        let base_cfg = ContourConfig {
+            spacing: 1.0,
+            inset: true,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 3.0,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("位置関係"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn dumbbell_self_overlap_shift_reverts_to_baseline_with_warning() {
+        let dumbbell = vec![
+            [0., 0.],
+            [10., 0.],
+            [10., 4.5],
+            [20., 4.5],
+            [20., 0.],
+            [30., 0.],
+            [30., 10.],
+            [20., 10.],
+            [20., 5.5],
+            [10., 5.5],
+            [10., 10.],
+            [0., 10.],
+        ];
+        let job = contour_job_with_loops(vec![dumbbell]);
+        let base_cfg = ContourConfig {
+            spacing: 0.5,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 0.6,
+                target: 0,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("広がり補正"), "{}", notes[0].text);
+        assert!(
+            notes[0].text.contains("補正せず") || notes[0].text.contains("取り消し"),
+            "{}",
+            notes[0].text
+        );
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn first_layer_shift_cancel_after_budget_exhaustion_is_err() {
+        let calls = std::cell::Cell::new(0usize);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 2
+        };
+        let mut budget = CheckBudget::with_limit(1, &cancel);
+        let error = match first_layer_shift(&rect_ring(0., 0., 10., 10.), false, 0.1, &mut budget) {
+            Err(error) => error,
+            Ok(_) => panic!("budget exhaustion must not hide a stop"),
+        };
+        assert!(error.contains("計算を停止しました"), "{error}");
+        assert!(calls.get() >= 2);
+    }
+
+    #[test]
+    fn first_layer_wall_validation_is_bounded_and_cancellable() {
+        let wall = Wall {
+            rank: 0,
+            order_key: 0,
+            loop_index: 0,
+            wall_index: 0,
+            kind: PathKind::Outer,
+            ring: rect_ring(0., 0., 10., 10.),
+        };
+        let cancel = || false;
+        let mut normal = CheckBudget::new(&cancel);
+        assert_eq!(
+            validate_first_layer_walls(
+                std::slice::from_ref(&wall),
+                std::slice::from_ref(&wall),
+                &mut normal,
+            )
+            .unwrap(),
+            CheckOutcome::Safe
+        );
+        let mut limited = CheckBudget::with_limit(0, &cancel);
+        assert_eq!(
+            validate_first_layer_walls(
+                std::slice::from_ref(&wall),
+                std::slice::from_ref(&wall),
+                &mut limited,
+            )
+            .unwrap(),
+            CheckOutcome::Unproven
+        );
+        let calls = std::cell::Cell::new(0usize);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 1
+        };
+        let mut cancelled_budget = CheckBudget::new(&stop);
+        let error = validate_first_layer_walls(
+            std::slice::from_ref(&wall),
+            std::slice::from_ref(&wall),
+            &mut cancelled_budget,
+        )
+        .unwrap_err();
+        assert!(error.contains("計算を停止しました"), "{error}");
+    }
 }
