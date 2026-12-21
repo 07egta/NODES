@@ -281,12 +281,20 @@ pub fn check_encoded_size(project: &Project) -> Result<(), String> {
 /// document validation and the manual-save size check replaces it.
 pub fn commit_candidate<T>(
     project: &mut Project,
+    action: &str,
+    oversize_advice: &str,
     edit: impl FnOnce(&mut Project) -> Result<T, String>,
 ) -> Result<T, String> {
     let mut candidate = project.clone();
     let result = edit(&mut candidate)?;
-    candidate.validate()?;
-    check_encoded_size(&candidate)?;
+    candidate
+        .validate()
+        .map_err(|error| format!("{action}。変更後の作品を検証できませんでした: {error}"))?;
+    check_encoded_size(&candidate).map_err(|error| {
+        format!(
+            "{action}。変更後の作品ファイルが上限（8 MB）を超えるためです。{oversize_advice}（{error}）"
+        )
+    })?;
     *project = candidate;
     Ok(result)
 }

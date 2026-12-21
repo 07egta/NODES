@@ -2065,10 +2065,15 @@ impl NodesApp {
     }
     fn load_part_from(&mut self, path: &Path) {
         let at = self.canvas.center_for_add(&self.project);
-        let result = persistence::commit_candidate(&mut self.project, |candidate| {
-            let def_id = cluster::load_part(path, &mut candidate.graph)?;
-            cluster::instantiate(&mut candidate.graph, def_id, at)
-        });
+        let result = persistence::commit_candidate(
+            &mut self.project,
+            "部品を読み込めません",
+            "読み込む部品を小さくするか、大きな値を削除してから再試行してください。",
+            |candidate| {
+                let def_id = cluster::load_part(path, &mut candidate.graph)?;
+                cluster::instantiate(&mut candidate.graph, def_id, at)
+            },
+        );
         match result {
             Ok(id) => {
                 self.canvas.select_only(id);
@@ -2079,13 +2084,25 @@ impl NodesApp {
     }
     fn add_part_instance(&mut self, def_id: u64, looped: bool) {
         let at = self.canvas.center_for_add(&self.project);
-        let result = persistence::commit_candidate(&mut self.project, |candidate| {
-            if looped {
-                cluster::instantiate_loop(&mut candidate.graph, def_id, at)
-            } else {
-                cluster::instantiate(&mut candidate.graph, def_id, at)
-            }
-        });
+        let (action, advice) = if looped {
+            (
+                "部品を反復追加できません",
+                "追加する部品を減らすか、大きな値を削除してから再試行してください。",
+            )
+        } else {
+            (
+                "部品を追加できません",
+                "追加する部品を減らすか、大きな値を削除してから再試行してください。",
+            )
+        };
+        let result =
+            persistence::commit_candidate(&mut self.project, action, advice, |candidate| {
+                if looped {
+                    cluster::instantiate_loop(&mut candidate.graph, def_id, at)
+                } else {
+                    cluster::instantiate(&mut candidate.graph, def_id, at)
+                }
+            });
         match result {
             Ok(id) => self.canvas.select_only(id),
             Err(e) => self.notify(e, true),
@@ -2427,9 +2444,12 @@ impl NodesApp {
     fn make_group(&mut self) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
         let name = format!("グループ {}", self.project.graph.groups.len() + 1);
-        match persistence::commit_candidate(&mut self.project, |candidate| {
-            annotations::add_group(&mut candidate.graph, &ids, &name)
-        }) {
+        match persistence::commit_candidate(
+            &mut self.project,
+            "グループを作成できません",
+            "グループにするノードを減らすか、大きな値を削除してから再試行してください。",
+            |candidate| annotations::add_group(&mut candidate.graph, &ids, &name),
+        ) {
             Ok(_) => self.notify(
                 "グループを作りました。見出しを右クリックで名前・色を変更できます",
                 false,
@@ -12133,6 +12153,10 @@ mod bake_size_preflight_tests {
         assert!(*is_error, "bake rejection reported as success: {message}");
         assert!(message.contains("固定できません"), "{message}");
         assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains("固定するノードを減らすか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
 
         // The same document bakes normally once the padding is removed.
         app.project.graph.nodes.retain(|node| node.id == selected);
@@ -12243,7 +12267,14 @@ mod make_size_preflight_tests {
         assert_eq!(app.canvas.selected, selected_before);
         let (message, is_error) = active_toast(&app);
         assert!(is_error, "group rejection reported as success: {message}");
+        assert!(message.contains("グループを作成できません"), "{message}");
         assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains(
+                "グループにするノードを減らすか、大きな値を削除してから再試行してください"
+            ),
+            "{message}"
+        );
 
         let (project, _, instance) = part_project();
         let mut app = app_with(project);
@@ -12279,7 +12310,12 @@ mod make_size_preflight_tests {
             is_error,
             "part add rejection reported as success: {message}"
         );
+        assert!(message.contains("部品を追加できません"), "{message}");
         assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains("追加する部品を減らすか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
 
         app.add_part_instance(def_id, true);
         assert_eq!(app.project, before);
@@ -12289,7 +12325,12 @@ mod make_size_preflight_tests {
             is_error,
             "part loop rejection reported as success: {message}"
         );
+        assert!(message.contains("部品を反復追加できません"), "{message}");
         assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains("追加する部品を減らすか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
 
         let (project, def_id, _) = part_project();
         let mut app = app_with(project);
@@ -12343,7 +12384,13 @@ mod make_size_preflight_tests {
             is_error,
             "part load rejection reported as success: {message}"
         );
+        assert!(message.contains("部品を読み込めません"), "{message}");
         assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message
+                .contains("読み込む部品を小さくするか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
 
         let (project, _, _) = part_project();
         let mut app = app_with(project);
