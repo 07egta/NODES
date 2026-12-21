@@ -106,6 +106,54 @@ fn checkpoint(app: &mut NodesApp, x: f32) {
     assert_eq!(persistence::load(slot.path()).unwrap(), version(x));
 }
 
+#[test]
+fn periodic_autosave_distinguishes_read_only_previous_from_corruption() {
+    for (read_only, expected_notice) in [
+        (
+            true,
+            "読み取り専用の復旧ファイルを保持し、新しい自動保存を作成しました。",
+        ),
+        (
+            false,
+            "破損した復旧ファイルを保持し、新しい自動保存を作成しました。",
+        ),
+    ] {
+        let root = Scratch::new();
+        let slot = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        slot.save(&version(10.)).unwrap();
+        slot.save(&version(20.)).unwrap();
+        let latest = slot.path().to_path_buf();
+        let previous = latest.with_file_name("previous.morph");
+        let permissions = fs::metadata(&previous).unwrap().permissions();
+        if read_only {
+            let mut readonly = permissions.clone();
+            readonly.set_readonly(true);
+            fs::set_permissions(&previous, readonly).unwrap();
+        } else {
+            fs::write(&previous, b"damaged recovery payload").unwrap();
+        }
+
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = NodesApp::new_with_recovery_path(&cc, None, None, None);
+        app.toast = Default::default();
+        app.recovery_slot = Some(slot);
+        app.project = version(30.);
+        app.dirty = true;
+        app.last_autosave = Instant::now() - RECOVERY_INTERVAL;
+        app.save_recovery();
+
+        if read_only {
+            fs::set_permissions(&previous, permissions).unwrap();
+        }
+        let new = app.recovery_slot.as_ref().unwrap().path();
+        assert_ne!(new, latest.as_path());
+        assert_eq!(persistence::load_recovery(new).unwrap(), version(30.));
+        let notice = app.toast.active().expect("autosave rotation notice");
+        assert!(!notice.error);
+        assert_eq!(notice.message, expected_notice);
+    }
+}
+
 fn write_case(root: &Path, case: &str) {
     let source = root.join("work.morph");
     let legacy = recovery_path().unwrap();

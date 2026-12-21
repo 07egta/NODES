@@ -625,18 +625,36 @@ pub struct RecoverySlot {
     abandoned: Vec<PathBuf>,
 }
 
+/// Why a recovery save moved to a new slot, leaving the old files in place.
+pub enum RecoveryRotationReason {
+    /// An existing checkpoint could not be read or safely replaced.
+    UnusableCheckpoint,
+    /// The previous checkpoint was verified, but is read-only.
+    ReadOnlyPrevious,
+}
+
 /// Why one autosave attempt did not publish a new snapshot.
 enum SlotSaveError {
-    /// The current snapshot cannot be read or replaced. It stays on disk.
-    Unusable(String),
+    /// The slot cannot be reused. Its files stay on disk.
+    Unusable {
+        reason: RecoveryRotationReason,
+        message: String,
+    },
     /// New bytes could not be prepared (size limit, full disk, ...).
     Write(String),
 }
 
 impl SlotSaveError {
+    fn unusable(message: String) -> Self {
+        Self::Unusable {
+            reason: RecoveryRotationReason::UnusableCheckpoint,
+            message,
+        }
+    }
+
     fn into_message(self) -> String {
         match self {
-            Self::Unusable(message) | Self::Write(message) => message,
+            Self::Unusable { message, .. } | Self::Write(message) => message,
         }
     }
 }
@@ -709,23 +727,32 @@ impl RecoverySlot {
 
     /// If the current snapshot cannot be read or replaced (corrupt, failing its
     /// checksum, unreadable, read-only, replaced by a directory, or with a
-    /// damaged fallback), an autosave must not fail forever: reserve a new
-    /// slot, keep the old snapshot and fallback in place, and write the new
-    /// snapshot there. Ordinary storage errors do not rotate slots. Returns
-    /// whether the session moved to a new slot.
+    /// damaged or read-only fallback), reserve a new slot, keep the old
+    /// snapshot and fallback in place, and write the new snapshot there.
+    /// Ordinary storage errors do not rotate slots. Returns whether the
+    /// session moved to a new slot.
     pub fn save_rotating(&mut self, project: &Project) -> Result<bool, String> {
+        self.save_rotating_with_reason(project)
+            .map(|reason| reason.is_some())
+    }
+
+    /// Like `save_rotating`, but returns the reason after a successful rotation.
+    pub fn save_rotating_with_reason(
+        &mut self,
+        project: &Project,
+    ) -> Result<Option<RecoveryRotationReason>, String> {
         project.validate()?;
         let write = |file: &mut BufWriter<File>, bytes: &[u8]| file.write_all(bytes);
         match self.save_current(project, write, || Ok(())) {
-            Ok(()) => Ok(false),
+            Ok(()) => Ok(None),
             Err(SlotSaveError::Write(error)) => Err(error),
-            Err(SlotSaveError::Unusable(reason)) => {
+            Err(SlotSaveError::Unusable { reason, message }) => {
                 self.rotate_to_new_slot().map_err(|error| {
-                    format!("{reason} 新しい自動保存先を作成できませんでした: {error}")
+                    format!("{message} 新しい自動保存先を作成できませんでした: {error}")
                 })?;
                 self.save_current(project, write, || Ok(()))
                     .map_err(SlotSaveError::into_message)?;
-                Ok(true)
+                Ok(Some(reason))
             }
         }
     }
@@ -738,12 +765,12 @@ impl RecoverySlot {
     ) -> Result<(), SlotSaveError> {
         let fallback = self.path.with_file_name("previous.morph");
         let previous = match writable_target(&self.path) {
-            Err(error) => return Err(SlotSaveError::Unusable(error)),
+            Err(error) => return Err(SlotSaveError::unusable(error)),
             Ok(true) => {
                 let bytes =
-                    read_verified_recovery_bytes(&self.path).map_err(SlotSaveError::Unusable)?;
+                    read_verified_recovery_bytes(&self.path).map_err(SlotSaveError::unusable)?;
                 let previous = decode_project(&bytes).map_err(|e| {
-                    SlotSaveError::Unusable(format!("既存の復旧ファイルを保持しました: {e}"))
+                    SlotSaveError::unusable(format!("既存の復旧ファイルを保持しました: {e}"))
                 })?;
                 if previous == *project
                     && same_parameter_bits(&previous.graph, &project.graph)
@@ -753,7 +780,7 @@ impl RecoverySlot {
                     // An unchanged latest snapshot must not conceal a damaged
                     // fallback. Rotate without modifying either generation.
                     if damaged_recovery_checkpoint(&fallback) {
-                        return Err(SlotSaveError::Unusable(
+                        return Err(SlotSaveError::unusable(
                             "前の復旧ファイルが破損しています。候補を保持しました。".into(),
                         ));
                     }
@@ -804,8 +831,13 @@ impl RecoverySlot {
             // overwritten; keep it untouched and continue in a new slot.
             // Other fallback errors (directories, links, transient I/O) keep
             // the current slot.
-            if readonly_fallback.get() || damaged_recovery_checkpoint(&fallback) {
-                SlotSaveError::Unusable(error)
+            if readonly_fallback.get() {
+                SlotSaveError::Unusable {
+                    reason: RecoveryRotationReason::ReadOnlyPrevious,
+                    message: error,
+                }
+            } else if damaged_recovery_checkpoint(&fallback) {
+                SlotSaveError::unusable(error)
             } else {
                 SlotSaveError::Write(error)
             }
