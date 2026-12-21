@@ -1,5 +1,7 @@
 //! Opt-in typed wire beta. Never changes the ordinary desktop save pipeline.
 mod copy;
+#[cfg(test)]
+mod fold_tests;
 pub(crate) use copy::publish_manual_backup;
 
 use eframe::egui;
@@ -9,7 +11,7 @@ use nodes::multi_port::{
     PRIMARY_PORT, PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT, declared_outputs,
     is_copyable_xyz_source,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
     Arc,
@@ -24,6 +26,24 @@ const SHOWN_LIMIT: usize = 256;
 // One conservative UTF-8 leaf limit for copies shared between filesystems.
 const PORTABLE_COPY_FILENAME_BYTES: usize = 255;
 const AXES: [(u32, &str); 3] = [(X_PORT, "X"), (Y_PORT, "Y"), (Z_PORT, "Z")];
+
+/// One node's wrapped rows. An expanded node's title row is only as tall as the
+/// title (like the former standalone title label), so folding controls do not
+/// push compact layouts down; the port controls keep the themed size.
+fn node_rows<R>(ui: &mut egui::Ui, folded: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let interact = ui.spacing().interact_size;
+    ui.scope(|ui| {
+        if !folded {
+            ui.spacing_mut().interact_size.y = 0.0;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size = interact;
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
 
 fn source_caption(source_kinds: &HashMap<NodeId, NodeKind>, endpoint: PortRef) -> String {
     // Port IDs are scoped to a kind; Dispatch A (port 1) is not Point X.
@@ -207,6 +227,8 @@ struct Editor {
     filename: String,
     copy_ime: CopyIme,
     node_filter: NodeFilter,
+    // View-only state: a new editor starts expanded, even for reused node IDs.
+    folded_nodes: HashSet<NodeId>,
     notice: String,
     last_copy: Option<PathBuf>,
     close: CloseState,
@@ -261,6 +283,7 @@ impl Editor {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close,
@@ -532,6 +555,52 @@ impl Editor {
         }
     }
 
+    /// Only the presentation changes: neither the session lease nor the pending
+    /// endpoint is touched. Keep title controls out of the existing port Tab order.
+    fn fold_header(&mut self, ui: &mut egui::Ui, id: NodeId, title: &str, folded: bool) {
+        let hint = if folded {
+            "展開する"
+        } else {
+            "折りたたむ"
+        };
+        let (icon, arrow) = ui.allocate_exact_size(egui::vec2(14., 14.), egui::Sense::CLICK);
+        let c = icon.center();
+        let points = if folded {
+            [
+                c + egui::vec2(-2., -4.),
+                c + egui::vec2(2., 0.),
+                c + egui::vec2(-2., 4.),
+            ]
+        } else {
+            [
+                c + egui::vec2(-4., -2.),
+                c + egui::vec2(0., 2.),
+                c + egui::vec2(4., -2.),
+            ]
+        };
+        ui.painter().add(egui::Shape::line(
+            points.to_vec(),
+            egui::Stroke::new(1.5_f32, crate::theme::muted()),
+        ));
+        let arrow = arrow.on_hover_text(hint);
+        let title = ui
+            .add(egui::Label::new(title).truncate().sense(egui::Sense::CLICK))
+            .on_hover_text(format!("{title}\nクリックまたは右クリックで{hint}"));
+        if arrow.clicked()
+            || arrow.secondary_clicked()
+            || title.clicked()
+            || title.secondary_clicked()
+        {
+            if folded {
+                self.folded_nodes.remove(&id);
+            } else {
+                self.folded_nodes.insert(id);
+            }
+            // Finish the current frame using one consistent layout snapshot.
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn input_source(&self, to: NodeId, key: &str) -> Option<PortRef> {
         self.session
             .document()
@@ -752,7 +821,7 @@ impl eframe::App for Editor {
                         (false, true) => "点（値として固定）",
                         (false, false) => "点",
                     };
-                    (n.id, node_caption(n, kind))
+                    (n.id, n.kind, node_caption(n, kind))
                 })
                 .collect();
             const ADD: &[(&str, &str)] = &[("a", "A"), ("b", "B")];
@@ -786,13 +855,21 @@ impl eframe::App for Editor {
                 let mut first_output = None;
                 let mut first_input = None;
                 ui.heading("点・ベクトルの出力");
-                for (id, title) in sources {
-                    ui.add(egui::Label::new(&title).truncate()).on_hover_text(title);
-                    ui.horizontal_wrapped(|ui| {
+                for (id, kind, title) in sources {
+                    let folded = self.folded_nodes.contains(&id);
+                    node_rows(ui, folded, |ui| {
+                        self.fold_header(ui, id, &title, folded);
+                        if !folded {
+                            ui.end_row();
+                        }
+                        // Both modes use the same output buttons and endpoint IDs.
                         for (port, axis) in AXES {
                             let endpoint = PortRef { node: id, port };
                             let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
                             let output = ui.push_id(("source", id, port), |ui| ui.add(egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))).inner;
+                            let output = output.on_hover_ui(|ui| {
+                                ui.label(crate::output_port_metadata::tooltip(kind, port));
+                            });
                             if output.clicked() {
                                 output.request_focus();
                                 match self.session.begin_wire(endpoint) {
@@ -809,9 +886,14 @@ impl eframe::App for Editor {
                 }
                 ui.heading("接続先の入力");
                 for (id, title, inputs) in targets {
-                    ui.add(egui::Label::new(&title).truncate()).on_hover_text(title);
-                    for &(key, name) in inputs {
-                        ui.horizontal_wrapped(|ui| {
+                    let folded = self.folded_nodes.contains(&id);
+                    node_rows(ui, folded, |ui| {
+                        self.fold_header(ui, id, &title, folded);
+                        for &(key, name) in inputs {
+                            if !folded {
+                                ui.end_row();
+                            }
+                            // Fold only row breaks; input actions, captions and removal remain.
                             let old = self.input_source(id, key);
                             let selection = self.pending.as_ref().map(|(endpoint, _)| *endpoint);
                             let replacing = matches!((old, selection), (Some(old), Some(next)) if old != next);
@@ -835,7 +917,14 @@ impl eframe::App for Editor {
                             }
 
                             if let Some(source) = self.input_source(id, key) {
-                                ui.label(format!("← {}", source_caption(&source_kinds, source)));
+                                ui.label(format!("← {}", source_caption(&source_kinds, source)))
+                                    .on_hover_ui(|ui| {
+                                        if let Some(&kind) = source_kinds.get(&source.node) {
+                                            ui.label(crate::output_port_metadata::tooltip(kind, source.port));
+                                        } else {
+                                            ui.label("出力元の宣言なし / Source declaration unavailable");
+                                        }
+                                    });
                                 let remove = ui.push_id(("disconnect", id, key), |ui|
                                     ui.add_enabled(self.pending.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線を外す")))
                                 ).inner;
@@ -843,8 +932,8 @@ impl eframe::App for Editor {
                                     self.disconnect(id, key, name, source);
                                 }
                             }
-                        });
-                    }
+                        }
+                    });
                 }
                 ui.label("絞り込み後、出力元と接続先はそれぞれ最大256ノードまで表示します。");
                 // Focus only after both lists handle their events. A coincident
@@ -1055,6 +1144,7 @@ mod tests {
             filename: "未変換.morph".into(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -1192,6 +1282,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -1287,6 +1378,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -1553,6 +1645,7 @@ mod tests {
                 filename: String::new(),
                 copy_ime: CopyIme::default(),
                 node_filter: NodeFilter::default(),
+                folded_nodes: HashSet::new(),
                 notice: String::new(),
                 last_copy: None,
                 close: CloseState::default(),
@@ -1664,6 +1757,7 @@ mod tests {
                 filename: String::new(),
                 copy_ime: CopyIme::default(),
                 node_filter: NodeFilter::default(),
+                folded_nodes: HashSet::new(),
                 notice: String::new(),
                 last_copy: None,
                 close: CloseState::default(),
@@ -2483,6 +2577,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -2979,6 +3074,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -3257,6 +3353,7 @@ mod tests {
             filename: "未保存のコピー名.morph".into(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -3363,6 +3460,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -3424,6 +3522,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -3696,6 +3795,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -3801,6 +3901,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -3974,6 +4075,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),
@@ -4110,6 +4212,7 @@ mod tests {
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
             notice: String::new(),
             last_copy: None,
             close: CloseState::default(),

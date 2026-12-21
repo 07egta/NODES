@@ -444,6 +444,33 @@ impl eframe::App for Setup {
     }
 }
 
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([780.0, 820.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "NODES AI 接続",
+        options,
+        Box::new(|cc| {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "nodes-jp".into(),
+                egui::FontData::from_static(include_bytes!("../../assets/MorphletJP.ttf")).into(),
+            );
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("nodes-jp".into());
+            }
+            cc.egui_ctx.set_fonts(fonts);
+            Ok(Box::new(Setup::default()))
+        }),
+    )
+}
+
 #[cfg(test)]
 mod recovery_integration_tests {
     use super::*;
@@ -488,31 +515,4 @@ mod recovery_integration_tests {
         ));
         assert!(setup.checking.is_none());
     }
-}
-
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([780.0, 820.0]),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "NODES AI 接続",
-        options,
-        Box::new(|cc| {
-            let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert(
-                "nodes-jp".into(),
-                egui::FontData::from_static(include_bytes!("../../assets/MorphletJP.ttf")).into(),
-            );
-            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                fonts
-                    .families
-                    .entry(family)
-                    .or_default()
-                    .push("nodes-jp".into());
-            }
-            cc.egui_ctx.set_fonts(fonts);
-            Ok(Box::new(Setup::default()))
-        }),
-    )
 }

@@ -342,3 +342,93 @@ fn native_graph_failure_and_nonscalar_output_are_not_fitness_values() {
     assert_eq!(report.failed, 4);
     assert!(report.pareto_front.is_empty());
 }
+
+#[test]
+fn observed_graph_progress_and_verified_atomic_adoption() {
+    let mut graph = Graph::default();
+    let x = node(&mut graph, NodeKind::Number);
+    let problem = GraphProblem {
+        variables: vec![x],
+        objectives: vec![x],
+        constraints: vec![x],
+    };
+    let config = SearchConfig {
+        bounds: vec![bound(0., 1.)],
+        objectives: vec![Direction::Maximize],
+        constraints: vec![Constraint {
+            relation: Relation::AtMost,
+            target: 0.5,
+            tolerance: 0.,
+            scale: 1.,
+        }],
+        population: 4,
+        generations: 2,
+        evaluation_budget: 7,
+        ..Default::default()
+    };
+    let expected = graph.clone();
+    let mut updates = Vec::new();
+    let result = optimize_graph_observed(&graph, &problem, &config, &|| false, |p| {
+        updates.push(p.clone());
+    })
+    .unwrap();
+    assert_eq!(updates, result.history);
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0].evaluations, 4);
+    assert_eq!(updates[1].evaluations, 7);
+    assert_eq!(result.completed_generations, 1);
+    let best = &result.pareto_front[0];
+    assert_eq!(best.genes, vec![0.5]);
+    assert_eq!(best.objectives, vec![0.5]);
+    let mut forged = best.clone();
+    forged.genes[0] = 1.;
+    assert!(
+        apply_graph_candidate(&mut graph, &expected, &problem, &config, &forged, &|| false)
+            .is_err()
+    );
+    assert_eq!(graph, expected);
+    forged = best.clone();
+    forged.objectives[0] = 0.;
+    assert!(
+        apply_graph_candidate(&mut graph, &expected, &problem, &config, &forged, &|| false)
+            .is_err()
+    );
+    assert_eq!(graph, expected);
+    assert!(
+        apply_graph_candidate(&mut graph, &expected, &problem, &config, best, &|| true).is_err()
+    );
+    assert_eq!(graph, expected);
+    apply_graph_candidate(&mut graph, &expected, &problem, &config, best, &|| false).unwrap();
+    assert_eq!(graph.node(x).unwrap().params["value"], 0.5);
+    let applied = graph.clone();
+    assert!(
+        apply_graph_candidate(&mut graph, &expected, &problem, &config, best, &|| false).is_err()
+    );
+    assert_eq!(graph, applied);
+}
+
+#[test]
+fn observation_can_cancel_after_a_complete_batch() {
+    let config = SearchConfig {
+        population: 4,
+        ..Default::default()
+    };
+    let flag = AtomicBool::new(false);
+    let mut progress = Vec::new();
+    let report = search_observed(
+        &config,
+        &|| flag.load(Ordering::Relaxed),
+        |x, _| observation(vec![x[0] * x[0]], vec![]),
+        |p| {
+            progress.push(p.clone());
+            flag.store(true, Ordering::Relaxed);
+        },
+    )
+    .unwrap();
+    assert_eq!(report.reason, StopReason::Cancelled);
+    assert_eq!(report.completed_generations, 1);
+    assert_eq!(report.evaluations, 4);
+    assert_eq!(report.interrupted, 0);
+    assert_eq!(report.history, progress);
+    assert_eq!(report.pareto_front[0].objectives, vec![0.]);
+}

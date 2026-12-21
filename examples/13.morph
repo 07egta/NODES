@@ -75,7 +75,7 @@
           "place": 1.0
         },
         "inputs": {
-          "job": 2,
+          "job": 9,
           "mesh": 0
         },
         "preview": false
@@ -158,9 +158,26 @@
           "geometry": 0
         },
         "preview": false
+      },
+      {
+        "id": 9,
+        "kind": "gcode_z_hop",
+        "name": "Zホップ",
+        "position": [
+          262.0,
+          450.0
+        ],
+        "params": {
+          "height": 0.4,
+          "min_travel": 2.0
+        },
+        "inputs": {
+          "job": 2
+        },
+        "preview": false
       }
     ],
-    "next_id": 9
+    "next_id": 10
   },
   "pan": [
     24.0,

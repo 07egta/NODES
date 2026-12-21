@@ -1,10 +1,6 @@
 name: AI destination display fixture
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/bin/nodes-ai-connect.rs'
-      - 'src/bin/nodes_ai_connect/**'
-      - '.github/workflows/ai-destination-display.yml'
   workflow_dispatch:
 
 permissions:
