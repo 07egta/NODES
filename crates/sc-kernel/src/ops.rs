@@ -1235,6 +1235,65 @@ pub(crate) fn check_certified_box_presence(a: &Body, b: &Body, op: BoolOp, prese
     })
 }
 
+/// Whether `a` and `b` enclose the same solid: the very same body, or two bodies whose
+/// boundaries lie on each other (a part symmetric about a plane and its mirror image, one part
+/// placed twice). The numerical intersection of surfaces that lie on one another can run for
+/// minutes without looking at a cancel request (a torus joined with its own mirror image), and
+/// the sampled shortcut ([`trivial`]) that answers such pairs gives up on meshes as fine as a
+/// torus needs, so they are answered here first.
+///
+/// Closed bodies with the same boundary are the same solid. The boundaries are compared on
+/// meshes refined to within a tolerance of their faces, whose corners lie on the faces: every
+/// corner of each mesh must lie within twice that tolerance of the other mesh, and every face
+/// must have triangles. `meshes` are the bodies meshed at `tol`, the step the boolean checks its
+/// results on: they turn away bodies that only look alike (two equal boxes side by side), and
+/// a second pass on meshes four times finer then holds the boundaries to half of `tol`. Their
+/// volumes must agree to 0.1% first, well inside the slack a boolean's result is held to.
+fn coincident_operands(a: &Body, b: &Body, meshes: (&solidcraft_geom::Mesh, &solidcraft_geom::Mesh), tol: f64) -> bool {
+    if a.same_shape(b) {
+        return true;
+    }
+    if a.is_mesh() || b.is_mesh() || !(tol > 0.0) || crate::watch::is_cancelled() {
+        return false;
+    }
+    let (va, vb) = (meshes.0.measure().volume, meshes.1.measure().volume);
+    if !(va.is_finite() && vb.is_finite() && va > 0.0 && vb > 0.0) || (va - vb).abs() > 1e-3 * va.max(vb) {
+        return false;
+    }
+    guard("coincident operands", || {
+        let closed = |body: &Body| body.solid.boundaries().iter().all(|s| s.shell_condition() == truck_topology::shell::ShellCondition::Closed);
+        if !closed(a) || !closed(b) {
+            return Ok(false);
+        }
+        let covers = |body: &Body, mesh: &solidcraft_geom::Mesh| {
+            let mut meshed = vec![false; body.face_count()];
+            for &f in &mesh.tri_face {
+                if let Some(m) = meshed.get_mut(f as usize) {
+                    *m = true;
+                }
+            }
+            meshed.iter().all(|&m| m)
+        };
+        let lies_on = |from: &solidcraft_geom::Mesh, on: &solidcraft_geom::Mesh, reach: f64| {
+            let tree = solidcraft_geom::compare::TriangleTree::new(on);
+            !from.positions.is_empty() && from.positions.iter().all(|&p| tree.nearest(p).is_some_and(|(d, _)| d <= reach))
+        };
+        let agree = |ma: &solidcraft_geom::Mesh, mb: &solidcraft_geom::Mesh, tol: f64| {
+            let reach = 2.0 * tol + a.size().max(b.size()) * 1e-9;
+            covers(a, ma) && covers(b, mb) && lies_on(ma, mb, reach) && lies_on(mb, ma, reach) && !crate::watch::is_cancelled()
+        };
+        if !agree(meshes.0, meshes.1, tol) {
+            return Ok(false);
+        }
+        let fine = tol / 4.0;
+        Ok(match (a.tessellate_with(fine, true), b.tessellate_with(fine, true)) {
+            (Ok(ma), Ok(mb)) => agree(&ma, &mb, fine),
+            _ => false,
+        })
+    })
+    .unwrap_or(false)
+}
+
 fn built_boxes_clearly_apart(a: &Body, b: &Body) -> bool {
     let (Some(ba), Some(bb)) = (built_box_bounds(a), built_box_bounds(b)) else { return false };
     let max_abs = |v: Vec3| v.x.abs().max(v.y.abs()).max(v.z.abs());
@@ -1344,6 +1403,12 @@ where
         (Some(ma), Some(mb)) => (ma.measure().volume, mb.measure().volume),
         _ => (volume(a), volume(b)),
     };
+    // The same solid twice: a join or an overlap is the solid itself, a cut leaves nothing.
+    if let (Some(ma), Some(mb)) = &meshes
+        && coincident_operands(a, b, (ma, mb), tol_m)
+    {
+        return Ok(if op == BoolOp::Cut { None } else { Some(recorded::operand(a, 0, &counts)) });
+    }
     let slack = 2e-3 * (va + vb) + 1e-9;
     // Where a result's edges can run: a candidate with an edge far outside the operands is
     // discarded before it is meshed (#3020), as meshing such a face may never finish.
@@ -2775,6 +2840,10 @@ mod placement_tests;
 #[cfg(test)]
 #[path = "bore_union_tests.rs"]
 mod bore_union_tests;
+
+#[cfg(test)]
+#[path = "coincident_operands_tests.rs"]
+mod coincident_operands_tests;
 
 #[path = "tool_reseam.rs"]
 mod tool_reseam;
