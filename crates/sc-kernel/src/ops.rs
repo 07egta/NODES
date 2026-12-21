@@ -1114,19 +1114,15 @@ fn swept_prism(a: &Body, b: &Body, op: BoolOp) -> Option<Body> {
     plausible(volume(&body), op, va, vb, 2e-3 * (va + vb) + 1e-9).then_some(body)
 }
 
-/// On small construction-certified boxes, six planar faces with straight
-/// trims are bounded by their vertices. This is not valid for a general
-/// B-rep (even a planar disc), and a nonfinite or uncertain bound must fall
+/// Exact live axis-aligned rectangle solid, independent of construction tags.
+/// This is not valid for a general B-rep (even a planar disc). Imported
+/// tolerance markers, meshes, uncertain bounds and inwards trim loops fall
 /// through to the existing Boolean.
-fn built_box_bounds(body: &Body) -> Option<solidcraft_geom::Aabb3> {
+fn live_axis_box_bounds(body: &Body) -> Option<solidcraft_geom::Aabb3> {
     if body.is_mesh() || body.boundary_tol.is_some() || body.shell_count() != 1 || body.face_count() != 6 || body.vertex_count() != 8 {
         return None;
     }
     if body.solid.boundaries()[0].shell_condition() != truck_topology::shell::ShellCondition::Closed {
-        return None;
-    }
-    let sources = body.face_sources()?;
-    if sources.len() != 6 || !sources.iter().all(|s| matches!(s, Some(crate::FaceSource::Box { .. }))) {
         return None;
     }
     let xyz = |p: mt::Point3| [p.x, p.y, p.z];
@@ -1212,6 +1208,21 @@ fn built_box_bounds(body: &Body) -> Option<solidcraft_geom::Aabb3> {
     Some(bb)
 }
 
+/// Leave the existing material-presence and section certificate scoped to
+/// construction-tagged boxes. Source-less boxes can only take the positive
+/// clearance shortcut below; explicitly non-box roles cannot qualify.
+fn built_box_bounds(body: &Body) -> Option<solidcraft_geom::Aabb3> {
+    let sources = body.face_sources()?;
+    if sources.len() != 6 || !sources.iter().all(|s| matches!(s, Some(crate::FaceSource::Box { .. }))) {
+        return None;
+    }
+    live_axis_box_bounds(body)
+}
+
+fn clearance_box_bounds(body: &Body) -> Option<solidcraft_geom::Aabb3> {
+    if body.face_sources().is_none() { live_axis_box_bounds(body) } else { built_box_bounds(body) }
+}
+
 /// Reject impossible empty/nonempty results for two construction-certified live
 /// axis-aligned boxes. Compare represented endpoints, not sampled meshes or a
 /// volume product: a positive-width slab is material even below chord tolerance.
@@ -1236,7 +1247,15 @@ pub(crate) fn check_certified_box_presence(a: &Body, b: &Body, op: BoolOp, prese
 }
 
 fn built_boxes_clearly_apart(a: &Body, b: &Body) -> bool {
-    let (Some(ba), Some(bb)) = (built_box_bounds(a), built_box_bounds(b)) else { return false };
+    boxes_clearly_apart_with(a, b, built_box_bounds)
+}
+
+fn intersection_boxes_clearly_apart(a: &Body, b: &Body) -> bool {
+    boxes_clearly_apart_with(a, b, clearance_box_bounds)
+}
+
+fn boxes_clearly_apart_with(a: &Body, b: &Body, bounds: impl Fn(&Body) -> Option<solidcraft_geom::Aabb3>) -> bool {
+    let (Some(ba), Some(bb)) = (bounds(a), bounds(b)) else { return false };
     let max_abs = |v: Vec3| v.x.abs().max(v.y.abs()).max(v.z.abs());
     let coord = [ba.min, ba.max, bb.min, bb.max].into_iter().map(max_abs).fold(0.0_f64, f64::max);
     // Keep enough clearance for the old sampler's 3x chord tolerance on
@@ -1281,7 +1300,12 @@ where
         });
         record::counts(&[a, b])
     };
-    if matches!(op, BoolOp::Cut | BoolOp::Intersect) && built_boxes_clearly_apart(a, b) {
+    let clearly_apart = match op {
+        BoolOp::Cut => built_boxes_clearly_apart(a, b),
+        BoolOp::Intersect => intersection_boxes_clearly_apart(a, b),
+        BoolOp::Union => false,
+    };
+    if clearly_apart {
         return Ok(if op == BoolOp::Cut { Some(recorded::operand(a, 0, &operand_counts())) } else { None });
     }
     let size = a.size().max(b.size());
@@ -3409,6 +3433,80 @@ mod working_frame_tests {
         // operator norm, which the frame's translation (6e4 mm here) inflates many times over.
         for t in tolerances {
             assert!((t / tol - 1.).abs() < 1e-9, "tolerance {t} against {tol}");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod portable_clearance_production_tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    fn portable_rect(x: f64) -> Result<Body> {
+        let source = crate::box_solid(Vec3::X * x, Vec3::new(x + 10., 10., 10.))?;
+        crate::from_portable_brep(source.inspection_topology()?.0)
+    }
+
+    #[test]
+    fn source_less_exact_boxes_use_the_shortcut_only_with_positive_clearance() -> Result<()> {
+        let a = portable_rect(0.)?;
+        let separated = portable_rect(12.)?;
+        assert!(a.face_sources().is_none());
+        assert!(built_box_bounds(&a).is_none(), "do not broaden final presence certification");
+        assert!(clearance_box_bounds(&a).is_some());
+        for b in [portable_rect(9.)?, portable_rect(10.)?, portable_rect(10.000001)?, separated.clone().with_boundary_tol(Some(0.001))] {
+            assert!(!intersection_boxes_clearly_apart(&a, &b));
+        }
+        let curved = crate::cylinder(Vec3::X * 20., Vec3::Z, 5., 10.)?;
+        let curved = crate::from_portable_brep(curved.inspection_topology()?.0)?;
+        assert!(clearance_box_bounds(&curved).is_none());
+        assert!(!built_boxes_clearly_apart(&a, &separated), "source-less Cut remains unchanged");
+        assert!(!built_boxes_clearly_apart(&separated, &a), "source-less Cut remains unchanged");
+        assert!(intersection_boxes_clearly_apart(&a, &separated));
+        assert!(intersection_boxes_clearly_apart(&separated, &a));
+        let no_intersection = |_: &Body, _: &Body, _, _, _| panic!("exact positive clearance must skip the numerical intersection");
+        for (x, y) in [(&a, &separated), (&separated, &a)] {
+            assert!(boolean_whole_with(x, y, BoolOp::Intersect, false, &no_intersection)?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn source_less_box_public_retry_preserves_diagnostics_history_and_cancellation() -> Result<()> {
+        let left = portable_rect(0.)?;
+        for (gap, expect_shortcut) in [(0., false), (2., true)] {
+            let right = portable_rect(10. + gap)?;
+            for (a, b) in [(&left, &right), (&right, &left)] {
+                assert!(!built_boxes_clearly_apart(a, b));
+                assert_eq!(intersection_boxes_clearly_apart(a, b), expect_shortcut);
+                for op in [BoolOp::Cut, BoolOp::Intersect] {
+                    let (before, diagnostics) = crate::capture_boolean_diagnostics(|| boolean(a, b, op));
+                    let before = before?;
+                    assert_eq!(before.is_some(), op == BoolOp::Cut);
+                    assert!(diagnostics.events.is_empty());
+                    let polls = Arc::new(AtomicUsize::new(0));
+                    let n = polls.clone();
+                    let cancelled = crate::watch::cancellable(Arc::new(move || n.fetch_add(1, Ordering::Relaxed) > 0), || boolean(a, b, op));
+                    assert!(matches!(cancelled, Err(KernelError::Failed(reason)) if reason == "boolean cancelled"));
+                    assert_eq!(polls.load(Ordering::Relaxed), 2);
+                    assert!(!crate::watch::is_cancelled());
+                    let (retry, again) = crate::capture_boolean_diagnostics(|| boolean(a, b, op));
+                    let retry = retry?;
+                    assert_eq!(diagnostics, again);
+                    assert_eq!(before.is_some(), retry.is_some());
+                    if let (Some(kept), Some(retried)) = (before, retry) {
+                        assert!(Arc::ptr_eq(&a.solid, &kept.solid));
+                        assert!(Arc::ptr_eq(&a.solid, &retried.solid));
+                        assert_eq!(kept.inspection_topology()?.0, a.inspection_topology()?.0);
+                        assert_eq!(kept.history(), retried.history());
+                        kept.history().unwrap().check(&kept, &[a, b])?;
+                    }
+                }
+            }
         }
         Ok(())
     }
