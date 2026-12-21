@@ -160,7 +160,7 @@ impl Work<'_> {
         if self.evaluations > self.limit {
             return Err(BUDGET);
         }
-        if self.evaluations % 512 == 0 && (self.stop)() {
+        if self.evaluations & 511 == 0 && (self.stop)() {
             return Err(CANCELLED);
         }
         let j = s.jet(u, v).ok_or(EVAL)?;
