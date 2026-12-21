@@ -2024,25 +2024,30 @@ const WORKING_SIZE: f64 = 100.0;
 /// reflection. Only such transforms preserve a surface of revolution's handedness and profile
 /// representation when they are baked into a rebuilt [`mt::RevolutedCurve`].
 fn similarity_preserving_orientation(m: &mt::Matrix4) -> bool {
-    use mt::Transform;
     if m.x.w != 0.0 || m.y.w != 0.0 || m.z.w != 0.0 || m.w.w != 1.0 {
         return false;
     }
-    let column = |v: mt::Vector3| Vec3::new(v.x, v.y, v.z);
-    let x = column(m.transform_vector(mt::Vector3::new(1., 0., 0.)));
-    let y = column(m.transform_vector(mt::Vector3::new(0., 1., 0.)));
-    let z = column(m.transform_vector(mt::Vector3::new(0., 0., 1.)));
-    let (lx, ly, lz) = (x.len(), y.len(), z.len());
-    let scale = (lx + ly + lz) / 3.0;
-    let tol = 1e-9 * scale;
-    if !(scale.is_finite() && scale > 0.0 && (lx - scale).abs() <= tol && (ly - scale).abs() <= tol && (lz - scale).abs() <= tol) {
+    let [x, y, z, translation] = [m.x, m.y, m.z, m.w].map(|c| Vec3::new(c.x, c.y, c.z));
+    if ![x, y, z, translation].into_iter().all(Vec3::is_finite) {
         return false;
     }
-    let dot_tol = 1e-9 * scale * scale;
-    if x.dot(y).abs() > dot_tol || x.dot(z).abs() > dot_tol || y.dot(z).abs() > dot_tol {
+    let max_component = [x, y, z].into_iter().flat_map(|v| [v.x.abs(), v.y.abs(), v.z.abs()]).fold(0.0, f64::max);
+    if max_component == 0.0 {
         return false;
     }
-    x.dot(y.cross(z)) > 0.0
+    // Scale out the magnitude before forming the Gram matrix MᵀM or testing the
+    // determinant sign, so neither overflows for large transforms. A similarity
+    // has a scalar Gram matrix. Allow eight epsilons relative to its mean
+    // diagonal for component division, three-term dot products and averaging.
+    // This is a rounding allowance, not a geometric tolerance: a larger
+    // discrepancy must keep the affine surface and its boundary curves aligned.
+    let [x, y, z] = [x / max_component, y / max_component, z / max_component];
+    let diagonal = [x.dot(x), y.dot(y), z.dot(z)];
+    let scale_squared = diagonal.into_iter().sum::<f64>() / 3.0;
+    let tolerance = 8.0 * f64::EPSILON * scale_squared;
+    diagonal.into_iter().all(|d| (d - scale_squared).abs() <= tolerance)
+        && [x.dot(y), x.dot(z), y.dot(z)].into_iter().all(|d| d.abs() <= tolerance)
+        && x.dot(y.cross(z)) > 0.0
 }
 
 /// A uniform scaling about the operands' centre that brings them to [`WORKING_SIZE`], and its
@@ -2069,7 +2074,7 @@ impl WorkingFrame {
     /// out, a rebuilt surface keeps the `back` record, so later searches on the result run at
     /// the working size too.
     fn placed(&self, solid: &Solid, into: bool) -> Solid {
-        use mt::{Invertible, Transform, Transformed};
+        use mt::{InnerSpace, Invertible, Transform, Transformed};
         let (matrix, factor) = if into { (self.into, self.scale) } else { (self.back, 1.0 / self.scale) };
         solid.mapped(
             &|p: &mt::Point3| matrix.transform_point(*p),
@@ -2086,6 +2091,11 @@ impl WorkingFrame {
                     let entity = p.entity();
                     let composed = matrix * *p.transform();
                     let axis = composed.transform_vector(entity.axis());
+                    // The constructor divides by the axis length. Keep the
+                    // matrix path if the composed scale makes its norm unusable.
+                    if !axis.magnitude2().is_normal() {
+                        return surface.transformed(matrix);
+                    }
                     let rebuilt = mt::RevolutedCurve::by_revolution(
                         entity.entity_curve().transformed(composed),
                         composed.transform_point(entity.origin()),
@@ -3299,6 +3309,62 @@ mod working_frame_tests {
         assert!(!similarity_preserving_orientation(&nonuniform));
         let shear = Matrix4::new(1., 0., 0., 0., 0.25, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
         assert!(!similarity_preserving_orientation(&shear));
+        let large_shear = Matrix4::new(8e159, 6e159, 0., 0., 0., 1e160, 0., 0., 0., 0., 1e160, 0., 0., 0., 0., 1.);
+        assert!(!similarity_preserving_orientation(&large_shear));
+    }
+
+    #[test]
+    fn tiny_distortions_keep_the_revolved_surface_transform() -> Result<()> {
+        let sphere = crate::sphere(Vec3::ZERO, 4e4)?;
+        let eps = 2f64.powi(-31);
+        let shear = mt::Matrix4::new(1., 0., 0., 0., eps, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
+        let stretch = mt::Matrix4::from_nonuniform_scale(1. + eps, 1., 1.);
+        for transform in [shear, stretch] {
+            let placed = placed_topology(&sphere.solid, transform)?;
+            let frame = working_frame(&placed, &placed).expect("large sphere needs a working frame");
+            let moved = frame.placed(&placed, true);
+            for face in moved.face_iter() {
+                let mt::Surface::RevolutedCurve(surface) = face.surface() else {
+                    panic!("expected a revolved sphere patch");
+                };
+                assert_eq!(*surface.transform(), frame.into * transform, "the affine transform must remain on the Processor");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_similarity_rebuilds_revolved_surface_with_nonunit_axis() -> Result<()> {
+        use mt::{BoundedCurve, InnerSpace, One, ParametricSurface, Transform};
+        use std::f64::consts::{FRAC_PI_2, TAU};
+
+        let sphere = crate::sphere(Vec3::ZERO, 4e4)?;
+        // Exactly representable quarter turn about Z, uniform scale of two, and translation.
+        let transform = mt::Matrix4::new(0., 2., 0., 0., -2., 0., 0., 0., 0., 0., 2., 0., 3., -4., 5., 1.);
+        let placed = placed_topology(&sphere.solid, transform)?;
+        let frame = working_frame(&placed, &placed).expect("large sphere needs a working frame");
+        let moved = frame.placed(&placed, true);
+        for (before, after) in placed.face_iter().zip(moved.face_iter()) {
+            let (mt::Surface::RevolutedCurve(before), mt::Surface::RevolutedCurve(after)) = (before.surface(), after.surface()) else {
+                panic!("expected revolved sphere patches");
+            };
+            let axis = (frame.into * transform).transform_vector(before.entity().axis());
+            assert!(axis.magnitude() < 0.5, "the rebuild must normalize a nonunit axis");
+            assert_eq!(*after.transform(), mt::Matrix4::one(), "the similarity must be baked into the surface");
+            assert!((after.entity().axis().magnitude() - 1.).abs() <= f64::EPSILON);
+            assert_eq!(after.orientation(), before.orientation());
+            assert_eq!(after.parameter_range(), before.parameter_range());
+            assert_eq!((after.u_period(), after.v_period()), (before.u_period(), before.v_period()));
+            let (start, end) = before.entity().entity_curve().range_tuple();
+            let profile = (start + end) * 0.5;
+            for angle in [0., 1e-7, FRAC_PI_2, TAU - 1e-7] {
+                let (u, v) = if before.orientation() { (profile, angle) } else { (angle, profile) };
+                let expected = from_p3(frame.into.transform_point(before.subs(u, v)));
+                let rebuilt = from_p3(after.subs(u, v));
+                assert!(rebuilt.dist(expected) < 1e-10, "surface changed at ({u}, {v}): {rebuilt:?} vs {expected:?}");
+            }
+        }
+        Ok(())
     }
 
     #[test]
