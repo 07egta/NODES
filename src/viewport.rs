@@ -1911,7 +1911,12 @@ impl Viewport {
             }) {
                 let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
                 if rect.contains(pos) {
-                    measurement_hit = Some((hit.position, hit.approximate));
+                    measurement_hit = Some(precision_measure::CaptureHit {
+                        position: hit.position,
+                        approximate: hit.approximate,
+                        // The XY/build-plate grid is not part of the sectioned model.
+                        section_exempt: hit.kind == nodes::object_snap::SnapKind::Grid,
+                    });
                     let color = ui.visuals().selection.stroke.color;
                     painter.circle_stroke(pos, 5.0, Stroke::new(1.5_f32, color));
                     theme::paint_hover_label(
@@ -2809,6 +2814,8 @@ impl Viewport {
 
     fn refresh_section(&mut self) {
         let plane = self.section.plane();
+        let previous = self.section_scene.as_ref().map(|(_, plane, _)| *plane);
+        self.precision_measure.update_section(previous, plane);
         match plane {
             Some(plane) => {
                 if self
@@ -4703,6 +4710,74 @@ mod box_select_gesture_tests {
         assert_eq!(f.view.precision_measure.captured_value(), Some(60.));
         assert!(!f.view.precision_measure.capturing());
         assert!(f.picked.is_none());
+    }
+
+    #[test]
+    fn section_flip_does_not_finish_a_measurement_with_a_now_hidden_anchor() {
+        let mut f = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        f.view.snap.enable_for_test();
+        f.view.show_grid = false;
+        f.view.section.enabled = true;
+        f.view.section.axis = section_display::Axis::X;
+        f.view.section.position = 0.;
+        f.view.section.keep_positive = true;
+        f.frame(no, vec![]);
+        let right = f.view.test_project([60., 0., 0.]).unwrap();
+        let left = f.view.test_project([-60., 0., 0.]).unwrap();
+        assert!(f.view.pick(right).is_some());
+        assert!(f.view.pick(left).is_none());
+        f.view.precision_measure.begin_capture();
+        f.press(right, no);
+        f.release(right, no);
+        assert!(f.view.precision_measure.capturing());
+        assert!(f.view.precision_measure.captured_value().is_none());
+
+        f.view.section.keep_positive = false;
+        f.frame(no, vec![]);
+        assert!(f.view.pick(left).is_some());
+        assert!(f.view.pick(right).is_none());
+        f.press(left, no);
+        f.release(left, no);
+        assert_eq!(
+            f.view.precision_measure.captured_value(),
+            None,
+            "the second click reused a now-hidden section measurement anchor"
+        );
+        assert!(f.view.precision_measure.capturing());
+        let origin = f.view.test_project([0., 0., 0.]).unwrap();
+        f.press(origin, no);
+        f.release(origin, no);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.));
+        assert!(!f.view.precision_measure.capturing());
+    }
+
+    #[test]
+    fn section_adjustment_retains_visible_anchor_and_completed_value() {
+        let mut f = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        f.view.snap.enable_for_test();
+        f.view.show_grid = false;
+        f.view.section.enabled = true;
+        f.view.section.axis = section_display::Axis::X;
+        f.view.section.position = 0.;
+        f.view.section.keep_positive = true;
+        f.frame(no, vec![]);
+        let right = f.view.test_project([60., 0., 0.]).unwrap();
+        let origin = f.view.test_project([0., 0., 0.]).unwrap();
+        f.view.precision_measure.begin_capture();
+        f.press(right, no);
+        f.release(right, no);
+        f.view.section.position = -1.;
+        f.frame(no, vec![]);
+        assert!(f.view.precision_measure.capturing());
+        f.press(origin, no);
+        f.release(origin, no);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.0));
+        f.view.section.keep_positive = false;
+        f.frame(no, vec![]);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.0));
+        assert!(!f.view.precision_measure.capturing());
     }
 
     impl BoxGestureFixture {
