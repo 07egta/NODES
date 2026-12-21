@@ -350,3 +350,13 @@ Rhino 9 (archive 90) の既知の空 V9 テーブルと、平面 NURBS B-rep の
 | puffin / puffin_egui | 0.20.0 / 0.30.0 | MIT OR Apache-2.0 |
 | time / time-core / time-macros | 0.3.55 / 0.1.9 / 0.2.32 | MIT OR Apache-2.0 |
 | vec1 | 1.12.1 | MIT OR Apache-2.0 |
+## 2D オフセットノードで追加した依存（確認日 2026-12-13 UTC）
+
+導入理由: 平面の折れ線・円弧の曲線を、角を丸く結び、自己交差を除いて複数の距離でオフセットする（`CurveOffset2d` / 「2Dオフセット」）。直接依存: cavalier_contours =0.9.0 (MIT OR Apache-2.0、純 Rust)。以下は main に無かった新規パッケージ。既存の ahash・num-traits・smallvec は Cargo.lock の版を変えず共有する。
+
+| crate | version | license |
+|---|---|---|
+| cavalier_contours | 0.9.0 | MIT OR Apache-2.0 |
+| static_aabb2d_index | 2.1.0 | MIT OR Apache-2.0 |
+
+ライセンスは crates.io のメタデータと `Cargo.toml` の `license` 欄で確認した。GPL/LGPL/AGPL の依存はない。Cargo.lock の差分はこの 2 件の追加と、本体パッケージへの依存 1 行だけである。
