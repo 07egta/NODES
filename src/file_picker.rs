@@ -207,6 +207,10 @@ impl egui::Plugin for ReturnFocus {
 pub enum PickerEvent {
     Cancelled,
     Chosen(PathBuf),
+    ConfirmedSavePart {
+        path: PathBuf,
+        revision: Vec<u8>,
+    },
     Confirmed3dmReplace {
         path: PathBuf,
         expected: ExportOverwriteSnapshot,
@@ -235,6 +239,7 @@ pub struct FilePicker {
     truncated: bool,
     overwrite: Option<PathBuf>,
     export_overwrite_snapshot: Option<ExportOverwriteSnapshot>,
+    part_overwrite_revision: Option<Vec<u8>>,
     focus_filename: bool,
     focus_overwrite_back: bool,
     capture_return_focus: bool,
@@ -262,6 +267,7 @@ impl FilePicker {
             truncated: false,
             overwrite: None,
             export_overwrite_snapshot: None,
+            part_overwrite_revision: None,
             focus_filename: true,
             focus_overwrite_back: false,
             capture_return_focus: true,
@@ -358,6 +364,7 @@ impl FilePicker {
                         if back.clicked() {
                             self.overwrite = None;
                             self.export_overwrite_snapshot = None;
+                            self.part_overwrite_revision = None;
                             self.focus_filename = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -673,6 +680,7 @@ impl FilePicker {
                 self.error = None;
                 self.overwrite = None;
                 self.export_overwrite_snapshot = None;
+                self.part_overwrite_revision = None;
                 if self.task.picks_existing() {
                     self.filename.clear();
                 }
@@ -834,6 +842,15 @@ impl FilePicker {
                 None
             }
             Ok(true) => {
+                if self.task == FileTask::SavePart {
+                    match nodes::cluster::part_export_revision(&path) {
+                        Ok(revision) => self.part_overwrite_revision = Some(revision),
+                        Err(error) => {
+                            self.error = Some(error);
+                            return None;
+                        }
+                    }
+                }
                 self.overwrite = Some(path);
                 self.focus_overwrite_back = true;
                 self.error = None;
@@ -849,6 +866,12 @@ impl FilePicker {
 
     fn confirm_overwrite(&mut self) -> Option<PickerEvent> {
         let path = self.overwrite.take()?;
+        if self.task == FileTask::SavePart {
+            return self
+                .part_overwrite_revision
+                .take()
+                .map(|revision| PickerEvent::ConfirmedSavePart { path, revision });
+        }
         if self.task.is_geometry_export() {
             let expected = self.export_overwrite_snapshot.take();
             match export_destination_snapshot(&path) {

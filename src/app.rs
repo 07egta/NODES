@@ -1605,6 +1605,23 @@ impl NodesApp {
             })
             .unwrap_or_else(|| PathBuf::from("."))
     }
+    fn finish_part_export(&mut self, path: &Path, revision: Option<&[u8]>) {
+        let result = self
+            .part_target
+            .take()
+            .ok_or_else(|| "書き出す部品が選ばれていません。".to_string())
+            .and_then(|id| match revision {
+                Some(bytes) => {
+                    cluster::save_part_for_revision(path, &self.project.graph, id, bytes)
+                }
+                None => cluster::save_new_part(path, &self.project.graph, id),
+            });
+        match result {
+            Ok(()) => self.notify("部品を書き出しました", false),
+            Err(e) => self.notify(e, true),
+        }
+    }
+
     fn file_dialog(&mut self, ctx: &egui::Context) {
         // An unaccepted backup belongs to the document for which it was opened.
         if self
@@ -1634,6 +1651,10 @@ impl NodesApp {
                     self.step_export = None;
                     self.stl_export.cancel_picker();
                 }
+                PickerEvent::ConfirmedSavePart { path, revision } => {
+                    debug_assert_eq!(task, FileTask::SavePart);
+                    self.finish_part_export(&path, Some(&revision));
+                }
                 PickerEvent::Confirmed3dmReplace { path, expected } => {
                     debug_assert!(matches!(task, FileTask::Export3dm));
                     self.queue_picked_3dm_export(path, Some(expected), ctx);
@@ -1649,17 +1670,7 @@ impl NodesApp {
                         self.manual_backup_to(&path);
                     }
                     FileTask::Save => self.finish_save_picker(path, ctx),
-                    FileTask::SavePart => {
-                        let result = self
-                            .part_target
-                            .take()
-                            .ok_or_else(|| "書き出す部品が選ばれていません。".to_string())
-                            .and_then(|id| cluster::save_part(&path, &self.project.graph, id));
-                        match result {
-                            Ok(()) => self.notify("部品を書き出しました", false),
-                            Err(e) => self.notify(e, true),
-                        }
-                    }
+                    FileTask::SavePart => self.finish_part_export(&path, None),
                     FileTask::LoadPart => {
                         match cluster::load_part(&path, &mut self.project.graph) {
                             Ok(def_id) => {
@@ -9672,6 +9683,251 @@ mod startup_recovery_tests {
             Some(legacy),
         );
         assert!(app.recovery.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod part_export_destination_tests {
+    use super::*;
+    use std::fs;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn named_part(name: &str) -> (Graph, u64) {
+        let mut graph = Graph::default();
+        let value = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let instance = cluster::group_nodes(&mut graph, &[value], name).unwrap();
+        let def_id = graph.node(instance).unwrap().cluster.unwrap();
+        (graph, def_id)
+    }
+
+    #[test]
+    fn unoccupied_part_destination_cannot_replace_a_file_created_after_selection() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-part-new-destination-{}-{nonce}",
+            std::process::id()
+        )));
+        fs::create_dir(&root.0).unwrap();
+        let (other, other_id) = named_part("別の部品");
+        let competing = cluster::export_part(&other, other_id).unwrap();
+        for appeared in [false, true] {
+            let case = root.0.join(if appeared { "競合" } else { "新規" });
+            fs::create_dir(&case).unwrap();
+            let (graph, id) = named_part("my-part");
+            let export = cluster::export_part(&graph, id).unwrap();
+            let source = case.join("元.morph");
+            let target = case.join("my-part.morphpart");
+            assert_ne!(competing, export);
+            persistence::save(&source, &Project::new("src", graph)).unwrap();
+            let source_bytes = fs::read(&source).unwrap();
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new_with_recovery_path(
+                &cc,
+                Some(source.clone()),
+                Some(case.join("unused.png")),
+                None,
+            );
+            app.part_action(crate::script_ui::PartAction::Export(id));
+            let mut picker = app.file_picker.take().unwrap();
+            let mut frame = |events| {
+                let mut reply = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200., 800.),
+                        )),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| reply = picker.show(ctx),
+                );
+                reply
+            };
+            let _ = frame(vec![]);
+            let enter = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let response = frame(vec![enter]).or_else(|| {
+                frame(vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }])
+            });
+            let Some(PickerEvent::Chosen(chosen)) = response else {
+                panic!("new part target must be selected without overwrite consent");
+            };
+            assert_eq!(chosen, target);
+            assert!(!target.exists());
+            if appeared {
+                fs::write(&target, competing.as_bytes()).unwrap();
+            }
+
+            // Inject a competing writer between the actual picker response
+            // and the matching unconfirmed SavePart dispatch.
+            app.finish_part_export(&chosen, None);
+            assert_eq!(fs::read(&source).unwrap(), source_bytes);
+            let written = fs::read(&target).unwrap();
+            if appeared {
+                assert_eq!(
+                    &written,
+                    competing.as_bytes(),
+                    "unconfirmed part export overwrote a file created after selection"
+                );
+                let mut refused = false;
+                while let Some(toast) = app.toast.active() {
+                    refused |= toast.error && toast.message.contains("すでに存在");
+                    app.toast.dismiss(Instant::now());
+                }
+                assert!(
+                    refused,
+                    "new-path conflict must explain why no bytes were written"
+                );
+            } else {
+                assert_eq!(&written, export.as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn part_export_cannot_overwrite_a_different_valid_part_after_modal_confirmation() {
+        fn button_center(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "上書きする" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(parts) => parts.iter().find_map(button_center),
+                _ => None,
+            }
+        }
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-part-overwrite-{}-{nonce}",
+            std::process::id()
+        )));
+        fs::create_dir(&root.0).unwrap();
+        let (previous_graph, previous_id) = named_part("other-a");
+        let previous = cluster::export_part(&previous_graph, previous_id).unwrap();
+        let (competing_graph, competing_id) = named_part("other-b");
+        let competing = cluster::export_part(&competing_graph, competing_id).unwrap();
+        assert_ne!(previous, competing);
+        assert_eq!(previous.len(), competing.len());
+
+        // First prove the same real modal/button can export without interference.
+        for changed in [false, true] {
+            let case = root.0.join(if changed { "changed" } else { "control" });
+            fs::create_dir(&case).unwrap();
+            let (graph, id) = named_part("my-part");
+            let export = cluster::export_part(&graph, id).unwrap();
+            let source = case.join("source.morph");
+            let target = case.join(format!("{}.morphpart", safe_name("my-part")));
+            persistence::save(&source, &Project::new("source", graph)).unwrap();
+            let source_bytes = fs::read(&source).unwrap();
+            fs::write(&target, previous.as_bytes()).unwrap();
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new_with_recovery_path(
+                &cc,
+                Some(source.clone()),
+                Some(case.join("unused.png")),
+                None,
+            );
+            app.part_action(crate::script_ui::PartAction::Export(id));
+            assert_eq!(app.part_target, Some(id));
+            let frame = |app: &mut NodesApp, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200., 800.),
+                        )),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.file_dialog(ctx),
+                )
+            };
+            let enter = |pressed| egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = frame(&mut app, vec![]);
+            let _ = frame(&mut app, vec![enter(true)]);
+            let _ = frame(&mut app, vec![enter(false)]);
+            let prompt = frame(&mut app, vec![]);
+            let pos = prompt
+                .shapes
+                .iter()
+                .find_map(|clipped| {
+                    button_center(&clipped.shape).filter(|&pos| clipped.clip_rect.contains(pos))
+                })
+                .expect("the real part export must show an overwrite button");
+            assert_eq!(fs::read(&target).unwrap(), previous.as_bytes());
+            if changed {
+                fs::write(&target, competing.as_bytes()).unwrap();
+            }
+            let _ = frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+
+            assert_eq!(fs::read(&source).unwrap(), source_bytes);
+            if changed {
+                let kept = fs::read(&target).unwrap();
+                assert!(
+                    kept == competing.as_bytes(),
+                    "confirmed part export overwrote a different valid same-size part"
+                );
+                assert!(cluster::parse_part(&kept).is_ok());
+                assert!(
+                    app.file_picker.is_none(),
+                    "the pointer confirmation must dispatch"
+                );
+                let mut rejected = false;
+                while let Some(toast) = app.toast.active() {
+                    rejected |= toast.error && toast.message.contains("書き出し競合");
+                    app.toast.dismiss(Instant::now());
+                }
+                assert!(rejected, "stale part overwrite must explain the conflict");
+            } else {
+                assert!(app.file_picker.is_none());
+                assert_eq!(fs::read(&target).unwrap(), export.as_bytes());
+            }
+        }
     }
 }
 
