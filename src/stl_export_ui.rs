@@ -587,7 +587,18 @@ impl StlExportUi {
             Ok(()) => {
                 self.stored.slicer_exe = Some(exe);
                 self.persist();
-                self.say("スライサーを起動しました。", false);
+                if self.last_files.len() > 1 {
+                    self.say(
+                        format!(
+                            "{} を指定してスライサーを起動しました（ほか{}件は未指定）。",
+                            display_name(&file),
+                            self.last_files.len() - 1
+                        ),
+                        false,
+                    );
+                } else {
+                    self.say("スライサーを起動しました。", false);
+                }
             }
             Err(error) => self.say(error, true),
         }
@@ -783,8 +794,11 @@ impl StlExportUi {
             {
                 action = Some(Action::Quick);
             }
-            if !self.last_files.is_empty() && ui.button("スライサーで開く").clicked() {
-                action = Some(Action::OpenSlicer);
+            if !self.last_files.is_empty() {
+                let label = if self.last_files.len()>1 {"先頭のファイルをスライサーで開く"}else{"スライサーで開く"};
+                if ui.button(label).clicked() {
+                    action = Some(Action::OpenSlicer);
+                }
             }
             if ui.small_button("スライサー設定…")
                 .on_hover_text(self.stored.slicer_exe.as_ref().map_or_else(
@@ -796,6 +810,17 @@ impl StlExportUi {
                 action = Some(Action::PickSlicer);
             }
         });
+        if let [first, rest @ ..] = self.last_files.as_slice()
+            && !rest.is_empty()
+        {
+            let label = format!("開くファイル：{}", display_name(first));
+            ui.add(egui::Label::new(theme::small(label.as_str())).truncate())
+                .on_hover_text(label);
+            ui.label(theme::small(format!(
+                "残り{}件は自動で開きません。",
+                rest.len()
+            )));
+        }
         if let Some((text, error)) = &self.status {
             let color = if *error {
                 theme::error()
@@ -1508,6 +1533,76 @@ mod split_overwrite_tests {
         let (repeat, fired, _) = dispatch(&mut ui, vec![key(egui::Key::E, true)]);
         assert!(!repeat && fired && ui.take_output_stl_success());
         assert_ne!(std::fs::read(&base).unwrap(), before);
+    }
+
+    #[test]
+    fn split_export_names_the_one_file_opened_by_slicer() {
+        fn contains(shape: &egui::Shape, expected: &str, clip: egui::Rect) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text() == expected && clip.contains(t.pos),
+                egui::Shape::Vec(children) => children.iter().any(|c| contains(c, expected, clip)),
+                _ => false,
+            }
+        }
+
+        for split in [false, true] {
+            let dir = Temp::new(if split {
+                "slicer-scope-split"
+            } else {
+                "slicer-scope-one"
+            });
+            let base = dir.0.join("part.stl");
+            let src = split_sources(&dir.0);
+            let mut ui = split_ui();
+            ui.options.split_bodies = split;
+            assert!(ui.pick_request(&src).is_some());
+            ui.finish_picker(&src, &base);
+            assert!(ui.take_output_stl_success());
+            assert_eq!(ui.last_files.len(), if split { 2 } else { 1 });
+            let files = ui.last_files.clone();
+            let before: Vec<_> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+            let ctx = egui::Context::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(460., 700.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |panel| {
+                        assert!(ui.body(panel, &src).is_none());
+                    });
+                },
+            );
+            let shown = |text| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| contains(&s.shape, text, s.clip_rect))
+            };
+            if split {
+                assert!(
+                    shown("先頭のファイルをスライサーで開く"),
+                    "split export must disclose the first-only slicer action"
+                );
+                assert!(shown("開くファイル：part_01.stl"));
+                assert!(shown("残り1件は自動で開きません。"));
+                assert!(!shown("スライサーで開く"));
+            } else {
+                assert!(shown("スライサーで開く"));
+                assert!(!shown("先頭のファイルをスライサーで開く"));
+            }
+            assert_eq!(ui.last_files, files);
+            assert_eq!(
+                files
+                    .iter()
+                    .map(|f| std::fs::read(f).unwrap())
+                    .collect::<Vec<_>>(),
+                before
+            );
+        }
     }
 
     #[test]
