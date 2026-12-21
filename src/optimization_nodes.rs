@@ -591,20 +591,27 @@ fn box_muller(state: &mut u64) -> f64 {
     (-2. * u1.ln()).sqrt() * (2. * std::f64::consts::PI * u2).cos()
 }
 
-/// Jacobi eigendecomposition of a symmetric matrix: (eigenvalues, eigenvectors as columns).
+fn off_diagonal_energy(matrix: &[Vec<f64>]) -> f64 {
+    let n = matrix.len();
+    (0..n)
+        .flat_map(|p| (0..n).filter(move |&q| q != p).map(move |q| (p, q)))
+        .map(|(p, q)| matrix[p][q] * matrix[p][q])
+        .sum()
+}
+
+/// Jacobi eigendecomposition of a symmetric matrix: (eigenvalues, eigenvectors
+/// as columns, whether the off-diagonal energy actually converged).
 #[allow(clippy::needless_range_loop)] // dense matrix and vector index arithmetic
-fn eigen_symmetric(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
+fn jacobi_eigen_symmetric(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>, bool) {
     let n = matrix.len();
     let mut a = matrix.to_vec();
     let mut v: Vec<Vec<f64>> = (0..n)
         .map(|i| (0..n).map(|j| f64::from(u8::from(i == j))).collect())
         .collect();
+    let mut converged = false;
     for _ in 0..100 {
-        let off: f64 = (0..n)
-            .flat_map(|p| (0..n).filter(move |&q| q != p).map(move |q| (p, q)))
-            .map(|(p, q)| a[p][q] * a[p][q])
-            .sum();
-        if off < 1e-30 {
+        if off_diagonal_energy(&a) < 1e-30 {
+            converged = true;
             break;
         }
         for p in 0..n {
@@ -634,7 +641,15 @@ fn eigen_symmetric(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
             }
         }
     }
-    ((0..n).map(|i| a[i][i]).collect(), v)
+    if !converged {
+        converged = off_diagonal_energy(&a) < 1e-30;
+    }
+    ((0..n).map(|i| a[i][i]).collect(), v, converged)
+}
+
+fn eigen_symmetric(matrix: &[Vec<f64>]) -> (Vec<f64>, Vec<Vec<f64>>) {
+    let (values, basis, _) = jacobi_eigen_symmetric(matrix);
+    (values, basis)
 }
 
 const COVARIANCE_FLOOR: f64 = 1e-12;
@@ -647,10 +662,59 @@ fn reset_covariance(cov: &mut [Vec<f64>]) {
     }
 }
 
+/// Verify a finite symmetric matrix with a Cholesky factorization whose
+/// squared pivots stay above half the requested eigenvalue floor.
+#[allow(clippy::needless_range_loop)] // dense symmetric matrix index arithmetic
+fn covariance_is_spd(cov: &[Vec<f64>], floor: f64) -> bool {
+    let n = cov.len();
+    if !floor.is_finite()
+        || floor <= 0.
+        || cov.iter().any(|row| row.len() != n)
+        || cov.iter().any(|row| row.iter().any(|v| !v.is_finite()))
+    {
+        return false;
+    }
+    for i in 0..n {
+        for j in 0..n {
+            if cov[i][j] != cov[j][i] {
+                return false;
+            }
+        }
+    }
+    let mut chol: Vec<Vec<f64>> = vec![vec![0.; n]; n];
+    for i in 0..n {
+        for j in 0..=i {
+            let mut sum = cov[i][j];
+            for k in 0..j {
+                sum -= chol[i][k] * chol[j][k];
+            }
+            if !sum.is_finite() {
+                return false;
+            }
+            if i == j {
+                if sum < floor * 0.5 {
+                    return false;
+                }
+                chol[i][i] = sum.sqrt();
+            } else {
+                if chol[j][j] <= 0. || !chol[j][j].is_finite() {
+                    return false;
+                }
+                chol[i][j] = sum / chol[j][j];
+                if !chol[i][j].is_finite() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Symmetrize and project a covariance matrix onto finite symmetric positive
-/// definite matrices whose eigenvalues are at least `floor`. Non-finite input
-/// or a failed decomposition resets the matrix to identity. Returns whether the
-/// matrix stayed usable without a reset.
+/// definite matrices whose eigenvalues are at least `floor`. Non-finite input,
+/// a failed or non-converged Jacobi decomposition, or a reconstructed matrix
+/// that fails the SPD verification resets the matrix to identity. Returns
+/// whether the matrix stayed usable without a reset.
 #[allow(clippy::needless_range_loop)] // dense symmetric matrix index arithmetic
 fn repair_covariance(cov: &mut [Vec<f64>], floor: f64) -> bool {
     let n = cov.len();
@@ -666,8 +730,9 @@ fn repair_covariance(cov: &mut [Vec<f64>], floor: f64) -> bool {
             cov[j][i] = value;
         }
     }
-    let (values, basis) = eigen_symmetric(cov);
-    if values.iter().any(|v| !v.is_finite())
+    let (values, basis, converged) = jacobi_eigen_symmetric(cov);
+    if !converged
+        || values.iter().any(|v| !v.is_finite())
         || basis.iter().any(|row| row.iter().any(|v| !v.is_finite()))
     {
         reset_covariance(cov);
@@ -685,7 +750,101 @@ fn repair_covariance(cov: &mut [Vec<f64>], floor: f64) -> bool {
             cov[j][i] = value;
         }
     }
+    if !covariance_is_spd(cov, floor) {
+        reset_covariance(cov);
+        return false;
+    }
     true
+}
+
+fn finite_elite_indices(samples: &[(f64, Vec<f64>, Vec<f64>)], mu: usize) -> Vec<usize> {
+    let mut indices = Vec::with_capacity(mu.min(samples.len()));
+    for (index, sample) in samples.iter().enumerate() {
+        if sample.0.is_finite() {
+            indices.push(index);
+            if indices.len() == mu {
+                break;
+            }
+        }
+    }
+    indices
+}
+
+fn normalized_elite_weights(weights: &[f64], count: usize) -> Vec<f64> {
+    let active = &weights[..count.min(weights.len())];
+    if active.len() == weights.len() {
+        return active.to_vec();
+    }
+    let total: f64 = active.iter().sum();
+    active.iter().map(|weight| weight / total).collect()
+}
+
+#[allow(clippy::needless_range_loop)] // dense matrix and vector index arithmetic
+fn recombine_cma_elites(
+    samples: &[(f64, Vec<f64>, Vec<f64>)],
+    elite_indices: &[usize],
+    active_weights: &[f64],
+    n: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    let mut mean = vec![0.; n];
+    let mut y_w = vec![0.; n];
+    for (weight, &index) in active_weights.iter().zip(elite_indices) {
+        let (_, genes, y) = &samples[index];
+        for i in 0..n {
+            mean[i] += weight * genes[i];
+            y_w[i] += weight * y[i];
+        }
+    }
+    (mean, y_w)
+}
+
+#[allow(clippy::needless_range_loop)] // dense matrix index arithmetic
+#[allow(clippy::too_many_arguments)]
+fn update_cma_covariance(
+    cov: &mut [Vec<f64>],
+    samples: &[(f64, Vec<f64>, Vec<f64>)],
+    elite_indices: &[usize],
+    active_weights: &[f64],
+    p_c: &[f64],
+    keep: f64,
+    c_1: f64,
+    c_mu: f64,
+) {
+    let n = cov.len();
+    for i in 0..n {
+        for j in 0..n {
+            let mut value = keep * cov[i][j] + c_1 * p_c[i] * p_c[j];
+            for (weight, &index) in active_weights.iter().zip(elite_indices) {
+                let y = &samples[index].2;
+                value += c_mu * weight * y[i] * y[j];
+            }
+            cov[i][j] = value;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_cma_generation(
+    cov: &mut [Vec<f64>],
+    p_c: &mut [f64],
+    p_s: &mut [f64],
+    p_s_norm: &mut f64,
+    sigma: &mut f64,
+    c_s: f64,
+    d_s: f64,
+    chi: f64,
+    floor: f64,
+    previous_max_root: f64,
+) -> bool {
+    let repaired = repair_covariance(cov, floor);
+    if !repaired {
+        p_c.fill(0.);
+        p_s.fill(0.);
+        *p_s_norm = 0.;
+    }
+    *sigma *= ((c_s / d_s) * (*p_s_norm / chi - 1.)).exp();
+    let max_root = if repaired { previous_max_root } else { 1. };
+    (*sigma).is_finite() && *sigma * max_root >= 1e-12
 }
 
 /// Standard (mu/mu_w, lambda)-CMA-ES. Samples are clamped to the bounds before
@@ -762,16 +921,14 @@ fn cma_es(setup: &EvolutionSetup, f: &expr::Expr, budget: &Budget<'_>) -> Result
             samples.push((score, genes, y_clamped));
         }
         samples.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let elite = &samples[..mu];
-
-        let mut new_mean = vec![0.; n];
-        let mut y_w = vec![0.; n];
-        for (w, (_, genes, y)) in weights.iter().zip(elite) {
-            for i in 0..n {
-                new_mean[i] += w * genes[i];
-                y_w[i] += w * y[i];
-            }
+        // Invalid candidates are punished with +INF. Select only finite elites so
+        // they never enter the recombination mean, covariance, or evolution paths.
+        let elite_indices = finite_elite_indices(&samples, mu);
+        if elite_indices.is_empty() {
+            break;
         }
+        let active_weights = normalized_elite_weights(&weights, elite_indices.len());
+        let (new_mean, y_w) = recombine_cma_elites(&samples, &elite_indices, &active_weights, n);
         mean = new_mean;
 
         // C^(-1/2) y_w = B D^-1 B^T y_w
@@ -787,7 +944,7 @@ fn cma_es(setup: &EvolutionSetup, f: &expr::Expr, budget: &Budget<'_>) -> Result
         for i in 0..n {
             p_s[i] = (1. - c_s) * p_s[i] + cs_factor * projected[i];
         }
-        let p_s_norm = p_s.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let mut p_s_norm = p_s.iter().map(|v| v * v).sum::<f64>().sqrt();
         let decay = (1. - (1. - c_s).powi(2 * (generation as i32 + 1))).sqrt();
         let h_sig = if p_s_norm / decay / chi < 1.4 + 2. / (nf + 1.) {
             1.
@@ -799,27 +956,29 @@ fn cma_es(setup: &EvolutionSetup, f: &expr::Expr, budget: &Budget<'_>) -> Result
             p_c[i] = (1. - c_c) * p_c[i] + cc_factor * y_w[i];
         }
         let keep = 1. - c_1 - c_mu + (1. - h_sig) * c_1 * c_c * (2. - c_c);
-        for i in 0..n {
-            for j in 0..n {
-                let mut value = keep * cov[i][j] + c_1 * p_c[i] * p_c[j];
-                for (w, (_, _, y)) in weights.iter().zip(elite) {
-                    value += c_mu * w * y[i] * y[j];
-                }
-                cov[i][j] = value;
-            }
-        }
-        let repaired = repair_covariance(&mut cov, COVARIANCE_FLOOR);
-        if !repaired {
-            p_c.fill(0.);
-            p_s.fill(0.);
-        }
-        sigma *= ((c_s / d_s) * (p_s_norm / chi - 1.)).exp();
-        let max_root = if repaired {
-            roots.iter().cloned().fold(0., f64::max)
-        } else {
-            1.
-        };
-        if !sigma.is_finite() || sigma * max_root < 1e-12 {
+        update_cma_covariance(
+            &mut cov,
+            &samples,
+            &elite_indices,
+            &active_weights,
+            &p_c,
+            keep,
+            c_1,
+            c_mu,
+        );
+        let max_root = roots.iter().cloned().fold(0., f64::max);
+        if !finalize_cma_generation(
+            &mut cov,
+            &mut p_c,
+            &mut p_s,
+            &mut p_s_norm,
+            &mut sigma,
+            c_s,
+            d_s,
+            chi,
+            COVARIANCE_FLOOR,
+            max_root,
+        ) {
             break;
         }
     }
@@ -1274,6 +1433,83 @@ mod tests {
         );
         assert_eq!(broken[0][1], 0.);
         assert_eq!(broken[1][0], 0.);
+    }
+
+    #[test]
+    fn covariance_repair_resets_when_high_condition_rounding_loses_the_floor() {
+        let mut singular_high_condition = vec![vec![1e8, 1e8], vec![1e8, 1e8]];
+        assert!(!repair_covariance(
+            &mut singular_high_condition,
+            COVARIANCE_FLOOR
+        ));
+        assert_eq!(singular_high_condition, vec![vec![1., 0.], vec![0., 1.]]);
+
+        let mut jacobi_nonconvergent = vec![vec![1e200, 1e150], vec![1e150, 1e100]];
+        assert!(!repair_covariance(
+            &mut jacobi_nonconvergent,
+            COVARIANCE_FLOOR
+        ));
+        assert_eq!(jacobi_nonconvergent, vec![vec![1., 0.], vec![0., 1.]]);
+    }
+
+    #[test]
+    fn cma_es_covariance_reset_clears_path_state_and_uses_zero_p_s_norm_for_sigma() {
+        let mut cov = vec![vec![f64::NAN, 0.], vec![0., 1.]];
+        let mut p_c = vec![1., -2.];
+        let mut p_s = vec![3., -4.];
+        let mut p_s_norm = f64::NAN;
+        let mut sigma = 2.;
+        let (c_s, d_s, chi) = (0.5, 1.5, 1.0);
+        assert!(finalize_cma_generation(
+            &mut cov,
+            &mut p_c,
+            &mut p_s,
+            &mut p_s_norm,
+            &mut sigma,
+            c_s,
+            d_s,
+            chi,
+            COVARIANCE_FLOOR,
+            4.,
+        ));
+        assert_eq!(cov, vec![vec![1., 0.], vec![0., 1.]]);
+        assert_eq!(p_c, vec![0., 0.]);
+        assert_eq!(p_s, vec![0., 0.]);
+        assert_eq!(p_s_norm, 0.);
+        let expected = 2. * (-c_s / d_s).exp();
+        assert!(sigma.is_finite());
+        assert!(
+            (sigma - expected).abs() <= expected * 1e-12,
+            "{sigma} vs {expected}"
+        );
+    }
+
+    #[test]
+    fn cma_es_fewer_finite_elites_than_mu_exclude_invalid_samples() {
+        let samples = vec![
+            (0.0, vec![1.0, -1.0], vec![1.0, 2.0]),
+            (f64::INFINITY, vec![1e6, -1e6], vec![1e6, -1e6]),
+            (f64::INFINITY, vec![-1e6, 1e6], vec![-1e6, 1e6]),
+        ];
+        let elite_indices = finite_elite_indices(&samples, 3);
+        assert_eq!(elite_indices, vec![0]);
+        let active_weights = normalized_elite_weights(&[0.5, 0.3, 0.2], elite_indices.len());
+        assert_eq!(active_weights, vec![1.0]);
+        let (mean, y_w) = recombine_cma_elites(&samples, &elite_indices, &active_weights, 2);
+        assert_eq!(mean, vec![1.0, -1.0]);
+        assert_eq!(y_w, vec![1.0, 2.0]);
+        let mut cov = vec![vec![0.0, 0.0], vec![0.0, 0.0]];
+        update_cma_covariance(
+            &mut cov,
+            &samples,
+            &elite_indices,
+            &active_weights,
+            &[0.0, 0.0],
+            1.0,
+            0.0,
+            0.5,
+        );
+        assert_eq!(cov, vec![vec![0.5, 1.0], vec![1.0, 2.0]]);
     }
 
     #[test]
