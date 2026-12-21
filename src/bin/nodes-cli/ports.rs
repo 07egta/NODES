@@ -133,6 +133,21 @@ fn port_tree_summary(tree: &Tree) -> Json {
     summary
 }
 
+fn v3_port_tree_summary(tree: &Tree) -> Json {
+    let mut summary = port_tree_summary(tree);
+    // Keep locations aligned with the flat preview even when early branches
+    // are empty or their later paths are outside the branch-preview limit.
+    let locations: Vec<_> = tree
+        .branches
+        .iter()
+        .flat_map(|(path, items)| (0..items.len()).map(move |item_index| (path, item_index)))
+        .take(PREVIEW_ITEMS)
+        .map(|(path, item_index)| json!({"path": path, "item_index": item_index}))
+        .collect();
+    summary["preview_locations"] = json!(locations);
+    summary
+}
+
 pub(super) fn evaluate(path: &Path, budget: Option<Duration>) -> Result<Json, CliError> {
     let project = load(path)?;
     let requested: Vec<_> = project
@@ -301,7 +316,7 @@ pub(super) fn evaluate_v3(
         let message = match result.outputs.get(&source) {
             Some(Ok(tree)) => {
                 entry["status"] = json!("ok");
-                entry["data"] = port_tree_summary(tree);
+                entry["data"] = v3_port_tree_summary(tree);
                 None
             }
             Some(Err(error)) => Some(error.as_str()),
