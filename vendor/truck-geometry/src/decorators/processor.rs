@@ -475,7 +475,7 @@ where
             self.entity
                 .search_nearest_parameter(inv.transform_point(point), hint, trials)?;
         let hint = self.get_curve_parameter(hint);
-        algo::curve::search_nearest_parameter(self, point, hint, trials)
+        nearest::curve(self, point, hint, trials)
     }
 }
 
@@ -501,7 +501,7 @@ where
             true => hint,
             false => (hint.1, hint.0),
         };
-        algo::surface::search_nearest_parameter(self, point, hint, trials)
+        nearest::surface(self, point, hint, trials)
     }
 }
 

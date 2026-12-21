@@ -181,6 +181,11 @@ fn samples(f: &mt::Face) -> Vec<(Vec3, Vec3)> {
             let c = e.oriented_curve();
             let (t0, t1) = c.range_tuple();
             for k in 0..5 {
+                // Each search can take milliseconds on a swept surface: none once cancelled
+                // (the caller throws the answer away, see `crate::watch::cancellable`).
+                if crate::watch::is_cancelled() {
+                    break;
+                }
                 // The previous point's parameters as a hint, unless that lands elsewhere (a
                 // singular point such as a pole holds the search).
                 let q = c.subs(t0 + (t1 - t0) * k as f64 / 5.0);
