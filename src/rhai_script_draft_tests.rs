@@ -1383,6 +1383,8 @@ fn refused_delete_keeps_project_and_changed_draft() {
 }
 
 const GATED_DROP_TOAST: &str = "確認画面を閉じてから、もう一度ファイルをドロップしてください。";
+const SAVE_CONFLICT_TOAST: &str =
+    "保存競合: 作品が別のプロセスで変更されました。再読込または別名保存してください。";
 
 #[test]
 fn changed_draft_modal_gates_os_drops_with_exact_toast() {
@@ -1441,6 +1443,11 @@ fn changed_draft_modal_gates_os_drops_with_exact_toast() {
         assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
         assert_eq!(std::fs::read(&dropped).unwrap(), dropped_bytes);
 
+        // Clear the first drop's still-active toast so the STL drop must
+        // produce a notification of its own.
+        f.app.toast = Default::default();
+        assert!(f.app.toast.active().is_none());
+
         let mesh = f.scratch.0.join("part.stl");
         std::fs::write(&mesh, stl).unwrap();
         let mesh_bytes = std::fs::read(&mesh).unwrap();
@@ -1457,7 +1464,8 @@ fn changed_draft_modal_gates_os_drops_with_exact_toast() {
             f.app
                 .toast
                 .active()
-                .is_some_and(|toast| { toast.message == GATED_DROP_TOAST && !toast.error })
+                .is_some_and(|toast| { toast.message == GATED_DROP_TOAST && !toast.error }),
+            "an STL drop behind the changed-draft modal needs its own retry toast"
         );
         assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
         assert_eq!(std::fs::read(&mesh).unwrap(), mesh_bytes);
@@ -1570,7 +1578,14 @@ fn changed_draft_discard_then_failed_save_restores_confirmation_and_document() {
             assert_eq!(f.app.saved_document, before_saved_document);
             assert_eq!(f.app.file_source_bytes, before_source_bytes);
             assert!(!f.app.dirty);
-            assert!(f.app.toast.active().is_some_and(|toast| toast.error));
+            assert_eq!(
+                f.app
+                    .toast
+                    .active()
+                    .map(|toast| (toast.message.as_str(), toast.error)),
+                Some((SAVE_CONFLICT_TOAST, true)),
+                "the failed save must report the exact source-conflict error"
+            );
             assert_eq!(
                 std::fs::read(moved_dir.join("script.morph")).unwrap(),
                 before_file
