@@ -1,8 +1,51 @@
 use super::*;
-use crate::{BoolOp, boolean, box_solid, cylinder, measure};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use crate::{BoolOp, boolean, box_solid, cylinder, measure, torus};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
+
+/// Most time a cancelled caller may take to answer while another thread meshes the same kept
+/// body (that mesh takes about 2 s): it must neither wait for it nor take it from the memo.
+const CANCELLED_CACHE_CALL_WITHIN: Duration = Duration::from_millis(500);
+/// Most time a cancelled in-flight mesh may still take after its check says stop while another
+/// heavy mesh runs beside it.
+const STOPS_BESIDE_ANOTHER_JOB_WITHIN: Duration = Duration::from_millis(750);
+
+fn same_mesh(a: &solidcraft_geom::Mesh, b: &solidcraft_geom::Mesh) -> bool {
+    a.triangles == b.triangles
+        && a.positions.len() == b.positions.len()
+        && a.positions
+            .iter()
+            .zip(&b.positions)
+            .all(|(p, q)| p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits() && p.z.to_bits() == q.z.to_bits())
+}
+
+/// Run `work` with a check that says stop `after` it starts; how long the work took past that.
+fn stop_after<T>(after: Duration, work: impl FnOnce() -> T) -> (T, Duration, usize) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (flag, counter) = (stop.clone(), calls.clone());
+    let check = Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        flag.load(Ordering::Relaxed)
+    });
+    let setter = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            stop.store(true, Ordering::Relaxed);
+            Instant::now()
+        })
+    };
+    let out = crate::watch::cancellable(check, || {
+        let r = work();
+        assert_eq!(crate::watch::is_cancelled(), stop.load(Ordering::Relaxed));
+        r
+    });
+    let ended = Instant::now();
+    let set = setter.join().unwrap();
+    (out, ended.saturating_duration_since(set), calls.load(Ordering::Relaxed))
+}
 
 /// A plate with a row of holes and a rounded rim along one edge (so that it is no prism the 2D
 /// route would take), as a large body many small regions are cut from.
@@ -94,6 +137,82 @@ fn cancelled_tessellation_does_not_wait_for_or_take_the_mesh_memo() {
     let r = crate::watch::cancellable(Arc::new(|| true), || kept.tessellate(0.5));
     assert!(r.is_err_and(|e| e.to_string().contains("cancelled")), "cancelled caller must not take the cached mesh");
     assert_eq!(kept.tessellate(0.5).unwrap().triangles, reference.triangles);
+}
+
+/// A cancelled caller beside another thread's mesh of the same kept body answers at once with
+/// cancellation, not when that mesh finishes, and never takes a cached mesh.
+#[test]
+fn a_cancelled_mesh_caller_does_not_wait_on_or_take_a_cached_mesh() {
+    const TOL: f64 = 0.004;
+    let kept = torus(Vec3::ZERO, 100.0, 30.0).unwrap().keeping_meshes();
+    let worker_body = kept.clone();
+    let working = Arc::new(AtomicBool::new(false));
+    let flag = working.clone();
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let worker = s.spawn(move || {
+            let check = Arc::new(move || {
+                flag.store(true, Ordering::Relaxed);
+                false
+            });
+            let mesh = crate::watch::cancellable(check, || worker_body.tessellate(TOL));
+            let _ = finished_tx.send(());
+            mesh
+        });
+        let start = Instant::now();
+        while !working.load(Ordering::Relaxed) {
+            assert!(start.elapsed() < Duration::from_secs(60), "the mesh worker never started");
+            std::thread::yield_now();
+        }
+        let started = Instant::now();
+        let e = crate::watch::cancellable(Arc::new(|| true), || kept.tessellate(TOL)).expect_err("cancelled caller must not get a mesh");
+        let waited = started.elapsed();
+        assert!(e.to_string().contains("cancelled"), "{e}");
+        assert!(waited < CANCELLED_CACHE_CALL_WITHIN, "a cancelled caller waited {waited:?} for another thread's mesh");
+        assert!(finished_rx.try_recv().is_err(), "the mesh worker finished before the cancelled caller returned");
+        let reference = worker.join().expect("mesh worker").expect("uncancelled mesh");
+        // The mesh is cached now: a cancelled caller still gets the cancellation error, never
+        // the cached mesh, while an uncancelled caller gets the same mesh as before.
+        let e = crate::watch::cancellable(Arc::new(|| true), || kept.tessellate(TOL)).expect_err("cancelled caller must not get the cached mesh");
+        assert!(e.to_string().contains("cancelled"), "{e}");
+        assert!(same_mesh(&kept.tessellate(TOL).unwrap(), &reference));
+    });
+}
+
+/// A caller started uncancelled beside another thread's mesh of the same kept body is cancelled
+/// in its own computation and stops without waiting for or taking the other thread's mesh.
+#[test]
+fn cancellation_during_an_in_flight_mesh_does_not_take_another_threads_result() {
+    const TOL: f64 = 0.004;
+    let kept = torus(Vec3::ZERO, 100.0, 30.0).unwrap().keeping_meshes();
+    let worker_body = kept.clone();
+    let working = Arc::new(AtomicBool::new(false));
+    let flag = working.clone();
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let worker = s.spawn(move || {
+            let check = Arc::new(move || {
+                flag.store(true, Ordering::Relaxed);
+                false
+            });
+            let mesh = crate::watch::cancellable(check, || worker_body.tessellate(TOL));
+            let _ = finished_tx.send(());
+            mesh
+        });
+        let start = Instant::now();
+        while !working.load(Ordering::Relaxed) {
+            assert!(start.elapsed() < Duration::from_secs(60), "the mesh worker never started");
+            std::thread::yield_now();
+        }
+        let (r, late, checks) = stop_after(Duration::from_millis(50), || kept.tessellate(TOL));
+        let e = r.expect_err("cancelled caller must not get a mesh");
+        assert!(e.to_string().contains("cancelled"), "{e}");
+        assert!(checks > 0);
+        assert!(late < STOPS_BESIDE_ANOTHER_JOB_WITHIN, "kept meshing {late:?} after the stop");
+        assert!(finished_rx.try_recv().is_err(), "the mesh worker finished before the cancelled caller returned");
+        let reference = worker.join().expect("mesh worker").expect("uncancelled mesh");
+        assert!(same_mesh(&kept.tessellate(TOL).unwrap(), &reference));
+    });
 }
 
 /// Boolean shells in the memo obey the same cancellation rule as tessellations.
