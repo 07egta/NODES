@@ -103,21 +103,27 @@ fn fixture() -> Project {
             name: "入力・形状".into(),
             color: [17, 92, 203],
             nodes: vec![POINT, WIDTH, OFFSET],
+            description: String::new(),
+            collapsed: false,
         },
         Group {
             name: "計算と固定値".into(),
             color: [220, 80, 41],
             nodes: vec![TREE_RELAY, FIXED, SUM],
+            description: String::new(),
+            collapsed: false,
         },
     ];
     graph.notes = vec![
         Note {
             text: "設計メモ\n寸法 mm・確認済み".into(),
             position: [-312.25, -44.5],
+            title: String::new(),
         },
         Note {
             text: "出力 A & B：別経路".into(),
             position: [800.5, 103.25],
+            title: String::new(),
         },
     ];
     let mut project = Project::new("作品・回帰テスト", graph);

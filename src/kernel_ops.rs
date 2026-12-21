@@ -71,7 +71,7 @@ fn meet_curves(body: &Body, stop: Stop) -> R<Vec<Curve>> {
         .history()
         .ok_or("交線の由来が記録されていません。")?
         .clone();
-    let fine = (tol::chord(body.size()) * 0.05).max(1e-4);
+    let fine = (tol::body_chord(body) * 0.05).max(1e-4);
     let edges = kernel("交線の取得", stop, || body.edges(fine))?;
     if edges.len() != history.edges.len() {
         return Err("交線の記録と稜線の数が一致しません。".into());
@@ -609,7 +609,7 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
 /// The number of the highest face (the usual one to open for a cup).
 pub fn top_face(b: &BrepValue, stop: Stop) -> R<usize> {
     let faces = kernel("面の取得", stop, || {
-        b.body().faces(tol::chord(b.body().size()))
+        b.body().faces(tol::body_chord(b.body()))
     })?;
     faces
         .iter()
@@ -627,7 +627,7 @@ pub fn fillet_variable(b: &BrepValue, edge: usize, r0: f64, r1: f64, stop: Stop)
     let (r0, r1) = (positive("始点の半径", r0)?, positive("終点の半径", r1)?);
     kb::require_closed_brep("可変フィレット", b, stop)?;
     let edges = kernel("稜線の取得", stop, || {
-        b.body().edges(tol::chord(b.body().size()))
+        b.body().edges(tol::body_chord(b.body()))
     })?;
     let e = edges.get(edge).ok_or_else(|| {
         format!(
@@ -679,7 +679,7 @@ pub fn draft(b: &BrepValue, angle_deg: f64, stop: Stop) -> R<BrepValue> {
         return Err("ドラフト角は -89° より大きく 89° より小さくしてください。".into());
     }
     let faces = kernel("面の取得", stop, || {
-        b.body().faces(tol::chord(b.body().size()))
+        b.body().faces(tol::body_chord(b.body()))
     })?;
     let walls: Vec<Vec3> = faces
         .iter()
@@ -819,7 +819,16 @@ pub fn pipe(rail: &Curve, radius: f64, stop: Stop) -> R<BrepValue> {
     if is_polyline {
         reject_crossing_pipe_rail(&pts, stop)?;
     }
-    let tangent = unit(sub(next, start)).ok_or("レールの向きを決められません。")?;
+    // A closed non-planar rail (a knot, a saddle loop) has no corner at its start: the
+    // circle stands square to the tangent through it, as the sweep's stations do. Planar
+    // rails keep the leading chord, unchanged.
+    let before = match pts.as_slice() {
+        [.., before, last] if pts.len() > 3 && norm(sub(*last, start)) <= tol::ABS => Some(*before),
+        _ => None,
+    }
+    .filter(|_| kb::fit_plane(&pts, None).is_err());
+    let tangent =
+        unit(sub(next, before.unwrap_or(start))).ok_or("レールの向きを決められません。")?;
     let circle = CurveGeometry::circle(start, tangent, r)?;
     let profile = kb::curve_value(circle, stop)?;
     kb::sweep1(&profile, rail, stop)
@@ -895,6 +904,55 @@ pub fn planar_patch(c: &Curve, stop: Stop) -> R<BrepValue> {
     };
     let body = kernel("パッチ", stop, || sk::patch_region(&plane, &region))?;
     brep(body, stop)
+}
+
+/// Fill a picked, closed loop of native B-rep edges as a separate trimmed sheet.
+/// The kernel supports G0/G1/G2 per edge and interior points through `PatchSpec`.
+/// `max_sampled_curvature_mismatch` is an optional limit in 1/mm on the kernel's
+/// reported cross-boundary curvature residual (not a certification of full G2).
+/// Preview contact checks are bounded, approximate, and intentionally fail closed.
+/// Neither the source body nor the legacy planar ExactPatch node is changed.
+pub fn multi_sided_patch(
+    source: &BrepValue,
+    picks: &[P3],
+    spec: &sk::PatchSpec,
+    max_sampled_curvature_mismatch: Option<f64>,
+    stop: Stop,
+) -> R<(BrepValue, sk::PatchReport)> {
+    stopped(stop)?;
+    if picks.is_empty()
+        || picks.len() > solidcraft_geom::fill::MAX_LOOP_POINTS / 32
+        || picks.iter().flatten().any(|x| !x.is_finite())
+    {
+        return Err("多辺パッチ: 有効な閉じた境界の稜線を指定してください。".into());
+    }
+    if max_sampled_curvature_mismatch.is_some_and(|x| !x.is_finite() || x < 0.0) {
+        return Err("多辺パッチ: 曲率誤差の上限は有限の非負値を指定してください。".into());
+    }
+    let picks: Vec<Vec3> = picks.iter().copied().map(v3).collect();
+    let (body, report) = kernel("多辺パッチ", stop, || {
+        sk::patch_edges_report(source.body(), &picks, spec)
+    })?;
+    if let Some(limit) = max_sampled_curvature_mismatch
+        && (!report.general
+            || report.curvature_samples == 0
+            || !report.curvature_mismatch.is_finite()
+            || report.curvature_mismatch > limit)
+    {
+        return Err("多辺パッチ: 指定した曲率誤差上限を確認できません。".into());
+    }
+    let patch = brep(body, stop)?;
+    if patch.face_count() != 1 || patch.preview().triangles.is_empty() {
+        return Err("多辺パッチ: 有効な単一の面を生成できませんでした。".into());
+    }
+    let contacts = crate::mesh_geometry_checks::nonadjacent_contacts(patch.preview(), stop)?;
+    if contacts != 0 {
+        return Err(format!(
+            "多辺パッチ: プレビューに自己接触の候補が {contacts} 件あります。"
+        ));
+    }
+    stopped(stop)?;
+    Ok((patch, report))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1278,7 +1336,7 @@ pub fn zebra(b: &BrepValue, stripes: f64, axis: usize, stop: Stop) -> R<crate::m
         .iter()
         .map(|n| stripes * dot(*n, dir).clamp(-1., 1.).acos() / std::f64::consts::PI)
         .collect();
-    let lift = tol::chord(b.body().size()) * 0.5;
+    let lift = tol::body_chord(b.body()) * 0.5;
     let lifted = crate::model::Mesh {
         vertices: m
             .vertices
@@ -1340,7 +1398,7 @@ pub fn diagnose(b: &BrepValue, stop: Stop) -> R<Vec<f64>> {
         },
         body.unmeshed_faces() as f64,
         b.volume().unwrap_or(0.),
-        tol::chord(body.size()),
+        tol::body_chord(body),
         tol::ABS,
     ])
 }
@@ -1683,7 +1741,7 @@ fn grade(v: f64) -> sk::Continuity {
 fn edge_point(b: &BrepValue, edge: f64, stop: Stop) -> R<Vec3> {
     let index = whole("稜線番号", edge)?;
     let edges = kernel("稜線の取得", stop, || {
-        b.body().edges(tol::chord(b.body().size()))
+        b.body().edges(tol::body_chord(b.body()))
     })?;
     edges.get(index).map(|e| e.mid).ok_or_else(|| {
         format!(
@@ -1744,7 +1802,7 @@ pub fn match_sheet(
     }
     let index = whole("面番号", face)?;
     let faces = kernel("面の取得", stop, || {
-        sheet.body().faces(tol::chord(sheet.body().size()))
+        sheet.body().faces(tol::body_chord(sheet.body()))
     })?;
     let at = faces.get(index).map(|f| f.centroid).ok_or_else(|| {
         format!(
@@ -2156,6 +2214,78 @@ fn trim_regions_refusal(e: String) -> String {
         "面でトリム（複数領域）: 計算できませんでした。ツールの面番号と残す点を確認してください。"
     };
     format!("{advice}（詳細: {e}）")
+}
+
+/// A failed tolerance test. Keep metric maxima separate: they may occur at
+/// different points on the same edge. The marker is the worst observation
+/// of the lowest-order test that failed, never a comparison of unlike units.
+#[derive(Clone, Copy, Debug)]
+pub struct SeamFailure {
+    pub edge: usize,
+    pub order: u8,
+    pub maxima: [f64; 3],
+    pub at: P3,
+    pub fraction: f64,
+}
+
+/// Require every condition from G0 up to the requested order, inclusive.
+/// Negative one selects all two-sided edges. Single-edge selection avoids
+/// remeasuring an entire model when tuning a local join.
+pub fn seam_failures(
+    b: &BrepValue,
+    edge: f64,
+    order: f64,
+    samples: f64,
+    tolerances: [f64; 3],
+    stop: Stop,
+) -> R<Vec<SeamFailure>> {
+    stopped(stop)?;
+    if !(-1.0..=100_000.).contains(&edge) || edge.fract() != 0. {
+        return Err("稜線番号は -1 または 0 以上の整数を指定してください。".into());
+    }
+    if !(0.0..=2.).contains(&order) || order.fract() != 0. {
+        return Err("連続性は 0、1、2 のいずれかを指定してください。".into());
+    }
+    if !(3.0..=257.).contains(&samples) || samples.fract() != 0. {
+        return Err("測定点は 3〜257 の整数を指定してください。".into());
+    }
+    if !tolerances.iter().all(|x| (0.0..1e9).contains(x)) || tolerances[1] > 180. {
+        return Err("許容値は非負の有限値、角度は 180 度以下にしてください。".into());
+    }
+    let selected = [edge as usize];
+    let edges = if edge < 0. { &[][..] } else { &selected[..] };
+    let limits = sk::ContinuityTolerances {
+        gap_mm: tolerances[0],
+        angle_deg: tolerances[1],
+        curvature_per_mm: tolerances[2],
+    };
+    let reports = kernel("稜線ごとの連続性", stop, || {
+        sk::adaptive_seams(b.body(), edges, samples as usize, limits, stop)
+    })?;
+    let mut failures = Vec::new();
+    for s in reports {
+        stopped(stop)?;
+        let (failed, worst) = match s.verdict {
+            sk::SeamVerdict::Gap => (0, s.gap_mm),
+            sk::SeamVerdict::Sharp => (1, s.normal_angle_deg),
+            sk::SeamVerdict::CurvatureJump => (2, s.curvature_jump_per_mm),
+            sk::SeamVerdict::Smooth => continue,
+        };
+        if failed <= order as u8 {
+            failures.push(SeamFailure {
+                edge: s.edge,
+                order: failed,
+                maxima: [
+                    s.gap_mm.value,
+                    s.normal_angle_deg.value,
+                    s.curvature_jump_per_mm.value,
+                ],
+                at: p3(worst.at),
+                fraction: worst.edge_fraction,
+            });
+        }
+    }
+    Ok(failures)
 }
 
 /// Measure every two-sided seam between faces. Returns `[seams, smooth, curvature jump, sharp,

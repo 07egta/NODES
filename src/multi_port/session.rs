@@ -1,6 +1,6 @@
 //! Editing session for the experimental typed-port project. This is not
 //! desktop Undo. Saved snapshots contain authored routes, never gesture leases.
-use super::{MAX_PROJECT_BYTES, PortProject, PortRef, declared_outputs};
+use super::{MAX_PROJECT_BYTES, PortProject, PortRef, declared_outputs, resolve_output};
 use crate::model::NodeId;
 use std::{collections::VecDeque, sync::Arc};
 
@@ -154,12 +154,7 @@ impl PortSession {
             .graph
             .node(from.node)
             .ok_or("unknown source node")?;
-        if !declared_outputs(source.kind)
-            .iter()
-            .any(|p| p.id == from.port)
-        {
-            return Err("unknown source output port".into());
-        }
+        resolve_output(declared_outputs(source.kind), from.port)?;
         // A frozen Dispatch stores only its legacy primary result. Keep its
         // declared A/B IDs, but never issue a gesture for unavailable lanes.
         if source.kind == crate::model::NodeKind::SetDispatch
@@ -576,11 +571,14 @@ mod tests {
                 name: format!("group {i}"),
                 color: [0; 3],
                 nodes: vec![u64::MAX; MAX_NODES],
+                description: String::new(),
+                collapsed: false,
             });
         }
         g.notes.push(Note {
             text: String::new(),
             position: [0.; 2],
+            title: String::new(),
         });
         let mut doc = PortProject::from_legacy(Project::new("size limit", g)).unwrap();
         doc.connect(primary, left, "value").unwrap();
@@ -591,6 +589,8 @@ mod tests {
                 name: "fill".into(),
                 color: [0; 3],
                 nodes: vec![u64::MAX],
+                description: String::new(),
+                collapsed: false,
             });
             let residue = MAX_PROJECT_BYTES - doc.encode().unwrap().len();
             let to_add = (residue / 21).min(MAX_NODES - 1);

@@ -189,7 +189,8 @@ fn cavity_history(poly: &Body, on: &[usize], groups: &[Vec<usize>]) -> Option<Hi
     Some(record::from_faces(&poly.solid, 1, faces))
 }
 
-/// Hollow a convex planar body: walls of `thickness` inside, faces near `open` removed. The
+/// Hollow a convex planar body: walls of `thickness` inside, faces near `open` removed. With no
+/// `open` points the hollow is sealed: an inner void bounded by walls of `thickness`. The
 /// result's history is over `[b]`: the inner walls are offsets of the faces they line.
 pub fn shell(b: &Body, open: &[Vec3], thickness: f64) -> Result<Body> {
     guard("shell", || shell_impl(b, open, thickness)?.with_shell_planar_sources(b, thickness, open))
@@ -207,7 +208,7 @@ fn shell_impl(b: &Body, open: &[Vec3], thickness: f64) -> Result<Body> {
     let size = b.size();
     let opened =
         hs.iter().map(|(h, c, _)| open.iter().any(|p| (h.n.dot(*p) - h.d).abs() < size * 1e-4 + 1e-6 && p.dist(*c) < size * 2.0)).collect::<Vec<_>>();
-    shell_convex_opened(b, hs, &opened, thickness, false)
+    shell_convex_opened(b, hs, &opened, thickness, false, open.is_empty())
 }
 
 /// Shell a convex planar body using native face indices, not distances
@@ -241,11 +242,19 @@ pub fn shell_convex_by_face_indices(b: &Body, open: &[usize], thickness: f64) ->
         if matched != indices.len() {
             return Err(KernelError::Invalid("open face indices do not match the planar supports".into()));
         }
-        shell_convex_opened(b, hs, &opened, thickness, true)?.with_indexed_shell_planar_sources(b, thickness, open)
+        shell_convex_opened(b, hs, &opened, thickness, true, false)?.with_indexed_shell_planar_sources(b, thickness, open)
     })
 }
 
-fn shell_convex_opened(b: &Body, hs: Vec<(HalfSpace, Vec3, Vec<usize>)>, opened: &[bool], thickness: f64, require_openings: bool) -> Result<Body> {
+/// `sealed` allows no opening at all: the cavity then stays wholly inside as a void.
+fn shell_convex_opened(
+    b: &Body,
+    hs: Vec<(HalfSpace, Vec3, Vec<usize>)>,
+    opened: &[bool],
+    thickness: f64,
+    require_openings: bool,
+    sealed: bool,
+) -> Result<Body> {
     let size = b.size();
     let inner: Vec<HalfSpace> = hs
         .iter()
@@ -256,7 +265,7 @@ fn shell_convex_opened(b: &Body, hs: Vec<(HalfSpace, Vec3, Vec<usize>)>, opened:
             },
         )
         .collect();
-    if !hs.iter().zip(&inner).any(|((h, ..), i)| i.d > h.d) {
+    if !sealed && !hs.iter().zip(&inner).any(|((h, ..), i)| i.d > h.d) {
         return Err(KernelError::Invalid("select at least one face to remove".into()));
     }
     if require_openings {
@@ -441,7 +450,8 @@ pub fn round_all_edges(b: &Body, r: f64) -> Result<Body> {
     }
     let normal = |hi: usize| hs.get(hi).map(|h| h.n).unwrap_or(Vec3::Z);
     // Edges of the inner polyhedron: (vertex a, vertex b) → (face left, face right).
-    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    // Ordered so the edge cylinders are made, and the faces listed, in the same order every run.
+    let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> = std::collections::BTreeMap::new();
     for (hi, lp) in &faces {
         let n = lp.len();
         for k in 0..n {
