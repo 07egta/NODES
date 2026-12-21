@@ -2959,15 +2959,21 @@ fn sphere_patch_faces_with_orientation(center: Vec3, radius: f64, rot: [Vec3; 3]
             wire.push(if ka < kb { e } else { e.inverse() });
         }
         // The meridian runs pole to pole through the side away from the patch.
-        let (np, sp, back) = (center + axis * radius, center - axis * radius, center - dir * radius);
-        let meridian = builder::circle_arc(&builder::vertex(p3(np)), &builder::vertex(p3(sp)), p3(back));
-        let mut surface =
-            mt::Surface::RevolutedCurve(mt::Processor::new(mt::RevolutedCurve::by_revolution(meridian.oriented_curve(), p3(center), v3(axis))));
-        // Outward normal at the patch centre.
-        let probe = p3(center + dir * radius);
+        let revolved = |center: Vec3, radius: f64| {
+            let (np, sp, back) = (center + axis * radius, center - axis * radius, center - dir * radius);
+            let meridian = builder::circle_arc(&builder::vertex(p3(np)), &builder::vertex(p3(sp)), p3(back));
+            mt::Surface::RevolutedCurve(mt::Processor::new(mt::RevolutedCurve::by_revolution(meridian.oriented_curve(), p3(center), v3(axis))))
+        };
+        let mut surface = revolved(center, radius);
+        // Outward normal at the patch centre, found on the same patch of the unit sphere: which
+        // way the surface faces does not depend on its size, while the search for the probe's
+        // parameters does (its tolerance is in mm) and failed on spheres of radius 1e5 mm,
+        // leaving their patches facing inward.
+        let unit = revolved(Vec3::ZERO, 1.0);
+        let probe = p3(dir);
         use mt::{ParametricSurface3D, SearchParameter};
-        if let Some((u, v)) = surface.search_parameter(probe, mt::SPHint2D::None, 100) {
-            let radial_alignment = mt::InnerSpace::dot(surface.normal(u, v), v3(dir));
+        if let Some((u, v)) = unit.search_parameter(probe, mt::SPHint2D::None, 100) {
+            let radial_alignment = mt::InnerSpace::dot(unit.normal(u, v), v3(dir));
             if radial_alignment < 0.0 {
                 mt::Invertible::invert(&mut surface);
             }
