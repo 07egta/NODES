@@ -525,18 +525,18 @@ mod tests {
     #[test]
     fn aspect_change_after_perspective_preset_keeps_the_framed_model_visible() {
         let harness = CadPresetHarness::new();
-        let tall = egui::vec2(450.0, 900.0);
         let wide = egui::vec2(900.0, 300.0);
+        let tall = egui::vec2(450.0, 900.0);
         let mut viewport = Viewport::default();
         viewport.set_view("front");
         viewport.show_grid = false;
-        let _ = harness.frame_at(tall, &mut viewport, vec![]);
+        let _ = harness.frame_at(wide, &mut viewport, vec![]);
         let depth_shift = 12.0;
         assert!(viewport.frame_selected_bounds([(
             [-30.0, -20.0 + depth_shift, -10.0],
             [30.0, 20.0 + depth_shift, 10.0],
         )]));
-        let _ = harness.frame_at(tall, &mut viewport, vec![]);
+        let _ = harness.frame_at(wide, &mut viewport, vec![]);
         let framed = viewport.test_cache_state().camera;
         let expected_target = [0.0, depth_shift, 0.0];
         for (axis, (actual, expected)) in framed[3..].iter().zip(expected_target).enumerate() {
@@ -546,25 +546,33 @@ mod tests {
             );
         }
         assert!(viewport.orthographic);
-        harness.assert_visible_within(&viewport, 8.0, "tall framing");
+        harness.assert_visible_within(&viewport, 8.0, "wide framing");
 
-        harness.click_preset_at(tall, &mut viewport, "透視");
+        harness.click_preset_at(wide, &mut viewport, "透視");
         assert!(
             !viewport.orthographic,
             "real click did not change projection"
         );
         assert_target_unchanged(&viewport, &framed, "perspective preset");
-        harness.assert_visible_within(&viewport, 8.0, "perspective preset at the tall viewport");
+        harness.assert_visible_within(&viewport, 8.0, "perspective preset at the wide viewport");
+        let perspective_span = viewport.test_cache_state().camera[2];
 
-        // The span is an internal detail and is never asserted here; only the
-        // framing result on screen matters across the aspect change.
-        let _ = harness.frame_at(wide, &mut viewport, vec![]);
+        // Wide to tall increases the span required to keep the framed bounds
+        // visible, so this resize must expand the preserved framing. Without
+        // that expansion the old wide span remains; the generous fit margin
+        // means visibility alone would not catch the regression.
+        let _ = harness.frame_at(tall, &mut viewport, vec![]);
         assert!(
             !viewport.orthographic,
             "aspect change changed the projection"
         );
-        assert_target_unchanged(&viewport, &framed, "wide viewport after the aspect change");
-        harness.assert_visible_within(&viewport, 8.0, "wide viewport after the aspect change");
+        assert_target_unchanged(&viewport, &framed, "tall viewport after the aspect change");
+        let tall_span = viewport.test_cache_state().camera[2];
+        assert!(
+            tall_span > perspective_span,
+            "resizing wide to tall must expand the framed span: before {perspective_span}, after {tall_span}"
+        );
+        harness.assert_visible_within(&viewport, 8.0, "tall viewport after the aspect change");
     }
 
     #[test]
