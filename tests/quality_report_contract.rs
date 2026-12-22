@@ -261,6 +261,12 @@ fn console_and_library_report_identical_selected_value() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = format!(
+        "{now}-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let temp =
         Temp(std::env::temp_dir().join(format!("nodes-quality-test-{}-{now}", std::process::id())));
     fs::create_dir(&temp.0).unwrap();

@@ -142,9 +142,7 @@ impl Project {
         // Graph::validate on a definition: its nested cluster references are
         // resolved in the outer project, not in the definition's empty table.
         for definition in &self.graph.clusters {
-            crate::annotations::validate(&definition.graph)
-                .and_then(|()| crate::baked::validate_payloads(&definition.graph, cancel))
-                .map_err(|error| format!("部品「{}」: {error}", definition.name))?;
+            crate::cluster::validate_def_payloads(definition, cancel)?;
         }
         self.cad_scene.validate(&self.graph, cancel)
     }
@@ -1744,6 +1742,12 @@ mod manual_save_interruption_regression {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nonce = format!(
+                "{nonce}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let path = std::env::temp_dir().join(format!(
                 "nodes-manual-save-{}-{sequence}-{nonce}",
                 std::process::id()

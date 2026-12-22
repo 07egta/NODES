@@ -10,6 +10,12 @@
 //!   input 1 is the state, each run's output becomes the next run's input 1, and the last
 //!   output is returned. Wall-clock limit 10 s (outermost loop only), cancellable, and
 //!   deterministic apart from the time-limit error.
+//! * A loop node whose definition exposes no input is **loadable**: early builds allowed
+//!   creating one, and a definition's last input can be removed after a loop instance was
+//!   saved, so `Graph::validate` accepts it (including a disabled or otherwise unused node).
+//!   The rule is enforced where it matters: `instantiate_loop` refuses to create one, and
+//!   evaluating an active loop fails with a clear "入力 1 が必要" error. Wires or exposed
+//!   targets beyond the definition's declared slots are already rejected by slot validation.
 //! * `.morphpart` files hold one definition plus the definitions it needs (JSON, validated,
 //!   1 MiB cap). Ids are renumbered on import so parts can move between works.
 pub mod boundary;
@@ -390,22 +396,99 @@ fn find(defs: &[ClusterDef], id: u64) -> Option<&ClusterDef> {
     defs.iter().find(|d| d.id == id)
 }
 
-/// A disconnected shared slot needs a link unless all targets have the same numeric default.
-pub fn port_default(def: &ClusterDef, port: &ClusterPort) -> Option<f64> {
-    let default_at = |id, key: &str| {
-        let node = def.graph.node(id)?;
+fn definition_slot_index(key: &str) -> Option<usize> {
+    let index = key.strip_prefix("in")?.parse::<usize>().ok()?;
+    (key == format!("in{index}")).then_some(index)
+}
+
+/// Effective numeric default of one exposed target inside `def`. Nested
+/// definition targets (Cluster and ClusterLoop) resolve through their own
+/// definition; a target parameter overrides the resolved default, but a
+/// required target never becomes optional. Cycles and over-deep chains resolve
+/// to `None` (a connection is required).
+fn target_default_inner(
+    defs: &[ClusterDef],
+    def: &ClusterDef,
+    id: NodeId,
+    key: &str,
+    depth: usize,
+    stack: &mut Vec<(u64, usize)>,
+) -> Option<f64> {
+    let node = def.graph.node(id)?;
+    if is_definition_node(node.kind) {
+        let child = find(defs, node.cluster?)?;
+        let index = definition_slot_index(key)?;
+        let default = definition_default(defs, child, index, depth + 1, stack)?;
+        Some(node.params.get(key).copied().unwrap_or(default))
+    } else {
         let spec = node.kind.spec().inputs.iter().find(|s| s.key == key)?;
         let default = spec.default?;
         Some(node.params.get(key).copied().unwrap_or(default))
-    };
-    let default = default_at(port.node, &port.key)?;
-    port.additional_targets
+    }
+}
+
+fn definition_default(
+    defs: &[ClusterDef],
+    def: &ClusterDef,
+    index: usize,
+    depth: usize,
+    stack: &mut Vec<(u64, usize)>,
+) -> Option<f64> {
+    if depth > MAX_CLUSTER_DEPTH || stack.contains(&(def.id, index)) {
+        return None;
+    }
+    let port = def.inputs.get(index)?;
+    stack.push((def.id, index));
+    let result = (|| {
+        let first = target_default_inner(defs, def, port.node, &port.key, depth, stack)?;
+        for target in &port.additional_targets {
+            let other = target_default_inner(defs, def, target.node, &target.key, depth, stack)?;
+            if first.to_bits() != other.to_bits() {
+                return None;
+            }
+        }
+        Some(first)
+    })();
+    stack.pop();
+    result
+}
+
+/// Effective numeric default of exposed slot `index` of `def` resolved against
+/// the work's definitions. All targets must agree on the same numeric default.
+pub fn port_default_at(defs: &[ClusterDef], def: &ClusterDef, index: usize) -> Option<f64> {
+    definition_default(defs, def, index, 1, &mut Vec::new())
+}
+
+/// A disconnected shared slot needs a link unless all targets have the same numeric default.
+pub fn port_default(defs: &[ClusterDef], def: &ClusterDef, port: &ClusterPort) -> Option<f64> {
+    let index = def
+        .inputs
         .iter()
-        .all(|target| {
-            default_at(target.node, &target.key)
-                .is_some_and(|value| value.to_bits() == default.to_bits())
-        })
-        .then_some(default)
+        .position(|candidate| std::ptr::eq(candidate, port))
+        .or_else(|| def.inputs.iter().position(|candidate| candidate == port))?;
+    port_default_at(defs, def, index)
+}
+
+/// Effective numeric default of one inner target (used by transactional reuse).
+pub(crate) fn target_default(
+    defs: &[ClusterDef],
+    def: &ClusterDef,
+    id: NodeId,
+    key: &str,
+) -> Option<f64> {
+    target_default_inner(defs, def, id, key, 1, &mut Vec::new())
+}
+
+/// Numeric default shown for an unconnected input. Definition nodes use the
+/// recursive definition contract instead of the static eight-slot placeholder.
+pub fn input_default(graph: &Graph, node: &Node, index: usize, spec: &InputSpec) -> Option<f64> {
+    if is_definition_node(node.kind)
+        && let Some(def) = node.cluster.and_then(|id| find(&graph.clusters, id))
+        && def.inputs.get(index).is_some()
+    {
+        return port_default_at(&graph.clusters, def, index);
+    }
+    spec.default
 }
 
 /// The legacy evaluator stays fail-fast. A boundary call can keep independent
@@ -452,7 +535,7 @@ fn eval_cluster_node(
     if stack.contains(&id) {
         return Err("まとめノードが自分自身を含んでいます（循環）。".into());
     }
-    let slots = resolve_slots(def, node, outputs)?;
+    let slots = resolve_slots(defs, def, node, outputs)?;
     stack.push(id);
     let result = run_def(defs, def, slots, mode, stack, budget, cancel);
     stack.pop();
@@ -460,6 +543,7 @@ fn eval_cluster_node(
 }
 
 fn resolve_slots(
+    defs: &[ClusterDef],
     def: &ClusterDef,
     node: &Node,
     outputs: &crate::engine::Outputs,
@@ -478,7 +562,7 @@ fn resolve_slots(
                 }
                 None => return Err(format!("「{}」の計算結果がありません。", port.label)),
             }
-        } else if let Some(default) = port_default(def, port) {
+        } else if let Some(default) = port_default_at(defs, def, k) {
             Tree::single(Value::Number(
                 node.params.get(&key).copied().unwrap_or(default),
             ))
@@ -591,6 +675,9 @@ fn eval_loop_node(
         return Err("まとめノードが自分自身を含んでいます（循環）。".into());
     }
     if def.inputs.is_empty() {
+        // This is the tolerant rejection point, not `Graph::validate`: files written by
+        // early builds and nodes left unused (or disabled) may reference an empty-input
+        // definition, so loading them must keep working.
         return Err("反復ノードには、回ごとに受け渡す「入力 1」が必要です。".into());
     }
     // Only the outermost loop starts the clock; nested loops reuse its deadline.
@@ -607,7 +694,7 @@ fn eval_loop_node(
     if let Some(error) = stop.error(1) {
         return Err(error);
     }
-    let mut fixed = resolve_slots(def, node, outputs)?;
+    let mut fixed = resolve_slots(defs, def, node, outputs)?;
     let mut state = match fixed.first_mut() {
         Some(first) => std::mem::take(first),
         None => return Err("反復ノードには「入力 1」が必要です。".into()),
@@ -848,9 +935,9 @@ pub fn input_needs_link(graph: &Graph, node: &Node, index: usize, spec: &InputSp
     }
     if is_definition_node(node.kind)
         && let Some(def) = node.cluster.and_then(|id| find(&graph.clusters, id))
-        && let Some(port) = def.inputs.get(index)
+        && def.inputs.get(index).is_some()
     {
-        return port_default(def, port).is_none();
+        return port_default_at(&graph.clusters, def, index).is_none();
     }
     false
 }
@@ -904,9 +991,11 @@ fn check_nodes(nodes: &[Node], defs: &[ClusterDef]) -> Result<(), String> {
             let id = node
                 .cluster
                 .ok_or_else(|| format!("「{}」に部品の定義がありません。", node.name))?;
-            if find(defs, id).is_none() {
-                return Err(format!("「{}」の部品の定義が見つかりません。", node.name));
-            }
+            // An empty-input definition used by a loop is intentionally accepted here:
+            // see the module docs. Rejection belongs to instantiate/evaluate so old
+            // projects (and unused or disabled loops) still load.
+            find(defs, id)
+                .ok_or_else(|| format!("「{}」の部品の定義が見つかりません。", node.name))?;
         }
         if node.kind == NodeKind::ClusterLoop {
             loop_count(node).map_err(|e| format!("「{}」: {e}", node.name))?;
@@ -958,12 +1047,12 @@ fn validate_def(def: &ClusterDef) -> Result<(), String> {
     }
     Ok(())
 }
-// NodeKind::Cluster advertises eight static slots, but a concrete instance
-// only accepts the declared prefix of its referenced definition. Check both
-// ordinary wires and exposed targets; parameters may retain unused defaults
+// Cluster and ClusterLoop nodes advertise eight static slots, but a concrete
+// instance only accepts the declared prefix of its referenced definition. Check
+// both ordinary wires and exposed targets; parameters may retain unused defaults
 // from legacy Node::new and are not treated as connections.
 fn validate_cluster_slot(node: &Node, key: &str, defs: &[ClusterDef]) -> Result<(), String> {
-    if node.kind != NodeKind::Cluster {
+    if !is_definition_node(node.kind) {
         return Ok(());
     }
     let child = node
@@ -984,7 +1073,7 @@ fn validate_cluster_slot(node: &Node, key: &str, defs: &[ClusterDef]) -> Result<
 }
 
 fn validate_cluster_wires(nodes: &[Node], defs: &[ClusterDef]) -> Result<(), String> {
-    for node in nodes.iter().filter(|n| n.kind == NodeKind::Cluster) {
+    for node in nodes.iter().filter(|n| is_definition_node(n.kind)) {
         for key in node.inputs.keys() {
             validate_cluster_slot(node, key, defs)?;
         }
@@ -1261,7 +1350,7 @@ fn group_inner(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<NodeId, 
         let key = format!("in{k}");
         // A wire overrides the stored default, but disconnecting it must
         // reveal the same default as a fresh instance of this definition.
-        if let Some(v) = port_default(&def, port) {
+        if let Some(v) = port_default_at(&with_new, &def, k) {
             numbers.push((key.clone(), v));
         }
         if let Some(source) = graph.node(port.node).and_then(|n| n.inputs.get(&port.key)) {
@@ -1324,19 +1413,20 @@ pub fn instantiate_loop(
         .ok_or("部品の定義が見つかりません。")?
         .clone();
     if def.inputs.is_empty() {
+        // Creating a new loop needs a state port, but loading an existing one does not
+        // (see the module docs and `eval_loop_node`).
         return Err("反復ノードには、回ごとに受け渡す「入力 1」が必要です。".into());
     }
+    let defaults: Vec<_> = (0..def.inputs.len())
+        .filter_map(|k| port_default_at(&graph.clusters, &def, k).map(|v| (format!("in{k}"), v)))
+        .collect();
     let id = graph.add(NodeKind::ClusterLoop, position)?;
     if let Some(node) = graph.node_mut(id) {
         node.name = format!("{}（反復）", def.name);
         node.cluster = Some(def_id);
         node.params
             .insert(LOOP_COUNT_KEY.into(), LOOP_DEFAULT_COUNT);
-        for (k, port) in def.inputs.iter().enumerate() {
-            if let Some(v) = port_default(&def, port) {
-                node.params.insert(format!("in{k}"), v);
-            }
-        }
+        node.params.extend(defaults);
     }
     Ok(id)
 }
@@ -1345,15 +1435,14 @@ pub fn instantiate(graph: &mut Graph, def_id: u64, position: [f32; 2]) -> Result
     let def = find(&graph.clusters, def_id)
         .ok_or("部品の定義が見つかりません。")?
         .clone();
+    let defaults: Vec<_> = (0..def.inputs.len())
+        .filter_map(|k| port_default_at(&graph.clusters, &def, k).map(|v| (format!("in{k}"), v)))
+        .collect();
     let id = graph.add(NodeKind::Cluster, position)?;
     if let Some(node) = graph.node_mut(id) {
         node.name = def.name.clone();
         node.cluster = Some(def_id);
-        for (k, port) in def.inputs.iter().enumerate() {
-            if let Some(v) = port_default(&def, port) {
-                node.params.insert(format!("in{k}"), v);
-            }
-        }
+        node.params.extend(defaults);
     }
     Ok(id)
 }
@@ -1426,7 +1515,24 @@ pub fn parse_part(bytes: &[u8]) -> Result<PartFile, String> {
         ..Graph::default()
     };
     validate_graph(&check)?;
+    // parse_part must accept exactly the definition documents that a project
+    // load would accept, including annotations and fixed-value payloads.
+    for def in &file.clusters {
+        validate_def_payloads(def, &|| false)?;
+    }
     Ok(file)
+}
+
+/// Validate annotations and fixed values embedded in one definition graph.
+/// Nested cluster references resolve in the outer work, so full Graph::validate
+/// is not run on a definition's empty definitions table.
+pub(crate) fn validate_def_payloads(
+    def: &ClusterDef,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    crate::annotations::validate(&def.graph)
+        .and_then(|()| crate::baked::validate_payloads(&def.graph, cancel))
+        .map_err(|error| format!("部品「{}」: {error}", def.name))
 }
 
 /// Add the part's definitions to `graph`; returns the new id of the root definition.
