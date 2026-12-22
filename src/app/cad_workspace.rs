@@ -284,14 +284,18 @@ impl NodesApp {
         };
         let picked = viewport.show_shared(ui, items);
         let selection = viewport.take_box_selection();
-        if current {
-            if let Some(selection) = selection {
-                self.apply_box_selection(selection);
-            }
-            if let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some()) {
-                self.canvas.select_only(id);
-            }
+        let context_selection = viewport.take_context_selection();
+        let context_action = viewport.take_context_action();
+        if current && let Some(selection) = selection {
+            self.apply_box_selection(selection);
         }
+        if current
+            && let Some(id) = picked
+                .filter(|id| self.layers.selectable(*id) && self.project.graph.node(*id).is_some())
+        {
+            self.canvas.select_only(id);
+        }
+        self.apply_viewport_context(current, Some(items), context_selection, context_action);
     }
 }
 
@@ -520,6 +524,203 @@ mod tests {
         assert!(app.history.can_redo());
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.redo(ctx));
         assert!(!document_changed(&edited, &app.project));
+    }
+
+    fn cad_pick_fixture(ctx: &egui::Context) -> (NodesApp, eframe::Frame, u64) {
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-cad-pick.png")));
+        let id = app.project.graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        app.edits = EditTracker::new(&app.project);
+        app.evaluation = Some(Evaluator::default().evaluate(&app.project.graph, &|| false));
+        app.result_revision = app.revision;
+        app.pending_compute = false;
+        app.switch_workspace(WorkspaceMode::Cad);
+        app.cad_workspace.quad = true;
+        (app, eframe::Frame::_new_kittest(), id)
+    }
+
+    fn cad_frame(
+        ctx: &egui::Context,
+        app: &mut NodesApp,
+        frame: &mut eframe::Frame,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600., 1000.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| eframe::App::update(app, ctx, frame),
+        )
+    }
+
+    fn cad_pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn cad_click(
+        ctx: &egui::Context,
+        app: &mut NodesApp,
+        frame: &mut eframe::Frame,
+        pos: egui::Pos2,
+    ) {
+        cad_frame(ctx, app, frame, vec![egui::Event::PointerMoved(pos)]);
+        cad_frame(
+            ctx,
+            app,
+            frame,
+            vec![cad_pointer(pos, egui::PointerButton::Primary, true)],
+        );
+        cad_frame(
+            ctx,
+            app,
+            frame,
+            vec![cad_pointer(pos, egui::PointerButton::Primary, false)],
+        );
+    }
+
+    #[test]
+    fn auxiliary_pick_honors_layer_lock_like_primary_and_box_selection() {
+        let ctx = egui::Context::default();
+        let (mut app, mut frame, id) = cad_pick_fixture(&ctx);
+        cad_frame(&ctx, &mut app, &mut frame, vec![]);
+        let aux_pos = app.cad_workspace.auxiliary[0]
+            .test_project([0., 0., 0.])
+            .unwrap();
+        let aux_rect = app.cad_workspace.auxiliary[0].test_viewport_rect().unwrap();
+        let primary_pos = app.viewport.test_project([0., 0., 0.]).unwrap();
+        let primary_rect = app.viewport.test_viewport_rect().unwrap();
+        assert!(aux_rect.contains(aux_pos));
+        assert!(primary_rect.contains(primary_pos));
+        assert!(!primary_rect.contains(aux_pos));
+
+        cad_click(&ctx, &mut app, &mut frame, aux_pos);
+        assert_eq!(app.canvas.selected, BTreeSet::from([id]));
+
+        app.canvas.selected.clear();
+        app.layers.set_locked_for_test(true);
+        cad_frame(&ctx, &mut app, &mut frame, vec![]);
+        cad_click(&ctx, &mut app, &mut frame, aux_pos);
+        assert!(app.canvas.selected.is_empty());
+        cad_click(&ctx, &mut app, &mut frame, primary_pos);
+        assert!(app.canvas.selected.is_empty());
+        app.apply_box_selection(crate::viewport::BoxSelection {
+            nodes: BTreeSet::from([id]),
+            mode: crate::viewport::BoxSelectMode::Replace,
+        });
+        assert!(app.canvas.selected.is_empty());
+
+        app.layers.set_locked_for_test(false);
+        cad_frame(&ctx, &mut app, &mut frame, vec![]);
+        cad_click(&ctx, &mut app, &mut frame, primary_pos);
+        assert_eq!(app.canvas.selected, BTreeSet::from([id]));
+        app.canvas.selected.clear();
+        app.apply_box_selection(crate::viewport::BoxSelection {
+            nodes: BTreeSet::from([id]),
+            mode: crate::viewport::BoxSelectMode::Replace,
+        });
+        assert_eq!(app.canvas.selected, BTreeSet::from([id]));
+        app.canvas.selected.clear();
+        cad_click(&ctx, &mut app, &mut frame, aux_pos);
+        assert_eq!(app.canvas.selected, BTreeSet::from([id]));
+    }
+
+    #[test]
+    fn auxiliary_context_menu_routes_selection_and_actions() {
+        let ctx = egui::Context::default();
+        let (mut app, mut frame, id) = cad_pick_fixture(&ctx);
+        app.canvas.selected.clear();
+        app.show_inspector = false;
+        app.show_workspace = false;
+        cad_frame(&ctx, &mut app, &mut frame, vec![]);
+        let pos = app.cad_workspace.auxiliary[0]
+            .test_project([0., 0., 0.])
+            .unwrap();
+        assert!(
+            app.cad_workspace.auxiliary[0]
+                .test_viewport_rect()
+                .unwrap()
+                .contains(pos)
+        );
+        cad_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        cad_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![cad_pointer(pos, egui::PointerButton::Secondary, true)],
+        );
+        let mut output = cad_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![cad_pointer(pos, egui::PointerButton::Secondary, false)],
+        );
+        assert_eq!(app.canvas.selected, BTreeSet::from([id]));
+        let label = "元ノードの属性を表示";
+        let mut button = output
+            .shapes
+            .iter()
+            .find_map(|shape| text_point(&shape.shape, label));
+        if button.is_none() {
+            output = cad_frame(&ctx, &mut app, &mut frame, vec![]);
+            button = output
+                .shapes
+                .iter()
+                .find_map(|shape| text_point(&shape.shape, label));
+        }
+        cad_click(&ctx, &mut app, &mut frame, button.expect("aux menu action"));
+        assert!(app.show_inspector);
+        assert!(app.show_workspace);
+
+        app.show_inspector = false;
+        app.show_workspace = false;
+        app.canvas.selected.clear();
+        app.layers.set_locked_for_test(true);
+        cad_frame(&ctx, &mut app, &mut frame, vec![]);
+        cad_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        cad_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![cad_pointer(pos, egui::PointerButton::Secondary, true)],
+        );
+        cad_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![cad_pointer(pos, egui::PointerButton::Secondary, false)],
+        );
+        output = cad_frame(&ctx, &mut app, &mut frame, vec![]);
+        assert!(app.canvas.selected.is_empty());
+        let locked_button = output
+            .shapes
+            .iter()
+            .find_map(|shape| text_point(&shape.shape, label));
+        if let Some(pos) = locked_button {
+            cad_click(&ctx, &mut app, &mut frame, pos);
+        }
+        assert!(!app.show_inspector);
+        assert!(!app.show_workspace);
     }
 
     #[test]

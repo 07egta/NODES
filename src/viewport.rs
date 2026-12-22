@@ -836,6 +836,12 @@ impl Scene {
     }
 }
 
+/// Maximum screen-space distance for point and segment picks. Projection
+/// pre-exclusion and the pick index must cover the full tolerance so an edge
+/// cursor still hits geometry that projects just outside the viewport.
+const POINT_PICK_TOLERANCE: f32 = 8.0;
+const SEGMENT_PICK_TOLERANCE: f32 = 6.0;
+
 struct PickTriangle {
     p: [Pos2; 3],
     node_id: u64,
@@ -1868,12 +1874,25 @@ impl Viewport {
         // geometry while an evaluation, a drag or camera motion is in flight.
         let mut measurement_hit = None;
         let measuring = self.precision_measure.capturing();
-        let snap_cursor = if measuring && response.clicked() {
+        let measuring_click = measuring && response.clicked();
+        // A press and release can arrive in one frame; egui still reports
+        // `any_pressed()` for that frame, but the click is complete and must
+        // resolve its candidate at the release position.
+        let snap_blocked = if measuring_click {
+            ui.input(|i| {
+                i.pointer.any_down()
+                    || i.smooth_scroll_delta != Vec2::ZERO
+                    || (i.zoom_delta() - 1.0).abs() > 1e-4
+            })
+        } else {
+            blocked
+        };
+        let snap_cursor = if measuring_click {
             response.interact_pointer_pos()
         } else {
             pointer
         };
-        let snap_ctrl = if measuring && response.clicked() {
+        let snap_ctrl = if measuring_click {
             ui.input(|i| {
                 i.events.iter().rev().find_map(|event| match event {
                     egui::Event::PointerButton {
@@ -1893,7 +1912,7 @@ impl Viewport {
             && focused
             && response.hovered()
             && !response.dragged()
-            && !blocked
+            && !snap_blocked
             && !self.auto_rotate
             && self.cage_overlay.is_none()
             && let Some(items) = items
@@ -3162,7 +3181,10 @@ impl Viewport {
         for segment in &scene.segments {
             let a = camera.project(segment.a);
             let b = camera.project(segment.b);
-            if !Rect::from_two_pos(a, b).expand(3.0).intersects(rect) {
+            if !Rect::from_two_pos(a, b)
+                .expand(SEGMENT_PICK_TOLERANCE)
+                .intersects(rect)
+            {
                 continue;
             }
             let color = if let (Some(c), false) = (segment.color, segment.selected) {
@@ -3187,7 +3209,7 @@ impl Viewport {
         let mut points = Vec::with_capacity(scene.points.len());
         for point in &scene.points {
             let p = camera.project(point.p);
-            if !rect.expand(5.0).contains(p) {
+            if !rect.expand(POINT_PICK_TOLERANCE).contains(p) {
                 continue;
             }
             let color = if point.selected {
@@ -3281,7 +3303,7 @@ impl Viewport {
                 projection
                     .points
                     .iter()
-                    .rposition(|p| p.p.distance(point) < 8.0)
+                    .rposition(|p| p.p.distance(point) < POINT_PICK_TOLERANCE)
             },
             |index| index.point(point, &projection.points),
         );
@@ -3293,7 +3315,7 @@ impl Viewport {
                 projection
                     .segments
                     .iter()
-                    .rposition(|s| segment_distance(point, s.a, s.b) < 6.0)
+                    .rposition(|s| segment_distance(point, s.a, s.b) < SEGMENT_PICK_TOLERANCE)
             },
             |index| index.segment(point, &projection.segments),
         );
@@ -4654,6 +4676,39 @@ mod box_select_gesture_tests {
         assert_eq!(fixture.picked, Some(POINT_NODE));
     }
 
+    #[test]
+    fn same_frame_measurement_press_and_release_uses_snap_candidates() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.snap.enable_for_test();
+        fixture.view.precision_measure.begin_capture();
+        let first = fixture.point;
+        let second = fixture.view.test_project([60., 0., 0.]).unwrap();
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+
+        // Ctrl-click suppresses snapping even when press and release share a frame.
+        fixture.same_frame_click(second, ctrl);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.view.precision_measure.captured_value().is_none());
+        assert!(fixture.picked.is_none());
+
+        fixture.same_frame_click(first, egui::Modifiers::NONE);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        fixture.same_frame_click(second, egui::Modifiers::NONE);
+        assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.0));
+        assert!(!fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        assert!(fixture.view.pending_box_selection.is_none());
+
+        // Once measurement is finished, the same gesture selects normally.
+        fixture.same_frame_click(first, egui::Modifiers::NONE);
+        assert_eq!(fixture.picked, Some(POINT_NODE));
+    }
+
     impl BoxGestureFixture {
         fn new() -> Self {
             let items = vec![
@@ -4745,6 +4800,28 @@ mod box_select_gesture_tests {
                     pressed: false,
                     modifiers,
                 }],
+            );
+        }
+
+        fn same_frame_click(&mut self, at: Pos2, modifiers: egui::Modifiers) {
+            self.time += 1.0;
+            self.frame(
+                modifiers,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers,
+                    },
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    },
+                ],
             );
         }
 
@@ -7056,6 +7133,72 @@ mod rendering_tests {
         assert_eq!(
             viewport.element_at(Pos2::new(40.0, 40.0)),
             Some((1, ElementKind::Face))
+        );
+    }
+
+    #[test]
+    fn edge_pick_pre_exclusion_covers_full_hit_tolerance() {
+        let count = super::pick_index::MIN_INDEX_ITEMS;
+        let mut viewport = Viewport::default();
+        for _ in 0..count {
+            // Screen (106.5, 20): 6.5 pt beyond the right edge, inside the
+            // 8 pt point pick tolerance from a cursor on the edge.
+            viewport.scene.points.push(WorldPoint {
+                p: [56.5, 30.0, 0.0],
+                node_id: 3,
+                selected: false,
+            });
+            // Screen x = 105.5, y 40..60: 5.5 pt beyond the right edge,
+            // inside the 6 pt segment pick tolerance from an edge cursor.
+            viewport.scene.segments.push(WorldSegment {
+                a: [55.5, 10.0, 0.0],
+                b: [55.5, -10.0, 0.0],
+                node_id: 2,
+                selected: false,
+                color: None,
+            });
+        }
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let point_cursor = Pos2::new(100.0, 20.0);
+        let segment_cursor = Pos2::new(100.0, 50.0);
+
+        let linear = viewport.project(camera, rect, 1.0, true, 0);
+        assert_eq!(linear.points.len(), count);
+        assert_eq!(linear.segments.len(), count);
+        assert_eq!(
+            Viewport::element_at_projection(&linear, point_cursor),
+            Some((3, ElementKind::Point))
+        );
+        assert_eq!(
+            Viewport::element_at_projection(&linear, segment_cursor),
+            Some((2, ElementKind::Curve))
+        );
+        assert_eq!(
+            Viewport::element_at_projection(&linear, Pos2::new(98.0, 20.0)),
+            None
+        );
+
+        let indexed = viewport.project(camera, rect, 1.0, true, 1);
+        let built = super::pick_index::PickIndices::build(
+            indexed.rect,
+            &indexed.points,
+            &indexed.segments,
+            &indexed.triangles,
+        )
+        .unwrap();
+        assert!(indexed.pick_indices.set(built).is_ok());
+        assert_eq!(
+            Viewport::element_at_projection(&indexed, point_cursor),
+            Some((3, ElementKind::Point))
+        );
+        assert_eq!(
+            Viewport::element_at_projection(&indexed, segment_cursor),
+            Some((2, ElementKind::Curve))
+        );
+        assert_eq!(
+            Viewport::element_at_projection(&indexed, Pos2::new(98.0, 20.0)),
+            None
         );
     }
 }
