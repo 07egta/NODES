@@ -2029,6 +2029,66 @@ impl Body {
         Some(has.iter().filter(|h| !**h).count())
     }
 
+    /// Triangle preview for consumers which weld the resulting mesh. A
+    /// periodic cylindrical trim can lose a window in the reference mesher.
+    /// Use one strict plan for a single affected face or a joined two-face
+    /// patch on the same cylinder; the shared edge must be sampled together.
+    pub fn tessellate_for_preview(&self, tol: f64) -> Result<Mesh> {
+        fn cylinder(face: &mt::Face) -> Option<(mt::Point3, mt::Vector3, f64, mt::Matrix4)> {
+            let mt::Surface::RevolutedCurve(surface) = face.surface() else { return None };
+            let shape = surface.entity();
+            let mt::Curve::Line(line) = shape.entity_curve() else { return None };
+            let along = line.1 - line.0;
+            let axis = shape.axis();
+            let len_squared = along.magnitude2();
+            if len_squared <= 0.0 || along.cross(axis).magnitude2() > len_squared * 1e-24 {
+                return None;
+            }
+            let origin = shape.origin();
+            let radius = (line.0 - origin).cross(axis).magnitude();
+            (radius.is_finite() && radius > 0.0).then_some((origin, axis, radius, *surface.transform()))
+        }
+
+        let mut faces = self.solid.face_iter();
+        let first = faces.next();
+        let second = faces.next();
+        let face_count = match (first, second, faces.next()) {
+            (Some(face), None, None) if face.absolute_boundaries().len() >= 3 && cylinder(face).is_some() => 1,
+            (Some(first), Some(second), None) if self.solid.boundaries().len() == 1 => {
+                let counts = (first.absolute_boundaries().len(), second.absolute_boundaries().len());
+                if (counts.0 >= 3 && counts.1 == 1 || counts.1 >= 3 && counts.0 == 1)
+                    && let (Some((oa, aa, ra, ta)), Some((ob, ab, rb, tb))) = (cylinder(first), cylinder(second))
+                    // The carrier coordinates are local to the processor. Only
+                    // compare them directly when both processor maps are equal.
+                    && ta == tb
+                    && aa.cross(ab).magnitude2() <= 1e-24
+                    && (ob - oa).cross(aa).magnitude() <= 1e-10
+                    && (ra - rb).abs() <= 1e-10
+                    // Bound the recognition pass too, before the strict plan's matching limit.
+                    && first.edge_iter().take(193).count() + second.edge_iter().take(193).count() <= 192
+                    && {
+                        let ids: std::collections::HashSet<_> = first.edge_iter().map(|e| e.id()).collect();
+                        second.edge_iter().any(|e| ids.contains(&e.id()))
+                    }
+                {
+                    2
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
+        if face_count > 0
+            && let Ok(plan) = self.display_plan_without_fills(tol)
+            && plan.faces.len() == face_count
+            && (0..face_count).all(|id| plan.faces.iter().any(|f| f.face as usize == id && !f.triangles.is_empty()))
+        {
+            let mesh = plan.evaluate();
+            return if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error("tessellation")) } else { Ok(mesh) };
+        }
+        self.tessellate(tol)
+    }
+
     /// Display mesh: like [`Body::tessellate`], with seam edges flagged. Meshed from the
     /// body's [`Body::display_plan`] (shared edge nodes, structured grids), or the way
     /// [`Body::tessellate`] meshes when no plan can be made.
