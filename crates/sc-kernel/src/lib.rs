@@ -224,7 +224,8 @@ pub use sew::{EdgeSpec, FaceSpec, SurfSpec, sew, sew_touching};
 pub use splitface::{SplitTool, split_body, split_faces, split_faces_with_map};
 pub use step::step_export;
 pub use step_in::{
-    ImportedBody, StepImport, StepNode, StepReading, step_cache_alive, step_import, step_import_shared, step_orientation_errors, step_validate,
+    ImportedBody, StepImport, StepNode, StepOccurrenceSourceNode, StepReading, step_cache_alive, step_import, step_import_shared,
+    step_import_with_occurrence_sources, step_orientation_errors, step_validate,
 };
 pub use step_metadata::{
     StepAssemblyMetadata, StepExportProductMetadata, StepOccurrenceFields, StepOccurrenceRecord, StepProductFields, StepProductRecord,
