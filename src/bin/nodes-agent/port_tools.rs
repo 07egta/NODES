@@ -332,7 +332,7 @@ pub(super) fn output_schema(name: &str) -> Value {
                 object(json!({"kind":{"const":"Point"},"representation":{"const":"value"},
                     "value":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}}}),
                     &["kind","representation","value"]),
-                object(json!({"kind":{"enum":["Curve","Mesh","Surface","Solid","Brep","Cage","Gcode"]},
+                object(json!({"kind":{"enum":["Curve","Mesh","Surface","Solid","Brep","Cage","Gcode","Plane","Path","Null","Text"]},
                     "representation":{"const":"summary"},"weight":integer()}),
                     &["kind","representation","weight"])
             ]});

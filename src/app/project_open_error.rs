@@ -1,9 +1,11 @@
 //! In-session project-open errors. Keep parser diagnostics separate from actionable guidance.
 use eframe::egui;
+use nodes::persistence::TAGGED_PORT_OPEN_REASON;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
+    TaggedPorts,
     Version,
     Format,
     Content,
@@ -15,7 +17,9 @@ impl Kind {
     fn from_error(path: &Path, reason: &str) -> Self {
         // The current persistence API returns String. Match only its known
         // prefixes; do not guess a schema or parse the file a second time.
-        if reason.starts_with("この作品は形式 v") {
+        if reason == TAGGED_PORT_OPEN_REASON {
+            Self::TaggedPorts
+        } else if reason.starts_with("この作品は形式 v") {
             Self::Version
         } else if reason.starts_with("作品を開けませんでした:")
             || reason.starts_with("作品を読み込めませんでした:")
@@ -37,6 +41,9 @@ impl Kind {
 
     fn guidance(self) -> &'static str {
         match self {
+            Self::TaggedPorts => {
+                "複数出力の試験形式です。NODESの実行ファイルに --edit-ports と作品ファイルのパスを渡して、複数出力エディタで開いてください。"
+            }
             Self::Version => {
                 "この作品の保存バージョンには対応していません。対応するNODESで開いてください。"
             }
@@ -166,6 +173,12 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let stamp = format!(
+                "{stamp}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let root = std::env::temp_dir()
                 .join(format!("nodes-open-error-{}-{stamp}", std::process::id()));
             fs::create_dir(&root).unwrap();
@@ -238,6 +251,10 @@ mod tests {
     #[test]
     fn error_source_priority_and_display_bounds() {
         let missing = Path::new("missing.other");
+        assert_eq!(
+            Kind::from_error(Path::new("振り分け.morph"), TAGGED_PORT_OPEN_REASON),
+            Kind::TaggedPorts
+        );
         assert_eq!(
             Kind::from_error(missing, "作品を開けませんでした: not found"),
             Kind::Access
@@ -417,6 +434,201 @@ mod tests {
                 assert_eq!(fs::read(&current).unwrap(), original_bytes);
             }
         }
+    }
+
+    /// Exercise the existing ordinary Open departure dialog with a real, evaluable V2 file.
+    /// Return the produced failure so the independent UI test can exercise the actual modal.
+    fn refuse_persisted_dispatch_from_dirty_ordinary_open() -> Failure {
+        use nodes::{
+            model::{Tree, Value},
+            multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluator, PortProject, PortRef},
+        };
+        use std::collections::BTreeMap;
+
+        let scratch = Scratch::new();
+        let current = scratch.0.join("編集中.morph");
+        let target = scratch.0.join("振り分け A と B.morph");
+        persistence::save(&current, &Project::new("普通の作品", Graph::default())).unwrap();
+
+        let mut graph = Graph::default();
+        let list = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let pattern = graph.add(NodeKind::Number, [0., 80.]).unwrap();
+        let dispatch = graph.add(NodeKind::SetDispatch, [180., 20.]).unwrap();
+        let sum = graph.add(NodeKind::Add, [400., 20.]).unwrap();
+        let numbers = |items: &[f64]| Tree {
+            branches: BTreeMap::from([(
+                vec![0],
+                items.iter().copied().map(Value::Number).collect(),
+            )]),
+        };
+        graph
+            .bake_node(list, &numbers(&[10., 20., 30., 40.]))
+            .unwrap();
+        graph.bake_node(pattern, &numbers(&[1., 0.])).unwrap();
+        graph.connect(list, dispatch, "list").unwrap();
+        graph.connect(pattern, dispatch, "pattern").unwrap();
+        let mut typed = PortProject::from_legacy(Project::new("分配した作品", graph)).unwrap();
+        let [a, b] = [DISPATCH_A_PORT, DISPATCH_B_PORT].map(|port| PortRef {
+            node: dispatch,
+            port,
+        });
+        typed.connect(a, sum, "a").unwrap();
+        typed.connect(b, sum, "b").unwrap();
+        let typed_bytes = typed.encode().unwrap();
+        fs::write(&target, &typed_bytes).unwrap();
+        let check_tagged = || {
+            let reopened = PortProject::decode(&fs::read(&target).unwrap()).unwrap();
+            let wire = |key| {
+                reopened
+                    .wires
+                    .iter()
+                    .find(|w| w.to == sum && w.input == key)
+                    .map(|w| w.from)
+            };
+            assert_eq!(wire("a"), Some(a));
+            assert_eq!(wire("b"), Some(b));
+            let sum = PortRef::primary(sum);
+            let results = PortEvaluator::default()
+                .evaluate_safe(&reopened, &[a, b, sum], &|| false)
+                .unwrap();
+            let value = |p| {
+                results.outputs[&p]
+                    .as_ref()
+                    .unwrap()
+                    .branches
+                    .values()
+                    .flatten()
+                    .map(|v| v.number().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(value(a), [10., 30.]);
+            assert_eq!(value(b), [20., 40.]);
+            assert_eq!(value(sum), [30., 70.]);
+        };
+        check_tagged();
+        // V2 belongs to a different editor; the ordinary scalar decoder must
+        // not succeed by dropping either connection or falling back to V1.
+        let version_reason = persistence::load(&target).unwrap_err();
+        assert!(
+            version_reason.starts_with("この作品は形式 v2")
+                || (version_reason.contains("試験形式") && version_reason.contains("複数出力")),
+            "expected a format refusal, not malformed Dispatch fixture: {version_reason}"
+        );
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(
+            &cc,
+            Some(current.clone()),
+            Some(scratch.0.join("unused.png")),
+        );
+        app.recovery.clear();
+        app.history.checkpoint(&app.project);
+        let id = app.project.graph.add(NodeKind::Number, [23., 45.]).unwrap();
+        app.project.name = "保存していない編集".into();
+        app.canvas.select_only(id);
+        app.dirty = true;
+        let edited = app.project.clone();
+        let selection = app.canvas.selected.clone();
+        let revision = app.revision;
+        let current_bytes = fs::read(&current).unwrap();
+        let entries = || {
+            let mut files = fs::read_dir(&scratch.0)
+                .unwrap()
+                .map(|path| path.unwrap().file_name())
+                .collect::<Vec<_>>();
+            files.sort_unstable();
+            files
+        };
+        let original_entries = entries();
+
+        let _ = ctx.run(interaction_input(vec![]), |ctx| {
+            app.request(PendingAction::Open(target.clone()), ctx);
+        });
+        assert!(app.confirm_action.is_some());
+        assert!(app.project_open_failure.is_none());
+        let frame = |app: &mut NodesApp, events| {
+            ctx.run(interaction_input(events), |ctx| app.confirm_dialog(ctx))
+        };
+        frame(&mut app, vec![]);
+        let pos = frame(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|s| {
+                button_center(&s.shape, "保存せず進む").filter(|&pos| s.clip_rect.contains(pos))
+            })
+            .expect("ordinary Open showed the actual dirty confirmation button");
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(&mut app, vec![primary_button(pos, pressed)]);
+        }
+
+        assert!(app.confirm_action.is_none());
+        let failure = app
+            .project_open_failure
+            .take()
+            .expect("ordinary Open refused V2");
+        assert_eq!(failure.basename, "振り分け A と B.morph");
+        assert!(!failure.expanded);
+        assert_eq!(app.project, edited);
+        assert_eq!(app.file_path.as_ref(), Some(&current));
+        assert_eq!(app.canvas.selected, selection);
+        assert_eq!(app.revision, revision);
+        assert!(app.dirty && app.history.can_undo());
+        assert!(!app.replaced_document_this_frame);
+        assert_eq!(fs::read(&current).unwrap(), current_bytes);
+        assert_eq!(fs::read(&target).unwrap(), typed_bytes);
+        assert_eq!(
+            entries(),
+            original_entries,
+            "ordinary rejection must not create sidecars"
+        );
+        check_tagged();
+        failure
+    }
+
+    #[test]
+    fn dirty_ordinary_open_of_tagged_dispatch_preserves_both_documents_and_history() {
+        let _failure = refuse_persisted_dispatch_from_dirty_ordinary_open();
+    }
+
+    #[test]
+    fn tagged_dispatch_ordinary_open_refusal_shows_the_typed_editor_route() {
+        let mut failure = refuse_persisted_dispatch_from_dirty_ordinary_open();
+        let ctx = egui::Context::default();
+        let mut draw = |time| {
+            let mut raw = interaction_input(vec![]);
+            raw.time = Some(time);
+            ctx.run(raw, |ctx| {
+                assert!(!failure.show(ctx));
+            })
+        };
+        let _ = draw(1.);
+        let output = draw(1.5);
+        let visibly_contains = |needle: &str| {
+            fn in_shape(shape: &egui::Shape, clip: egui::Rect, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        text.galley.text().contains(needle)
+                            && clip.intersect(text.visual_bounding_rect()).is_positive()
+                    }
+                    egui::Shape::Vec(group) => {
+                        group.iter().any(|shape| in_shape(shape, clip, needle))
+                    }
+                    _ => false,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .any(|s| in_shape(&s.shape, s.clip_rect, needle))
+        };
+        assert!(visibly_contains("作品を開けませんでした"));
+        assert!(visibly_contains("振り分け A と B.morph"));
+        assert!(
+            visibly_contains("複数出力") && visibly_contains("--edit-ports"),
+            "authentic typed Dispatch refusal did not show the supported typed-editor route"
+        );
     }
 
     #[test]

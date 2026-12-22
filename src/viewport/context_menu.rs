@@ -193,6 +193,54 @@ mod tests {
     }
 
     #[test]
+    fn viewport_context_secondary_release_keeps_the_clicked_owner_after_later_motion() {
+        use nodes::model::{Tree, Value};
+
+        let ctx = egui::Context::default();
+        let mut viewport = super::super::Viewport {
+            first_fit: false,
+            span: 220.0,
+            show_orientation_cube: false,
+            ..Default::default()
+        };
+        viewport.set_view("top");
+        let items = [(47, -60.0), (48, 60.0)].map(|(node_id, x)| super::super::PreviewItem {
+            node_id,
+            tree: Tree::single(Value::Point([x, 0.0, 0.0])),
+            selected: false,
+        });
+        viewport_frame(&ctx, &mut viewport, &items, Vec::new());
+        let at = viewport.test_project([-60.0, 0.0, 0.0]).unwrap();
+        let later = viewport.test_project([60.0, 0.0, 0.0]).unwrap();
+        assert!(at.distance(later) > 40.0);
+        assert_eq!(viewport.pick(at), Some(47));
+        assert_eq!(viewport.pick(later), Some(48));
+
+        viewport_frame(
+            &ctx,
+            &mut viewport,
+            &items,
+            vec![egui::Event::PointerMoved(at), secondary(at, true)],
+        );
+        assert_eq!(viewport.take_context_selection(), None);
+        assert_eq!(viewport.take_context_action(), None);
+        viewport_frame(
+            &ctx,
+            &mut viewport,
+            &items,
+            vec![secondary(at, false), egui::Event::PointerMoved(later)],
+        );
+        assert_eq!(
+            viewport.take_context_selection(),
+            Some(47),
+            "the viewport menu must target the node under the physical secondary release"
+        );
+        assert_eq!(viewport.context_target, Some(47));
+        assert_eq!(viewport.take_context_action(), None);
+        assert_eq!(viewport.scene.points.len(), 2);
+    }
+
+    #[test]
     fn viewport_context_document_clear_discards_captured_source_and_actions() {
         let mut viewport = super::super::Viewport {
             context_target: Some(47),

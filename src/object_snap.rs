@@ -541,6 +541,20 @@ impl SnapIndex {
         reference: Option<Point3>,
         grid: Option<GridSnap>,
     ) -> Option<SnapHit> {
+        self.query_visible(view, settings, cursor, reference, grid, |_| true)
+    }
+
+    /// Reject invisible world positions before ranking or applying the hit cap.
+    /// The same predicate governs whether a ray intersection can occlude a hit.
+    pub fn query_visible(
+        &self,
+        view: SnapView,
+        settings: &SnapSettings,
+        cursor: Point2,
+        reference: Option<Point3>,
+        grid: Option<GridSnap>,
+        visible: impl Fn(Point3) -> bool,
+    ) -> Option<SnapHit> {
         if !settings.enabled
             || !view.valid()
             || !finite(cursor)
@@ -561,6 +575,7 @@ impl SnapIndex {
             settings,
             cursor,
             aperture,
+            visible: &visible,
             hits: BTreeSet::new(),
         };
         let mut segments = Vec::new();
@@ -737,6 +752,7 @@ impl SnapIndex {
                     }
                     remaining -= 1;
                     triangle_hit(view, hit.screen, tri)
+                        .filter(|p| visible(*p))
                         .and_then(|p| view.projected(p))
                         .is_some_and(|p| p.depth > hit.depth + settings.tolerance)
                 } else {
@@ -752,6 +768,7 @@ struct Candidates<'a> {
     settings: &'a SnapSettings,
     cursor: Point2,
     aperture: f64,
+    visible: &'a dyn Fn(Point3) -> bool,
     hits: BTreeSet<SnapHit>,
 }
 
@@ -772,7 +789,8 @@ impl Candidates<'_> {
         mesh: bool,
         approximate: bool,
     ) {
-        if !self.settings.mode(kind) {
+        // The XY/build-plate grid is drawn independently of a model section.
+        if !self.settings.mode(kind) || (kind != SnapKind::Grid && !(self.visible)(position)) {
             return;
         }
         if let Some(p) = self.view.projected(position) {

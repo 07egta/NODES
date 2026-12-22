@@ -4,12 +4,14 @@ use super::{
 };
 use nodes::graph_api;
 use nodes::model::{NodeId, Tree};
+use nodes::multi_port::demand::PortDemandEvaluator;
 use nodes::multi_port::{
     PORT_SCHEMA_VERSION, PortEvaluator, PortProject, PortRef, declared_outputs,
 };
 use nodes::persistence;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -133,35 +135,98 @@ fn port_tree_summary(tree: &Tree) -> Json {
 }
 
 pub(super) fn evaluate(path: &Path, budget: Option<Duration>) -> Result<Json, CliError> {
+    evaluate_report(path, budget, None)
+}
+
+pub(super) fn evaluate_one(
+    path: &Path,
+    node: &OsStr,
+    port: &OsStr,
+    budget: Option<Duration>,
+) -> Result<Json, CliError> {
+    fn unsigned<T: std::str::FromStr>(input: &OsStr, label: &str) -> Result<T, CliError> {
+        input
+            .to_str()
+            .filter(|text| {
+                !text.is_empty()
+                    && (text.len() == 1 || !text.starts_with('0'))
+                    && text.bytes().all(|byte| byte.is_ascii_digit())
+            })
+            .and_then(|text| text.parse().ok())
+            .ok_or_else(|| {
+                problem(
+                    "usage",
+                    format!("Invalid {label}: expected a canonical unsigned decimal ID."),
+                )
+            })
+    }
+    let endpoint = PortRef {
+        node: unsigned(node, "NODE_ID (u64)")?,
+        port: unsigned(port, "PORT_ID (u32)")?,
+    };
+    evaluate_report(path, budget, Some(endpoint))
+}
+
+fn evaluate_report(
+    path: &Path,
+    budget: Option<Duration>,
+    selected: Option<PortRef>,
+) -> Result<Json, CliError> {
     let project = load(path)?;
-    let requested: Vec<_> = project
-        .project
-        .graph
-        .nodes
-        .iter()
-        .flat_map(|node| {
-            declared_outputs(node.kind)
-                .into_iter()
-                .map(move |port| PortRef {
-                    node: node.id,
-                    port: port.id,
-                })
-        })
-        .collect();
+    let requested: Vec<_> = if let Some(endpoint) = selected {
+        // An invalid endpoint has no report row, even if the requested
+        // evaluation budget is already exhausted.
+        let node = project
+            .project
+            .graph
+            .node(endpoint.node)
+            .ok_or_else(|| problem("invalid_graph", "unknown source node"))?;
+        if !declared_outputs(node.kind)
+            .iter()
+            .any(|output| output.id == endpoint.port)
+        {
+            return Err(problem("invalid_graph", "unknown source output port"));
+        }
+        vec![endpoint]
+    } else {
+        project
+            .project
+            .graph
+            .nodes
+            .iter()
+            .flat_map(|node| {
+                declared_outputs(node.kind)
+                    .into_iter()
+                    .map(move |port| PortRef {
+                        node: node.id,
+                        port: port.id,
+                    })
+            })
+            .collect()
+    };
     let start = Instant::now();
     let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
-    let result = PortEvaluator::default()
-        .evaluate_safe(&project, &requested, &expired)
-        .map_err(|message| problem("invalid_graph", message))?;
+    let evaluation = if selected.is_some() {
+        PortDemandEvaluator::default().evaluate_safe(&project, &requested, &expired)
+    } else {
+        PortEvaluator::default().evaluate_safe(&project, &requested, &expired)
+    };
+    let result = evaluation.map_err(|message| problem("invalid_graph", message))?;
     let timed_out = expired();
     let mut errors = Vec::new();
     let mut outputs = Vec::with_capacity(requested.len());
     for node in &project.project.graph.nodes {
+        if selected.is_some_and(|endpoint| endpoint.node != node.id) {
+            continue;
+        }
         for port in declared_outputs(node.kind) {
             let source = PortRef {
                 node: node.id,
                 port: port.id,
             };
+            if selected.is_some_and(|endpoint| endpoint != source) {
+                continue;
+            }
             let mut entry = json!({
                 "endpoint": endpoint(source),
                 "kind": node.kind,

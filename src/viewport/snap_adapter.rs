@@ -28,6 +28,7 @@ struct QueryKey {
     settings: SnapSettings,
     reference: Option<V3>,
     grid: Option<GridSnap>,
+    section: Option<super::section_display::Plane>,
 }
 
 pub(super) struct SnapFrame<'a> {
@@ -37,6 +38,7 @@ pub(super) struct SnapFrame<'a> {
     pub camera: Camera,
     pub cursor: Pos2,
     pub grid: Option<GridSnap>,
+    pub section: Option<super::section_display::Plane>,
 }
 
 impl ViewportSnap {
@@ -48,6 +50,19 @@ impl ViewportSnap {
     #[cfg(test)]
     pub(super) fn enable_for_test(&mut self) {
         self.settings.enabled = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn enable_only_for_test(&mut self, kind: SnapKind) {
+        self.settings.enabled = true;
+        self.settings.modes = [false; 11];
+        self.settings.modes[kind as usize] = true;
+        self.last = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_hit_for_test(&self) -> Option<SnapHit> {
+        self.last.as_ref().and_then(|(_, hit)| *hit)
     }
 
     pub fn status(&self, ctrl: bool) -> &'static str {
@@ -124,6 +139,7 @@ impl ViewportSnap {
             settings: self.settings.clone(),
             reference: self.reference_enabled.then_some(self.reference),
             grid: frame.grid,
+            section: frame.section,
         };
         if let Some((previous, hit)) = &self.last
             && *previous == key
@@ -140,12 +156,13 @@ impl ViewportSnap {
             scale: camera.scale,
             perspective: camera.perspective.then_some(camera.distance),
         };
-        let hit = self.index.as_ref()?.1.query(
+        let hit = self.index.as_ref()?.1.query_visible(
             view,
             &key.settings,
             [f64::from(key.cursor.x), f64::from(key.cursor.y)],
             key.reference,
             key.grid,
+            |position| key.section.is_none_or(|plane| plane.contains(position)),
         );
         self.last = Some((key, hit));
         hit
@@ -506,6 +523,7 @@ mod tests {
                                 camera,
                                 cursor,
                                 grid: grid_for(&view, camera),
+                                section: None,
                             })
                             .expect("visible feature must snap");
                         assert_eq!(hit.kind, kind);
@@ -530,5 +548,84 @@ mod tests {
         let mut features = Vec::new();
         add_polyline_features(&mut features, 7, &[[0.; 3], [f64::NAN, 1., 0.]]);
         assert!(features.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod section_plane_tests {
+    use super::*;
+
+    #[test]
+    fn section_query_rejects_nearer_hidden_candidate_and_reacts_at_same_cursor() {
+        let items = [
+            PreviewItem {
+                node_id: 1,
+                selected: false,
+                tree: nodes::model::Tree::single(Value::Point([-0.5, 0., 0.])),
+            },
+            PreviewItem {
+                node_id: 2,
+                selected: false,
+                tree: nodes::model::Tree::single(Value::Point([0.5, 0., 0.])),
+            },
+        ];
+        let mut view = Viewport {
+            first_fit: false,
+            span: 220.,
+            ..Default::default()
+        };
+        view.set_view("top");
+        view.ensure_scene(&items);
+        let rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.));
+        let camera = view.camera(rect);
+        let cursor = camera.project([-0.5, 0., 0.]);
+        assert!(cursor.distance(camera.project([0.5, 0., 0.])) < 10.);
+        let mut snap = ViewportSnap::default();
+        snap.enable_for_test();
+        let plane = |keep_positive| {
+            Some(super::super::section_display::Plane {
+                axis: super::super::section_display::Axis::X,
+                position: 0.,
+                keep_positive,
+            })
+        };
+        let query = |snap: &mut ViewportSnap, section| {
+            snap.resolve(SnapFrame {
+                scene: &view.scene,
+                items: &items,
+                geometry_hash: view.geometry_hash,
+                camera,
+                cursor,
+                grid: None,
+                section,
+            })
+            .unwrap()
+        };
+        assert_eq!(query(&mut snap, None).owner, Some(1));
+        assert_eq!(query(&mut snap, plane(true)).owner, Some(2));
+        assert_eq!(query(&mut snap, plane(false)).owner, Some(1));
+        snap.settings.modes = [false; 11];
+        snap.settings.modes[SnapKind::Grid as usize] = true;
+        let grid = GridSnap {
+            origin: [-0.5, 0., 0.],
+            step: 5.,
+            extent: None,
+        };
+        let grid_hit = snap
+            .resolve(SnapFrame {
+                scene: &view.scene,
+                items: &items,
+                geometry_hash: view.geometry_hash,
+                camera,
+                cursor,
+                grid: Some(grid),
+                section: plane(true),
+            })
+            .expect("the displayed grid is not sectioned");
+        assert_eq!(grid_hit.kind, SnapKind::Grid);
+        assert_eq!(grid_hit.position, [-0.5, 0., 0.]);
+        snap.settings.modes = SnapSettings::default().modes;
+
+        assert_eq!(query(&mut snap, None).owner, Some(1));
     }
 }

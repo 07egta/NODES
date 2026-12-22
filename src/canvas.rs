@@ -3350,7 +3350,7 @@ impl GraphCanvas {
                     );
                     parameter_number(ui, number, n.id, edit_spec, &mut value, p.zoom);
                     if value.to_bits() != before {
-                        m.params.insert(spec.key.into(), value);
+                        m.set_numeric_override(spec.key, value);
                     }
                 } else if p.zoom > 0.62
                     && let Some(default) = spec.default
@@ -3396,7 +3396,7 @@ impl GraphCanvas {
                         let before = value.to_bits();
                         parameter_number(ui, vr, n.id, spec, &mut value, p.zoom);
                         if value.to_bits() != before {
-                            m.params.insert(spec.key.into(), value);
+                            m.set_numeric_override(spec.key, value);
                         }
                     }
                 }

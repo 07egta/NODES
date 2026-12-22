@@ -45,6 +45,59 @@ fn unit(a: V3) -> Option<V3> {
     let n = norm(a);
     (n > 1e-300 && n.is_finite()).then(|| mul(a, 1.0 / n))
 }
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// Cosine tolerance between the three Type 124 matrix axes. IGES writes decimal numbers, so a
+/// rotated frame may be rounded; a real shear is far outside this.
+const XFORM_AXIS_COS_TOL: f64 = 1e-8;
+/// Relative floor between the longest and shortest scale axis of a transform.
+const XFORM_AXIS_SPREAD: f64 = 1e-12;
+/// Absolute floor for a transform axis length (below it the determinant and geometry underflow).
+const XFORM_AXIS_FLOOR: f64 = 1e-150;
+/// Relative tolerance for calling an orthogonal-column transform uniformly scaled.
+const XFORM_UNIFORM_SCALE_TOL: f64 = 1e-9;
+
+/// Check a Type 124 defining matrix. IGES 5.3 defines Form 0 as the right-handed and Form 1 as
+/// the left-handed defining matrix: their three axes must be finite, nonzero, mutually
+/// orthogonal (uniform or per-axis scale is allowed; shear is not) and have the handedness the
+/// form declares. Forms 10-12 belong to special Node (Type 134) coordinate systems.
+fn validate_type124(t: i64, form: i64, m: &[[f64; 4]; 3]) -> R<()> {
+    if !matches!(form, 0 | 1) {
+        return Err(if matches!(form, 10..=12) {
+            format!(
+                "entity {t}: IGES Type 124 の Form {form}（Node (Type 134) の節点座標系用の特殊変換行列）は未対応（unsupported）です（Form 0: 右手系 / Form 1: 左手系のみ対応）"
+            )
+        } else {
+            format!("entity {t}: IGES Type 124 の Form {form} は未対応（unsupported）です（Form 0: 右手系 / Form 1: 左手系のみ対応）")
+        });
+    }
+    if !m.iter().flatten().all(|v| v.is_finite()) {
+        return Err(format!("entity {t}: IGES Type 124 変換行列に非有限値（NaN/Inf）が含まれています"));
+    }
+    let cols = [[m[0][0], m[1][0], m[2][0]], [m[0][1], m[1][1], m[2][1]], [m[0][2], m[1][2], m[2][2]]];
+    let norms = cols.map(|c| c[0].hypot(c[1]).hypot(c[2]));
+    let max = norms.iter().copied().fold(0.0_f64, f64::max);
+    let min = norms.iter().copied().fold(f64::INFINITY, f64::min);
+    if !(max.is_finite() && max > XFORM_AXIS_FLOOR && min > max * XFORM_AXIS_SPREAD) {
+        return Err(format!("entity {t}: IGES Type 124 変換行列が特異（縮退 / singular）しています（軸の長さが 0・非有限、または極端に不均一です）"));
+    }
+    let axes = [0, 1, 2].map(|i| mul(cols[i], 1.0 / norms[i]));
+    let orthogonal =
+        [dot(axes[0], axes[1]), dot(axes[0], axes[2]), dot(axes[1], axes[2])].iter().all(|cos| cos.is_finite() && cos.abs() <= XFORM_AXIS_COS_TOL);
+    if !orthogonal {
+        return Err(format!("entity {t}: IGES Type 124 変換行列が非直交（せん断 / shear を含む変換は正確に表現できないため未対応）です"));
+    }
+    let turning = dot(axes[0], cross(axes[1], axes[2]));
+    let expected = if form == 0 { "右手系 det>0" } else { "左手系 det<0" };
+    if !turning.is_finite() || (form == 0 && turning <= 0.0) || (form == 1 && turning >= 0.0) {
+        return Err(format!(
+            "entity {t}: IGES Type 124 の Form {form} と変換行列の向き（行列式 det の符号）が一致しません（Form {form} は{expected}が必要です）"
+        ));
+    }
+    Ok(())
+}
 
 /// A rigid (or general affine) map: rows of a 3×4 matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +130,43 @@ impl Xf {
         let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
         det.abs().cbrt()
+    }
+    /// Whether the linear part is an orthogonal frame with one uniform scale (including a
+    /// reflection). Analytic readers apply one scale to radii and build frames from unit axes;
+    /// any other transform would turn a circle into an ellipse or tilt a cylinder's section.
+    fn is_uniform_scale(&self) -> bool {
+        let m = &self.0;
+        let cols = [[m[0][0], m[1][0], m[2][0]], [m[0][1], m[1][1], m[2][1]], [m[0][2], m[1][2], m[2][2]]];
+        let norms = cols.map(|c| c[0].hypot(c[1]).hypot(c[2]));
+        let max = norms.iter().copied().fold(0.0_f64, f64::max);
+        let min = norms.iter().copied().fold(f64::INFINITY, f64::min);
+        if !(max.is_finite() && min.is_finite() && max > 0.0 && min > 0.0) || (max - min) > max * XFORM_UNIFORM_SCALE_TOL {
+            return false;
+        }
+        let axes = [0, 1, 2].map(|i| mul(cols[i], 1.0 / norms[i]));
+        [dot(axes[0], axes[1]), dot(axes[0], axes[2]), dot(axes[1], axes[2])].iter().all(|cos| cos.is_finite() && cos.abs() <= XFORM_AXIS_COS_TOL)
+    }
+    /// The world direction of a local plane normal: inverse-transpose of the linear part.
+    /// The positive scale of the cofactor is dropped; its sign is kept so reflections flip the
+    /// normal as an orthogonal reflection does.
+    fn normal(&self, n: V3) -> V3 {
+        let m = &self.0;
+        let r0 = [m[0][0], m[0][1], m[0][2]];
+        let r1 = [m[1][0], m[1][1], m[1][2]];
+        let r2 = [m[2][0], m[2][1], m[2][2]];
+        let det = dot(r0, cross(r1, r2));
+        let v = add(add(mul(cross(r1, r2), n[0]), mul(cross(r2, r0), n[1])), mul(cross(r0, r1), n[2]));
+        if det < 0.0 { mul(v, -1.0) } else { v }
+    }
+}
+
+/// Reject a transform that would change an analytic family (circle, cylinder, sphere, torus)
+/// into a shape the STEP carrier cannot represent exactly.
+fn require_uniform_scale(x: &Xf, seq: i64, kind: &str) -> R<()> {
+    if x.is_uniform_scale() {
+        Ok(())
+    } else {
+        Err(format!("entity {seq}: IGES Type 124 の非一様（非等方 / non-uniform）スケールは{kind}では正確に表現できないため未対応です"))
     }
 }
 
@@ -589,12 +679,32 @@ impl<'a> Tr<'a> {
     fn own_xf(&self, seq: i64, depth: usize) -> R<Xf> {
         self.own_xf_in(seq, depth, self.f.unit)
     }
+    /// One Type 124 defining matrix with its translation in units of `unit` millimetres.
+    fn xf124(&self, t: i64, unit: f64) -> R<Xf> {
+        let de = self.de(t)?;
+        if de.typ != 124 {
+            return Err(format!("entity {t} is a Type {} entity, not Type 124", de.typ));
+        }
+        let mut m = [[0.0; 4]; 3];
+        for (row, r) in m.iter_mut().enumerate() {
+            for (col, x) in r.iter_mut().enumerate() {
+                let field = 1 + row * 4 + col;
+                *x = self
+                    .n(t, field)
+                    .map_err(|e| format!("entity {t}: IGES Type 124 変換行列に非有限値（NaN/Inf）または不正な数値が含まれています ({e})"))?;
+            }
+            r[3] *= unit;
+        }
+        validate_type124(t, de.form, &m)?;
+        Ok(Xf(m))
+    }
     /// The entity's own transformation with translations in units of `unit` millimetres (1 for
     /// a curve in a surface's parameter space, which has no length unit).
     ///
     /// A pointer to anything but a Type 124 matrix, a chain that returns to one of its own
     /// matrices, or a chain longer than `MAX_DEPTH` is an error: silently using the identity
-    /// (or a truncated chain) would place the geometry somewhere the file does not say.
+    /// (or a truncated chain) would place the geometry somewhere the file does not say. Each
+    /// matrix is checked by [`validate_type124`] before it is composed.
     fn own_xf_in(&self, seq: i64, depth: usize, unit: f64) -> R<Xf> {
         let mut xf = Xf::ID;
         let mut chain: Vec<i64> = Vec::new();
@@ -614,15 +724,12 @@ impl<'a> Tr<'a> {
             if tde.typ != 124 {
                 return Err(format!("entity {owner}: transformation matrix pointer {t} is a Type {} entity, not Type 124", tde.typ));
             }
-            let mut m = [[0.0; 4]; 3];
-            for (row, r) in m.iter_mut().enumerate() {
-                for (col, x) in r.iter_mut().enumerate() {
-                    *x = self.n(t, 1 + row * 4 + col)?;
-                }
-                r[3] *= unit;
-            }
+            let matrix = self.xf124(t, unit)?;
             // The matrix's own transformation applies after it: parent ∘ child.
-            xf = Xf(m).then(&xf);
+            xf = matrix.then(&xf);
+            if !xf.0.iter().flatten().all(|v| v.is_finite()) {
+                return Err(format!("entity {seq}: IGES Type 124 変換行列の合成結果が非有限値（NaN/Inf）になりました"));
+            }
             chain.push(t);
             owner = t;
         }
@@ -641,6 +748,11 @@ impl<'a> Tr<'a> {
     fn dir_entity(&self, seq: i64, xf: &Xf) -> R<V3> {
         let x = xf.then(&self.own_xf(seq, 0)?);
         unit(x.dir([self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?])).ok_or_else(|| format!("entity {seq}: zero direction"))
+    }
+    /// A direction entity (123) used as a plane normal, transformed by the inverse transpose.
+    fn normal_dir_entity(&self, seq: i64, xf: &Xf) -> R<V3> {
+        let x = xf.then(&self.own_xf(seq, 0)?);
+        unit(x.normal([self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?])).ok_or_else(|| format!("entity {seq}: zero direction"))
     }
 
     /// Curve segments of a model-space curve entity (composite curves give several).
@@ -727,6 +839,7 @@ impl<'a> Tr<'a> {
             }
             106 if matches!(de.form, 11 | 12) => self.linear_path(seq, de.form, &x),
             100 => {
+                require_uniform_scale(&x, seq, "円弧 (Type 100)")?;
                 let Arc { c, rad, a0, a1 } = self.arc(seq)?;
                 let zt = c[2];
                 let at = |t: f64| x.point([c[0] + rad * t.cos(), c[1] + rad * t.sin(), zt]);
@@ -773,6 +886,7 @@ impl<'a> Tr<'a> {
                 if de.form != 1 {
                     return Err(format!("entity {seq}: conic arc form {} is not read", de.form));
                 }
+                require_uniform_scale(&x, seq, "円錐曲線 (Type 104)")?;
                 let coeff = [self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?, self.n(seq, 4)?, self.n(seq, 5)?, self.n(seq, 6)?];
                 let ellipse = ConicEllipse::from_coefficients(coeff).ok_or_else(|| format!("entity {seq}: invalid ellipse coefficients"))?;
                 let u = self.f.unit;
@@ -835,6 +949,7 @@ impl<'a> Tr<'a> {
     /// other arc turns as an exact rational B-spline of just the arc.
     fn revolved_arc(&mut self, seq: i64, xf: &Xf, o: V3, d: V3) -> R<u64> {
         let x = xf.then(&self.own_xf(seq, 0)?);
+        require_uniform_scale(&x, seq, "円弧 (Type 100)")?;
         let arc = self.arc(seq)?;
         let n = unit(x.dir([0.0, 0.0, 1.0])).ok_or("degenerate arc frame")?;
         let (centre, rad) = (x.point(arc.c), arc.rad * x.scale());
@@ -1041,13 +1156,13 @@ impl<'a> Tr<'a> {
                 let d = self.n(seq, 4)? * u;
                 let nn = unit(n).ok_or_else(|| format!("entity {seq}: plane without a normal"))?;
                 let o = mul(nn, d / norm(n));
-                let (o, z) = (x.point(o), unit(x.dir(nn)).ok_or("degenerate plane")?);
+                let (o, z) = (x.point(o), unit(x.normal(nn)).ok_or("degenerate plane")?);
                 let ax = self.o.placement(o, z, perp(z));
                 Ok(self.o.add(format!("PLANE('',#{ax})")))
             }
             190 => {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
-                let z = self.dir_entity(self.i(seq, 2)?, &x)?;
+                let z = self.normal_dir_entity(self.i(seq, 2)?, &x)?;
                 let xd = match self.i(seq, 3) {
                     Ok(p) if p > 0 && de.form == 1 => self.dir_entity(p, &x).unwrap_or_else(|_| perp(z)),
                     _ => perp(z),
@@ -1056,6 +1171,7 @@ impl<'a> Tr<'a> {
                 Ok(self.o.add(format!("PLANE('',#{ax})")))
             }
             192 | 194 => {
+                require_uniform_scale(&x, seq, "円筒・円錐面 (Type 192/194)")?;
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let z = self.dir_entity(self.i(seq, 2)?, &x)?;
                 let rad = self.n(seq, 3)? * u * k;
@@ -1072,6 +1188,7 @@ impl<'a> Tr<'a> {
                 })
             }
             196 => {
+                require_uniform_scale(&x, seq, "球面 (Type 196)")?;
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let rad = self.n(seq, 2)? * u * k;
                 let (z, xd) = match (self.i(seq, 3), self.i(seq, 4)) {
@@ -1085,6 +1202,7 @@ impl<'a> Tr<'a> {
                 Ok(self.o.add(format!("SPHERICAL_SURFACE('',#{ax},{})", r(rad))))
             }
             198 => {
+                require_uniform_scale(&x, seq, "トーラス面 (Type 198)")?;
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let z = self.dir_entity(self.i(seq, 2)?, &x)?;
                 let (big, small) = (self.n(seq, 3)? * u * k, self.n(seq, 4)? * u * k);
@@ -1096,6 +1214,7 @@ impl<'a> Tr<'a> {
                 Ok(self.o.add(format!("TOROIDAL_SURFACE('',#{ax},{},{})", r(big), r(small))))
             }
             120 => {
+                require_uniform_scale(&x, seq, "回転面 (Type 120)")?;
                 // Axis line, generatrix, start and end angles (the face's trim bounds the turn).
                 let axis = self.i(seq, 1)?;
                 let generatrix = self.i(seq, 2)?;
@@ -1515,6 +1634,15 @@ fn translate(text: &str) -> std::result::Result<(String, Vec<String>), String> {
         composites: Vec::new(),
         snapped: 0.0,
     };
+    // Validate every Type 124 matrix in the file before reading any geometry: an invalid
+    // transform must reject the file clearly, not become a per-face warning that drops geometry
+    // or leaves other entities placed differently.
+    for (&seq, de) in &f.des {
+        if de.typ == 124 {
+            t.xf124(seq as i64, f.unit)?;
+            t.own_xf(seq as i64, 0)?;
+        }
+    }
     // Header: units and context.
     let mm = t.o.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
     let rad = t.o.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");

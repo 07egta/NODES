@@ -122,11 +122,26 @@ fn outside_edge(
     best.map(|(_, annotation)| annotation)
 }
 
-fn fallback_label(rect: Rect, size: Vec2, occupied: &[Rect]) -> Option<Rect> {
+fn fallback_label(
+    rect: Rect,
+    size: Vec2,
+    occupied: &[Rect],
+    view_cube: Option<Rect>,
+) -> Option<Rect> {
     let top = Pos2::new(rect.max.x - size.x, rect.min.y);
-    (0..3).find_map(|index| {
-        let label = Rect::from_min_size(top + Vec2::new(0., (size.y + 4.) * index as f32), size);
-        has_room(rect, label, occupied).then_some(label)
+    let first_slot = |start| {
+        (0..3).find_map(|index| {
+            let label =
+                Rect::from_min_size(start + Vec2::new(0., (size.y + 4.) * index as f32), size);
+            has_room(rect, label, occupied).then_some(label)
+        })
+    };
+    first_slot(top).or_else(|| {
+        let cube = view_cube?;
+        first_slot(Pos2::new(top.x, top.y.max(cube.max.y + 4.))).or_else(|| {
+            // In a short pane, there may be room to the left but not below.
+            first_slot(Pos2::new(top.x.min(cube.min.x - size.x - 4.), top.y))
+        })
     })
 }
 
@@ -136,6 +151,7 @@ pub(super) fn paint(
     (min, max): (V3, V3),
     enabled: [bool; 3],
     dark: bool,
+    view_cube: Option<Rect>,
     project: impl FnMut(V3) -> Pos2,
 ) {
     let Some(labels) = labels(min, max) else {
@@ -162,7 +178,10 @@ pub(super) fn paint(
     };
     let stroke = Stroke::new(1.0_f32, ink);
     let extension = Stroke::new(0.8_f32, ink.gamma_multiply(0.65));
-    let mut occupied = Vec::with_capacity(3);
+    let mut occupied = Vec::with_capacity(4);
+    // The opaque view cube is painted later. Reserve its actual rectangle
+    // so both edge annotations and end-on labels avoid being covered.
+    occupied.extend(view_cube);
     for (axis, text) in labels.into_iter().enumerate() {
         if !enabled[axis] {
             continue;
@@ -179,7 +198,7 @@ pub(super) fn paint(
                 painter.line_segment([end - mark, end + mark], stroke);
             }
             annotation.label
-        } else if let Some(label) = fallback_label(label_bounds, size, &occupied) {
+        } else if let Some(label) = fallback_label(label_bounds, size, &occupied, view_cube) {
             // End-on or off-screen projection: retain the numeric size
             // without inventing a direction in the current camera view.
             label
@@ -244,6 +263,7 @@ mod tests {
                         ([0., 0., 0.], [40., 30., 12.]),
                         [true, false, true],
                         true,
+                        None,
                         |[x, y, _]| Pos2::new(100. + x as f32 * 2., 90. + y as f32 * 2.),
                     );
                 });
@@ -253,6 +273,23 @@ mod tests {
         assert!(shows("X 40.0 mm"));
         assert!(shows("Z 12.0 mm"));
         assert!(!shows("Y 30.0 mm"));
+    }
+
+    #[test]
+    fn cube_fallback_keeps_default_slot_and_handles_short_or_too_narrow_panes() {
+        let short = Rect::from_min_size(Pos2::ZERO, Vec2::new(200., 28.));
+        let size = Vec2::new(52., 15.);
+        let standard = fallback_label(short, size, &[], None).unwrap();
+        assert_eq!(standard.min, Pos2::new(148., 0.));
+
+        let cube = Rect::from_min_max(Pos2::new(132., 0.), Pos2::new(194., 62.));
+        let left = fallback_label(short, size, &[cube], Some(cube)).unwrap();
+        assert!(inside(short, left));
+        assert!(left.max.x < cube.min.x && !left.intersects(cube));
+
+        let tiny = Rect::from_min_size(Pos2::ZERO, Vec2::new(76., 28.));
+        let cube = Rect::from_min_max(Pos2::new(8., 0.), Pos2::new(70., 62.));
+        assert!(fallback_label(tiny, size, &[cube], Some(cube)).is_none());
     }
 
     #[test]
@@ -269,7 +306,7 @@ mod tests {
                 .all(|p| (*p - x.line[0]).dot(x.normal) <= -12.0)
         );
         assert!(outside_edge(&corners, 2, viewport, viewport, size, &[x.label]).is_none());
-        let fallback = fallback_label(viewport, size, &[x.label]).unwrap();
+        let fallback = fallback_label(viewport, size, &[x.label], None).unwrap();
         assert!(inside(viewport, fallback) && !fallback.intersects(x.label));
     }
 }

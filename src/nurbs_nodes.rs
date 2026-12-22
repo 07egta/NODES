@@ -368,10 +368,10 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepMesh => spec!(
             "B-rep → メッシュ",
-            "B-rep の表示用三角形メッシュを取り出します。開いた面は閉じません。水密性や印刷可否は保証しません。",
+            "通常は表示用メッシュを使います。精細=1は閉じたB-rep専用で、通常表示と精細出力の両メッシュの外形対角が5 mm以下の場合に使えます。開いた面は閉じません。印刷可否は保証しません。",
             "brep mesh meshbrep tessellate stl メッシュ化",
             Mesh,
-            [B]
+            [B, i("fine", "精細 (0=通常 / 1=小形状)", 0., 0., 1.)]
         ),
         K::ExactMove => spec!(
             "B-rep を移動",
@@ -1459,7 +1459,14 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             out(kb::shell(b, num(a, 1)?, open, stop)?)
         }
         K::ExactCapHoles => out(kb::cap_holes(brep(a, 0)?, stop)?),
-        K::ExactBrepMesh => as_shared_mesh(brep(a, 0)?.preview(), stop),
+        K::ExactBrepMesh => {
+            let shape = brep(a, 0)?;
+            match if a.get(1).is_some() { num(a, 1)? } else { 0. } {
+                0. => as_shared_mesh(shape.preview(), stop),
+                1. => as_mesh(kb::fine_small_brep_mesh(shape, stop)?, stop),
+                _ => Err("「精細」は 0（通常）か 1（小形状）を指定してください。".into()),
+            }
+        }
         K::ExactMove => out(kb::translate(
             brep(a, 0)?,
             [num(a, 1)?, num(a, 2)?, num(a, 3)?],
@@ -2105,6 +2112,126 @@ mod brep_mesh_boundary_tests {
     use solidcraft_kernel::{box_solid, patch_region};
 
     #[test]
+    fn normal_brep_mesh_keeps_the_new_key_out_of_legacy_project_bytes() {
+        use crate::graph_api::{API_VERSION, Edit, Request, apply};
+        let mut g = crate::model::Graph::default();
+        let id = g.add(K::ExactBrepMesh, [0.; 2]).unwrap();
+        let node = || id.to_string();
+        let edit = |g: &mut crate::model::Graph, op| {
+            apply(
+                g,
+                &Request {
+                    api_version: API_VERSION,
+                    edits: vec![op],
+                },
+            )
+            .unwrap();
+        };
+        let normal = serde_json::to_vec(&g).unwrap();
+        assert!(!g.node(id).unwrap().params.contains_key("fine"));
+        for reset in [true, false] {
+            edit(
+                &mut g,
+                Edit::Set {
+                    node: node(),
+                    input: "fine".into(),
+                    value: 1.,
+                },
+            );
+            assert_eq!(g.node(id).unwrap().params.get("fine"), Some(&1.));
+            assert_ne!(serde_json::to_vec(&g).unwrap(), normal);
+            let restored = if reset {
+                Edit::Reset {
+                    node: node(),
+                    input: "fine".into(),
+                }
+            } else {
+                Edit::Set {
+                    node: node(),
+                    input: "fine".into(),
+                    value: 0.,
+                }
+            };
+            edit(&mut g, restored);
+            assert!(!g.node(id).unwrap().params.contains_key("fine"));
+            assert_eq!(serde_json::to_vec(&g).unwrap(), normal);
+        }
+    }
+
+    #[test]
+    fn fine_mesh_envelope_catches_a_cylinder_whose_topology_undershoots_its_span() {
+        let stop = &|| false;
+        for height in [2.625, 2.6875] {
+            let source = kb::cylinder([0.; 3], [0., 0., 1.], 1.5, height, stop).unwrap();
+            assert!(source.native_is_closed());
+            assert!(source.body().size() < 5.);
+            let original = Arc::clone(source.preview());
+            let brep = Value::Brep(Arc::new(source));
+            let normal = run(K::ExactBrepMesh, &[&brep], stop).unwrap();
+            let [Value::Mesh(copy)] = normal.as_slice() else {
+                panic!("ordinary mesh");
+            };
+            assert!(Arc::ptr_eq(copy, &original));
+            let fine = run(K::ExactBrepMesh, &[&brep, &Value::Number(1.)], stop);
+            if height == 2.625 {
+                let output = fine.unwrap();
+                let [Value::Mesh(mesh)] = output.as_slice() else {
+                    panic!("fine mesh");
+                };
+                assert!(kb::is_watertight(mesh));
+            } else {
+                assert!(fine.unwrap_err().contains("メッシュ外形が対角5 mm以下"));
+            }
+            let normal_again = run(K::ExactBrepMesh, &[&brep], stop).unwrap();
+            assert_eq!(normal_again, normal);
+        }
+    }
+
+    #[test]
+    fn opt_in_small_brep_mesh_keeps_the_existing_preview_and_improves_the_lens() {
+        let stop = &|| false;
+        let input = include_str!("../tests/fixtures/brep-mesh-lens-quality.step");
+        let mut bodies = kb::step_import(input, stop).unwrap();
+        assert_eq!(bodies.len(), 1);
+        let origin = bodies.remove(0);
+        let far = kb::translate(&origin, [32768., -16384., 8192.], stop).unwrap();
+        for shape in [origin, far] {
+            let native = Arc::new(shape);
+            let serialized = solidcraft_kernel::encode_native_body(native.body()).unwrap();
+            let base = Arc::clone(native.preview());
+            let source = Value::Brep(Arc::clone(&native));
+            let normal = Value::Number(0.);
+            for inputs in [vec![&source], vec![&source, &normal]] {
+                let values = run(K::ExactBrepMesh, &inputs, stop).unwrap();
+                let [Value::Mesh(ordinary)] = values.as_slice() else {
+                    panic!("ordinary mesh expected")
+                };
+                assert!(Arc::ptr_eq(ordinary, &base));
+            }
+            let values = run(K::ExactBrepMesh, &[&source, &Value::Number(1.)], stop).unwrap();
+            let [Value::Mesh(fine)] = values.as_slice() else {
+                panic!("fine mesh expected")
+            };
+            assert!(!Arc::ptr_eq(fine, &base));
+            assert_eq!((base.triangles.len(), fine.triangles.len()), (60, 240));
+            assert!(kb::is_watertight(fine));
+            let truth = 1. / 32.;
+            let coarse_error = (kb::mesh_volume(&base) - truth).abs();
+            assert!((kb::mesh_volume(fine) - truth).abs() < coarse_error * 0.3);
+            assert!(Arc::ptr_eq(native.preview(), &base));
+            assert_eq!(
+                solidcraft_kernel::encode_native_body(native.body()).unwrap(),
+                serialized
+            );
+            assert!(run(K::ExactBrepMesh, &[&source, &Value::Number(0.5)], stop).is_err());
+            assert!(run(K::ExactBrepMesh, &[&source, &Value::Number(1.)], &|| true).is_err());
+        }
+        let large = Value::Brep(Arc::new(kb::box_solid(20., 20., 20., stop).unwrap()));
+        assert!(run(K::ExactBrepMesh, &[&large, &Value::Number(1.)], stop).is_err());
+        assert!(run(K::ExactBrepMesh, &[&large], stop).is_ok());
+    }
+
+    #[test]
     fn brep_to_preview_mesh_does_not_close_an_open_sheet() {
         let stop = &|| false;
         let region = Region2 {
@@ -2127,6 +2254,18 @@ mod brep_mesh_boundary_tests {
             let report = crate::persistence::mesh_stats(&[Tree::single(mesh.clone())]).unwrap();
             assert_eq!(report.is_closed(), closed);
             assert_eq!(report.open_edges, if closed { 0 } else { 4 });
+            let refined = run(K::ExactBrepMesh, &[&source, &Value::Number(1.)], stop);
+            if closed {
+                let refined = refined.unwrap();
+                let [mesh @ Value::Mesh(_)] = refined.as_slice() else {
+                    panic!("one fine mesh expected");
+                };
+                let fine_report =
+                    crate::persistence::mesh_stats(&[Tree::single(mesh.clone())]).unwrap();
+                assert!(fine_report.is_closed());
+            } else {
+                assert!(refined.unwrap_err().contains("閉じたネイティブB-rep専用"));
+            }
         }
         assert!(
             spec(K::ExactBrepMesh)
@@ -2301,5 +2440,58 @@ mod trim_by_curve_input_tests {
             );
         }
         assert_eq!(for_input(K::ExactTrimByCurve, 5), Some(InputAccess::List));
+    }
+}
+
+#[cfg(test)]
+mod exact_difference_preview_tests {
+    use super::*;
+
+    #[test]
+    fn exact_difference_node_keeps_solver_body_and_uses_plain_preview_only_when_unchanged() {
+        let go = &|| false;
+        let stock = Arc::new(kb::box_solid(12., 10., 8., go).unwrap());
+        let original_native = solidcraft_kernel::encode_native_body(stock.body()).unwrap();
+        let source = Value::Brep(Arc::clone(&stock));
+        let tool = kb::box_solid(4., 6., 4., go).unwrap();
+        for (translation, volume, preview_unchanged) in
+            [([501., 1., 2.], 960., true), ([5., 1., 2.], 888., false)]
+        {
+            let placed = Arc::new(kb::translate(&tool, translation, go).unwrap());
+            let operand = Value::Brep(Arc::clone(&placed));
+            let out = run(K::ExactDifference, &[&source, &operand], go).unwrap();
+            let [Value::Brep(cut)] = out.as_slice() else {
+                panic!("exact difference must publish a single native B-rep");
+            };
+            assert!(cut.native_is_closed() && cut.mesh_is_watertight());
+            assert!((cut.volume().unwrap() - volume).abs() < 1e-6);
+            assert_eq!(
+                Arc::ptr_eq(cut.preview(), stock.preview()),
+                preview_unchanged
+            );
+            assert!(
+                !Arc::ptr_eq(cut, &stock),
+                "solver result retains independent ancestry"
+            );
+            let history = cut.body().history().expect("real operation history");
+            assert_eq!(history.operands, 2);
+            history
+                .check(cut.body(), &[stock.body(), placed.body()])
+                .unwrap();
+            assert_eq!(
+                run(K::ExactDifference, &[&source, &operand], &|| true).unwrap_err(),
+                kb::STOPPED
+            );
+            let again = run(K::ExactDifference, &[&source, &operand], go).unwrap();
+            let [Value::Brep(again)] = again.as_slice() else {
+                panic!("one complete result after a cancelled node");
+            };
+            assert_eq!(cut, again);
+            assert_eq!(cut.body().history(), again.body().history());
+            assert_eq!(
+                original_native,
+                solidcraft_kernel::encode_native_body(stock.body()).unwrap()
+            );
+        }
     }
 }

@@ -46,6 +46,17 @@ mod cold_open;
 mod evolution_ui;
 mod gui_ipc;
 mod ime_input;
+
+// Shared by the app inspector and the separate script/Part editor module.
+pub(crate) fn edit_part_name(
+    ui: &mut egui::Ui,
+    field: egui::Id,
+    value: &str,
+) -> (egui::Response, Option<String>) {
+    ime_input::singleline(ui, field, value, |ui, text, id| {
+        ui.add(egui::TextEdit::singleline(text).id(id))
+    })
+}
 mod keyboard_bindings;
 mod new_project;
 mod node_name_edit;
@@ -725,6 +736,58 @@ pub struct NodesApp {
     saved_lists: node_shelf::ListPersistence,
     /// First-run guide (3 steps).
     tutorial: crate::tutorial::Tutorial,
+}
+
+fn existing_regular_file_error(path: &Path, missing: &str, not_regular: &str) -> Option<String> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => None,
+        Ok(_) => Some(not_regular.to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(missing.to_owned()),
+        Err(error) => Some(format!("ファイルを確認できませんでした: {error}")),
+    }
+}
+
+/// Validate an open/save-as destination before it can become a pending departure.
+fn project_open_path_error(path: &Path) -> Option<String> {
+    if let Some(error) = crate::file_picker::path_validation_error(path) {
+        return Some(error.to_owned());
+    }
+    if !FileTask::Open.accepts(path) {
+        return Some(format!(
+            "対応する拡張子は {} です。ファイル名を確認してください。",
+            FileTask::Open.filter_hint()
+        ));
+    }
+    existing_regular_file_error(
+        path,
+        "この作品ファイルが見つかりません。名前と場所を確認してください。",
+        "この作品ファイルには通常のファイルを指定してください（フォルダーは開けません）。",
+    )
+}
+
+fn import_path_error(path: &Path, kind: NodeKind) -> Option<String> {
+    if let Some(error) = crate::file_picker::path_validation_error(path) {
+        return Some(error.to_owned());
+    }
+    let task = match kind {
+        NodeKind::ImportMesh => Some(FileTask::ImportMesh),
+        NodeKind::ExactStepImport => Some(FileTask::ImportStep),
+        NodeKind::Exact3dmImport => Some(FileTask::Import3dmBrep),
+        _ => None,
+    };
+    if let Some(task) = task
+        && !task.accepts(path)
+    {
+        return Some(format!(
+            "対応する拡張子は {} です。ファイル名を確認してください。",
+            task.filter_hint()
+        ));
+    }
+    existing_regular_file_error(
+        path,
+        "読み込むファイルが見つかりません。名前と場所を確認してください。",
+        "読み込むファイルには通常のファイルを指定してください（フォルダーは読み込めません）。",
+    )
 }
 
 impl NodesApp {
@@ -1437,6 +1500,12 @@ impl NodesApp {
         if self.departure_modal_active() {
             return;
         }
+        if let PendingAction::Open(path) = &action
+            && let Some(error) = project_open_path_error(path)
+        {
+            self.notify(error, true);
+            return;
+        }
         self.new_project_open = false;
         self.apply_departing_gcode_drafts(ctx);
         // Menus, commands and drops can request departure before finish().
@@ -1836,6 +1905,10 @@ impl NodesApp {
         target: Option<NodeId>,
         at: Option<[f32; 2]>,
     ) {
+        if let Some(error) = import_path_error(path, kind) {
+            self.notify(error, true);
+            return;
+        }
         let Some(text) = path.to_str().map(str::to_owned) else {
             self.notify(
                 "ファイル名を文字として読めませんでした。英数字の名前に変えてから選び直してください。",
@@ -3064,6 +3137,7 @@ impl NodesApp {
                                 &mut self.project,
                                 &mut self.cad_object_list,
                                 &mut self.cad_object_selection,
+                                self.document_generation,
                             ) {
                                 self.notify(error, true);
                             }
@@ -3869,10 +3943,12 @@ impl NodesApp {
                 self.canvas.restore_graph(&self.project.graph);
                 self.wire_source = None;
                 self.cage_edit = Default::default();
-                let (edited, recalculate) =
+                let (_, recalculate) =
                     self.edits
                         .finish(&self.project, false, false, &mut self.history);
-                self.dirty |= edited;
+                // A remote candidate can return to the saved baseline; an
+                // OR-only update would leave that document marked unsaved.
+                self.refresh_dirty();
                 if recalculate {
                     self.queue_compute();
                 }
@@ -4579,14 +4655,61 @@ impl NodesApp {
             crate::script_ui::expression_editor(ui, &mut self.project.graph, id, self.revision);
         }
         if nodes::optimization_nodes::default_expression(node.kind).is_some() {
-            ui.label(theme::small(
-                "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
-            ));
+            let editor_node = self
+                .project
+                .graph
+                .node(id)
+                .cloned()
+                .unwrap_or_else(|| node.clone());
+            // A wired method must keep selecting the multiline editor while the
+            // script itself is being edited; only a document replacement makes
+            // the previous evaluation unsafe to consult.
+            let evaluation = if self.replaced_document_this_frame {
+                None
+            } else {
+                self.evaluation.as_ref()
+            };
+            let multiline = node.kind == NodeKind::OptEvolution
+                && nodes::optimization_nodes::evolution_editor_method(&editor_node, evaluation)
+                    == 2.;
+            if multiline {
+                ui.label(theme::small(
+                    "NSGA-II: 目的式を1行に1つ、1〜8行で入力します。空行は無視され、パレート前線を枝ごとに返します。",
+                ));
+            } else if node.kind == NodeKind::OptEvolution {
+                ui.label(theme::small(
+                    "最適化: x は探索変数。method が 2 のときは複数目的を改行で入力します。",
+                ));
+            } else {
+                ui.label(theme::small(
+                    "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
+                ));
+            }
             if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(
-                    egui::TextEdit::singleline(&mut n.script).char_limit(nodes::expr::MAX_EXPR_LEN),
-                );
-                if let Err(err) = nodes::expr::parse(&n.script) {
+                // Keep one stable id so switching single-line/multiline keeps
+                // the keyboard focus and text-edit state on the same node.
+                let editor_id = ui.make_persistent_id(("optimization_script", id));
+                if multiline {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut n.script)
+                            .id(editor_id)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3)
+                            .char_limit(nodes::expr::MAX_EXPR_LEN),
+                    );
+                } else {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.script)
+                            .id(editor_id)
+                            .char_limit(nodes::expr::MAX_EXPR_LEN),
+                    );
+                }
+                let validation = if multiline {
+                    nodes::optimization_nodes::validate_evolution_objectives(&n.script).err()
+                } else {
+                    nodes::expr::parse(&n.script).err()
+                };
+                if let Some(err) = validation {
                     ui.label(theme::small(err));
                 }
             }
@@ -6367,28 +6490,43 @@ impl NodesApp {
             return;
         }
         let result = (|| {
-            let legacy_path =
-                recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             if self.recovery_slot.is_none() {
+                let legacy_path =
+                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
                 self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
             }
             self.recovery_slot
                 .as_mut()
                 .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save_rotating(&self.project)
+                .save_rotating_with_reason(&self.project)
         })();
         match result {
-            Ok(true) => self.notify(
-                "破損した復旧ファイルを保持し、新しい自動保存を作成しました。",
-                false,
-            ),
-            Ok(false) => {}
-            Err(error) => self.notify(
-                format!("自動保存に失敗しました。手動で保存してください: {error}"),
-                true,
-            ),
+            Ok(Some(reason)) => {
+                let message = match reason {
+                    persistence::RecoveryRotationReason::UnusableCheckpoint => {
+                        "破損した復旧ファイルを保持し、新しい自動保存を作成しました。"
+                    }
+                    persistence::RecoveryRotationReason::ReadOnlyPrevious => {
+                        "読み取り専用の復旧ファイルを保持し、新しい自動保存を作成しました。"
+                    }
+                };
+                self.notify(message, false);
+            }
+            Ok(None) => {}
+            Err(error) => self.notify(autosave_failure_message(&error), true),
         }
         self.last_autosave = Instant::now();
+    }
+}
+
+fn autosave_failure_message(error: &str) -> String {
+    if persistence::is_project_too_large(error) {
+        // Saving manually cannot succeed while the encoded project is over
+        // the same hard limit. Name the actionable cause instead of sending
+        // the user to an impossible Save/Save As retry.
+        "自動保存できません。作品が 8 MB の上限を超えています。ノード、スクリプト、大きな形状を減らしてから保存してください。現在の変更はまだ保護されていません。".into()
+    } else {
+        format!("自動保存に失敗しました。手動で保存してください: {error}")
     }
 }
 
@@ -6451,6 +6589,12 @@ mod unexpected_exit_checkpoint_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-unexpected-exit-{}-{nonce}",
             std::process::id()
@@ -6504,6 +6648,96 @@ mod unexpected_exit_checkpoint_tests {
         app.allow_close = true;
         eframe::App::on_exit(&mut app, None);
         assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+    }
+}
+
+#[cfg(test)]
+mod autosave_guidance_tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn oversized_project() -> Project {
+        let mut graph = Graph::default();
+        let payload = format!("{}1", "// linked worksheet revision\n".repeat(265));
+        for index in 0..1150 {
+            let id = graph
+                .add(
+                    NodeKind::Script,
+                    [(index % 20) as f32 * 200., (index / 20) as f32 * 100.],
+                )
+                .unwrap();
+            graph.node_mut(id).unwrap().script.clone_from(&payload);
+        }
+        let project = Project::new("oversized autosave", graph);
+        project.validate().unwrap();
+        let error = persistence::encode_normal_copy(&project).unwrap_err();
+        assert!(persistence::is_project_too_large(&error), "{error}");
+        project
+    }
+
+    #[test]
+    fn oversized_autosave_actionable_guidance_keeps_prior_snapshot() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-autosave-guidance-{}-{nonce}",
+            std::process::id()
+        )));
+        fs::create_dir(&root.0).unwrap();
+        let prior = Project::new("prior", Graph::default());
+        let slot = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        slot.save(&prior).unwrap();
+        let prior_path = slot.path().to_path_buf();
+        let prior_bytes = fs::read(&prior_path).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(&cc, None, None);
+        app.recovery_slot = Some(slot);
+        app.project = oversized_project();
+        app.dirty = true;
+        app.last_autosave = Instant::now() - Duration::from_secs(30);
+
+        app.save_recovery();
+
+        let (message, is_error) = app
+            .toast
+            .active()
+            .map(|toast| (&toast.message, toast.error))
+            .unwrap();
+        assert!(is_error);
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(message.contains("減らして"), "{message}");
+        assert!(message.contains("保護されていません"), "{message}");
+        assert!(!message.contains("手動で保存してください"), "{message}");
+        assert!(
+            app.dirty,
+            "the failed autosave must not claim edits are safe"
+        );
+        assert_eq!(fs::read(&prior_path).unwrap(), prior_bytes);
+        assert_eq!(persistence::load(&prior_path).unwrap(), prior);
+    }
+
+    #[test]
+    fn non_size_autosave_failure_keeps_generic_io_advice() {
+        let error = "保存先を確認できませんでした: disk full";
+        let message = autosave_failure_message(error);
+        assert_eq!(
+            message,
+            format!("自動保存に失敗しました。手動で保存してください: {error}")
+        );
+        assert!(!message.contains("8 MB"));
     }
 }
 
@@ -6812,6 +7046,16 @@ impl eframe::App for NodesApp {
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
+                    // A Save As or departure confirmation owns input, even
+                    // if it was dismissed earlier in this same input batch.
+                    // Keyboard Save As opens after drop handling in this update,
+                    // so reserve the drop before that picker exists.
+                    if departure_modal_at_start
+                        || self.departure_modal_active()
+                        || save_shortcut == Some(true)
+                    {
+                        continue;
+                    }
                     if self.cluster_editor.is_open() {
                         self.notify(
                             "部品の中ではファイルをドロップできません。ホームに戻ってください。",
@@ -6829,6 +7073,23 @@ impl eframe::App for NodesApp {
                         .and_then(|p| self.canvas.world_at(&self.project, p));
                     self.set_import_file(&path, kind, None, at);
                 } else {
+                    // Import-named paths excluded by `dropped_import_kind`
+                    // (missing, non-regular, or invalid) must keep reporting
+                    // the import error instead of falling through as projects.
+                    if let Some(kind) = FileTask::import_kind_for_path(&path) {
+                        match import_path_error(&path, kind) {
+                            Some(error) => self.notify(error, true),
+                            None => self.notify(
+                                "読み込むファイルの状態が変わりました。もう一度ドロップしてください。",
+                                true,
+                            ),
+                        }
+                        continue;
+                    }
+                    if let Some(error) = project_open_path_error(&path) {
+                        self.notify(error, true);
+                        continue;
+                    }
                     project_drops.push(path);
                 }
             }
@@ -7451,6 +7712,12 @@ mod import_path_ui_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("clock")
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nonce = format!(
+                "{nonce}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let path = std::env::temp_dir().join(format!(
                 "nodes-import-path-{name}-{}-{nonce}",
                 std::process::id()
@@ -7913,6 +8180,12 @@ mod export_3dm_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-export-notice-{}-{nonce}",
             std::process::id()
@@ -8052,6 +8325,12 @@ mod export_3dm_project_drop_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-3dm-drop-{}-{stamp}", std::process::id())),
         );
@@ -8123,6 +8402,12 @@ mod export_3dm_project_drop_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-3dm-edit-{}-{stamp}", std::process::id())),
         );
@@ -8193,6 +8478,12 @@ mod import_relink_target_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let stamp = format!(
+                "{stamp}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let name = format!("nodes-relink-{}-{stamp}", std::process::id());
             let path = std::env::temp_dir().join(name);
             std::fs::create_dir_all(&path).unwrap();
@@ -8344,15 +8635,303 @@ mod import_relink_target_tests {
         let ctx = egui::Context::default();
         let (mut app, id) = fixture(&scratch.0, &ctx);
         let replacement = scratch.0.join("replacement.step");
+        // Pass file prevalidation so the stale target check itself is exercised.
+        std::fs::write(&replacement, b"ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
         let before = app.project.graph.clone();
         let before_dirty = app.dirty;
         app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
         assert_eq!(app.project.graph, before);
         assert_eq!(app.dirty, before_dirty);
+        let toast = app.toast.active().expect("stale target must be reported");
+        assert!(toast.error);
+        assert!(
+            toast.message.contains("再指定するノードが見つかりません"),
+            "{}",
+            toast.message
+        );
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
         app.project.graph = Graph::default();
         app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
         assert!(app.project.graph.nodes.is_empty());
         assert_eq!(app.dirty, before_dirty);
+        let toast = app.toast.active().expect("missing target must be reported");
+        assert!(toast.error);
+        assert!(
+            toast.message.contains("再指定するノードが見つかりません"),
+            "{}",
+            toast.message
+        );
+    }
+}
+
+#[cfg(test)]
+mod file_path_prevalidation_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = Self(
+                std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id())),
+            );
+            std::fs::create_dir(&root.0).unwrap();
+            root
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn app_with_current(root: &Path) -> (egui::Context, NodesApp, PathBuf, Vec<u8>) {
+        let current = root.join("current.morph");
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        persistence::save(&current, &Project::new("Current", graph)).unwrap();
+        let bytes = std::fs::read(&current).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(current.clone()), Some(root.join("unused.png")));
+        app.recovery.clear();
+        app.last_autosave = Instant::now();
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
+        (ctx, app, current, bytes)
+    }
+
+    fn drop_frame(ctx: &egui::Context, app: &mut NodesApp, paths: Vec<PathBuf>) {
+        let mut viewport = eframe::Frame::_new_kittest();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1800., 900.),
+                )),
+                dropped_files: paths
+                    .into_iter()
+                    .map(|path| egui::DroppedFile {
+                        path: Some(path),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ctx| eframe::App::update(app, ctx, &mut viewport),
+        );
+    }
+
+    fn assert_error_toast(app: &NodesApp, expected: &str) {
+        let toast = app.toast.active().expect("expected an error toast");
+        assert!(toast.error, "{}", toast.message);
+        assert!(toast.message.contains(expected), "{}", toast.message);
+    }
+
+    fn assert_drop_rejected(label: &str, setup: impl FnOnce(&Path) -> PathBuf, expected: &str) {
+        let scratch = Scratch::new(label);
+        let (ctx, mut app, current, original_bytes) = app_with_current(&scratch.0);
+        app.project.graph.add(NodeKind::Add, [80., 80.]).unwrap();
+        app.dirty = true;
+        let before = app.project.clone();
+        drop_frame(&ctx, &mut app, vec![setup(&scratch.0)]);
+        // The first frame fits the view, so compare the contents, not pan and zoom.
+        assert_eq!(app.project.graph, before.graph);
+        assert_eq!(app.project.cad_scene, before.cad_scene);
+        assert_eq!(app.project.name, before.name);
+        assert_eq!(app.file_path.as_ref(), Some(&current));
+        assert!(app.dirty && app.confirm_action.is_none());
+        assert!(app.project_open_failure.is_none());
+        assert!(app.file_picker.is_none());
+        assert_eq!(std::fs::read(&current).unwrap(), original_bytes);
+        assert_error_toast(&app, expected);
+    }
+
+    #[test]
+    fn dropped_project_and_cad_folders_are_rejected_before_confirmation_or_nodes() {
+        assert_drop_rejected(
+            "drop-dir-morph",
+            |root| {
+                let path = root.join("folder.morph");
+                std::fs::create_dir(&path).unwrap();
+                path
+            },
+            "通常のファイル",
+        );
+        assert_drop_rejected(
+            "drop-dir-stl",
+            |root| {
+                let path = root.join("folder.stl");
+                std::fs::create_dir(&path).unwrap();
+                path
+            },
+            "通常のファイル",
+        );
+        assert_drop_rejected(
+            "drop-missing-morph",
+            |root| root.join("missing.morph"),
+            "見つかりません",
+        );
+        assert_drop_rejected(
+            "drop-missing-stl",
+            |root| root.join("missing.stl"),
+            "見つかりません",
+        );
+        assert_drop_rejected(
+            "drop-unsupported",
+            |root| {
+                let path = root.join("notes.txt");
+                std::fs::write(&path, b"not a project").unwrap();
+                path
+            },
+            "対応する拡張子",
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_invalid_dropped_paths_are_rejected_before_metadata_or_dialogs() {
+        assert_drop_rejected(
+            "drop-ads",
+            |root| root.join("base:secret.morph"),
+            "代替データストリーム",
+        );
+        assert_drop_rejected(
+            "drop-reserved",
+            |root| root.join("CON.morph"),
+            "予約された名前",
+        );
+        assert_drop_rejected("drop-forbidden", |root| root.join("bad?.morph"), "禁止文字");
+        assert_drop_rejected(
+            "drop-control",
+            |root| root.join("bad\u{0001}.morph"),
+            "制御文字",
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cold_open_rejects_windows_invalid_startup_paths() {
+        let scratch = Scratch::new("cold-open-invalid");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let invalid = scratch.0.join("base:secret.morph");
+        let app = NodesApp::new(&cc, Some(invalid), Some(scratch.0.join("unused.png")));
+        assert_eq!(app.file_path, None);
+        let failure = app
+            .external_open_failure
+            .as_ref()
+            .expect("invalid cold-open path must surface a failure");
+        let details = format!("{failure:?}");
+        assert!(details.contains("コロン"), "{details}");
+    }
+
+    #[test]
+    fn invalid_import_paths_do_not_create_nodes_or_change_dirty() {
+        for (label, kind, setup, expected) in [
+            (
+                "import-dir-stl",
+                NodeKind::ImportMesh,
+                (|root: &Path| {
+                    let path = root.join("folder.stl");
+                    std::fs::create_dir(&path).unwrap();
+                    path
+                }) as fn(&Path) -> PathBuf,
+                "通常のファイル",
+            ),
+            (
+                "import-dir-3dm",
+                NodeKind::Exact3dmImport,
+                (|root: &Path| {
+                    let path = root.join("folder.3dm");
+                    std::fs::create_dir(&path).unwrap();
+                    path
+                }) as fn(&Path) -> PathBuf,
+                "通常のファイル",
+            ),
+            (
+                "import-missing-step",
+                NodeKind::ExactStepImport,
+                (|root: &Path| root.join("missing.step")) as fn(&Path) -> PathBuf,
+                "見つかりません",
+            ),
+            (
+                "import-unsupported",
+                NodeKind::ImportMesh,
+                (|root: &Path| {
+                    let path = root.join("notes.txt");
+                    std::fs::write(&path, b"not a mesh").unwrap();
+                    path
+                }) as fn(&Path) -> PathBuf,
+                "対応する拡張子",
+            ),
+        ] {
+            let scratch = Scratch::new(label);
+            let (_ctx, mut app, current, original_bytes) = app_with_current(&scratch.0);
+            let before = app.project.graph.clone();
+            let path = setup(&scratch.0);
+            app.set_import_file(&path, kind, None, Some([20., 20.]));
+            assert_eq!(app.project.graph, before, "{label}");
+            assert!(!app.dirty, "{label}");
+            assert_eq!(std::fs::read(&current).unwrap(), original_bytes);
+            assert_error_toast(&app, expected);
+        }
+    }
+
+    #[test]
+    fn request_rejects_invalid_picked_open_before_dirty_confirmation() {
+        let scratch = Scratch::new("request-invalid");
+        let (ctx, mut app, current, original_bytes) = app_with_current(&scratch.0);
+        app.project.graph.add(NodeKind::Add, [80., 80.]).unwrap();
+        app.dirty = true;
+        let before = app.project.clone();
+        let target = scratch.0.join("folder.morph");
+        std::fs::create_dir(&target).unwrap();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.request(PendingAction::Open(target.clone()), ctx);
+        });
+        assert_eq!(app.project, before);
+        assert_eq!(app.file_path.as_ref(), Some(&current));
+        assert!(app.dirty && app.confirm_action.is_none());
+        assert!(app.project_open_failure.is_none());
+        assert_eq!(std::fs::read(&current).unwrap(), original_bytes);
+        assert_error_toast(&app, "通常のファイル");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn non_utf8_recent_project_record_does_not_show_an_error_toast() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let scratch = Scratch::new("recent-raw");
+        let (_ctx, mut app, _current, _original_bytes) = app_with_current(&scratch.0);
+        let mut name: Vec<u16> = "生データ".encode_utf16().collect();
+        name.push(0xD800);
+        name.extend(".morph".encode_utf16());
+        let path = scratch.0.join(std::ffi::OsString::from_wide(&name));
+        std::fs::write(&path, b"fixture").unwrap();
+        assert!(path.to_str().is_none());
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
+        app.record_recent_project(&path);
+        assert!(
+            app.toast.active().is_none(),
+            "unexpected toast: {:?}",
+            app.toast.active().map(|t| (&t.message, t.error))
+        );
     }
 }
 
@@ -8595,6 +9174,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-undo-save-{}-{nonce}", std::process::id())),
         );
@@ -8727,6 +9312,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let scratch = Scratch(
             std::env::temp_dir().join(format!("nodes-mixed-drop-{}-{stamp}", std::process::id())),
         );
@@ -8811,6 +9402,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-pending-save-{}-{nonce}", std::process::id())),
         );
@@ -8875,6 +9472,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-recovery-ui-{}-{nonce}", std::process::id())),
         );
@@ -8925,6 +9528,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-save-shortcut-{}-{nonce}",
             std::process::id()
@@ -9005,6 +9614,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-gcode-draft-save-{}-{nonce}",
             std::process::id()
@@ -9193,6 +9808,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = (0..64)
             .find_map(|attempt| {
                 let path = std::env::temp_dir().join(format!(
@@ -9311,6 +9932,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-shortcut-text-{}-{nonce}",
             std::process::id()
@@ -9406,6 +10033,12 @@ mod startup_recovery_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id())),
         );
@@ -9479,6 +10112,12 @@ mod project_name_limit_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-project-name-{}-{nonce}", std::process::id())),
         );
@@ -9614,7 +10253,7 @@ fn inspector_numeric_parameter(
         // override already had the same numeric value.
         node.params.remove(input.key);
     } else if value.to_bits() != before {
-        node.params.insert(input.key.into(), value);
+        node.set_numeric_override(input.key, value);
     }
     response
 }
@@ -9769,7 +10408,7 @@ fn apply_batch_parameter(
     for node in graph.nodes.iter_mut().filter(|n| selected.contains(&n.id)) {
         let previous = node.params.get(key).copied().unwrap_or(default);
         if previous.to_bits() != value.to_bits() {
-            node.params.insert(key.into(), value);
+            node.set_numeric_override(key, value);
             changed = true;
         }
     }
@@ -10298,6 +10937,12 @@ mod inspector_name_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let dir = std::env::temp_dir().join(format!(
             "nodes-inspector-name-{}-{nonce}",
             std::process::id(),
@@ -10745,6 +11390,32 @@ mod tests {
         assert_eq!(visible_panels(false, saved.0, saved.1, 849.), (false, true));
         assert_eq!(visible_panels(false, saved.0, saved.1, 850.), saved);
         assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
+    }
+
+    #[test]
+    fn batch_return_to_normal_brep_mesh_does_not_leave_a_new_saved_key() {
+        let mut graph = Graph::default();
+        let kind = NodeKind::ExactBrepMesh;
+        let a = graph.add(kind, [0., 0.]).unwrap();
+        let b = graph.add(kind, [50., 0.]).unwrap();
+        let c = graph.add(kind, [100., 0.]).unwrap();
+        graph.node_mut(c).unwrap().set_numeric_override("fine", 1.);
+        let selected = BTreeSet::from([a, b]);
+        let original = serde_json::to_vec(&graph).unwrap();
+        assert!(apply_batch_parameter(
+            &mut graph, &selected, kind, "fine", 1.
+        ));
+        for id in [a, b, c] {
+            assert_eq!(graph.node(id).unwrap().params.get("fine"), Some(&1.));
+        }
+        assert!(apply_batch_parameter(
+            &mut graph, &selected, kind, "fine", 0.
+        ));
+        assert!(!apply_batch_parameter(
+            &mut graph, &selected, kind, "fine", 0.
+        ));
+        assert_eq!(graph.node(c).unwrap().params.get("fine"), Some(&1.));
+        assert_eq!(serde_json::to_vec(&graph).unwrap(), original);
     }
 
     #[test]
@@ -12029,3 +12700,6 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod save_as_geometry_drop_tests;

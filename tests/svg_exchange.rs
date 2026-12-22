@@ -93,3 +93,38 @@ fn reject_unbounded_depth_and_relative_viewport() {
         .is_err()
     );
 }
+
+#[test]
+fn xml_encoding_declaration_must_be_utf8_and_utf8_bom_is_accepted() {
+    let body = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><title>図形</title><g id="グループ"><path id="線" d="M0 0 L1 0 L0 1 Z"/></g></svg>"#;
+    let declared = format!(r#"<?xml version="1.0" encoding="UTF-8"?>{body}"#);
+    let with_bom = |bytes: &[u8]| {
+        let mut out = vec![0xef, 0xbb, 0xbf];
+        out.extend_from_slice(bytes);
+        out
+    };
+    let cases = [
+        ("no-declaration", body.as_bytes().to_vec()),
+        ("declaration", declared.as_bytes().to_vec()),
+        ("bom-no-declaration", with_bom(body.as_bytes())),
+        ("bom-declaration", with_bom(declared.as_bytes())),
+    ];
+    for (label, bytes) in cases {
+        let doc = parse_svg(&bytes, &|| false).unwrap_or_else(|error| panic!("{label}: {error}"));
+        let Geometry::Group(roots) = doc.root().geometry() else {
+            panic!("{label}: root group");
+        };
+        assert_eq!(roots.len(), 1, "{label}");
+        assert_eq!(roots[0].id(), Some("グループ"), "{label}");
+        let Geometry::Group(children) = roots[0].geometry() else {
+            panic!("{label}: path group");
+        };
+        assert_eq!(children[0].id(), Some("線"), "{label}");
+    }
+    for encoding in ["ISO-8859-1", "US-ASCII", "Shift_JIS"] {
+        let bytes = format!(r#"<?xml version="1.0" encoding="{encoding}"?>{body}"#);
+        let error = parse_svg(bytes.as_bytes(), &|| false).expect_err(encoding);
+        assert!(error.contains("文字コード"), "{encoding}: {error}");
+        assert!(error.contains(encoding), "{encoding}: {error}");
+    }
+}

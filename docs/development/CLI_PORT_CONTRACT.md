@@ -12,6 +12,7 @@ nodes-cli port-migrate input.morph tagged.morph
 nodes-cli port-inspect tagged.morph
 nodes-cli port-edit tagged.morph wires.json edited.morph
 nodes-cli port-evaluate edited.morph --timeout-ms 5000
+nodes-cli port-evaluate-one edited.morph 42 2 --timeout-ms 5000
 ```
 
 Migration uses the legacy safe loader and existing `PortProject::from_legacy`
@@ -42,6 +43,15 @@ and error.nodes identify failing node/port; error.port_evaluation retains
 successful siblings, and cancelled outputs without results are not_evaluated.
 Timeout applies to cooperative evaluation, not disk I/O or JSON formatting.
 Existing legacy diagnostics are unchanged.
+
+For one output, use `port-evaluate-one TAGGED.morph NODE_ID PORT_ID` with a
+canonical decimal authored node ID and declared port ID from `port-inspect`.
+It validates the complete authored graph and all wired adapters under the
+same safe policy before evaluating only the selected endpoint and its upstream
+dependencies. Its report contains one output; unrelated evaluation results and
+errors are not reported. It does not modify the input, remove existing wires,
+or relax any resource limit. When even the selected request plus the required
+wired adapters exceed the lowered-graph cap, it still returns `invalid_graph`.
 
 Contract tests: `cargo test --locked --test cli_port_contract`. The existing
 Check workflow runs all targets on Linux and Windows, plus fmt/check/strict
