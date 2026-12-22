@@ -19,6 +19,11 @@ pub(crate) mod unique_json;
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const PROJECT_TOO_LARGE_MESSAGE: &str = "作品ファイルが大きすぎます。上限は 8 MB です。";
+/// Reports whether the recovery encoder rejected a project for exceeding its size limit.
+pub fn is_project_too_large(error: &str) -> bool {
+    error == PROJECT_TOO_LARGE_MESSAGE
+}
 /// Maximum UTF-8 byte length of a project name, as enforced by `validate`.
 pub const MAX_PROJECT_NAME_BYTES: usize = 1024;
 /// Lowest positive overview zoom needed for the supported node coordinate range.
@@ -70,6 +75,20 @@ impl Project {
             zoom: 1.0,
             controls: Vec::new(),
             cad_scene: crate::cad_scene::CadScene::default(),
+        }
+    }
+
+    /// Copy document metadata with a replacement graph, without cloning the
+    /// original graph. The caller owns or has already cloned `graph`.
+    pub fn with_graph(&self, graph: Graph) -> Self {
+        Self {
+            schema_version: self.schema_version,
+            name: self.name.clone(),
+            graph,
+            pan: self.pan,
+            zoom: self.zoom,
+            controls: self.controls.clone(),
+            cad_scene: self.cad_scene.clone(),
         }
     }
 
@@ -193,7 +212,7 @@ pub(crate) fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| format!("作品を読み込めませんでした: {e}"))?;
     if bytes.len() > MAX_PROJECT_BYTES {
-        return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
+        return Err(PROJECT_TOO_LARGE_MESSAGE.into());
     }
     Ok(bytes)
 }
@@ -215,7 +234,7 @@ pub fn load_with_bytes(path: &Path) -> Result<(Project, Vec<u8>), String> {
 /// leave the original file untouched on error.
 pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     if bytes.len() > MAX_PROJECT_BYTES {
-        return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
+        return Err(PROJECT_TOO_LARGE_MESSAGE.into());
     }
     #[derive(Deserialize)]
     struct Header {
@@ -246,14 +265,24 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
 struct ProjectWriter<W> {
     inner: W,
     remaining: usize,
+    size_exhausted: bool,
+}
+
+impl<W: Write> ProjectWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            inner,
+            remaining: MAX_PROJECT_BYTES,
+            size_exhausted: false,
+        }
+    }
 }
 
 impl<W: Write> Write for ProjectWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if bytes.len() > self.remaining {
-            return Err(std::io::Error::other(
-                "作品ファイルが大きすぎます。上限は 8 MB です。",
-            ));
+            self.size_exhausted = true;
+            return Err(std::io::Error::other(PROJECT_TOO_LARGE_MESSAGE));
         }
         let written = self.inner.write(bytes)?;
         self.remaining -= written;
@@ -267,26 +296,62 @@ impl<W: Write> Write for ProjectWriter<W> {
 
 /// Check the existing pretty-printed project size without allocating a copy.
 /// The caller has already validated the candidate document.
-pub(crate) fn check_encoded_size(project: &Project) -> Result<(), String> {
-    let mut writer = ProjectWriter {
-        inner: std::io::sink(),
-        remaining: MAX_PROJECT_BYTES,
-    };
+pub fn check_encoded_size(project: &Project) -> Result<(), String> {
+    let mut writer = ProjectWriter::new(std::io::sink());
     serde_json::to_writer_pretty(&mut writer, project).map_err(|e| e.to_string())?;
     writer.write_all(b"\n").map_err(|e| e.to_string())
+}
+
+/// Apply one confirmed GUI edit to a candidate copy of the whole document.
+/// The edit and its checks never touch `project`; only a candidate that passes
+/// document validation and the manual-save size check replaces it.
+pub fn commit_candidate<T>(
+    project: &mut Project,
+    action: &str,
+    oversize_advice: &str,
+    edit: impl FnOnce(&mut Project) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut candidate = project.clone();
+    let result = edit(&mut candidate)?;
+    candidate
+        .validate()
+        .map_err(|error| format!("{action}。変更後の作品を検証できませんでした: {error}"))?;
+    check_encoded_size(&candidate).map_err(|error| {
+        format!(
+            "{action}。変更後の作品ファイルが上限（8 MB）を超えるためです。{oversize_advice}（{error}）"
+        )
+    })?;
+    *project = candidate;
+    Ok(result)
+}
+
+struct EncodeFailure {
+    message: String,
+    size_exhausted: bool,
+}
+
+fn encode_pretty_project(project: &Project) -> Result<Vec<u8>, EncodeFailure> {
+    let mut writer = ProjectWriter::new(Vec::new());
+    if let Err(error) = serde_json::to_writer_pretty(&mut writer, project) {
+        return Err(EncodeFailure {
+            message: error.to_string(),
+            size_exhausted: writer.size_exhausted,
+        });
+    }
+    if let Err(error) = writer.write_all(b"\n") {
+        return Err(EncodeFailure {
+            message: error.to_string(),
+            size_exhausted: writer.size_exhausted,
+        });
+    }
+    Ok(writer.inner)
 }
 
 /// Encode the same bounded ordinary v1 bytes as manual save, for a caller
 /// that will publish an independent, non-overwriting copy.
 pub fn encode_normal_copy(project: &Project) -> Result<Vec<u8>, String> {
     project.validate()?;
-    let mut writer = ProjectWriter {
-        inner: Vec::new(),
-        remaining: MAX_PROJECT_BYTES,
-    };
-    serde_json::to_writer_pretty(&mut writer, project).map_err(|e| e.to_string())?;
-    writer.write_all(b"\n").map_err(|e| e.to_string())?;
-    Ok(writer.inner)
+    encode_pretty_project(project).map_err(|failure| failure.message)
 }
 
 pub fn save(path: &Path, project: &Project) -> Result<(), String> {
@@ -302,10 +367,7 @@ fn save_after_staging(
     atomic_write_after_staging(
         path,
         |file| {
-            let mut bounded = ProjectWriter {
-                inner: file,
-                remaining: MAX_PROJECT_BYTES,
-            };
+            let mut bounded = ProjectWriter::new(file);
             serde_json::to_writer_pretty(&mut bounded, project).map_err(std::io::Error::other)?;
             bounded.write_all(b"\n")
         },
@@ -441,6 +503,12 @@ pub fn save_with_backup_checked(
     let _lease = SaveLease::acquire(path)?;
     require_source(path, expected)?;
     let bytes = encode_normal_copy(project)?;
+    if expected == Some(bytes.as_slice()) {
+        // Do not replace the last distinct backup with an identical save.
+        // Recheck after encoding; an external edit still refuses the save.
+        require_source(path, expected)?;
+        return Ok(bytes);
+    }
     if expected.is_none() {
         // An absent destination uses main's durable no-replace publication,
         // so a file created meanwhile is never backed up or replaced.
@@ -625,19 +693,67 @@ pub struct RecoverySlot {
     abandoned: Vec<PathBuf>,
 }
 
+/// Why a recovery save moved to a new slot, leaving the old files in place.
+pub enum RecoveryRotationReason {
+    /// An existing checkpoint could not be read or safely replaced.
+    UnusableCheckpoint,
+    /// The previous checkpoint was verified, but is read-only.
+    ReadOnlyPrevious,
+}
+
 /// Why one autosave attempt did not publish a new snapshot.
 enum SlotSaveError {
-    /// The current snapshot cannot be read or replaced. It stays on disk.
-    Unusable(String),
+    /// The slot cannot be reused. Its files stay on disk.
+    Unusable {
+        reason: RecoveryRotationReason,
+        message: String,
+    },
     /// New bytes could not be prepared (size limit, full disk, ...).
     Write(String),
 }
 
 impl SlotSaveError {
+    fn unusable(message: String) -> Self {
+        Self::Unusable {
+            reason: RecoveryRotationReason::UnusableCheckpoint,
+            message,
+        }
+    }
+
     fn into_message(self) -> String {
         match self {
-            Self::Unusable(message) | Self::Write(message) => message,
+            Self::Unusable { message, .. } | Self::Write(message) => message,
         }
+    }
+}
+
+/// Compact recovery payload with the same streaming cap as the pretty encoder.
+/// No trailing newline is appended: exactly `MAX_PROJECT_BYTES` compact bytes fit.
+fn encode_compact_recovery_snapshot(project: &Project) -> Result<Vec<u8>, EncodeFailure> {
+    let mut writer = ProjectWriter::new(Vec::new());
+    if let Err(error) = serde_json::to_writer(&mut writer, project) {
+        return Err(EncodeFailure {
+            message: error.to_string(),
+            size_exhausted: writer.size_exhausted,
+        });
+    }
+    Ok(writer.inner)
+}
+
+/// Recovery-only encoder. Normal snapshots keep the exact pretty bytes produced
+/// by `encode_normal_copy`; compact JSON is attempted only when the bounded
+/// writer reports size exhaustion. Non-size failures are returned unchanged,
+/// and compact overflow returns the original size-limit error.
+fn encode_recovery_snapshot(project: &Project) -> Result<Vec<u8>, String> {
+    project.validate()?;
+    match encode_pretty_project(project) {
+        Ok(bytes) => Ok(bytes),
+        Err(failure) if failure.size_exhausted => match encode_compact_recovery_snapshot(project) {
+            Ok(bytes) => Ok(bytes),
+            Err(compact) if compact.size_exhausted => Err(failure.message),
+            Err(compact) => Err(compact.message),
+        },
+        Err(failure) => Err(failure.message),
     }
 }
 
@@ -709,23 +825,32 @@ impl RecoverySlot {
 
     /// If the current snapshot cannot be read or replaced (corrupt, failing its
     /// checksum, unreadable, read-only, replaced by a directory, or with a
-    /// damaged fallback), an autosave must not fail forever: reserve a new
-    /// slot, keep the old snapshot and fallback in place, and write the new
-    /// snapshot there. Ordinary storage errors do not rotate slots. Returns
-    /// whether the session moved to a new slot.
+    /// damaged or read-only fallback), reserve a new slot, keep the old
+    /// snapshot and fallback in place, and write the new snapshot there.
+    /// Ordinary storage errors do not rotate slots. Returns whether the
+    /// session moved to a new slot.
     pub fn save_rotating(&mut self, project: &Project) -> Result<bool, String> {
+        self.save_rotating_with_reason(project)
+            .map(|reason| reason.is_some())
+    }
+
+    /// Like `save_rotating`, but returns the reason after a successful rotation.
+    pub fn save_rotating_with_reason(
+        &mut self,
+        project: &Project,
+    ) -> Result<Option<RecoveryRotationReason>, String> {
         project.validate()?;
         let write = |file: &mut BufWriter<File>, bytes: &[u8]| file.write_all(bytes);
         match self.save_current(project, write, || Ok(())) {
-            Ok(()) => Ok(false),
+            Ok(()) => Ok(None),
             Err(SlotSaveError::Write(error)) => Err(error),
-            Err(SlotSaveError::Unusable(reason)) => {
+            Err(SlotSaveError::Unusable { reason, message }) => {
                 self.rotate_to_new_slot().map_err(|error| {
-                    format!("{reason} 新しい自動保存先を作成できませんでした: {error}")
+                    format!("{message} 新しい自動保存先を作成できませんでした: {error}")
                 })?;
                 self.save_current(project, write, || Ok(()))
                     .map_err(SlotSaveError::into_message)?;
-                Ok(true)
+                Ok(Some(reason))
             }
         }
     }
@@ -738,12 +863,12 @@ impl RecoverySlot {
     ) -> Result<(), SlotSaveError> {
         let fallback = self.path.with_file_name("previous.morph");
         let previous = match writable_target(&self.path) {
-            Err(error) => return Err(SlotSaveError::Unusable(error)),
+            Err(error) => return Err(SlotSaveError::unusable(error)),
             Ok(true) => {
                 let bytes =
-                    read_verified_recovery_bytes(&self.path).map_err(SlotSaveError::Unusable)?;
+                    read_verified_recovery_bytes(&self.path).map_err(SlotSaveError::unusable)?;
                 let previous = decode_project(&bytes).map_err(|e| {
-                    SlotSaveError::Unusable(format!("既存の復旧ファイルを保持しました: {e}"))
+                    SlotSaveError::unusable(format!("既存の復旧ファイルを保持しました: {e}"))
                 })?;
                 if previous == *project
                     && same_parameter_bits(&previous.graph, &project.graph)
@@ -753,7 +878,7 @@ impl RecoverySlot {
                     // An unchanged latest snapshot must not conceal a damaged
                     // fallback. Rotate without modifying either generation.
                     if damaged_recovery_checkpoint(&fallback) {
-                        return Err(SlotSaveError::Unusable(
+                        return Err(SlotSaveError::unusable(
                             "前の復旧ファイルが破損しています。候補を保持しました。".into(),
                         ));
                     }
@@ -763,18 +888,28 @@ impl RecoverySlot {
             }
             Ok(false) => None,
         };
-        let next = encode_normal_copy(project).map_err(SlotSaveError::Write)?;
+        let next = encode_recovery_snapshot(project).map_err(SlotSaveError::Write)?;
         // Stage and sync the new payload before changing either generation.
         // The sidecar accepts the old and pending digests so an interrupted
         // metadata/payload publication still recognizes the old checkpoint.
+        let readonly_fallback = std::cell::Cell::new(false);
         atomic_write_after_staging(
             &self.path,
             |file| write_payload(file, &next),
             || {
-                let older = if previous.is_some() && writable_target(&fallback)? {
-                    let bytes = read_verified_recovery_bytes(&fallback)?;
-                    decode_project(&bytes)?;
-                    Some(bytes)
+                let older = if previous.is_some() {
+                    match writable_target(&fallback) {
+                        Ok(true) => {
+                            let bytes = read_verified_recovery_bytes(&fallback)?;
+                            decode_project(&bytes)?;
+                            Some(bytes)
+                        }
+                        Ok(false) => None,
+                        Err(error) => {
+                            readonly_fallback.set(readonly_verified_recovery_file(&fallback));
+                            return Err(error);
+                        }
+                    }
                 } else {
                     None
                 };
@@ -790,9 +925,17 @@ impl RecoverySlot {
             },
         )
         .map_err(|error| {
-            // A damaged fallback is never overwritten; continue elsewhere.
-            if damaged_recovery_checkpoint(&fallback) {
-                SlotSaveError::Unusable(error)
+            // A damaged or verified read-only regular fallback is never
+            // overwritten; keep it untouched and continue in a new slot.
+            // Other fallback errors (directories, links, transient I/O) keep
+            // the current slot.
+            if readonly_fallback.get() {
+                SlotSaveError::Unusable {
+                    reason: RecoveryRotationReason::ReadOnlyPrevious,
+                    message: error,
+                }
+            } else if damaged_recovery_checkpoint(&fallback) {
+                SlotSaveError::unusable(error)
             } else {
                 SlotSaveError::Write(error)
             }
@@ -966,6 +1109,19 @@ fn write_recovery_checksum(
         None => format!("{RECOVERY_CHECKSUM_HEADER}\n{next:016x}\n"),
     };
     save_bytes_atomic(&recovery_checksum_path(path), record.as_bytes())
+}
+
+/// A regular, checksum-verified recovery checkpoint whose read-only attribute
+/// prevents replacing it. Symlinks are rejected without following the target.
+fn readonly_verified_recovery_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    metadata.file_type().is_file()
+        && metadata.permissions().readonly()
+        && read_verified_recovery_bytes(path)
+            .and_then(|bytes| decode_project(&bytes).map(|_| ()))
+            .is_ok()
 }
 
 fn damaged_recovery_checkpoint(path: &Path) -> bool {
@@ -1744,6 +1900,12 @@ mod manual_save_interruption_regression {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nonce = format!(
+                "{nonce}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let path = std::env::temp_dir().join(format!(
                 "nodes-manual-save-{}-{sequence}-{nonce}",
                 std::process::id()
@@ -2055,6 +2217,88 @@ mod atomic_save_regression {
     }
 
     #[test]
+    fn compact_fallback_storage_error_preserves_generations_and_checksums() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-autosave-compact-full-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let slot = RecoverySlot::new(&directory.join("recovery.morph")).unwrap();
+        let first = Project::new("First", Graph::default());
+        let second = Project::new("Second", Graph::default());
+        slot.save(&first).unwrap();
+        slot.save(&second).unwrap();
+
+        let target = MAX_PROJECT_BYTES - 512 * 1024;
+        let mut graph = Graph::default();
+        let script = format!("//{}", "x".repeat(720));
+        for index in 0..8_000 {
+            let id = graph
+                .add(
+                    crate::model::NodeKind::Script,
+                    [(index % 128) as f32 * 200., (index / 128) as f32 * 100.],
+                )
+                .unwrap();
+            graph.node_mut(id).unwrap().script = script.clone();
+        }
+        let mut compact = Project::new("compact fallback", graph);
+        let base_len = serde_json::to_vec(&compact).unwrap().len();
+        assert!(base_len <= target, "{base_len} > {target}");
+        let mut remaining = target - base_len;
+        for node in &mut compact.graph.nodes {
+            if remaining == 0 {
+                break;
+            }
+            let room = crate::script::MAX_SCRIPT_BYTES - node.script.len();
+            let add = remaining.min(room);
+            node.script.extend(std::iter::repeat_n('x', add));
+            remaining -= add;
+        }
+        assert_eq!(remaining, 0, "fixture capacity exhausted");
+        compact.validate().unwrap();
+        assert_eq!(serde_json::to_vec(&compact).unwrap().len(), target);
+        assert!(encode_normal_copy(&compact).is_err());
+        assert!(encode_compact_recovery_snapshot(&compact).is_ok());
+
+        let fallback = slot.path.with_file_name("previous.morph");
+        let paths = [
+            slot.path.clone(),
+            fallback.clone(),
+            recovery_checksum_path(&slot.path),
+            recovery_checksum_path(&fallback),
+        ];
+        let old_bytes = paths.each_ref().map(|path| fs::read(path).unwrap());
+        let mut write_calls = 0;
+        let result = slot.save_with_fault_boundaries(
+            &compact,
+            |file, bytes| {
+                write_calls += 1;
+                file.write_all(&bytes[..bytes.len() / 2])?;
+                file.flush()?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "injected compact autosave disk full",
+                ))
+            },
+            || panic!("failed staging must not publish metadata"),
+        );
+        assert!(result.is_err());
+        assert_eq!(write_calls, 1);
+        assert_eq!(
+            paths.each_ref().map(|path| fs::read(path).unwrap()),
+            old_bytes
+        );
+        assert_eq!(load_recovery(&slot.path).unwrap(), second);
+        assert_eq!(load_recovery(&fallback).unwrap(), first);
+        assert_eq!(
+            fs::read_dir(slot.path.parent().unwrap()).unwrap().count(),
+            4
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn interrupted_autosave_after_checksum_child() {
         let Some(path) = std::env::var_os("NODES_TEST_AUTOSAVE_CHECKSUM_EXIT") else {
             return;
@@ -2291,6 +2535,73 @@ mod checked_save_tests {
         assert_eq!(source, saved);
         assert!(save_with_backup_checked(&path, &right, None).is_err());
         assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn checked_identical_save_preserves_distinct_backup_and_destination() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("通常の作品.morph");
+        let mut project = Project::new("世代 A", Graph::default());
+        let first = save_with_backup_checked(&path, &project, None).unwrap();
+        project.name = "世代 B".into();
+        let second = save_with_backup_checked(&path, &project, Some(&first)).unwrap();
+        let backup = backup_directory(&path).unwrap().join("previous.morph");
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&backup).unwrap(), first);
+
+        #[cfg(unix)]
+        let inode = |p: &Path| {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(p).unwrap().ino()
+        };
+        #[cfg(unix)]
+        let previous_inodes = [inode(&path), inode(&backup)];
+        let repeated = save_with_backup_checked(&path, &project, Some(&second)).unwrap();
+        assert_eq!(repeated, second);
+        assert_eq!(fs::read(&path).unwrap(), second);
+        assert_eq!(fs::read(&backup).unwrap(), first);
+        #[cfg(unix)]
+        assert_eq!([inode(&path), inode(&backup)], previous_inodes);
+
+        let original_permissions = fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original_permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        let rejected = save_with_backup_checked(&path, &project, Some(&second));
+        fs::set_permissions(&path, original_permissions).unwrap();
+        assert!(rejected.unwrap_err().contains("読み取り専用"));
+        assert_eq!(fs::read(&path).unwrap(), second);
+        assert_eq!(fs::read(&backup).unwrap(), first);
+
+        let external = Project::new("別の編集", Graph::default());
+        save(&path, &external).unwrap();
+        assert!(
+            save_with_backup_checked(&path, &project, Some(&second))
+                .unwrap_err()
+                .contains("保存競合")
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            encode_normal_copy(&external).unwrap()
+        );
+        assert_eq!(fs::read(&backup).unwrap(), first);
+    }
+
+    #[test]
+    fn checked_noncanonical_source_is_not_a_byte_identical_save() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("非正規形式.morph");
+        let project = Project::new("元の作品", Graph::default());
+        let canonical = encode_normal_copy(&project).unwrap();
+        let mut source = canonical.clone();
+        source.extend_from_slice(b"\r\n  ");
+        fs::write(&path, &source).unwrap();
+        let (reopened, bytes) = load_with_bytes(&path).unwrap();
+        assert_eq!(bytes, source);
+        let written = save_with_backup_checked(&path, &reopened, Some(&source)).unwrap();
+        assert_eq!(written, canonical);
+        let backup = backup_directory(&path).unwrap().join("previous.morph");
+        assert_eq!(fs::read(&backup).unwrap(), source);
     }
 
     #[test]

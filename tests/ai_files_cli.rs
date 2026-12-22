@@ -17,6 +17,12 @@ impl Workspace {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let time = format!(
+            "{time}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(format!(
             "nodes-ai-files-{}-{time}-{sequence}",
             std::process::id()
@@ -169,7 +175,8 @@ fn native_step_import_and_export() {
     let ws = Workspace::new();
     let body = nodes::kernel_bridge::box_solid(2.0, 3.0, 4.0, &|| false).unwrap();
     let step = nodes::kernel_bridge::step_export(&[&body], &|| false).unwrap();
-    ws.put("box.step", step);
+    // A STEP file edited as UTF-8 can gain a leading byte-order mark.
+    ws.put("box.step", format!("\u{feff}{step}"));
     let imported = ws.ok(&["import", "box.step", "box.morph"], None);
     assert_eq!(imported["details"]["representation"], "native_brep");
     fs::remove_file(ws.path("box.step")).unwrap();

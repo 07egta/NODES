@@ -3,7 +3,7 @@
 
 use crate::gcode_job::{
     Firmware, GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, bridge_fan_switch,
-    dist3, extrusion_e, leveling_command, purge_span,
+    dist3, extrusion_e, leveling_command, purge_span, start_commands,
 };
 use std::io::Write;
 use std::path::Path;
@@ -455,13 +455,12 @@ pub fn verify_vase(
         .split_once("\n;BODY-END\n")
         .ok_or_else(|| fail("本体の終了がありません。"))?;
     let mut head = code_lines(header);
-    expect(&mut head, &format!("M140 S{:.0}", settings.bed_c))?;
-    expect(&mut head, &format!("M104 S{:.0}", settings.nozzle_c))?;
-    for cmd in ["G21", "G90", "M82", "M107", "G28"] {
-        expect(&mut head, cmd)?;
+    // The shared start sequence from gcode_job, then the vase extruder setup.
+    let printer = crate::gcode::vase_printer(settings);
+    for line in start_commands(&printer, settings.bed_c, settings.nozzle_c) {
+        expect(&mut head, line.split(';').next().unwrap_or("").trim())?;
     }
-    expect(&mut head, &format!("M190 S{:.0}", settings.bed_c))?;
-    expect(&mut head, &format!("M109 S{:.0}", settings.nozzle_c))?;
+    expect(&mut head, "M82")?;
     expect(&mut head, "G92 E0")?;
 
     let mut last_pos: Option<[f64; 3]> = None;
@@ -494,13 +493,10 @@ pub fn verify_vase(
         let pos = [required(x)?, required(y)?, required(z)?];
         bounded(pos, settings.bed_mm)?;
         if !is_body {
-            let purge_x = if purge_moves == 1 {
-                10.0
-            } else {
-                130.0_f64.min(settings.bed_mm[0] - 10.0)
-            };
+            let (x0, x1, y) = purge_span(&printer);
+            let purge_x = if purge_moves == 1 { x0 } else { x1 };
             within(pos[0], purge_x, 0.0005)?;
-            within(pos[1], 4.0, 0.0)?;
+            within(pos[1], y, 0.0005)?;
             within(pos[2], settings.layer_height_mm, 0.00005)?;
         }
         if let Some(f) = f {
@@ -750,7 +746,7 @@ mod tests {
         let total = e + e / 12.0;
         let retract = total - 0.8;
         let text = format!(
-            "M140 S60\nM104 S220\nG21\nG90\nM82\nM107\nG28\nM190 S60\nM109 S220\nG92 E0\nG0 X10 Y4 Z0.2 F9000\nG1 X130 Y4 Z0.2 E{e:.5} F2400\n;BODY-START\nG0 X20 Y20 Z0.2 F9000\nG1 X30 Y20 Z0.2 E{total:.5} F2400\n;BODY-END\nG1 E{retract:.5} F2400\nG0 Z10.200 F9000\nG0 X0.000 Y180.000 F9000\nM104 S0\nM140 S0\nM107\nM84\n"
+            "G21\nG90\nM140 S60\nM104 S220\nM107\nM190 S60\nM109 S220\nG28\nM82\nG92 E0\nG0 X10 Y4 Z0.2 F9000\nG1 X130 Y4 Z0.2 E{e:.5} F2400\n;BODY-START\nG0 X20 Y20 Z0.2 F9000\nG1 X30 Y20 Z0.2 E{total:.5} F2400\n;BODY-END\nG1 E{retract:.5} F2400\nG0 Z10.200 F9000\nG0 X0.000 Y180.000 F9000\nM104 S0\nM140 S0\nM107\nM84\n"
         );
         let report = GcodeReport {
             layers: 1,
@@ -781,6 +777,12 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let dir =
             std::env::temp_dir().join(format!("nodes-gcode-audit-{}-{stamp}", std::process::id()));
         fs::create_dir(&dir).unwrap();

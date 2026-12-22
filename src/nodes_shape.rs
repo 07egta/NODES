@@ -50,7 +50,7 @@ static POLYLINE: NodeSpec = NodeSpec {
 static SMOOTH_CURVE: NodeSpec = NodeSpec {
     label: "なめらかな曲線",
     category: "曲線",
-    description: "点のリストを通るなめらかな曲線（Catmull-Rom）を作ります。サンプル数で点の細かさを決めます。通る点は元の点と一致します。",
+    description: "点のリストを通るなめらかな曲線（Catmull-Rom）を作ります。サンプル数で点の細かさを決めます。開くときは 2 以上、閉じるときは 3 以上のサンプル数が必要です。通る点は元の点と一致します。",
     keywords: "spline smooth curve catmull rom interpolate 曲線 スプライン なめらか 通る点 補間",
     inputs: &[
         POINTS,
@@ -109,7 +109,7 @@ static PIPE: NodeSpec = NodeSpec {
 static SWEEP: NodeSpec = NodeSpec {
     label: "スイープ",
     category: "立体",
-    description: "閉じた断面を、パスの曲線に沿って動かした面を作ります。断面は XY 平面の形を使い、パスの各点で向きを引き継ぎます。両端は開いたままです。",
+    description: "閉じた断面を、パスの曲線に沿って動かした面を作ります。断面は XY 平面の形を使い、パスの各点で向きを引き継ぎます。開いたパスの両端は開いたまま、閉じたパスはループとして閉じます。",
     keywords: "sweep profile along path extrude along curve 断面 沿って スイープ パス 掃引",
     inputs: &[
         g("profile", "断面（閉じた曲線）", DataType::Curve),
@@ -418,6 +418,8 @@ pub fn run_list(
 }
 
 /// Uniform Catmull-Rom through the points. Open curves pass through both end points.
+/// Closed curves need at least three samples so the result is not a two-point
+/// degenerate closed polyline; two samples remain valid for open curves.
 fn smooth_curve(
     points: &[[f64; 3]],
     samples: usize,
@@ -429,6 +431,12 @@ fn smooth_curve(
     if m < min_points {
         return Err(
             "なめらかな曲線には、閉じるときは 3 点以上、開くときは 2 点以上が必要です。".into(),
+        );
+    }
+    if closed && samples < 3 {
+        return Err(
+            "閉じたなめらかな曲線にはサンプル数 3 以上が必要です。「閉じる」を 0 にするか、サンプル数を 3 以上にしてください。"
+                .into(),
         );
     }
     if samples < 2 {
@@ -620,10 +628,13 @@ pub fn run_item(
                 return Err("周の分割は 3 以上にしてください。".into());
             }
             let path = clean_path(&c.points, c.closed);
+            if c.closed && path.len() < 3 {
+                return Err("閉じたパイプのパスには、重複を除いて 3 点以上が必要です。".into());
+            }
             if path.len() < 2 {
                 return Err("パイプのパスには 2 点以上が必要です。".into());
             }
-            let closed = c.closed && path.len() >= 3;
+            let closed = c.closed;
             let profile: Vec<[f64; 2]> = (0..sides)
                 .map(|j| {
                     let t = TAU * j as f64 / sides as f64;
@@ -645,10 +656,13 @@ pub fn run_item(
             }
             let section = profile_xy(&profile.points)?;
             let path_points = clean_path(&path.points, path.closed);
+            if path.closed && path_points.len() < 3 {
+                return Err("閉じたスイープのパスには、重複を除いて 3 点以上が必要です。".into());
+            }
             if path_points.len() < 2 {
                 return Err("パスには 2 点以上が必要です。".into());
             }
-            let closed = path.closed && path_points.len() >= 3;
+            let closed = path.closed;
             as_mesh(tube(&path_points, closed, &section, false, cancel)?, cancel)
         }
         SmoothMesh => {

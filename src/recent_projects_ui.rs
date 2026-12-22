@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 
 const KEY: &str = "recent_projects_v1";
 const LIMIT: usize = 12;
+const MALFORMED_HISTORY: &str = "履歴を読み込めません。元の設定は変更していません。";
 
 pub struct RecentProjects {
     paths: Vec<PathBuf>,
     persist: bool,
+    malformed_on_load: bool,
 }
 
 pub enum Action {
@@ -48,12 +50,9 @@ fn unique(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn parse(raw: &str) -> Vec<PathBuf> {
+fn parse(raw: &str) -> Result<Vec<PathBuf>, serde_json::Error> {
     serde_json::from_str::<Vec<String>>(raw)
-        .unwrap_or_default()
-        .into_iter()
-        .map(PathBuf::from)
-        .collect()
+        .map(|paths| paths.into_iter().map(PathBuf::from).collect())
 }
 
 impl RecentProjects {
@@ -62,45 +61,69 @@ impl RecentProjects {
     }
 
     fn from_setting(raw: Option<&str>, persist: bool) -> Self {
+        let parsed = raw.map(parse).transpose();
+        let malformed_on_load = parsed.is_err();
         Self {
-            paths: unique(raw.map(parse).unwrap_or_default()),
+            paths: unique(parsed.ok().flatten().unwrap_or_default()),
             persist,
+            malformed_on_load,
         }
     }
 
     pub fn record(&mut self, path: &Path) -> Result<(), String> {
         let path = absolute_path(path)?;
-        let next = unique(std::iter::once(path).chain(self.paths.iter().cloned()));
-        self.replace(next)
+        self.mutate(|current| unique(std::iter::once(path).chain(current.iter().cloned())))
     }
 
     pub fn remove(&mut self, path: &Path) -> Result<(), String> {
         // Remove exactly the displayed row, not the current filesystem target
         // (which could have changed since this entry was recorded).
-        let next = self
-            .paths
-            .iter()
-            .filter(|candidate| candidate.as_path() != path)
-            .cloned()
-            .collect();
-        self.replace(next)
+        self.mutate(|current| {
+            current
+                .iter()
+                .filter(|candidate| candidate.as_path() != path)
+                .cloned()
+                .collect()
+        })
     }
 
     pub fn clear(&mut self) -> Result<(), String> {
-        self.replace(Vec::new())
+        self.mutate(|_| Vec::new())
     }
 
-    fn replace(&mut self, next: Vec<PathBuf>) -> Result<(), String> {
-        let persist = self.persist;
-        self.replace_with(next, |line| {
-            if persist {
-                ui_polish::save_setting_line(line)
-            } else {
-                // Screenshot and headless UI fixtures must not write the
-                // user's actual recent-project history.
-                Ok(())
-            }
-        })
+    fn mutate(&mut self, change: impl FnOnce(&[PathBuf]) -> Vec<PathBuf>) -> Result<(), String> {
+        if self.persist {
+            // Another window may have updated or removed rows since startup.
+            // Apply this operation to its latest saved list, not our cache.
+            let next = ui_polish::update_setting_value(KEY, |raw| {
+                // A stale window must not rewrite a key it cannot interpret.
+                // The menu can display an empty history on startup, but writing
+                // requires a valid stored array (or an absent key).
+                let paths = raw.map(parse).transpose().map_err(
+                    |_| "最近開いた作品の履歴を読み込めないため、元の設定は変更していません。",
+                )?;
+                let current = unique(paths.unwrap_or_default());
+                let next = change(&current);
+                let value = (next != current).then(|| Self::encode(&next)).transpose()?;
+                Ok((value, next))
+            })?;
+            self.paths = next;
+        } else {
+            // Screenshot and headless UI fixtures must not write the
+            // user's actual recent-project history.
+            let next = change(&self.paths);
+            self.replace_with(next, |_| Ok(()))?;
+        }
+        self.malformed_on_load = false;
+        Ok(())
+    }
+
+    fn encode(paths: &[PathBuf]) -> Result<String, String> {
+        let values = paths
+            .iter()
+            .map(|path| path.to_str().ok_or("作品パスを保存できません。"))
+            .collect::<Result<Vec<_>, _>>()?;
+        serde_json::to_string(&values).map_err(|e| e.to_string())
     }
 
     fn replace_with(
@@ -111,11 +134,7 @@ impl RecentProjects {
         if self.paths == next {
             return Ok(());
         }
-        let values = next
-            .iter()
-            .map(|path| path.to_str().ok_or("作品パスを保存できません。"))
-            .collect::<Result<Vec<_>, _>>()?;
-        let value = serde_json::to_string(&values).map_err(|e| e.to_string())?;
+        let value = Self::encode(&next)?;
         write(&format!("{KEY}={value}"))?;
         // A failed settings write leaves the previous menu intact.
         self.paths = next;
@@ -124,7 +143,11 @@ impl RecentProjects {
 
     pub fn menu(&self, ui: &mut egui::Ui) -> Option<Action> {
         if self.paths.is_empty() {
-            ui.label("最近開いた作品はありません");
+            if self.malformed_on_load {
+                ui.label(MALFORMED_HISTORY);
+            } else {
+                ui.label("最近開いた作品はありません");
+            }
             return None;
         }
         let mut action = None;
@@ -195,6 +218,12 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let stamp = format!(
+                "{stamp}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let dir = std::env::temp_dir().join(format!(
                 "nodes-recent-projects-{}-{stamp}",
                 std::process::id()
@@ -479,6 +508,222 @@ mod tests {
         let saved = std::fs::read_to_string(expected).unwrap();
         assert!(saved.lines().any(|line| line == "recent_projects_v1=[]"));
         assert!(saved.lines().any(|line| line == "fixture_unrelated=keep"));
+    }
+
+    #[test]
+    fn recent_project_operations_rebase_on_latest_other_window_settings() {
+        const PROFILE: &str = "NODES_RECENT_REBASE_TEST_PROFILE";
+        if let Some(profile) = std::env::var_os(PROFILE) {
+            let root = PathBuf::from(profile);
+            assert_eq!(
+                std::fs::read(root.join("recent-rebase-marker")).unwrap(),
+                b"isolated"
+            );
+            let expected = if cfg!(windows) {
+                root.join("NODES/settings.txt")
+            } else {
+                root.join("morphlet/settings.txt")
+            };
+            assert_eq!(
+                ui_polish::settings_path().as_deref(),
+                Some(expected.as_path())
+            );
+            assert!(!expected.exists());
+
+            let [seed, a, b, c] = ["最初.morph", "作品 A.morph", "作品 B.morph", "作品 C.morph"]
+                .map(|name| {
+                    let path = root.join(name);
+                    let document =
+                        nodes::persistence::Project::new(name, nodes::model::Graph::default());
+                    nodes::persistence::save(&path, &document).unwrap();
+                    path
+                });
+            let original = [&seed, &a, &b, &c].map(|path| std::fs::read(path).unwrap());
+            let load = || RecentProjects::load(&SettingsSnapshot::load(), true);
+            ui_polish::save_setting_line("fixture_unrelated=keep").unwrap();
+            load().record(&seed).unwrap();
+            let mut first = load();
+            let mut second = load();
+
+            first.record(&a).unwrap();
+            second.record(&b).unwrap();
+            assert_eq!(load().paths, [b.clone(), a.clone(), seed.clone()]);
+            first.remove(&a).unwrap();
+            assert_eq!(load().paths, [b.clone(), seed.clone()]);
+            second.record(&c).unwrap();
+            assert_eq!(load().paths, [c.clone(), b.clone(), seed.clone()]);
+            first.clear().unwrap();
+            assert!(load().paths.is_empty());
+            second.record(&a).unwrap();
+            assert_eq!(load().paths.as_slice(), std::slice::from_ref(&a));
+            assert_eq!(
+                [&seed, &a, &b, &c].map(|path| std::fs::read(path).unwrap()),
+                original
+            );
+            assert_eq!(
+                SettingsSnapshot::load().get("fixture_unrelated").as_deref(),
+                Some("keep")
+            );
+            return;
+        }
+
+        let scratch = Scratch::new();
+        std::fs::write(scratch.0.join("recent-rebase-marker"), b"isolated").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "recent_projects_ui::tests::recent_project_operations_rebase_on_latest_other_window_settings",
+                "--nocapture",
+            ])
+            .env(PROFILE, &scratch.0)
+            .env("LOCALAPPDATA", &scratch.0)
+            .env("XDG_DATA_HOME", &scratch.0)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "child test failed: {}\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr),
+        );
+        let expected = if cfg!(windows) {
+            scratch.0.join("NODES/settings.txt")
+        } else {
+            scratch.0.join("morphlet/settings.txt")
+        };
+        // A zero-test subprocess cannot claim success.
+        let saved = std::fs::read_to_string(expected).unwrap();
+        assert!(
+            saved.lines().any(
+                |line| line.starts_with("recent_projects_v1=") && line.contains("作品 A.morph")
+            )
+        );
+        assert!(saved.lines().any(|line| line == "fixture_unrelated=keep"));
+    }
+
+    #[test]
+    fn recent_menu_distinguishes_corrupt_history_from_empty_history() {
+        fn painted_label(shape: &egui::Shape, label: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text() == label,
+                egui::Shape::Vec(children) => {
+                    children.iter().any(|child| painted_label(child, label))
+                }
+                _ => false,
+            }
+        }
+        let empty_label = "最近開いた作品はありません";
+        for (raw, label, absent) in [
+            (None, empty_label, MALFORMED_HISTORY),
+            (Some("[]"), empty_label, MALFORMED_HISTORY),
+            (Some("[42]"), MALFORMED_HISTORY, empty_label),
+        ] {
+            let history = RecentProjects::from_setting(raw, false);
+            let ctx = egui::Context::default();
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(history.menu(ui).is_none());
+                });
+            });
+            assert!(
+                out.shapes.iter().any(|s| painted_label(&s.shape, label)),
+                "{label}"
+            );
+            assert!(
+                !out.shapes.iter().any(|s| painted_label(&s.shape, absent)),
+                "{absent}"
+            );
+            assert!(
+                !out.shapes
+                    .iter()
+                    .any(|s| painted_label(&s.shape, "履歴をすべて消去"))
+            );
+        }
+    }
+
+    #[test]
+    fn recent_malformed_json_preserves_raw_history_and_stale_menus() {
+        const PROFILE: &str = "NODES_RECENT_JSON_AUDIT_PROFILE";
+        if let Some(profile) = std::env::var_os(PROFILE) {
+            let root = PathBuf::from(profile);
+            assert_eq!(
+                std::fs::read(root.join("json-audit-marker")).unwrap(),
+                b"isolated"
+            );
+            let path = ui_polish::settings_path().unwrap();
+            assert!(path.starts_with(&root));
+            let first = root.join("旧作品.morph");
+            let second = root.join("新作品.morph");
+            std::fs::write(&first, b"project A").unwrap();
+            std::fs::write(&second, b"project B").unwrap();
+            ui_polish::save_setting_line("unrelated=keep").unwrap();
+            let load = || RecentProjects::load(&SettingsSnapshot::load(), true);
+            let encoded = serde_json::to_string(&first).unwrap();
+            for (kind, malformed) in [
+                ("syntax", format!("[{encoded},")),
+                ("shape", format!("[{encoded},42]")),
+            ] {
+                load().clear().unwrap();
+                load().record(&first).unwrap();
+                let mut stale_remove = load();
+                let mut stale_clear = load();
+                let mut stale_record = load();
+                let broken = format!("unrelated=keep\r\n{KEY}={malformed}\r\n");
+                std::fs::write(&path, &broken).unwrap();
+                let (snapshot, warning) = SettingsSnapshot::load_with_warning();
+                assert!(warning.is_none());
+                let cold = load();
+                assert!(cold.malformed_on_load && cold.paths.is_empty());
+                assert_eq!(snapshot.get(KEY).as_deref(), Some(malformed.as_str()));
+
+                for error in [
+                    stale_remove.remove(&first).unwrap_err(),
+                    stale_clear.clear().unwrap_err(),
+                    stale_record.record(&second).unwrap_err(),
+                ] {
+                    assert!(error.contains("元の設定は変更していません"), "{error}");
+                }
+                for stale in [&stale_remove, &stale_clear, &stale_record] {
+                    assert_eq!(stale.paths.as_slice(), std::slice::from_ref(&first));
+                }
+                assert_eq!(std::fs::read(&path).unwrap(), broken.as_bytes(), "{kind}");
+                ui_polish::save_setting_line(&format!("{KEY}=[{encoded}]")).unwrap();
+                stale_record.record(&second).unwrap();
+                assert_eq!(stale_record.paths, [second.clone(), first.clone()]);
+                assert!(!stale_record.malformed_on_load);
+                assert_eq!(
+                    SettingsSnapshot::load().get("unrelated").as_deref(),
+                    Some("keep")
+                );
+            }
+            assert_eq!(std::fs::read(&first).unwrap(), b"project A");
+            assert_eq!(std::fs::read(&second).unwrap(), b"project B");
+            std::fs::write(root.join("json-audit-passed"), b"yes").unwrap();
+            return;
+        }
+        let scratch = Scratch::new();
+        std::fs::write(scratch.0.join("json-audit-marker"), b"isolated").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "recent_projects_ui::tests::recent_malformed_json_preserves_raw_history_and_stale_menus",
+                "--nocapture",
+            ])
+            .env(PROFILE, &scratch.0)
+            .env("LOCALAPPDATA", &scratch.0)
+            .env("XDG_DATA_HOME", &scratch.0)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        print!("{}", String::from_utf8_lossy(&child.stdout));
+        assert_eq!(
+            std::fs::read(scratch.0.join("json-audit-passed")).unwrap(),
+            b"yes"
+        );
     }
 
     #[cfg(windows)]

@@ -12,6 +12,8 @@ struct Properties {
     missing: usize,
 }
 
+const POSITION: &str = "寸法・位置";
+
 // Render stored text without colliding with missing/mixed UI markers.
 fn display_metadata_text(value: &str) -> String {
     if value.is_empty() {
@@ -87,7 +89,7 @@ fn inspect(project: &Project, selection: &BTreeSet<ObjectId>) -> Properties {
         "種類",
         "名前",
         "レイヤー",
-        "寸法・位置",
+        POSITION,
         "表示・ロック",
         "保存色 RGBA",
         "実効色 RGBA",
@@ -187,31 +189,50 @@ pub(super) fn show(ui: &mut egui::Ui, project: &Project, selection: &mut BTreeSe
         ui.label(format!("削除済み・参照不可: {} 件", details.missing));
         ui.label("選択全体の値を取得できません。");
     }
+    show_property_rows(ui, details);
+    ui.small("寸法は既存の取得可能な値のみ表示します。形状の測定値を推測しません。");
+}
+
+fn show_property_rows(ui: &mut egui::Ui, details: Properties) {
+    if let Some((_, value)) = details.rows.iter().find(|(name, _)| *name == POSITION) {
+        ui.small(POSITION);
+        ui.add(egui::Label::new(value.as_str()).wrap());
+    }
+    let max_cell = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
     egui::Grid::new("cad_selected_properties")
+        .num_columns(2)
+        .max_col_width(max_cell.max(1.0))
         .striped(true)
         .show(ui, |ui| {
-            for (name, value) in details.rows {
-                ui.label(name);
-                ui.label(value);
+            for (name, value) in details
+                .rows
+                .into_iter()
+                .filter(|(name, _)| *name != POSITION)
+            {
+                ui.add(egui::Label::new(name).wrap());
+                ui.add(egui::Label::new(value).wrap());
                 ui.end_row();
-            }
-            if details.attributes.is_empty() {
-                ui.label("保存属性");
-                ui.label(if details.missing > 0 {
-                    "取得不可"
-                } else {
-                    "なし"
-                });
-                ui.end_row();
-            } else {
-                for (key, value) in details.attributes {
-                    ui.label(format!("属性: {key:?}"));
-                    ui.label(value);
-                    ui.end_row();
-                }
             }
         });
-    ui.small("寸法は既存の取得可能な値のみ表示します。形状の測定値を推測しません。");
+    if details.attributes.is_empty() {
+        ui.small("保存属性");
+        ui.label(if details.missing > 0 {
+            "取得不可"
+        } else {
+            "なし"
+        });
+    } else {
+        ui.small("保存属性");
+        egui::ScrollArea::vertical()
+            .id_salt("cad_selected_saved_attributes")
+            .max_height(120.0)
+            .show(ui, |ui| {
+                for (key, value) in details.attributes {
+                    ui.add(egui::Label::new(format!("属性: {key:?}")).wrap());
+                    ui.add(egui::Label::new(value).wrap());
+                }
+            });
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +268,88 @@ mod tests {
             )
             .unwrap();
         (project, a, b)
+    }
+
+    #[test]
+    fn property_coordinates_fit_narrow_layout_without_changing_precision_or_selection() {
+        fn matching(shape: &egui::Shape, text: &str) -> Option<(f32, usize)> {
+            match shape {
+                egui::Shape::Text(item) if item.galley.text() == text => Some((
+                    item.pos.x + item.galley.mesh_bounds.max.x,
+                    item.galley.rows.len(),
+                )),
+                egui::Shape::Vec(children) => {
+                    children.iter().find_map(|shape| matching(shape, text))
+                }
+                _ => None,
+            }
+        }
+        let xyz = [123456.789012345, -98765.4321098765, 0.00000001234567];
+        let expected = format!("位置 X={} Y={} Z={} mm", xyz[0], xyz[1], xyz[2]);
+        for width in [220.0, 240.0, 460.0] {
+            for key in ["短い".to_owned(), "精密部品識別子".repeat(8)] {
+                let mut project = Project::new("実寸", Graph::default());
+                let id = project
+                    .cad_insert(
+                        &Value::Point(xyz),
+                        CadMetadata {
+                            name: "点".into(),
+                            attributes: [(key.clone(), "値".to_owned())].into(),
+                            ..Default::default()
+                        },
+                        &|| false,
+                    )
+                    .unwrap();
+                let original = project.clone();
+                let mut selection = BTreeSet::from([id]);
+                let ctx = egui::Context::default();
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.font_data.insert(
+                    "nodes-jp".into(),
+                    Arc::new(egui::FontData::from_static(include_bytes!(
+                        "../../assets/MorphletJP.ttf"
+                    ))),
+                );
+                fonts
+                    .families
+                    .entry(egui::FontFamily::Proportional)
+                    .or_default()
+                    .insert(0, "nodes-jp".into());
+                ctx.set_fonts(fonts);
+                let frame = |selection: &mut BTreeSet<_>| {
+                    ctx.run(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 600.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                show(ui, &project, selection);
+                            });
+                        },
+                    )
+                };
+                for _ in 0..3 {
+                    let _ = frame(&mut selection);
+                }
+                let output = frame(&mut selection);
+                let (right, rows, clip) = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| {
+                        matching(&shape.shape, &expected)
+                            .map(|(right, rows)| (right, rows, shape.clip_rect.max.x))
+                    })
+                    .unwrap_or_else(|| panic!("coordinate text missing: {width}pt, {key}"));
+                assert!(right <= clip, "{width}pt: {right} > {clip}");
+                assert!(rows <= 4, "{width}pt: fits in {rows} rows");
+                assert_eq!(project, original);
+                assert_eq!(selection, BTreeSet::from([id]));
+            }
+        }
     }
 
     #[test]

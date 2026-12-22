@@ -83,6 +83,7 @@ impl LibraryPurpose {
             | ExactArea
             | ExactCentroid
             | ExactContinuity
+            | CurveFormDeviation
             | ExactDiagnose
             | ExactDraftAnalysis
             | ExactZebra
@@ -99,6 +100,8 @@ impl LibraryPurpose {
             | ExactMirror
             | ExactFillet
             | ExactChamfer
+            | SurfaceFormMove
+            | SurfaceFormMatch
             | ExactShell
             | ExactOffsetSolid
             | MeshRemesh
@@ -627,6 +630,7 @@ pub struct Shelf {
     drag: Option<(NodeKind, u64)>,
     // Released in the shelf pass; consumed after the current canvas layout is known.
     pending_drop: Option<(NodeKind, Pos2, u64)>,
+    file_picker_covers_shelf_once: bool,
     /// Space went down over the canvas and no pointer press has happened since.
     space_armed_frame: Option<u64>,
 }
@@ -651,8 +655,17 @@ impl Shelf {
                 .unwrap_or_default(),
             drag: None,
             pending_drop: None,
+            file_picker_covers_shelf_once: false,
             space_armed_frame: None,
         }
+    }
+
+    /// A foreground file picker owns the old press, even if it closes before release.
+    pub(crate) fn cover_with_file_picker_once(&mut self) {
+        self.file_picker_covers_shelf_once = true;
+        self.drag = None;
+        self.pending_drop = None;
+        self.space_armed_frame = None;
     }
 
     pub fn recommendations_enabled(&self) -> bool {
@@ -768,6 +781,7 @@ impl Shelf {
         purpose: Option<LibraryPurpose>,
         canvas: Option<Rect>,
     ) -> Option<ShelfAction> {
+        let file_picker_open = std::mem::take(&mut self.file_picker_covers_shelf_once);
         let mut action: Option<ShelfAction> = None;
         let mut toggled: Option<NodeKind> = None;
         let tabs: Vec<Tab> = [Tab::Favorites, Tab::Recent]
@@ -781,6 +795,9 @@ impl Shelf {
                     .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ctx, |ui| {
+                if file_picker_open {
+                    ui.disable();
+                }
                 egui::ScrollArea::horizontal()
                     .id_salt("shelf_tabs")
                     .show(ui, |ui| {
@@ -871,6 +888,7 @@ impl Shelf {
 
         let frame = ctx.cumulative_frame_nr();
         if let Some((kind, last_seen)) = self.drag.take()
+            && !file_picker_open
             && frame.saturating_sub(last_seen) <= 1
         {
             let (interrupted, released_at, dragging, pointer) = ctx.input(|input| {
@@ -1072,6 +1090,7 @@ mod tests {
             usage: Usage::default(),
             drag: None,
             pending_drop: None,
+            file_picker_covers_shelf_once: false,
             space_armed_frame: None,
         }
     }

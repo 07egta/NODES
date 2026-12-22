@@ -261,6 +261,19 @@ impl Seg2 {
     fn bez(n: u8, p: &[Vec2; MAX_BEZIER_CTRL]) -> &[Vec2] {
         &p[..(n as usize).clamp(1, MAX_BEZIER_DEGREE) + 1]
     }
+    // Differentiating ignores translations. Shift the rational numerator into a local
+    // frame first, so the quotient rule does not subtract terms near world-coordinate scale.
+    fn conic_derivative_poles(a: Vec2, apex: Vec2, b: Vec2) -> (Vec2, Vec2, Vec2) {
+        let local_apex = apex - a;
+        let local_end = b - a;
+        if local_apex.is_finite() && local_end.is_finite() {
+            (Vec2::ZERO, local_apex, local_end)
+        } else {
+            // Preserve the legacy arithmetic when the local difference is not representable.
+            (a, apex, b)
+        }
+    }
+
     /// Derivative with respect to the parameter at `t` (Béziers and conics; lines and arcs too).
     pub fn derivative(&self, t: f64) -> Vec2 {
         match *self {
@@ -271,6 +284,7 @@ impl Seg2 {
                 (p1 - p0) * (3.0 * u * u) + (p2 - p1) * (6.0 * u * t) + (p3 - p2) * (3.0 * t * t)
             }
             Seg2::Conic { a, apex, b, w } => {
+                let (a, apex, b) = Self::conic_derivative_poles(a, apex, b);
                 let u = 1.0 - t;
                 let (n, d) = (a * (u * u) + apex * (2.0 * w * u * t) + b * (t * t), u * u + 2.0 * w * u * t + t * t);
                 let (dn, dd) = (a * (-2.0 * u) + apex * (2.0 * w * (1.0 - 2.0 * t)) + b * (2.0 * t), -2.0 * u + 2.0 * w * (1.0 - 2.0 * t) + 2.0 * t);
@@ -332,6 +346,7 @@ impl Seg2 {
                 // ends `d` = 1, so a join is never singular). The quotient rule in its
                 // derivative-of-a-product form gives the higher derivatives: the numerator of
                 // `x⁽ʲ⁾` is `N⁽ʲ⁾` minus the terms that already use `d` and a lower `x`.
+                let (a, apex, b) = Self::conic_derivative_poles(a, apex, b);
                 let (n0, n1, n2) = (a, apex * (2.0 * w) - a * 2.0, a - apex * (2.0 * w) + b);
                 let (e1, e2) = (2.0 * (w - 1.0), 2.0 * (1.0 - w));
                 let quotient = |j: usize| match j {
@@ -1255,6 +1270,39 @@ mod tests {
         for [a, b, c] in &tris {
             let m = (*a + *b + *c) / 3.0;
             assert!((*b - *a).cross(*c - *a).abs() < 1e-12 || r.contains(m), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn conic_derivatives_keep_local_shape_under_exact_large_translation() {
+        use std::f64::consts::FRAC_1_SQRT_2;
+        for w in [FRAC_1_SQRT_2, 0.25, 2.0, -0.25] {
+            let quarter = Seg2::Conic { a: Vec2::X, apex: Vec2::new(1.0, 1.0), b: Vec2::Y, w };
+            // All three control points remain exactly representable when translated.
+            // The derivative is in the segment's own parameter, so translations do not change it.
+            for translation in
+                [Vec2::new(2f64.powi(32), -2f64.powi(31)), Vec2::new(-2f64.powi(36), 2f64.powi(35)), Vec2::new(2f64.powi(48), -2f64.powi(48))]
+            {
+                let moved = quarter.map_controls(|p| p + translation);
+                for t in [0.0, 0.125, 0.4375, 0.5, 0.9375, 1.0] {
+                    let want = quarter.derivatives(t, 4).unwrap();
+                    let got = moved.derivatives(t, 4).unwrap();
+                    for (order, (actual, expected)) in got.iter().zip(&want).enumerate() {
+                        assert!(
+                            ((*actual - *expected).len()) <= 2e-13 * expected.len().max(1.0),
+                            "weight {w}, shift {translation:?}, t={t}, order {}: {actual:?} vs {expected:?}",
+                            order + 1
+                        );
+                    }
+                    let first = moved.derivative(t);
+                    assert!((first - want[0]).len() <= 2e-13 * want[0].len().max(1.0));
+                    if w == FRAC_1_SQRT_2 && (t == 0.0 || t == 1.0) {
+                        // Independent analytic endpoint tangents of the unit quadrant.
+                        let known = (if t == 0.0 { Vec2::Y } else { -Vec2::X }) * (2.0 * w);
+                        assert!((first - known).len() < 1e-13);
+                    }
+                }
+            }
         }
     }
 

@@ -856,6 +856,12 @@ fn horn_seams(ex: &p21::Exchange) -> HashMap<u64, V3> {
     out
 }
 
+/// Positive finite weights make the dehomogenized control points a valid
+/// convex-hull certificate. Exact equality is intentionally conservative.
+fn is_positive_weighted_pole([x, y, z, w]: [f64; 4], pole: V3) -> bool {
+    w.is_finite() && w > 0. && [x / w, y / w, z / w] == pole
+}
+
 /// Zero-length edges (truck sweeps a profile point on the axis into one) removed and their
 /// vertices joined: other systems reject a pole written as an ordinary edge.
 fn collapse_short_edges(ex: &mut p21::Exchange) {
@@ -868,22 +874,28 @@ fn collapse_short_edges(ex: &mut p21::Exchange) {
         let Some(e) = ex.get(id) else { continue };
         let Some((a, b)) = ends(e) else { continue };
         let (Some(pa), Some(pb)) = (vertex_point(ex, a), vertex_point(ex, b)) else { continue };
-        if a == b || norm(sub(pa, pb)) > 1e-6 * (1.0 + norm(pa)) {
+        if a == b || pa != pb || pa.iter().any(|v| !v.is_finite()) {
             continue;
         }
-        // The curve itself must be short too (not a whole circle between two coincident vertices).
+        // Coincident vertices do not imply a zero-length curve: a closed
+        // spline can depart and return to the same point. Only a curve whose
+        // whole supported control hull is exactly the pole can be discarded.
         let short = e.params().get(3).and_then(Param::as_ref_id).and_then(|c| {
-            use truck_modeling::{BoundedCurve, ParametricCurve};
             let cx = crate::step_in::Ctx { ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
-            let mid = match crate::step_in::geom::curve(&cx, c, 0).ok()? {
-                crate::step_in::geom::CurveGeo::Line { .. } => return Some(true),
-                crate::step_in::geom::CurveGeo::BSpline(c) => c.subs((c.range_tuple().0 + c.range_tuple().1) / 2.0),
-                crate::step_in::geom::CurveGeo::Nurbs(c) => c.subs((c.range_tuple().0 + c.range_tuple().1) / 2.0),
-                crate::step_in::geom::CurveGeo::Conic { .. }
-                | crate::step_in::geom::CurveGeo::Hyperbola { .. }
-                | crate::step_in::geom::CurveGeo::Parabola { .. } => return Some(false),
-            };
-            Some(norm(sub([mid.x, mid.y, mid.z], pa)) <= 1e-6 * (1.0 + norm(pa)))
+            use crate::step_in::geom::CurveGeo;
+            Some(match crate::step_in::geom::curve(&cx, c, 0).ok()? {
+                CurveGeo::Line { .. } => true,
+                CurveGeo::BSpline(c) => {
+                    let pts = c.control_points();
+                    !pts.is_empty() && pts.iter().all(|q| [q.x, q.y, q.z] == pa)
+                }
+                CurveGeo::Nurbs(c) => {
+                    let support = c.non_rationalized();
+                    let pts = support.control_points();
+                    !pts.is_empty() && pts.iter().all(|q| is_positive_weighted_pole([q.x, q.y, q.z, q.w], pa))
+                }
+                CurveGeo::Conic { .. } | CurveGeo::Hyperbola { .. } | CurveGeo::Parabola { .. } => false,
+            })
         });
         if short != Some(true) {
             continue;
@@ -2272,6 +2284,162 @@ mod tests {
     use super::*;
 
     #[test]
+    fn translated_short_spline_trim_pieces_survive_step_reopen() {
+        use mt::{BoundedCurve, ParametricCurve, Point3};
+
+        // Exact graph: S(u,v)=(u,v,u²/8) on [0,1]². Profile is swept along Z (not along
+        // changing surface normals), so the two parabolic caps are exact translates.
+        let origin_surface = mt::Surface::BSplineSurface(mt::BSplineSurface::new(
+            (mt::KnotVec::bezier_knot(2), mt::KnotVec::bezier_knot(1)),
+            [(0., 0.), (0.5, 0.), (1., 0.125)].into_iter().map(|(x, z)| vec![Point3::new(x, 0., z), Point3::new(x, 1., z)]).collect(),
+        ));
+        let point = |x: f64, y: f64| Point3::new(x, y, x * x / 8.);
+        let x_at = |t: f64| 0.2 + 0.6 * t;
+        let tl = mt::Vertex::new(point(0.2, 0.6));
+        let tr = mt::Vertex::new(point(0.8, 0.6));
+        let bl = mt::Vertex::new(point(0.2, 0.4));
+        let br = mt::Vertex::new(point(0.8, 0.4));
+
+        // Degree four across three spans; one (not three) topological edge. A multiplicity
+        // of four shares one pole at each join. Physical derivatives match there because
+        // the bump has zero value and slope at its endpoints.
+        let cuts = [0., 1. / 64., 3. / 64., 1.];
+        let mut controls = Vec::new();
+        for (k, span) in cuts.windows(2).enumerate() {
+            let x = x_at(span[0]);
+            let dx = x_at(span[1]) - x;
+            for i in if k == 0 { 0..=4 } else { 1..=4 } {
+                let i = f64::from(i);
+                let z = (x * x + 2. * x * dx * (i / 4.) + dx * dx * (i * (i - 1.) / 12.)) / 8.;
+                let y = if k == 1 && i == 2. { 0.6 + 0.03 * 16. / 6. } else { 0.6 };
+                controls.push(Point3::new(x + dx * (i / 4.), y, z));
+            }
+        }
+        let knots = [vec![0.; 5], vec![cuts[1]; 4], vec![cuts[2]; 4], vec![1.; 5]].concat();
+        let curve = mt::Curve::BSplineCurve(mt::BSplineCurve::try_new(mt::KnotVec::from(knots), controls).unwrap());
+        let (lo, hi) = curve.range_tuple();
+        assert_eq!((lo, hi), (0., 1.));
+        assert!((0..=16).all(|i| (curve.subs(f64::from(i) / 16.).y - 0.6).abs() < 1e-12));
+        assert!((curve.subs(1. / 32.).y - 0.63).abs() < 1e-12);
+        let lobe = mt::Edge::new(&tl, &tr, curve);
+
+        let lower = mt::Curve::BSplineCurve(mt::BSplineCurve::new(
+            mt::KnotVec::bezier_knot(2),
+            vec![point(0.2, 0.4), Point3::new(0.5, 0.4, 0.2 * 0.8 / 8.), point(0.8, 0.4)],
+        ));
+        let wire: mt::Wire = vec![mt::Edge::new(&bl, &br, lower), mt::builder::line(&br, &tr), lobe.inverse(), mt::builder::line(&tl, &bl)].into();
+        assert!(wire.is_closed(), "unqualified topology fixture");
+        let face = mt::Face::try_new(vec![wire], origin_surface).expect("unqualified native spline face");
+        let solid: mt::Solid = mt::builder::tsweep(&face, mt::Vector3::new(0., 0., 0.1));
+        let body = Body::new(solid).expect("unqualified closed spline-lobe stock");
+        assert!(crate::boolean_checked::has_closed_native_shells(&body));
+        assert_eq!(body.face_count(), 6);
+
+        // Diagnostic only: existing source curve and carrier, differing only in where the
+        // topological edge is split. Keep identical unoptimized Part 21 routes so the optional
+        // crop cannot restart on pieces that have become single-span.
+        let dir = std::env::var_os("NODES_STEP_TRIM_SEGMENT_RECEIPT_DIR");
+        let mut observed = Vec::new();
+        {
+            let on_trim = |t, y| {
+                let x = x_at(t);
+                Vec3::new(x, y, 0.1 + x * x / 8.)
+            };
+            let shoulders = [on_trim(cuts[1], 0.6), on_trim(cuts[2], 0.6)];
+            let peak = on_trim(1. / 32., 0.63);
+            let verify_shared_vertex = |split: &Body, point: Vec3| {
+                let cnt = split
+                    .solid
+                    .face_iter()
+                    .filter(|face| {
+                        face.boundaries()
+                            .iter()
+                            .flat_map(|w| w.edge_iter())
+                            .any(|edge| [edge.front().point(), edge.back().point()].into_iter().any(|p| from_p3(p).dist(point) < 1e-7))
+                    })
+                    .count();
+                assert_eq!(cnt, 2, "unqualified trim diagnostic: {point:?} is not on both incident faces");
+            };
+            // Locate two monotone-span shoulders first, then search for the peak
+            // on the short middle edge instead of sampling the full long edge.
+            let central_piece = crate::splitface::split_edges_at(&body, &shoulders).expect("unqualified trim diagnostic: shoulder split failed");
+            for shoulder in shoulders {
+                verify_shared_vertex(&central_piece, shoulder);
+            }
+            assert_eq!(central_piece.edge_count(), body.edge_count() + 2);
+            assert!(crate::boolean_checked::has_closed_native_shells(&central_piece));
+            assert_eq!(central_piece.face_count(), body.face_count());
+            let split = crate::splitface::split_edges_at(&central_piece, &[peak]).expect("unqualified trim diagnostic: middle edge split failed");
+            assert!(crate::boolean_checked::has_closed_native_shells(&split));
+            assert_eq!(split.face_count(), body.face_count());
+            for point in [shoulders[0], peak, shoulders[1]] {
+                verify_shared_vertex(&split, point);
+            }
+            assert_eq!(split.edge_count(), body.edge_count() + 3);
+            for (file, variant) in [("unsegmented.step", &body), ("shoulders.step", &central_piece), ("segmented.step", &split)] {
+                for (label, shift) in [("", Vec3::ZERO), ("translated-", Vec3::new(65536., -32768., 16384.))] {
+                    let moved;
+                    let variant = if shift == Vec3::ZERO {
+                        variant
+                    } else {
+                        moved = crate::ops::transform(variant, shift, Vec3::ZERO, Vec3::Z, 0.).expect("unqualified translated diagnostic source");
+                        assert!(crate::boolean_checked::has_closed_native_shells(&moved));
+                        assert_eq!(moved.face_count(), variant.face_count());
+                        assert_eq!(moved.edge_count(), variant.edge_count());
+                        &moved
+                    };
+                    let file = format!("{label}{file}");
+                    let part = ExportProduct {
+                        name: "same authored spline trim".into(),
+                        bodies: vec![ExportBody { name: "Body1".into(), body: variant, color: None }],
+                        children: vec![],
+                    };
+                    let text = products_text(&[part], 0, &StepHeader::default(), false, None)
+                        .expect("unqualified trim diagnostic: plain STEP writer rejected native body");
+                    let actual = if let Some(dir) = dir.as_ref() {
+                        let path = std::path::Path::new(dir).join(&file);
+                        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+                        use std::io::Write as _;
+                        out.write_all(text.as_bytes()).unwrap();
+                        out.sync_all().unwrap();
+                        drop(out);
+                        let actual = std::fs::read_to_string(path).unwrap();
+                        assert_eq!(actual.as_bytes(), text.as_bytes());
+                        actual
+                    } else {
+                        text
+                    };
+                    let raw = crate::step::truck_step(&[variant], "raw witness").unwrap();
+                    let count = |text: &str| p21::parse(text).unwrap().entities.values().filter(|e| e.name() == "EDGE_CURVE").count();
+                    let raw_count = count(&raw);
+                    let step_count = count(&actual);
+                    let expected = variant.edge_count();
+                    assert_eq!(raw_count, expected, "unqualified: short edges were already missing before writer cleanup");
+                    eprintln!("short_trim_counts file={file} native={expected} raw={raw_count} step={step_count}");
+                    match crate::step_import(&actual) {
+                        Ok(report) => {
+                            let stats = report
+                                .bodies
+                                .iter()
+                                .map(|item| {
+                                    (crate::boolean_checked::has_closed_native_shells(&item.body), item.body.face_count(), item.body.edge_count())
+                                })
+                                .collect::<Vec<_>>();
+                            eprintln!("trim_native_reopen file={file} stats={stats:?} warnings={:?}", report.warnings);
+                            if step_count != expected || stats != [(true, 6, expected)] || !report.warnings.is_empty() {
+                                observed.push((file, expected, step_count, stats, report.warnings));
+                            }
+                        }
+                        Err(error) => observed.push((file, expected, step_count, Vec::new(), vec![error.to_string()])),
+                    }
+                }
+            }
+        }
+
+        assert!(observed.is_empty(), "STEP export lost real short spline trim pieces: {observed:?}");
+    }
+
+    #[test]
     fn islands_are_solids_of_their_own_not_voids() {
         use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
         let square = |a: f64, b: f64| Loop2::polygon(&[Vec2::new(a, a), Vec2::new(b, a), Vec2::new(b, b), Vec2::new(a, b)]);
@@ -2505,4 +2673,224 @@ mod tests {
         assert!(uses.iter().all(|count| *count == 1 || *count == 2));
         assert_eq!(uses.iter().filter(|count| **count == 2).count(), 4);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn step_preserves_genuine_thin_lines_at_both_world_positions() {
+    use solidcraft_geom::Vec3;
+    use std::io::Write;
+
+    fn loop_sizes(ex: &p21::Exchange) -> Vec<usize> {
+        let mut counts: Vec<_> = ex.entities.values().filter(|e| e.name() == "EDGE_LOOP").map(|e| e.params()[1].as_list().unwrap().len()).collect();
+        counts.sort_unstable();
+        counts
+    }
+
+    fn capture(label: &str, text: &str) {
+        let Some(dir) = std::env::var_os("NODES_TEST_KEEP_THIN_TRANSLATED_STEP") else {
+            return;
+        };
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(std::path::Path::new(&dir).join(format!("{label}.step")))
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+
+    let first = Vec3::ZERO;
+    let size = Vec3::new(10., 10., 0.125);
+    let model = crate::box_solid(first, first + size).unwrap();
+    let offset = 1_000_000.;
+    let far = crate::ops::transform_matrix(&model, [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [offset, 0., 0., 1.]]).unwrap();
+    for (tag, body) in [("origin", &model), ("translated", &far)] {
+        assert!(crate::boolean_checked::has_closed_native_shells(body));
+        let saved = crate::encode_native_body(body).unwrap();
+        let raw = crate::step::truck_step(&[body], "NODES-test").unwrap();
+        let origin_ex = p21::parse(&raw).unwrap();
+        assert_eq!(loop_sizes(&origin_ex), [4, 4, 4, 4, 4, 4]);
+        let expected = [4, 4, 4, 4, 4, 4];
+        for merge in [false, true] {
+            let (prepared, _, _, _) = brep_exchange(body, merge).unwrap();
+            assert_eq!(loop_sizes(&prepared), expected, "{tag} merge={merge}");
+        }
+        let final_step = crate::step_export(&[body], "NODES-test").unwrap();
+        capture(&format!("{tag}-raw"), &raw);
+        capture(&format!("{tag}-public"), &final_step);
+        let after = p21::parse(&final_step).unwrap();
+        assert_eq!(loop_sizes(&after), expected, "{tag}");
+        println!("{tag} raw loop sizes {:?} public loop sizes {:?}", loop_sizes(&origin_ex), loop_sizes(&after));
+        let scene = crate::step_import(&final_step).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        assert!(scene.warnings.is_empty(), "{tag} warnings: {:?}", scene.warnings);
+        assert_eq!(scene.bodies.len(), 1);
+        assert!(scene.bodies[0].closed);
+        assert_eq!(scene.bodies[0].body.face_count(), 6);
+        let volume = crate::measure(&scene.bodies[0].body).unwrap().volume;
+        assert!((volume - 12.5).abs() < 1e-8, "{tag}: {volume}");
+        println!("{tag}: closed six-face body volume={volume:.12}mm³");
+        assert_eq!(crate::encode_native_body(body).unwrap(), saved);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn step_line_cleanup_still_joins_distinct_vertex_ids_at_one_exact_pole() {
+    use solidcraft_geom::Vec3;
+    let offset = Vec3::new(1_000_000., 0., 0.);
+    let body = crate::box_solid(offset, offset + Vec3::new(10., 10., 0.125)).unwrap();
+    let raw = crate::step::truck_step(&[&body], "NODES-test").unwrap();
+    let mut exchange = p21::parse(&raw).unwrap();
+    let (removed, a, b) = exchange
+        .entities
+        .iter()
+        .filter(|(_, e)| e.name() == "EDGE_CURVE")
+        .find_map(|(&key, edge)| {
+            let (a, b) = (edge.params().get(1)?.as_ref_id()?, edge.params().get(2)?.as_ref_id()?);
+            let (pa, pb) = (vertex_point(&exchange, a)?, vertex_point(&exchange, b)?);
+            ((pa[0] - pb[0]).abs() == 0. && (pa[1] - pb[1]).abs() == 0. && (pa[2] - pb[2]).abs() == 0.125).then_some((key, a, b))
+        })
+        .expect("ordinary thin line");
+    let point = exchange.get(a).unwrap().params()[1].as_ref_id().unwrap();
+    exchange.entities.get_mut(&b).unwrap().records[0].params[1] = Param::Ref(point);
+    assert_ne!(a, b);
+    assert_eq!(vertex_point(&exchange, a), vertex_point(&exchange, b));
+    collapse_short_edges(&mut exchange);
+    let mut loops: Vec<_> = exchange.entities.values().filter(|e| e.name() == "EDGE_LOOP").map(|e| e.params()[1].as_list().unwrap().len()).collect();
+    loops.sort_unstable();
+    assert_eq!(loops, [3, 3, 4, 4, 4, 4], "only the explicitly coincident line is removed");
+    for e in exchange.entities.values() {
+        if e.name() == "EDGE_CURVE" {
+            assert!(e.params()[1..3].iter().all(|param| param.as_ref_id() != Some(b)));
+        }
+        if e.name() == "EDGE_LOOP" {
+            for oe in e.params()[1].as_list().unwrap() {
+                let edge = exchange.get(oe.as_ref_id().unwrap()).unwrap().params()[3].as_ref_id().unwrap();
+                assert_ne!(edge, removed);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn step_cleanup_preserves_rounded_edges_after_z_translation() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2};
+    use std::collections::BTreeSet;
+    use std::f64::consts::{FRAC_PI_2, PI};
+    fn active(ex: &p21::Exchange) -> (Vec<usize>, BTreeSet<u64>, BTreeSet<u64>) {
+        let mut loops = Vec::new();
+        let mut edges = BTreeSet::new();
+        let mut vertices = BTreeSet::new();
+        for e in ex.entities.values().filter(|e| e.name() == "EDGE_LOOP") {
+            let list = e.params()[1].as_list().unwrap();
+            loops.push(list.len());
+            for oe in list {
+                let edge = ex.get(oe.as_ref_id().unwrap()).unwrap().params()[3].as_ref_id().unwrap();
+                let entity = ex.get(edge).unwrap();
+                edges.insert(edge);
+                vertices.extend([entity.params()[1].as_ref_id().unwrap(), entity.params()[2].as_ref_id().unwrap()]);
+            }
+        }
+        loops.sort_unstable();
+        (loops, edges, vertices)
+    }
+    fn capture(tag: &str, stage: &str, step: &str) {
+        if let Some(dir) = std::env::var_os("NODES_TEST_FAR_ARC_ARTIFACTS") {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(std::path::PathBuf::from(dir).join(format!("{tag}-{stage}.step")))
+                .unwrap()
+                .write_all(step.as_bytes())
+                .unwrap();
+        }
+    }
+
+    let z = 2.;
+    let r = 0.125;
+    let p = Vec2::new;
+    let inset = 10. - r;
+    let corner = Seg2::Arc { center: p(inset, inset), radius: r, start: 0., sweep: FRAC_PI_2 };
+    let line = |a, b| Seg2::Line { a, b };
+    let region = Region2 {
+        outer: Loop2 {
+            segs: vec![
+                line(p(0., 0.), p(10., 0.)),
+                line(p(10., 0.), p(10., inset)),
+                corner,
+                line(p(inset, 10.), p(0., 10.)),
+                line(p(0., 10.), p(0., 0.)),
+            ],
+        },
+        holes: vec![],
+    };
+    let volume = 2. * (100. - r * r * (1. - PI / 4.));
+    let near = crate::extrude(&Plane::XY, &[region], 0., z).unwrap().pop().unwrap();
+    let far = crate::ops::transform_matrix(&near, [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [0., 0., 1_000_000., 1.]]).unwrap();
+    assert!(crate::boolean_checked::has_closed_native_shells(&near));
+    assert!(crate::boolean_checked::has_closed_native_shells(&far));
+    for (tag, body) in [("origin", &near), ("translated", &far)] {
+        let bytes = crate::encode_native_body(body).unwrap();
+        let text = crate::step::truck_step(&[body], "rounded profile diagnostic").unwrap();
+        capture(tag, "raw", &text);
+        let mut raw = p21::parse(&text).unwrap();
+        let (before, edges, verts) = active(&raw);
+        assert_eq!(before, [4, 4, 4, 4, 4, 5, 5]);
+        assert_eq!((edges.len(), verts.len()), (15, 10));
+        let mut rational = BTreeSet::new();
+        for &id in &edges {
+            let entity = raw.get(id).unwrap();
+            let c = entity.params()[3].as_ref_id().unwrap();
+            let ctx = crate::step_in::Ctx { ex: &raw, len: 1., ang: 1., tol: 1e-6, snap: 1e-6 };
+            if matches!(crate::step_in::geom::curve(&ctx, c, 0), Ok(crate::step_in::geom::CurveGeo::Nurbs(_))) {
+                rational.insert(id);
+                let a = vertex_point(&raw, entity.params()[1].as_ref_id().unwrap()).unwrap();
+                let b = vertex_point(&raw, entity.params()[2].as_ref_id().unwrap()).unwrap();
+                let pts = edge_points(&raw, id, 4).unwrap();
+                let chord_center = a.map(|x| x / 2.);
+                let chord_center = [chord_center[0] + b[0] / 2., chord_center[1] + b[1] / 2., chord_center[2] + b[2] / 2.];
+                let sag = norm(sub(pts[pts.len() / 2], chord_center));
+                assert!((norm(sub(a, b)) - 2_f64.sqrt() * r).abs() < 1e-8);
+                assert!((sag - r * (1. - 1. / 2_f64.sqrt())).abs() < 1e-8, "{tag} sag={sag}");
+            }
+        }
+        assert_eq!(rational.len(), 2, "fixture must reach genuine rational-curve cleanup");
+        collapse_short_edges(&mut raw);
+        let (loops, kept, vs) = active(&raw);
+        let missing: Vec<_> = edges.difference(&kept).copied().collect();
+        println!(
+            "{tag} raw loops={before:?} rational={rational:?}; cleanup loops={loops:?} missing={missing:?} active edges/vertices={}/{}; expected volume={volume:.15}",
+            kept.len(),
+            vs.len()
+        );
+        assert!(missing.is_empty(), "{tag} lost active rounded edge IDs {missing:?}");
+        assert_eq!(loops, before);
+        assert_eq!((kept.len(), vs.len()), (15, 10));
+        let step = crate::step_export(&[body], "rounded profile diagnostic").unwrap();
+        capture(tag, "public", &step);
+        let scene = crate::step_import(&step).unwrap();
+        assert!(scene.warnings.is_empty(), "{tag}: {:?}", scene.warnings);
+        assert_eq!(scene.bodies.len(), 1);
+        assert!(scene.bodies[0].closed);
+        assert_eq!(scene.bodies[0].body.face_count(), 7);
+        let measured = crate::measure(&scene.bodies[0].body).unwrap().volume;
+        assert!((volume - measured).abs() < 2e-5, "{tag} measured {measured}");
+        println!("{tag} native STEP roundtrip volume={measured:.15}");
+        assert_eq!(crate::encode_native_body(body).unwrap(), bytes);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rational_pole_certificate_rejects_an_excursion_or_invalid_weight() {
+    let p = [4., 0., 1_000_000.];
+    assert!(is_positive_weighted_pole([8., 0., 2_000_000., 2.], p));
+    assert!(is_positive_weighted_pole([2., -0., 500_000., 0.5], p));
+    assert!(!is_positive_weighted_pole([8., 0.125, 2_000_000., 2.], p));
+    assert!(!is_positive_weighted_pole([-4., -0., -1_000_000., -1.], p));
+    assert!(!is_positive_weighted_pole([0., 0., 0., 0.], p));
+    assert!(!is_positive_weighted_pole([4., 0., 1_000_000., f64::INFINITY], p));
 }

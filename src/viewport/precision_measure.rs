@@ -32,7 +32,7 @@ struct Measurement {
 struct Capture {
     points: [V3; 3],
     count: usize,
-    generation: Option<u64>,
+    geometry_generation: Option<u64>,
     approximate: bool,
 }
 
@@ -41,6 +41,8 @@ pub(super) struct PrecisionMeasure {
     kind: Kind,
     inputs: [String; 3],
     result: Option<Measurement>,
+    result_geometry_generation: Option<u64>,
+    result_geometry_fingerprint: Option<u64>,
     error: Option<&'static str>,
     capture: Option<Capture>,
     allow_approximate: bool,
@@ -133,8 +135,21 @@ impl Measurement {
 impl PrecisionMeasure {
     pub(super) fn clear(&mut self) {
         self.result = None;
+        self.result_geometry_generation = None;
+        self.result_geometry_fingerprint = None;
         self.error = None;
         self.capture = None;
+    }
+
+    fn confirm(
+        &mut self,
+        result: Measurement,
+        geometry_generation: u64,
+        geometry_fingerprint: Option<u64>,
+    ) {
+        self.result = Some(result);
+        self.result_geometry_generation = Some(geometry_generation);
+        self.result_geometry_fingerprint = geometry_fingerprint;
     }
 
     pub(super) fn capturing(&self) -> bool {
@@ -151,22 +166,40 @@ impl PrecisionMeasure {
         self.result.map(|result| result.value)
     }
 
+    #[cfg(test)]
+    pub(super) fn confirmed_overlay_text(
+        &self,
+        geometry_generation: u64,
+        geometry_fingerprint: Option<u64>,
+    ) -> Option<String> {
+        self.result
+            .map(|result| self.overlay_label(result, geometry_generation, geometry_fingerprint))
+    }
+
     fn required(&self) -> usize {
         if self.kind == Kind::Angle { 3 } else { 2 }
     }
 
-    pub(super) fn validate_capture(&mut self, generation: u64, fresh: bool) {
+    pub(super) fn validate_capture(&mut self, geometry_generation: u64, fresh: bool) {
         if self.capture.as_ref().is_some_and(|capture| {
-            !fresh || capture.generation.is_some_and(|saved| saved != generation)
+            !fresh
+                || capture
+                    .geometry_generation
+                    .is_some_and(|saved| saved != geometry_generation)
         }) {
             self.capture = None;
             self.error = Some("表示形状またはフォーカスが変化したため計測を中止しました");
         }
     }
 
-    pub(super) fn capture_hit(&mut self, point: Option<(V3, bool)>, generation: u64) {
+    pub(super) fn capture_hit(
+        &mut self,
+        point: Option<(V3, bool)>,
+        geometry_generation: u64,
+        geometry_fingerprint: Option<u64>,
+    ) {
         let needed = self.required();
-        self.validate_capture(generation, true);
+        self.validate_capture(geometry_generation, true);
         let Some(capture) = &mut self.capture else {
             return;
         };
@@ -178,7 +211,7 @@ impl PrecisionMeasure {
             self.error = Some("近似候補です。近似点を許可するか厳密な候補を選んでください");
             return;
         }
-        capture.generation = Some(generation);
+        capture.geometry_generation = Some(geometry_generation);
         capture.points[capture.count] = point;
         capture.count += 1;
         capture.approximate |= approximate;
@@ -190,14 +223,19 @@ impl PrecisionMeasure {
             match measure(self.kind, capture.points) {
                 Ok(mut result) => {
                     result.approximate = capture.approximate;
-                    self.result = Some(result);
+                    self.confirm(result, geometry_generation, geometry_fingerprint);
                 }
                 Err(error) => self.error = Some(error),
             }
         }
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        geometry_generation: u64,
+        geometry_fingerprint: Option<u64>,
+    ) {
         let previous_kind = self.kind;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.kind, Kind::Distance, "距離");
@@ -244,7 +282,7 @@ impl PrecisionMeasure {
                     measure(self.kind, points)
                 };
                 match calculate() {
-                    Ok(result) => self.result = Some(result),
+                    Ok(result) => self.confirm(result, geometry_generation, geometry_fingerprint),
                     Err(error) => self.error = Some(error),
                 }
             }
@@ -263,12 +301,34 @@ impl PrecisionMeasure {
         }
     }
 
+    fn overlay_label(
+        &self,
+        result: Measurement,
+        geometry_generation: u64,
+        geometry_fingerprint: Option<u64>,
+    ) -> String {
+        let value = result.text(false);
+        let same_fingerprint = self.result_geometry_fingerprint.is_some()
+            && self.result_geometry_fingerprint == geometry_fingerprint;
+        if self
+            .result_geometry_generation
+            .is_some_and(|saved| saved != geometry_generation)
+            && !same_fingerprint
+        {
+            format!("確定時 {value}")
+        } else {
+            value
+        }
+    }
+
     pub(super) fn paint(
         &self,
         painter: &egui::Painter,
         rect: Rect,
         camera: Camera,
         color: Color32,
+        geometry_generation: u64,
+        geometry_fingerprint: Option<u64>,
     ) {
         let Some(result) = self.result else {
             return;
@@ -297,7 +357,7 @@ impl PrecisionMeasure {
         painter.text(
             rect.center_top() + egui::vec2(0.0, 12.0),
             Align2::CENTER_TOP,
-            result.text(false),
+            self.overlay_label(result, geometry_generation, geometry_fingerprint),
             FontId::proportional(13.0),
             color,
         );
@@ -341,12 +401,12 @@ mod tests {
     fn click_capture_uses_candidate_positions_and_distinguishes_approximation() {
         let mut m = PrecisionMeasure::default();
         m.begin_capture();
-        m.capture_hit(Some(([0.; 3], false)), 7);
-        m.capture_hit(Some(([3., 4., 12.], true)), 7);
+        m.capture_hit(Some(([0.; 3], false)), 3, Some(10));
+        m.capture_hit(Some(([3., 4., 12.], true)), 3, Some(10));
         assert!(m.capturing());
         assert!(m.result.is_none());
         m.allow_approximate = true;
-        m.capture_hit(Some(([3., 4., 12.], true)), 7);
+        m.capture_hit(Some(([3., 4., 12.], true)), 3, Some(10));
         let result = m.result.unwrap();
         assert_eq!(result.value, 13.0);
         assert!(result.approximate);
@@ -355,19 +415,48 @@ mod tests {
     }
 
     #[test]
-    fn capture_rejects_missing_candidates_and_geometry_revision_changes() {
+    fn capture_rejects_missing_candidates_and_geometry_generation_changes() {
         let mut m = PrecisionMeasure::default();
         m.begin_capture();
-        m.capture_hit(None, 1);
+        m.capture_hit(None, 1, Some(1));
         assert_eq!(m.capture.as_ref().unwrap().count, 0);
-        m.capture_hit(Some(([0.; 3], false)), 1);
-        m.capture_hit(Some(([3., 4., 12.], false)), 2);
+        m.capture_hit(Some(([0.; 3], false)), 1, Some(1));
+        m.capture_hit(Some(([3., 4., 12.], false)), 2, Some(2));
         assert!(!m.capturing());
         assert!(m.result.is_none());
         m.begin_capture();
         m.validate_capture(2, false);
         assert!(!m.capturing());
         assert!(m.result.is_none());
+    }
+
+    #[test]
+    fn confirmed_overlay_labels_only_after_geometry_generation_changes() {
+        let mut m = PrecisionMeasure::default();
+        m.begin_capture();
+        m.capture_hit(Some(([0.; 3], false)), 7, Some(70));
+        m.capture_hit(Some(([3., 4., 12.], false)), 7, Some(70));
+        let result = m.result.expect("confirmed result");
+        assert_eq!(m.overlay_label(result, 7, Some(70)), "13.0 mm");
+        assert_eq!(m.overlay_label(result, 8, Some(80)), "確定時 13.0 mm");
+        assert_eq!(m.overlay_label(result, 8, Some(70)), "13.0 mm");
+        assert_eq!(result.points[1], [3., 4., 12.]);
+        assert_eq!(result.value, 13.0);
+
+        m.begin_capture();
+        m.capture_hit(Some(([0.; 3], false)), 8, Some(80));
+        m.capture_hit(Some(([0., 0., 5.], false)), 8, Some(80));
+        let result = m.result.expect("replacement result");
+        assert_eq!(m.overlay_label(result, 8, Some(80)), "5.0 mm");
+        assert_eq!(m.overlay_label(result, 9, Some(90)), "確定時 5.0 mm");
+        assert_eq!(m.overlay_label(result, 9, None), "確定時 5.0 mm");
+
+        m.clear();
+        let numeric = measure(Kind::Distance, [[0.; 3], [1., 0., 0.], [0.; 3]]).unwrap();
+        m.confirm(numeric, 9, Some(90));
+        let result = m.result.expect("numeric result");
+        assert_eq!(m.overlay_label(result, 9, Some(90)), "1.0 mm");
+        assert_eq!(m.overlay_label(result, 10, Some(100)), "確定時 1.0 mm");
     }
 
     #[test]

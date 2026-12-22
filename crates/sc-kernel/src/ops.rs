@@ -1256,6 +1256,12 @@ fn boolean_whole_with_refinement(a: &Body, b: &Body, op: BoolOp, refine: bool) -
     boolean_whole_with(a, b, op, refine, &truck_boolean)
 }
 
+#[cfg(test)]
+thread_local! {
+    static BOOLEAN_PREPARATION_WORK: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
 /// The whole-body strategies with the numerical intersection supplied separately, so tests
 /// can reproduce an empty numerical attempt without depending on a particular ray seed.
 fn boolean_whole_with<F>(a: &Body, b: &Body, op: BoolOp, refine: bool, intersect: &F) -> Result<Option<Body>>
@@ -1267,18 +1273,18 @@ where
     }
     a.require_brep("a boolean")?;
     b.require_brep("a boolean")?;
-    let size = a.size().max(b.size());
-    let counts = record::counts(&[a, b]);
+    let operand_counts = || {
+        #[cfg(test)]
+        BOOLEAN_PREPARATION_WORK.with(|work| {
+            let (counts, bounds) = work.get();
+            work.set((counts + 1, bounds));
+        });
+        record::counts(&[a, b])
+    };
     if matches!(op, BoolOp::Cut | BoolOp::Intersect) && built_boxes_clearly_apart(a, b) {
-        return Ok(if op == BoolOp::Cut { Some(recorded::operand(a, 0, &counts)) } else { None });
+        return Ok(if op == BoolOp::Cut { Some(recorded::operand(a, 0, &operand_counts())) } else { None });
     }
-    // The checks mesh both bodies; where they meet in a region much thinner than they are (a
-    // thin part trimmed by a long one), a step from their size would facet the small faces
-    // there coarsely enough to fail the membership test on a correct result. The meshes are
-    // refined: a round side trimmed to a thin band (a short boss crossing a gently sloping
-    // floor) is otherwise spanned by triangles cutting through it, which reads as missing
-    // material.
-    let mut tol_m = (size * 5e-4).min(meeting_size(a, b) * 2e-3).max(size * 1e-5);
+    let size = a.size().max(b.size());
     // A prism pair (a plate and the tool through it) is decided exactly in 2D, with no mesh of
     // either operand. The sampled shortcuts below need a refined mesh of both, and that mesh is
     // most of what a boolean costs: a pattern or a multi-profile sketch rebuilds the whole
@@ -1300,6 +1306,9 @@ where
         // lineage and stable signed volume against its analytic section.
         return Ok(Some(body));
     }
+    // A certified far-corner result supplies its own lineage. Only routes
+    // that need ordinary history walk and deduplicate both operands' edges.
+    let counts = operand_counts();
     let early_prism = matches!(op, BoolOp::Cut | BoolOp::Intersect);
     let prism = early_prism.then(|| prism_result(a, b, op, size, &counts, crate::prism::prism_boolean)).flatten();
     if let Some(Ok(Some(body))) = &prism {
@@ -1316,6 +1325,18 @@ where
             return Ok(Some(body.clone()));
         }
     }
+    // The checks mesh both bodies; where they meet in a region much thinner than they are (a
+    // thin part trimmed by a long one), a step from their size would facet the small faces
+    // there coarsely enough to fail the membership test on a correct result. The meshes are
+    // refined: a round side trimmed to a thin band (a short boss crossing a gently sloping
+    // floor) is otherwise spanned by triangles cutting through it, which reads as missing
+    // material.
+    #[cfg(test)]
+    BOOLEAN_PREPARATION_WORK.with(|work| {
+        let (counts, bounds) = work.get();
+        work.set((counts, bounds + 1));
+    });
+    let mut tol_m = (size * 5e-4).min(meeting_size(a, b) * 2e-3).max(size * 1e-5);
     let mut meshes = (a.tessellate_with(tol_m, true).ok(), b.tessellate_with(tol_m, true).ok());
     // The vertex boxes above miss a curved operand's reach (a cylinder has only seam vertices),
     // so a thin meeting region of curved bodies kept the coarse step: a sliver 0.5 mm thick was
@@ -2019,6 +2040,37 @@ const WORKING_SIZE_MAX: f64 = 1.0e4;
 /// The size operands larger than [`WORKING_SIZE_MAX`] are brought to.
 const WORKING_SIZE: f64 = 100.0;
 
+/// Whether `m` is affine and its linear part is an orientation-preserving similarity:
+/// translation, rotation and a uniform positive scale, without shear, non-uniform scale or
+/// reflection. Only such transforms preserve a surface of revolution's handedness and profile
+/// representation when they are baked into a rebuilt [`mt::RevolutedCurve`].
+fn similarity_preserving_orientation(m: &mt::Matrix4) -> bool {
+    if m.x.w != 0.0 || m.y.w != 0.0 || m.z.w != 0.0 || m.w.w != 1.0 {
+        return false;
+    }
+    let [x, y, z, translation] = [m.x, m.y, m.z, m.w].map(|c| Vec3::new(c.x, c.y, c.z));
+    if ![x, y, z, translation].into_iter().all(Vec3::is_finite) {
+        return false;
+    }
+    let max_component = [x, y, z].into_iter().flat_map(|v| [v.x.abs(), v.y.abs(), v.z.abs()]).fold(0.0, f64::max);
+    if max_component == 0.0 {
+        return false;
+    }
+    // Scale out the magnitude before forming the Gram matrix MᵀM or testing the
+    // determinant sign, so neither overflows for large transforms. A similarity
+    // has a scalar Gram matrix. Allow eight epsilons relative to its mean
+    // diagonal for component division, three-term dot products and averaging.
+    // This is a rounding allowance, not a geometric tolerance: a larger
+    // discrepancy must keep the affine surface and its boundary curves aligned.
+    let [x, y, z] = [x / max_component, y / max_component, z / max_component];
+    let diagonal = [x.dot(x), y.dot(y), z.dot(z)];
+    let scale_squared = diagonal.into_iter().sum::<f64>() / 3.0;
+    let tolerance = 8.0 * f64::EPSILON * scale_squared;
+    diagonal.into_iter().all(|d| (d - scale_squared).abs() <= tolerance)
+        && [x.dot(y), x.dot(z), y.dot(z)].into_iter().all(|d| d.abs() <= tolerance)
+        && x.dot(y.cross(z)) > 0.0
+}
+
 /// A uniform scaling about the operands' centre that brings them to [`WORKING_SIZE`], and its
 /// inverse.
 pub(crate) struct WorkingFrame {
@@ -2034,12 +2086,16 @@ impl WorkingFrame {
     /// curve's tolerance is kept in proportion to its size: truck multiplies it by the matrix's
     /// operator norm, which is at least 1 for any matrix that keeps `w`, so a curve shrunk a
     /// thousandfold would keep its old tolerance. And a surface of revolution (a sphere's
-    /// patches, a torus) taken in is rebuilt from its moved profile: truck only records the
-    /// matrix with it and does every parameter search on the surface as it was, at the size the
-    /// frame is there to avoid. Taken back out, it keeps that record, so later searches on the
-    /// result run at the working size too.
+    /// patches, a cylinder, cone or torus) taken in is rebuilt from its profile moved by this
+    /// frame together with any orientation-preserving similarity (translation, rotation, uniform
+    /// scale) already recorded on the Processor: truck only records a matrix with it and does
+    /// every parameter search on the surface as it was, at the size and pose the frame is there
+    /// to avoid. Reflections, non-uniform scales and shears keep the matrix-record path, where
+    /// rebuilding would change handedness/normals or leave a surface of revolution. Taken back
+    /// out, a rebuilt surface keeps the `back` record, so later searches on the result run at
+    /// the working size too.
     fn placed(&self, solid: &Solid, into: bool) -> Solid {
-        use mt::{Invertible, One, Transform, Transformed};
+        use mt::{InnerSpace, Invertible, Transform, Transformed};
         let (matrix, factor) = if into { (self.into, self.scale) } else { (self.back, 1.0 / self.scale) };
         solid.mapped(
             &|p: &mt::Point3| matrix.transform_point(*p),
@@ -2052,11 +2108,20 @@ impl WorkingFrame {
                 other => other.transformed(matrix),
             },
             &|surface: &mt::Surface| match surface {
-                mt::Surface::RevolutedCurve(p) if into && *p.transform() == mt::Matrix4::one() => {
+                mt::Surface::RevolutedCurve(p) if into && similarity_preserving_orientation(p.transform()) => {
                     let entity = p.entity();
-                    let axis = matrix.transform_vector(entity.axis());
-                    let rebuilt =
-                        mt::RevolutedCurve::by_revolution(entity.entity_curve().transformed(matrix), matrix.transform_point(entity.origin()), axis);
+                    let composed = matrix * *p.transform();
+                    let axis = composed.transform_vector(entity.axis());
+                    // The constructor divides by the axis length. Keep the
+                    // matrix path if the composed scale makes its norm unusable.
+                    if !axis.magnitude2().is_normal() {
+                        return surface.transformed(matrix);
+                    }
+                    let rebuilt = mt::RevolutedCurve::by_revolution(
+                        entity.entity_curve().transformed(composed),
+                        composed.transform_point(entity.origin()),
+                        axis,
+                    );
                     let mut moved = mt::Processor::new(rebuilt);
                     if !p.orientation() {
                         moved.invert();
@@ -3067,6 +3132,102 @@ mod shortcut_tests {
 #[cfg(test)]
 mod certified_disjoint_boxes {
     use super::*;
+
+    #[test]
+    fn face_touching_does_not_use_certified_clear_gap() {
+        let cube = |x| crate::box_solid(Vec3::new(x, 0., 0.), Vec3::new(x + 10., 10., 10.)).unwrap();
+        let a = cube(0.);
+        let b = cube(10.);
+        assert!(!built_boxes_clearly_apart(&a, &b));
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            // The fast no-material exit is justified only after the live
+            // touching geometry is inspected; this is not the clear gap.
+            BOOLEAN_PREPARATION_WORK.with(|work| work.set((0, 0)));
+            let shared = boolean_whole_with(a, b, BoolOp::Intersect, false, &truck_boolean).unwrap();
+            assert!(shared.is_none());
+            assert_eq!(BOOLEAN_PREPARATION_WORK.with(|work| work.replace((0, 0))), (1, 1));
+        }
+    }
+
+    #[test]
+    fn disjoint_cut_and_union_origins_follow_live_operand_identity() {
+        use crate::history::{Change, EdgeOrigin, FaceOrigin, History};
+
+        // Range-only History::check cannot detect swapped same-topology
+        // operands. Compare the recorded indices with independent live IDs.
+        fn identity_origins(result: &Body, operands: [&Body; 2], h: &History) -> bool {
+            let indexed_faces = operands.map(|b| b.solid.face_iter().map(|f| f.id()).collect::<Vec<_>>());
+            let indexed_edges = operands.map(|b| Body::unique_edges(&b.solid).into_iter().map(|e| e.id()).collect::<Vec<_>>());
+            let faces = result.solid.face_iter().zip(&h.faces).all(|(f, prov)| {
+                let [FaceOrigin::Face { operand, face }] = prov.origins.as_slice() else {
+                    return false;
+                };
+                prov.change == Change::Kept && indexed_faces.get(*operand).and_then(|ids| ids.get(*face)) == Some(&f.id())
+            });
+            let (edges, adjacency) = crate::body::edge_order(result.solid.face_iter());
+            let edges = edges.iter().zip(adjacency).zip(&h.edges).all(|((e, faces), prov)| {
+                let [EdgeOrigin::Edge { operand, edge }] = prov.origins.as_slice() else {
+                    return false;
+                };
+                prov.faces == faces && indexed_edges.get(*operand).and_then(|ids| ids.get(*edge)) == Some(&e.id())
+            });
+            faces && edges
+        }
+
+        let cube = |x| crate::box_solid(Vec3::new(x, 0., 0.), Vec3::new(x + 10., 10., 10.)).unwrap();
+        let a = cube(0.);
+        let b = cube(12.);
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            for op in [BoolOp::Cut, BoolOp::Union] {
+                let result = boolean(a, b, op).unwrap().unwrap();
+                let h = result.history().expect("disjoint route preserves provenance");
+                h.check(&result, &[a, b]).unwrap();
+                assert!(identity_origins(&result, [a, b], h), "{op:?}");
+                if op == BoolOp::Cut {
+                    assert!(std::sync::Arc::ptr_eq(&result.solid, &a.solid));
+                }
+                let mut wrong = h.clone();
+                wrong.renumber(&[Some(1), Some(0)], 2).unwrap();
+                wrong.check(&result, &[a, b]).unwrap(); // Same counts; not the same sources.
+                assert!(!identity_origins(&result, [a, b], &wrong), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn certified_apart_routes_prepare_only_consumed_history_and_bounds() {
+        let cube = |x| crate::box_solid(Vec3::new(x, 0., 0.), Vec3::new(x + 10., 10., 10.)).unwrap();
+        let left = cube(0.);
+        let right = cube(12.);
+        for (a, b) in [(&left, &right), (&right, &left)] {
+            for op in [BoolOp::Intersect, BoolOp::Cut, BoolOp::Union] {
+                let no_numeric = |_: &Body, _: &Body, _, _, _| panic!("clearly disjoint boxes must not need Truck intersection");
+                BOOLEAN_PREPARATION_WORK.with(|work| work.set((0, 0)));
+                let result = boolean_whole_with(a, b, op, false, &no_numeric).unwrap();
+                let work = BOOLEAN_PREPARATION_WORK.with(|work| work.replace((0, 0)));
+                match op {
+                    BoolOp::Intersect => {
+                        assert!(result.is_none());
+                        assert_eq!(work, (0, 0));
+                    }
+                    BoolOp::Cut => {
+                        let kept = result.unwrap();
+                        assert_eq!(work, (1, 0));
+                        assert_eq!(kept.solid_id(), a.solid_id());
+                        kept.history().unwrap().check(&kept, &[a, b]).unwrap();
+                    }
+                    BoolOp::Union => {
+                        let joined = result.unwrap();
+                        assert_eq!(work, (1, 1));
+                        assert_eq!(joined.shell_count(), 2);
+                        assert!((volume(&joined) - 2000.).abs() < 1e-9);
+                        joined.history().unwrap().check(&joined, &[a, b]).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn certified_box_gap_accounts_for_large_coordinate_roundoff() {
         let pair = |x: f64, gap: f64| {
@@ -3251,6 +3412,123 @@ mod working_frame_tests {
     use super::*;
 
     #[test]
+    fn similarity_check_accepts_only_orientation_preserving_similarities() {
+        use mt::{InnerSpace, Matrix4, Rad, Vector3};
+        let similar = Matrix4::from_translation(Vector3::new(3., -4., 5.))
+            * Matrix4::from_axis_angle(Vector3::new(1., 2., 3.).normalize(), Rad(0.4))
+            * Matrix4::from_scale(2.5);
+        assert!(similarity_preserving_orientation(&similar));
+        assert!(similarity_preserving_orientation(&Matrix4::from_scale(1.0)));
+        assert!(!similarity_preserving_orientation(&Matrix4::from_scale(-2.0)));
+        let reflection = Matrix4::new(-1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
+        assert!(!similarity_preserving_orientation(&reflection));
+        let nonuniform = Matrix4::new(2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
+        assert!(!similarity_preserving_orientation(&nonuniform));
+        let shear = Matrix4::new(1., 0., 0., 0., 0.25, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
+        assert!(!similarity_preserving_orientation(&shear));
+        let large_shear = Matrix4::new(8e159, 6e159, 0., 0., 0., 1e160, 0., 0., 0., 0., 1e160, 0., 0., 0., 0., 1.);
+        assert!(!similarity_preserving_orientation(&large_shear));
+    }
+
+    #[test]
+    fn tiny_distortions_keep_the_revolved_surface_transform() -> Result<()> {
+        let sphere = crate::sphere(Vec3::ZERO, 4e4)?;
+        let eps = 2f64.powi(-31);
+        let shear = mt::Matrix4::new(1., 0., 0., 0., eps, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
+        let stretch = mt::Matrix4::from_nonuniform_scale(1. + eps, 1., 1.);
+        for transform in [shear, stretch] {
+            let placed = placed_topology(&sphere.solid, transform)?;
+            let frame = working_frame(&placed, &placed).expect("large sphere needs a working frame");
+            let moved = frame.placed(&placed, true);
+            for face in moved.face_iter() {
+                let mt::Surface::RevolutedCurve(surface) = face.surface() else {
+                    panic!("expected a revolved sphere patch");
+                };
+                assert_eq!(*surface.transform(), frame.into * transform, "the affine transform must remain on the Processor");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_similarity_rebuilds_revolved_surface_with_nonunit_axis() -> Result<()> {
+        use mt::{BoundedCurve, InnerSpace, One, ParametricSurface, Transform};
+        use std::f64::consts::{FRAC_PI_2, TAU};
+
+        let sphere = crate::sphere(Vec3::ZERO, 4e4)?;
+        // Exactly representable quarter turn about Z, uniform scale of two, and translation.
+        let transform = mt::Matrix4::new(0., 2., 0., 0., -2., 0., 0., 0., 0., 0., 2., 0., 3., -4., 5., 1.);
+        let placed = placed_topology(&sphere.solid, transform)?;
+        let frame = working_frame(&placed, &placed).expect("large sphere needs a working frame");
+        let moved = frame.placed(&placed, true);
+        for (before, after) in placed.face_iter().zip(moved.face_iter()) {
+            let (mt::Surface::RevolutedCurve(before), mt::Surface::RevolutedCurve(after)) = (before.surface(), after.surface()) else {
+                panic!("expected revolved sphere patches");
+            };
+            let axis = (frame.into * transform).transform_vector(before.entity().axis());
+            assert!(axis.magnitude() < 0.5, "the rebuild must normalize a nonunit axis");
+            assert_eq!(*after.transform(), mt::Matrix4::one(), "the similarity must be baked into the surface");
+            assert!((after.entity().axis().magnitude() - 1.).abs() <= f64::EPSILON);
+            assert_eq!(after.orientation(), before.orientation());
+            assert_eq!(after.parameter_range(), before.parameter_range());
+            assert_eq!((after.u_period(), after.v_period()), (before.u_period(), before.v_period()));
+            let (start, end) = before.entity().entity_curve().range_tuple();
+            let profile = (start + end) * 0.5;
+            for angle in [0., 1e-7, FRAC_PI_2, TAU - 1e-7] {
+                let (u, v) = if before.orientation() { (profile, angle) } else { (angle, profile) };
+                let expected = from_p3(frame.into.transform_point(before.subs(u, v)));
+                let rebuilt = from_p3(after.subs(u, v));
+                assert!(rebuilt.dist(expected) < 1e-10, "surface changed at ({u}, {v}): {rebuilt:?} vs {expected:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rigidly_transformed_large_box_sphere_keeps_exact_cut_without_altering_fallback() -> Result<()> {
+        use std::f64::consts::PI;
+        let side = 1e5;
+        let radius = 0.4 * side;
+        let centre = Vec3::new(0., 0., 0.5 * side);
+        let block = crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * side, Vec3::new(0.5, 0.5, 1.) * side)?;
+        let ball = crate::sphere(Vec3::new(0., 0., side), radius)?;
+        let rigid = |b: &Body| transform(b, Vec3::new(12_345., -23_456., 34_567.), centre, Vec3::new(1., 2., 3.), 0.37);
+        let cut = |block: &Body, ball: &Body| -> Result<Body> {
+            let (result, diagnostics) = capture_boolean_diagnostics(|| boolean(block, ball, BoolOp::Cut));
+            let body = result?.ok_or_else(|| KernelError::Failed("cut left no material".into()))?;
+            assert!(crate::boolean_checked::has_closed_native_shells(&body), "the cut is not a closed solid");
+            assert!(body.validity().is_empty(), "the cut is invalid: {:?}", body.validity());
+            assert!(diagnostics.events.iter().all(|event| !event.strategy.alters_result()), "{diagnostics:?}");
+            assert!(diagnostics.warning().is_none(), "{:?}", diagnostics.warning());
+            Ok(body)
+        };
+        let base = cut(&block, &ball)?;
+        let moved = cut(&rigid(&block)?, &rigid(&ball)?)?;
+        // A fixed absolute chord tolerance compares the B-rep results without the result AABB's
+        // rotation-dependent `measure_mass` tolerance schedule.
+        let mass = |b: &Body| -> Result<(f64, f64)> {
+            let measured = b.tessellate_with(1.0, true)?.measure();
+            Ok((measured.volume, measured.area))
+        };
+        let ((base_volume, base_area), (moved_volume, moved_area)) = (mass(&base)?, mass(&moved)?);
+        let rel = |a: f64, b: f64| (a - b).abs() / b.abs().max(1e-12);
+        // The cut removes the sphere's lower hemisphere (2/3 pi r^3) and replaces the top disc
+        // with the curved hemisphere (2 pi r^2), so the area is 6 L^2 - pi r^2 + 2 pi r^2.
+        let expected_volume = side.powi(3) - 2. / 3. * PI * radius.powi(3);
+        let expected_area = 6. * side * side + PI * radius * radius;
+        // Existing curved-mass checks accept 5e-4 relative (tests.rs cylinder volume/area,
+        // separated_mass_scale.rs analytic volume). Check the same fixed-tolerance tessellations
+        // against the analytic values without measuring the bodies again.
+        for (name, volume, area) in [("baseline", base_volume, base_area), ("moved", moved_volume, moved_area)] {
+            assert!(rel(volume, expected_volume) < 5e-4, "{name} volume {volume} against {expected_volume}");
+            assert!(rel(area, expected_area) < 5e-4, "{name} area {area} against {expected_area}");
+        }
+        assert!(rel(moved_volume, base_volume) < 1e-6, "moved volume {moved_volume} against baseline {base_volume}");
+        assert!(rel(moved_area, base_area) < 1e-6, "moved area {moved_area} against baseline {base_area}");
+        Ok(())
+    }
+
+    #[test]
     fn only_operands_larger_than_ten_metres_are_moved() -> Result<()> {
         let cube = |at: Vec3, side: f64| crate::box_solid(at, at + Vec3::new(side, side, side));
         // Parts up to the limit, and small parts far apart, are taken as they lie.
@@ -3293,6 +3571,52 @@ mod working_frame_tests {
         for t in tolerances {
             assert!((t / tol - 1.).abs() < 1e-9, "tolerance {t} against {tol}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn rigidly_moved_large_box_sphere_keeps_its_hemisphere_cut() -> Result<()> {
+        use std::f64::consts::PI;
+        // The 100 m box and 40 m sphere of the reported largest-node case: the sphere's centre
+        // lies on the box's top face, so the cut removes its lower hemisphere.
+        let s = 1e3;
+        let (side, radius) = (100. * s, 40. * s);
+        let block = || crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * side, Vec3::new(0.5, 0.5, 1.) * side);
+        let ball = || crate::sphere(Vec3::new(0., 0., side), radius);
+        // One rigid motion applied to both operands keeps their relative placement. It also
+        // leaves the sphere patches as Processors with a recorded transform, not identity ones.
+        let centre = Vec3::new(0., 0., 0.5 * side);
+        let motion = |b: Body| transform(&b, Vec3::new(12_345., -23_456., 34_567.), centre, Vec3::new(1., 2., 3.), 0.37);
+        let cut = |block: Body, ball: Body| -> Result<(f64, f64)> {
+            let body = boolean(&block, &ball, BoolOp::Cut)?.ok_or_else(|| KernelError::Failed("cut left no body".into()))?;
+            assert!(crate::boolean_checked::has_closed_native_shells(&body), "the cut is not a closed solid");
+            assert!(body.validity().is_empty(), "the cut is invalid: {:?}", body.validity());
+            let mass = crate::measure_mass(&body)?;
+            Ok((mass.volume, mass.area))
+        };
+
+        // Untransformed baseline, already covered by boolean_scale_invariance at this scale.
+        let (base_volume, base_area) = cut(block()?, ball()?)?;
+        // The same pair after translating and rotating both operands.
+        let (moved_volume, moved_area) = cut(motion(block()?)?, motion(ball()?)?)?;
+
+        // Removed volume is the lower hemisphere; the top disc leaves the box and the curved
+        // hemisphere takes its place, so the area gains one disc: 6 L^2 - pi r^2 + 2 pi r^2.
+        let expected_volume = side.powi(3) - 2. / 3. * PI * radius.powi(3);
+        let expected_area = 6. * side * side + PI * radius * radius;
+        let rel = |got: f64, want: f64| (got - want).abs() / want.abs().max(1e-12);
+
+        // Existing curved-mass checks accept 5e-4 relative (tests.rs cylinder volume/area,
+        // separated_mass_scale.rs analytic volume); finer exact checks use 1e-6 for volume
+        // (tests.rs transformed cut) and 1e-4 for area (separated_mass_scale.rs).
+        for (name, volume, area) in [("baseline", base_volume, base_area), ("moved", moved_volume, moved_area)] {
+            assert!(rel(volume, expected_volume) < 5e-4, "{name} volume {volume} against {expected_volume}");
+            assert!(rel(area, expected_area) < 5e-4, "{name} area {area} against {expected_area}");
+        }
+        // A rigid move changes how the sphere patch is sampled by the mass quadrature, so the
+        // moved and baseline volumes agree to quadrature accuracy (about 3e-6 here), not 1e-6.
+        assert!(rel(moved_volume, base_volume) < 1e-5, "moved volume {moved_volume} against baseline {base_volume}");
+        assert!(rel(moved_area, base_area) < 1e-4, "moved area {moved_area} against baseline {base_area}");
         Ok(())
     }
 }

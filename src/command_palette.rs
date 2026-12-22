@@ -703,8 +703,18 @@ impl CommandPalette {
                     ui.label(theme::small("Ctrl+Shift+P"));
                 });
                 ui.separator();
+                let reduced_motion = theme::reduce_motion(ctx);
+                // egui retains prior scroll animation targets by ID even when
+                // animated(false) is set later. Do not import them after a
+                // preference switch.
+                let rows_id = if reduced_motion {
+                    "command_palette_rows_reduced_motion"
+                } else {
+                    "command_palette_rows"
+                };
                 egui::ScrollArea::vertical()
-                    .id_salt("command_palette_rows")
+                    .id_salt(rows_id)
+                    .animated(!reduced_motion)
                     .max_height(list_height)
                     .show(ui, |ui| {
                         for (index, item) in results.iter().enumerate() {
@@ -1281,6 +1291,193 @@ mod tests {
             "the save-as row must be visible: {texts:?}"
         );
         assert!(!texts.iter().any(|text| text.contains("一致する")));
+    }
+
+    #[test]
+    fn reduced_motion_reveals_wrapped_keyboard_selection_without_scroll_tween() {
+        fn visible(output: &egui::FullOutput, expected: &str) -> bool {
+            fn contains(clip: egui::Rect, shape: &egui::Shape, expected: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        text.galley.text() == expected
+                            && clip.contains(text.pos + text.galley.size() * 0.5)
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().any(|shape| contains(clip, shape, expected))
+                    }
+                    _ => false,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .any(|shape| contains(shape.clip_rect, &shape.shape, expected))
+        }
+        fn probe(enabled: bool) -> (bool, bool) {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            theme::set_reduce_motion(&ctx, enabled);
+            let context = sample_context();
+            let mut palette = CommandPalette::default();
+            palette.request_open();
+            let items = palette.results(&context);
+            let last = items
+                .last()
+                .expect("palette must contain commands")
+                .label_ja;
+            let frame = |palette: &mut CommandPalette, time, events| {
+                ctx.run(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(530., 320.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| assert_eq!(palette.show(ctx, &context), None),
+                )
+            };
+            for time in [0., 0.01, 0.02] {
+                assert!(!visible(&frame(&mut palette, time, vec![]), last));
+            }
+            let key = |pressed| egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: Some(egui::Key::ArrowUp),
+                modifiers: egui::Modifiers::NONE,
+                pressed,
+                repeat: false,
+            };
+            frame(&mut palette, 0.03, vec![key(true)]);
+            assert_eq!(palette.cursor, items.len() - 1);
+            // Both branches redraw on the next frame. 1 ms is far earlier than
+            // egui's default scroll rendezvous, not a wall-clock estimate.
+            let immediate = visible(&frame(&mut palette, 0.031, vec![key(false)]), last);
+            let _ = frame(&mut palette, 0.499, vec![]);
+            let settled = visible(&frame(&mut palette, 0.5, vec![]), last);
+            (immediate, settled)
+        }
+        assert_eq!(
+            probe(false),
+            (false, true),
+            "default smooth scroll must stay"
+        );
+        assert_eq!(
+            probe(true),
+            (true, true),
+            "reduced motion should reveal at next draw"
+        );
+    }
+
+    #[test]
+    fn closing_and_reopening_after_switch_does_not_keep_old_smooth_scroll_target() {
+        fn visible(output: &egui::FullOutput, expected: &str) -> bool {
+            fn contains(clip: egui::Rect, shape: &egui::Shape, expected: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        text.galley.text() == expected
+                            && clip.contains(text.pos + text.galley.size() * 0.5)
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().any(|shape| contains(clip, shape, expected))
+                    }
+                    _ => false,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .any(|shape| contains(shape.clip_rect, &shape.shape, expected))
+        }
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        theme::set_reduce_motion(&ctx, false);
+        let context = sample_context();
+        let mut palette = CommandPalette::default();
+        palette.request_open();
+        let items = palette.results(&context);
+        let first = items[0].label_ja;
+        let last = items.last().unwrap().label_ja;
+        let frame = |palette: &mut CommandPalette, time, events| {
+            ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(530., 320.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| assert_eq!(palette.show(ctx, &context), None),
+            )
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for time in [0., 0.01, 0.02] {
+            frame(&mut palette, time, vec![]);
+        }
+        frame(&mut palette, 0.03, vec![key(egui::Key::ArrowUp, true)]);
+        assert_eq!(palette.cursor, items.len() - 1);
+        frame(
+            &mut palette,
+            0.031,
+            vec![key(egui::Key::ArrowUp, false), key(egui::Key::Escape, true)],
+        );
+        assert!(!palette.open);
+        frame(&mut palette, 0.032, vec![key(egui::Key::Escape, false)]);
+        // Match the Getting Started setting write's in-memory effect without
+        // touching real user settings. Keep the same egui context and layout.
+        theme::set_reduce_motion(&ctx, true);
+        palette.request_open();
+        frame(&mut palette, 0.04, vec![]);
+        let early = frame(&mut palette, 0.045, vec![]);
+        frame(&mut palette, 0.5, vec![]);
+        let late = frame(&mut palette, 0.51, vec![]);
+        assert_eq!(palette.cursor, 0);
+        assert_eq!(
+            (
+                visible(&early, first),
+                visible(&late, first),
+                visible(&late, last)
+            ),
+            (true, true, false),
+            "a reopened reduced-motion palette must retain the first row, not the old target",
+        );
+
+        frame(&mut palette, 0.52, vec![key(egui::Key::ArrowUp, true)]);
+        let reduced_last = frame(&mut palette, 0.521, vec![key(egui::Key::ArrowUp, false)]);
+        assert_eq!(palette.cursor, items.len() - 1);
+        assert!(visible(&reduced_last, last));
+
+        frame(&mut palette, 0.53, vec![key(egui::Key::Escape, true)]);
+        assert!(!palette.open);
+        frame(&mut palette, 0.531, vec![key(egui::Key::Escape, false)]);
+        theme::set_reduce_motion(&ctx, false);
+        palette.request_open();
+        frame(&mut palette, 0.54, vec![]);
+        frame(&mut palette, 0.9, vec![]);
+        let settled_default = frame(&mut palette, 0.91, vec![]);
+        assert_eq!(palette.cursor, 0);
+        assert!(visible(&settled_default, first));
+        assert!(!visible(&settled_default, last));
+
+        frame(&mut palette, 0.92, vec![key(egui::Key::ArrowUp, true)]);
+        let default_early = frame(&mut palette, 0.921, vec![key(egui::Key::ArrowUp, false)]);
+        assert_eq!(palette.cursor, items.len() - 1);
+        assert!(
+            !visible(&default_early, last),
+            "turning motion back on should retain the tween"
+        );
+        frame(&mut palette, 1.3, vec![]);
+        let default_late = frame(&mut palette, 1.31, vec![]);
+        assert!(visible(&default_late, last));
     }
 
     #[test]

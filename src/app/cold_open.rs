@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub(super) struct Failure {
     basename: String,
     reason: String,
+    geometry_drop_hint: bool,
     details_open: std::cell::Cell<bool>,
 }
 
@@ -26,6 +27,8 @@ pub(super) fn load(path: PathBuf) -> Result<(Project, PathBuf, Vec<u8>), Failure
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "ファイル名不明".into()),
             reason,
+            geometry_drop_hint: path.is_file()
+                && crate::file_picker::FileTask::dropped_import_kind(&path).is_some(),
             details_open: std::cell::Cell::new(false),
         }),
     }
@@ -97,7 +100,14 @@ impl Failure {
             ui.set_width((ctx.content_rect().width() - 64.0).clamp(260.0, 440.0));
             ui.heading("指定された作品を開けませんでした");
             ui.label(egui::RichText::new(redact_details(&self.basename)).strong());
-            ui.label("読み込みに失敗しました。形式とファイルの状態を確認してください。");
+            if self.geometry_drop_hint {
+                ui.label("この拡張子は形状の読み込み用です。");
+                ui.label(
+                    "閉じて上部の「混合」に切り替え、ファイルをキャンバスにドロップしてください。",
+                );
+            } else {
+                ui.label("読み込みに失敗しました。形式とファイルの状態を確認してください。");
+            }
             ui.label("元のファイルは変更していません。");
             ui.add_space(6.0);
             let expanded = self.details_open.get();
@@ -263,6 +273,62 @@ mod tests {
     }
 
     #[test]
+    fn existing_geometry_passes_through_the_failed_launch_recovery_with_a_drop_hint() {
+        let folder = Temp::new();
+        let path = folder.0.join("小さな 部品.StL");
+        let stl = b"solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid a\n";
+        fs::write(&path, stl).unwrap();
+        let failure = load(path.clone()).unwrap_err();
+        assert!(failure.geometry_drop_hint);
+        assert_eq!(failure.basename, "小さな 部品.StL");
+        let missing = folder.0.join("見つからない.step");
+        assert!(!load(missing).unwrap_err().geometry_drop_hint);
+        let project = folder.0.join("壊れた.morph");
+        fs::write(&project, b"invalid project").unwrap();
+        assert!(!load(project).unwrap_err().geometry_drop_hint);
+        let others = folder.0.join("画像.png");
+        fs::write(&others, b"unsupported").unwrap();
+        assert!(!load(others).unwrap_err().geometry_drop_hint);
+
+        let ctx = egui::Context::default();
+        let show = |time| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(540., 390.),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let _ = failure.show(ctx);
+                },
+            )
+        };
+        let _ = show(0.);
+        let ui = show(0.5);
+        for line in [
+            "小さな 部品.StL",
+            "この拡張子は形状の読み込み用です。",
+            "閉じて上部の「混合」に切り替え、ファイルをキャンバスにドロップしてください。",
+            "元のファイルは変更していません。",
+            "閉じる",
+        ] {
+            assert!(
+                ui.shapes.iter().any(|s| label(&s.shape, line).is_some()),
+                "missing: {line}"
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), stl);
+        assert!(
+            !failure
+                .copy_text()
+                .contains(folder.0.to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
     fn display_fixture_redacts_paths_credentials_and_long_details() {
         let failure = Failure {
             basename: "作品.morph".into(),
@@ -270,6 +336,7 @@ mod tests {
                 "読み込み失敗 token=SECRET password=PASS C:\\Users\\name\\private.morph https://example.test/path foo@example.test {}",
                 "非常に長い診断内容".repeat(300)
             ),
+            geometry_drop_hint: false,
             details_open: std::cell::Cell::new(false),
         };
         let copied = failure.copy_text();
@@ -339,6 +406,7 @@ mod tests {
         let failure = Failure {
             basename: "作品.MORPH".into(),
             reason: "読み込めない形式です".into(),
+            geometry_drop_hint: false,
             details_open: std::cell::Cell::new(false),
         };
         for (button, expected) in [

@@ -1432,20 +1432,54 @@ fn save_setting_lines_to(path: &Path, lines: &[&str]) -> Result<(), String> {
     if lines.is_empty() {
         return Ok(());
     }
+    transform_settings_at(path, |old| Ok((replace_settings(old, lines)?, ())))
+}
+
+/// Derive an update from the current value, not a caller's old snapshot.
+/// This uses one read/modify/publish path. It is not a cross-process lock.
+pub(crate) fn update_setting_value<T>(
+    key: &str,
+    update: impl FnOnce(Option<&str>) -> Result<(Option<String>, T), String>,
+) -> Result<T, String> {
+    if key.is_empty() || key.contains(['=', '\r', '\n']) {
+        return Err("設定の形式が正しくありません。".into());
+    }
+    let path = settings_path().ok_or("設定を保存する場所が見つかりません。")?;
+    let prefix = format!("{key}=");
+    transform_settings_at(&path, |old| {
+        let current = old
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .map(str::trim);
+        let (value, result) = update(current)?;
+        let text = if let Some(value) = value {
+            replace_settings(old, &[&format!("{prefix}{value}")])?
+        } else {
+            old.to_owned()
+        };
+        Ok((text, result))
+    })
+}
+
+fn transform_settings_at<T>(
+    path: &Path,
+    update: impl FnOnce(&str) -> Result<(String, T), String>,
+) -> Result<T, String> {
     let old = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         // A failed read must not turn into a successful but destructive write.
         Err(e) => return Err(format!("既存の設定を読み込めません: {e}")),
     };
-    let text = replace_settings(&old, lines)?;
-    if text == old {
-        return Ok(());
+    let (text, result) = update(&old)?;
+    if text != old {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("設定フォルダーを作れません: {e}"))?;
+        }
+        nodes::persistence::save_bytes_atomic(path, text.as_bytes())?;
     }
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| format!("設定フォルダーを作れません: {e}"))?;
-    }
-    nodes::persistence::save_bytes_atomic(path, text.as_bytes())
+    Ok(result)
 }
 
 fn replace_settings(old: &str, lines: &[&str]) -> Result<String, String> {
@@ -1711,6 +1745,12 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = std::env::temp_dir().join(format!(
             "nodes-startup-settings-{}-{stamp}",
             std::process::id()

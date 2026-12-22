@@ -207,6 +207,7 @@ impl egui::Plugin for ReturnFocus {
 pub enum PickerEvent {
     Cancelled,
     Chosen(PathBuf),
+    ConfirmedSaveCopy { path: PathBuf, revision: Vec<u8> },
 }
 
 struct Entry {
@@ -230,7 +231,10 @@ pub struct FilePicker {
     error: Option<String>,
     truncated: bool,
     overwrite: Option<PathBuf>,
+    copy_overwrite_revision: Option<Vec<u8>>,
     focus_filename: bool,
+    defer_filename_focus_to_picker: bool,
+    filename_enter_must_be_fresh: bool,
     focus_overwrite_back: bool,
     capture_return_focus: bool,
     return_focus: Option<egui::Id>,
@@ -256,7 +260,10 @@ impl FilePicker {
             error: None,
             truncated: false,
             overwrite: None,
+            copy_overwrite_revision: None,
             focus_filename: true,
+            defer_filename_focus_to_picker: false,
+            filename_enter_must_be_fresh: false,
             focus_overwrite_back: false,
             capture_return_focus: true,
             return_focus: None,
@@ -266,12 +273,20 @@ impl FilePicker {
         picker
     }
 
+    /// A Save As launched from another modal cannot claim keyboard focus
+    /// during that prior dialog's final egui pass.
+    pub(crate) fn defer_filename_focus_to_picker(&mut self) {
+        self.defer_filename_focus_to_picker = true;
+        self.filename_enter_must_be_fresh = true;
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PickerEvent> {
         // Capture once, before the modal gives focus to its filename field.
         if std::mem::take(&mut self.capture_return_focus) {
             self.return_focus = ctx.memory(|memory| memory.focused());
         }
         let was_composing = self.ime_composing;
+        let held_escape = ctx.input(|input| repeat_only_escape(&input.events));
         let mut composing_this_frame = false;
         ctx.input(|input| {
             for event in &input.events {
@@ -293,7 +308,14 @@ impl FilePicker {
             && !self.ime_composing
             && !composing_this_frame
             && ctx.input(|input| {
-                input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
+                input.modifiers == egui::Modifiers::NONE
+                    && if self.filename_enter_must_be_fresh {
+                        input.events.iter().any(|event| matches!(event,
+                            egui::Event::Key { key: egui::Key::Enter, pressed: true,
+                                repeat: false, modifiers, .. } if *modifiers == egui::Modifiers::NONE))
+                    } else {
+                        input.key_pressed(egui::Key::Enter)
+                    }
             });
         let return_key = enter.then_some(egui::KeyboardShortcut::new(
             egui::Modifiers::NONE,
@@ -308,7 +330,14 @@ impl FilePicker {
         let mut activate_file = false;
         let mut go_to_location = false;
         let mut submit = false;
-        let response = egui::Modal::new(egui::Id::new("morphlet_file_picker"))
+        let modal = egui::Id::new("morphlet_file_picker");
+        let picker_owns_focus = self.defer_filename_focus_to_picker
+            && ctx.memory(|memory| {
+                memory
+                    .top_modal_layer()
+                    .is_some_and(|layer| layer.id == modal)
+            });
+        let response = egui::Modal::new(modal)
             .frame(
                 egui::Frame::popup(&ctx.style())
                     .inner_margin(16)
@@ -351,6 +380,7 @@ impl FilePicker {
                         }
                         if back.clicked() {
                             self.overwrite = None;
+                            self.copy_overwrite_revision = None;
                             self.focus_filename = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -406,8 +436,15 @@ impl FilePicker {
                     .corner_radius(6)
                     .inner_margin(5)
                     .show(ui, |ui| {
+                        let reduced_motion = crate::theme::reduce_motion(ctx);
+                        let entries_id = if reduced_motion {
+                            "morphlet_picker_entries_reduced_motion"
+                        } else {
+                            "morphlet_picker_entries"
+                        };
                         egui::ScrollArea::vertical()
-                            .id_salt("morphlet_picker_entries")
+                            .id_salt(entries_id)
+                            .animated(!reduced_motion)
                             .auto_shrink([false, false])
                             .max_height(list_height)
                             .min_scrolled_height(list_height)
@@ -525,9 +562,13 @@ impl FilePicker {
                             .desired_width(ui.available_width())
                             .hint_text(format!("作品.{}", self.task.extension())),
                     );
-                    if self.focus_filename {
+                    if self.focus_filename
+                        && (!self.defer_filename_focus_to_picker
+                            || (picker_owns_focus && !ui.is_sizing_pass() && field.enabled()))
+                    {
                         field.request_focus();
                         self.focus_filename = false;
+                        self.defer_filename_focus_to_picker = false;
                     }
                     if field.changed() {
                         self.selected_file = None;
@@ -586,11 +627,14 @@ impl FilePicker {
         // Escape first belongs to Japanese IME candidate cancellation. It must
         // not discard the picker on the frame that ends a composition, even if
         // the backend delivered both its start and end in that same frame.
-        let should_close = if was_composing || self.ime_composing || composing_this_frame {
-            response.backdrop_response.clicked() || response.response.should_close()
-        } else {
-            response.should_close()
-        };
+        // If the first Escape ended IME composition, its later repeat
+        // must not close the picker. A fresh keyboard press can still do so.
+        let should_close =
+            if was_composing || self.ime_composing || composing_this_frame || held_escape {
+                response.backdrop_response.clicked() || response.response.should_close()
+            } else {
+                response.should_close()
+            };
         if should_close {
             self.restore_return_focus(ctx, response.is_top_modal);
             return Some(PickerEvent::Cancelled);
@@ -665,6 +709,7 @@ impl FilePicker {
                 self.selected_file = None;
                 self.error = None;
                 self.overwrite = None;
+                self.copy_overwrite_revision = None;
                 if self.task.picks_existing() {
                     self.filename.clear();
                 }
@@ -813,6 +858,22 @@ impl FilePicker {
                 }
             };
         }
+        if self.task == FileTask::SaveCopy {
+            return match copy_destination_revision(&path) {
+                Ok(Some(bytes)) => {
+                    self.overwrite = Some(path);
+                    self.copy_overwrite_revision = Some(bytes);
+                    self.focus_overwrite_back = true;
+                    self.error = None;
+                    None
+                }
+                Ok(None) => Some(PickerEvent::Chosen(path)),
+                Err(error) => {
+                    self.error = Some(error);
+                    None
+                }
+            };
+        }
         match path.try_exists() {
             Ok(true) if !path.is_file() => {
                 self.error = Some(
@@ -837,6 +898,19 @@ impl FilePicker {
 
     fn confirm_overwrite(&mut self) -> Option<PickerEvent> {
         let path = self.overwrite.take()?;
+        if self.task == FileTask::SaveCopy {
+            let revision = self.copy_overwrite_revision.take();
+            if let Some(revision) = revision
+                && matches!(copy_destination_revision(&path), Ok(Some(now)) if now == revision)
+            {
+                return Some(PickerEvent::ConfirmedSaveCopy { path, revision });
+            }
+            self.error = Some(
+                "確認後にコピー先が変わりました。保存先を確認し、もう一度操作してください。".into(),
+            );
+            self.focus_filename = true;
+            return None;
+        }
         if self.task.is_geometry_export()
             && let Err(error) = export_destination_exists(&path)
         {
@@ -904,6 +978,17 @@ fn export_access_error(path: &Path, error: &std::io::Error) -> String {
             "書き出し先を確認できませんでした: {}: {error}",
             path.display()
         )
+    }
+}
+
+fn copy_destination_revision(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !meta.permissions().readonly() => {
+            nodes::persistence::load_with_bytes(path).map(|(_, bytes)| Some(bytes))
+        }
+        Ok(_) => Err("コピー先が通常の書き込み可能な作品ファイルではありません。".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("コピー先を確認できませんでした: {error}")),
     }
 }
 
@@ -1122,6 +1207,27 @@ fn keep_best_entries(entries: &mut Vec<Entry>) {
     }
 }
 
+fn repeat_only_escape(events: &[egui::Event]) -> bool {
+    let mut repeated = false;
+    for event in events {
+        if let egui::Event::Key {
+            key: egui::Key::Escape,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } = event
+            && modifiers.matches_logically(egui::Modifiers::NONE)
+        {
+            if !repeat {
+                return false;
+            }
+            repeated = true;
+        }
+    }
+    repeated
+}
+
 #[cfg(test)]
 mod directory_listing_tests {
     use super::*;
@@ -1172,6 +1278,62 @@ mod directory_listing_tests {
             assert!(frame(vec![key(false)]).is_none());
             assert!(matches!(
                 frame(vec![key(true)]),
+                Some(PickerEvent::Cancelled)
+            ));
+        }
+    }
+
+    #[test]
+    fn held_escape_after_composition_does_not_close_picker_but_a_fresh_press_does() {
+        let dir = temp_directory("batched-ime");
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for end in [
+            egui::ImeEvent::Commit("作品".into()),
+            egui::ImeEvent::Disabled,
+        ] {
+            let ctx = egui::Context::default();
+            let mut picker =
+                FilePicker::new(FileTask::Save, dir.0.clone(), "スケッチ.morph".into());
+            let mut frame = |events| {
+                let mut event = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| event = event.take().or_else(|| picker.show(ctx)),
+                );
+                event
+            };
+            assert!(frame(vec![]).is_none());
+            assert!(frame(vec![]).is_none());
+            assert!(
+                frame(vec![
+                    egui::Event::Ime(egui::ImeEvent::Enabled),
+                    egui::Event::Ime(egui::ImeEvent::Preedit("さくひん".into())),
+                    egui::Event::Ime(end),
+                    key(true),
+                ])
+                .is_none()
+            );
+            assert!(
+                frame(vec![key(true)]).is_none(),
+                "a repeated Escape from the stopped composition dismissed the picker"
+            );
+            // Allow a genuinely fresh logical press in the same frame as
+            // the release, even when a repeated press preceded both.
+            assert!(matches!(
+                frame(vec![key(true), key(false), key(true)]),
                 Some(PickerEvent::Cancelled)
             ));
         }
@@ -1248,6 +1410,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(format!(
             "nodes-picker-{label}-{}-{nonce}",
             std::process::id()
@@ -1303,18 +1471,56 @@ mod directory_listing_tests {
         }
     }
 
+    #[test]
+    fn save_copy_overwrite_confirmation_is_bound_to_the_exact_destination_bytes() {
+        let folder = temp_directory("stale-save-copy");
+        let path = folder.0.join("作品の控え.morph");
+        let project = |name| nodes::persistence::Project::new(name, nodes::model::Graph::default());
+        nodes::persistence::save(&path, &project("Revision A")).unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut picker = FilePicker::new(
+            FileTask::SaveCopy,
+            folder.0.clone(),
+            "作品の控え.morph".into(),
+        );
+        assert!(picker.choose().is_none());
+        assert_eq!(picker.overwrite.as_deref(), Some(path.as_path()));
+        nodes::persistence::save(&path, &project("Revision B")).unwrap();
+        let replacement = fs::read(&path).unwrap();
+        assert_eq!(original.len(), replacement.len());
+        assert_ne!(original, replacement);
+        assert!(
+            picker.confirm_overwrite().is_none(),
+            "approval cannot apply to a different revision"
+        );
+        assert!(
+            picker
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("コピー先が変わりました")
+        );
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+        assert!(picker.choose().is_none());
+        assert!(matches!(picker.confirm_overwrite(),
+           Some(PickerEvent::ConfirmedSaveCopy {path: p, revision}) if p == path && revision == replacement));
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+    }
+
     #[cfg(windows)]
     #[test]
     fn project_save_copy_uses_the_existing_overwrite_confirmation() {
         let directory = temp_directory("project-copy");
         let existing = directory.0.join("copy.morph");
-        fs::write(&existing, b"previous").unwrap();
+        let project = nodes::persistence::Project::new("previous", nodes::model::Graph::default());
+        nodes::persistence::save(&existing, &project).unwrap();
+        let existing_bytes = fs::read(&existing).unwrap();
 
         for task in [FileTask::Save, FileTask::SaveCopy] {
             let mut picker = FilePicker::new(task, directory.0.clone(), "copy".into());
             assert!(picker.choose().is_none());
             assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
-            assert_eq!(fs::read(&existing).unwrap(), b"previous");
+            assert_eq!(fs::read(&existing).unwrap(), existing_bytes);
 
             let mut picker = FilePicker::new(task, directory.0.clone(), "new-copy".into());
             assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path))
@@ -1571,6 +1777,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!(
+            "{id}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(format!("nodes-picker-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
         let directory = TempDirectory(path);
@@ -1661,6 +1873,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!(
+            "{id}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path =
             std::env::temp_dir().join(format!("nodes-picker-ext-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
@@ -1839,6 +2057,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!(
+            "{id}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path =
             std::env::temp_dir().join(format!("nodes-picker-enter-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
@@ -1956,6 +2180,216 @@ mod directory_listing_tests {
         // egui resolves backward traversal at the next pass.
         assert!(keyboard_picker_frame(ctx, picker, egui::Modifiers::NONE, vec![]).is_none());
         assert_ne!(ctx.memory(|m| m.focused()).unwrap(), filename_id);
+    }
+
+    #[test]
+    fn reduced_picker_reopen_does_not_inherit_an_older_smooth_scroll_target() {
+        fn visible(output: &egui::FullOutput, expected: &str) -> bool {
+            fn contains(clip: egui::Rect, shape: &egui::Shape, expected: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        text.galley.text().trim() == expected
+                            && clip.contains(text.pos + text.galley.size() * 0.5)
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().any(|shape| contains(clip, shape, expected))
+                    }
+                    _ => false,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .any(|shape| contains(shape.clip_rect, &shape.shape, expected))
+        }
+        let directory = temp_directory("picker-motion-toggle");
+        for i in 0..6 {
+            fs::write(directory.0.join(format!("作品{i:02}.morph")), b"keep").unwrap();
+        }
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+        crate::theme::set_reduce_motion(&ctx, false);
+        let new_picker = || {
+            let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), String::new());
+            picker.shortcuts.clear();
+            picker
+        };
+        let mut picker = new_picker();
+        let frame = |picker: &mut FilePicker, time, height, modifiers, events| {
+            let mut result = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    modifiers,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., height),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| result = result.take().or_else(|| picker.show(ctx)),
+            );
+            (output, result)
+        };
+        let plain = egui::Modifiers::NONE;
+        let shift = egui::Modifiers::SHIFT;
+        for time in [0., 0.1, 0.2] {
+            assert!(frame(&mut picker, time, 680., plain, vec![]).1.is_none());
+        }
+        frame(
+            &mut picker,
+            0.21,
+            680.,
+            shift,
+            vec![picker_key_event(egui::Key::Tab, shift)],
+        );
+        let (wide, result) = frame(&mut picker, 0.22, 680., plain, vec![]);
+        assert!(result.is_none());
+        assert!(visible(&wide, "作品05.morph"));
+        let (resized, _) = frame(&mut picker, 0.23, 432., plain, vec![]);
+        assert!(!visible(&resized, "作品05.morph"));
+        assert!(matches!(
+            frame(
+                &mut picker,
+                0.231,
+                432.,
+                plain,
+                vec![picker_key_event(egui::Key::Escape, plain)]
+            )
+            .1,
+            Some(PickerEvent::Cancelled)
+        ));
+        let mut released = picker_key_event(egui::Key::Escape, plain);
+        if let egui::Event::Key { pressed, .. } = &mut released {
+            *pressed = false;
+        }
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some(0.232),
+                events: vec![released],
+                ..Default::default()
+            },
+            |_| {},
+        );
+        crate::theme::set_reduce_motion(&ctx, true);
+        let mut picker = new_picker();
+        let (_, result) = frame(&mut picker, 0.24, 432., plain, vec![]);
+        assert!(result.is_none());
+        let (early, _) = frame(&mut picker, 0.25, 432., plain, vec![]);
+        frame(&mut picker, 0.6, 432., plain, vec![]);
+        let (late, result) = frame(&mut picker, 0.61, 432., plain, vec![]);
+        assert!(result.is_none());
+        assert!(picker.selected_file.is_none());
+        assert_eq!(
+            (
+                visible(&early, "作品00.morph"),
+                visible(&late, "作品00.morph"),
+                visible(&late, "作品05.morph")
+            ),
+            (true, true, false),
+            "new reduced-motion picker must not animate to the previous modal's focused row",
+        );
+    }
+
+    #[test]
+    fn opening_with_reduced_motion_reveals_keyboard_focused_file_without_tween() {
+        fn visible(output: &egui::FullOutput, expected: &str) -> bool {
+            fn contains(clip: egui::Rect, shape: &egui::Shape, expected: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        text.galley.text().trim() == expected
+                            && clip.contains(text.pos + text.galley.size() * 0.5)
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().any(|shape| contains(clip, shape, expected))
+                    }
+                    _ => false,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .any(|shape| contains(shape.clip_rect, &shape.shape, expected))
+        }
+        fn probe(enabled: bool) -> (bool, bool) {
+            let directory = temp_directory("open-picker-motion");
+            for i in 0..6 {
+                fs::write(directory.0.join(format!("作品{i:02}.morph")), b"keep").unwrap();
+            }
+            let target = directory.0.join("作品05.morph");
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+            crate::theme::set_reduce_motion(&ctx, enabled);
+            let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), String::new());
+            picker.shortcuts.clear();
+            let frame = |picker: &mut FilePicker, time, height, mods, events| {
+                let mut result = None;
+                let output = ctx.run(
+                    egui::RawInput {
+                        time: Some(time),
+                        modifiers: mods,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(700., height),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| result = result.take().or_else(|| picker.show(ctx)),
+                );
+                (output, result)
+            };
+            let plain = egui::Modifiers::NONE;
+            for time in [0., 0.1, 0.2] {
+                let (_, event) = frame(&mut picker, time, 680., plain, vec![]);
+                assert!(event.is_none());
+            }
+            let initial = ctx.memory(|memory| memory.focused()).unwrap();
+            let shift = egui::Modifiers::SHIFT;
+            let tab = picker_key_event(egui::Key::Tab, shift);
+            assert!(frame(&mut picker, 0.21, 680., shift, vec![tab]).1.is_none());
+            let (wide, event) = frame(&mut picker, 0.22, 680., plain, vec![]);
+            assert!(event.is_none());
+            assert!(visible(&wide, "作品05.morph"));
+            let file_focus = ctx.memory(|memory| memory.focused()).unwrap();
+            assert_ne!(file_focus, initial);
+            let (resized, event) = frame(&mut picker, 0.23, 432., plain, vec![]);
+            assert!(!visible(&resized, "作品05.morph"));
+            assert!(event.is_none());
+            let (early, event) = frame(&mut picker, 0.231, 432., plain, vec![]);
+            assert!(event.is_none());
+            frame(&mut picker, 0.6, 432., plain, vec![]);
+            let (late, event) = frame(&mut picker, 0.61, 432., plain, vec![]);
+            assert!(event.is_none());
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(file_focus));
+            let (_, choice) = frame(
+                &mut picker,
+                0.62,
+                432.,
+                plain,
+                vec![picker_key_event(egui::Key::Enter, plain)],
+            );
+            assert!(
+                matches!(&choice, Some(PickerEvent::Chosen(path)) if path == &target),
+                "choice={choice:?}"
+            );
+            assert_eq!(fs::read(&target).unwrap(), b"keep");
+            (
+                visible(&early, "作品05.morph"),
+                visible(&late, "作品05.morph"),
+            )
+        }
+        assert_eq!(
+            probe(false),
+            (false, true),
+            "default smooth scroll must stay"
+        );
+        assert_eq!(
+            probe(true),
+            (true, true),
+            "reduced motion should reveal the row on its next draw"
+        );
     }
 
     #[test]
@@ -2186,6 +2620,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!(
+            "{id}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(format!("nodes-picker-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
         let directory = TempDirectory(path);

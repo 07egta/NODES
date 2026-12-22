@@ -5,6 +5,7 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::gcode::{self, GcodeReport, GcodeSettings, Preset};
 use nodes::model::Tree;
+use nodes::printer_link;
 use nodes::printer_presets::{self as table, PrinterSpec};
 
 /// Most matches shown at once in the picker. Narrow the search for more.
@@ -42,7 +43,12 @@ fn printer_picker(ui: &mut egui::Ui, settings: &mut GcodeSettings, query: &mut S
     );
     let hits: Vec<usize> = table::search(query)
         .into_iter()
-        .filter(|&i| !table::PRINTERS[i].clay)
+        // The vase writer works in corner-origin design coordinates, so centre-origin machines
+        // and clay extruders are not offered here.
+        .filter(|&i| {
+            let p = &table::PRINTERS[i];
+            !p.clay && p.origin == table::Origin::Corner
+        })
         .take(PICKER_LIMIT)
         .collect();
     // The list stays folded until the user searches or opens it, so the
@@ -395,6 +401,128 @@ pub(crate) fn rendered_script_widget_id(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn draft_text(ctx: &egui::Context, id: nodes::model::NodeId) -> Option<String> {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key())
+            .buffers
+            .get(&id)
+            .map(|(draft, _)| draft.clone())
+    })
+}
+
+/// Number of still-relevant G-code drafts above the persisted byte limit.
+pub(crate) fn oversized_script_draft_count(
+    ctx: &egui::Context,
+    graph: &nodes::model::Graph,
+) -> usize {
+    let max = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        graph
+            .nodes
+            .iter()
+            .filter(|node| {
+                edits.widgets.get(&node.id) == Some(&node.kind)
+                    && edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
+                        base == &node.script && draft != base && draft.len() > max
+                    })
+            })
+            .count()
+    })
+}
+
+/// Explicitly discard only oversized G-code drafts. Valid drafts and the saved
+/// script text are left alone.
+pub(crate) fn discard_oversized_script_drafts(
+    ctx: &egui::Context,
+    graph: &nodes::model::Graph,
+) -> bool {
+    let max = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
+    let (discarded, retired) = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        let ids: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|node| {
+                edits.widgets.get(&node.id) == Some(&node.kind)
+                    && edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
+                        base == &node.script && draft != base && draft.len() > max
+                    })
+            })
+            .map(|node| node.id)
+            .collect();
+        for id in &ids {
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = ids
+            .iter()
+            .map(|&id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        (!ids.is_empty(), retired)
+    });
+    release_retired_script_focus(ctx, &retired);
+    discarded
+}
+
+/// Explicitly discard every unapplied G-code draft. Used only by the user's
+/// explicit "discard and continue" decision on a departing document; drafts
+/// that can still be applied are handled by `apply_valid_script_drafts`.
+pub(crate) fn discard_changed_script_drafts(ctx: &egui::Context) -> bool {
+    let (discarded, retired) = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        let ids: Vec<_> = edits.buffers.keys().copied().collect();
+        for id in &ids {
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = ids
+            .iter()
+            .map(|&id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        (!ids.is_empty(), retired)
+    });
+    release_retired_script_focus(ctx, &retired);
+    discarded
+}
+
+/// Node IDs whose edited G-code draft can survive a history move from
+/// `previous` to `graph`: the same node, kind, and saved source must remain.
+fn retained_script_edit_ids(
+    edits: &ScriptEditDocument,
+    previous: &nodes::model::Graph,
+    graph: &nodes::model::Graph,
+) -> std::collections::BTreeSet<nodes::model::NodeId> {
+    // Both history snapshots already exist. Compare saved scripts by borrowed
+    // text, and retire a same-kind widget if its base changed: otherwise the
+    // old local TextEdit Undo can replay pre-history text.
+    let scripts: std::collections::BTreeMap<_, _> = previous
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            edits
+                .widgets
+                .get(&node.id)
+                .is_some_and(|&kind| kind == node.kind)
+                .then_some((node.id, (node.kind, node.script.as_str())))
+        })
+        .collect();
+    graph
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            (scripts.get(&node.id) == Some(&(node.kind, node.script.as_str()))).then_some(node.id)
+        })
+        .collect()
+}
+
 /// A successful history step can retire one node and make its numeric ID
 /// reusable. Keep drafts for editor nodes still present with the same kind.
 pub(crate) fn script_graph_restored(
@@ -408,28 +536,7 @@ pub(crate) fn script_graph_restored(
         if edits.widgets.is_empty() {
             return Vec::new();
         }
-        // Both history snapshots already exist. Compare saved scripts by
-        // borrowed text, and retire a same-kind widget if its base changed:
-        // otherwise the old local TextEdit Undo can replay pre-history text.
-        let scripts: std::collections::BTreeMap<_, _> = previous
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                edits
-                    .widgets
-                    .get(&node.id)
-                    .is_some_and(|&kind| kind == node.kind)
-                    .then_some((node.id, (node.kind, node.script.as_str())))
-            })
-            .collect();
-        let retained: std::collections::BTreeSet<_> = graph
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                (scripts.get(&node.id) == Some(&(node.kind, node.script.as_str())))
-                    .then_some(node.id)
-            })
-            .collect();
+        let retained = retained_script_edit_ids(edits, previous, graph);
         let removed: Vec<_> = edits
             .widgets
             .keys()
@@ -450,6 +557,129 @@ pub(crate) fn script_graph_restored(
         retired
     });
     release_retired_script_focus(ctx, &retired);
+}
+
+/// Count any unapplied G-code drafts, valid or oversized.
+pub(crate) fn changed_script_draft_count(ctx: &egui::Context) -> usize {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key())
+            .buffers
+            .len()
+    })
+}
+
+/// Number of unapplied G-code drafts that a history move from `previous` to
+/// `graph` would retire.
+pub(crate) fn affected_script_draft_count(
+    ctx: &egui::Context,
+    previous: &nodes::model::Graph,
+    graph: &nodes::model::Graph,
+) -> usize {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        if edits.widgets.is_empty() {
+            return 0;
+        }
+        let retained = retained_script_edit_ids(edits, previous, graph);
+        edits
+            .buffers
+            .keys()
+            .filter(|id| !retained.contains(id))
+            .count()
+    })
+}
+
+/// Explicitly discard only the G-code drafts a history move would retire.
+/// Drafts that remain valid for the target graph are left untouched.
+pub(crate) fn discard_affected_script_drafts(
+    ctx: &egui::Context,
+    previous: &nodes::model::Graph,
+    graph: &nodes::model::Graph,
+) -> bool {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        if edits.widgets.is_empty() {
+            return Vec::new();
+        }
+        let retained = retained_script_edit_ids(edits, previous, graph);
+        let ids: Vec<_> = edits
+            .buffers
+            .keys()
+            .filter(|id| !retained.contains(id))
+            .copied()
+            .collect();
+        for id in &ids {
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = ids
+            .into_iter()
+            .map(|id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    release_retired_script_focus(ctx, &retired);
+    !retired.is_empty()
+}
+
+/// Actual changed G-code draft node IDs among the frozen delete targets.
+pub(crate) fn changed_script_draft_ids_for_nodes(
+    ctx: &egui::Context,
+    graph: &nodes::model::Graph,
+    targets: &std::collections::BTreeSet<nodes::model::NodeId>,
+) -> std::collections::BTreeSet<nodes::model::NodeId> {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        if edits.buffers.is_empty() {
+            return std::collections::BTreeSet::new();
+        }
+        graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                (targets.contains(&node.id)
+                    && edits.widgets.get(&node.id) == Some(&node.kind)
+                    && edits
+                        .buffers
+                        .get(&node.id)
+                        .is_some_and(|(draft, base)| base == &node.script && draft != base))
+                .then_some(node.id)
+            })
+            .collect()
+    })
+}
+
+/// Retire G-code editor state for deleted node IDs only. Call only after the
+/// graph deletion succeeded, so a refused delete keeps drafts and focus.
+pub(crate) fn retire_script_drafts_for_nodes(
+    ctx: &egui::Context,
+    targets: &std::collections::BTreeSet<nodes::model::NodeId>,
+) -> bool {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        let mut ids = Vec::new();
+        for &id in targets {
+            let had_widget = edits.widgets.remove(&id).is_some();
+            let had_buffer = edits.buffers.remove(&id).is_some();
+            if had_widget || had_buffer {
+                ids.push(id);
+            }
+        }
+        let retired: Vec<_> = ids
+            .into_iter()
+            .map(|id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    release_retired_script_focus(ctx, &retired);
+    !retired.is_empty()
 }
 
 fn release_retired_script_focus(ctx: &egui::Context, retired: &[egui::Id]) {
@@ -552,7 +782,12 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nod
 
 /// What the Gコード書き出し node shows in the inspector. Returns true when the
 /// 書き出す button was pressed.
-pub fn write_panel(ui: &mut egui::Ui, job: Option<&nodes::gcode_job::GcodeJob>) -> bool {
+pub fn write_panel(
+    ui: &mut egui::Ui,
+    job: Option<&nodes::gcode_job::GcodeJob>,
+    link: &mut PrinterLinkPanel,
+    file_name: &str,
+) -> bool {
     ui.add_space(6.);
     ui.label(RichText::new("書き出し").strong());
     let Some(job) = job else {
@@ -565,12 +800,261 @@ pub fn write_panel(ui: &mut egui::Ui, job: Option<&nodes::gcode_job::GcodeJob>) 
     ui.label(theme::small(
         "安全チェックでエラーがあると書き出せません。実機では未検証です。初回は必ず印刷を見守ってください。Bambu の .gcode.3mf は未対応（TODO）です。",
     ));
-    ui.button(
-        RichText::new(".gcode を書き出す…")
-            .strong()
-            .color(theme::TEAL),
-    )
-    .clicked()
+    let save = ui
+        .button(
+            RichText::new(".gcode を書き出す…")
+                .strong()
+                .color(theme::TEAL),
+        )
+        .clicked();
+    link.show(ui, job, file_name);
+    save
+}
+
+/// Sends the G-code to a LAN printer. Every network call starts from a button press.
+#[derive(Default)]
+pub struct PrinterLinkPanel {
+    loaded: bool,
+    kind: printer_link::PrinterKind,
+    address: String,
+    api_key: String,
+    start_print: bool,
+    dry_run: bool,
+    pending: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    message: Option<Result<String, String>>,
+}
+
+const SETTING_KIND: &str = "printer_link_kind";
+const SETTING_ADDRESS: &str = "printer_link_address";
+const SETTING_API_KEY: &str = "printer_link_api_key";
+
+impl PrinterLinkPanel {
+    fn load_once(&mut self) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        let snapshot = crate::ui_polish::SettingsSnapshot::load();
+        if let Some(kind) = snapshot
+            .get(SETTING_KIND)
+            .and_then(|key| printer_link::PrinterKind::from_key(&key))
+        {
+            self.kind = kind;
+        }
+        self.address = snapshot.get(SETTING_ADDRESS).unwrap_or_default();
+        self.api_key = snapshot.get(SETTING_API_KEY).unwrap_or_default();
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let kind = format!("{SETTING_KIND}={}", self.kind.key());
+        let address = format!("{SETTING_ADDRESS}={}", self.address.trim());
+        let key = format!("{SETTING_API_KEY}={}", self.api_key.trim());
+        crate::ui_polish::save_setting_lines(&[&kind, &address, &key])
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, job: &nodes::gcode_job::GcodeJob, file_name: &str) {
+        self.load_once();
+        self.poll(ui.ctx());
+        ui.add_space(8.);
+        egui::CollapsingHeader::new(theme::small("プリンターに送信（LAN）"))
+            .id_salt("gcode_printer_link")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(theme::small(
+                    "同じネットワークの Klipper（Moonraker）または OctoPrint に送ります。ボタンを押したときだけ通信します。",
+                ));
+                let busy = self.pending.is_some();
+                ui.horizontal(|ui| {
+                    ui.label("種類");
+                    egui::ComboBox::from_id_salt("printer_link_kind")
+                        .selected_text(self.kind.label())
+                        .show_ui(ui, |ui| {
+                            for kind in printer_link::PrinterKind::ALL {
+                                ui.selectable_value(&mut self.kind, kind, kind.label());
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("アドレス");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.address)
+                            .hint_text("192.168.1.20 または 192.168.1.20:7125")
+                            .desired_width(240.0),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("APIキー");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.api_key)
+                            .password(true)
+                            .hint_text("任意（OctoPrint は必須）")
+                            .desired_width(240.0),
+                    );
+                });
+                ui.checkbox(&mut self.start_print, "送信後に印刷を開始する");
+                ui.checkbox(&mut self.dry_run, "通信せず送信内容だけ確認する");
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(RichText::new("送信").strong().color(theme::TEAL)),
+                        )
+                        .clicked()
+                    {
+                        self.send_clicked(job, file_name);
+                    }
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("状態を確認"))
+                        .clicked()
+                    {
+                        self.status_clicked();
+                    }
+                    if busy {
+                        ui.spinner();
+                        ui.label(theme::small("通信中…"));
+                    }
+                });
+                match &self.message {
+                    Some(Ok(text)) => {
+                        ui.label(text.as_str());
+                    }
+                    Some(Err(text)) => {
+                        ui.colored_label(theme::ERROR, text.as_str());
+                    }
+                    None => {}
+                }
+            });
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = &self.pending else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(result) => {
+                self.pending = None;
+                self.message = Some(result);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.pending = None;
+                self.message = Some(Err("通信が途中で止まりました。".into()));
+            }
+        }
+    }
+
+    /// Validated address and key, or the Japanese reason they are not usable.
+    fn target(&self) -> Result<(printer_link::Target, Option<String>), String> {
+        let target = printer_link::Target::parse(self.kind, &self.address)?;
+        let key = printer_link::clean_api_key(&self.api_key)?;
+        Ok((target, key))
+    }
+
+    fn send_clicked(&mut self, job: &nodes::gcode_job::GcodeJob, file_name: &str) {
+        let (target, key) = match self.target() {
+            Ok(values) => values,
+            Err(error) => {
+                self.message = Some(Err(error));
+                return;
+            }
+        };
+        if let Err(error) = self.save() {
+            self.message = Some(Err(error));
+            return;
+        }
+        let gcode = match render_gcode(job) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.message = Some(Err(error));
+                return;
+            }
+        };
+        let (kind, start) = (self.kind, self.start_print);
+        if self.dry_run {
+            self.message = Some(
+                printer_link::plan_send(kind, &target, key.as_deref(), &gcode, file_name, start)
+                    .map(|requests| {
+                        let lines: Vec<String> = requests.iter().map(|r| r.describe()).collect();
+                        format!("確認のみ（通信なし）:\n{}", lines.join("\n"))
+                    }),
+            );
+            return;
+        }
+        let file_name = file_name.to_owned();
+        self.spawn(move || {
+            printer_link::send(
+                &printer_link::Net,
+                kind,
+                &target,
+                key.as_deref(),
+                &gcode,
+                &file_name,
+                start,
+            )
+        });
+    }
+
+    fn status_clicked(&mut self) {
+        let (target, key) = match self.target() {
+            Ok(values) => values,
+            Err(error) => {
+                self.message = Some(Err(error));
+                return;
+            }
+        };
+        if let Err(error) = self.save() {
+            self.message = Some(Err(error));
+            return;
+        }
+        let kind = self.kind;
+        if self.dry_run {
+            let lines: Vec<String> = printer_link::plan_status(kind, &target, key.as_deref())
+                .iter()
+                .map(|r| r.describe())
+                .collect();
+            self.message = Some(Ok(format!("確認のみ（通信なし）:\n{}", lines.join("\n"))));
+            return;
+        }
+        self.spawn(move || {
+            printer_link::fetch_status(&printer_link::Net, kind, &target, key.as_deref())
+                .map(|state| state.format())
+        });
+    }
+
+    fn spawn(&mut self, work: impl FnOnce() -> Result<String, String> + Send + 'static) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        match std::thread::Builder::new()
+            .name("printer-link".into())
+            .spawn(move || {
+                let _ = sender.send(work());
+            }) {
+            Ok(_) => {
+                self.pending = Some(receiver);
+                self.message = None;
+            }
+            Err(error) => {
+                self.message = Some(Err(format!("通信の準備に失敗しました: {error}")));
+            }
+        }
+    }
+}
+
+/// The G-code bytes exactly as the save button would write them (verified first).
+fn render_gcode(job: &nodes::gcode_job::GcodeJob) -> Result<Vec<u8>, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "nodes-printer-{}-{nanos}.gcode",
+        std::process::id()
+    ));
+    let result = nodes::gcode_nodes::write_job(&path, job)
+        .and_then(|_| std::fs::read(&path).map_err(|e| format!("一時ファイルを読めません: {e}")));
+    let _ = std::fs::remove_file(&path);
+    result
 }
 
 #[cfg(test)]

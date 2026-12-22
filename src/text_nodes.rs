@@ -70,7 +70,13 @@ pub fn summary(text: &str) -> String {
     let head: String = text
         .chars()
         .take(SUMMARY_CHARS)
-        .map(|c| if c == '\n' { ' ' } else { c })
+        .map(|c| match c {
+            // Keep pasted line separators and control characters out of the
+            // single-line preview without changing the stored text.
+            '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
         .collect();
     let more = if chars > SUMMARY_CHARS { " …" } else { "" };
     format!("文字列 · {chars} 文字 · 「{head}{more}」")
@@ -383,4 +389,16 @@ mod tests {
     fn summary_cuts_long_text_and_counts_characters() {
         assert_eq!(summary("あいう"), "文字列 · 3 文字 · 「あいう」");
     }
+}
+
+#[test]
+fn pasted_controls_do_not_split_text_preview() {
+    assert_eq!(
+        summary("図\r\n面\t甲\u{85}乙\u{2028}丙\u{2029}終"),
+        "文字列 · 12 文字 · 「図  面 甲 乙 丙 終」"
+    );
+    assert_eq!(
+        summary("寸法 １２．５"),
+        "文字列 · 7 文字 · 「寸法 １２．５」"
+    );
 }

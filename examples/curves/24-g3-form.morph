@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "name": "G3 で外周を固定した山と谷",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "plane_surface",
+        "name": "基準面",
+        "position": [
+          0,
+          170
+        ],
+        "params": {
+          "width": 80,
+          "depth": 60
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "surface_form_move",
+        "name": "外周 G3 の山",
+        "position": [
+          260,
+          115
+        ],
+        "params": {
+          "u": 0.43,
+          "v": 0.52,
+          "dx": 0,
+          "dy": 0,
+          "dz": 12,
+          "grade": 3,
+          "stiffness": 0.02
+        },
+        "inputs": {
+          "surface": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "surface_form_move",
+        "name": "外周を保って谷を作る",
+        "position": [
+          570,
+          115
+        ],
+        "params": {
+          "u": 0.69,
+          "v": 0.43,
+          "dx": 0,
+          "dy": 0,
+          "dz": -5,
+          "grade": 3,
+          "stiffness": 1.1
+        },
+        "inputs": {
+          "surface": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "surface_iso_curve",
+        "name": "横断面",
+        "position": [
+          870,
+          65
+        ],
+        "params": {
+          "axis": 1,
+          "t": 0.52,
+          "steps": 100
+        },
+        "inputs": {
+          "surface": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "surface_iso_curve",
+        "name": "縦断面",
+        "position": [
+          870,
+          355
+        ],
+        "params": {
+          "axis": 0,
+          "t": 0.43,
+          "steps": 100
+        },
+        "inputs": {
+          "surface": 2
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 5
+  },
+  "pan": [
+    60,
+    65
+  ],
+  "zoom": 0.68
+}
