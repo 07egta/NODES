@@ -20,6 +20,12 @@ fn saved_graph_identity_and_primary_routes_survive_repeated_reads() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stamp = format!(
+        "{stamp}-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let dir = Scratch(std::env::temp_dir().join(format!(
         "nodes-ai-read-baseline-{}-{stamp}",
         std::process::id()
