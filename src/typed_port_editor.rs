@@ -411,7 +411,10 @@ impl Editor {
         if !matches!(parts.next(), Some(Component::Normal(_)))
             || parts.next().is_some()
             || name.contains(['/', '\\', ':'])
-            || path.extension().and_then(|x| x.to_str()) != Some("morph")
+            || !path
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("morph"))
         {
             self.notice = "同じフォルダーに保存する新しい .morph の名前を入力してください。".into();
             return;
@@ -2106,6 +2109,149 @@ mod tests {
                 assert!(PortProject::load_tagged(dst.as_path()).is_ok());
             } else {
                 assert!(nodes::persistence::load(dst.as_path()).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn typed_and_normal_copy_accept_mixed_case_morph_preserving_spelling() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        for (index, (button, name)) in [
+            ("試験形式のコピーを保存", "試験作品.MORPH"),
+            ("通常形式のコピーを保存", "通常作品.MoRpH"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root = Scratch(std::env::temp_dir().join(format!(
+                "nodes-case-morph-copy-{}-{stamp}-{index}",
+                std::process::id()
+            )));
+            fs::create_dir(&root.0).unwrap();
+            let original = root.0.join("原本.morph");
+            let mut graph = Graph::default();
+            let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+            let add = graph.add(NodeKind::Add, [100., 0.]).unwrap();
+            let mut doc = PortProject::from_legacy(Project::new("作品", graph)).unwrap();
+            let y = PortRef {
+                node: point,
+                port: Y_PORT,
+            };
+            if index == 0 {
+                doc.connect(y, add, "a").unwrap();
+            }
+            let authored = doc.encode().unwrap();
+            fs::write(&original, &authored).unwrap();
+            let mut editor = Editor::open(original.clone()).unwrap();
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut paint = |e: &mut Editor, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(860., 680.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |c| eframe::App::update(e, c, &mut frame),
+                )
+            };
+            let real_click =
+                |editor: &mut Editor,
+                 paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                 label: &str| {
+                    let out = paint(editor, vec![]);
+                    let at = out
+                        .shapes
+                        .iter()
+                        .find_map(|s| find(&s.shape, label).filter(|p| s.clip_rect.contains(*p)))
+                        .unwrap_or_else(|| panic!("missing painted {label}"));
+                    let pointer = |pressed| egui::Event::PointerButton {
+                        pos: at,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    let _ = paint(editor, vec![egui::Event::PointerMoved(at), pointer(true)]);
+                    let _ = paint(editor, vec![pointer(false)]);
+                };
+            real_click(&mut editor, &mut paint, "作品-配線.morph");
+            let select_all = |pressed| egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            };
+            let _ = paint(&mut editor, vec![select_all(true)]);
+            let _ = paint(
+                &mut editor,
+                vec![select_all(false), egui::Event::Paste(name.into())],
+            );
+            assert_eq!(
+                editor.filename, name,
+                "fixture must paste the full file name"
+            );
+            real_click(&mut editor, &mut paint, button);
+            let destination = root.0.join(name);
+            assert_eq!(
+                editor.last_copy.as_deref(),
+                Some(destination.as_path()),
+                "mixed-case extension must be accepted: {}",
+                editor.notice
+            );
+            assert!(destination.is_file());
+            let written = fs::read(&destination).unwrap();
+            real_click(&mut editor, &mut paint, name);
+            let _ = paint(&mut editor, vec![select_all(true)]);
+            let _ = paint(
+                &mut editor,
+                vec![select_all(false), egui::Event::Paste("別形式.txt".into())],
+            );
+            assert_eq!(editor.filename, "別形式.txt");
+            real_click(&mut editor, &mut paint, button);
+            assert_eq!(editor.last_copy.as_deref(), Some(destination.as_path()));
+            assert!(editor.notice.contains(".morph"));
+            assert_eq!(fs::read(&destination).unwrap(), written);
+            assert!(!root.0.join("別形式.txt").exists());
+            assert_eq!(fs::read(&original).unwrap(), authored);
+            assert_eq!(editor.session.encoded(), authored);
+            let mut entries = fs::read_dir(&root.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect::<Vec<_>>();
+            entries.sort();
+            let mut exact = [
+                original.file_name().unwrap().to_os_string(),
+                destination.file_name().unwrap().to_os_string(),
+            ];
+            exact.sort();
+            assert_eq!(
+                entries, exact,
+                "no other filename or staging file was written"
+            );
+            if index == 0 {
+                let reopened = PortProject::load_tagged(&destination).unwrap();
+                assert_eq!(reopened.encode().unwrap(), authored);
+                assert_eq!(reopened.wires.len(), 1);
+            } else {
+                let reopened = nodes::persistence::load(&destination).unwrap();
+                assert_eq!(reopened.name, "作品");
+                assert_eq!(reopened.graph.nodes.len(), 2);
+                assert!(PortProject::load_tagged(&destination).is_err());
             }
         }
     }
