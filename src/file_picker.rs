@@ -309,6 +309,7 @@ impl FilePicker {
         let mut selection = None;
         let mut activate_file = false;
         let mut go_to_location = false;
+        let mut keyboard_location_focus = None;
         let mut submit = false;
         let response = egui::Modal::new(egui::Id::new("morphlet_file_picker"))
             .frame(
@@ -387,8 +388,18 @@ impl FilePicker {
                             .desired_width(available)
                             .hint_text("フォルダーの場所"),
                     );
-                    if ui.button("移動").clicked() || (enter && field.lost_focus()) {
+                    #[cfg(test)]
+                    ui.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::new("test-picker-ime-location-field"),
+                            (field.id, field.rect, field.interact_rect),
+                        );
+                    });
+                    if ui.button("移動").clicked() {
                         go_to_location = true;
+                    } else if enter && field.lost_focus() {
+                        go_to_location = true;
+                        keyboard_location_focus = Some(field.id);
                     }
                 });
 
@@ -599,6 +610,12 @@ impl FilePicker {
         }
         if go_to_location {
             self.move_to_location();
+            if response.is_top_modal
+                && self.error.is_some()
+                && let Some(id) = keyboard_location_focus
+            {
+                Self::restore_invalid_location_focus(ctx, id);
+            }
         } else if let Some(directory) = navigate {
             self.navigate(directory);
         } else if refresh_current {
@@ -618,6 +635,18 @@ impl FilePicker {
             return chosen;
         }
         None
+    }
+
+    fn restore_invalid_location_focus(ctx: &egui::Context, id: egui::Id) {
+        if ctx.input(|input| input.raw.focused) {
+            ctx.memory_mut(|memory| {
+                // The address field surrendered focus on Enter. Restore it
+                // only when no other widget took focus during this frame.
+                if memory.focused().is_none() {
+                    memory.request_focus(id);
+                }
+            });
+        }
     }
 
     fn restore_return_focus(&self, ctx: &egui::Context, is_top_modal: bool) {
@@ -2050,6 +2079,166 @@ mod directory_listing_tests {
         // egui resolves backward traversal at the next pass.
         assert!(keyboard_picker_frame(ctx, picker, egui::Modifiers::NONE, vec![]).is_none());
         assert_ne!(ctx.memory(|m| m.focused()).unwrap(), filename_id);
+    }
+
+    #[test]
+    fn invalid_address_focus_recovery_does_not_displace_an_existing_focus_owner() {
+        let ctx = egui::Context::default();
+        let address = egui::Id::new("address-recovery");
+        let other = egui::Id::new("another-control-already-focused");
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(other));
+            FilePicker::restore_invalid_location_focus(ctx, address);
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(other));
+            ctx.memory_mut(|memory| memory.surrender_focus(other));
+            FilePicker::restore_invalid_location_focus(ctx, address);
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(address));
+        });
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: false,
+                ..Default::default()
+            },
+            |ctx| {
+                ctx.memory_mut(|memory| memory.surrender_focus(address));
+                FilePicker::restore_invalid_location_focus(ctx, address);
+                assert_eq!(ctx.memory(|memory| memory.focused()), None);
+            },
+        );
+    }
+
+    #[test]
+    fn failed_address_enter_keeps_the_draft_focused_for_keyboard_correction() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+
+        let root = temp_directory("picker-invalid-keyboard-address");
+        let valid = root.0.join("出力先");
+        fs::create_dir(&valid).unwrap();
+        let existing = root.0.join("作品.morph");
+        fs::write(&existing, b"original project").unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+        let mut picker = FilePicker::new(FileTask::Save, root.0.clone(), "作品".into());
+        picker.shortcuts.clear();
+        for _ in 0..2 {
+            assert!(keyboard_picker_frame(&ctx, &mut picker, Modifiers::NONE, vec![]).is_none());
+        }
+        let (address_id, bounds, clip) = ctx
+            .data(|d| {
+                d.get_temp::<(egui::Id, egui::Rect, egui::Rect)>(egui::Id::new(
+                    "test-picker-ime-location-field",
+                ))
+            })
+            .unwrap();
+        let pos = bounds.intersect(clip).center();
+        for pressed in [true, false] {
+            let tap = Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            assert!(
+                keyboard_picker_frame(
+                    &ctx,
+                    &mut picker,
+                    Modifiers::NONE,
+                    vec![Event::PointerMoved(pos), tap,]
+                )
+                .is_none()
+            );
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), Some(address_id));
+        let replace = |picker: &mut FilePicker, draft: &str| {
+            let modifiers = Modifiers {
+                ctrl: true,
+                command: true,
+                ..Modifiers::NONE
+            };
+            assert!(
+                keyboard_picker_frame(
+                    &ctx,
+                    picker,
+                    modifiers,
+                    vec![picker_key_event(Key::A, modifiers),]
+                )
+                .is_none()
+            );
+            assert!(
+                keyboard_picker_frame(
+                    &ctx,
+                    picker,
+                    Modifiers::NONE,
+                    vec![
+                        Event::Key {
+                            key: Key::A,
+                            physical_key: Some(Key::A),
+                            pressed: false,
+                            repeat: false,
+                            modifiers: Modifiers::NONE,
+                        },
+                        Event::Paste(draft.into()),
+                    ]
+                )
+                .is_none()
+            );
+        };
+        let enter = |picker: &mut FilePicker| {
+            assert!(
+                keyboard_picker_frame(
+                    &ctx,
+                    picker,
+                    Modifiers::NONE,
+                    vec![picker_key_event(Key::Enter, Modifiers::NONE),]
+                )
+                .is_none()
+            );
+            assert!(
+                keyboard_picker_frame(
+                    &ctx,
+                    picker,
+                    Modifiers::NONE,
+                    vec![Event::Key {
+                        key: Key::Enter,
+                        physical_key: Some(Key::Enter),
+                        pressed: false,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    },]
+                )
+                .is_none()
+            );
+        };
+        replace(&mut picker, "存在しない");
+        enter(&mut picker);
+        assert_eq!(picker.directory, root.0);
+        assert_eq!(picker.location, "存在しない");
+        assert_eq!(picker.filename, "作品");
+        assert!(
+            picker
+                .error
+                .as_deref()
+                .is_some_and(|message| message.contains("見つかりません"))
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"original project");
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(address_id),
+            "correct without clicking"
+        );
+
+        replace(&mut picker, "出力先");
+        enter(&mut picker);
+        assert_eq!(picker.directory, valid);
+        assert!(picker.error.is_none());
+        assert_ne!(
+            ctx.memory(|m| m.focused()),
+            Some(address_id),
+            "successful Move keeps existing focus behavior"
+        );
+        assert_eq!(picker.filename, "作品");
+        assert!(fs::read_dir(&valid).unwrap().next().is_none());
+        assert_eq!(fs::read(&existing).unwrap(), b"original project");
     }
 
     #[test]
