@@ -630,14 +630,24 @@ impl<'a> Snapshot<'a> {
             &self.revision,
             request,
             node.params.iter().map(|(key, value)| {
-                let input = spec.inputs.iter().find(|input| input.key == key.as_str());
+                let input = spec
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, input)| input.key == key.as_str());
                 ParameterSummary {
                     key: text_preview(key),
                     value: finite(*value),
-                    default: input.and_then(|input| input.default).and_then(finite),
-                    minimum: input.and_then(|input| finite(input.min)),
-                    maximum: input.and_then(|input| finite(input.max)),
-                    integer: input.map(|input| input.integer),
+                    // Nested definition defaults are resolved, and required
+                    // inputs expose no numeric default, exactly as evaluation.
+                    default: input
+                        .and_then(|(index, input)| {
+                            crate::cluster::input_default(self.graph, node, index, input)
+                        })
+                        .and_then(finite),
+                    minimum: input.and_then(|(_, input)| finite(input.min)),
+                    maximum: input.and_then(|(_, input)| finite(input.max)),
+                    integer: input.map(|(_, input)| input.integer),
                 }
             }),
         )
