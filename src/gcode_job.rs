@@ -503,6 +503,28 @@ pub struct GcodeJob {
     pub color_changes: Vec<u32>,
 }
 
+/// Shared error for adding or checking too many filament changes.
+fn color_change_limit_error() -> String {
+    format!("色替えは {MAX_COLOR_CHANGES} 回までです。回数を減らしてください。")
+}
+
+fn origin_label(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Corner => "角原点",
+        Origin::Center => "中心原点",
+    }
+}
+
+fn firmware_label(firmware: Firmware) -> &'static str {
+    match firmware {
+        Firmware::Marlin => "Marlin",
+        Firmware::Klipper => "Klipper",
+        Firmware::Prusa => "Prusa",
+        Firmware::Bambu => "Bambu Lab",
+        Firmware::RepRapFirmware => "RepRapFirmware",
+    }
+}
+
 /// Most filament changes one job may hold.
 pub const MAX_COLOR_CHANGES: usize = 256;
 
@@ -523,15 +545,180 @@ impl GcodeJob {
     }
 
     /// Adds filament changes at the start of the given layers. Layer 0 is ignored
-    /// (a change before anything is printed is just a loading step).
+    /// (a change before anything is printed is just a loading step). On error the
+    /// existing changes are left untouched.
     pub fn add_color_changes(&mut self, layers: &[u32]) -> Result<(), String> {
-        self.color_changes
-            .extend(layers.iter().copied().filter(|&l| l > 0));
-        self.color_changes.sort_unstable();
-        self.color_changes.dedup();
-        if self.color_changes.len() > MAX_COLOR_CHANGES {
+        let mut merged = self.color_changes.clone();
+        merged.extend(layers.iter().copied().filter(|&l| l > 0));
+        merged.sort_unstable();
+        merged.dedup();
+        if merged.len() > MAX_COLOR_CHANGES {
+            return Err(color_change_limit_error());
+        }
+        self.color_changes = merged;
+        Ok(())
+    }
+
+    /// Checks that `other` can be joined after `self` without changing the
+    /// meaning of its coordinates, printer commands or extrusion. Settings and
+    /// start G-code are taken from the first job, so anything that affects those
+    /// must match; purely stylistic settings may differ and are ignored.
+    pub fn ensure_join_compatible(&self, other: &GcodeJob) -> Result<(), String> {
+        let end = (other.end.mode != ScriptMode::Auto).then_some(&other.end);
+        self.ensure_join_compatible_with_end(other, end)
+    }
+
+    /// Same as `ensure_join_compatible`, with `other_end` being the end script
+    /// that actually replaces the first job's end after joining (`None` when
+    /// `other`'s end is Auto or a later job's end wins).
+    pub(crate) fn ensure_join_compatible_with_end(
+        &self,
+        other: &GcodeJob,
+        other_end: Option<&Script>,
+    ) -> Result<(), String> {
+        const EPS: f64 = 1e-9;
+        let close = |a: f64, b: f64| (a - b).abs() <= EPS;
+        let pa = &self.printer;
+        let pb = &other.printer;
+        if pa.spec.firmware != pb.spec.firmware {
             return Err(format!(
-                "色替えは {MAX_COLOR_CHANGES} 回までです。回数を減らしてください。"
+                "結合する Gコードのファームウェアが一致しません（先: {} / 後: {}）。同じファームウェアのプリンタで作った Gコードだけを結合してください。",
+                firmware_label(pa.spec.firmware),
+                firmware_label(pb.spec.firmware)
+            ));
+        }
+        if pa.origin != pb.origin {
+            let (oa, ob) = (pa.offset(), pb.offset());
+            return Err(format!(
+                "結合する Gコードの原点オフセットが一致しません（先: {}（{:.1}, {:.1}）/ 後: {}（{:.1}, {:.1}））。座標がずれるため結合できません。同じ原点設定の Gコードだけを結合してください。",
+                origin_label(pa.origin),
+                oa[0],
+                oa[1],
+                origin_label(pb.origin),
+                ob[0],
+                ob[1]
+            ));
+        }
+        if pa.spec.id != pb.spec.id {
+            return Err(format!(
+                "結合する Gコードの機種が一致しません（先: {} / 後: {}）。同じプリンタ設定で作った Gコードだけを結合してください。",
+                pa.spec.name_ja, pb.spec.name_ja
+            ));
+        }
+        if !pa.bed.iter().zip(pb.bed.iter()).all(|(a, b)| close(*a, *b)) {
+            return Err(format!(
+                "結合する Gコードのベッドの大きさが一致しません（先: {:.1}×{:.1}×{:.1} mm / 後: {:.1}×{:.1}×{:.1} mm）。同じベッド設定の Gコードだけを結合してください。",
+                pa.bed[0], pa.bed[1], pa.bed[2], pb.bed[0], pb.bed[1], pb.bed[2]
+            ));
+        }
+        if pa.heated != pb.heated {
+            return Err(
+                "結合する Gコードの加熱設定（加熱あり／なし）が一致しません。同じプリンタ設定で作った Gコードだけを結合してください。"
+                    .into(),
+            );
+        }
+        if pa.m600_confirmed != pb.m600_confirmed {
+            let needs_m600 = other.color_changes.iter().any(|&l| l < other.layer_count())
+                || other_end.is_some_and(|script| contains_m600(&script.text));
+            if needs_m600 && !pa.can_emit_m600() {
+                return Err(format!(
+                    "結合する Gコードの M600 対応確認が一致しません（先: {} / 後: {}）。後の Gコードは M600 を必要としますが、先のプリンタ設定では M600 を出力できません。同じプリンタ設定で作った Gコードだけを結合してください。",
+                    if pa.m600_confirmed {
+                        "確認済み"
+                    } else {
+                        "未確認"
+                    },
+                    if pb.m600_confirmed {
+                        "確認済み"
+                    } else {
+                        "未確認"
+                    },
+                ));
+            }
+        }
+        if pa.use_klipper_macros != pb.use_klipper_macros {
+            let a_macros = pa.use_klipper_macros && pa.spec.firmware == Firmware::Klipper;
+            let b_macros = pb.use_klipper_macros && pb.spec.firmware == Firmware::Klipper;
+            let uses_macros = other_end.is_some_and(|script| {
+                b_macros
+                    && (script.mode == ScriptMode::AutoPlus || contains_klipper_macro(&script.text))
+            });
+            if uses_macros && !a_macros {
+                return Err(
+                    "結合する Gコードの Klipper マクロ設定が一致しません（先: マクロなし / 後: マクロあり）。後の終了Gコードは PRINT_END などの Klipper マクロを使いますが、先の設定ではマクロを使いません。同じプリンタ設定で作った Gコードだけを結合してください。"
+                        .into(),
+                );
+            }
+        }
+        if !close(pa.filament_d, pb.filament_d) {
+            return Err(format!(
+                "結合する Gコードのフィラメント径が一致しません（先: {} mm / 後: {} mm）。押出量が変わるため結合できません。",
+                pa.filament_d, pb.filament_d
+            ));
+        }
+        if !close(pa.nozzle_d, pb.nozzle_d) {
+            return Err(format!(
+                "結合する Gコードのノズル径が一致しません（先: {} mm / 後: {} mm）。同じノズル設定の Gコードだけを結合してください。",
+                pa.nozzle_d, pb.nozzle_d
+            ));
+        }
+        let fa = &self.profile;
+        let fb = &other.profile;
+        if !close(fa.layer_h, fb.layer_h) {
+            return Err(format!(
+                "結合する Gコードの層の高さが一致しません（先: {} mm / 後: {} mm）。層の番号と押出量がずれるため結合できません。",
+                fa.layer_h, fb.layer_h
+            ));
+        }
+        if !close(fa.width, fb.width) {
+            return Err(format!(
+                "結合する Gコードの線幅が一致しません（先: {} mm / 後: {} mm）。押出量が変わるため結合できません。",
+                fa.width, fb.width
+            ));
+        }
+        if !close(fa.flow_pct, fb.flow_pct) {
+            return Err(format!(
+                "結合する Gコードの流量が一致しません（先: {} % / 後: {} %）。押出量が変わるため結合できません。",
+                fa.flow_pct, fb.flow_pct
+            ));
+        }
+        if !close(fa.nozzle_c, fb.nozzle_c) {
+            return Err(format!(
+                "結合する Gコードのノズル温度が一致しません（先: {} ℃ / 後: {} ℃）。加熱設定が変わるため結合できません。",
+                fa.nozzle_c, fb.nozzle_c
+            ));
+        }
+        if !close(fa.bed_c, fb.bed_c) {
+            return Err(format!(
+                "結合する Gコードのベッド温度が一致しません（先: {} ℃ / 後: {} ℃）。加熱設定が変わるため結合できません。",
+                fa.bed_c, fb.bed_c
+            ));
+        }
+        if !close(fa.max_flow_mm3_s, fb.max_flow_mm3_s) {
+            return Err(format!(
+                "結合する Gコードの最大押出流量が一致しません（先: {} mm³/s / 後: {} mm³/s）。押出量の上限が変わるため結合できません。",
+                fa.max_flow_mm3_s, fb.max_flow_mm3_s
+            ));
+        }
+        if !close(fa.fan_pct, fb.fan_pct) {
+            return Err(format!(
+                "結合する Gコードのファン設定が一致しません（先: {} % / 後: {} %）。冷却設定が変わるため結合できません。",
+                fa.fan_pct, fb.fan_pct
+            ));
+        }
+        if fa.relative_e != fb.relative_e {
+            return Err(format!(
+                "結合する Gコードの押出モード（相対 E／絶対 E）が一致しません（先: {} / 後: {}）。E の意味が変わるため結合できません。",
+                if fa.relative_e {
+                    "相対 (M83)"
+                } else {
+                    "絶対 (M82)"
+                },
+                if fb.relative_e {
+                    "相対 (M83)"
+                } else {
+                    "絶対 (M82)"
+                }
             ));
         }
         Ok(())
@@ -1104,6 +1291,9 @@ impl GcodeJob {
             return Err(STOPPED.into());
         }
         self.check_limits()?;
+        if self.color_changes.len() > MAX_COLOR_CHANGES {
+            push(true, color_change_limit_error());
+        }
         if self.paths.is_empty() {
             push(
                 true,
@@ -1535,6 +1725,46 @@ pub(crate) fn contains_m600(text: &str) -> bool {
             if digits > 0 && value == 600 {
                 return true;
             }
+        }
+        false
+    })
+}
+
+/// Detect explicit Klipper PRINT_START / PRINT_END macro commands, ignoring comments.
+pub(crate) fn contains_klipper_macro(text: &str) -> bool {
+    text.split(['\r', '\n']).any(|line| {
+        let mut comment_depth = 0usize;
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b';' && comment_depth == 0 {
+                break;
+            }
+            if b == b'(' {
+                comment_depth = comment_depth.saturating_add(1);
+                i += 1;
+                continue;
+            }
+            if b == b')' {
+                comment_depth = comment_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if comment_depth == 0 && (b.is_ascii_alphanumeric() || b == b'_') {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = &line[start..i];
+                if word.eq_ignore_ascii_case("PRINT_START")
+                    || word.eq_ignore_ascii_case("PRINT_END")
+                {
+                    return true;
+                }
+                continue;
+            }
+            i += 1;
         }
         false
     })
@@ -2884,6 +3114,59 @@ mod tests {
     }
 
     #[test]
+    fn add_color_changes_is_transactional_when_over_the_limit() {
+        let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+        job.add_color_changes(&[2, 4]).unwrap();
+        let before = job.color_changes.clone();
+        let too_many: Vec<u32> = (10..(10 + MAX_COLOR_CHANGES as u32 + 1)).collect();
+        let err = job.add_color_changes(&too_many).unwrap_err();
+        assert!(err.contains("256") && err.contains("色替え"), "{err}");
+        assert_eq!(job.color_changes, before);
+        // A reversed batch that sorts and dedups to the same oversized result also
+        // leaves the existing changes untouched.
+        let mut descending = too_many;
+        descending.reverse();
+        assert!(job.add_color_changes(&descending).is_err());
+        assert_eq!(job.color_changes, before);
+    }
+
+    #[test]
+    fn add_color_changes_accepts_exactly_the_limit_and_rejects_one_more() {
+        let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+        let mut layers: Vec<u32> = vec![0, 1, 1];
+        layers.extend(2..=(MAX_COLOR_CHANGES as u32));
+        // Layer 0 is ignored and duplicate 1 collapses: exactly MAX_COLOR_CHANGES remain.
+        job.add_color_changes(&layers).unwrap();
+        assert_eq!(job.color_changes.len(), MAX_COLOR_CHANGES);
+        assert_eq!(job.color_changes.first().copied(), Some(1));
+        assert_eq!(
+            job.color_changes.last().copied(),
+            Some(MAX_COLOR_CHANGES as u32)
+        );
+        let before = job.color_changes.clone();
+        let err = job
+            .add_color_changes(&[MAX_COLOR_CHANGES as u32 + 1])
+            .unwrap_err();
+        assert!(err.contains("256") && err.contains("色替え"), "{err}");
+        assert_eq!(job.color_changes, before);
+    }
+
+    #[test]
+    fn check_and_render_report_color_changes_over_the_limit() {
+        let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+        job.color_changes = (1..=(MAX_COLOR_CHANGES as u32 + 1)).collect();
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.error && i.text.contains("色替え") && i.text.contains("256")),
+            "{issues:?}"
+        );
+        let err = job.render(&never).unwrap_err();
+        assert!(err.contains("色替え") && err.contains("256"), "{err}");
+    }
+
+    #[test]
     fn extrusion_formula_matches_hand_calculation() {
         // 10 mm line, 0.4 wide, 0.2 high, 1.75 filament: 10*0.08/(pi*0.875^2)
         let e = extrusion_e(10.0, 0.4, 0.2, 1.75);
@@ -3581,6 +3864,16 @@ mod explicit_m600_guard_tests {
         assert!(contains_m600("; comment\r\nM600\r\n"));
         assert!(!contains_m600("; M600\rG90\r"));
         assert!(!contains_m600("; M600\n(M600) G90\nM6000"));
+    }
+
+    #[test]
+    fn klipper_macro_commands_ignore_comments_and_longer_names() {
+        assert!(contains_klipper_macro("PRINT_END"));
+        assert!(contains_klipper_macro("  print_start X0"));
+        assert!(contains_klipper_macro("(PRINT_END) PRINT_END ; comment"));
+        assert!(!contains_klipper_macro("; PRINT_END\nM84"));
+        assert!(!contains_klipper_macro("(PRINT_END) G90\nM84"));
+        assert!(!contains_klipper_macro("PRINT_END_X\nM84"));
     }
 
     #[test]
