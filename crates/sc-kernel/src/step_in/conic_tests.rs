@@ -62,6 +62,83 @@ fn extruded_ellipse_seam_uses_profile_angles_for_oblique_sweeps() {
     }
 }
 
+#[test]
+fn linear_extrusion_profile_encloses_narrow_knot_span() {
+    use mt::{MetricSpace, ParametricSurface};
+
+    // A piecewise-linear profile rises and falls between two old uniform
+    // samples. Trim entirely on one planar ramp, away from its C0 tip.
+    for (left, tip, right) in [(0.100, 0.101, 0.102), (0.125, 0.250, 0.375)] {
+        for direction in [1.0_f64, -1.0] {
+            let text = format!(
+                "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',({left:.12},0.,0.));
+#3=CARTESIAN_POINT('',({tip:.12},100.,0.));
+#4=CARTESIAN_POINT('',({right:.12},0.,0.));
+#5=CARTESIAN_POINT('',(1.,0.,0.));
+#6=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#2,#3,#4,#5),.UNSPECIFIED.,.F.,.F.,(2,1,1,1,2),(0.,{left:.12},{tip:.12},{right:.12},1.),.UNSPECIFIED.);
+#7=DIRECTION('',(0.,{direction:.1},{direction:.1}));
+#8=VECTOR('',#7,1.);
+#9=SURFACE_OF_LINEAR_EXTRUSION('',#6,#8);
+{TAIL}"
+            );
+            let ex = p21::parse(&text).unwrap();
+            let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+            let d = mt::Vector3::new(0., direction, direction).normalize();
+            let u0 = left + 0.98 * (tip - left);
+            let u1 = left + 0.99 * (tip - left);
+            let origin = |u: f64| mt::Point3::new(u, (u - left) / (tip - left) * 100., 0.);
+            let extent = [origin(u0), origin(u0) + d, origin(u1), origin(u1) + d];
+            let sweep = geom::surface(&cx, 9, &extent, &[], true, 0).unwrap();
+            for (k, u) in [u0, (u0 + u1) * 0.5, u1].into_iter().enumerate() {
+                let p = origin(u);
+                let lo = (sweep.subs(u, 0.) - p).dot(d);
+                let hi = (sweep.subs(u, 1.) - p).dot(d);
+                assert!(
+                    lo.is_finite() && hi.is_finite() && lo <= 0. && hi >= 1.,
+                    "authored axial trim is outside the extrusion carrier: {left} {direction} {k}: {lo}..{hi}"
+                );
+                for h in [0., 0.5, 1.] {
+                    let v = (h - lo) / (hi - lo);
+                    assert!(sweep.subs(u, v).distance(p + d * h) < 1e-9, "authored point moved in world space");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn linear_extrusion_trimmed_sheet_keeps_area_after_step_roundtrip() {
+    let source = include_str!("test-linear-extrusion-narrow-knot.step");
+
+    let verify = |text: &str| {
+        let read = step_import(text).unwrap();
+        assert!(read.warnings.is_empty(), "{:?}", read.warnings);
+        assert_eq!(read.bodies.len(), 1);
+        let shape = &read.bodies[0];
+        assert!(!shape.closed);
+        assert_eq!(shape.body.face_count(), 1);
+        let mesh = shape.body.tessellate(0.001).unwrap();
+        let triangles: Vec<_> = mesh.triangles.iter().filter_map(|t| mesh.tri(t)).collect();
+        assert_eq!(triangles.len(), mesh.triangles.len());
+        let area = triangles.iter().map(|[a, b, c]| (*b - *a).cross(*c - *a).len() * 0.5).sum::<f64>();
+        let want = (0.5_f64 + 1e-10).sqrt();
+        assert!((area - want).abs() < 1e-6, "wrong narrow extrusion area: {area} vs {want}");
+        let normal = solidcraft_geom::Vec3::new(100_000., -1., 1.).normalized().unwrap();
+        assert!(triangles.iter().all(|[a, b, c]| (*b - *a).cross(*c - *a).dot(normal) > 0.), "reversed triangles");
+        read
+    };
+
+    let read = verify(source);
+    let written = step_export(&[&read.bodies[0].body], "narrow swept face").unwrap();
+    step_validate(&written).unwrap();
+    verify(&written);
+    if let Some(path) = std::env::var_os("NODES_SWEEP_RECEIPT") {
+        std::fs::write(path, written).unwrap();
+    }
+}
+
 fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs().max(1e-9)
 }
