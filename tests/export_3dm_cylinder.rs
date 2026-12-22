@@ -1443,8 +1443,9 @@ fn far_origin_cylinder_round_trips_with_local_tolerance() {
     assert!(imported[0].native_is_closed());
     assert_cylinder_body(&imported[0], 2.5, 7.0, 4, 10, 8);
 
+    let first = Arc::new(imported.remove(0));
     let (second_bytes, second_summary) =
-        encode_scene(&[], std::slice::from_ref(&imported[0])).expect("far-origin re-export");
+        encode_scene(&[], std::slice::from_ref(&first)).expect("far-origin re-export");
     assert_eq!(second_summary.breps_written, 1);
     assert_eq!(second_summary.breps_skipped, 0);
     assert!(
