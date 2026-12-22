@@ -687,9 +687,13 @@ impl GcodeJob {
             }
             match cur {
                 None => {
-                    let above = [first[0], first[1], first[2] + 2.0];
-                    visit(&mk(Op::Travel, above, above, p.speed_travel, 0.0, true))?;
-                    visit(&mk(Op::Travel, above, first, p.speed_travel, 0.0, false))?;
+                    if p.hop_mm > 0.0 {
+                        let above = [first[0], first[1], first[2] + p.hop_mm];
+                        visit(&mk(Op::Travel, above, above, p.speed_travel, 0.0, true))?;
+                        visit(&mk(Op::Travel, above, first, p.speed_travel, 0.0, false))?;
+                    } else {
+                        visit(&mk(Op::Travel, first, first, p.speed_travel, 0.0, false))?;
+                    }
                 }
                 Some(c) => {
                     let d = dist3(c, first);
@@ -878,18 +882,7 @@ impl GcodeJob {
                 let (Some(&a), Some(&b)) = (path.pts.get(i), path.pts.get((i + 1) % n)) else {
                     continue;
                 };
-                let steps = ((dist3(a, b) / WALL_SAMPLE_MM).ceil() as usize).max(1);
-                for s in 0..=steps {
-                    let t = s as f64 / steps as f64;
-                    let x = a[0] + (b[0] - a[0]) * t;
-                    let y = a[1] + (b[1] - a[1]) * t;
-                    let z = a[2] + (b[2] - a[2]) * t;
-                    let entry = grid.entry(cell(x, y)).or_insert(f64::NEG_INFINITY);
-                    if z > *entry {
-                        *entry = z;
-                    }
-                }
-                if grid.len() > MAX_GRID_CELLS {
+                if !mark_segment(&mut grid, a, b) {
                     return Ok(None);
                 }
             }
@@ -898,23 +891,172 @@ impl GcodeJob {
     }
 }
 
-/// True when a straight travel passes over a printed wall at about its own height.
-/// Samples near both ends are ignored, as in the safety check.
-fn crosses_wall(grid: &WallGrid, from: [f64; 3], to: [f64; 3]) -> bool {
-    let len = dist3(from, to);
-    let steps = ((len / TRAVEL_SAMPLE_MM).ceil().min(MAX_TRAVEL_SAMPLES) as usize).max(1);
-    for i in 1..steps {
-        let t = i as f64 / steps as f64;
-        let x = from[0] + (to[0] - from[0]) * t;
-        let y = from[1] + (to[1] - from[1]) * t;
-        let z = from[2] + (to[2] - from[2]) * t;
-        let near_end = (x - to[0]).hypot(y - to[1]) < 1.5 * GRID_CELL_MM
-            || (x - from[0]).hypot(y - from[1]) < 1.5 * GRID_CELL_MM;
-        if !near_end && grid.get(&cell(x, y)).is_some_and(|top| *top >= z - 0.05) {
+/// Visit every grid cell the XY segment passes through, with the parameter range
+/// `[t0, t1]` spent in that cell. Cells are found by grid traversal, not sampling, so a
+/// short diagonal crossing cannot skip a cell. Returns false if `limit` cells are exceeded.
+fn for_segment_cells(
+    from: [f64; 2],
+    to: [f64; 2],
+    limit: usize,
+    mut visit: impl FnMut((i32, i32), f64, f64) -> bool,
+) -> bool {
+    if !from
+        .iter()
+        .chain(to.iter())
+        .all(|v| v.is_finite() && v.abs() < 1e7)
+    {
+        return true;
+    }
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let mut cx = cell_axis(from[0]);
+    let mut cy = cell_axis(from[1]);
+    let (mut sx, mut sy) = (0, 0);
+    let (mut tx, mut ty) = (f64::INFINITY, f64::INFINITY);
+    if dx > 0.0 {
+        sx = 1;
+        tx = ((f64::from(cx) + 1.0) * GRID_CELL_MM - from[0]) / dx;
+    } else if dx < 0.0 {
+        sx = -1;
+        tx = (f64::from(cx) * GRID_CELL_MM - from[0]) / dx;
+    }
+    if dy > 0.0 {
+        sy = 1;
+        ty = ((f64::from(cy) + 1.0) * GRID_CELL_MM - from[1]) / dy;
+    } else if dy < 0.0 {
+        sy = -1;
+        ty = (f64::from(cy) * GRID_CELL_MM - from[1]) / dy;
+    }
+    let mut t0 = 0.0;
+    let mut visited = 0usize;
+    loop {
+        let next = tx.min(ty);
+        let t1 = next.clamp(t0, 1.0);
+        visited += 1;
+        if visited > limit {
+            return false;
+        }
+        if !visit((cx, cy), t0, t1) {
+            return true;
+        }
+        if next >= 1.0 {
+            break;
+        }
+        let corner = tx.is_finite()
+            && ty.is_finite()
+            && (tx - ty).abs() <= GRID_CORNER_T_EPS * tx.abs().max(ty.abs()).max(1.0);
+        if corner {
+            // The segment passes through a grid corner, up to accumulation rounding.
+            // Include both side cells so a wall and a travel crossing the same corner
+            // share a cell, even when their exact paths differ by rounding error.
+            let (lo, hi) = if tx <= ty { (tx, ty) } else { (ty, tx) };
+            for key in [(cx.saturating_add(sx), cy), (cx, cy.saturating_add(sy))] {
+                visited += 1;
+                if visited > limit {
+                    return false;
+                }
+                if !visit(key, lo, hi) {
+                    return true;
+                }
+            }
+            t0 = hi;
+            cx = cx.saturating_add(sx);
+            cy = cy.saturating_add(sy);
+            tx += GRID_CELL_MM / dx.abs();
+            ty += GRID_CELL_MM / dy.abs();
+        } else if tx < ty {
+            t0 = next;
+            cx = cx.saturating_add(sx);
+            tx += GRID_CELL_MM / dx.abs();
+        } else {
+            t0 = next;
+            cy = cy.saturating_add(sy);
+            ty += GRID_CELL_MM / dy.abs();
+        }
+    }
+    let end = cell(to[0], to[1]);
+    if (cx, cy) != end {
+        visited += 1;
+        if visited > limit {
+            return false;
+        }
+        if !visit(end, 1.0, 1.0) {
             return true;
         }
     }
-    false
+    true
+}
+
+/// Register every cell a printed segment passes through with its highest Z there.
+/// Returns false when the grid grows past `MAX_GRID_CELLS`.
+fn mark_segment(grid: &mut WallGrid, from: [f64; 3], to: [f64; 3]) -> bool {
+    if !from
+        .iter()
+        .chain(to.iter())
+        .all(|v| v.is_finite() && v.abs() < 1e7)
+    {
+        return true;
+    }
+    let dz = to[2] - from[2];
+    let mut full = false;
+    let walked = for_segment_cells(
+        [from[0], from[1]],
+        [to[0], to[1]],
+        MAX_GRID_CELLS,
+        |key, t0, t1| {
+            let z = (from[2] + dz * t0).max(from[2] + dz * t1);
+            let entry = grid.entry(key).or_insert(f64::NEG_INFINITY);
+            if z > *entry {
+                *entry = z;
+            }
+            if grid.len() > MAX_GRID_CELLS {
+                full = true;
+            }
+            !full
+        },
+    );
+    walked && !full
+}
+
+/// True when a straight travel passes over a printed wall at about its own height.
+/// The start and end 3 mm of the travel are ignored, in both the walk and the check.
+fn crosses_wall(grid: &WallGrid, from: [f64; 3], to: [f64; 3]) -> bool {
+    if grid.is_empty()
+        || !from
+            .iter()
+            .chain(to.iter())
+            .all(|v| v.is_finite() && v.abs() < 1e7)
+    {
+        return false;
+    }
+    let xy = (to[0] - from[0]).hypot(to[1] - from[1]);
+    let margin = 1.5 * GRID_CELL_MM;
+    if xy < 2.0 * margin {
+        return false;
+    }
+    let t_in = margin / xy;
+    let t_out = 1.0 - t_in;
+    let dz = to[2] - from[2];
+    let mut hit = false;
+    let complete = for_segment_cells(
+        [from[0], from[1]],
+        [to[0], to[1]],
+        MAX_TRAVEL_CELLS,
+        |key, t0, t1| {
+            let a = t0.max(t_in);
+            let b = t1.min(t_out);
+            if a > b {
+                return true;
+            }
+            let z = (from[2] + dz * a).min(from[2] + dz * b);
+            if grid.get(&key).is_some_and(|top| *top >= z - 0.05) {
+                hit = true;
+                return false;
+            }
+            true
+        },
+    );
+    // A travel too long to walk exhaustively is treated conservatively as crossing.
+    hit || !complete
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1078,19 +1220,19 @@ pub fn gradient_layers(from: u32, to: u32, count: u32) -> Result<Vec<u32>, Strin
 
 const GRID_CELL_MM: f64 = 2.0;
 const MAX_GRID_CELLS: usize = 2_000_000;
-/// Samples per travel move when testing whether it crosses printed material.
-const MAX_TRAVEL_SAMPLES: f64 = 4096.0;
-/// Spacing of the wall samples and of the travel samples, mm.
-const WALL_SAMPLE_MM: f64 = 0.5;
-const TRAVEL_SAMPLE_MM: f64 = 0.25;
+/// Maximum grid cells one travel check may visit.
+const MAX_TRAVEL_CELLS: usize = 4096;
+/// Crossing-time tolerance for treating two axis crossings as one grid corner.
+const GRID_CORNER_T_EPS: f64 = 1e-9;
 /// Highest printed outer or inner wall height per grid cell.
 type WallGrid = HashMap<(i32, i32), f64>;
 
+fn cell_axis(v: f64) -> i32 {
+    (v / GRID_CELL_MM).floor().clamp(-1e9, 1e9) as i32
+}
+
 fn cell(x: f64, y: f64) -> (i32, i32) {
-    (
-        (x / GRID_CELL_MM).floor().clamp(-1e9, 1e9) as i32,
-        (y / GRID_CELL_MM).floor().clamp(-1e9, 1e9) as i32,
-    )
+    (cell_axis(x), cell_axis(y))
 }
 
 impl GcodeJob {
@@ -1288,7 +1430,7 @@ impl GcodeJob {
         }
 
         // Travel through printed area, and steep slopes.
-        let mut printed: HashMap<(i32, i32), f64> = HashMap::new();
+        let mut printed: WallGrid = HashMap::new();
         let mut cells_full = false;
         let mut crossings: HashMap<u32, usize> = HashMap::new();
         let mut steep = 0usize;
@@ -1317,50 +1459,12 @@ impl GcodeJob {
                         steep += 1;
                         first_steep.get_or_insert((m.layer, m.to));
                     }
-                    if !cells_full {
-                        for t in [0.0, 0.5, 1.0] {
-                            let x = m.from[0] + (m.to[0] - m.from[0]) * t;
-                            let y = m.from[1] + (m.to[1] - m.from[1]) * t;
-                            let z = m.from[2] + (m.to[2] - m.from[2]) * t;
-                            let entry = printed.entry(cell(x, y)).or_insert(f64::NEG_INFINITY);
-                            if z > *entry {
-                                *entry = z;
-                            }
-                        }
-                        if printed.len() > MAX_GRID_CELLS {
-                            cells_full = true;
-                        }
+                    if !cells_full && !mark_segment(&mut printed, m.from, m.to) {
+                        cells_full = true;
                     }
                 }
-                Op::Travel if !m.hop => {
-                    let len = dist3(m.from, m.to);
-                    if len > 2.0 * GRID_CELL_MM {
-                        // Cap the sample count so a very long or non-finite travel
-                        // cannot run unbounded, and poll cancel while sampling.
-                        let steps = len.ceil().min(MAX_TRAVEL_SAMPLES) as usize;
-                        let mut hit = false;
-                        for i in 1..steps {
-                            if i.is_multiple_of(CANCEL_EVERY) && cancel() {
-                                return Err(STOPPED.into());
-                            }
-                            let t = i as f64 / steps as f64;
-                            let x = m.from[0] + (m.to[0] - m.from[0]) * t;
-                            let y = m.from[1] + (m.to[1] - m.from[1]) * t;
-                            let z = m.from[2] + (m.to[2] - m.from[2]) * t;
-                            let near_end = (x - m.to[0]).hypot(y - m.to[1]) < 1.5 * GRID_CELL_MM
-                                || (x - m.from[0]).hypot(y - m.from[1]) < 1.5 * GRID_CELL_MM;
-                            if near_end {
-                                continue;
-                            }
-                            if printed.get(&cell(x, y)).is_some_and(|top| *top >= z - 0.05) {
-                                hit = true;
-                                break;
-                            }
-                        }
-                        if hit {
-                            *crossings.entry(m.layer).or_insert(0) += 1;
-                        }
-                    }
+                Op::Travel if !m.hop && crosses_wall(&printed, m.from, m.to) => {
+                    *crossings.entry(m.layer).or_insert(0) += 1;
                 }
                 _ => {}
             }
@@ -2801,6 +2905,16 @@ mod tests {
         job
     }
 
+    fn line_seg(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> PathSeg {
+        PathSeg {
+            pts: vec![[x0, y0, z], [x1, y1, z]],
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }
+    }
+
     #[test]
     fn gradient_layers_are_even_and_include_both_ends() {
         assert_eq!(
@@ -3068,6 +3182,164 @@ mod tests {
         );
         job.profile.hop_mm = 1.0;
         let issues = job.check(&never).unwrap();
+        assert!(
+            !issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn safety_flags_travel_across_wall_away_from_midpoint() {
+        // The wall passes through x = 50, which the old three-point registration missed.
+        let mut job = job_with(vec![
+            line_seg(20.0, 40.0, 60.0, 40.0, 0.2),
+            line_seg(50.0, 10.0, 50.0, 20.0, 0.2),
+            line_seg(50.0, 60.0, 50.0, 70.0, 0.2),
+        ]);
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+        job.profile.hop_mm = 1.0;
+        let issues = job.check(&never).unwrap();
+        assert!(
+            !issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn safety_flags_travel_across_long_oblique_wall() {
+        let wall = line_seg(12.0, 14.0, 154.0, 86.0, 0.2);
+        let below = line_seg(101.0, 10.0, 101.0, 20.0, 0.2);
+        let above = line_seg(101.0, 120.0, 101.0, 130.0, 0.2);
+        let job = job_with(vec![wall.clone(), below, above]);
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+
+        let job = job_with(vec![wall]);
+        let grid = job.wall_grid(&never).unwrap().unwrap();
+        // x = 73 and x = 101 cross the wall away from its midpoint and grid corners.
+        assert!(crosses_wall(&grid, [73.0, 20.0, 0.2], [73.0, 80.0, 0.2]));
+        assert!(crosses_wall(&grid, [101.0, 20.0, 0.2], [101.0, 120.0, 0.2]));
+        // Above the wall, before the wall ends in x, or stopping short does not cross.
+        assert!(!crosses_wall(&grid, [73.0, 20.0, 0.4], [73.0, 80.0, 0.4]));
+        assert!(!crosses_wall(&grid, [5.0, 20.0, 0.2], [5.0, 80.0, 0.2]));
+        assert!(!crosses_wall(&grid, [50.0, 10.0, 0.2], [50.0, 30.0, 0.2]));
+    }
+
+    #[test]
+    fn safety_flags_travel_crossing_wall_at_grid_corner() {
+        // Two diagonals meeting at (40, 40), a corner of the 2 mm grid.
+        let job = job_with(vec![
+            line_seg(30.0, 30.0, 50.0, 50.0, 0.2),
+            line_seg(20.0, 50.0, 30.0, 50.0, 0.2),
+            line_seg(50.0, 30.0, 60.0, 30.0, 0.2),
+        ]);
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn safety_flags_audit_travel_through_grid_corner_wall_end() {
+        // Audit repro: the wall ends at (100, 100), a 2 mm grid corner, and the
+        // travel crosses that corner outside the 3 mm end margin.
+        let job = job_with(vec![line_seg(100.0, 100.0, 160.0, 160.0, 0.2)]);
+        let grid = job.wall_grid(&never).unwrap().unwrap();
+        assert!(grid.contains_key(&(50, 50)));
+        assert!(crosses_wall(&grid, [90.0, 120.0, 0.2], [110.0, 80.0, 0.2]));
+        assert!(crosses_wall(&grid, [110.0, 80.0, 0.2], [90.0, 120.0, 0.2]));
+        // Perpendicular crossing through the same corner from both directions.
+        assert!(crosses_wall(&grid, [110.0, 90.0, 0.2], [90.0, 110.0, 0.2]));
+        assert!(crosses_wall(&grid, [90.0, 110.0, 0.2], [110.0, 90.0, 0.2]));
+        // Passing above the wall still does not count as a crossing.
+        assert!(!crosses_wall(&grid, [90.0, 120.0, 0.4], [110.0, 80.0, 0.4]));
+    }
+
+    #[test]
+    fn safety_flags_wall_endpoint_grid_corner_crossings_consistently() {
+        let travels = [
+            ([90.0, 120.0, 0.2], [110.0, 80.0, 0.2]),
+            ([110.0, 80.0, 0.2], [90.0, 120.0, 0.2]),
+            ([90.0, 80.0, 0.2], [110.0, 120.0, 0.2]),
+            ([110.0, 120.0, 0.2], [90.0, 80.0, 0.2]),
+            ([110.0, 90.0, 0.2], [90.0, 110.0, 0.2]),
+            ([90.0, 110.0, 0.2], [110.0, 90.0, 0.2]),
+            ([110.0, 100.0, 0.2], [90.0, 100.0, 0.2]),
+            ([90.0, 100.0, 0.2], [110.0, 100.0, 0.2]),
+            ([100.0, 110.0, 0.2], [100.0, 90.0, 0.2]),
+            ([100.0, 90.0, 0.2], [100.0, 110.0, 0.2]),
+        ];
+        let walls = [
+            line_seg(100.0, 100.0, 160.0, 160.0, 0.2),
+            line_seg(160.0, 160.0, 100.0, 100.0, 0.2),
+            line_seg(100.0, 100.0, 160.0, 100.0, 0.2),
+            line_seg(160.0, 100.0, 100.0, 100.0, 0.2),
+            line_seg(100.0, 100.0, 100.0, 160.0, 0.2),
+            line_seg(100.0, 160.0, 100.0, 100.0, 0.2),
+            line_seg(100.0, 100.0, 40.0, 40.0, 0.2),
+            line_seg(40.0, 40.0, 100.0, 100.0, 0.2),
+        ];
+        for wall in walls {
+            let job = job_with(vec![wall]);
+            let grid = job.wall_grid(&never).unwrap().unwrap();
+            assert!(grid.contains_key(&(50, 50)));
+            for &(from, to) in &travels {
+                assert!(
+                    crosses_wall(&grid, from, to),
+                    "wall grid missed grid-corner crossing {from:?} -> {to:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn safety_flags_audit_grid_corner_travel_with_check_and_hop() {
+        let mut job = job_with(vec![
+            line_seg(100.0, 100.0, 160.0, 160.0, 0.2),
+            line_seg(160.0, 150.0, 90.0, 120.0, 0.2),
+            line_seg(110.0, 80.0, 110.0, 70.0, 0.2),
+        ]);
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+        job.profile.hop_mm = 1.0;
+        let issues = job.check(&never).unwrap();
+        assert!(
+            !issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn safety_ignores_travel_parallel_to_or_above_wall() {
+        let wall = || line_seg(20.0, 40.0, 60.0, 40.0, 0.2);
+        let parallel = job_with(vec![
+            wall(),
+            line_seg(20.0, 20.0, 30.0, 20.0, 0.2),
+            line_seg(50.0, 20.0, 60.0, 20.0, 0.2),
+        ]);
+        let issues = parallel.check(&never).unwrap();
+        assert!(
+            !issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+
+        let above = job_with(vec![
+            wall(),
+            line_seg(50.0, 10.0, 50.0, 20.0, 0.4),
+            line_seg(50.0, 60.0, 50.0, 70.0, 0.4),
+        ]);
+        let issues = above.check(&never).unwrap();
         assert!(
             !issues.iter().any(|i| i.text.contains("横切る")),
             "{issues:?}"
@@ -3376,8 +3648,10 @@ mod tests {
 
     #[test]
     fn preflight_rejects_generated_out_of_bounds_travel() {
+        // With no hop, the first move stays at the path height and fits the 180 mm bed.
         let job = job_with(vec![square(179.0, 0, PathKind::Outer)]);
-        assert!(job.render(&never).is_err());
+        assert!(!job.check(&never).unwrap().iter().any(|i| i.error));
+        assert!(job.render(&never).is_ok());
 
         let mut job = job_with(vec![
             square(0.2, 0, PathKind::Outer),
@@ -3387,6 +3661,30 @@ mod tests {
         assert!(job.render(&never).is_err());
         job.profile.hop_mm = 0.0;
         assert!(!job.check(&never).unwrap().iter().any(|i| i.error));
+    }
+
+    #[test]
+    fn first_travel_uses_hop_height_and_respects_the_bed_limit() {
+        let mut job = job_with(vec![square(179.0, 0, PathKind::Outer)]);
+        let (text, stats) = job.render(&never).unwrap();
+        let body = text.split(";BODY-START").nth(1).unwrap();
+        let first_g0 = body.lines().find(|l| l.starts_with("G0 ")).unwrap();
+        assert!(first_g0.contains("Z179.0000"), "{first_g0}");
+        assert_eq!(stats.travel_mm, 0.0);
+
+        // Z = 179 + 1.0 reaches exactly the top of the bed.
+        job.profile.hop_mm = 1.0;
+        let (text, _) = job.render(&never).unwrap();
+        assert!(text.contains("Z180.0000"), "{text}");
+
+        job.profile.hop_mm = 1.01;
+        assert!(job.render(&never).is_err());
+        assert!(
+            job.check(&never)
+                .unwrap()
+                .iter()
+                .any(|i| i.error && i.text.contains("ベッド範囲外"))
+        );
     }
 
     #[test]
