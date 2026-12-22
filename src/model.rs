@@ -1270,6 +1270,9 @@ pub enum NodeKind {
     // 4D polytope wire projection and hyperplane section (`geometry4d.rs`), appended.
     Geometry4dWire,
     Geometry4dSection,
+    // Curve splitting and oblique projection (#690), appended.
+    CurveProjectAlong,
+    CurveSplitMutual,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2309,6 +2312,8 @@ impl NodeKind {
             Self::FeaPlaneValues,
             Self::Geometry4dWire,
             Self::Geometry4dSection,
+            Self::CurveProjectAlong,
+            Self::CurveSplitMutual,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

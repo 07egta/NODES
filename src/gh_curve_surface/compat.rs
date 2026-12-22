@@ -27,6 +27,29 @@ pub(super) fn project(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     let normal = plane_normal(origin, point_at_arg(a, 2)?, point_at_arg(a, 3)?)?;
     cancelled(stop)?;
     let projected = source.affine(|p| sub(p, scale(normal, dot(sub(p, origin), normal))))?;
+    projected_curve(projected, stop)
+}
+
+pub(super) fn project_along(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    let source = geometry(curve_at(a, 0)?)?;
+    let origin = point_at_arg(a, 1)?;
+    let normal = plane_normal(origin, point_at_arg(a, 2)?, point_at_arg(a, 3)?)?;
+    let direction = point_at_arg(a, 4)?;
+    if !finite_point(direction) {
+        return Err("投影方向が無効です。".into());
+    }
+    let d = unit(direction).ok_or("投影方向がゼロです。")?;
+    let slope = dot(d, normal);
+    if slope.abs() <= 1e-9 {
+        return Err("投影方向が平面と平行です。平面に交わる向きを指定してください。".into());
+    }
+    cancelled(stop)?;
+    // An affine map: moving the control points (weights unchanged) is exact.
+    let projected = source.affine(|p| sub(p, scale(d, dot(sub(p, origin), normal) / slope)))?;
+    projected_curve(projected, stop)
+}
+
+fn projected_curve(projected: CurveGeometry, stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     let result = geometry_curve(projected, 96, stop)?;
     if let Value::Curve(c) = &result {
         let first = c.points.first().ok_or("投影した曲線に点がありません。")?;
@@ -86,8 +109,11 @@ pub(super) fn split(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     if !tol.is_finite() || !(1e-9..=1.).contains(&tol) {
         return Err("許容差が範囲外です。".into());
     }
-    if g.closed()? {
-        return Err("閉じた対象曲線の分割は未対応です。".into());
+    let linear = |g: &CurveGeometry| g.as_nurbs().is_some_and(|n| n.degree() == 1);
+    // Open lines and polylines keep the near-miss tolerance; everything else
+    // is cut at true intersections of the exact curves.
+    if g.closed()? || !linear(&g) || !linear(&cutter) {
+        return super::split::by_curve(a[0], a[1], stop);
     }
     let aa = linear_spans(&g, stop)?;
     let bb = linear_spans(&cutter, stop)?;
