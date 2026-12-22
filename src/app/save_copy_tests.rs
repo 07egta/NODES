@@ -348,3 +348,99 @@ fn fresh_save_copy_does_not_overwrite_destination_created_after_picker_selection
     assert_eq!(app.last_autosave, last_autosave);
     assert!(app.dirty);
 }
+
+#[test]
+fn malformed_recent_settings_never_block_real_project_open_or_save() {
+    const PROFILE: &str = "NODES_RECENT_GUARD_APP_PROFILE";
+    const KEY: &str = "recent_projects_v1";
+    if let Some(profile) = std::env::var_os(PROFILE) {
+        let root = PathBuf::from(profile);
+        assert_eq!(
+            std::fs::read(root.join("guard-marker")).unwrap(),
+            b"isolated"
+        );
+        let settings = ui_polish::settings_path().unwrap();
+        assert!(settings.starts_with(&root));
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let broken = b"unrelated=keep\r\nrecent_projects_v1=[\"recoverable.morph\",42]\r\n";
+        std::fs::write(&settings, broken).unwrap();
+
+        let source = root.join("元作品.morph");
+        let target = root.join("別名の作品.morph");
+        persistence::save(&source, &Project::new("Original", Graph::default())).unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new_with_recovery_path(&cc, Some(source.clone()), None, None);
+        assert_eq!(app.file_path.as_ref(), Some(&source));
+        assert_eq!(std::fs::read(&settings).unwrap(), broken);
+
+        edit(&mut app);
+        app.toast = toast::ToastQueue::default();
+        assert!(app.save_to(target.clone()));
+        assert_eq!(app.file_path.as_ref(), Some(&target));
+        assert!(!app.dirty);
+        assert_eq!(persistence::load(&target).unwrap().graph, app.project.graph);
+        let saved = std::fs::read(&target).unwrap();
+        let toast = app
+            .toast
+            .active()
+            .expect("recent history error should be visible");
+        assert!(
+            toast.error
+                && toast
+                    .message
+                    .contains("作品は保存済みですが、履歴を更新できません")
+        );
+        assert_eq!(std::fs::read(&settings).unwrap(), broken);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+
+        app.toast = toast::ToastQueue::default();
+        app.request(PendingAction::Open(source.clone()), &ctx);
+        assert_eq!(app.file_path.as_ref(), Some(&source));
+        assert_eq!(std::fs::read(&settings).unwrap(), broken);
+        let toast = app
+            .toast
+            .active()
+            .expect("reopen history error should be visible");
+        assert!(
+            toast.error
+                && toast
+                    .message
+                    .contains("作品は開きましたが、履歴を更新できません")
+        );
+
+        ui_polish::save_setting_line(&format!("{KEY}=[]")).unwrap();
+        app.request(PendingAction::Open(target.clone()), &ctx);
+        assert_eq!(app.file_path.as_ref(), Some(&target));
+        let snapshot = ui_polish::SettingsSnapshot::load();
+        assert_eq!(snapshot.get("unrelated").as_deref(), Some("keep"));
+        let saved_history: Vec<PathBuf> =
+            serde_json::from_str(&snapshot.get(KEY).unwrap()).unwrap();
+        assert_eq!(saved_history.as_slice(), std::slice::from_ref(&target));
+        assert_eq!(std::fs::read(&target).unwrap(), saved);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        std::fs::write(root.join("guard-passed"), b"yes").unwrap();
+        return;
+    }
+    let scratch = Scratch::new();
+    std::fs::write(scratch.path("guard-marker"), b"isolated").unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "app::save_copy_tests::malformed_recent_settings_never_block_real_project_open_or_save",
+            "--nocapture",
+        ])
+        .env(PROFILE, &scratch.0)
+        .env("XDG_DATA_HOME", &scratch.0)
+        .env("LOCALAPPDATA", &scratch.0)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert_eq!(std::fs::read(scratch.path("guard-passed")).unwrap(), b"yes");
+}
