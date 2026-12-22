@@ -197,13 +197,16 @@ impl NurbsCurve {
     }
     pub fn uniform(points: Vec<Point3>, degree: usize, periodic: bool) -> R<Self> {
         let n = points.len();
-        if degree == 0
-            || degree > MAX_DEGREE
-            || n <= degree
-            || n > MAX_CONTROLS
-            || (periodic && n + degree > MAX_CONTROLS)
-        {
+        if degree == 0 || degree > MAX_DEGREE {
+            return Err(format!(
+                "NURBS の次数は 1 から {MAX_DEGREE} にしてください。"
+            ));
+        }
+        if n <= degree {
             return Err("制御点数は次数より多くしてください。".into());
+        }
+        if n > MAX_CONTROLS || (periodic && n + degree > MAX_CONTROLS) {
+            return Err(format!("制御点数が多すぎます（最大 {MAX_CONTROLS} 点）。"));
         }
         if periodic {
             let mut p = points;
