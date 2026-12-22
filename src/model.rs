@@ -1264,6 +1264,9 @@ pub enum NodeKind {
     TextFormatList,
     // 2D offset of planar curves with arcs, multiple offsets; appended.
     CurveOffset2d,
+    // Curve splitting and oblique projection (#690), appended.
+    CurveProjectAlong,
+    CurveSplitMutual,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2299,6 +2302,8 @@ impl NodeKind {
             Self::TextTrim,
             Self::TextFormatList,
             Self::CurveOffset2d,
+            Self::CurveProjectAlong,
+            Self::CurveSplitMutual,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
