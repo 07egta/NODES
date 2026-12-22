@@ -2106,19 +2106,43 @@ pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
     Some(WorkingFrame { into, back, scale })
 }
 
+type LumpBounds = solidcraft_geom::Aabb3;
+
+fn lump_coarse_bounds(body: &Body) -> Option<LumpBounds> {
+    body.tessellate(body.size() * 0.05 + 1e-3).ok().map(|mesh| mesh.bounds())
+}
+
+fn lump_boxes_meet(x: &Body, y: &Body, bx: Option<LumpBounds>, by: Option<LumpBounds>) -> bool {
+    let (Some(bx), Some(by)) = (bx, by) else { return true };
+    let g = (x.size() + y.size()) * 0.01;
+    bx.min.x <= by.max.x + g
+        && by.min.x <= bx.max.x + g
+        && bx.min.y <= by.max.y + g
+        && by.min.y <= bx.max.y + g
+        && bx.min.z <= by.max.z + g
+        && by.min.z <= bx.max.z + g
+}
+
 /// A boolean of `a` and `b` given as their pieces (`la`, `lb`); the result's pieces in one body.
 pub(crate) fn by_lumps(a: &Body, b: &Body, la: Vec<Body>, lb: Vec<Body>, op: BoolOp) -> Result<Option<Body>> {
-    let boxes_meet = |x: &Body, y: &Body| -> bool {
-        let (Ok(mx), Ok(my)) = (x.tessellate(x.size() * 0.05 + 1e-3), y.tessellate(y.size() * 0.05 + 1e-3)) else { return true };
-        let (bx, by) = (mx.bounds(), my.bounds());
-        let g = (x.size() + y.size()) * 0.01;
-        bx.min.x <= by.max.x + g
-            && by.min.x <= bx.max.x + g
-            && bx.min.y <= by.max.y + g
-            && by.min.y <= bx.max.y + g
-            && bx.min.z <= by.max.z + g
-            && by.min.z <= bx.max.z + g
-    };
+    by_lumps_with_cut_bounds(a, b, la, lb, op, CutBoundsProbe { memoize: true, bound: |_, tool: &Body| lump_coarse_bounds(tool), observe: |_, _| {} })
+}
+
+struct CutBoundsProbe<Bound, Observe> {
+    memoize: bool,
+    bound: Bound,
+    observe: Observe,
+}
+
+fn by_lumps_with_cut_bounds(
+    a: &Body,
+    b: &Body,
+    la: Vec<Body>,
+    lb: Vec<Body>,
+    op: BoolOp,
+    mut cut: CutBoundsProbe<impl FnMut(usize, &Body) -> Option<LumpBounds>, impl FnMut(Option<LumpBounds>, Option<LumpBounds>)>,
+) -> Result<Option<Body>> {
+    let boxes_meet = |x: &Body, y: &Body| lump_boxes_meet(x, y, lump_coarse_bounds(x), lump_coarse_bounds(y));
     // Each piece with its history over [a, b] (a piece's faces and edges are its body's own).
     let traced = |pieces: Vec<Body>, whole: &Body, operand: usize| -> Vec<Traced> {
         let histories = recorded::parts_of(&pieces, whole);
@@ -2134,12 +2158,37 @@ pub(crate) fn by_lumps(a: &Body, b: &Body, la: Vec<Body>, lb: Vec<Body>, op: Boo
     let mut out: Vec<Traced> = Vec::new();
     match op {
         BoolOp::Cut => {
+            // Tool slots retain their bodies throughout a single Cut. Stock
+            // changes after each pair, so it is deliberately never memoized.
+            let mut tool_bounds = (cut.memoize && la.len() > 1 && lb.len() <= 16_384).then(|| vec![None; lb.len()]);
             for x in la {
                 let mut cur = Some(x);
-                for y in &lb {
+                for (slot, y) in lb.iter().enumerate() {
                     cur = match cur {
-                        Some(c) if boxes_meet(&c.0, &y.0) => pair(&c, y, BoolOp::Cut)?,
-                        other => other,
+                        Some(c) => {
+                            let bx = lump_coarse_bounds(&c.0);
+                            let active = tool_bounds.is_some() && !crate::watch::is_cancelled();
+                            let cached = if active { tool_bounds.as_ref().and_then(|items| items[slot]) } else { None };
+                            let by = cached.or_else(|| {
+                                // Still evaluate this even if the stock bound
+                                // failed, matching the old eager pair.
+                                let computed = (cut.bound)(slot, &y.0);
+                                if active
+                                    && let Some(items) = &mut tool_bounds
+                                    && !crate::watch::is_cancelled()
+                                {
+                                    items[slot] = computed.filter(|b| !b.is_empty() && b.min.is_finite() && b.max.is_finite());
+                                }
+                                computed
+                            });
+                            if lump_boxes_meet(&c.0, &y.0, bx, by) {
+                                (cut.observe)(bx, by);
+                                pair(&c, y, BoolOp::Cut)?
+                            } else {
+                                Some(c)
+                            }
+                        }
+                        None => None,
                     };
                 }
                 out.extend(cur);
@@ -3294,5 +3343,363 @@ mod working_frame_tests {
             assert!((t / tol - 1.).abs() < 1e-9, "tolerance {t} against {tol}");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cut_lump_bounds_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    fn fixture(reversed: bool) -> (Body, Body) {
+        let left = crate::extrude(
+            &Plane::XY,
+            &[Region2 {
+                outer: Loop2::polygon(&[Vec2::new(0., 0.), Vec2::new(20., 0.), Vec2::new(20., 30.), Vec2::new(0., 30.)]),
+                holes: vec![Loop2::circle(Vec2::new(5., 7.), 2.)],
+            }],
+            0.,
+            5.,
+        )
+        .unwrap()
+        .remove(0);
+        let right = crate::box_solid(Vec3::new(20.5, 0., 0.), Vec3::new(28.5, 10., 5.)).unwrap();
+        let through = crate::box_solid(Vec3::new(12., 19., -1.), Vec3::new(16., 22., 6.)).unwrap();
+        let touch = crate::box_solid(Vec3::new(22., 3., 5.), Vec3::new(24., 6., 6.)).unwrap();
+        let far = crate::box_solid(Vec3::new(70., 0., 1.), Vec3::new(72., 2., 3.)).unwrap();
+        let mut stock = [left, right];
+        let mut tools = [through, touch, far];
+        if reversed {
+            stock.reverse();
+            tools.reverse();
+        }
+        (crate::join_apart(&stock).unwrap().unwrap(), crate::join_apart(&tools).unwrap().unwrap())
+    }
+
+    type PairTrace = Vec<(Option<bool>, Option<u8>)>;
+
+    fn run(a: &Body, b: &Body, memoize: bool, bound: impl FnMut(usize, &Body) -> Option<LumpBounds>, observed: &mut PairTrace) -> Body {
+        let (la, lb) = (a.lumps().unwrap(), b.lumps().unwrap());
+        assert_eq!((la.len(), lb.len()), (2, 3));
+        by_lumps_with_cut_bounds(
+            a,
+            b,
+            la,
+            lb,
+            BoolOp::Cut,
+            CutBoundsProbe {
+                memoize,
+                bound,
+                observe: |stock: Option<LumpBounds>, tool: Option<LumpBounds>| {
+                    let is_left = stock.map(|x| x.min.x < 10.);
+                    let tool_kind = tool.map(|x| {
+                        if x.min.x > 40. {
+                            2
+                        } else if x.min.x > 20. {
+                            1
+                        } else {
+                            0
+                        }
+                    });
+                    observed.push((is_left, tool_kind));
+                },
+            },
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    fn verify_geometry(r: &Body, a: &Body, b: &Body) -> f64 {
+        assert!(crate::boolean_checked::has_closed_native_shells(r));
+        assert_eq!(r.lumps().unwrap().len(), 2);
+        r.history().expect("face and edge lineage").check(r, &[a, b]).unwrap();
+        let volume = crate::measure_mass(r).unwrap().volume;
+        assert!((volume - (3340. - 20. * std::f64::consts::PI)).abs() < 0.3, "unexpected cut volume: {volume}");
+        let mesh = r.tessellate(0.01).unwrap();
+        assert!(!mesh.contains(Vec3::new(20.25, 6., 2.5)), "gap closed");
+        assert!(!mesh.contains(Vec3::new(14., 20.2, 2.5)), "through hole filled");
+        assert!(!mesh.contains(Vec3::new(5., 7., 2.5)), "original round hole filled");
+        assert!(mesh.contains(Vec3::new(23., 4., 4.9)), "coplanar touch removed material");
+        volume
+    }
+
+    #[test]
+    fn cut_lumps_reuses_only_immutable_tool_bounds() {
+        for reverse in [false, true] {
+            let (a, b) = fixture(reverse);
+            let mut old_calls = [0; 3];
+            let mut old_pairs = Vec::new();
+            let old = run(
+                &a,
+                &b,
+                false,
+                |i, tool| {
+                    old_calls[i] += 1;
+                    lump_coarse_bounds(tool)
+                },
+                &mut old_pairs,
+            );
+            let mut new_calls = [0; 3];
+            let mut new_pairs = Vec::new();
+            let new = run(
+                &a,
+                &b,
+                true,
+                |i, tool| {
+                    new_calls[i] += 1;
+                    lump_coarse_bounds(tool)
+                },
+                &mut new_pairs,
+            );
+            let ov = verify_geometry(&old, &a, &b);
+            let nv = verify_geometry(&new, &a, &b);
+            assert_eq!(old.inspection_topology().unwrap(), new.inspection_topology().unwrap());
+            assert_eq!(old.face_sources(), new.face_sources());
+            assert_eq!(old.history(), new.history());
+            assert_eq!(ov.to_bits(), nv.to_bits());
+            assert_eq!(new_pairs, old_pairs, "memo changed the dispatched Cut order");
+            new_pairs.sort_unstable();
+            assert_eq!(new_pairs, [(Some(false), Some(1)), (Some(true), Some(0))]);
+            assert_eq!(old_calls, [2; 3]);
+            assert_eq!(new_calls, [1; 3], "Cut recomputed immutable tool bounds");
+        }
+    }
+
+    #[test]
+    fn cut_lumps_retries_failed_tool_bounds() {
+        let (a, b) = fixture(false);
+        let mut failed = false;
+        let mut calls = [0; 3];
+        let mut pairs = Vec::new();
+        let body = run(
+            &a,
+            &b,
+            true,
+            |i, tool| {
+                calls[i] += 1;
+                let bound = lump_coarse_bounds(tool);
+                if !failed && bound.is_some_and(|b| b.min.x > 40.) {
+                    failed = true;
+                    None
+                } else {
+                    bound
+                }
+            },
+            &mut pairs,
+        );
+        assert!(failed);
+        verify_geometry(&body, &a, &b);
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(pairs.iter().filter(|(_, kind)| kind.is_none()).count(), 1);
+        assert!(pairs.contains(&(Some(true), Some(0))));
+        assert!(pairs.contains(&(Some(false), Some(1))));
+        calls.sort_unstable();
+        assert_eq!(calls, [1, 1, 2], "Cut lost or repeatedly recomputed bounds after a retry");
+    }
+
+    #[test]
+    fn cut_lumps_rechecks_stock_bounds_after_shrinking() {
+        use crate::history::FaceOrigin;
+
+        let boxed = |lo, hi| crate::box_solid(lo, hi).unwrap();
+        let left = boxed(Vec3::ZERO, Vec3::new(10., 10., 10.));
+        let right = boxed(Vec3::new(24., 0., 0.), Vec3::new(34., 10., 10.));
+        let shrink = boxed(Vec3::new(4., -1., -1.), Vec3::new(10.0625, 11., 11.));
+        let near = boxed(Vec3::new(10.25, 1., 1.), Vec3::new(11.25, 9., 9.));
+        let touch = boxed(Vec3::new(26., 3., 10.), Vec3::new(27., 4., 11.));
+        let smaller = boxed(Vec3::ZERO, Vec3::new(4., 10., 10.));
+        let near_bounds = lump_coarse_bounds(&near);
+        assert!(lump_boxes_meet(&left, &near, lump_coarse_bounds(&left), near_bounds));
+        assert!(built_boxes_clearly_apart(&left, &near), "the probe removes no material even before the shrink");
+        assert!(!lump_boxes_meet(&smaller, &near, lump_coarse_bounds(&smaller), near_bounds));
+
+        let a = crate::join_apart(&[left, right]).unwrap().unwrap();
+        let b = crate::join_apart(&[shrink, near, touch]).unwrap().unwrap();
+        let cap_origin = |body: &Body, component, axis: Vec3, station: f64| {
+            let join = body.history().unwrap();
+            (0..body.face_count())
+                .find(|&face| {
+                    body.planar_face(face)
+                        .is_some_and(|plane| plane.normal().dot(axis) > 1. - 1e-8 && (plane.origin.dot(axis) - station).abs() < 1e-8)
+                        && join.faces[face].origins.iter().any(|origin| matches!(origin, FaceOrigin::Face { operand, .. } if *operand == component))
+                })
+                .unwrap()
+        };
+        let shrink_face = cap_origin(&b, 0, -Vec3::X, -4.);
+        let right_top = cap_origin(&a, 1, Vec3::Z, 10.);
+        for near_first in [false, true] {
+            let run = |memoize| {
+                let (mut la, mut lb) = (a.lumps().unwrap(), b.lumps().unwrap());
+                assert_eq!((la.len(), lb.len()), (2, 3));
+                let min_x = |p: &Body| lump_coarse_bounds(p).unwrap().min.x;
+                la.sort_by(|x, y| min_x(x).total_cmp(&min_x(y)));
+                lb.sort_by(|x, y| min_x(x).total_cmp(&min_x(y)));
+                if near_first {
+                    lb.swap(0, 1);
+                }
+                let mut calls = [0; 3];
+                let mut pairs = Vec::new();
+                let out = by_lumps_with_cut_bounds(
+                    &a,
+                    &b,
+                    la,
+                    lb,
+                    BoolOp::Cut,
+                    CutBoundsProbe {
+                        memoize,
+                        bound: |slot, tool: &Body| {
+                            calls[slot] += 1;
+                            lump_coarse_bounds(tool)
+                        },
+                        observe: |stock: Option<LumpBounds>, tool: Option<LumpBounds>| {
+                            pairs.push((stock.unwrap().min.x, tool.unwrap().min.x));
+                        },
+                    },
+                )
+                .unwrap()
+                .unwrap();
+                (out, calls, pairs)
+            };
+            let (old, old_calls, old_pairs) = run(false);
+            let (out, new_calls, new_pairs) = run(true);
+            let expected = if near_first { vec![(0., 10.25), (0., 4.), (24., 26.)] } else { vec![(0., 4.), (24., 26.)] };
+            assert_eq!(old_pairs, expected);
+            assert_eq!(new_pairs, old_pairs, "memo introduced a stale stock-bounds dispatch");
+            assert_eq!((old_calls, new_calls), ([2; 3], [1; 3]));
+            assert_eq!(old.inspection_topology().unwrap(), out.inspection_topology().unwrap());
+            assert_eq!(old.face_sources(), out.face_sources());
+            assert_eq!(old.history(), out.history());
+            let history = out.history().expect("keep face and edge history");
+            history.check(&out, &[&a, &b]).unwrap();
+            assert!(crate::boolean_checked::has_closed_native_shells(&out));
+            assert_eq!(out.lumps().unwrap().len(), 2);
+            let volume = crate::measure_mass(&out).unwrap().volume;
+            assert!((volume - 1400.).abs() < 1e-8);
+            assert_eq!(crate::measure_mass(&old).unwrap().volume.to_bits(), volume.to_bits());
+            let mesh = out.tessellate(0.01).unwrap();
+            assert!(mesh.contains(Vec3::new(3., 5., 5.)) && !mesh.contains(Vec3::new(5., 5., 5.)));
+            assert!(!mesh.contains(Vec3::new(10.5, 5., 5.)) && mesh.contains(Vec3::new(26.5, 3.5, 9.5)));
+            let (d_wall, wall_tri) = mesh.raycast(Vec3::new(8., 5., 5.), -Vec3::X).unwrap();
+            let (d_cap, cap_tri) = mesh.raycast(Vec3::new(26.5, 3.5, 12.), -Vec3::Z).unwrap();
+            assert!((d_wall - 4.).abs() < 1e-8 && (d_cap - 2.).abs() < 1e-8);
+            let wall = mesh.tri_face[wall_tri] as usize;
+            let cap = mesh.tri_face[cap_tri] as usize;
+            assert!(out.planar_face(wall).unwrap().normal().dot(Vec3::X) > 1. - 1e-8);
+            assert!(out.planar_face(cap).unwrap().normal().dot(Vec3::Z) > 1. - 1e-8);
+            assert_eq!(history.faces[wall].origins, [FaceOrigin::Face { operand: 1, face: shrink_face }]);
+            assert_eq!(history.faces[cap].origins, [FaceOrigin::Face { operand: 0, face: right_top }]);
+        }
+    }
+
+    #[test]
+    fn curved_cut_keeps_a_false_broad_hit_and_the_real_cut_from_one_cached_tool() {
+        let radial = |x, y, z, r, h| crate::cylinder(Vec3::new(x, y, z), Vec3::Z, r, h).unwrap();
+        let a = radial(0., 0., 0., 5., 4.);
+        let b = radial(8.75, 5.5, 0., 5., 4.);
+        let first = radial(0., 0., -1., 1., 6.);
+        let shared = radial(5., 4.5, -1., 1., 6.);
+        let far = radial(30., 0., -1., 1., 6.);
+        // Independent exact XY separation/containment, not a conclusion from
+        // passing coarse bounds. The tool that misses A is fully inside B.
+        assert!(8.75_f64.powi(2) + 5.5_f64.powi(2) > 100.);
+        assert!(5_f64.powi(2) + 4.5_f64.powi(2) > 36.);
+        assert!(3.75_f64.powi(2) + 1_f64.powi(2) < 16.);
+        assert!(lump_boxes_meet(&a, &shared, lump_coarse_bounds(&a), lump_coarse_bounds(&shared)));
+        let stocks = crate::join_apart(&[a, b]).unwrap().unwrap();
+        let tools = crate::join_apart(&[first, shared, far]).unwrap().unwrap();
+        let run = |memoize| {
+            let (mut la, mut lb) = (stocks.lumps().unwrap(), tools.lumps().unwrap());
+            assert_eq!((la.len(), lb.len()), (2, 3));
+            let min_x = |p: &Body| lump_coarse_bounds(p).unwrap().min.x;
+            la.sort_by(|a, b| min_x(a).total_cmp(&min_x(b)));
+            lb.sort_by(|a, b| min_x(a).total_cmp(&min_x(b)));
+            let mut calls = [0; 3];
+            let mut pairs = Vec::new();
+            let out = by_lumps_with_cut_bounds(
+                &stocks,
+                &tools,
+                la,
+                lb,
+                BoolOp::Cut,
+                CutBoundsProbe {
+                    memoize,
+                    bound: |slot, tool: &Body| {
+                        calls[slot] += 1;
+                        lump_coarse_bounds(tool)
+                    },
+                    observe: |stock: Option<LumpBounds>, tool: Option<LumpBounds>| {
+                        let a = stock.unwrap().min.x;
+                        let b = tool.unwrap().min.x;
+                        pairs.push((usize::from(a > 0.), if b > 15. { 2 } else { usize::from(b > 0.) }));
+                    },
+                },
+            )
+            .unwrap()
+            .unwrap();
+            (out, calls, pairs)
+        };
+        let (old, refs, old_pairs) = run(false);
+        let (out, cached, new_pairs) = run(true);
+        assert_eq!(old_pairs, [(0, 0), (0, 1), (1, 1)], "reference curved dispatch order");
+        assert_eq!(new_pairs, old_pairs, "memo skipped or reordered a curved candidate");
+        assert_eq!((refs, cached), ([2; 3], [1; 3]));
+        assert!(crate::boolean_checked::has_closed_native_shells(&out));
+        assert_eq!(out.lumps().unwrap().len(), 2);
+        assert_eq!(old.inspection_topology().unwrap(), out.inspection_topology().unwrap());
+        assert_eq!(old.face_sources(), out.face_sources());
+        assert_eq!(old.history(), out.history());
+        out.history().unwrap().check(&out, &[&stocks, &tools]).unwrap();
+        let v = crate::measure_mass(&out).unwrap().volume;
+        let exact = 192. * std::f64::consts::PI;
+        assert!((v - exact).abs() < 0.4, "curved physical volume {v} vs {exact}");
+        assert_eq!(v.to_bits(), crate::measure_mass(&old).unwrap().volume.to_bits());
+        let mesh = out.tessellate(0.008).unwrap();
+        assert!(!mesh.contains(Vec3::new(0., 0., 2.)) && !mesh.contains(Vec3::new(5., 4.5, 2.)));
+        assert!(mesh.contains(Vec3::new(3.5, 3., 2.)) && mesh.contains(Vec3::new(8.75, 5.5, 2.)));
+        let (d, _) = mesh.raycast(Vec3::new(5., 4.5, 2.), Vec3::X).unwrap();
+        assert!((d - 1.).abs() < 0.02, "shared tool's real bore moved");
+    }
+
+    #[test]
+    fn public_corner_cut_keeps_a_sealed_void_and_a_remote_stock_piece() {
+        let make = || {
+            let block = crate::box_solid(Vec3::ZERO, Vec3::new(40., 40., 40.)).unwrap();
+            let cavity = crate::box_solid(Vec3::new(25., 25., 25.), Vec3::new(30., 30., 30.)).unwrap();
+            let hollow = crate::boolean(&block, &cavity, BoolOp::Cut).unwrap().unwrap();
+            assert_eq!(hollow.solid.boundaries().len(), 2);
+            let remote = crate::box_solid(Vec3::new(80., 0., 0.), Vec3::new(90., 10., 10.)).unwrap();
+            let stock = crate::join_apart(&[hollow, remote]).unwrap().unwrap();
+            assert_eq!(stock.solid.boundaries().len(), 3);
+            assert_eq!(stock.lumps().unwrap().len(), 2);
+            let tool = crate::sphere(Vec3::new(0., 0., 40.), 8.).unwrap();
+            (stock, tool)
+        };
+        let (reference_stock, reference_tool) = make();
+        let whole = boolean_whole(&reference_stock, &reference_tool, BoolOp::Cut);
+        let whole_accepted = matches!(&whole, Ok(Some(_)));
+        let (stock, tool) = make();
+        let (public, report) = crate::capture_boolean_diagnostics(|| crate::boolean(&stock, &tool, BoolOp::Cut));
+        let cut = public.unwrap().expect("the public cut must retain material");
+        assert_eq!(cut.solid.boundaries().len(), 3, "the sealed void is not a material island");
+        assert_eq!(cut.lumps().unwrap().len(), 2);
+        assert!(crate::boolean_checked::has_closed_native_shells(&cut));
+        let m = crate::measure(&cut).unwrap();
+        let want = 64_875. - std::f64::consts::PI * 512. / 6.;
+        assert!((m.volume - want).abs() < 0.5, "{} vs {want}", m.volume);
+        let mesh = cut.tessellate_with(0.01, true).unwrap();
+        for (point, inside) in [
+            (Vec3::new(27.5, 27.5, 27.5), false),
+            (Vec3::new(1., 1., 39.), false),
+            (Vec3::new(20., 20., 20.), true),
+            (Vec3::new(85., 5., 5.), true),
+            (Vec3::new(60., 5., 5.), false),
+        ] {
+            assert_eq!(mesh.contains(point), inside, "material at {point:?}");
+        }
+        let piecewise = report.events.iter().filter(|e| e.strategy == BooleanStrategy::Piecewise).count();
+        eprintln!("public sealed-void cut: whole_accepted={whole_accepted}, piecewise_events={piecewise}, volume={}", m.volume);
+        if let Ok(Some(other)) = whole {
+            assert!((crate::measure(&other).unwrap().volume - m.volume).abs() < 0.5, "whole/public volume parity");
+        }
     }
 }
