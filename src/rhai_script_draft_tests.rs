@@ -928,12 +928,29 @@ fn oversized_dialog_yields_to_an_earlier_confirmation() {
     f.run(vec![save_key()], false);
     assert!(f.app.oversized_pending.is_some());
 
+    // Let the oversized dialog paint once first: egui gives a newly shown area
+    // an invisible sizing pass, so only the following paint has the text. The
+    // absence assertion below is only meaningful for a dialog that was visible.
+    f.run(vec![], false);
+    let painted = f.run(vec![], false);
+    assert!(find_text(&painted, "上限を超えた未適用の下書きがあります").is_some());
+
     // An unsaved-changes confirmation owns the frame; the oversized dialog waits.
     f.app.confirm_action = Some(PendingAction::Exit);
+    f.run(vec![], false);
     let painted = f.run(vec![], false);
     assert!(find_text(&painted, "上限を超えた未適用の下書きがあります").is_none());
+    assert!(
+        find_text(&painted, "作品に未保存の変更があります").is_some(),
+        "the earlier confirmation must own the frame"
+    );
+    assert!(
+        f.app.oversized_pending.is_some(),
+        "yielding the frame must not dismiss the oversized decision"
+    );
 
     f.app.confirm_action = None;
+    f.run(vec![], false);
     let painted = f.run(vec![], false);
     assert!(find_text(&painted, "上限を超えた未適用の下書きがあります").is_some());
 }
@@ -1410,6 +1427,14 @@ fn changed_draft_modal_gates_os_drops_with_exact_toast() {
         let before_file = std::fs::read(&f.path).unwrap();
         let before_draft = f.draft_text();
         assert_eq!(before_draft.as_deref(), Some(AFTER));
+
+        // The request above only installed the pending intent. Paint the modal
+        // before delivering the drop: egui gives a newly shown area an
+        // invisible sizing pass, so a first-frame drop frame would miss the
+        // heading even though the guard is active.
+        f.run(vec![], false);
+        let painted = f.run(vec![], false);
+        assert!(find_text(&painted, "未適用の下書きが残っています").is_some());
 
         let dropped = f.scratch.0.join("dropped.morph");
         let mut dropped_graph = Graph::default();
