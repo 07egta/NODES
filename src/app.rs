@@ -2175,6 +2175,9 @@ impl NodesApp {
                 .node(id)
                 .map(|n| (id, n.kind.spec().output))
         });
+        if self.file_picker.is_some() {
+            self.shelf.cover_with_file_picker_once();
+        }
         let Some(action) = self.shelf.show(
             ctx,
             self.recent.kinds(),
@@ -5754,6 +5757,9 @@ impl NodesApp {
                     self.in_flight.is_some(),
                     self.worker_failed,
                 );
+                if self.file_picker.is_some() {
+                    self.canvas.cover_with_file_picker_once();
+                }
                 let outcome = if let Some(report) = self.diagnostics.as_ref() {
                     let keyboard_allowed = self.coordinate_popup_allowed();
                     self.canvas.show_with_diagnostics(
@@ -7527,6 +7533,7 @@ impl eframe::App for NodesApp {
         };
         // A shelf card released over empty canvas space places the node there.
         if let Some((kind, pos)) = self.shelf.take_drop(ctx)
+            && self.file_picker.is_none()
             && !self.workspace_mode.is_cad()
             && let Some(at) = self.canvas.empty_drop_world_at(&self.project, pos)
         {
@@ -13346,6 +13353,9 @@ mod checked_canvas_delete_tests {
 }
 
 #[cfg(test)]
+#[path = "canvas_file_picker_tests.rs"]
+mod canvas_file_picker_tests;
+#[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
 
@@ -13360,6 +13370,9 @@ mod paste_size_preflight_tests;
 mod rhai_script_draft_tests;
 #[cfg(test)]
 mod save_copy_tests;
+#[cfg(test)]
+#[path = "shelf_file_picker_tests.rs"]
+mod shelf_file_picker_tests;
 #[cfg(test)]
 #[path = "undo_operation_boundary_tests.rs"]
 mod undo_operation_boundary_tests;
