@@ -50,7 +50,7 @@ static POLYLINE: NodeSpec = NodeSpec {
 static SMOOTH_CURVE: NodeSpec = NodeSpec {
     label: "なめらかな曲線",
     category: "曲線",
-    description: "点のリストを通るなめらかな曲線（Catmull-Rom）を作ります。サンプル数で点の細かさを決めます。通る点は元の点と一致します。",
+    description: "点のリストを通るなめらかな曲線（Catmull-Rom）を作ります。サンプル数で点の細かさを決めます。開くときは 2 以上、閉じるときは 3 以上のサンプル数が必要です。通る点は元の点と一致します。",
     keywords: "spline smooth curve catmull rom interpolate 曲線 スプライン なめらか 通る点 補間",
     inputs: &[
         POINTS,
@@ -418,6 +418,8 @@ pub fn run_list(
 }
 
 /// Uniform Catmull-Rom through the points. Open curves pass through both end points.
+/// Closed curves need at least three samples so the result is not a two-point
+/// degenerate closed polyline; two samples remain valid for open curves.
 fn smooth_curve(
     points: &[[f64; 3]],
     samples: usize,
@@ -429,6 +431,12 @@ fn smooth_curve(
     if m < min_points {
         return Err(
             "なめらかな曲線には、閉じるときは 3 点以上、開くときは 2 点以上が必要です。".into(),
+        );
+    }
+    if closed && samples < 3 {
+        return Err(
+            "閉じたなめらかな曲線にはサンプル数 3 以上が必要です。「閉じる」を 0 にするか、サンプル数を 3 以上にしてください。"
+                .into(),
         );
     }
     if samples < 2 {
