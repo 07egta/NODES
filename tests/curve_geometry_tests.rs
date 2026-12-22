@@ -1123,7 +1123,8 @@ fn hostile_inputs_never_panic_bh_geom() {
 
     // Tiny radius arcs used to be rejected because cross(x, y) underflowed to zero.
     let tiny = CurveGeometry::arc([0.; 3], [1e-170, 0., 0.], [0., 1e-170, 0.], 0., 1.).unwrap();
-    close(tiny.length_value(no).unwrap(), 1e-170, 1e-184);
+    // Adaptive quadrature: a relative error near 3e-13 is expected, not round-off only.
+    close(tiny.length_value(no).unwrap(), 1e-170, 1e-182);
     let _ = CurveGeometry::arc([0.; 3], [1e-310, 0., 0.], [0., 1e-310, 0.], 0., 1.)
         .map(|c| c.point(0.5));
     let _ =
@@ -1146,6 +1147,20 @@ fn hostile_inputs_never_panic_bh_geom() {
     near(huge.point(1.).unwrap(), [0., 1e160, 0.], 1e146);
     let _ = CurveGeometry::through_three([0.; 3], [1e100, 0., 0.], [0., 1e100, 0.], true)
         .map(|c| c.length_value(no));
+    // The arc must run a -> b -> c at every scale, on whichever side b lies.
+    for r in [1e-160, 1., 1e160] {
+        for deg in [[40_f64, 100.], [100., 40.], [170., 300.], [300., 170.]] {
+            let at = |d: f64| [r * d.to_radians().cos(), r * d.to_radians().sin(), 0.];
+            let (b, c) = (at(deg[0]), at(deg[1]));
+            let arc = CurveGeometry::through_three(at(0.), b, c, false).unwrap();
+            near(arc.point(0.).unwrap(), at(0.), 1e-11 * r);
+            near(arc.point(1.).unwrap(), c, 1e-11 * r);
+            let miss = (0..=4096)
+                .map(|i| cg::norm(cg::sub(arc.point(i as f64 / 4096.).unwrap(), b)) / r)
+                .fold(f64::INFINITY, f64::min);
+            assert!(miss < 2e-3, "r={r:e} {deg:?}: passes {miss:e} from b");
+        }
+    }
     let tiny3 =
         CurveGeometry::through_three([0.; 3], [1e-170, 0., 0.], [0., 1e-170, 0.], true).unwrap();
     assert!(tiny3.length_value(no).unwrap() > 0.);
